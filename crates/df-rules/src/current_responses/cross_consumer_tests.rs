@@ -4,16 +4,14 @@ use df_content::catalog::{CatalogEntry, CatalogLimits, CatalogSnapshot};
 use df_model::checkpoint::{
     AcceptedDecision, ActualDraw, AudienceScope, Basis, CHECKPOINT_SCHEMA, Checkpoint,
     CheckpointPins, FactId, FactValue, GameCommand, GameFact, GameInput, GameState, HostCommand,
-    HostInput, MembershipLink, OfferedResponse, PendingInput, PendingResolution,
-    ReferenceInventory,
+    HostInput, MembershipLink, OfferedResponse, PendingInput, ReferenceInventory,
 };
 use df_model::commands::CommandError;
 use df_types::{OperationId, RevisionLabel};
 
 use super::current_responses_tests::{command_limits, request, waiting};
 use super::fixtures::{
-    basis, checkpoint, content, entity, fact, label, limits, member, pending, pins,
-    resource_constraints, revision, rule, state,
+    basis, content, entity, label, limits, member, pending, pins, resource_constraints, rule,
 };
 use super::{
     ResponseError, ResponsePreparationError, current_pending_source, offered_current_commands,

@@ -5,6 +5,7 @@
 
 use std::{fmt, future::Future, net::SocketAddr};
 
+use serde::{Serialize, Serializer, ser::SerializeMap};
 use serde_json::Value;
 
 use df_model::checkpoint::ExecutionMode;
@@ -461,24 +462,17 @@ impl NativeTextProvider {
             ));
         }
         let metadata = request_metadata(binding.identity);
-        let mut body = BoundedRequestBody::new(maximum_body_bytes);
-        let mut wire_body = serde_json::json!({
-            "model": self.config.model,
-            "input": input,
-            "stream": false,
-            "store": false,
-            "max_output_tokens": self.config.maximum_output_tokens,
-            "text": {"format": self.config.schema.format()},
-            "metadata": metadata,
-        });
-        if let (Some(effort), Some(fields)) =
-            (self.config.reasoning_effort, wire_body.as_object_mut())
-        {
-            fields.insert(
-                "reasoning".to_owned(),
-                serde_json::json!({"effort":effort.wire_name()}),
-            );
-        }
+        let format = self.config.schema.format();
+        let mut body =
+            BoundedRequestBody::with_capacity(input.len().saturating_add(512), maximum_body_bytes);
+        let wire_body = WireResponsesRequest {
+            model: &self.config.model,
+            input,
+            max_output_tokens: self.config.maximum_output_tokens,
+            format: &format,
+            metadata: &metadata,
+            reasoning_effort: self.config.reasoning_effort,
+        };
         serde_json::to_writer(&mut body, &wire_body)
             .map_err(|_| TextResponseError::Transport(NativeHttpCause::RequestTooLarge))?;
         let mapped = HttpRequest::responses(&self.endpoint, &self.credential, body.into_bytes());
@@ -497,6 +491,23 @@ impl NativeTextProvider {
                     failure.transport_request_id,
                 )
             })?;
+        if (500..=599).contains(&response.status) {
+            let parsed = parse_unique_json(&response.body, self.config.schema.limits()).ok();
+            let captured_response_id = parsed
+                .as_ref()
+                .and_then(response_id)
+                .and_then(|id| ProviderRequestId::new(id).ok());
+            let class = parsed
+                .as_ref()
+                .map_or(ProviderFailureClass::Unavailable, |json| {
+                    classify_supplier_status(response.status, json)
+                });
+            return Err(observed(
+                TextResponseError::Supplier(class),
+                captured_response_id,
+                response.transport_request_id,
+            ));
+        }
         let json =
             parse_unique_json(&response.body, self.config.schema.limits()).map_err(|_| {
                 observed(
@@ -606,6 +617,71 @@ fn contract(cause: TextContractCause, usage: Option<TextTokenUsage>) -> TextResp
     TextResponseError::Contract {
         cause,
         usage: usage.map(Box::new),
+    }
+}
+
+struct WireResponsesRequest<'a> {
+    model: &'a str,
+    input: &'a str,
+    max_output_tokens: u32,
+    format: &'a Value,
+    metadata: &'a Value,
+    reasoning_effort: Option<ReasoningEffort>,
+}
+
+impl Serialize for WireResponsesRequest<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let len = if self.reasoning_effort.is_some() {
+            8
+        } else {
+            7
+        };
+        let mut map = serializer.serialize_map(Some(len))?;
+        map.serialize_entry("model", self.model)?;
+        map.serialize_entry("input", self.input)?;
+        map.serialize_entry("stream", &false)?;
+        map.serialize_entry("store", &false)?;
+        map.serialize_entry("max_output_tokens", &self.max_output_tokens)?;
+        map.serialize_entry(
+            "text",
+            &WireTextFormat {
+                format: self.format,
+            },
+        )?;
+        map.serialize_entry("metadata", self.metadata)?;
+        if let Some(effort) = self.reasoning_effort {
+            map.serialize_entry(
+                "reasoning",
+                &WireReasoning {
+                    effort: effort.wire_name(),
+                },
+            )?;
+        }
+        map.end()
+    }
+}
+
+struct WireTextFormat<'a> {
+    format: &'a Value,
+}
+
+impl Serialize for WireTextFormat<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(1))?;
+        map.serialize_entry("format", self.format)?;
+        map.end()
+    }
+}
+
+struct WireReasoning {
+    effort: &'static str,
+}
+
+impl Serialize for WireReasoning {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(1))?;
+        map.serialize_entry("effort", self.effort)?;
+        map.end()
     }
 }
 
@@ -748,16 +824,31 @@ fn classify_supplier_status(status: u16, json: &Value) -> ProviderFailureClass {
         401 | 403 => ProviderFailureClass::Denied,
         429 if out_of_credit => ProviderFailureClass::Denied,
         429 if code == Some("rate_limit_exceeded") => ProviderFailureClass::Capacity,
-        503 => ProviderFailureClass::Unavailable,
+        500..=599 => ProviderFailureClass::Unavailable,
         _ => ProviderFailureClass::Unknown,
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::Duration;
+
     use serde_json::json;
 
+    use df_model::checkpoint::{Basis, ContentDigest, ExecutionMode, JobId};
+    use df_provider_api::{
+        RequestBasis, RequestBinding, RequestLimits, RequestModality, RequestOwnerState,
+        RequestUsage,
+    };
+    use df_types::{
+        LocaleTag, OperationId, RecoveryEpoch, RevisionLabel, RunId, SessionId, SessionRevision,
+        Usage, UsageUnit,
+    };
+
     use super::*;
+    use crate::{CandidateRouteId, TextSchemaLimits, registered_text_provider};
 
     #[test]
     fn an_account_out_of_credit_is_denied_not_retried_as_capacity() {
@@ -780,5 +871,140 @@ mod tests {
             classify_supplier_status(429, &json!({})),
             ProviderFailureClass::Unknown
         );
+    }
+
+    #[test]
+    fn cloudflare_and_gateway_5xx_are_classified_as_unavailable() {
+        for status in [500, 502, 503, 504, 520, 522, 524] {
+            assert_eq!(
+                classify_supplier_status(status, &Value::Null),
+                ProviderFailureClass::Unavailable,
+                "status {status} should be transient/unavailable"
+            );
+            assert_eq!(
+                classify_supplier_status(status, &json!({})),
+                ProviderFailureClass::Unavailable,
+                "status {status} with empty JSON should be transient/unavailable"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn text_provider_treats_520_empty_and_5xx_html_responses_as_unavailable() {
+        let schema = TextOutputSchema::new(
+            "reply",
+            concat!(
+                r#"{"type":"object","properties":{"ok":{"type":"boolean"}},"#,
+                r#""required":["ok"],"additionalProperties":false}"#,
+            )
+            .as_bytes(),
+            TextSchemaLimits {
+                maximum_schema_bytes: 4096,
+                maximum_depth: 32,
+                maximum_nodes: 2048,
+            },
+        )
+        .unwrap();
+        let make_binding = || RequestBinding {
+            identity: RequestIdentity {
+                basis: Basis {
+                    session: SessionId::from_bytes(&[1; 16]).unwrap(),
+                    run: RunId::from_bytes(&[2; 16]).unwrap(),
+                    revision: SessionRevision::new(RecoveryEpoch::new(1).unwrap(), 2),
+                },
+                job: JobId::from_bytes(&[3; 16]).unwrap(),
+                operation: OperationId::from_bytes(&[4; 16]).unwrap(),
+                generation: 7,
+            },
+            semantic_basis: RequestBasis {
+                modality: RequestModality::Text,
+                source: ContentDigest([5; 32]),
+                rights_revision: RevisionLabel::new(Some("rights")).unwrap(),
+                output_format_revision: RevisionLabel::new(Some("format")).unwrap(),
+                semantic: TextSemantics {
+                    locale: LocaleTag::parse("en-US").unwrap(),
+                    context: "context".to_owned(),
+                    output_schema: schema.clone(),
+                },
+            },
+            mode: ExecutionMode::Live,
+            deadline: Duration::from_secs(2),
+        };
+        let current = make_binding();
+        let owner = || RequestOwnerState {
+            current: Some(&current),
+            elapsed: Duration::ZERO,
+            cancelled: false,
+        };
+        let request = TextRequest::new(
+            make_binding(),
+            b"hello",
+            RequestUsage::new(1, Duration::ZERO, Usage::new(1, UsageUnit::Token)),
+            RequestLimits::new(
+                4096,
+                100,
+                Duration::from_secs(2),
+                Usage::new(100, UsageUnit::Token),
+            )
+            .unwrap(),
+            owner(),
+        )
+        .unwrap();
+        let http_limits = NativeHttpLimits {
+            connect_timeout: Duration::from_secs(2),
+            read_timeout: Duration::from_secs(2),
+            total_timeout: Duration::from_secs(2),
+            maximum_request_bytes: 16_384,
+            maximum_response_bytes: 16_384,
+            maximum_header_bytes: 4096,
+            maximum_chunks: 1024,
+        };
+
+        for wire_response in [
+            "HTTP/1.1 520 Origin Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            concat!(
+                "HTTP/1.1 522 Connection Timed Out\r\n",
+                "Content-Type: text/html\r\nContent-Length: 13\r\n",
+                "Connection: close\r\n\r\n<html></html>",
+            ),
+            concat!(
+                "HTTP/1.1 524 A Timeout Occurred\r\n",
+                "Content-Type: text/html; charset=utf-8\r\nContent-Length: 13\r\n",
+                "Connection: close\r\n\r\n<html></html>",
+            ),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let reply = wire_response.as_bytes().to_vec();
+            let server = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = socket.read(&mut buf);
+                let _ = socket.write_all(&reply);
+            });
+            let provider = registered_text_provider(
+                CandidateRouteId::OpenAiResponsesText,
+                TextProviderConfig::new("gpt-5.4", schema.clone(), 50).unwrap(),
+                "owned-key",
+                http_limits,
+            )
+            .unwrap()
+            .for_loopback_fixture(address)
+            .unwrap();
+            let error = provider
+                .submit(&request, owner(), std::future::pending())
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.failure_class(),
+                ProviderFailureClass::Unavailable,
+                "response {wire_response:?} -> {error:?}"
+            );
+            assert!(matches!(
+                error.failure(),
+                TextResponseError::Supplier(ProviderFailureClass::Unavailable)
+            ));
+            server.join().unwrap();
+        }
     }
 }

@@ -601,20 +601,34 @@ impl Attachments {
         if offers.len() > self.limits.offers_per_seat {
             return Err(AttachmentError::TooManyOffers);
         }
-        let bytes: usize = offers.iter().map(OfferEntry::text_bytes).sum();
-        if bytes > OFFERS_BUDGET_BYTES
-            || offers
-                .iter()
-                .any(|offer| offer.text_bytes() > MAXIMUM_TEXT_BYTES)
-        {
-            return Err(AttachmentError::TextTooLong);
+        let mut bytes = 0usize;
+        for offer in &offers {
+            let entry_bytes = offer.text_bytes();
+            if entry_bytes > MAXIMUM_TEXT_BYTES {
+                return Err(AttachmentError::TextTooLong);
+            }
+            bytes = bytes.saturating_add(entry_bytes);
+            if bytes > OFFERS_BUDGET_BYTES {
+                return Err(AttachmentError::TextTooLong);
+            }
         }
-        let mut ids = std::collections::BTreeSet::new();
-        if !offers
-            .iter()
-            .all(|offer| ids.insert(offer.offer_id.as_str()))
-        {
-            return Err(AttachmentError::DuplicateOffer);
+        if offers.len() <= 16 {
+            for (index, offer) in offers.iter().enumerate() {
+                if offers[..index]
+                    .iter()
+                    .any(|prior| prior.offer_id == offer.offer_id)
+                {
+                    return Err(AttachmentError::DuplicateOffer);
+                }
+            }
+        } else {
+            let mut ids = std::collections::BTreeSet::new();
+            if !offers
+                .iter()
+                .all(|offer| ids.insert(offer.offer_id.as_str()))
+            {
+                return Err(AttachmentError::DuplicateOffer);
+            }
         }
         check_room(&self.seat_offers, seat, self.limits.seats)?;
         self.bump_seat(seat)?;
@@ -641,14 +655,15 @@ impl Attachments {
         at: SessionRevision,
     ) -> Result<(), AttachmentError> {
         within(decline.reason())?;
-        let alternatives: usize = decline.alternatives().iter().map(String::len).sum();
-        if alternatives > OFFERS_BUDGET_BYTES
-            || decline
-                .alternatives()
-                .iter()
-                .any(|text| text.len() > MAXIMUM_TEXT_BYTES)
-        {
-            return Err(AttachmentError::TextTooLong);
+        let mut alternatives = 0usize;
+        for text in decline.alternatives() {
+            if text.len() > MAXIMUM_TEXT_BYTES {
+                return Err(AttachmentError::TextTooLong);
+            }
+            alternatives = alternatives.saturating_add(text.len());
+            if alternatives > OFFERS_BUDGET_BYTES {
+                return Err(AttachmentError::TextTooLong);
+            }
         }
         check_room(&self.notices, seat, self.limits.seats)?;
         self.bump_seat(seat)?;
@@ -687,23 +702,35 @@ impl Attachments {
     /// Wipes everything private to a seat that left the table: its story, facts, offers, readout
     /// and notice (RES36). Call it in the commit that applies `SeatLeft`.
     pub fn forget_seat(&mut self, seat: SeatId) -> Result<(), AttachmentError> {
-        let held = self.seat_story.contains_key(&seat)
-            || self.seat_facts.contains_key(&seat)
-            || self.seat_offers.contains_key(&seat)
-            || self.seat_readouts.contains_key(&seat)
-            || self.notices.contains_key(&seat);
-        if !held {
+        let has_story = self.seat_story.contains_key(&seat);
+        let has_facts = self.seat_facts.contains_key(&seat);
+        let has_offers = self.seat_offers.contains_key(&seat);
+        let has_readout = self.seat_readouts.contains_key(&seat);
+        let has_notice = self.notices.contains_key(&seat);
+        if !(has_story || has_facts || has_offers || has_readout || has_notice) {
             return Ok(());
         }
-        Arc::make_mut(&mut self.seat_versions).remove(&seat);
-        if let Some(queue) = self.seat_story.get(&seat) {
-            self.story_digest ^= published::queue_hash(seat.get().saturating_add(1), queue);
+        if self.seat_versions.contains_key(&seat) {
+            Arc::make_mut(&mut self.seat_versions).remove(&seat);
         }
-        Arc::make_mut(&mut self.seat_story).remove(&seat);
-        Arc::make_mut(&mut self.seat_facts).remove(&seat);
-        Arc::make_mut(&mut self.seat_offers).remove(&seat);
-        Arc::make_mut(&mut self.seat_readouts).remove(&seat);
-        Arc::make_mut(&mut self.notices).remove(&seat);
+        if has_story {
+            if let Some(queue) = self.seat_story.get(&seat) {
+                self.story_digest ^= published::queue_hash(seat.get().saturating_add(1), queue);
+            }
+            Arc::make_mut(&mut self.seat_story).remove(&seat);
+        }
+        if has_facts {
+            Arc::make_mut(&mut self.seat_facts).remove(&seat);
+        }
+        if has_offers {
+            Arc::make_mut(&mut self.seat_offers).remove(&seat);
+        }
+        if has_readout {
+            Arc::make_mut(&mut self.seat_readouts).remove(&seat);
+        }
+        if has_notice {
+            Arc::make_mut(&mut self.notices).remove(&seat);
+        }
         Ok(())
     }
 

@@ -3,6 +3,7 @@
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap},
+    fmt::Write as _,
     rc::Rc,
     sync::Arc,
 };
@@ -40,10 +41,6 @@ pub(crate) struct HostState {
 }
 
 impl HostState {
-    pub(crate) fn grid(&self) -> Arc<dyn BattleGrid> {
-        Arc::clone(&self.grid.borrow())
-    }
-
     /// Writes a `BATTLE` line now, or keeps it with the held tick until the tick is kept.
     fn write_line(&self, head: &str, fields: &JsonValue) {
         let line = line_text(head, fields);
@@ -144,7 +141,9 @@ pub(crate) fn install_host_api(lua: &Lua, state: &Rc<HostState>) -> mlua::Result
         "draw_result",
         lua.create_function(move |lua, id: String| {
             match result_state.draws.borrow().answered.get(&id) {
-                Some(faces) => Ok(Value::Table(lua.create_sequence_from(faces.clone())?)),
+                Some(faces) => Ok(Value::Table(
+                    lua.create_sequence_from(faces.iter().copied())?,
+                )),
                 None => Ok(Value::Nil),
             }
         })?,
@@ -265,13 +264,13 @@ fn grid_table(lua: &Lua, state: &Rc<HostState>) -> mlua::Result<Table> {
     let size_state = Rc::clone(state);
     grid.set(
         "size",
-        lua.create_function(move |_, ()| Ok(size_state.grid().size()))?,
+        lua.create_function(move |_, ()| Ok(size_state.grid.borrow().size()))?,
     )?;
     let open_state = Rc::clone(state);
     grid.set(
         "open",
         lua.create_function(move |_, (col, row): (i64, i64)| {
-            let grid = open_state.grid();
+            let grid = open_state.grid.borrow();
             Ok(square_on(grid.as_ref(), col, row).is_some_and(|(col, row)| grid.open(col, row)))
         })?,
     )?;
@@ -279,7 +278,7 @@ fn grid_table(lua: &Lua, state: &Rc<HostState>) -> mlua::Result<Table> {
     grid.set(
         "height",
         lua.create_function(move |_, (col, row): (i64, i64)| {
-            let grid = height_state.grid();
+            let grid = height_state.grid.borrow();
             Ok(square_on(grid.as_ref(), col, row).and_then(|(col, row)| grid.height(col, row)))
         })?,
     )?;
@@ -287,7 +286,7 @@ fn grid_table(lua: &Lua, state: &Rc<HostState>) -> mlua::Result<Table> {
     grid.set(
         "wall",
         lua.create_function(move |_, squares: (i64, i64, i64, i64)| {
-            let grid = wall_state.grid();
+            let grid = wall_state.grid.borrow();
             // Nothing passes to or from beyond the grid's edge.
             Ok(square_pair(grid.as_ref(), squares).is_none_or(|(from, to)| grid.wall(from, to)))
         })?,
@@ -296,7 +295,7 @@ fn grid_table(lua: &Lua, state: &Rc<HostState>) -> mlua::Result<Table> {
     grid.set(
         "cover3d",
         lua.create_function(move |_, points: (i64, i64, f64, i64, i64, f64)| {
-            let grid = cover3d_state.grid();
+            let grid = cover3d_state.grid.borrow();
             let cover = sight_points(grid.as_ref(), points)?.map_or(
                 Cover::Total,
                 |(from, from_h, to, to_h)| {
@@ -314,7 +313,7 @@ fn grid_table(lua: &Lua, state: &Rc<HostState>) -> mlua::Result<Table> {
     grid.set(
         "sight3d",
         lua.create_function(move |_, points: (i64, i64, f64, i64, i64, f64)| {
-            let grid = sight3d_state.grid();
+            let grid = sight3d_state.grid.borrow();
             Ok(
                 sight_points(grid.as_ref(), points)?.is_some_and(|(from, from_h, to, to_h)| {
                     let line = (from, from_h.to_bits(), to, to_h.to_bits());
@@ -330,7 +329,7 @@ fn grid_table(lua: &Lua, state: &Rc<HostState>) -> mlua::Result<Table> {
     grid.set(
         "cover",
         lua.create_function(move |_, squares: (i64, i64, i64, i64)| {
-            let grid = cover_state.grid();
+            let grid = cover_state.grid.borrow();
             // Nothing can be targeted off the grid.
             let cover = square_pair(grid.as_ref(), squares)
                 .map_or(Cover::Total, |(from, to)| grid.cover(from, to));
@@ -341,7 +340,7 @@ fn grid_table(lua: &Lua, state: &Rc<HostState>) -> mlua::Result<Table> {
     grid.set(
         "line_of_sight",
         lua.create_function(move |_, squares: (i64, i64, i64, i64)| {
-            let grid = sight_state.grid();
+            let grid = sight_state.grid.borrow();
             Ok(square_pair(grid.as_ref(), squares)
                 .is_some_and(|(from, to)| grid.line_of_sight(from, to)))
         })?,
@@ -420,12 +419,21 @@ pub(crate) fn write_line(head: &str, fields: &JsonValue) {
 
 /// `BATTLE <head> k=v ...`, keys in order.
 fn line_text(head: &str, fields: &JsonValue) -> String {
-    let mut line = format!("BATTLE {head}");
+    let extra = match fields {
+        JsonValue::Object(map) => map.len() * 16,
+        _ => 0,
+    };
+    let mut line = String::with_capacity(7 + head.len() + extra);
+    line.push_str("BATTLE ");
+    line.push_str(head);
     if let JsonValue::Object(map) = fields {
-        let mut keys: Vec<&String> = map.keys().collect();
-        keys.sort();
+        let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
+        keys.sort_unstable();
         for key in keys {
-            line.push_str(&format!(" {key}={}", field_text(&map[key])));
+            line.push(' ');
+            line.push_str(key);
+            line.push('=');
+            write_field_text(&mut line, &map[key]);
         }
     }
     line
@@ -433,7 +441,7 @@ fn line_text(head: &str, fields: &JsonValue) -> String {
 
 /// A plain word stays bare; text with spaces, quotes or `=` is JSON-quoted so the line still splits
 /// into `key=value` fields.
-fn field_text(value: &JsonValue) -> String {
+fn write_field_text(out: &mut String, value: &JsonValue) {
     match value {
         JsonValue::String(text)
             if !text.is_empty()
@@ -441,8 +449,11 @@ fn field_text(value: &JsonValue) -> String {
                     .chars()
                     .any(|letter| letter.is_whitespace() || "\"=".contains(letter)) =>
         {
-            text.clone()
+            out.push_str(text);
         }
-        other => other.to_string(),
+        other => {
+            // Writing to a String is infallible.
+            let _ = write!(out, "{other}");
+        }
     }
 }

@@ -560,13 +560,16 @@ impl PendingBook {
             return Err(PendingError::TooManyOpen);
         }
         let mut expected = self.next_id;
-        let mut operations = BTreeSet::new();
+        let mut operations = (open.len() > 1).then(BTreeSet::new);
         for pending in open {
             if pending.id != expected {
                 return Err(PendingError::IdNotNext);
             }
             let taken = self.by_operation.contains_key(&pending.opened_by_operation);
-            if taken || !operations.insert(pending.opened_by_operation) {
+            let duplicate = operations
+                .as_mut()
+                .is_some_and(|seen| !seen.insert(pending.opened_by_operation));
+            if taken || duplicate {
                 return Err(PendingError::OperationAlreadyOpened);
             }
             expected = expected.checked_add(1).ok_or(PendingError::TooManyOpen)?;
@@ -625,6 +628,17 @@ impl PendingBook {
         let removed = self.open.remove(&id.get())?;
         self.index_out(&removed);
         Some(removed)
+    }
+
+    /// Whether any open pending is still waiting on `seat` with an offer.
+    pub(crate) fn has_offers_awaiting(&self, seat: SeatId) -> bool {
+        self.awaiting.get(&seat).is_some_and(|ids| {
+            ids.iter().any(|id| {
+                self.open
+                    .get(id)
+                    .is_some_and(|pending| pending.window.offer_for(seat).is_some())
+            })
+        })
     }
 
     /// The offers still waiting for this seat, by pending id: what a reconnecting phone shows

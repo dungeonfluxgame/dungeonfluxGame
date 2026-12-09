@@ -11,6 +11,7 @@ use std::{
 };
 
 use axum::extract::ws::{Message, WebSocket};
+use bytes::{BufMut, Bytes, BytesMut};
 use futures::{SinkExt, Stream, StreamExt};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf},
@@ -178,11 +179,14 @@ impl AsyncRead for PipeIo {
         context: &mut Context<'_>,
         buffer: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        let metrics = self.metrics.clone();
-        let to_grpc = self.grpc_end;
-        let result = metrics.pipe(to_grpc, |counter| {
+        let Self {
+            stream,
+            metrics,
+            grpc_end,
+        } = &mut *self;
+        let result = metrics.pipe(*grpc_end, |counter| {
             let before = buffer.filled().len();
-            match Pin::new(&mut self.stream).poll_read(context, buffer) {
+            match Pin::new(stream).poll_read(context, buffer) {
                 Poll::Ready(Ok(())) => {
                     Poll::Ready(counter.transferred(buffer.filled().len() - before, false))
                 }
@@ -198,10 +202,13 @@ impl AsyncWrite for PipeIo {
         context: &mut Context<'_>,
         bytes: &[u8],
     ) -> Poll<io::Result<usize>> {
-        let metrics = self.metrics.clone();
-        let to_grpc = !self.grpc_end;
-        let result = metrics.pipe(to_grpc, |counter| {
-            match Pin::new(&mut self.stream).poll_write(context, bytes) {
+        let Self {
+            stream,
+            metrics,
+            grpc_end,
+        } = &mut *self;
+        let result = metrics.pipe(!*grpc_end, |counter| {
+            match Pin::new(stream).poll_write(context, bytes) {
                 Poll::Ready(Ok(count)) => {
                     Poll::Ready(counter.transferred(count, true).map(|()| count))
                 }
@@ -361,22 +368,27 @@ async fn pump_websocket(
         metrics.receive_eof()
     };
     let send = async {
-        let mut buffer = vec![0; FRAME_BYTES];
+        let mut buffer = BytesMut::with_capacity(FRAME_BYTES);
         let mut ticker = tokio::time::interval(keep_alive.interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         // The first tick completes at once; pings start one interval after the upgrade.
         ticker.tick().await;
         loop {
+            if buffer.capacity() < FRAME_BYTES {
+                buffer.reserve(FRAME_BYTES);
+            }
+            let mut limited = (&mut buffer).limit(FRAME_BYTES);
             tokio::select! {
-                read = reader.read(&mut buffer) => {
+                read = reader.read_buf(&mut limited) => {
                     let count = read?;
                     if count == 0 {
                         return Ok(());
                     }
-                    metrics.observe(false, &buffer[..count])?;
+                    let frame = buffer.split().freeze();
+                    metrics.observe(false, &frame)?;
                     metrics.backlog(count)?;
                     outgoing
-                        .send(Message::Binary(buffer[..count].to_vec().into()))
+                        .send(Message::Binary(frame))
                         .await
                         .map_err(io::Error::other)?;
                     metrics.backlog(0)?;
@@ -392,7 +404,7 @@ async fn pump_websocket(
                         ));
                     }
                     outgoing
-                        .send(Message::Ping(Vec::new().into()))
+                        .send(Message::Ping(Bytes::new()))
                         .await
                         .map_err(io::Error::other)?;
                 }

@@ -1010,17 +1010,15 @@ impl Battle {
         let combatant = self.actor(actor)?;
         if combatant
             .spec
-            .space_cells(origin)
-            .iter()
-            .any(|cell| !self.map.contains(*cell))
+            .space_cells_iter(origin)
+            .any(|cell| !self.map.contains(cell))
         {
             return Err(RuleError::OutOfBounds);
         }
         if combatant
             .spec
-            .space_cells(origin)
-            .iter()
-            .any(|cell| self.map.is_blocked(*cell))
+            .space_cells_iter(origin)
+            .any(|cell| self.map.is_blocked(cell))
         {
             return Err(RuleError::Blocked);
         }
@@ -1047,17 +1045,10 @@ impl Battle {
     pub fn attack_cover(&self, actor: u32, target: u32) -> Result<Cover, RuleError> {
         let attacker = self.actor(actor)?;
         let target = self.actor(target)?;
-        let creatures = self
-            .cover_cells_for(target)
-            .into_iter()
-            .filter(|cell| {
-                !attacker.spec.space_cells(attacker.cell()).contains(cell)
-                    && !target.spec.space_cells(target.cell()).contains(cell)
-            })
-            .collect::<Vec<_>>();
+        let creatures = self.cover_cells_excluding(target, Some(attacker.id()), Some(target.id()));
         let mut cover = Cover::Total;
-        for from in attacker.spec.space_cells(attacker.cell()) {
-            for to in target.spec.space_cells(target.cell()) {
+        for from in attacker.spec.space_cells_iter(attacker.cell()) {
+            for to in target.spec.space_cells_iter(target.cell()) {
                 cover = cover.min(self.map.cover_between_for_size(
                     from,
                     to,
@@ -1076,7 +1067,7 @@ impl Battle {
         origin: Cell,
     ) -> Result<(i16, bool, bool), RuleError> {
         let combatant = self.actor(actor)?;
-        let creatures = self.cover_cells_for(combatant);
+        let creatures = self.cover_cells_excluding(combatant, None, None);
         let cover = self.map.cover_between_for_size(
             origin,
             combatant.cell(),
@@ -1092,19 +1083,27 @@ impl Battle {
         ))
     }
 
-    fn cover_cells_for(&self, target: &super::Combatant) -> Vec<Cell> {
+    fn cover_cells_excluding(
+        &self,
+        target: &super::Combatant,
+        exclude_a: Option<u32>,
+        exclude_b: Option<u32>,
+    ) -> Vec<Cell> {
+        let min_height_x2 = u32::from(super::map::target_height_dm(target.spec.size));
         self.actors
             .iter()
             .filter(|creature| {
                 // SRD 5.2.1 p. 15: a creature offers Half Cover only when it covers
                 // at least half the target. A prone body lies below this grid's
                 // representative Small and Medium target heights.
-                !creature.health.dead
+                Some(creature.id()) != exclude_a
+                    && Some(creature.id()) != exclude_b
+                    && !creature.health.dead
                     && !creature.health.prone
                     && u32::from(super::map::target_height_dm(creature.spec.size)) * 2
-                        >= u32::from(super::map::target_height_dm(target.spec.size))
+                        >= min_height_x2
             })
-            .flat_map(|actor| actor.spec.space_cells(actor.cell()))
+            .flat_map(|actor| actor.spec.space_cells_iter(actor.cell()))
             .collect()
     }
 }
@@ -1172,12 +1171,11 @@ fn admit_attack(battle: &Battle, id: u32, target: u32, usage: AttackUse) -> Resu
     let cover = battle.attack_cover(id, target.id())?;
     if !usage.ranged
         && actor.distance_to(target) <= 5
-        && !actor.spec.space_cells(actor.cell()).iter().any(|from| {
+        && !actor.spec.space_cells_iter(actor.cell()).any(|from| {
             target
                 .spec
-                .space_cells(target.cell())
-                .iter()
-                .any(|to| battle.map.step_clear(*from, *to))
+                .space_cells_iter(target.cell())
+                .any(|to| battle.map.step_clear(from, to))
         })
         && cover != Cover::Total
     {
@@ -2027,12 +2025,11 @@ fn continue_move(
                         > other.spec.melee_reach_ft(other.spec.weapons[0])
                     && battle.attack_cover(other.id(), actor.id())? != Cover::Total
                     && (other.distance_to(actor) > 5
-                        || other.spec.space_cells(other.cell()).iter().any(|from| {
+                        || other.spec.space_cells_iter(other.cell()).any(|from| {
                             actor
                                 .spec
-                                .space_cells(actor.cell())
-                                .iter()
-                                .any(|to| battle.map.step_clear(*from, *to))
+                                .space_cells_iter(actor.cell())
+                                .any(|to| battle.map.step_clear(from, to))
                         }))
                     && battle.can_see_actor(other, actor)
                 {
@@ -2044,7 +2041,6 @@ fn continue_move(
                 return Ok(());
             }
         }
-        let cost = battle.step_cost(actor, actor.cell(), to)?;
         if cost > actor.movement_remaining_ft() {
             return Ok(());
         } // a legal Slow hit can shorten remaining movement

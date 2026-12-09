@@ -292,11 +292,11 @@ pub(super) fn breath(
         .iter()
         .filter(|target| target.id() != actor && !target.health.dead)
         .filter(|target| {
-            target.spec.space_cells(target.cell()).iter().any(|cell| {
-                in_breath(origin, *cell, shape, dx, dy)
+            target.spec.space_cells_iter(target.cell()).any(|cell| {
+                in_breath(origin, cell, shape, dx, dy)
                     && battle
                         .map
-                        .cover_between_for_size(origin, *cell, &[], target.spec.size)
+                        .cover_between_for_size(origin, cell, &[], target.spec.size)
                         .is_ok_and(|cover| cover != super::Cover::Total)
             })
         })

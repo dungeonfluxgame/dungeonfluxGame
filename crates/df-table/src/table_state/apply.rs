@@ -157,13 +157,12 @@ impl Facts {
     /// Everything a seat controls goes with it: its heroes, mounts, companions, summons and
     /// hirelings (D.5, #1689).
     fn move_controlled(&mut self, seat: SeatId, scene: SceneId) {
-        let controlled: Vec<ElementId> = self.controlled_by(seat).cloned().collect();
-        if controlled.is_empty() {
+        if self.controlled_by(seat).next().is_none() {
             return;
         }
-        let cast = Arc::make_mut(&mut self.cast);
-        for id in &controlled {
-            if let Some(entry) = cast.get_mut(id) {
+        let target = Controller::Seat { seat };
+        for entry in Arc::make_mut(&mut self.cast).values_mut() {
+            if entry.controller() == target {
                 entry.moved_to(scene);
             }
         }

@@ -69,31 +69,34 @@ fn validate(request: &DiceRequest) -> Result<(), RollError> {
 
 /// The physical dice of the expression with their place in a percentile pair, in the order they
 /// are drawn.
-fn expression_dice(request: &DiceRequest) -> Vec<(DieSize, DiePlace)> {
+fn expression_dice(request: &DiceRequest) -> (usize, impl Iterator<Item = (DieSize, DiePlace)>) {
     let die = request.expression.die;
     let repeats = if request.critical { 2 } else { 1 };
     let logical = usize::from(request.expression.count) * repeats;
-    (0..logical)
-        .flat_map(|_| {
-            die.physical()
-                .iter()
-                .enumerate()
-                .map(move |(index, size)| (*size, place_of(die, index)))
-        })
-        .collect()
+    let physical = die.physical();
+    let count = logical * physical.len();
+    let iter = (0..logical).flat_map(move |_| {
+        physical
+            .iter()
+            .enumerate()
+            .map(move |(index, size)| (*size, place_of(die, index)))
+    });
+    (count, iter)
 }
 
 /// The dice a dice request draws, in order: the expression's dice (twice for a Critical Hit), then
 /// the replacement if Heroic Inspiration is spent.
 pub(super) fn dice_plan(request: &DiceRequest) -> Result<Vec<DieSize>, RollError> {
     validate(request)?;
-    let slots = expression_dice(request);
-    let mut plan: Vec<DieSize> = slots.iter().map(|(size, _)| *size).collect();
+    let (count, slots) = expression_dice(request);
+    let extra = usize::from(request.heroic_inspiration.is_some());
+    let mut plan = Vec::with_capacity(count + extra);
+    plan.extend(slots.map(|(size, _)| size));
     if let Some(inspiration) = request.heroic_inspiration {
-        let (replaced, _) = slots
+        let replaced = *plan
             .get(usize::from(inspiration.replaces_die))
             .ok_or(RollError::InvalidReroll)?;
-        plan.push(*replaced);
+        plan.push(replaced);
     }
     Ok(plan)
 }
@@ -127,17 +130,21 @@ pub(super) fn resolve_dice(
     if great_weapon_fighting && request.role != DieRole::Damage {
         return Err(RollError::StyleMismatch);
     }
-    let slots = expression_dice(request);
-    let mut dice = Vec::with_capacity(slots.len());
-    for (size, place) in &slots {
-        let face = faces.take(*size)?;
-        dice.push(RolledDie::new(*size, face, request.role, *place));
+    let (count, slots) = expression_dice(request);
+    let mut dice = Vec::with_capacity(count);
+    for (size, place) in slots {
+        let face = faces.take(size)?;
+        dice.push(RolledDie::new(size, face, request.role, place));
     }
     let mut inspiration_reroll = None;
     if let Some(inspiration) = request.heroic_inspiration {
         let place = usize::from(inspiration.replaces_die);
-        let (size, _) = slots.get(place).ok_or(RollError::InvalidReroll)?;
-        let replacement = faces.take(*size)?;
+        if place >= dice.len() {
+            return Err(RollError::InvalidReroll);
+        }
+        let physical = request.expression.die.physical();
+        let size = physical[place % physical.len()];
+        let replacement = faces.take(size)?;
         let replaced = dice.get_mut(place).ok_or(RollError::InvalidReroll)?;
         inspiration_reroll = Some(RolledDie {
             kept: false,

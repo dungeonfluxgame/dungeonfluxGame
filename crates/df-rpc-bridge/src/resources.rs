@@ -90,7 +90,9 @@ impl ReceiveCredit {
         if bytes == 0 {
             return Ok(());
         }
-        let selection = {
+        let mut batch = [id; CONCURRENT_STREAMS as usize];
+        let mut count = 0;
+        {
             let mut slots = self.slots()?;
             let Some(slot) = slots.iter_mut().find(|slot| slot.id == id) else {
                 self.metrics.reject();
@@ -102,21 +104,19 @@ impl ReceiveCredit {
             };
             slot.pending = pending;
             if slot.pending >= MESSAGE_BYTES {
-                Some(vec![id])
+                batch[0] = id;
+                count = 1;
             } else if slots.iter().map(|slot| slot.pending).sum::<usize>() >= RECEIVE_BYTES / 2 {
-                Some(
-                    slots
-                        .iter()
-                        .filter(|slot| slot.pending != 0)
-                        .map(|slot| slot.id)
-                        .collect::<Vec<_>>(),
-                )
-            } else {
-                None
+                for slot in slots.iter() {
+                    if slot.pending != 0 {
+                        batch[count] = slot.id;
+                        count += 1;
+                    }
+                }
             }
-        };
-        if let Some(ids) = selection {
-            self.release(&ids, false)?;
+        }
+        if count != 0 {
+            self.release(&batch[..count], false)?;
         }
         Ok(())
     }
@@ -519,10 +519,18 @@ impl ConnectionMetrics {
         }
     }
     pub fn snapshot(&self) -> io::Result<ConnectionSnapshot> {
-        self.state
+        let state = self
+            .state
             .lock()
-            .map(|state| state.snapshot.clone())
-            .map_err(|_| io::Error::other("resource snapshot lock poisoned"))
+            .map_err(|_| io::Error::other("resource snapshot lock poisoned"))?;
+        let mut snapshot = state.snapshot.clone();
+        snapshot.incoming_control_window = state
+            .incoming
+            .control_window
+            .iter()
+            .map(|entry| entry.frame)
+            .collect();
+        Ok(snapshot)
     }
     pub(crate) fn observe(&self, incoming: bool, bytes: &[u8]) -> io::Result<()> {
         self.observe_at(incoming, bytes, Instant::now())
@@ -579,11 +587,6 @@ impl ConnectionMetrics {
         snapshot.sent_frames = send.frames;
         snapshot.received_control_frames = receive.control_frames;
         snapshot.sent_control_frames = send.control_frames;
-        snapshot.incoming_control_window = receive
-            .control_window
-            .iter()
-            .map(|entry| entry.frame)
-            .collect();
         snapshot.rejected_control = receive.rejected_control;
         if result.is_err() {
             snapshot.rejected = true;

@@ -124,13 +124,53 @@ struct Camera {
 }
 
 impl Camera {
-    fn new() -> Self {
-        let forward = normalize(sub(CAM_TARGET, CAM_POS));
+    fn for_throw(physics: &DiceThrowView, elapsed_ms: f32) -> Self {
+        let settle_ms = (physics.settle_ms as f32).max(1.0);
+        let mut cx = 0.0_f32;
+        let mut cz = 0.0_f32;
+        let mut count = 0.0_f32;
+        let mut rest_positions = Vec::with_capacity(physics.dice.len());
+        for track in &physics.dice {
+            if let Some(pose) = pose_at(track, settle_ms) {
+                cx += pose.position_m[0];
+                cz += pose.position_m[2];
+                count += 1.0;
+                rest_positions.push(pose.position_m);
+            }
+        }
+        if count > 0.0 {
+            cx /= count;
+            cz /= count;
+        }
+        let mut max_span = 0.0_f32;
+        for pos in &rest_positions {
+            let dx = (pos[0] - cx).abs();
+            let dz = (pos[2] - cz).abs();
+            max_span = max_span.max(dx).max(dz * 1.6);
+        }
+        // Smoothstep from wide throw overview into a centered close-up on the resting dice.
+        let t = (elapsed_ms / settle_ms).clamp(0.0, 1.0);
+        let s = t * t * (3.0 - 2.0 * t);
+
+        let target = [
+            CAM_TARGET[0] + (cx - CAM_TARGET[0]) * s,
+            CAM_TARGET[1] + (0.06 - CAM_TARGET[1]) * s,
+            CAM_TARGET[2] + (cz - CAM_TARGET[2]) * s,
+        ];
+        let close_y = (1.65 + max_span * 1.45).clamp(1.70, 3.15);
+        let close_z = close_y * 0.42;
+        let pos = [
+            CAM_POS[0] + (cx - CAM_POS[0]) * s,
+            CAM_POS[1] + (close_y - CAM_POS[1]) * s,
+            CAM_POS[2] + (cz + close_z - CAM_POS[2]) * s,
+        ];
+
+        let forward = normalize(sub(target, pos));
         let world_up = [0.0, 1.0, 0.0];
         let right = normalize(cross(forward, world_up));
         let up = cross(right, forward);
         Self {
-            pos: CAM_POS,
+            pos,
             right,
             up,
             forward,
@@ -162,7 +202,7 @@ fn draw_frame(
     let h = f64::from(CANVAS_H);
     ctx.clear_rect(0.0, 0.0, w, h);
 
-    let cam = Camera::new();
+    let cam = Camera::for_throw(physics, elapsed_ms);
     let light = normalize(KEY_LIGHT);
     let settled = elapsed_ms >= physics.settle_ms as f32;
 

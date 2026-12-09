@@ -337,73 +337,73 @@ impl PostPass {
         };
         let flag = |on: bool| if on { 1.0 } else { 0.0 };
         let gamma = grade.gamma.map(|gamma| 1.0 / gamma.max(0.01));
-        let numbers = |direction: [f32; 2]| -> Vec<u8> {
-            [
-                [
-                    centre,
-                    tilt.height.max(0.0) * 0.5,
-                    tilt.feather,
-                    tilt.blur_px.max(0.0),
-                ],
-                [
-                    tilt.angle_deg.to_radians(),
-                    flag(tilt.enabled),
-                    width,
-                    height,
-                ],
-                [
-                    direction[0],
-                    direction[1],
-                    grade.exposure_ev.exp2(),
-                    grade.contrast.max(0.0),
-                ],
-                [
-                    balance[0],
-                    balance[1],
-                    balance[2],
-                    grade.saturation.max(0.0),
-                ],
-                [grade.lift[0], grade.lift[1], grade.lift[2], grade.vibrance],
-                [gamma[0], gamma[1], gamma[2], grade.vignette.clamp(0.0, 1.0)],
-                [grade.gain[0], grade.gain[1], grade.gain[2], tonemap],
-                [
-                    grade.split_shadows[0],
-                    grade.split_shadows[1],
-                    grade.split_shadows[2],
-                    grade.split_balance,
-                ],
-                [
-                    grade.split_highlights[0],
-                    grade.split_highlights[1],
-                    grade.split_highlights[2],
-                    flag(raw),
-                ],
-                [figures.len() as f32, FIGURE_FEATHER, 0.0, 0.0],
-            ]
-            .into_iter()
-            .chain(patina)
-            .chain((0..MAX_FIGURES).map(|index| {
-                figures.get(index).map_or([0.0; 4], |found| {
-                    [found.min[0], found.min[1], found.max[0], found.max[1]]
-                })
-            }))
-            .flatten()
-            .flat_map(|value| value.to_le_bytes())
-            .collect()
+        let numbers = |direction: [f32; 2]| -> [u8; LOOK_BYTES as usize] {
+            let mut bytes = [0_u8; LOOK_BYTES as usize];
+            let mut offset = 0;
+            let mut push = |values: &[f32]| {
+                for value in values {
+                    bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+                    offset += 4;
+                }
+            };
+            push(&[
+                centre,
+                tilt.height.max(0.0) * 0.5,
+                tilt.feather,
+                tilt.blur_px.max(0.0),
+                tilt.angle_deg.to_radians(),
+                flag(tilt.enabled),
+                width,
+                height,
+                direction[0],
+                direction[1],
+                grade.exposure_ev.exp2(),
+                grade.contrast.max(0.0),
+                balance[0],
+                balance[1],
+                balance[2],
+                grade.saturation.max(0.0),
+                grade.lift[0],
+                grade.lift[1],
+                grade.lift[2],
+                grade.vibrance,
+                gamma[0],
+                gamma[1],
+                gamma[2],
+                grade.vignette.clamp(0.0, 1.0),
+                grade.gain[0],
+                grade.gain[1],
+                grade.gain[2],
+                tonemap,
+                grade.split_shadows[0],
+                grade.split_shadows[1],
+                grade.split_shadows[2],
+                grade.split_balance,
+                grade.split_highlights[0],
+                grade.split_highlights[1],
+                grade.split_highlights[2],
+                flag(raw),
+                figures.len() as f32,
+                FIGURE_FEATHER,
+                0.0,
+                0.0,
+            ]);
+            for row in patina {
+                push(&row);
+            }
+            for found in figures {
+                push(&[found.min[0], found.min[1], found.max[0], found.max[1]]);
+            }
+            bytes
         };
         queue.write_buffer(&self.across_look, 0, &numbers([1.0, 0.0]));
         let which = match source {
             Source::Scene => 0,
             Source::Moved => 1,
         };
-        let mut passes = Vec::with_capacity(3);
-        if tilt.enabled {
-            queue.write_buffer(&self.down_look, 0, &numbers([0.0, 1.0]));
-            passes.push((&self.blur, &targets.across[which], &targets.across_view));
-            passes.push((&self.blur, &targets.down, &targets.down_view));
-        }
-        passes.push((&self.composite, &targets.composite[which], screen));
-        for (pipeline, bind_group, view) in passes {
+        let mut draw_pass = |pipeline: &wgpu::RenderPipeline,
+                             bind_group: &wgpu::BindGroup,
+                             view: &wgpu::TextureView| {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("post"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -423,6 +423,12 @@ impl PostPass {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, bind_group, &[]);
             pass.draw(0..3, 0..1);
+        };
+        if tilt.enabled {
+            queue.write_buffer(&self.down_look, 0, &numbers([0.0, 1.0]));
+            draw_pass(&self.blur, &targets.across[which], &targets.across_view);
+            draw_pass(&self.blur, &targets.down, &targets.down_view);
         }
+        draw_pass(&self.composite, &targets.composite[which], screen);
     }
 }

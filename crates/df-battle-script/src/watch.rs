@@ -105,14 +105,19 @@ fn collect_files(directory: &Path, relative: &str, found: &mut BTreeMap<String, 
         return;
     };
     for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let relative_path = format!("{relative}/{name}");
         let Ok(metadata) = entry.metadata() else {
             continue;
         };
-        if metadata.is_dir() {
+        let is_dir = metadata.is_dir();
+        let file_name = entry.file_name();
+        let name = file_name.to_string_lossy();
+        if !is_dir && !name.ends_with(".lua") && !name.ends_with(".json") {
+            continue;
+        }
+        let relative_path = format!("{relative}/{name}");
+        if is_dir {
             collect_files(&entry.path(), &relative_path, found);
-        } else if name.ends_with(".lua") || name.ends_with(".json") {
+        } else {
             let stamp = Stamp {
                 modified: metadata.modified().ok(),
                 length: metadata.len(),

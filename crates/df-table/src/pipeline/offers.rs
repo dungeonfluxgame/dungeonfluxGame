@@ -112,7 +112,7 @@ fn words(name: &str) -> NonEmptyText {
 /// Whether the seat has a question of its own to answer: an open pending that waits on it, or a
 /// clarification.
 fn has_question(table: &PipelineTable, seat: SeatId) -> bool {
-    !table.pending().offers_awaiting(seat).is_empty() || table.clarification_of(seat).is_some()
+    table.pending().has_offers_awaiting(seat) || table.clarification_of(seat).is_some()
 }
 
 /// The buttons `seat` should hold, oldest pending first, then the clarification's, then the
@@ -121,23 +121,30 @@ fn has_question(table: &PipelineTable, seat: SeatId) -> bool {
 fn wanted(table: &PipelineTable, seat: SeatId, standing: &[ActionId]) -> Vec<OfferEntry> {
     let mut offers: Vec<OfferEntry> = Vec::new();
     let mut add = |choice: &ActionId| {
-        if let Some(offer) = entry(choice)
-            && !offers.iter().any(|held| held.id() == offer.id())
+        if offers
+            .iter()
+            .any(|held| held.id().as_str() == choice.as_str())
         {
+            return;
+        }
+        if let Some(offer) = entry(choice) {
             offers.push(offer);
         }
     };
-    for (_, offer) in table.pending().offers_awaiting(seat) {
+    let pending_offers = table.pending().offers_awaiting(seat);
+    let mut seat_has_question = !pending_offers.is_empty();
+    for (_, offer) in pending_offers {
         for choice in offer.choices() {
             add(choice);
         }
     }
     if let Some(options) = table.clarification_of(seat) {
+        seat_has_question = true;
         for choice in options {
             add(choice);
         }
     }
-    if !has_question(table, seat) {
+    if !seat_has_question {
         for choice in standing {
             add(choice);
         }
@@ -151,9 +158,9 @@ fn standing_for(
     table: &PipelineTable,
     snapshot: &TableSnapshot,
     registry: &Registry,
-    seats: &[SeatId],
 ) -> Result<StandingOffers, MachineSurfaceError> {
-    let free: Vec<SeatId> = seats
+    let free: Vec<SeatId> = snapshot
+        .seats()
         .iter()
         .copied()
         .filter(|seat| !has_question(table, *seat))
@@ -199,14 +206,12 @@ fn sync(
     restoring: bool,
     standing: Option<&Registry>,
 ) -> Result<(), OffersError> {
-    let seats: Vec<SeatId> = table.facts().seats().iter().copied().collect();
-    let (standing, fault) =
-        match standing.map(|registry| standing_for(table, snapshot, registry, &seats)) {
-            Some(Ok(offers)) => (offers, None),
-            Some(Err(fault)) => (Vec::new(), Some(fault)),
-            None => (Vec::new(), None),
-        };
-    for seat in seats {
+    let (standing, fault) = match standing.map(|registry| standing_for(table, snapshot, registry)) {
+        Some(Ok(offers)) => (offers, None),
+        Some(Err(fault)) => (Vec::new(), Some(fault)),
+        None => (Vec::new(), None),
+    };
+    for &seat in snapshot.seats().iter() {
         let own = standing
             .iter()
             .find_map(|(named, actions)| (*named == seat).then_some(actions.as_slice()))

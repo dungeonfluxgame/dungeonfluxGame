@@ -625,26 +625,28 @@ impl NativeHttp {
                 .map(|value| value.as_bytes().to_vec())
                 .collect(),
         );
-        let mut content_types = response
-            .headers()
-            .get_all(reqwest::header::CONTENT_TYPE)
-            .iter();
-        let content_type = content_types
-            .next()
-            .and_then(|value| value.to_str().ok())
-            .ok_or(NativeHttpCause::ContentType)?;
-        let expected_type = match (profile, status) {
-            (NativeResponseProfile::AudioMpeg, 200) => "audio/mpeg",
-            (NativeResponseProfile::Media(media), 200) => media,
-            _ => "application/json",
-        };
-        if content_types.next().is_some()
-            || !content_type
-                .split(';')
+        if !(500..=599).contains(&status) {
+            let mut content_types = response
+                .headers()
+                .get_all(reqwest::header::CONTENT_TYPE)
+                .iter();
+            let content_type = content_types
                 .next()
-                .is_some_and(|media| media.trim().eq_ignore_ascii_case(expected_type))
-        {
-            return Err(NativeHttpCause::ContentType);
+                .and_then(|value| value.to_str().ok())
+                .ok_or(NativeHttpCause::ContentType)?;
+            let expected_type = match (profile, status) {
+                (NativeResponseProfile::AudioMpeg, 200) => "audio/mpeg",
+                (NativeResponseProfile::Media(media), 200) => media,
+                _ => "application/json",
+            };
+            if content_types.next().is_some()
+                || !content_type
+                    .split(';')
+                    .next()
+                    .is_some_and(|media| media.trim().eq_ignore_ascii_case(expected_type))
+            {
+                return Err(NativeHttpCause::ContentType);
+            }
         }
         if response
             .content_length()
@@ -658,11 +660,13 @@ impl NativeHttp {
             self.limits.maximum_chunks,
         )
         .await?;
+        let metadata = std::mem::take(captured);
+        let transport_request_id = metadata.transport_request_id.clone();
         Ok(NativeHttpResponse {
             status,
             body,
-            transport_request_id: captured.transport_request_id.clone(),
-            metadata: captured.clone(),
+            transport_request_id,
+            metadata,
         })
     }
 }
@@ -818,6 +822,13 @@ pub(crate) async fn read_bounded_body(
     maximum_chunks: usize,
 ) -> Result<Vec<u8>, NativeHttpCause> {
     let mut body = Vec::new();
+    if let Some(length) = response.content_length()
+        && let Ok(length) = usize::try_from(length)
+        && length <= maximum_bytes
+    {
+        body.try_reserve_exact(length)
+            .map_err(|_| NativeHttpCause::ResponseTooLarge)?;
+    }
     let mut chunks = 0usize;
     while let Some(chunk) = response.chunk().await.map_err(classify_transport_error)? {
         chunks += 1;
@@ -849,6 +860,13 @@ impl BoundedRequestBody {
     pub(crate) fn new(maximum_bytes: usize) -> Self {
         Self {
             bytes: Vec::new(),
+            maximum_bytes,
+        }
+    }
+
+    pub(crate) fn with_capacity(capacity: usize, maximum_bytes: usize) -> Self {
+        Self {
+            bytes: Vec::with_capacity(capacity.min(maximum_bytes)),
             maximum_bytes,
         }
     }

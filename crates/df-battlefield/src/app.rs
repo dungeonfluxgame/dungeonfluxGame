@@ -2007,27 +2007,32 @@ impl App {
             let foe_heading = foe_at.and_then(|at| heading_between(mover.at(now_ms), at));
             let stands = pose_shown(&self.held_poses, combatant, now_ms) == Pose::Standing;
             mover.turn(now_ms, foe_heading, stands);
-            let foe_id = foe.map(|foe| foe.id.clone());
-            if stands && foe_id.is_some() && mover.foe != foe_id {
+            if stands
+                && let Some(foe) = foe
+                && mover.foe.as_deref() != Some(foe.id.as_str())
+            {
                 faced.push(VfxLogEntry {
                     seq: 0,
                     recipe: format!("anim:{}:face", combatant.id),
-                    part: format!("foe:{}", foe_id.as_deref().unwrap_or("none")),
+                    part: format!("foe:{}", foe.id),
                     phase: VfxPhase::Start,
                     at_ms: now_ms,
                     duration_ms: 0.0,
                     hit: None,
                     play_ms: None,
                 });
-                mover.foe = foe_id;
+                mover.foe = Some(foe.id.clone());
             }
         }
-        self.stage.record(faced, LogClock::Stage);
+        if !faced.is_empty() {
+            self.stage.record(faced, LogClock::Stage);
+        }
         let mut triangles = Vec::new();
         let mut previous: Vec<[f32; 3]> = Vec::new();
+        let mut before = Vec::new();
         let mut moved = false;
-        let mut pictured = Vec::new();
-        let mut bases = Vec::new();
+        let mut pictured = Vec::with_capacity(battle.combatants.len());
+        let mut bases = Vec::with_capacity(battle.combatants.len());
         for combatant in &battle.combatants {
             let Some(mover) = self.movers.get(&combatant.id) else {
                 continue;
@@ -2076,10 +2081,15 @@ impl App {
                 add_figure(&mut triangles, &figure);
                 // The same figure where it stood on the last frame, for its motion.
                 let now = (base, mover.heading);
-                let then = self.figures_drawn.insert(combatant.id.clone(), now);
+                let then = if let Some(slot) = self.figures_drawn.get_mut(&combatant.id) {
+                    Some(std::mem::replace(slot, now))
+                } else {
+                    self.figures_drawn.insert(combatant.id.clone(), now);
+                    None
+                };
                 moved |= then.is_some_and(|then| then != now);
                 let (base, heading) = then.unwrap_or(now);
-                let mut before = Vec::new();
+                before.clear();
                 add_figure(
                     &mut before,
                     &Figure {
@@ -2112,34 +2122,38 @@ impl App {
             now_ms,
         );
         self.stage.set_figures(&pictured, now_ms);
-        let modelled: Vec<ModelInput<'_>> = battle
-            .combatants
-            .iter()
-            .filter_map(|combatant| {
-                let art = self
-                    .stage
-                    .art_id(&combatant.id, &combatant.kind, combatant.size)
-                    .filter(|art| self.models.is_ready(art))?;
-                let mover = self.movers.get(&combatant.id)?;
-                Some(ModelInput {
-                    id: &combatant.id,
-                    art,
-                    base: mover.at(now_ms),
-                    heading: mover.heading,
-                    pose: pose_shown(&self.held_poses, combatant, now_ms),
-                    moving: mover.pace.filter(|_| mover.walk.moving(now_ms)),
-                    look: {
-                        let mut look = self.stage.model_look(&combatant.id)?;
-                        look.fade *= self.in_the_way.get(&combatant.id).copied().unwrap_or(1.0);
-                        look
-                    },
-                })
-            })
-            .collect();
+        let mut modelled = Vec::with_capacity(battle.combatants.len());
+        for combatant in &battle.combatants {
+            let Some(art) = self
+                .stage
+                .art_id(&combatant.id, &combatant.kind, combatant.size)
+                .filter(|art| self.models.is_ready(art))
+            else {
+                continue;
+            };
+            let Some(mover) = self.movers.get(&combatant.id) else {
+                continue;
+            };
+            let Some(mut look) = self.stage.model_look(&combatant.id) else {
+                continue;
+            };
+            look.fade *= self.in_the_way.get(&combatant.id).copied().unwrap_or(1.0);
+            modelled.push(ModelInput {
+                id: &combatant.id,
+                art,
+                base: mover.at(now_ms),
+                heading: mover.heading,
+                pose: pose_shown(&self.held_poses, combatant, now_ms),
+                moving: mover.pace.filter(|_| mover.walk.moving(now_ms)),
+                look,
+            });
+        }
         self.models
             .update(&self.gpu.device, &self.gpu.queue, &modelled, now_ms);
         let log = self.models.take_log();
-        self.stage.record(log, LogClock::Stage);
+        if !log.is_empty() {
+            self.stage.record(log, LogClock::Stage);
+        }
         // A modelled figure's label stands over its own posed head, so it never reads as its
         // neighbour's.
         for (id, anchor) in &mut anchors {
@@ -3367,7 +3381,9 @@ impl App {
         let frame_log = self
             .perf
             .log_entries(now_ms, cpu_ms, self.models.drawn_count());
-        self.stage.record(frame_log, LogClock::Page);
+        if !frame_log.is_empty() {
+            self.stage.record(frame_log, LogClock::Page);
+        }
         self.hud.place_labels(&camera, css.0, css.1, &anchors);
         self.cinema.place(&camera, css, stage_ms);
         self.show_pause(now_ms);

@@ -421,12 +421,16 @@ impl MotionBlur {
             TILE_PX as f32,
             if exposure.show_velocity { 1.0 } else { 0.0 },
         ];
-        let bytes: Vec<u8> = inverse
+        let mut bytes = [0_u8; SHUTTER_BYTES as usize];
+        for (index, value) in inverse
             .iter()
             .chain(exposure.previous)
             .chain(&numbers)
-            .flat_map(|value| value.to_le_bytes())
-            .collect();
+            .enumerate()
+        {
+            let at = index * 4;
+            bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
         queue.write_buffer(&self.uniform, 0, &bytes);
         full_screen(
             encoder,

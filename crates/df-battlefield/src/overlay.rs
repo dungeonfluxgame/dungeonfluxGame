@@ -460,10 +460,11 @@ impl Overlay {
         numbers[6] = BAND_M;
         numbers[7] = RIBBON_HALF_WIDTH_M;
         numbers[11] = if self.full_lines { 1.0 } else { 0.0 };
-        let bytes: Vec<u8> = numbers
-            .iter()
-            .flat_map(|value| value.to_le_bytes())
-            .collect();
+        let mut bytes = [0_u8; GLOW_BYTES as usize];
+        for (index, value) in numbers.iter().enumerate() {
+            let at = index * 4;
+            bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
         queue.write_buffer(&self.glow_uniform, 0, &bytes);
     }
 
@@ -538,18 +539,22 @@ impl Overlay {
     pub fn set_camera(&self, queue: &wgpu::Queue, frame: &CameraFrame, previous: &Mat4) {
         let matrix = frame.view_projection();
         let size = [frame.width as f32, frame.height as f32, 0.0, 0.0];
+        let mut bytes = [0_u8; CAMERA_BYTES as usize];
         for (buffer, toward_eye_m) in [
             (&self.uniform, TOWARD_EYE_M),
             (&self.figure_uniform, FIGURE_TOWARD_EYE_M),
         ] {
             let eye = [frame.eye[0], frame.eye[1], frame.eye[2], toward_eye_m];
-            let bytes: Vec<u8> = matrix
+            for (index, value) in matrix
                 .iter()
                 .chain(&eye)
                 .chain(previous)
                 .chain(&size)
-                .flat_map(|value| value.to_le_bytes())
-                .collect();
+                .enumerate()
+            {
+                let at = index * 4;
+                bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            }
             queue.write_buffer(buffer, 0, &bytes);
         }
     }

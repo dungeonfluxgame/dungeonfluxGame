@@ -29,11 +29,14 @@ fn scan_barriers_refuse_steps_reach_and_line_of_effect_in_both_directions() {
     );
 }
 fn scan(steps: &str) -> BattleMap {
-    let bytes = format!(concat!(
-        r#"{{"schema":2,"grid":{{"cols":6,"rows":6,"blocked":[],"#,
-        r#""blocked_steps":{steps}}},"layouts":[{{"id":"scan","obstacles":[],"#,
-        r#""difficult":[],"spawns":{{"heroes":[[0,0]],"enemies":[[5,5]]}}}}]}}"#,
-    ));
+    let bytes = format!(
+        concat!(
+            r#"{{"schema":2,"grid":{{"cols":6,"rows":6,"blocked":[],"#,
+            r#""blocked_steps":{steps}}},"layouts":[{{"id":"scan","obstacles":[],"#,
+            r#""difficult":[],"spawns":{{"heroes":[[0,0]],"enemies":[[5,5]]}}}}]}}"#,
+        ),
+        steps = steps,
+    );
     BattleMap::from_json(bytes.as_bytes(), "scan").unwrap()
 }
 

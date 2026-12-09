@@ -923,6 +923,10 @@ pub(super) struct FrameWatch {
     runtime_every: Option<Duration>,
     /// When the watch last polled `GET /dev/persona/frame/every`.
     last_every_poll: Option<Instant>,
+    /// Turn number when the last scheduled frame was requested, and how many consecutive
+    /// scheduled frames have fired with no new lines or turns since then.
+    last_schedule_turn: Option<u32>,
+    idle_schedules: u32,
 }
 
 /// Whether a room frame should start now, ahead of its slot, so one is ready at each showing slot
@@ -1169,6 +1173,8 @@ impl FrameWatch {
             last_cued: None,
             runtime_every: None,
             last_every_poll: None,
+            last_schedule_turn: None,
+            idle_schedules: 0,
         }
     }
 
@@ -1801,6 +1807,16 @@ impl FrameWatch {
             ));
         }
         if may_start || lead {
+            let idle = self.since.is_empty() && self.last_schedule_turn == Some(turn);
+            if idle && self.idle_schedules >= 2 {
+                return;
+            }
+            if idle {
+                self.idle_schedules = self.idle_schedules.saturating_add(1);
+            } else {
+                self.last_schedule_turn = Some(turn);
+                self.idle_schedules = 1;
+            }
             let request = self.request(port, FrameAsk::Schedule {}, transcript).await;
             self.ask_later(port, turn, request, None);
         }

@@ -54,6 +54,10 @@ pub(crate) struct Tape {
 }
 
 impl Tape {
+    pub(crate) fn is_active(&self) -> bool {
+        self.active
+    }
+
     /// Starts collecting; `recorded` are the dice to give out instead of the seed's.
     pub(crate) fn begin(&mut self, recorded: Vec<DiceRoll>) {
         self.active = true;

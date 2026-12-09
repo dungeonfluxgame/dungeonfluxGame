@@ -54,18 +54,18 @@ impl Pipeline<'_> {
         // attachments the views read.
         let snapshot = table.facts().snapshot();
         let mut machine_degraded = false;
-        let text = match turn.replayed_readout.clone() {
+        let text = match turn.replayed_readout.take() {
             Some(shown) => shown,
             None => {
-                let text = self.readout_text(&turn, table, &outcome);
-                match self.with_machine_line(&text, table, &snapshot, &outcome) {
-                    Ok(line) => line,
-                    Err(_) => {
-                        self.view_failed(&turn, table, ViewPart::Machine, None);
-                        machine_degraded = true;
-                        text
-                    }
+                let mut text = self.readout_text(&turn, table, &outcome);
+                if self
+                    .append_machine_line(&mut text, table, &snapshot, &outcome)
+                    .is_err()
+                {
+                    self.view_failed(&turn, table, ViewPart::Machine, None);
+                    machine_degraded = true;
                 }
+                text
             }
         };
         let readout = Readout::new(text);
@@ -133,24 +133,26 @@ impl Pipeline<'_> {
     /// (the guard's answer, the lobby's count). No machine running adds nothing; a machine that
     /// cannot read itself, or that the registry does not hold, is the typed error, and the caller
     /// records it (`ViewPart::Machine`) and shows the readout as it was.
-    fn with_machine_line(
+    fn append_machine_line(
         &self,
-        text: &str,
+        text: &mut String,
         table: &PipelineTable,
         snapshot: &TableSnapshot,
         outcome: &Outcome,
-    ) -> Result<String, MachineSurfaceError> {
+    ) -> Result<(), MachineSurfaceError> {
         if !self.machine_surface || !matches!(outcome, Outcome::Applied) {
-            return Ok(text.to_owned());
+            return Ok(());
         }
         let Some(surface) = offers::running_surface(table, snapshot, self.registry)? else {
-            return Ok(text.to_owned());
+            return Ok(());
         };
         let line = surface
             .machine
             .project(table.facts(), surface.running.slot, Audience::Public)
             .map_err(|error| MachineSurfaceError::Failed(error.cause()))?;
-        Ok(format!("{text} {}", line.as_str()))
+        text.push(' ');
+        text.push_str(line.as_str());
+        Ok(())
     }
 
     /// Stages how the input ended, once: a decline, a clarification, a routed line. These say what
@@ -289,13 +291,18 @@ fn declined_line(decline: &Decline) -> String {
     line.push_str(" You could ");
     match earlier.split_last() {
         None => line.push_str(last),
-        Some((only, [])) => line.push_str(&format!("{only} or {last}")),
+        Some((only, [])) => {
+            line.push_str(only);
+            line.push_str(" or ");
+            line.push_str(last);
+        }
         Some(_) => {
             for alternative in earlier {
                 line.push_str(alternative);
                 line.push_str(", ");
             }
-            line.push_str(&format!("or {last}"));
+            line.push_str("or ");
+            line.push_str(last);
         }
     }
     line.push('.');
@@ -308,10 +315,9 @@ fn applied_text(turn: &Turn<'_, '_>) -> String {
     }
     let mut line = String::new();
     if let Some(answer) = &turn.ruling_note {
-        line.push_str(&format!(
-            "Ruling (earlier): {}. ",
-            separated_words(answer.as_str())
-        ));
+        line.push_str("Ruling (earlier): ");
+        line.push_str(&separated_words(answer.as_str()));
+        line.push_str(". ");
     }
     if turn.cancelled {
         line.push_str("Cancelled.");
@@ -432,7 +438,7 @@ impl Pipeline<'_> {
             }
         }
         let attachments = table.attachments();
-        let mut projections = Vec::new();
+        let mut projections = Vec::with_capacity(1 + snapshot.seats().len());
         let mut refused = Vec::new();
         let mut keep = |audience: Audience, seat: Option<SeatId>| match project(
             snapshot,

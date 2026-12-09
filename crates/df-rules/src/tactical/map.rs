@@ -371,17 +371,21 @@ impl BattleMap {
             Err(RuleError::OutOfBounds)
         }
     }
-    pub(crate) fn neighbors(&self, cell: Cell) -> Vec<Cell> {
-        let mut cells = Vec::with_capacity(8);
-        for col in cell.0.saturating_sub(1)..=cell.0.saturating_add(1).min(self.cols - 1) {
-            for row in cell.1.saturating_sub(1)..=cell.1.saturating_add(1).min(self.rows - 1) {
+    pub(crate) fn neighbors(&self, cell: Cell) -> impl Iterator<Item = Cell> {
+        let mut cells = [Cell(0, 0); 8];
+        let mut len = 0;
+        let max_col = cell.0.saturating_add(1).min(self.cols - 1);
+        let max_row = cell.1.saturating_add(1).min(self.rows - 1);
+        for col in cell.0.saturating_sub(1)..=max_col {
+            for row in cell.1.saturating_sub(1)..=max_row {
                 let next = Cell(col, row);
                 if next != cell {
-                    cells.push(next);
+                    cells[len] = next;
+                    len += 1;
                 }
             }
         }
-        cells
+        cells.into_iter().take(len)
     }
     /// SRD: no diagonal movement past a wall or terrain feature filling its corner.
     pub(crate) fn step_clear(&self, from: Cell, to: Cell) -> bool {
@@ -416,33 +420,31 @@ impl BattleMap {
         }
         self.require_cell(from)?;
         self.require_cell(to)?;
-        let mut cover = Cover::None;
-        cover = cover.max(barrier_between(
-            &self.step_heights,
-            from,
-            to,
-            target_height_dm(target_size),
-        ));
-        for (&cell, &grade) in &self.cover {
-            if cell != from && intersects(from, to, cell) {
-                // SRD 5.2.1 p15: a barrier's height determines whether it covers
-                // half, three-quarters, or the whole target. The authored cover
-                // label remains a bounded legacy hint, but cannot turn a low
-                // obstacle into Total Cover.
-                let height_grade = self
-                    .cover_heights_dm
-                    .get(&cell)
-                    .copied()
-                    .map_or(grade, |height| {
-                        grade.min(barrier_cover(height, target_height_dm(target_size)))
-                    });
-                cover = cover.max(height_grade);
+        let target_dm = target_height_dm(target_size);
+        let mut cover = barrier_between(&self.step_heights, from, to, target_dm);
+        if cover != Cover::Total {
+            for (&cell, &grade) in &self.cover {
+                if cell != from && intersects(from, to, cell) {
+                    // SRD 5.2.1 p15: a barrier's height determines whether it covers
+                    // half, three-quarters, or the whole target. The authored cover
+                    // label remains a bounded legacy hint, but cannot turn a low
+                    // obstacle into Total Cover.
+                    let height_grade = self
+                        .cover_heights_dm
+                        .get(&cell)
+                        .copied()
+                        .map_or(grade, |height| grade.min(barrier_cover(height, target_dm)));
+                    cover = cover.max(height_grade);
+                    if cover == Cover::Total {
+                        break;
+                    }
+                }
             }
         }
         for &cell in creatures {
             self.require_cell(cell)?;
-            if cell != from && cell != to && intersects(from, to, cell) {
-                cover = cover.max(Cover::Half);
+            if cover < Cover::Half && cell != from && cell != to && intersects(from, to, cell) {
+                cover = Cover::Half;
             }
         }
         Ok(cover)
@@ -493,28 +495,26 @@ fn barrier_between(
     to: Cell,
     target_height_dm: u16,
 ) -> Cover {
-    if from == to {
+    if from == to || steps.is_empty() {
         return Cover::None;
     }
     let line_start = [i64::from(from.0) * 2 + 1, i64::from(from.1) * 2 + 1];
     let line_end = [i64::from(to.0) * 2 + 1, i64::from(to.1) * 2 + 1];
+    let min_x = line_start[0].min(line_end[0]);
+    let max_x = line_start[0].max(line_end[0]);
+    let min_y = line_start[1].min(line_end[1]);
+    let max_y = line_start[1].max(line_end[1]);
     let signed_area = |origin: [i64; 2], edge_end: [i64; 2], point: [i64; 2]| {
         (edge_end[0] - origin[0]) * (point[1] - origin[1])
             - (edge_end[1] - origin[1]) * (point[0] - origin[0])
     };
     let within_line_bounds = |point: [i64; 2]| {
-        (0..2).all(|axis| {
-            line_start[axis].min(line_end[axis]) <= point[axis]
-                && point[axis] <= line_start[axis].max(line_end[axis])
-        })
+        min_x <= point[0] && point[0] <= max_x && min_y <= point[1] && point[1] <= max_y
     };
     // Corners the line touches, with the sides of the line a barrier leaves them on.
     let mut cover = Cover::None;
     let mut touched: Vec<([i64; 2], Option<Cover>, Option<Cover>)> = Vec::new();
     for (&[a, b], &height_dm) in steps {
-        let grade = height_dm.map_or(Cover::Total, |height_dm| {
-            barrier_cover(height_dm, target_height_dm)
-        });
         let delta = [
             i64::from(b.0) - i64::from(a.0),
             i64::from(b.1) - i64::from(a.1),
@@ -522,6 +522,9 @@ fn barrier_between(
         if delta[0] != 0 && delta[1] != 0 {
             continue;
         }
+        let grade = height_dm.map_or(Cover::Total, |height_dm| {
+            barrier_cover(height_dm, target_height_dm)
+        });
         let mid = [
             i64::from(a.0) + i64::from(b.0) + 1,
             i64::from(a.1) + i64::from(b.1) + 1,
@@ -538,6 +541,9 @@ fn barrier_between(
                 < 0
             {
                 cover = cover.max(grade);
+                if cover == Cover::Total {
+                    return Cover::Total;
+                }
             }
             continue;
         }

@@ -230,10 +230,7 @@ impl PipelineTable {
 
     /// The id of the machine that runs now, if one does.
     pub fn running_machine(&self) -> Option<MachineId> {
-        self.facts
-            .snapshot()
-            .focus_machine()
-            .map(|active| active.machine().clone())
+        self.facts.focus_machine_id().cloned()
     }
 
     /// The machine that runs now and its saved state, borrowed from `snapshot`: the focus scene's
@@ -352,7 +349,7 @@ impl PipelineTable {
     /// host stamps (`stamp_commit_revision`); a turn carries the table's current revision, or the
     /// start of the input's epoch when that is later, and never the revision of its own admission.
     pub(super) fn state_correlation(&self, correlation: Correlation) -> Correlation {
-        let current = self.facts.snapshot().revision();
+        let current = self.facts.revision();
         let floor = SessionRevision::new(correlation.revision.epoch(), 0);
         Correlation {
             revision: current.max(floor),

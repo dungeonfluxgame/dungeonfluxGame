@@ -10,6 +10,8 @@
 //! Neither type decides anything: the stages fill them in. The readout is the fallback the
 //! storyteller's flavour is appended to and never replaces (C.7).
 
+use std::fmt::Write as _;
+
 use crate::effects::TableEffect;
 use crate::envelope::{InputKind, PendingId, Sender};
 use crate::identity::{Correlation, SeatId};
@@ -56,17 +58,19 @@ pub(crate) fn applied_line(seat: SeatId, action: &ActionId, facts: &[ResultFact]
     if let Some((last, earlier)) = facts.split_last() {
         line.push_str(" (");
         for fact in earlier {
-            line.push_str(&format!(
+            let _ = write!(
+                line,
                 "{} {}, ",
                 separated_words(fact.label.as_str()),
                 fact.amount
-            ));
+            );
         }
-        line.push_str(&format!(
+        let _ = write!(
+            line,
             "{} {})",
             separated_words(last.label.as_str()),
             last.amount
-        ));
+        );
     }
     line.push('.');
     line

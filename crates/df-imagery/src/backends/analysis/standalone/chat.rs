@@ -445,10 +445,14 @@ fn question_body(
     let mut content = vec![json!({"type":"text","text":question.instruction})];
     for (label, jpeg) in pictures {
         content.push(json!({"type":"text","text":format!("Picture {label}:")}));
+        let mut url =
+            String::with_capacity("data:image/jpeg;base64,".len() + jpeg.len().div_ceil(3) * 4);
+        url.push_str("data:image/jpeg;base64,");
+        STANDARD.encode_string(&jpeg, &mut url);
         content.push(json!({
             "type": "image_url",
             "image_url": {
-                "url": format!("data:image/jpeg;base64,{}", STANDARD.encode(jpeg)),
+                "url": url,
                 "detail": "low",
             },
         }));

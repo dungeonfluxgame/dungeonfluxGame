@@ -150,13 +150,17 @@ impl Battle {
         if self.has_ended() {
             return Ok(false);
         }
-        let hand = self.resource(HAND_RESOURCE);
-        if !plays_a_hero(hand.as_ref()) {
+        let (plays, waiting) = {
+            let world = self.engine.state().world.borrow();
+            let hand = world.get_dynamic_resource(HAND_RESOURCE);
+            (plays_a_hero(hand), draw_waits(hand))
+        };
+        if !plays {
             let outcome = self.engine.tick();
             self.note_script_outcome("tick_failed", outcome)?;
             return Ok(true);
         }
-        if draw_waits(hand.as_ref()) {
+        if waiting {
             return Ok(false);
         }
         self.held_tick()
@@ -229,14 +233,24 @@ impl Battle {
 
     /// Forgets the phones' rolls once the tick they were for has run.
     fn clear_roll(&self) {
+        let has_fields = {
+            let world = self.engine.state().world.borrow();
+            world
+                .get_dynamic_resource(HAND_RESOURCE)
+                .and_then(Value::as_object)
+                .is_some_and(|hand| {
+                    hand.contains_key("rolled") || hand.contains_key("draw_waiting")
+                })
+        };
+        if !has_fields {
+            return;
+        }
         let Some(Value::Object(mut hand)) = self.resource(HAND_RESOURCE) else {
             return;
         };
-        let rolled = hand.remove("rolled").is_some();
-        let waited = hand.remove("draw_waiting").is_some();
-        if rolled || waited {
-            self.set_resource(HAND_RESOURCE, Value::Object(hand));
-        }
+        hand.remove("rolled");
+        hand.remove("draw_waiting");
+        self.set_resource(HAND_RESOURCE, Value::Object(hand));
     }
 
     /// Ticks until the active combatant changes or the battle ends.
@@ -345,8 +359,12 @@ impl Battle {
     }
 
     fn has_ended(&self) -> bool {
-        self.resource_field(STATE_RESOURCE, "phase")
-            .as_ref()
+        self.engine
+            .state()
+            .world
+            .borrow()
+            .get_dynamic_resource(STATE_RESOURCE)
+            .and_then(|state| state.get("phase"))
             .and_then(Value::as_str)
             == Some(ENDED_PHASE)
     }

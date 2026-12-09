@@ -151,12 +151,15 @@ pub fn set_client(name: &str) {
 /// The headers every request carries: the page's name, when it has one.
 fn request_headers() -> Result<Headers, NetError> {
     let headers = Headers::new().map_err(request_error("make the request headers"))?;
-    let name = CLIENT.with(|client| client.borrow().clone());
-    if !name.is_empty() {
-        headers
-            .set(CLIENT_HEADER, &name)
-            .map_err(request_error("name the page in the request"))?;
-    }
+    CLIENT.with(|client| {
+        let name = client.borrow();
+        if !name.is_empty() {
+            headers
+                .set(CLIENT_HEADER, &name)
+                .map_err(request_error("name the page in the request"))?;
+        }
+        Ok(())
+    })?;
     Ok(headers)
 }
 
@@ -282,31 +285,27 @@ pub async fn call<T: DeserializeOwned, K: ErrorTag>(call: Call<'_>) -> Result<T,
             cause: cause.clone(),
         });
     }
-    let (body, status_error) = match text(call).await {
-        Ok(body) => (body, None),
+    match text(call).await {
+        Ok(body) => serde_json::from_str::<HostReply<T, K>>(&body)
+            .map_err(|cause| CallError::Unreadable {
+                address: address.to_owned(),
+                cause: cause.to_string(),
+            })?
+            .into_result()
+            .map_err(CallError::Refused),
         Err(NetError::Status {
             address,
             status,
             body,
-        }) => (
-            body.clone(),
-            Some(NetError::Status {
+        }) => match serde_json::from_str::<HostReply<T, K>>(&body) {
+            Ok(reply) => reply.into_result().map_err(CallError::Refused),
+            Err(_) => Err(CallError::Net(NetError::Status {
                 address,
                 status,
                 body,
-            }),
-        ),
-        Err(error) => return Err(CallError::Net(error)),
-    };
-    match serde_json::from_str::<HostReply<T, K>>(&body) {
-        Ok(reply) => reply.into_result().map_err(CallError::Refused),
-        Err(cause) => Err(match status_error {
-            Some(error) => CallError::Net(error),
-            None => CallError::Unreadable {
-                address: address.to_owned(),
-                cause: cause.to_string(),
-            },
-        }),
+            })),
+        },
+        Err(error) => Err(CallError::Net(error)),
     }
 }
 

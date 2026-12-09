@@ -5,9 +5,7 @@ use sha2::Digest;
 use super::inspection_policy::{
     InspectionAssessment, InspectionVerdict, PhotoCheckCause, UnjudgedReason,
 };
-use super::{
-    analysis, dispatch, inspection_policy, ports::*, qualification, worker::NativeImageRuntime,
-};
+use super::{analysis, dispatch, ports::*, qualification, worker::NativeImageRuntime};
 use crate::backends::analysis::{InspectionInput, PreparedInspection};
 use crate::cost::{ImageCostProjection, UsageEvidence, UsageRevision};
 use crate::execution::*;

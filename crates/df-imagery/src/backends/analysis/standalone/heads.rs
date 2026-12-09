@@ -57,7 +57,13 @@ pub(super) fn request_body(
     let instruction = HEAD_INSTRUCTION
         .replace("{second}", &second)
         .replace("{people}", &people.join("; "));
-    let uri = |bytes: &[u8]| format!("data:image/jpeg;base64,{}", STANDARD.encode(bytes));
+    let uri = |bytes: &[u8]| {
+        let mut url =
+            String::with_capacity("data:image/jpeg;base64,".len() + bytes.len().div_ceil(3) * 4);
+        url.push_str("data:image/jpeg;base64,");
+        STANDARD.encode_string(bytes, &mut url);
+        url
+    };
     let mut content = vec![
         json!({"type": "text", "text": instruction}),
         json!({"type": "image_url", "image_url": {"url": uri(picture), "detail": "low"}}),

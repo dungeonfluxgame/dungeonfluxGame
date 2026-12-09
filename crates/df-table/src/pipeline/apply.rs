@@ -110,8 +110,7 @@ impl Staged {
 }
 
 /// The stamp a request is made under: the focus scene, its generation and the table's revision.
-fn stamp_of(table: &PipelineTable) -> Option<ResultStamp> {
-    let snapshot = table.facts().snapshot();
+fn stamp_of(snapshot: &crate::table_state::TableSnapshot) -> Option<ResultStamp> {
     let scene = snapshot.focus_scene()?;
     Some(ResultStamp {
         scene,
@@ -154,13 +153,17 @@ fn commit_staged(
         return Err(Decline::with_default_reason(code));
     }
     let scope = table.scope();
-    let stamp = stamp_of(table);
+    let snapshot =
+        (staged.slot.is_some() || !staged.requests.is_empty()).then(|| table.facts().snapshot());
+    let stamp = (!staged.requests.is_empty())
+        .then(|| snapshot.as_ref().and_then(stamp_of))
+        .flatten();
     let mut effects = staged.effects;
-    if let Some(slot) = staged.slot {
-        let snapshot = table.facts().snapshot();
-        if let Some(Running { home, .. }) = table.running(&snapshot) {
-            effects.push(TableEffect::ActiveSlotUpdated { home, slot });
-        }
+    if let Some(slot) = staged.slot
+        && let Some(snapshot) = snapshot.as_ref()
+        && let Some(Running { home, .. }) = table.running(snapshot)
+    {
+        effects.push(TableEffect::ActiveSlotUpdated { home, slot });
     }
     match table.apply_effects(turn.sender, &scope, turn.correlation, &effects) {
         Ok(ApplyOutcome::Applied(events)) => turn.on_commit.extend(events),

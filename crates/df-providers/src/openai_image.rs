@@ -334,11 +334,21 @@ fn build_edits_multipart(
     size: &str,
     images: &[OpenAiImageInput],
 ) -> Vec<u8> {
-    let mut body = Vec::new();
+    use std::io::Write as _;
+
+    let estimated_bytes = 512
+        + model.len()
+        + prompt.len()
+        + size.len()
+        + images
+            .iter()
+            .map(|image| image.bytes.len() + image.filename.len() + image.mime_type.len() + 192)
+            .sum::<usize>();
+    let mut body = Vec::with_capacity(estimated_bytes);
     let push_field = |buf: &mut Vec<u8>, name: &str, value: &str| {
-        buf.extend_from_slice(format!("--{MULTIPART_BOUNDARY}\r\n").as_bytes());
-        buf.extend_from_slice(
-            format!("Content-Disposition: form-data; name=\"{name}\"\r\n\r\n").as_bytes(),
+        let _ = write!(
+            buf,
+            "--{MULTIPART_BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n"
         );
         buf.extend_from_slice(value.as_bytes());
         buf.extend_from_slice(b"\r\n");
@@ -348,19 +358,23 @@ fn build_edits_multipart(
     push_field(&mut body, "size", size);
     push_field(&mut body, "output_format", "png");
     for image in images {
-        let safe_name = image.filename.replace(['"', '\r', '\n'], "_");
-        body.extend_from_slice(format!("--{MULTIPART_BOUNDARY}\r\n").as_bytes());
-        body.extend_from_slice(
-            format!(
-                "Content-Disposition: form-data; name=\"image[]\"; filename=\"{safe_name}\"\r\n"
-            )
-            .as_bytes(),
+        let _ = write!(
+            body,
+            "--{MULTIPART_BOUNDARY}\r\n\
+             Content-Disposition: form-data; name=\"image[]\"; filename=\""
         );
-        body.extend_from_slice(format!("Content-Type: {}\r\n\r\n", image.mime_type).as_bytes());
+        for byte in image.filename.bytes() {
+            body.push(if matches!(byte, b'"' | b'\r' | b'\n') {
+                b'_'
+            } else {
+                byte
+            });
+        }
+        let _ = write!(body, "\"\r\nContent-Type: {}\r\n\r\n", image.mime_type);
         body.extend_from_slice(&image.bytes);
         body.extend_from_slice(b"\r\n");
     }
-    body.extend_from_slice(format!("--{MULTIPART_BOUNDARY}--\r\n").as_bytes());
+    let _ = write!(body, "--{MULTIPART_BOUNDARY}--\r\n");
     body
 }
 
@@ -446,10 +460,8 @@ mod tests {
             let read = socket.read(&mut buf).await.unwrap();
             let req = String::from_utf8_lossy(&buf[..read]).into_owned();
             let reply = format!(
-                concat!(
-                    "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\n",
-                    "Content-Length: {}\r\nConnection: close\r\n\r\n{body}"
-                ),
+                "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             );
             socket.write_all(reply.as_bytes()).await.unwrap();

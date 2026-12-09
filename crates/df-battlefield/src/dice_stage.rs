@@ -97,6 +97,7 @@ pub struct DiceStage {
     level: String,
     log: VfxLogReport,
     log_sent_ms: f64,
+    points_scratch: Vec<Option<[f32; 2]>>,
 }
 
 impl DiceStage {
@@ -279,6 +280,7 @@ impl DiceStage {
             level: level.to_owned(),
             log: VfxLogReport::default(),
             log_sent_ms: 0.0,
+            points_scratch: Vec::new(),
         }
     }
 
@@ -372,12 +374,30 @@ impl DiceStage {
             size,
             css,
         } = *target;
-        let points = self.die_points(size, css, now_ms);
-        self.queue
-            .advance(now_ms, &|index| points.get(index).copied().flatten());
-        let points = self.die_points(size, css, now_ms);
+        fill_die_points(
+            self.queue.playing(),
+            size,
+            css,
+            now_ms,
+            &mut self.points_scratch,
+        );
+        self.queue.advance(now_ms, &|index| {
+            self.points_scratch.get(index).copied().flatten()
+        });
+        fill_die_points(
+            self.queue.playing(),
+            size,
+            css,
+            now_ms,
+            &mut self.points_scratch,
+        );
         if let Some(surround) = &mut self.surround {
-            surround.update(self.queue.playing(), now_ms, &points, &self.names);
+            surround.update(
+                self.queue.playing(),
+                now_ms,
+                &self.points_scratch,
+                &self.names,
+            );
         }
         // The tray runs on the play clock; the log keeps the page's.
         let mut logged = self.queue.take_log();
@@ -465,31 +485,6 @@ impl DiceStage {
         }
     }
 
-    /// Where each die of the playing roll is on the page, in CSS pixels.
-    fn die_points(&self, size: [u32; 2], css: [f32; 2], now_ms: f64) -> Vec<Option<[f32; 2]>> {
-        let Some(playing) = self.queue.playing() else {
-            return Vec::new();
-        };
-        let camera = tray_camera(playing, size, now_ms);
-        let track_ms = playing.times.track_ms(playing.elapsed_ms(now_ms));
-        playing
-            .roll
-            .dice
-            .iter()
-            .map(|die| {
-                let track = playing
-                    .roll
-                    .throw
-                    .as_ref()?
-                    .dice
-                    .get(*die.tracks.first()?)?;
-                let pose = pose_at(track, track_ms)?;
-                let [x, y] = project(&camera.view_projection, pose.position_m)?;
-                Some([(x + 1.0) * 0.5 * css[0], (1.0 - y) * 0.5 * css[1]])
-            })
-            .collect()
-    }
-
     /// Sends the tray's log lines at most every `LOG_EVERY_MS`; a report the host does not take
     /// is dropped, not retried.
     fn flush_log(&mut self, now_ms: f64) {
@@ -507,6 +502,33 @@ impl DiceStage {
             let _ = fetch::post_text(&address, &body).await;
         });
     }
+}
+
+/// Where each die of the playing roll is on the page, in CSS pixels, written into `out`.
+fn fill_die_points(
+    playing: Option<&Playing>,
+    size: [u32; 2],
+    css: [f32; 2],
+    now_ms: f64,
+    out: &mut Vec<Option<[f32; 2]>>,
+) {
+    out.clear();
+    let Some(playing) = playing else {
+        return;
+    };
+    let camera = tray_camera(playing, size, now_ms);
+    let track_ms = playing.times.track_ms(playing.elapsed_ms(now_ms));
+    out.extend(playing.roll.dice.iter().map(|die| {
+        let track = playing
+            .roll
+            .throw
+            .as_ref()?
+            .dice
+            .get(*die.tracks.first()?)?;
+        let pose = pose_at(track, track_ms)?;
+        let [x, y] = project(&camera.view_projection, pose.position_m)?;
+        Some([(x + 1.0) * 0.5 * css[0], (1.0 - y) * 0.5 * css[1]])
+    }));
 }
 
 struct TrayCamera {
@@ -653,19 +675,24 @@ fn tray_camera(playing: &Playing, size: [u32; 2], now_ms: f64) -> TrayCamera {
 fn kept_middle(playing: &Playing, now_ms: f64) -> Option<[f32; 3]> {
     let throw = playing.roll.throw.as_ref()?;
     let track_ms = playing.times.track_ms(playing.elapsed_ms(now_ms));
-    let points: Vec<[f32; 3]> = playing
-        .roll
-        .dice
-        .iter()
-        .filter(|die| die.kept)
-        .flat_map(|die| die.tracks.iter())
-        .filter_map(|index| pose_at(throw.dice.get(*index)?, track_ms))
-        .map(|pose| pose.position_m)
-        .collect();
-    let count = points.len() as f32;
-    (count > 0.0).then(|| {
-        std::array::from_fn(|axis| points.iter().map(|point| point[axis]).sum::<f32>() / count)
-    })
+    let mut sum = [0.0_f32; 3];
+    let mut count = 0_u32;
+    for die in playing.roll.dice.iter().filter(|die| die.kept) {
+        for &index in &die.tracks {
+            if let Some(pose) = throw
+                .dice
+                .get(index)
+                .and_then(|track| pose_at(track, track_ms))
+            {
+                sum[0] += pose.position_m[0];
+                sum[1] += pose.position_m[1];
+                sum[2] += pose.position_m[2];
+                count += 1;
+            }
+        }
+    }
+    let count = count as f32;
+    (count > 0.0).then(|| [sum[0] / count, sum[1] / count, sum[2] / count])
 }
 
 /// The page point (-1 to 1, y up) of tray point `point`; `None` behind the camera.
@@ -680,7 +707,11 @@ fn project(matrix: &Mat4, point: [f32; 3]) -> Option<[f32; 2]> {
     (w > f32::EPSILON).then(|| [row(0) / w, row(1) / w])
 }
 
-fn globals_bytes(camera: &TrayCamera, playing: &Playing, now_ms: f64) -> Vec<u8> {
+fn globals_bytes(
+    camera: &TrayCamera,
+    playing: &Playing,
+    now_ms: f64,
+) -> [u8; GLOBALS_BYTES as usize] {
     let elapsed_ms = playing.elapsed_ms(now_ms);
     let times = &playing.times;
     let arrived = (elapsed_ms / times.throw_ms.max(1.0)).clamp(0.0, 1.0);
@@ -694,27 +725,38 @@ fn globals_bytes(camera: &TrayCamera, playing: &Playing, now_ms: f64) -> Vec<u8>
         0.0
     };
     let seconds = ((now_ms / 1000.0) % 3600.0) as f32;
-    let mut floats = camera.view_projection.to_vec();
-    floats.extend([camera.eye[0], camera.eye[1], camera.eye[2], seconds]);
-    floats.extend([
+    let tail = [
+        camera.eye[0],
+        camera.eye[1],
+        camera.eye[2],
+        seconds,
         darkness,
         times.breath_share(elapsed_ms) * (1.0 - gone),
         flash,
         0.0,
-    ]);
-    float_bytes(&floats)
+    ];
+    let mut bytes = [0_u8; GLOBALS_BYTES as usize];
+    for (index, value) in camera.view_projection.iter().chain(&tail).enumerate() {
+        let at = index * 4;
+        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    bytes
 }
 
 /// Each thrown die's place, turn and look at `now_ms`, by track.
-fn dice_bytes(playing: &Playing, sides: &BTreeMap<String, Side>, now_ms: f64) -> Vec<u8> {
+fn dice_bytes(
+    playing: &Playing,
+    sides: &BTreeMap<String, Side>,
+    now_ms: f64,
+) -> [u8; DIE_FLOATS * 4 * MOST_DICE] {
     let roll = &playing.roll;
     let times = &playing.times;
     let elapsed_ms = playing.elapsed_ms(now_ms);
     let track_ms = times.track_ms(elapsed_ms);
     let since = |from_ms: f32, over_ms: f32| ((elapsed_ms - from_ms) / over_ms).clamp(0.0, 1.0);
-    let mut floats = vec![0.0_f32; DIE_FLOATS * MOST_DICE];
+    let mut bytes = [0_u8; DIE_FLOATS * 4 * MOST_DICE];
     let Some(throw) = &roll.throw else {
-        return float_bytes(&floats);
+        return bytes;
     };
     for die in &roll.dice {
         let roller = die.roller.as_ref().or(roll.roller.as_ref());
@@ -767,14 +809,18 @@ fn dice_bytes(playing: &Playing, sides: &BTreeMap<String, Side>, now_ms: f64) ->
                 continue;
             };
             let model = mul(&translate(pose.position_m), &quat_to_mat4(pose.rotation));
-            let at = track_index * DIE_FLOATS;
-            floats[at..at + 16].copy_from_slice(&model);
-            floats[at + 16..at + 20].copy_from_slice(&[body[0], body[1], body[2], presence]);
-            floats[at + 20..at + 24].copy_from_slice(&[ink[0], ink[1], ink[2], glow]);
-            floats[at + 24..at + 28].copy_from_slice(&[gold, cracks, 0.0, 0.0]);
+            let base = track_index * DIE_FLOATS * 4;
+            let extras = [
+                body[0], body[1], body[2], presence, ink[0], ink[1], ink[2], glow, gold, cracks,
+                0.0, 0.0,
+            ];
+            for (index, value) in model.iter().chain(&extras).enumerate() {
+                let at = base + index * 4;
+                bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            }
         }
     }
-    float_bytes(&floats)
+    bytes
 }
 
 fn float_bytes(floats: &[f32]) -> Vec<u8> {

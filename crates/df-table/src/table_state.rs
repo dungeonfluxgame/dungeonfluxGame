@@ -424,6 +424,19 @@ impl TableState {
         self.facts.focus
     }
 
+    pub(crate) fn revision(&self) -> SessionRevision {
+        self.facts.revision
+    }
+
+    pub(crate) fn focus_machine_id(&self) -> Option<&crate::identity::MachineId> {
+        self.facts
+            .focus
+            .and_then(|scene| self.facts.scenes.get(&scene))
+            .and_then(SceneRecord::active)
+            .or(self.facts.table_machine.as_ref())
+            .map(ActiveMachine::machine)
+    }
+
     /// The beat last played through in the active scene.
     pub fn active_beat(&self) -> Option<&BeatName> {
         self.facts
@@ -480,7 +493,13 @@ impl TableState {
         let mut next = (*self.facts).clone();
         let mut events = Vec::with_capacity(effects.len());
         for effect in effects {
-            let scenes_before = Arc::clone(&next.scenes);
+            let scenes_before = matches!(
+                effect,
+                TableEffect::SeatLeft { .. }
+                    | TableEffect::SeatMoved { .. }
+                    | TableEffect::SceneEntered { .. }
+            )
+            .then(|| Arc::clone(&next.scenes));
             next.apply_one(effect, correlation.revision)
                 .map_err(|cause| EffectError {
                     effect: effect.kind(),
@@ -491,17 +510,21 @@ impl TableState {
                 correlation,
                 effect: effect.kind(),
             });
-            for (scene, record) in scenes_before.iter() {
-                let kept = next.scenes.get(scene).map(SceneRecord::generation);
-                if kept != Some(record.generation()) {
-                    events.push(TableEvent::TableState(TableStateEvent::SceneClosed {
-                        scope: scope.clone(),
-                        correlation,
-                        scene: *scene,
-                        generation: record.generation().get(),
-                        machine: record.active_machine().cloned(),
-                        stack_depth: record.hand_off_stack().len(),
-                    }));
+            if let Some(scenes_before) = scenes_before
+                && !Arc::ptr_eq(&scenes_before, &next.scenes)
+            {
+                for (scene, record) in scenes_before.iter() {
+                    let kept = next.scenes.get(scene).map(SceneRecord::generation);
+                    if kept != Some(record.generation()) {
+                        events.push(TableEvent::TableState(TableStateEvent::SceneClosed {
+                            scope: scope.clone(),
+                            correlation,
+                            scene: *scene,
+                            generation: record.generation().get(),
+                            machine: record.active_machine().cloned(),
+                            stack_depth: record.hand_off_stack().len(),
+                        }));
+                    }
                 }
             }
         }

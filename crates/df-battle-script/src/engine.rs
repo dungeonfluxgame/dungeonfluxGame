@@ -63,6 +63,8 @@ pub(crate) struct Engine {
     runtime: LuaRuntime,
     state: Rc<HostState>,
     internals: Table,
+    /// Cached `internals.tick` handle so each tick avoids a Lua table lookup.
+    tick_fn: Function,
     /// Passed to the loader's `tick`, which hands it each `tactics.choose` answer.
     note_decision: Function,
     root: PathBuf,
@@ -98,12 +100,16 @@ impl Engine {
             .map_err(|error| script_message(&error))?;
         let internals =
             install_globals(&runtime, root, &state).map_err(|error| script_message(&error))?;
+        let tick_fn: Function = internals
+            .get("tick")
+            .map_err(|error| script_message(&error))?;
         let note_decision =
             decision_note(&runtime, &state).map_err(|error| script_message(&error))?;
         let engine = Self {
             runtime,
             state,
             internals,
+            tick_fn,
             note_decision,
             root: root.to_path_buf(),
             seed,
@@ -136,7 +142,9 @@ impl Engine {
 
     /// One `turns.tick()`.
     pub(crate) fn tick(&self) -> Result<(), String> {
-        self.call_internal("tick", self.note_decision.clone())
+        self.runtime
+            .call(&self.tick_fn, self.note_decision.clone())
+            .map_err(|error| script_message(&error))
     }
 
     /// The world, dice, draws and feed as they are now.
@@ -296,9 +304,12 @@ fn install_globals(
 /// kept with its functions left out; one that cannot be read at all is kept as the reason.
 fn decision_note(runtime: &LuaRuntime, state: &Rc<HostState>) -> mlua::Result<Function> {
     let state = Rc::clone(state);
-    runtime
-        .lua()
-        .create_function(move |lua, (combatant, action): (String, mlua::Value)| {
+    runtime.lua().create_function(
+        move |lua, (combatant, action): (mlua::String, mlua::Value)| {
+            if !state.tape.borrow().is_active() {
+                return Ok(());
+            }
+            let combatant = combatant.to_string_lossy();
             let options = DeserializeOptions::new()
                 .deny_unsupported_types(false)
                 .deny_recursive_tables(false);
@@ -309,7 +320,8 @@ fn decision_note(runtime: &LuaRuntime, state: &Rc<HostState>) -> mlua::Result<Fu
                 });
             state.tape.borrow_mut().note_decision(combatant, action);
             Ok(())
-        })
+        },
+    )
 }
 
 /// Lua's own text for a script error, without mlua's wrapping.

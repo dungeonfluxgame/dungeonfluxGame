@@ -360,7 +360,7 @@ pub(super) fn resolve_d20(
             .ok_or(RollError::MissingDraw {
                 sides: DieSize::D20.sides(),
             })?;
-    let mut modifiers = Vec::with_capacity(2);
+    let mut modifiers = Vec::with_capacity(3);
     if let Some(ability) = test_ability(request.test) {
         modifiers.push(Modifier {
             label: ModifierLabel::ability(ability),
@@ -399,16 +399,15 @@ pub(super) fn resolve_d20(
 /// with Advantage or minus 5 with Disadvantage (page 186).
 pub(super) fn resolve_passive(request: &PassivePerceptionRequest) -> Result<RollResult, RollError> {
     validate_modifiers(request.ability_modifier, request.proficiency)?;
-    let mut modifiers = vec![
-        Modifier {
-            label: ModifierLabel::Base,
-            value: PASSIVE_BASE,
-        },
-        Modifier {
-            label: ModifierLabel::Wisdom,
-            value: i16::from(request.ability_modifier),
-        },
-    ];
+    let mut modifiers = Vec::with_capacity(4);
+    modifiers.push(Modifier {
+        label: ModifierLabel::Base,
+        value: PASSIVE_BASE,
+    });
+    modifiers.push(Modifier {
+        label: ModifierLabel::Wisdom,
+        value: i16::from(request.ability_modifier),
+    });
     modifiers.extend(proficiency_modifier(request.proficiency));
     match request.mode {
         RollMode::Normal => {}

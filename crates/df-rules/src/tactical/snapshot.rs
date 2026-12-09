@@ -156,9 +156,8 @@ impl Battle {
                     && !in_transit
                     && actor
                         .spec
-                        .space_cells(actor.cell())
-                        .iter()
-                        .any(|cell| map.is_blocked(*cell) || !living_actor_cells.insert(*cell)))
+                        .space_cells_iter(actor.cell())
+                        .any(|cell| map.is_blocked(cell) || !living_actor_cells.insert(cell)))
                 || actor.budget.movement_spent_ft > 240
                 || (actor.budget.dash && !actor.budget.action_used)
                 || (actor.budget.dodging && !actor.budget.action_used)

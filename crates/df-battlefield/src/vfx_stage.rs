@@ -176,6 +176,10 @@ pub struct VfxStage {
     play_clock: (f64, f64),
     /// The page's and the stage clock's readings this frame (`set_stage_clock`).
     stage_clock: (f64, f64),
+    sprite_now: Vec<SpriteVertex>,
+    sprite_before: Vec<[f32; 3]>,
+    sprite_prev: Vec<SpriteVertex>,
+    upload_bytes: Vec<u8>,
 }
 
 /// The clock an entry for the effect log was timed on: the log keeps the page's.
@@ -276,6 +280,10 @@ impl VfxStage {
             log_sent_ms: 0.0,
             play_clock: (0.0, 0.0),
             stage_clock: (0.0, 0.0),
+            sprite_now: Vec::new(),
+            sprite_before: Vec::new(),
+            sprite_prev: Vec::new(),
+            upload_bytes: Vec::new(),
         }
     }
 
@@ -565,7 +573,9 @@ impl VfxStage {
             })
             .collect();
         let stepped = self.footsteps.follow(&walkers, now_ms);
-        self.record(stepped, LogClock::Stage);
+        if !stepped.is_empty() {
+            self.record(stepped, LogClock::Stage);
+        }
         let mut kept = Vec::with_capacity(figures.len());
         for figure in figures {
             let Some((layer, art)) = self.art_layer(figure.id, figure.kind, figure.size) else {
@@ -604,6 +614,9 @@ impl VfxStage {
     /// The looks on `figure`, each once, in a fixed order, with the family the library gives
     /// its condition (a dying figure's heartbeat in `DYING_FAMILY`); none on the dead.
     fn statuses(&self, figure: &FigureState<'_>) -> Vec<(Status, u32)> {
+        if figure.conditions.is_empty() && figure.pose != Pose::Down {
+            return Vec::new();
+        }
         let Some(manifest) = self.library.as_ref().filter(|_| figure.pose != Pose::Dead) else {
             return Vec::new();
         };
@@ -652,28 +665,49 @@ impl VfxStage {
         self.last_frame_ms = Some(now_ms);
         let frame = self.play.build(now_ms, before_ms);
         let played = self.play.take_log();
-        let played = self.on_page_clock(played, LogClock::Stage);
-        self.log.entries.extend(played);
-        let (sprites, sprites_before) = self.sprite_vertices(self.eye);
+        if !played.is_empty() {
+            let played = self.on_page_clock(played, LogClock::Stage);
+            self.log.entries.extend(played);
+        }
+        self.fill_sprite_vertices(self.eye);
         let mut quads = frame.quads;
         self.dress_figures(&mut quads);
         self.dust(&mut quads, now_ms);
         self.footsteps
             .draw(&mut quads, self.family(FOOTSTEP_FAMILY), now_ms);
-        if sprites.is_empty() && frame.missiles.is_empty() && quads.is_empty() {
+        if self.sprite_now.is_empty() && frame.missiles.is_empty() && quads.is_empty() {
             return;
         }
-        let sprite_buffers = upload(device, "battlefield sprites", &sprites).zip(upload(
+        let sprite_buffers = upload(
+            device,
+            "battlefield sprites",
+            &self.sprite_now,
+            &mut self.upload_bytes,
+        )
+        .zip(upload(
             device,
             "battlefield sprites before",
-            &sprites_before,
+            &self.sprite_before,
+            &mut self.upload_bytes,
         ));
-        let missile_buffers = upload(device, "battlefield missiles", &frame.missiles).zip(upload(
+        let missile_buffers = upload(
+            device,
+            "battlefield missiles",
+            &frame.missiles,
+            &mut self.upload_bytes,
+        )
+        .zip(upload(
             device,
             "battlefield missiles before",
             &frame.missiles_before,
+            &mut self.upload_bytes,
         ));
-        let piece_buffer = upload(device, "battlefield effects", &quads);
+        let piece_buffer = upload(
+            device,
+            "battlefield effects",
+            &quads,
+            &mut self.upload_bytes,
+        );
         let attachment = |view| {
             Some(wgpu::RenderPassColorAttachment {
                 view,
@@ -719,41 +753,43 @@ impl VfxStage {
         }
     }
 
-    /// Each sprite seen from `eye`, and each of its vertices where it stood on the last frame.
-    fn sprite_vertices(&mut self, eye: [f32; 3]) -> (Vec<SpriteVertex>, Vec<[f32; 3]>) {
+    /// Each sprite seen from `eye`, and each of its vertices where it stood on the last frame,
+    /// written into `self.sprite_now` and `self.sprite_before`.
+    fn fill_sprite_vertices(&mut self, eye: [f32; 3]) {
         let aspect = self
             .library
             .as_ref()
             .map_or(1.0, |manifest| manifest.sprites.aspect());
-        let mut now = Vec::new();
-        let mut before = Vec::new();
-        let mut stood = BTreeMap::new();
+        self.sprite_now.clear();
+        self.sprite_before.clear();
+        let mut old_stood = std::mem::take(&mut self.stood);
         for figure in self.figures.iter().filter(|figure| !figure.modelled) {
-            add_sprite(&mut now, &figure.sprite, eye, aspect);
+            add_sprite(&mut self.sprite_now, &figure.sprite, eye, aspect);
             let here = Stood {
                 base: figure.sprite.base,
                 heading: figure.sprite.heading,
                 eye,
                 bob_ms: figure.sprite.bob_ms,
             };
-            let then = self.stood.get(&figure.id).copied().unwrap_or(here);
-            let mut previous = Vec::new();
+            let (key, then) = match old_stood.remove_entry(&figure.id) {
+                Some((key, then)) => (key, then),
+                None => (figure.id.clone(), here),
+            };
+            self.sprite_prev.clear();
             let sprite_then = Sprite {
                 base: then.base,
                 heading: then.heading,
                 bob_ms: then.bob_ms,
                 ..figure.sprite
             };
-            add_sprite(&mut previous, &sprite_then, then.eye, aspect);
-            before.extend(
-                previous
+            add_sprite(&mut self.sprite_prev, &sprite_then, then.eye, aspect);
+            self.sprite_before.extend(
+                self.sprite_prev
                     .iter()
                     .map(|vertex| [vertex[0], vertex[1], vertex[2]]),
             );
-            stood.insert(figure.id.clone(), here);
+            self.stood.insert(key, here);
         }
-        self.stood = stood;
-        (now, before)
     }
 
     /// Each figure's contact shadow and every figure's looks.
@@ -827,15 +863,19 @@ impl VfxStage {
             ((now_ms / 1000.0) % 3600.0) as f32,
         ];
         let size = [camera.width as f32, camera.height as f32, 0.0, 0.0];
-        let mut bytes: Vec<u8> = camera
-            .view_projection()
+        let view_projection = camera.view_projection();
+        let mut bytes = [0_u8; STAGE_BYTES as usize];
+        for (index, value) in view_projection
             .iter()
             .chain(previous)
             .chain(&eye)
             .chain(&size)
-            .flat_map(|value| value.to_le_bytes())
-            .collect();
-        bytes.extend_from_slice(&self.family_table);
+            .enumerate()
+        {
+            let at = index * 4;
+            bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        bytes[160..160 + self.family_table.len()].copy_from_slice(&self.family_table);
         queue.write_buffer(&self.uniform, 0, &bytes);
     }
 
@@ -1142,18 +1182,21 @@ fn upload<const N: usize>(
     device: &wgpu::Device,
     label: &str,
     vertices: &[[f32; N]],
+    scratch: &mut Vec<u8>,
 ) -> Option<(wgpu::Buffer, u32)> {
     if vertices.is_empty() {
         return None;
     }
-    let bytes: Vec<u8> = vertices
-        .iter()
-        .flatten()
-        .flat_map(|value| value.to_le_bytes())
-        .collect();
+    scratch.clear();
+    scratch.extend(
+        vertices
+            .iter()
+            .flatten()
+            .flat_map(|value| value.to_le_bytes()),
+    );
     let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some(label),
-        contents: &bytes,
+        contents: scratch,
         usage: wgpu::BufferUsages::VERTEX,
     });
     Some((buffer, vertices.len() as u32))

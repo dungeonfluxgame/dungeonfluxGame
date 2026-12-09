@@ -203,13 +203,13 @@ impl CreatureKind {
 impl CombatantSpec {
     /// The cell is the north-west corner of the source creature's space (SRD p. 14).
     pub fn space_cells(&self, origin: Cell) -> Vec<Cell> {
+        self.space_cells_iter(origin).collect()
+    }
+    pub(crate) fn space_cells_iter(&self, origin: Cell) -> impl Iterator<Item = Cell> {
         let width = self.space_width_cells();
-        (0..width)
-            .flat_map(|x| {
-                (0..width)
-                    .map(move |y| Cell(origin.0.saturating_add(x), origin.1.saturating_add(y)))
-            })
-            .collect()
+        (0..width).flat_map(move |x| {
+            (0..width).map(move |y| Cell(origin.0.saturating_add(x), origin.1.saturating_add(y)))
+        })
     }
     fn space_width_cells(&self) -> u16 {
         match self.size {
@@ -971,12 +971,13 @@ impl Battle {
         "identical-monster-groups"
     }
     pub(crate) fn overlaps(&self, actor: &Combatant, origin: Cell, other: &Combatant) -> bool {
-        let space = actor.spec.space_cells(origin);
-        other
-            .spec
-            .space_cells(other.cell())
-            .iter()
-            .any(|cell| space.contains(cell))
+        let actor_span = actor.spec.space_width_cells() - 1;
+        let other_span = other.spec.space_width_cells() - 1;
+        let other_origin = other.cell();
+        origin.0 <= other_origin.0.saturating_add(other_span)
+            && other_origin.0 <= origin.0.saturating_add(actor_span)
+            && origin.1 <= other_origin.1.saturating_add(other_span)
+            && other_origin.1 <= origin.1.saturating_add(actor_span)
     }
     pub fn initiative_order(&self) -> &[u32] {
         &self.order
@@ -1097,22 +1098,20 @@ impl Battle {
             .is_ok_and(|cover| cover != super::Cover::Total)
     }
     pub(crate) fn can_see_actor(&self, observer: &Combatant, target: &Combatant) -> bool {
-        observer
-            .spec
-            .space_cells(observer.cell())
-            .iter()
-            .any(|from| {
-                target
-                    .spec
-                    .space_cells(target.cell())
-                    .iter()
-                    .any(|to| self.can_see(*from, *to))
-            })
-            && (self.map.lighting() != super::Lighting::Darkness
-                || observer
-                    .spec
-                    .darkvision_ft()
-                    .is_some_and(|range| target.distance_to(observer) <= u32::from(range)))
+        if self.map.lighting() == super::Lighting::Darkness
+            && !observer
+                .spec
+                .darkvision_ft()
+                .is_some_and(|range| target.distance_to(observer) <= u32::from(range))
+        {
+            return false;
+        }
+        observer.spec.space_cells_iter(observer.cell()).any(|from| {
+            target
+                .spec
+                .space_cells_iter(target.cell())
+                .any(|to| self.can_see(from, to))
+        })
     }
     pub(crate) fn step_cost(
         &self,
@@ -1120,19 +1119,25 @@ impl Battle {
         from: Cell,
         to: Cell,
     ) -> Result<u16, RuleError> {
-        let from_space = actor.spec.space_cells(from);
-        let to_space = actor.spec.space_cells(to);
-        if to_space.iter().any(|cell| !self.map.contains(*cell)) {
+        if actor
+            .spec
+            .space_cells_iter(to)
+            .any(|cell| !self.map.contains(cell))
+        {
             return Err(RuleError::OutOfBounds);
         }
-        if from_space
-            .iter()
-            .zip(&to_space)
-            .any(|(from, to)| !self.map.step_clear(*from, *to))
+        if actor
+            .spec
+            .space_cells_iter(from)
+            .zip(actor.spec.space_cells_iter(to))
+            .any(|(from_cell, to_cell)| !self.map.step_clear(from_cell, to_cell))
         {
             return Err(RuleError::Blocked);
         }
-        let mut difficult = to_space.iter().any(|cell| self.map.is_difficult(*cell));
+        let mut difficult = actor
+            .spec
+            .space_cells_iter(to)
+            .any(|cell| self.map.is_difficult(cell));
         for other in &self.actors {
             if other.id() != actor.id() && self.overlaps(actor, to, other) && !other.health.dead {
                 let size_rank = |size| -> u8 {

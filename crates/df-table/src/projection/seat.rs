@@ -30,7 +30,7 @@ use crate::projection::record::ProjectionWork;
 use crate::projection::status::ProjectionStatus;
 use crate::projection::text::NonEmptyText;
 use crate::projection::{Attachments, ProjectionError, overview, status_of};
-use crate::table_state::TableSnapshot;
+use crate::table_state::{CastEntry, TableSnapshot};
 
 /// The lines of a phone's story: at least one, so a phone never has an empty page (H.15).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -167,27 +167,28 @@ pub(super) struct SeatBuild {
 }
 
 /// The seat's hero name, or "Seat N" while it has none (a seat in creation).
-fn hero_of(snapshot: &TableSnapshot, seat: SeatId) -> NonEmptyText {
-    match snapshot.hero_of(seat) {
+fn hero_of(hero: Option<&CastEntry>, seat: SeatId) -> NonEmptyText {
+    match hero {
         Some(hero) => NonEmptyText::or_fallback(hero.name().as_str()),
         None => NonEmptyText::or_fallback(&format!("Seat {seat}")),
     }
 }
 
 /// The lines of one story entry in reading order: the structured readout first, then the words.
-fn entry_lines(entry: &StoryEntry) -> Vec<NonEmptyText> {
+fn entry_lines(entry: &StoryEntry) -> (NonEmptyText, Option<NonEmptyText>) {
     let line = &entry.line;
-    let mut lines = vec![line.readout.clone()];
-    if let Some(narration) = &line.narration
-        && let Ok(words) = NonEmptyText::new(narration.expose())
-    {
-        let said = match &line.speaker {
-            Some(speaker) => format!("{}: {}", speaker.as_str(), words.as_str()),
-            None => words.as_str().to_owned(),
-        };
-        lines.push(NonEmptyText::or_fallback(&said));
-    }
-    lines
+    let first = line.readout.clone();
+    let second = line
+        .narration
+        .as_ref()
+        .and_then(|narration| NonEmptyText::new(narration.expose()).ok())
+        .map(|words| match &line.speaker {
+            Some(speaker) => {
+                NonEmptyText::or_fallback(&format!("{}: {}", speaker.as_str(), words.as_str()))
+            }
+            None => words,
+        });
+    (first, second)
 }
 
 /// What the story window held.
@@ -216,7 +217,7 @@ fn story_window(
         .iter()
         .rev()
         .peekable();
-    let mut chunks: Vec<Vec<NonEmptyText>> = Vec::new();
+    let mut chunks: Vec<(NonEmptyText, Option<NonEmptyText>)> = Vec::with_capacity(line_limit);
     let mut window = StoryWindow {
         lines: Vec::new(),
         newest_evidence: None,
@@ -241,10 +242,11 @@ fn story_window(
             break;
         };
         work.story_entries_visited += 1;
-        let lines = entry_lines(entry);
-        let bytes: usize = lines.iter().map(|line| line.as_str().len()).sum();
-        let fits = lines_taken + lines.len() <= line_limit
-            && bytes_taken + bytes <= NARRATION_BUDGET_BYTES;
+        let (first, second) = entry_lines(entry);
+        let line_count = 1 + usize::from(second.is_some());
+        let bytes = first.as_str().len() + second.as_ref().map_or(0, |line| line.as_str().len());
+        let fits =
+            lines_taken + line_count <= line_limit && bytes_taken + bytes <= NARRATION_BUDGET_BYTES;
         if !chunks.is_empty() && !fits {
             break;
         }
@@ -252,17 +254,24 @@ fn story_window(
             window.newest_evidence = entry.line.evidence;
             window.newest_readout = Some(entry.line.readout.clone());
         }
-        lines_taken += lines.len();
+        lines_taken += line_count;
         bytes_taken += bytes;
         window.entries_shown += 1;
-        chunks.push(lines);
+        chunks.push((first, second));
         if from_public {
             public.next();
         } else {
             private.next();
         }
     }
-    window.lines = chunks.into_iter().rev().flatten().collect();
+    let mut lines = Vec::with_capacity(lines_taken);
+    for (first, second) in chunks.into_iter().rev() {
+        lines.push(first);
+        if let Some(second) = second {
+            lines.push(second);
+        }
+    }
+    window.lines = lines;
     window
 }
 
@@ -294,6 +303,9 @@ fn note_of(
     }
     let shown = texts.len();
     let older = facts.len().saturating_sub(shown + blanks);
+    if texts.is_empty() {
+        return (None, 0, older);
+    }
     texts.reverse();
     let note = NonEmptyText::new(&texts.join("\n"))
         .ok()
@@ -302,8 +314,8 @@ fn note_of(
 }
 
 /// The overlay of a hero the party cannot see and that stands somewhere: its own seat's alone.
-fn overlay_of(snapshot: &TableSnapshot, seat: SeatId) -> Option<PositionOverlay> {
-    let hero = snapshot.hero_of(seat)?;
+fn overlay_of(hero: Option<&CastEntry>) -> Option<PositionOverlay> {
+    let hero = hero?;
     hero.visibility().chip()?;
     let placement = hero.placement()?;
     Some(PositionOverlay {
@@ -315,11 +327,9 @@ fn overlay_of(snapshot: &TableSnapshot, seat: SeatId) -> Option<PositionOverlay>
 /// The offers and the three lists the phone draws from them. A decline's alternatives follow as
 /// offers with ids `alternative-N`.
 fn offers_of(attachments: &Attachments, seat: SeatId, alternatives: &[String]) -> Vec<OfferView> {
-    let mut offers: Vec<OfferView> = attachments
-        .seat_offers(seat)
-        .iter()
-        .map(OfferView::from)
-        .collect();
+    let seat_offers = attachments.seat_offers(seat);
+    let mut offers: Vec<OfferView> = Vec::with_capacity(seat_offers.len() + alternatives.len());
+    offers.extend(seat_offers.iter().map(OfferView::from));
     for (index, label) in alternatives.iter().enumerate() {
         let Ok(offer_id) = OfferId::new(&format!("alternative-{}", index + 1)) else {
             continue;
@@ -349,7 +359,7 @@ fn choice_of(offer: &OfferView) -> ChoiceView {
 /// the unavailable ones with their reasons.
 fn lists_of(offers: &[OfferView]) -> (Vec<ChoiceView>, Vec<GroupView>, Vec<UnavailableView>) {
     let mut suggested = Vec::new();
-    let mut groups: BTreeMap<&str, Vec<ChoiceView>> = BTreeMap::new();
+    let mut groups: BTreeMap<&str, (&NonEmptyText, Vec<ChoiceView>)> = BTreeMap::new();
     let mut unavailable = Vec::new();
     for offer in offers {
         match (&offer.unavailable_reason, &offer.group) {
@@ -359,15 +369,16 @@ fn lists_of(offers: &[OfferView]) -> (Vec<ChoiceView>, Vec<GroupView>, Vec<Unava
             }),
             (None, Some(group)) => groups
                 .entry(group.as_str())
-                .or_default()
+                .or_insert_with(|| (group, Vec::new()))
+                .1
                 .push(choice_of(offer)),
             (None, None) => suggested.push(choice_of(offer)),
         }
     }
     let groups = groups
-        .into_iter()
+        .into_values()
         .map(|(name, choices)| GroupView {
-            name: NonEmptyText::or_fallback(name),
+            name: name.clone(),
             choices,
         })
         .collect();
@@ -409,9 +420,10 @@ pub(super) fn build(
         .or(window.newest_readout)
         .unwrap_or_else(|| overview(snapshot, attachments));
     let newest_line_length = LengthClass::of_length(narration.newest().length_in_chars());
+    let hero = snapshot.hero_of(seat);
     Ok(SeatBuild {
         view: SeatView {
-            hero: hero_of(snapshot, seat),
+            hero: hero_of(hero, seat),
             status: status_of(snapshot, attachments),
             narration,
             suggested,
@@ -420,7 +432,7 @@ pub(super) fn build(
             note,
         },
         offers,
-        overlay: overlay_of(snapshot, seat),
+        overlay: overlay_of(hero),
         readout,
         facts_shown,
         older_story_entries: total_entries.saturating_sub(window.entries_shown),

@@ -213,6 +213,7 @@ pub struct ModelStage {
     locals: Vec<Transform>,
     worlds: Vec<Mat4>,
     joints: Vec<[f32; 16]>,
+    joint_bytes: Vec<u8>,
 }
 
 impl ModelStage {
@@ -389,6 +390,7 @@ impl ModelStage {
             locals: Vec::new(),
             worlds: Vec::new(),
             joints: Vec::new(),
+            joint_bytes: Vec::new(),
         }
     }
 
@@ -780,7 +782,7 @@ impl ModelStage {
             self.aa_logged = Some(mode);
             self.log.push(mode.log_entry(now_ms));
         }
-        let mut drawn = BTreeMap::new();
+        let mut old_drawn = std::mem::take(&mut self.drawn);
         for figure in figures {
             let Some(name) = shared.manifest.character_for_art(figure.art) else {
                 continue;
@@ -788,10 +790,13 @@ impl ModelStage {
             let Some(Slot::Ready(character)) = self.characters.get(name) else {
                 continue;
             };
-            let animator = self
-                .animators
-                .entry(figure.id.to_owned())
-                .or_insert_with(|| Animator::new(&shared.manifest, now_ms));
+            let animator = if let Some(animator) = self.animators.get_mut(figure.id) {
+                animator
+            } else {
+                self.animators
+                    .entry(figure.id.to_owned())
+                    .or_insert_with(|| Animator::new(&shared.manifest, now_ms))
+            };
             let input = FigureInput {
                 pose: figure.pose,
                 moving: figure.moving,
@@ -832,62 +837,94 @@ impl ModelStage {
             );
             if let Some(anchors) = body_anchors(&character.profile, &self.worlds, &placed) {
                 let crown = character.footing.crown * character.scale;
-                self.plates
-                    .insert(figure.id.to_owned(), label_over_head(anchors.head, crown));
-                self.anchors.insert(figure.id.to_owned(), anchors);
+                let plate = label_over_head(anchors.head, crown);
+                if let Some(slot) = self.plates.get_mut(figure.id) {
+                    *slot = plate;
+                } else {
+                    self.plates.insert(figure.id.to_owned(), plate);
+                }
+                if let Some(slot) = self.anchors.get_mut(figure.id) {
+                    *slot = anchors;
+                } else {
+                    self.anchors.insert(figure.id.to_owned(), anchors);
+                }
             }
-            let mut state = match self.drawn.remove(figure.id) {
-                Some(state) if state.character == name => state,
-                _ => self.new_drawn(device, name, self.joints.len()),
+            let (key, mut state) = match old_drawn.remove_entry(figure.id) {
+                Some((key, state)) if state.character == name => (key, state),
+                Some((key, _)) => (key, self.new_drawn(device, name, self.joints.len())),
+                None => (
+                    figure.id.to_owned(),
+                    self.new_drawn(device, name, self.joints.len()),
+                ),
             };
-            let (before, joints_before) = state
-                .previous
-                .take()
-                .unwrap_or_else(|| (placed, self.joints.clone()));
+            let (before, joints_before) = match &state.previous {
+                Some((before, joints_before)) => (*before, joints_before.as_slice()),
+                None => (placed, self.joints.as_slice()),
+            };
             let look = &figure.look;
             let factor = character.base_colour_factor;
             let tint: [f32; 3] =
                 std::array::from_fn(|channel| look.tint[channel] * factor[channel]);
             let footing = &character.footing;
-            let floats: Vec<f32> = placed
-                .0
-                .iter()
-                .chain(&before.0)
-                .copied()
-                .chain(tint)
-                .chain([look.flash])
-                .chain(look.flash_colour)
-                .chain([
-                    look.grey,
-                    look.fade,
-                    self.joints.len() as f32,
-                    look.shimmer,
-                    0.0,
-                ])
-                .chain(footing.feet)
-                .chain([1.0 / footing.height.max(1e-3)])
-                .chain(look.rim)
-                .chain([1.0])
-                .chain(look.body.into_iter().flatten())
-                .collect();
-            queue.write_buffer(&state.uniform, 0, &bytes(&floats));
-            let joint_bytes: Vec<u8> = self
-                .joints
-                .iter()
-                .chain(&joints_before)
-                .flatten()
-                .flat_map(|value| value.to_le_bytes())
-                .collect();
-            queue.write_buffer(&state.joints, 0, &joint_bytes);
-            state.previous = Some((placed, self.joints.clone()));
+            let mut uniform_bytes = [0_u8; FIGURE_BYTES as usize];
+            let mut offset = 0;
+            let mut push = |values: &[f32]| {
+                for value in values {
+                    uniform_bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+                    offset += 4;
+                }
+            };
+            push(&placed.0);
+            push(&before.0);
+            push(&[
+                tint[0],
+                tint[1],
+                tint[2],
+                look.flash,
+                look.flash_colour[0],
+                look.flash_colour[1],
+                look.flash_colour[2],
+                look.grey,
+                look.fade,
+                self.joints.len() as f32,
+                look.shimmer,
+                0.0,
+                footing.feet[0],
+                footing.feet[1],
+                footing.feet[2],
+                1.0 / footing.height.max(1e-3),
+                look.rim[0],
+                look.rim[1],
+                look.rim[2],
+                1.0,
+            ]);
+            for slot in &look.body {
+                push(slot);
+            }
+            queue.write_buffer(&state.uniform, 0, &uniform_bytes);
+            self.joint_bytes.clear();
+            self.joint_bytes.extend(
+                self.joints
+                    .iter()
+                    .chain(joints_before)
+                    .flatten()
+                    .flat_map(|value| value.to_le_bytes()),
+            );
+            queue.write_buffer(&state.joints, 0, &self.joint_bytes);
+            match &mut state.previous {
+                Some((prev_placed, prev_joints)) => {
+                    *prev_placed = placed;
+                    prev_joints.clone_from(&self.joints);
+                }
+                None => state.previous = Some((placed, self.joints.clone())),
+            }
             let height_m = footing.height * character.scale;
             state.reach = (
                 [base[0], base[1] + height_m * 0.5, base[2]],
                 height_m * REACH_HEIGHTS,
             );
-            drawn.insert(figure.id.to_owned(), state);
+            self.drawn.insert(key, state);
         }
-        self.drawn = drawn;
         self.animators.retain(|id, _| self.drawn.contains_key(id));
         self.anchors.retain(|id, _| self.drawn.contains_key(id));
         self.plates.retain(|id, _| self.drawn.contains_key(id));
@@ -963,14 +1000,18 @@ impl ModelStage {
             self.drawn.values().map(|state| state.reach),
             [camera.width, camera.height],
         );
-        let floats: Vec<f32> = view_projection
+        let mut camera_bytes = [0_u8; CAMERA_BYTES as usize];
+        for (index, value) in view_projection
             .iter()
             .chain(previous)
             .chain(&eye)
             .chain(&size)
-            .copied()
-            .collect();
-        queue.write_buffer(&self.camera, 0, &bytes(&floats));
+            .enumerate()
+        {
+            let at = index * 4;
+            camera_bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        queue.write_buffer(&self.camera, 0, &camera_bytes);
     }
 
     /// Draws the modelled figures into `targets`: anti-aliased through their layer, or one sample
@@ -1160,13 +1201,6 @@ fn layer_view(device: &wgpu::Device, size: [u32; 2], target: &LayerTarget) -> wg
             view_formats: &[],
         })
         .create_view(&Default::default())
-}
-
-fn bytes(floats: &[f32]) -> Vec<u8> {
-    floats
-        .iter()
-        .flat_map(|value| value.to_le_bytes())
-        .collect()
 }
 
 fn clock_ms() -> f64 {

@@ -82,24 +82,28 @@ pub struct ReloadStatus {
 }
 
 pub(crate) fn combatants(world: &World) -> Vec<CombatantSnapshot> {
-    world
-        .entities()
-        .into_iter()
-        .filter(|entity| world.get_dynamic(*entity, COMBATANT_COMPONENT).is_some())
-        .map(|entity| CombatantSnapshot {
+    let entities = world.entities();
+    let mut snapshots = Vec::with_capacity(entities.len());
+    for entity in entities {
+        if world.get_dynamic(entity, COMBATANT_COMPONENT).is_none() {
+            continue;
+        }
+        let components = world
+            .dynamic_component_names(entity)
+            .into_iter()
+            .filter_map(|name| {
+                world
+                    .get_dynamic(entity, &name)
+                    .cloned()
+                    .map(|value| (name, value))
+            })
+            .collect();
+        snapshots.push(CombatantSnapshot {
             entity: entity.to_string(),
-            components: world
-                .dynamic_component_names(entity)
-                .into_iter()
-                .filter_map(|name| {
-                    world
-                        .get_dynamic(entity, &name)
-                        .cloned()
-                        .map(|value| (name, value))
-                })
-                .collect(),
-        })
-        .collect()
+            components,
+        });
+    }
+    snapshots
 }
 
 /// The runtime's bounded feed; `battle.feed` mirrors it for scripts that read the feed.
