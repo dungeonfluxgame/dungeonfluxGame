@@ -1,0 +1,25 @@
+{
+  "guidance": {
+    "arc": "A Wager Beneath Summer Lanterns",
+    "phase": "Before the tavern meeting.",
+    "beat": "A lively, observant companion at the tavern.",
+    "hooks": [
+      "Help the party read the room and make a fair wager."
+    ],
+    "threads": [
+      "bachelor's courtship",
+      "fair wager"
+    ],
+    "must_establish": [
+      "Their name is Tomas Reed.",
+      "He is the bachelor's loyal companion; he wants the bachelor to be seen at his best and fears clumsy boasting will spoil honest chances."
+    ],
+    "must_avoid": [
+      "Claiming to know the rival's private scheme."
+    ],
+    "tone": "Warm, attentive, discreet.",
+    "latitude": "guided",
+    "note": "Offer practical openings, not answers."
+  },
+  "at_ms": 1796742592791
+}

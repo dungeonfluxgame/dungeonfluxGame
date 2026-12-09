@@ -1,0 +1,1360 @@
+{
+  "schema": 1,
+  "id": "save-1796742475719",
+  "saved_at_ms": 1796742708923,
+  "title": "A Wager Beneath Summer Lanterns",
+  "hook": "At the Hearth & Hound, any travelers willing to help a new arrival make an honest courtship may join the company: a charming bachelor seeks a bride's favor at the summer festivities, and his companion asks for clear eyes and a steady hand. A boastful suitor has already made the evening awkward with a charge of cheating.",
+  "scene_index": 1,
+  "scene_count": 3,
+  "place_id": "opening",
+  "place_label": "The Hearth & Hound Tavern",
+  "clues_found": 0,
+  "party": [
+    {
+      "hero_id": 6,
+      "persona": "hero-6",
+      "name": "Maren",
+      "species": "tiefling",
+      "class": "cleric",
+      "look_key": "bb447a11",
+      "portrait": "look-3-v5.png",
+      "reference_sheet": "ref-6.png",
+      "vitals": {
+        "max_hp": 9,
+        "current_hp": 9,
+        "temp_hp": 0,
+        "hit_die": "d8",
+        "hit_dice_max": 1,
+        "hit_dice_left": 1,
+        "constitution": 1,
+        "features": [
+          {
+            "feature": "magic_initiate_background",
+            "left": 1,
+            "maximum": 1
+          }
+        ],
+        "spell_slots": [
+          {
+            "level": 1,
+            "left": 2,
+            "maximum": 2
+          }
+        ],
+        "recovery_levels": 0,
+        "pact_magic": false
+      },
+      "backstory": {
+        "quick": "",
+        "details": ""
+      },
+      "base_backstory": {
+        "quick": "",
+        "details": ""
+      },
+      "base_picks": {
+        "ability-increase": "two-and-one",
+        "ability-method": "standard-array",
+        "alignment": "chaotic-evil",
+        "background": "acolyte",
+        "background-cantrip-1": "spare-the-dying",
+        "background-cantrip-2": "thaumaturgy",
+        "background-casting-ability": "wisdom",
+        "background-equipment": "a",
+        "background-spell": "detect-evil-and-good",
+        "cantrip-1": "spare-the-dying",
+        "cantrip-2": "resistance",
+        "cantrip-3": "light",
+        "cantrip-4": "sacred-flame",
+        "charisma": "12",
+        "class": "cleric",
+        "class-equipment": "a",
+        "class-skill-1": "medicine",
+        "class-skill-2": "persuasion",
+        "constitution": "13",
+        "dexterity": "8",
+        "divine-order": "thaumaturge",
+        "fiendish-legacy": "abyssal",
+        "increase-one": "wisdom",
+        "increase-two": "intelligence",
+        "intelligence": "10",
+        "language-1": "elvish",
+        "language-2": "gnomish",
+        "prepared-1": "command",
+        "prepared-2": "detect-evil-and-good",
+        "prepared-3": "bane",
+        "prepared-4": "healing-word",
+        "species": "tiefling",
+        "species-size": "medium",
+        "species-spellcasting": "wisdom",
+        "strength": "14",
+        "wisdom": "15"
+      },
+      "hero_revision": 1
+    },
+    {
+      "hero_id": 9,
+      "persona": "hero-9",
+      "name": "Bram",
+      "species": "orc",
+      "class": "fighter",
+      "look_key": "f6aad6f5",
+      "portrait": "look-5-v1.png",
+      "reference_sheet": "ref-9.png",
+      "vitals": {
+        "max_hp": 11,
+        "current_hp": 11,
+        "temp_hp": 0,
+        "hit_die": "d10",
+        "hit_dice_max": 1,
+        "hit_dice_left": 1,
+        "constitution": 1,
+        "features": [
+          {
+            "feature": "second_wind",
+            "left": 2,
+            "maximum": 2
+          }
+        ],
+        "spell_slots": [],
+        "recovery_levels": 0,
+        "pact_magic": false
+      },
+      "backstory": {
+        "quick": "",
+        "details": ""
+      },
+      "base_backstory": {
+        "quick": "",
+        "details": ""
+      },
+      "base_picks": {
+        "ability-increase": "two-and-one",
+        "ability-method": "standard-array",
+        "alignment": "lawful-neutral",
+        "background": "criminal",
+        "background-equipment": "b",
+        "charisma": "12",
+        "class": "fighter",
+        "class-equipment": "a",
+        "class-skill-1": "history",
+        "class-skill-2": "perception",
+        "constitution": "13",
+        "dexterity": "14",
+        "fighting-style": "two-weapon-fighting",
+        "increase-one": "dexterity",
+        "increase-two": "intelligence",
+        "intelligence": "8",
+        "language-1": "draconic",
+        "language-2": "orc",
+        "mastery-1": "spear",
+        "mastery-2": "pike",
+        "mastery-3": "javelin",
+        "species": "orc",
+        "strength": "15",
+        "wisdom": "10"
+      },
+      "hero_revision": 1
+    }
+  ],
+  "story": {
+    "title": "A Wager Beneath Summer Lanterns",
+    "hook": "At the Hearth & Hound, any travelers willing to help a new arrival make an honest courtship may join the company: a charming bachelor seeks a bride's favor at the summer festivities, and his companion asks for clear eyes and a steady hand. A boastful suitor has already made the evening awkward with a charge of cheating.",
+    "truth": "Lucan Harrow altered the tavern wager slip and fair tally, then pinched the throwing game's release cord to cause a mishap and discredit the bachelor. Elowen longs to honor her mother's garden-healing dream; Runa longs to restore her family's roadside inn without surrendering her freedom. Their hopes can be learned only through their confidences and evidence, not presumed by the party.",
+    "culprit": "rival",
+    "motive": "Lucan fears that genuine connection will outshine his practiced charm, so he forges a cheating charge and causes a fair-game mishap to make the bachelor seem unworthy.",
+    "scenes": [
+      {
+        "id": "opening",
+        "place": "The Hearth & Hound Tavern",
+        "dressing": [
+          "smoke-dark rafters",
+          "hounds carved over the hearth",
+          "spilled ale",
+          "dice cup",
+          "wager table"
+        ],
+        "danger": "A crowded gaming room turns hostile if the accusation stirs a brawl; warning signs are raised voices, hands tightening around cups, and stools scraping back.",
+        "music": "A measured dance played on lute and low fiddle, with a steady pulse that grows taut beneath the talk."
+      },
+      {
+        "id": "investigation",
+        "place": "The Lantern-Lit Midsummer Fair",
+        "dressing": [
+          "lantern strings",
+          "painted game boards",
+          "ribbon booths",
+          "fortune-teller's painted cloth",
+          "prize shelf"
+        ],
+        "danger": "A fairground game may throw a heavy arm loose into the crowd; the cord twitches and the throwing arm shudders before it swings.",
+        "music": "A brisk, bright pipe and hand drum over plucked strings, with a low drone lending the crowded fair a hint of unease."
+      },
+      {
+        "id": "confrontation",
+        "place": "The Moonlit Pavilion Ball",
+        "dressing": [
+          "moonlit pavilion",
+          "wax candles",
+          "dance floor",
+          "account table",
+          "silk banners"
+        ],
+        "danger": "A packed dance floor and open balcony edge threaten anyone swept into a careless gambit; warning signs are a crowded rail and a wavering candle stand.",
+        "music": "A stately pavane on viol, lute, and soft recorder; the pace leaves room for each choice to matter."
+      }
+    ],
+    "characters": [
+      {
+        "id": "wingman",
+        "name": "Tomas Reed",
+        "new": true,
+        "part": "ally",
+        "role": "The bachelor's loyal companion and room-reader.",
+        "look": "A man in his early thirties, lean and quick-eyed, with dark cropped hair, a russet vest, and a well-kept travel cloak.",
+        "guidance": {
+          "arc": "A Wager Beneath Summer Lanterns",
+          "phase": "Before the tavern meeting.",
+          "beat": "A lively, observant companion at the tavern.",
+          "hooks": [
+            "Help the party read the room and make a fair wager."
+          ],
+          "threads": [
+            "bachelor's courtship",
+            "fair wager"
+          ],
+          "must_establish": [
+            "He is the bachelor's loyal companion; he wants the bachelor to be seen at his best and fears clumsy boasting will spoil honest chances."
+          ],
+          "must_avoid": [
+            "Claiming to know the rival's private scheme."
+          ],
+          "tone": "Warm, attentive, discreet.",
+          "latitude": "guided",
+          "note": "Offer practical openings, not answers."
+        },
+        "secrets": []
+      },
+      {
+        "id": "apothecary",
+        "name": "Elowen Briar",
+        "new": true,
+        "part": "witness",
+        "role": "An apothecary with a passion for rare botanicals.",
+        "look": "A woman in her late twenties, wiry, with auburn curls tied back, stained fingers, and a dark green gown under a leather herb apron.",
+        "guidance": {
+          "arc": "A Wager Beneath Summer Lanterns",
+          "phase": "Before the tavern meeting.",
+          "beat": "A sharp-tongued apothecary at the tavern.",
+          "hooks": [
+            "Rare plants and dry humor invite sincere conversation."
+          ],
+          "threads": [
+            "courtship",
+            "botanical interest"
+          ],
+          "must_establish": [
+            "She prizes careful listening and rare botanicals; she wants a partner who respects her work and fears being treated as a pretty ornament."
+          ],
+          "must_avoid": [
+            "Claiming she knows who tampered with the fair game."
+          ],
+          "tone": "Dry, keen, self-possessed.",
+          "latitude": "guided",
+          "note": "Generic praise earns cool wit; curiosity earns more."
+        },
+        "secrets": [
+          {
+            "id": "s1",
+            "text": "Her late mother hoped to see her open a garden apothecary; Elowen secretly longs to make that garden a place of healing rather than trade.",
+            "sensitivity": "medium",
+            "reveal_conditions": [
+              "A trusted friend asks about the moonflower she keeps pressed in her book."
+            ],
+            "known_by": []
+          }
+        ]
+      },
+      {
+        "id": "captain",
+        "name": "Runa Vale",
+        "new": true,
+        "part": "witness",
+        "role": "A daring caravan captain with a taste for bold wagers and tall tales.",
+        "look": "A woman in her thirties, broad-shouldered, sun-browned, with a black braid, brass earrings, and a weathered blue riding coat.",
+        "guidance": {
+          "arc": "A Wager Beneath Summer Lanterns",
+          "phase": "Before the tavern meeting.",
+          "beat": "A daring caravan captain at the tavern.",
+          "hooks": [
+            "Bold wagers and tall tales can earn her respect."
+          ],
+          "threads": [
+            "courtship",
+            "caravan life"
+          ],
+          "must_establish": [
+            "She respects courage backed by skill; she wants a companion who shares the road and fears being asked to give up command."
+          ],
+          "must_avoid": [
+            "Claiming to know the rival's intentions."
+          ],
+          "tone": "Direct, adventurous, guarded.",
+          "latitude": "guided",
+          "note": "She tests claims with a level gaze."
+        },
+        "secrets": [
+          {
+            "id": "s2",
+            "text": "Her family once kept a roadside inn, lost after a bad harvest; she longs to restore it as a safe haven for travelers, though she fears settling will cost her freedom.",
+            "sensitivity": "medium",
+            "reveal_conditions": [
+              "A trusted friend asks why she carries a small carved horse."
+            ],
+            "known_by": []
+          }
+        ]
+      },
+      {
+        "id": "rival",
+        "name": "Lucan Harrow",
+        "new": true,
+        "part": "framer",
+        "role": "A cocky suitor who frames the bachelor to steal the room's favor.",
+        "look": "A man in his late twenties, tall and slender, with glossy chestnut hair, a wine-red doublet, and a bright silver clasp.",
+        "guidance": {
+          "arc": "A Wager Beneath Summer Lanterns",
+          "phase": "Before the tavern meeting.",
+          "beat": "A cocky rival competing for attention.",
+          "hooks": [
+            "His public wager and accusation invite scrutiny."
+          ],
+          "threads": [
+            "false accusation",
+            "fair-game tampering"
+          ],
+          "must_establish": [
+            "He boasts that charm and nerve win hearts; he wants to eclipse the bachelor and fears being exposed as a cheat."
+          ],
+          "must_avoid": [
+            "Confessing without proof or claiming the party knows his private motive."
+          ],
+          "tone": "Slick, proud, brittle.",
+          "latitude": "guided",
+          "note": "Keep his boasts plausible and his temper visible."
+        },
+        "secrets": [
+          {
+            "id": "s3",
+            "text": "He altered the wager tally and arranged the fair mishap to discredit the bachelor, hoping to secure the suitors' favor by making his rival seem dishonest.",
+            "sensitivity": "high",
+            "reveal_conditions": [
+              "Shown the fair's marked tally and the matching tavern wager record, or threatened with the watch while confronted with either."
+            ],
+            "known_by": [
+              "rival"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "gamekeeper",
+        "name": "Odo Fen",
+        "new": true,
+        "part": "witness",
+        "role": "Keeper of a fairground throwing game.",
+        "look": "A man in his forties, stout, with sandy hair, a stained linen shirt, and a leather purse at his belt.",
+        "guidance": {
+          "arc": "A Wager Beneath Summer Lanterns",
+          "phase": "Before the party reaches the fair.",
+          "beat": "A fairground keeper with firsthand knowledge of the game.",
+          "hooks": [
+            "Can describe what he saw without interpreting it."
+          ],
+          "threads": [
+            "fair mishap",
+            "tally"
+          ],
+          "must_establish": [
+            "He tends the fair's throwing game and fears losing his place if its accounts are questioned."
+          ],
+          "must_avoid": [
+            "Naming a culprit he did not see."
+          ],
+          "tone": "Plain, uneasy.",
+          "latitude": "guided",
+          "note": "A nervous but honest account can be tested against the tally."
+        },
+        "secrets": [
+          {
+            "id": "s4",
+            "text": "He saw a red-sleeved man near the game before the mishap but did not see his face; he fears speaking because the rival offered him coin to stay silent.",
+            "sensitivity": "medium",
+            "reveal_conditions": [
+              "A calm question about the game tally, or assurance that the watch will hear the matter fairly."
+            ],
+            "known_by": [
+              "rival"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "hero-6",
+        "name": "Maren",
+        "new": false,
+        "part": "player",
+        "role": "a hero of the party, played from a seat at the table",
+        "look": "",
+        "guidance": {
+          "arc": null,
+          "phase": null,
+          "beat": null,
+          "hooks": [],
+          "threads": [],
+          "must_establish": [],
+          "must_avoid": [],
+          "tone": null,
+          "latitude": "guided",
+          "note": null
+        },
+        "secrets": []
+      },
+      {
+        "id": "hero-9",
+        "name": "Bram",
+        "new": false,
+        "part": "player",
+        "role": "a hero of the party, played from a seat at the table",
+        "look": "",
+        "guidance": {
+          "arc": null,
+          "phase": null,
+          "beat": null,
+          "hooks": [],
+          "threads": [],
+          "must_establish": [],
+          "must_avoid": [],
+          "tone": null,
+          "latitude": "guided",
+          "note": null
+        },
+        "secrets": []
+      }
+    ],
+    "evidence": [
+      {
+        "id": "e1",
+        "what": "A wager slip left among the tavern gaming pieces.",
+        "planted_by": "rival",
+        "flaw": "The ink is fresh beneath an older scrape; comparing the stroke with the rival's signed wager record reveals the same hooked flourish.",
+        "up_close": "A tavern wager slip appears to show the bachelor raising the stakes after the throw; close inspection finds scraped fibers and fresh ink laid over an erased line.",
+        "needs": [
+          "e4"
+        ]
+      },
+      {
+        "id": "e2",
+        "what": "A game tally displayed beside the throwing board.",
+        "planted_by": "rival",
+        "flaw": "The marks on the tally do not match the keeper's usual hand; comparison with the signed wager slip shows the same hooked flourish.",
+        "up_close": "A fair tally shows one extra mark against the bachelor; the final stroke has a hooked tail and sits over a rubbed patch.",
+        "needs": [
+          "e1"
+        ]
+      },
+      {
+        "id": "e3",
+        "what": "A ribbon and pinched release cord at the fair game.",
+        "planted_by": "rival",
+        "flaw": "The ribbon knot is tied in a way that obstructs the game's usual release; a careful look alone catches it.",
+        "up_close": "A loose game ribbon is knotted across the throwing lane's release cord, with the cord pinched and frayed beneath it.",
+        "needs": []
+      },
+      {
+        "id": "e4",
+        "what": "A signed wager record on the pavilion steward's account table.",
+        "planted_by": "rival",
+        "flaw": "The slip's scraped fibers and hooked flourish can be compared with the tally at the fair; a careful look alone reveals the overwriting.",
+        "up_close": "A copy of the tavern's signed wager record bears the rival's hooked flourish and an unaltered stake; the paper is kept with the ball's gaming accounts.",
+        "needs": []
+      }
+    ],
+    "beats": [
+      {
+        "id": "b1",
+        "scene": "opening",
+        "happens": "At the Hearth & Hound, strangers may join the bachelor and his loyal companion as they meet an apothecary, a caravan captain, and a boastful rival. The rival accuses the bachelor of cheating at a wager; the stakes are his welcome among the suitors and the chance to be heard. It turns on whether the party questions the tale or watches the rival's account closely.",
+        "turns_on": "Whether the party accepts the rival's charge or tests it.",
+        "leads": "",
+        "moves": [],
+        "exhibits": [
+          "e1"
+        ]
+      },
+      {
+        "id": "b2",
+        "scene": "investigation",
+        "happens": "At the lantern-lit fair, the suitors' histories, tastes, and hopes emerge among fortune-tellers, ribbon booths, and games of chance. A sudden mishap at a game threatens nearby visitors and the prize; a careful inquiry may distinguish honest misfortune from a rival's interference. The wingman can help arrange a fair chance at a prize, but the players decide how to act.",
+        "turns_on": "Whether the party tends the mishap, pursues the evidence, or does both.",
+        "leads": "",
+        "moves": [],
+        "exhibits": [
+          "e2",
+          "e3"
+        ]
+      },
+      {
+        "id": "b3",
+        "scene": "confrontation",
+        "happens": "At the Moonlit Pavilion Ball, the suitors weigh what the bachelor remembered and whether his promises ring true. A final wager and a bold gesture may open the way to a heartfelt proposal, while the rival's accusation is put before those gathered. Nothing settles the romance or the verdict except the players' choices and the suitors' responses.",
+        "turns_on": "Whether deeds, evidence, and remembered confidences earn trust.",
+        "leads": "",
+        "moves": [],
+        "exhibits": [
+          "e4"
+        ]
+      }
+    ],
+    "ways": [
+      {
+        "from": "opening",
+        "to": "investigation",
+        "stages": [
+          {
+            "id": "st1",
+            "sight": "The lane narrows between timber houses as dusk gathers; tavern smoke and roasting onions drift on the air.",
+            "worth_a_look": "A swinging sign creaks above the lane.",
+            "plate": null
+          },
+          {
+            "id": "st2",
+            "sight": "Beyond the last cottages, summer grass brushes the road and distant lanterns glow above a low field.",
+            "worth_a_look": null,
+            "plate": null
+          }
+        ]
+      },
+      {
+        "from": "investigation",
+        "to": "confrontation",
+        "stages": [
+          {
+            "id": "st3",
+            "sight": "The fair's outer path winds through meadow grass, where pipes and drums mingle with the smell of warm bread.",
+            "worth_a_look": "A row of lanterns trembles in the evening breeze.",
+            "plate": null
+          },
+          {
+            "id": "st4",
+            "sight": "Stone paving rises toward a pavilion lit against the dark; fiddle music carries over the clipped hedges.",
+            "worth_a_look": null,
+            "plate": null
+          }
+        ]
+      }
+    ],
+    "items": [
+      {
+        "id": "wager_slip",
+        "name": "Tavern wager slip",
+        "place": "opening",
+        "look": "A small, rough-edged rectangle of matte, dry paper, about the length of a palm, lying among the gaming pieces on the wager table. Ale has left a dull brown stain along one corner, and the edges are softened and bent from handling. Uneven dark ink lines cross the face in short rows. One line has been scraped away, leaving pale, rough fibers; a fresher, darker stroke lies across the rubbed area. The strokes are visible but not legible. In close view, loose paper fibers catch the light around the scrape, and the newer ink sits on top of them.",
+        "evidence": "e1",
+        "picture": null
+      }
+    ],
+    "narration": [
+      {
+        "place": "opening",
+        "line": "You stand beneath smoke-dark rafters, with carved hounds above the hearth and spilled ale near a dice cup and wager table. The tavern is warm with hearth smoke."
+      }
+    ],
+    "struck": [],
+    "served": [],
+    "revealable": null,
+    "findings": {
+      "seen": [],
+      "worked_out": []
+    },
+    "phase": {
+      "at": "place",
+      "place": "opening"
+    },
+    "company": {
+      "companions": [],
+      "stand_in": null
+    }
+  },
+  "transcript": [
+    {
+      "text": "At the Hearth & Hound, any travelers willing to help a new arrival make an honest courtship may join the company: a charming bachelor seeks a bride's favor at the summer festivities, and his companion asks for clear eyes and a steady hand. A boastful suitor has already made the evening awkward with a charge of cheating."
+    },
+    {
+      "text": "You stand beneath smoke-dark rafters, with carved hounds above the hearth and spilled ale near a dice cup and wager table. The tavern is warm with hearth smoke."
+    },
+    {
+      "speaker": "wingman",
+      "text": "These newcomers are welcome. He hopes to court honestly at the summer festivities. Will you lend him clear eyes and a steady hand?"
+    }
+  ],
+  "runner": {
+    "history": [
+      "wingman: These newcomers are welcome. He hopes to court honestly at the summer festivities. Will you lend him clear eyes and a steady hand?"
+    ],
+    "arrived": 0,
+    "step": 1,
+    "opening": false,
+    "after": "wingman",
+    "place_presence": {
+      "confrontation": [
+        "rival"
+      ],
+      "investigation": [
+        "wingman",
+        "gamekeeper"
+      ],
+      "opening": [
+        "wingman",
+        "apothecary",
+        "captain",
+        "rival"
+      ]
+    }
+  },
+  "world": {
+    "place": {
+      "place": null
+    },
+    "inventories": {
+      "apothecary": {
+        "schema": 1,
+        "owner": "apothecary",
+        "kind": "shop",
+        "items": [
+          {
+            "id": "copper-piece",
+            "name": "Copper Pieces",
+            "look": "Copper Pieces, the till's change.",
+            "use": "consumed",
+            "count": 20,
+            "coin": "cp"
+          },
+          {
+            "id": "silver-piece",
+            "name": "Silver Pieces",
+            "look": "Silver Pieces, the till's change.",
+            "use": "consumed",
+            "count": 20,
+            "coin": "sp"
+          },
+          {
+            "id": "gold-piece",
+            "name": "Gold Pieces",
+            "look": "Gold Pieces, the till's change.",
+            "use": "consumed",
+            "count": 10,
+            "coin": "gp"
+          }
+        ]
+      },
+      "captain": {
+        "schema": 1,
+        "owner": "captain",
+        "kind": "shop",
+        "items": [
+          {
+            "id": "copper-piece",
+            "name": "Copper Pieces",
+            "look": "Copper Pieces, the till's change.",
+            "use": "consumed",
+            "count": 20,
+            "coin": "cp"
+          },
+          {
+            "id": "silver-piece",
+            "name": "Silver Pieces",
+            "look": "Silver Pieces, the till's change.",
+            "use": "consumed",
+            "count": 20,
+            "coin": "sp"
+          },
+          {
+            "id": "gold-piece",
+            "name": "Gold Pieces",
+            "look": "Gold Pieces, the till's change.",
+            "use": "consumed",
+            "count": 10,
+            "coin": "gp"
+          }
+        ]
+      },
+      "gamekeeper": {
+        "schema": 1,
+        "owner": "gamekeeper",
+        "kind": "shop",
+        "items": [
+          {
+            "id": "copper-piece",
+            "name": "Copper Pieces",
+            "look": "Copper Pieces, the till's change.",
+            "use": "consumed",
+            "count": 20,
+            "coin": "cp"
+          },
+          {
+            "id": "silver-piece",
+            "name": "Silver Pieces",
+            "look": "Silver Pieces, the till's change.",
+            "use": "consumed",
+            "count": 20,
+            "coin": "sp"
+          },
+          {
+            "id": "gold-piece",
+            "name": "Gold Pieces",
+            "look": "Gold Pieces, the till's change.",
+            "use": "consumed",
+            "count": 10,
+            "coin": "gp"
+          }
+        ]
+      },
+      "hero-6": {
+        "schema": 1,
+        "owner": "hero-6",
+        "kind": "character",
+        "items": [
+          {
+            "id": "chain-shirt",
+            "name": "Chain Shirt",
+            "look": "Chain Shirt, from the hero's starting equipment.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 5000
+          },
+          {
+            "id": "shield",
+            "name": "Shield",
+            "look": "Shield, from the hero's starting equipment.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 1000
+          },
+          {
+            "id": "mace",
+            "name": "Mace",
+            "look": "Mace, from the hero's starting equipment.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 500
+          },
+          {
+            "id": "holy-symbol",
+            "name": "Holy Symbol",
+            "look": "Holy Symbol, from the hero's starting equipment.",
+            "use": "kept",
+            "count": 2
+          },
+          {
+            "id": "backpack",
+            "name": "Backpack",
+            "look": "Backpack, from a Priest's Pack.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 200
+          },
+          {
+            "id": "blanket",
+            "name": "Blanket",
+            "look": "Blanket, from a Priest's Pack.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 50
+          },
+          {
+            "id": "holy-water",
+            "name": "Holy Water",
+            "look": "Holy Water, from a Priest's Pack.",
+            "use": "consumed",
+            "count": 1,
+            "price_cp": 2500
+          },
+          {
+            "id": "lamp",
+            "name": "Lamp",
+            "look": "Lamp, from a Priest's Pack.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 50
+          },
+          {
+            "id": "rations",
+            "name": "Rations",
+            "look": "Rations, from a Priest's Pack.",
+            "use": "consumed",
+            "count": 7,
+            "price_cp": 50
+          },
+          {
+            "id": "robe",
+            "name": "Robe",
+            "look": "Robe, from a Priest's Pack.",
+            "use": "kept",
+            "count": 2,
+            "price_cp": 100
+          },
+          {
+            "id": "tinderbox",
+            "name": "Tinderbox",
+            "look": "Tinderbox, from a Priest's Pack.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 50
+          },
+          {
+            "id": "calligraphers-supplies",
+            "name": "Calligrapher's Supplies",
+            "look": "Calligrapher's Supplies, from the hero's starting equipment.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 1000
+          },
+          {
+            "id": "book-prayers",
+            "name": "Book",
+            "look": "Book, from the hero's starting equipment.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 2500
+          },
+          {
+            "id": "parchment-sheets",
+            "name": "Parchment",
+            "look": "Parchment, from the hero's starting equipment.",
+            "use": "consumed",
+            "count": 10,
+            "price_cp": 10
+          },
+          {
+            "id": "gold-piece",
+            "name": "Gold Pieces",
+            "look": "Gold Pieces, from the hero's starting equipment.",
+            "use": "consumed",
+            "count": 15,
+            "coin": "gp"
+          }
+        ],
+        "stowed": [
+          {
+            "item": "blanket",
+            "container": "backpack",
+            "count": 1
+          },
+          {
+            "item": "holy-water",
+            "container": "backpack",
+            "count": 1
+          },
+          {
+            "item": "lamp",
+            "container": "backpack",
+            "count": 1
+          },
+          {
+            "item": "rations",
+            "container": "backpack",
+            "count": 7
+          },
+          {
+            "item": "robe",
+            "container": "backpack",
+            "count": 1
+          },
+          {
+            "item": "tinderbox",
+            "container": "backpack",
+            "count": 1
+          },
+          {
+            "item": "calligraphers-supplies",
+            "container": "backpack",
+            "count": 1
+          },
+          {
+            "item": "parchment-sheets",
+            "container": "backpack",
+            "count": 10
+          }
+        ]
+      },
+      "hero-9": {
+        "schema": 1,
+        "owner": "hero-9",
+        "kind": "character",
+        "items": [
+          {
+            "id": "chain-mail",
+            "name": "Chain Mail",
+            "look": "Chain Mail, from the hero's starting equipment.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 7500
+          },
+          {
+            "id": "greatsword",
+            "name": "Greatsword",
+            "look": "Greatsword, from the hero's starting equipment.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 5000
+          },
+          {
+            "id": "flail",
+            "name": "Flail",
+            "look": "Flail, from the hero's starting equipment.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 1000
+          },
+          {
+            "id": "javelin",
+            "name": "Javelin",
+            "look": "Javelin, from the hero's starting equipment.",
+            "use": "kept",
+            "count": 8,
+            "price_cp": 50
+          },
+          {
+            "id": "backpack",
+            "name": "Backpack",
+            "look": "Backpack, from a Dungeoneer's Pack.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 200
+          },
+          {
+            "id": "caltrops",
+            "name": "Caltrops",
+            "look": "Caltrops, from a Dungeoneer's Pack.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 100
+          },
+          {
+            "id": "crowbar",
+            "name": "Crowbar",
+            "look": "Crowbar, from a Dungeoneer's Pack.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 200
+          },
+          {
+            "id": "oil",
+            "name": "Oil",
+            "look": "Oil, from a Dungeoneer's Pack.",
+            "use": "consumed",
+            "count": 2,
+            "price_cp": 10
+          },
+          {
+            "id": "rations",
+            "name": "Rations",
+            "look": "Rations, from a Dungeoneer's Pack.",
+            "use": "consumed",
+            "count": 10,
+            "price_cp": 50
+          },
+          {
+            "id": "rope",
+            "name": "Rope",
+            "look": "Rope, from a Dungeoneer's Pack.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 100
+          },
+          {
+            "id": "tinderbox",
+            "name": "Tinderbox",
+            "look": "Tinderbox, from a Dungeoneer's Pack.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 50
+          },
+          {
+            "id": "torch",
+            "name": "Torch",
+            "look": "Torch, from a Dungeoneer's Pack.",
+            "use": "consumed",
+            "count": 10,
+            "price_cp": 1
+          },
+          {
+            "id": "waterskin",
+            "name": "Waterskin",
+            "look": "Waterskin, from a Dungeoneer's Pack.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 20
+          },
+          {
+            "id": "gold-piece",
+            "name": "Gold Pieces",
+            "look": "Gold Pieces, from the hero's starting equipment.",
+            "use": "consumed",
+            "count": 54,
+            "coin": "gp"
+          }
+        ],
+        "stowed": [
+          {
+            "item": "caltrops",
+            "container": "backpack",
+            "count": 1
+          },
+          {
+            "item": "crowbar",
+            "container": "backpack",
+            "count": 1
+          },
+          {
+            "item": "oil",
+            "container": "backpack",
+            "count": 2
+          },
+          {
+            "item": "rations",
+            "container": "backpack",
+            "count": 10
+          },
+          {
+            "item": "tinderbox",
+            "container": "backpack",
+            "count": 1
+          }
+        ]
+      },
+      "rival": {
+        "schema": 1,
+        "owner": "rival",
+        "kind": "shop",
+        "items": [
+          {
+            "id": "copper-piece",
+            "name": "Copper Pieces",
+            "look": "Copper Pieces, the till's change.",
+            "use": "consumed",
+            "count": 20,
+            "coin": "cp"
+          },
+          {
+            "id": "silver-piece",
+            "name": "Silver Pieces",
+            "look": "Silver Pieces, the till's change.",
+            "use": "consumed",
+            "count": 20,
+            "coin": "sp"
+          },
+          {
+            "id": "gold-piece",
+            "name": "Gold Pieces",
+            "look": "Gold Pieces, the till's change.",
+            "use": "consumed",
+            "count": 10,
+            "coin": "gp"
+          }
+        ]
+      },
+      "wingman": {
+        "schema": 1,
+        "owner": "wingman",
+        "kind": "shop",
+        "items": [
+          {
+            "id": "copper-piece",
+            "name": "Copper Pieces",
+            "look": "Copper Pieces, the till's change.",
+            "use": "consumed",
+            "count": 20,
+            "coin": "cp"
+          },
+          {
+            "id": "silver-piece",
+            "name": "Silver Pieces",
+            "look": "Silver Pieces, the till's change.",
+            "use": "consumed",
+            "count": 20,
+            "coin": "sp"
+          },
+          {
+            "id": "gold-piece",
+            "name": "Gold Pieces",
+            "look": "Gold Pieces, the till's change.",
+            "use": "consumed",
+            "count": 10,
+            "coin": "gp"
+          }
+        ]
+      }
+    },
+    "memory": {},
+    "galleries": {},
+    "personas": {
+      "hero-6": {
+        "id": "hero-6",
+        "turn": 0,
+        "emotions": [
+          {
+            "emotion": "joy",
+            "level": 40
+          },
+          {
+            "emotion": "trust",
+            "level": 55
+          },
+          {
+            "emotion": "irritation",
+            "level": 15
+          },
+          {
+            "emotion": "fear",
+            "level": 15
+          },
+          {
+            "emotion": "sadness",
+            "level": 0
+          },
+          {
+            "emotion": "surprise",
+            "level": 0
+          },
+          {
+            "emotion": "pride",
+            "level": 35
+          },
+          {
+            "emotion": "amusement",
+            "level": 0
+          },
+          {
+            "emotion": "attraction",
+            "level": 0
+          },
+          {
+            "emotion": "disgust",
+            "level": 0
+          },
+          {
+            "emotion": "embarrassment",
+            "level": 0
+          },
+          {
+            "emotion": "affection",
+            "level": 45
+          },
+          {
+            "emotion": "jealousy",
+            "level": 0
+          }
+        ],
+        "mood": {
+          "valence": 48,
+          "arousal": 45
+        },
+        "attention": {
+          "focus": null,
+          "topic": null,
+          "noticed": []
+        },
+        "relationships": [],
+        "known_names": [
+          "wingman",
+          "apothecary",
+          "captain",
+          "rival",
+          "gamekeeper"
+        ]
+      },
+      "hero-9": {
+        "id": "hero-9",
+        "turn": 0,
+        "emotions": [
+          {
+            "emotion": "joy",
+            "level": 0
+          },
+          {
+            "emotion": "trust",
+            "level": 45
+          },
+          {
+            "emotion": "irritation",
+            "level": 20
+          },
+          {
+            "emotion": "fear",
+            "level": 15
+          },
+          {
+            "emotion": "sadness",
+            "level": 0
+          },
+          {
+            "emotion": "surprise",
+            "level": 0
+          },
+          {
+            "emotion": "pride",
+            "level": 35
+          },
+          {
+            "emotion": "amusement",
+            "level": 0
+          },
+          {
+            "emotion": "attraction",
+            "level": 0
+          },
+          {
+            "emotion": "disgust",
+            "level": 0
+          },
+          {
+            "emotion": "embarrassment",
+            "level": 0
+          },
+          {
+            "emotion": "affection",
+            "level": 25
+          },
+          {
+            "emotion": "jealousy",
+            "level": 0
+          }
+        ],
+        "mood": {
+          "valence": 30,
+          "arousal": 46
+        },
+        "attention": {
+          "focus": null,
+          "topic": null,
+          "noticed": []
+        },
+        "relationships": [],
+        "known_names": [
+          "wingman",
+          "apothecary",
+          "captain",
+          "rival",
+          "gamekeeper"
+        ]
+      },
+      "wingman": {
+        "id": "wingman",
+        "turn": 1,
+        "emotions": [
+          {
+            "emotion": "joy",
+            "level": 0
+          },
+          {
+            "emotion": "trust",
+            "level": 54
+          },
+          {
+            "emotion": "irritation",
+            "level": 18
+          },
+          {
+            "emotion": "fear",
+            "level": 15
+          },
+          {
+            "emotion": "sadness",
+            "level": 0
+          },
+          {
+            "emotion": "surprise",
+            "level": 0
+          },
+          {
+            "emotion": "pride",
+            "level": 40
+          },
+          {
+            "emotion": "amusement",
+            "level": 0
+          },
+          {
+            "emotion": "attraction",
+            "level": 0
+          },
+          {
+            "emotion": "disgust",
+            "level": 0
+          },
+          {
+            "emotion": "embarrassment",
+            "level": 0
+          },
+          {
+            "emotion": "affection",
+            "level": 48
+          },
+          {
+            "emotion": "jealousy",
+            "level": 0
+          }
+        ],
+        "mood": {
+          "valence": 39,
+          "arousal": 42
+        },
+        "attention": {
+          "focus": null,
+          "topic": "the tavern wager slip",
+          "noticed": []
+        },
+        "relationships": [],
+        "known_names": []
+      }
+    },
+    "names": []
+  },
+  "artifacts": {
+    "scene_plates": [
+      "story-3a06a2dd-opening.png",
+      "story-3a06a2dd-investigation.png",
+      "story-3a06a2dd-confrontation.png",
+      "story-3a06a2dd-opening-way.png",
+      "story-3a06a2dd-investigation-way.png"
+    ],
+    "item_closeups": [
+      {
+        "id": "wager_slip",
+        "name": "Tavern wager slip",
+        "place": "opening",
+        "evidence": "e1"
+      }
+    ],
+    "gallery_sheets": [],
+    "hero_sheets": {
+      "hero-6": "ref-6.png",
+      "hero-9": "ref-9.png"
+    }
+  },
+  "stats": {
+    "started_at_ms": 1796742633978,
+    "elapsed_ms": 74945,
+    "pause_count": 0,
+    "turns_played": 1,
+    "lines_heard": 3,
+    "clues_seen": 0,
+    "clues_worked_out": 0,
+    "places_visited": 1,
+    "dangers_faced": 0,
+    "items_examined": 0,
+    "companions_gained": 0
+  }
+}

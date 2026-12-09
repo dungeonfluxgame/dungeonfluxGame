@@ -1,0 +1,12 @@
+{
+  "show_unavailable": false,
+  "show_grid": false,
+  "show_sam": false,
+  "tts_on": true,
+  "stt_on": false,
+  "audio": {
+    "sound_on": true,
+    "music_on": true,
+    "volume_percent": 80
+  }
+}

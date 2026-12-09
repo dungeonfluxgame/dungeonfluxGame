@@ -1,0 +1,25 @@
+{
+  "guidance": {
+    "arc": "The Measure of a Bargain",
+    "phase": "opening",
+    "beat": "b1",
+    "hooks": [
+      "Has lamp oil and ironware for sale, with prices that leave room for negotiation."
+    ],
+    "threads": [
+      "e1",
+      "e2"
+    ],
+    "must_establish": [
+      "Their name is Aldric Venn.",
+      "He wants dependable buyers and fears being left with unsold stock."
+    ],
+    "must_avoid": [
+      "Do not claim to know the guildmaster's private judgment."
+    ],
+    "tone": "Measured and wary.",
+    "latitude": "guided",
+    "note": "His response should follow the party's manner as much as the coin offered."
+  },
+  "at_ms": 1796734462053
+}

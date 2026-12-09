@@ -1,0 +1,31 @@
+[
+  {
+    "sequence": 1,
+    "at_ms": 1796738323705,
+    "question": "Tessa Rill, I've brought fine parchment sheets and fresh provisions from Coppergate Bazaar, and Liora Senn here can vouch for our honest trade. What are you paying on the tally board today, and what will it take to earn your backing for the Merchant Guildhall Auction?",
+    "gaps": [
+      {
+        "field": "motivations",
+        "topic": "what would earn Tessa's backing for the Merchant Guildhall Auction"
+      },
+      {
+        "field": "goals",
+        "topic": "what Tessa requires before backing them at the auction"
+      }
+    ],
+    "edits": [
+      {
+        "op": "add_entry",
+        "field": "motivations",
+        "text": "She backs an auction bid when the goods can be inspected plainly and the terms are fair enough to stand behind."
+      },
+      {
+        "op": "add_entry",
+        "field": "goals",
+        "text": "Before backing them, she requires a clear chance to inspect the goods and settle the terms without pressure."
+      }
+    ],
+    "guidance": null,
+    "profile": "codex:gpt-6-luna"
+  }
+]

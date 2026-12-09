@@ -1,0 +1,25 @@
+{
+  "guidance": {
+    "arc": "A Wager Beneath Summer Lanterns",
+    "phase": "Before the party reaches the fair.",
+    "beat": "A fairground keeper with firsthand knowledge of the game.",
+    "hooks": [
+      "Can describe what he saw without interpreting it."
+    ],
+    "threads": [
+      "fair mishap",
+      "tally"
+    ],
+    "must_establish": [
+      "Their name is Odo Fen.",
+      "He tends the fair's throwing game and fears losing his place if its accounts are questioned."
+    ],
+    "must_avoid": [
+      "Naming a culprit he did not see."
+    ],
+    "tone": "Plain, uneasy.",
+    "latitude": "guided",
+    "note": "A nervous but honest account can be tested against the tally."
+  },
+  "at_ms": 1796744161244
+}

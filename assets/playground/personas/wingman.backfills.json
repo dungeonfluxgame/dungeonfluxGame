@@ -1,0 +1,92 @@
+[
+  {
+    "sequence": 1,
+    "at_ms": 1796742592791,
+    "question": null,
+    "gaps": [
+      {
+        "field": "goals",
+        "topic": "Wanting the bachelor to be seen at his best",
+        "filled": "He wants to remain a dependable companion."
+      },
+      {
+        "field": "fears",
+        "topic": "Fearing clumsy boasting will spoil honest chances",
+        "filled": "He fears failing someone who has trusted him."
+      }
+    ],
+    "edits": [
+      {
+        "op": "add_entry",
+        "field": "goals",
+        "text": "He wants the bachelor to be seen at his best."
+      },
+      {
+        "op": "add_entry",
+        "field": "fears",
+        "text": "He fears clumsy boasting will spoil honest chances."
+      }
+    ],
+    "guidance": {
+      "arc": "A Wager Beneath Summer Lanterns",
+      "phase": "Before the tavern meeting.",
+      "beat": "A lively, observant companion at the tavern.",
+      "hooks": [
+        "Help the party read the room and make a fair wager."
+      ],
+      "threads": [
+        "bachelor's courtship",
+        "fair wager"
+      ],
+      "must_establish": [
+        "Their name is Tomas Reed.",
+        "He is the bachelor's loyal companion; he wants the bachelor to be seen at his best and fears clumsy boasting will spoil honest chances."
+      ],
+      "must_avoid": [
+        "Claiming to know the rival's private scheme."
+      ],
+      "tone": "Warm, attentive, discreet.",
+      "latitude": "guided",
+      "note": "Offer practical openings, not answers."
+    },
+    "profile": "codex:gpt-6-luna"
+  },
+  {
+    "sequence": 2,
+    "at_ms": 1796744689245,
+    "question": "Tomas, we just found a sabotage knot pinching Odo's throwing cord\u2014same dirty hand that scraped the tavern wager slip, I'd bet my boots. Before we head to the Moonlit Pavilion Ball and make Lucan Harrow sweat through his velvet collar, tell me what you've noticed about Elowen Briar and Runa Vale. Which one's heart is actually up for grabs tonight, and what bold move will leave her breathless?",
+    "gaps": [
+      {
+        "field": "backstory",
+        "topic": "Elowen Briar's romantic availability"
+      },
+      {
+        "field": "backstory",
+        "topic": "Runa Vale's romantic availability"
+      },
+      {
+        "field": "backstory",
+        "topic": "what bold move would affect either woman"
+      }
+    ],
+    "edits": [
+      {
+        "op": "append_text",
+        "field": "backstory",
+        "text": "Elowen Briar is unattached and open to romance; she responds better to honest interest than polished lines."
+      },
+      {
+        "op": "append_text",
+        "field": "backstory",
+        "text": "Runa Vale is unattached and open to romance, though she prefers a direct approach to coy hints."
+      },
+      {
+        "op": "append_text",
+        "field": "backstory",
+        "text": "A bold, sincere invitation from the bachelor could turn either woman's attention toward him."
+      }
+    ],
+    "guidance": null,
+    "profile": "codex:gpt-6-luna"
+  }
+]

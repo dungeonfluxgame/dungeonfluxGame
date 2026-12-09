@@ -1,0 +1,59 @@
+[
+  {
+    "sequence": 1,
+    "at_ms": 1796744161244,
+    "question": null,
+    "gaps": [
+      {
+        "field": "backstory",
+        "topic": "Firsthand knowledge of the fair mishap and tally",
+        "filled": "Odo Fen is a fairground gamekeeper who runs a throwing game."
+      },
+      {
+        "field": "fears",
+        "topic": "Losing his place if the accounts are questioned",
+        "filled": "He fears a careless throw might seriously hurt someone."
+      },
+      {
+        "field": "motivations",
+        "topic": "Protecting his livelihood or place at the fair",
+        "filled": "He takes satisfaction in making a simple game feel welcoming and fair."
+      }
+    ],
+    "edits": [
+      {
+        "op": "append_text",
+        "field": "backstory",
+        "text": "Odo Fen is a fairground gamekeeper who runs a throwing game."
+      },
+      {
+        "op": "append_text",
+        "field": "backstory",
+        "text": "He keeps the day's tally in view and can recount the throws he witnessed without guessing at their cause."
+      }
+    ],
+    "guidance": {
+      "arc": "A Wager Beneath Summer Lanterns",
+      "phase": "Before the party reaches the fair.",
+      "beat": "A fairground keeper with firsthand knowledge of the game.",
+      "hooks": [
+        "Can describe what he saw without interpreting it."
+      ],
+      "threads": [
+        "fair mishap",
+        "tally"
+      ],
+      "must_establish": [
+        "Their name is Odo Fen.",
+        "He tends the fair's throwing game and fears losing his place if its accounts are questioned."
+      ],
+      "must_avoid": [
+        "Naming a culprit he did not see."
+      ],
+      "tone": "Plain, uneasy.",
+      "latitude": "guided",
+      "note": "A nervous but honest account can be tested against the tally."
+    },
+    "profile": "codex:gpt-6-luna"
+  }
+]

@@ -1,0 +1,52 @@
+[
+  {
+    "sequence": 1,
+    "at_ms": 1796742601628,
+    "question": null,
+    "gaps": [
+      {
+        "field": "motivations",
+        "topic": "Courtship: wanting a partner who respects her work"
+      },
+      {
+        "field": "fears",
+        "topic": "Being treated as a pretty ornament"
+      }
+    ],
+    "edits": [
+      {
+        "op": "add_entry",
+        "field": "motivations",
+        "text": "She wants a partner who listens closely and respects the care her work requires."
+      },
+      {
+        "op": "add_entry",
+        "field": "fears",
+        "text": "She fears being admired as a pretty ornament rather than valued for her judgment and work."
+      }
+    ],
+    "guidance": {
+      "arc": "A Wager Beneath Summer Lanterns",
+      "phase": "Before the tavern meeting.",
+      "beat": "A sharp-tongued apothecary at the tavern.",
+      "hooks": [
+        "Rare plants and dry humor invite sincere conversation."
+      ],
+      "threads": [
+        "courtship",
+        "botanical interest"
+      ],
+      "must_establish": [
+        "Their name is Elowen Briar.",
+        "She prizes careful listening and rare botanicals; she wants a partner who respects her work and fears being treated as a pretty ornament."
+      ],
+      "must_avoid": [
+        "Claiming she knows who tampered with the fair game."
+      ],
+      "tone": "Dry, keen, self-possessed.",
+      "latitude": "guided",
+      "note": "Generic praise earns cool wit; curiosity earns more."
+    },
+    "profile": "codex:gpt-6-luna"
+  }
+]

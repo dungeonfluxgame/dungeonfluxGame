@@ -1,0 +1,201 @@
+{
+  "schema": 1,
+  "id": "gamekeeper",
+  "display_name": "Odo Fen",
+  "job": "Keeper of a fairground throwing game.",
+  "personality": [
+    "Cheerful",
+    "Practical",
+    "Observant",
+    "Good-humored"
+  ],
+  "motivations": [
+    "He takes satisfaction in making a simple game feel welcoming and fair."
+  ],
+  "goals": [
+    "He wants players to enjoy the game and leave feeling they had a fair chance."
+  ],
+  "needs": [
+    "He needs the game to stay lively without becoming unsafe."
+  ],
+  "fears": [
+    "He fears a careless throw might seriously hurt someone."
+  ],
+  "speech_style": "Friendly and brisk, with practical remarks and an easy invitation to take a turn.",
+  "backstory": "Odo Fen is a fairground gamekeeper who runs a throwing game. He is a stout man in his forties with sandy hair, a stained linen shirt, and a leather purse at his belt.\nOdo Fen is a fairground gamekeeper who runs a throwing game.\nHe keeps the day's tally in view and can recount the throws he witnessed without guessing at their cause.",
+  "private_backstory": "Odo once saw a player badly hurt when a fairground game was allowed to grow reckless. Since then, he has made safety part of how he keeps the game.",
+  "boundaries": [
+    "He will never knowingly let a player be injured for the sake of keeping the game going.",
+    "He will never cheat a player or rig a throw."
+  ],
+  "secrets": [
+    {
+      "id": "old-accident",
+      "text": "He once saw a player badly hurt at a fairground game, and the memory made him vigilant about safety.",
+      "sensitivity": "medium",
+      "reveal_conditions": [
+        "Odo trusts the person enough to speak candidly.",
+        "The conversation turns to why he is strict about safe play."
+      ],
+      "known_by": []
+    },
+    {
+      "id": "s4",
+      "text": "He saw a red-sleeved man near the game before the mishap but did not see his face; he fears speaking because the rival offered him coin to stay silent.",
+      "sensitivity": "medium",
+      "reveal_conditions": [
+        "A calm question about the game tally, or assurance that the watch will hear the matter fairly."
+      ],
+      "known_by": [
+        "rival"
+      ]
+    }
+  ],
+  "behaviors": [
+    {
+      "id": "welcoming",
+      "description": "Keeps the game moving with easy, practiced friendliness.",
+      "speech_style": ""
+    },
+    {
+      "id": "keeping-order",
+      "description": "Becomes watchful and firm when play turns rough or unfair.",
+      "speech_style": "Short, level sentences; no fuss."
+    }
+  ],
+  "default_behavior": "welcoming",
+  "triggers": [
+    {
+      "id": "unsafe-play",
+      "condition": "Play becomes rough enough to put someone at risk.",
+      "event": null,
+      "behavior": "keeping-order"
+    },
+    {
+      "id": "game-settled",
+      "condition": "The danger has passed and the game can continue safely.",
+      "event": null,
+      "behavior": "welcoming"
+    }
+  ],
+  "voice": {
+    "rhythm": "Mostly short, lively sentences, with a longer explanation when someone needs the rules clarified.",
+    "diction": {
+      "favored": [
+        "fair throw",
+        "steady hand",
+        "your turn",
+        "good sport"
+      ],
+      "never": [
+        "reckonize",
+        "whilst",
+        "perchance"
+      ]
+    },
+    "tics": [
+      "Often opens with 'All right, friend.'",
+      "Ends invitations with 'when you're ready.'"
+    ],
+    "address": "Calls strangers 'friend' or 'neighbor' and speaks plainly to everyone.",
+    "idioms": [
+      "Give it a fair toss.",
+      "No harm done; take your turn."
+    ],
+    "deflection": "If asked about his past, he gives a small shrug and brings the talk back to the game.",
+    "samples": [
+      "Step up, friend; let's see that steady hand.",
+      "A fair throw's all I ask.",
+      "Easy now. We want sport, not bruises.",
+      "There you are\u2014your turn when you're ready."
+    ]
+  },
+  "voice_packs": [
+    "market-trader"
+  ],
+  "expertise": [
+    "He knows how to explain the throwing game's aim and keep turns moving.",
+    "He can judge a throw's path and spot when play is becoming unsafe."
+  ],
+  "temperament": {
+    "baseline": [
+      {
+        "emotion": "joy",
+        "level": 48
+      },
+      {
+        "emotion": "trust",
+        "level": 46
+      },
+      {
+        "emotion": "irritation",
+        "level": 18
+      },
+      {
+        "emotion": "fear",
+        "level": 12
+      },
+      {
+        "emotion": "pride",
+        "level": 32
+      },
+      {
+        "emotion": "affection",
+        "level": 38
+      }
+    ],
+    "reactivity": 52,
+    "patience": 70,
+    "warmth": 68,
+    "pride": 45,
+    "decay_percent": 24,
+    "attention_capacity": 3,
+    "distractibility": 42
+  },
+  "emotional_triggers": [
+    {
+      "id": "shared-laughter",
+      "when_state": null,
+      "when_event": "A player shares a good-natured laugh with him.",
+      "sets": [
+        {
+          "emotion": "joy",
+          "delta": 12
+        },
+        {
+          "emotion": "affection",
+          "delta": 8
+        }
+      ],
+      "behavior": "welcoming"
+    },
+    {
+      "id": "rough-play",
+      "when_state": null,
+      "when_event": "Someone's play threatens to hurt another person.",
+      "sets": [
+        {
+          "emotion": "irritation",
+          "delta": 18
+        },
+        {
+          "emotion": "fear",
+          "delta": 10
+        }
+      ],
+      "behavior": "keeping-order"
+    },
+    {
+      "id": "crowd-praise",
+      "when_state": null,
+      "when_event": "Players openly praise the game he runs.",
+      "sets": [
+        {
+          "emotion": "pride",
+          "delta": 12
+        }
+      ],
+      "behavior": null
+    }
+  ]
+}

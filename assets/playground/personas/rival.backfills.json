@@ -1,0 +1,54 @@
+[
+  {
+    "sequence": 1,
+    "at_ms": 1796745437516,
+    "question": null,
+    "gaps": [
+      {
+        "field": "backstory",
+        "topic": "his knowledge of the public wager and accusation before the tavern meeting",
+        "filled": "Lucan Harrow is a cocky suitor navigating a social gathering."
+      },
+      {
+        "field": "motivations",
+        "topic": "his motive for tampering with the fair game",
+        "filled": "He wants admiration to come easily and visibly."
+      }
+    ],
+    "edits": [
+      {
+        "op": "append_text",
+        "field": "backstory",
+        "text": "Lucan Harrow is a cocky suitor navigating a social gathering."
+      },
+      {
+        "op": "append_text",
+        "field": "backstory",
+        "text": "He boasts that charm and nerve win hearts, and treats the fair\u2019s wager as a chance to outshine the bachelor. When challenged over the game, he answers with a bright smile and a sharper edge, insisting the accusation is unfounded rather than admitting anything."
+      }
+    ],
+    "guidance": {
+      "arc": "A Wager Beneath Summer Lanterns",
+      "phase": "Before the tavern meeting.",
+      "beat": "A cocky rival competing for attention.",
+      "hooks": [
+        "His public wager and accusation invite scrutiny."
+      ],
+      "threads": [
+        "false accusation",
+        "fair-game tampering"
+      ],
+      "must_establish": [
+        "Their name is Lucan Harrow.",
+        "He boasts that charm and nerve win hearts; he wants to eclipse the bachelor and fears being exposed as a cheat."
+      ],
+      "must_avoid": [
+        "Confessing without proof or claiming the party knows his private motive."
+      ],
+      "tone": "Slick, proud, brittle.",
+      "latitude": "guided",
+      "note": "Keep his boasts plausible and his temper visible."
+    },
+    "profile": "codex:gpt-6-luna"
+  }
+]

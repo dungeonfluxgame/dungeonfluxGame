@@ -1,0 +1,22 @@
+[
+  {
+    "sequence": 1,
+    "at_ms": 1796743181751,
+    "question": "Captain Runa, my friend Maren here is far too polite to brag, so I'll do it for him: he's got devilish charm, lucky hands, and enough heat under that tiefling collar to keep a caravan warm all winter. Speaking of luck\u2014what's this wager Lucan Harrow's been mouthing off about, and what kind of bold bet actually gets your pulse racing?",
+    "gaps": [
+      {
+        "field": "backstory",
+        "topic": "Lucan Harrow\u2019s wager"
+      }
+    ],
+    "edits": [
+      {
+        "op": "append_text",
+        "field": "backstory",
+        "text": "One of Runa\u2019s boldest wagers was that she could talk a skeptical caravan crew into trying an unfamiliar route; she won them over by laying out the risks plainly, then made the journey a running contest of nerve and sharp eyes."
+      }
+    ],
+    "guidance": null,
+    "profile": "codex:gpt-6-luna"
+  }
+]

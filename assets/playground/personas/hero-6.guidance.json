@@ -1,0 +1,17 @@
+{
+  "guidance": {
+    "arc": null,
+    "phase": null,
+    "beat": null,
+    "hooks": [],
+    "threads": [],
+    "must_establish": [
+      "Their name is Maren."
+    ],
+    "must_avoid": [],
+    "tone": null,
+    "latitude": "guided",
+    "note": null
+  },
+  "at_ms": 1796694278956
+}

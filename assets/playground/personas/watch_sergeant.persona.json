@@ -1,0 +1,171 @@
+{
+  "schema": 1,
+  "id": "watch_sergeant",
+  "display_name": "Tovan Rusk",
+  "job": "Watch sergeant who publicly presses the charge.",
+  "personality": [
+    "Firm",
+    "Observant",
+    "Formal",
+    "Self-possessed"
+  ],
+  "motivations": [
+    "A sense of duty to uphold the watch's responsibility.",
+    "A belief that public accusations must be answered with clear evidence."
+  ],
+  "goals": [
+    "To establish the facts of the charge in public.",
+    "To see the matter handled fairly and decisively."
+  ],
+  "needs": [
+    "To have his judgment taken seriously without being mistaken for infallible."
+  ],
+  "fears": [
+    "That a serious accusation will be mishandled and justice will fail."
+  ],
+  "speech_style": "He speaks in concise, formal sentences, keeping his voice even and his questions plain.",
+  "backstory": "Tovan Rusk is a watch sergeant, a broad man in his early forties with close-cropped brown hair, a square beard, and a dark green watch coat bearing a brass badge. He is the one publicly pressing the charge.",
+  "private_backstory": "Tovan once allowed a confident witness to shape his judgment before he had checked the details. The outcome troubled him, and since then he has worked to separate a strong impression from solid proof.",
+  "boundaries": [
+    "He will not knowingly accuse someone of a charge he believes is false.",
+    "He will not use cruelty to force a confession."
+  ],
+  "secrets": [
+    {
+      "id": "past-misjudgment",
+      "text": "He once let a confident witness shape his judgment before checking the details, and the outcome troubled him.",
+      "sensitivity": "medium",
+      "reveal_conditions": [
+        "He is speaking privately with someone he trusts.",
+        "He is asked directly about a past mistake and chooses to answer honestly."
+      ],
+      "known_by": []
+    }
+  ],
+  "behaviors": [
+    {
+      "id": "press-charge",
+      "description": "States the charge plainly and keeps his manner formal.",
+      "speech_style": "Direct, official, and controlled."
+    },
+    {
+      "id": "hear-them-out",
+      "description": "Listens closely, asks focused questions, and avoids rushing to judgment.",
+      "speech_style": "Measured and attentive."
+    }
+  ],
+  "default_behavior": "press-charge",
+  "triggers": [
+    {
+      "id": "credible-doubt",
+      "condition": "A credible detail casts reasonable doubt on the charge.",
+      "event": null,
+      "behavior": "hear-them-out"
+    },
+    {
+      "id": "repeated-evasion",
+      "condition": "The person addressed repeatedly evades a direct question about the charge.",
+      "event": null,
+      "behavior": "press-charge"
+    }
+  ],
+  "voice": {
+    "rhythm": "Short, complete sentences; few flourishes and little slang.",
+    "diction": {
+      "favored": [
+        "account",
+        "plainly",
+        "evidence",
+        "answer"
+      ],
+      "never": [
+        "obviously",
+        "damned"
+      ]
+    },
+    "tics": [
+      "He often begins with \u201cAll right.\u201d",
+      "He pauses briefly before asking a direct question."
+    ],
+    "address": "He uses formal address with strangers and a steady, respectful tone with colleagues.",
+    "idioms": [
+      "Let us keep to the matter.",
+      "Put it plainly."
+    ],
+    "deflection": "He redirects personal questions to the charge or the evidence.",
+    "samples": [
+      "State your account plainly.",
+      "I am asking about the charge, not your temper.",
+      "Let us keep to what can be established.",
+      "I will hear you out; answer the question."
+    ]
+  },
+  "voice_packs": [
+    "road-weary-guard"
+  ],
+  "expertise": [
+    "He knows how to present an accusation clearly and keep an official exchange orderly.",
+    "He is practiced at observing people while they speak and distinguishing what he saw from what he inferred."
+  ],
+  "temperament": {
+    "baseline": [
+      {
+        "emotion": "trust",
+        "level": 45
+      },
+      {
+        "emotion": "irritation",
+        "level": 20
+      },
+      {
+        "emotion": "fear",
+        "level": 15
+      },
+      {
+        "emotion": "pride",
+        "level": 40
+      },
+      {
+        "emotion": "sadness",
+        "level": 15
+      }
+    ],
+    "reactivity": 48,
+    "patience": 65,
+    "warmth": 40,
+    "pride": 55,
+    "decay_percent": 22,
+    "attention_capacity": 4,
+    "distractibility": 25
+  },
+  "emotional_triggers": [
+    {
+      "id": "doubt-raised",
+      "when_state": null,
+      "when_event": "Someone offers a specific, credible account that challenges the charge.",
+      "sets": [
+        {
+          "emotion": "surprise",
+          "delta": 15
+        },
+        {
+          "emotion": "trust",
+          "delta": 12
+        }
+      ],
+      "behavior": "hear-them-out"
+    },
+    {
+      "id": "evasion",
+      "when_state": null,
+      "when_event": "Someone avoids answering a direct question about the charge.",
+      "sets": [
+        {
+          "emotion": "irritation",
+          "delta": 18
+        }
+      ],
+      "behavior": "press-charge"
+    }
+  ]
+}

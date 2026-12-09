@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "picture": {
+    "name": "story-43ce6d2f-12070247-opening-2.png",
+    "sha256": "8299b592e60142da98c70d3f1d606d9ec962ff61d0e1aa6214709d69b15f50cb",
+    "width_px": 1672,
+    "height_px": 941
+  },
+  "model": "sam-3.1",
+  "prompt": "person",
+  "regions": []
+}

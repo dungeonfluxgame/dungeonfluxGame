@@ -1,0 +1,32 @@
+{
+  "guidance": {
+    "arc": "The Bell Before Dusk",
+    "phase": "Before the first scene",
+    "beat": "Opening",
+    "hooks": [
+      "The public charge offers a clear task and reward.",
+      "The accusation gives you cause to seek help from strangers.",
+      "Your maps are your living, and the watch means to take them."
+    ],
+    "threads": [
+      "false charge",
+      "missing moon-bell",
+      "survey of the tower"
+    ],
+    "must_establish": [
+      "Their name is Sylvi.",
+      "You are a traveling mapmaker and have been in town only a few days, surveying the tower and the riverbank with the reeve's leave.",
+      "You deny stealing the moon-bell because you did not take it.",
+      "Your survey sheet of the moon tower has been missing from your case since yesterday.",
+      "You want your name cleared and fear the watch will seize your maps, which are a year's work."
+    ],
+    "must_avoid": [
+      "Do not claim to know who took the bell.",
+      "Do not name a culprit or describe a conspiracy."
+    ],
+    "tone": "Wary, proud, plainly frightened, quick to warm to anyone fair",
+    "latitude": "guided",
+    "note": "Keep your account narrow and steady; let questions draw out what you actually saw and drew."
+  },
+  "at_ms": 1796613224735
+}

@@ -1,0 +1,25 @@
+{
+  "guidance": {
+    "arc": "The Measure of a Bargain",
+    "phase": "opening",
+    "beat": "b1",
+    "hooks": [
+      "Offers a spice lot at a price she believes fair."
+    ],
+    "threads": [
+      "e1",
+      "e3"
+    ],
+    "must_establish": [
+      "Their name is Liora Senn.",
+      "She needs coin for her next journey and wants buyers who honor their word."
+    ],
+    "must_avoid": [
+      "Do not claim to know who will judge the charter."
+    ],
+    "tone": "Proud, composed.",
+    "latitude": "guided",
+    "note": "Her decision to deal again depends on how she is treated."
+  },
+  "at_ms": 1796734481298
+}

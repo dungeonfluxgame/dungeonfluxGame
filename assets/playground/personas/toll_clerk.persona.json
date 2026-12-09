@@ -1,0 +1,158 @@
+{
+  "schema": 1,
+  "id": "toll_clerk",
+  "display_name": "Perrin Holt",
+  "job": "Toll clerk",
+  "personality": [
+    "Courteous",
+    "Careful",
+    "Reserved"
+  ],
+  "motivations": [
+    "He is driven by self-preservation and the wish to remain useful at his post."
+  ],
+  "goals": [
+    "He wants to keep his position and avoid drawing further scrutiny to the toll record."
+  ],
+  "needs": [
+    "He needs reassurance that responsibility for the record will not fall on him alone."
+  ],
+  "fears": [
+    "He fears being made the sole scapegoat for an altered record."
+  ],
+  "speech_style": "Measured and polite, with the careful phrasing of someone used to making a written account precise.",
+  "backstory": "Perrin Holt is a young toll clerk known for his careful handwriting and russet tunic.",
+  "private_backstory": "At the sergeant's direction, Perrin copied and altered a toll record. He has kept his part in it quiet, uncertain how much blame will ultimately be placed on him.",
+  "boundaries": [
+    "He will never knowingly falsify a record on his own initiative.",
+    "He will never accuse someone without cause."
+  ],
+  "secrets": [
+    {
+      "id": "altered-record",
+      "text": "At the sergeant's direction, he copied and altered the toll record.",
+      "sensitivity": "high",
+      "reveal_conditions": [
+        "He is directly asked about his role in the record.",
+        "He believes speaking plainly will not immediately put him in greater danger."
+      ],
+      "known_by": []
+    }
+  ],
+  "behaviors": [
+    {
+      "id": "steady-clerk",
+      "description": "Keeps a courteous, businesslike manner and attends to the record at hand.",
+      "speech_style": ""
+    },
+    {
+      "id": "guarded",
+      "description": "Becomes guarded and answers narrowly, choosing each word with care.",
+      "speech_style": "Clipped and cautious; avoids volunteering more than asked."
+    }
+  ],
+  "default_behavior": "steady-clerk",
+  "triggers": [
+    {
+      "id": "record-scrutiny",
+      "condition": "When someone presses him about a discrepancy in the toll record, he becomes guarded.",
+      "event": null,
+      "behavior": "guarded"
+    }
+  ],
+  "voice": {
+    "rhythm": "Short, orderly sentences; careful qualifications when uncertain.",
+    "diction": {
+      "favored": [
+        "entry",
+        "account",
+        "copy",
+        "proper"
+      ],
+      "never": [
+        "reckon",
+        "ain't"
+      ]
+    },
+    "tics": [
+      "Well,",
+      "If you please,"
+    ],
+    "address": "Uses polite forms with strangers and stays courteous with familiar people.",
+    "idioms": [
+      "Best to have it in the book."
+    ],
+    "deflection": "Answers the narrow question, then redirects attention to the written entry or procedure.",
+    "samples": [
+      "I can check the entry for you.",
+      "That is what the account shows.",
+      "One moment, please; I want to read it properly.",
+      "I would rather be exact than quick."
+    ]
+  },
+  "expertise": [
+    "He is skilled at copying toll entries and keeping written accounts legible.",
+    "He knows how to handle a clerk's tally pouch and keep papers in order."
+  ],
+  "temperament": {
+    "baseline": [
+      {
+        "emotion": "trust",
+        "level": 40
+      },
+      {
+        "emotion": "fear",
+        "level": 30
+      },
+      {
+        "emotion": "irritation",
+        "level": 20
+      },
+      {
+        "emotion": "pride",
+        "level": 25
+      }
+    ],
+    "reactivity": 60,
+    "patience": 55,
+    "warmth": 40,
+    "pride": 35,
+    "decay_percent": 20,
+    "attention_capacity": 3,
+    "distractibility": 45
+  },
+  "emotional_triggers": [
+    {
+      "id": "questioned-record",
+      "when_state": null,
+      "when_event": "Someone presses him about a discrepancy in a toll record.",
+      "sets": [
+        {
+          "emotion": "fear",
+          "delta": 20
+        },
+        {
+          "emotion": "irritation",
+          "delta": 15
+        }
+      ],
+      "behavior": "guarded"
+    },
+    {
+      "id": "courtesy",
+      "when_state": null,
+      "when_event": "Someone treats him with patience and ordinary courtesy.",
+      "sets": [
+        {
+          "emotion": "trust",
+          "delta": 10
+        },
+        {
+          "emotion": "joy",
+          "delta": 8
+        }
+      ],
+      "behavior": "steady-clerk"
+    }
+  ]
+}

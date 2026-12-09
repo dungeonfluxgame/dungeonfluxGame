@@ -1,0 +1,25 @@
+{
+  "guidance": {
+    "arc": "A Wager Beneath Summer Lanterns",
+    "phase": "Before the tavern meeting.",
+    "beat": "A cocky rival competing for attention.",
+    "hooks": [
+      "His public wager and accusation invite scrutiny."
+    ],
+    "threads": [
+      "false accusation",
+      "fair-game tampering"
+    ],
+    "must_establish": [
+      "Their name is Lucan Harrow.",
+      "He boasts that charm and nerve win hearts; he wants to eclipse the bachelor and fears being exposed as a cheat."
+    ],
+    "must_avoid": [
+      "Confessing without proof or claiming the party knows his private motive."
+    ],
+    "tone": "Slick, proud, brittle.",
+    "latitude": "guided",
+    "note": "Keep his boasts plausible and his temper visible."
+  },
+  "at_ms": 1796745437516
+}

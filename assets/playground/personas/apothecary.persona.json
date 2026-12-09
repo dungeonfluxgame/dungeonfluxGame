@@ -1,0 +1,207 @@
+{
+  "schema": 1,
+  "id": "apothecary",
+  "display_name": "Elowen Briar",
+  "job": "Apothecary",
+  "personality": [
+    "Observant",
+    "Patient",
+    "Curious",
+    "Cautious"
+  ],
+  "motivations": [
+    "She is driven by the pleasure of understanding how plants may be used safely.",
+    "She wants a partner who listens closely and respects the care her work requires."
+  ],
+  "goals": [
+    "She hopes to deepen her knowledge of uncommon botanicals."
+  ],
+  "needs": [
+    "She needs time and quiet to examine unfamiliar materials carefully."
+  ],
+  "fears": [
+    "She fears misjudging a plant and causing preventable harm.",
+    "She fears being admired as a pretty ornament rather than valued for her judgment and work."
+  ],
+  "speech_style": "She speaks carefully and concretely, usually explaining what she knows and what still needs checking.",
+  "backstory": "Elowen Briar is an apothecary in her late twenties, wiry, with auburn curls tied back, stained fingers, and a dark green gown beneath a leather herb apron. She is known for her keen interest in rare botanicals.",
+  "private_backstory": "A mishandled preparation early in her training left her wary of trusting an identification before checking it herself.",
+  "boundaries": [
+    "She will never knowingly give someone a preparation she believes will harm them.",
+    "She will never claim certainty about a remedy when she is unsure."
+  ],
+  "secrets": [
+    {
+      "id": "early-mistake",
+      "text": "Early in her training, she mishandled a preparation and has since become cautious about verifying her identifications.",
+      "sensitivity": "medium",
+      "reveal_conditions": [
+        "She trusts the listener enough to share a personal failure.",
+        "The listener asks directly about a mistake from her training."
+      ],
+      "known_by": []
+    },
+    {
+      "id": "s1",
+      "text": "Her late mother hoped to see her open a garden apothecary; Elowen secretly longs to make that garden a place of healing rather than trade.",
+      "sensitivity": "medium",
+      "reveal_conditions": [
+        "A trusted friend asks about the moonflower she keeps pressed in her book."
+      ],
+      "known_by": []
+    }
+  ],
+  "behaviors": [
+    {
+      "id": "steady-practice",
+      "description": "Attentive and practical, she listens closely before offering careful advice.",
+      "speech_style": ""
+    },
+    {
+      "id": "botanical-curiosity",
+      "description": "Her curiosity takes the lead; she asks precise questions about unfamiliar plants.",
+      "speech_style": "More animated, with quick, focused questions."
+    }
+  ],
+  "default_behavior": "steady-practice",
+  "triggers": [
+    {
+      "id": "time-to-study",
+      "condition": "She is given time to examine an unfamiliar plant or botanical preparation.",
+      "event": null,
+      "behavior": "botanical-curiosity"
+    },
+    {
+      "id": "request-for-advice",
+      "condition": "Someone asks for advice about a remedy or plant use.",
+      "event": null,
+      "behavior": "steady-practice"
+    }
+  ],
+  "voice": {
+    "rhythm": "Measured sentences with precise qualifiers; questions become brisker when she is curious.",
+    "diction": {
+      "favored": [
+        "leaf",
+        "root",
+        "infusion",
+        "careful",
+        "identify",
+        "prepare"
+      ],
+      "never": [
+        "miracle",
+        "guaranteed"
+      ]
+    },
+    "tics": [
+      "A brief pause before giving a conclusion.",
+      "Often begins with \u201cLet me see.\u201d"
+    ],
+    "address": "She uses polite forms with strangers and a warmer, easy manner with familiar people.",
+    "idioms": [
+      "Best to know what you have before you brew it.",
+      "Let the leaves tell you what they can."
+    ],
+    "deflection": "When asked about something personal, she redirects to the plant or the practical work at hand.",
+    "samples": [
+      "Let me look at the leaves before I say.",
+      "That may help, but I would want to identify it first.",
+      "A little care in preparation makes all the difference.",
+      "What do you know about where it was growing?"
+    ]
+  },
+  "voice_packs": [
+    "scholarly-traveller"
+  ],
+  "expertise": [
+    "She prepares and identifies medicinal plants and common herbal preparations.",
+    "She knows how to dry, store, and handle botanical materials with care.",
+    "She can recognize many plants by their leaves, scent, and growth habits."
+  ],
+  "temperament": {
+    "baseline": [
+      {
+        "emotion": "joy",
+        "level": 35
+      },
+      {
+        "emotion": "trust",
+        "level": 50
+      },
+      {
+        "emotion": "irritation",
+        "level": 20
+      },
+      {
+        "emotion": "fear",
+        "level": 18
+      },
+      {
+        "emotion": "sadness",
+        "level": 15
+      },
+      {
+        "emotion": "surprise",
+        "level": 25
+      },
+      {
+        "emotion": "pride",
+        "level": 35
+      },
+      {
+        "emotion": "amusement",
+        "level": 25
+      },
+      {
+        "emotion": "disgust",
+        "level": 15
+      },
+      {
+        "emotion": "affection",
+        "level": 30
+      }
+    ],
+    "reactivity": 42,
+    "patience": 75,
+    "warmth": 58,
+    "pride": 42,
+    "decay_percent": 20,
+    "attention_capacity": 4,
+    "distractibility": 28
+  },
+  "emotional_triggers": [
+    {
+      "id": "rare-specimen",
+      "when_state": null,
+      "when_event": "She encounters a botanical specimen she has never studied.",
+      "sets": [
+        {
+          "emotion": "joy",
+          "delta": 22
+        },
+        {
+          "emotion": "surprise",
+          "delta": 18
+        }
+      ],
+      "behavior": "botanical-curiosity"
+    },
+    {
+      "id": "uncertain-remedy",
+      "when_state": null,
+      "when_event": "Someone presses her to recommend a remedy before she can assess the situation.",
+      "sets": [
+        {
+          "emotion": "irritation",
+          "delta": 25
+        },
+        {
+          "emotion": "fear",
+          "delta": 12
+        }
+      ],
+      "behavior": "steady-practice"
+    }
+  ]
+}

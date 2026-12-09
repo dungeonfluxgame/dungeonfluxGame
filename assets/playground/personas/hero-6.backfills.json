@@ -1,0 +1,51 @@
+[
+  {
+    "sequence": 1,
+    "at_ms": 1796694278956,
+    "question": null,
+    "gaps": [
+      {
+        "field": "backstory",
+        "topic": "What she knows",
+        "filled": "Maren is an elderly tiefling cleric and seasoned adventurer who travels with a party. Her appearance is described."
+      },
+      {
+        "field": "motivations",
+        "topic": "What she wants",
+        "filled": "A sense of duty to protect and comfort others."
+      },
+      {
+        "field": "fears",
+        "topic": "What she fears",
+        "filled": "She fears being unable to help someone who depends on her."
+      }
+    ],
+    "edits": [
+      {
+        "op": "append_text",
+        "field": "backstory",
+        "text": "Maren is an elderly tiefling cleric and seasoned adventurer who travels with a party. Her appearance is described."
+      },
+      {
+        "op": "append_text",
+        "field": "backstory",
+        "text": "Her name is Maren."
+      }
+    ],
+    "guidance": {
+      "arc": null,
+      "phase": null,
+      "beat": null,
+      "hooks": [],
+      "threads": [],
+      "must_establish": [
+        "Their name is Maren."
+      ],
+      "must_avoid": [],
+      "tone": null,
+      "latitude": "guided",
+      "note": null
+    },
+    "profile": "codex:gpt-6-luna"
+  }
+]

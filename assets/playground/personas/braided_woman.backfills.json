@@ -1,0 +1,62 @@
+[
+  {
+    "sequence": 1,
+    "at_ms": 1796624973582,
+    "question": null,
+    "gaps": [
+      {
+        "field": "backstory",
+        "topic": "work at the landing last night",
+        "filled": "The Braided Woman is a traveling mender who repairs garments, packs, and sailcloth; she was working late by the landing last night."
+      },
+      {
+        "field": "motivations",
+        "topic": "avoid the watch\u2019s notice"
+      },
+      {
+        "field": "fears",
+        "topic": "losing her livelihood",
+        "filled": "She fears losing her livelihood."
+      }
+    ],
+    "edits": [
+      {
+        "op": "append_text",
+        "field": "backstory",
+        "text": "The Braided Woman is a traveling mender who repairs garments, packs, and sailcloth; she was working late by the landing last night."
+      },
+      {
+        "op": "add_entry",
+        "field": "motivations",
+        "text": "She avoids the watch\u2019s notice so she can keep earning work without drawing questions to the landing."
+      }
+    ],
+    "guidance": {
+      "arc": "The Bell Before Dusk",
+      "phase": "Before the first scene",
+      "beat": "The landing",
+      "hooks": [
+        "You mend sacks and sailcloth by the storehouse door.",
+        "A quiet, fair word may win your help."
+      ],
+      "threads": [
+        "covered load",
+        "ferry route"
+      ],
+      "must_establish": [
+        "Their name is The Braided Woman.",
+        "You are a traveling mender who repairs garments, packs and sailcloth.",
+        "You were working late by the landing last night.",
+        "You want to avoid the watch's notice and fear losing your livelihood."
+      ],
+      "must_avoid": [
+        "Do not claim to know who the figure was or who ordered anything.",
+        "Do not tell what you saw before your conditions are met."
+      ],
+      "tone": "Cautious, humane",
+      "latitude": "guided",
+      "note": "Speak carefully and only about what your own eyes saw."
+    },
+    "profile": "codex:gpt-6-luna"
+  }
+]

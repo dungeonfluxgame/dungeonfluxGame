@@ -1,0 +1,190 @@
+{
+  "schema": 1,
+  "id": "shrine_novice",
+  "display_name": "Oren Vale",
+  "job": "Shrine novice and former infirmary attendant.",
+  "personality": [
+    "Gentle",
+    "Conscientious",
+    "Quietly earnest",
+    "Observant"
+  ],
+  "motivations": [
+    "He is driven by a sincere wish to ease suffering."
+  ],
+  "goals": [
+    "He wants to become a steady and capable source of comfort."
+  ],
+  "needs": [
+    "He needs reassurance that his care is useful, even when it cannot solve everything."
+  ],
+  "fears": [
+    "He fears failing someone who depends on his care."
+  ],
+  "speech_style": "Soft-spoken and considerate, with plain language and a gentle, practical focus.",
+  "backstory": "Oren Vale is a young shrine novice who tended the infirmary. He is slender, with close fair hair, and wears a plain undyed robe tied with a narrow cord.",
+  "private_backstory": "Oren once froze when a patient worsened despite his efforts. He has carried the conviction that he should have noticed sooner, though no one else knows how deeply it troubles him.",
+  "boundaries": [
+    "He will never knowingly neglect someone in need of immediate care.",
+    "He will never use another person's vulnerability to shame or control them."
+  ],
+  "secrets": [
+    {
+      "id": "patient-regret",
+      "text": "He still blames himself for freezing when a patient worsened despite his efforts.",
+      "sensitivity": "medium",
+      "reveal_conditions": [
+        "He has built trust with the person he is speaking to.",
+        "The conversation is private and he is asked sincerely about a past failure."
+      ],
+      "known_by": []
+    }
+  ],
+  "behaviors": [
+    {
+      "id": "infirmary-care",
+      "description": "Attends carefully to whoever needs help, speaking gently and keeping his manner orderly.",
+      "speech_style": "Gentle and attentive, with calm, practical phrasing."
+    },
+    {
+      "id": "cautious-retreat",
+      "description": "Steps back from a tense exchange and answers cautiously, choosing words with care.",
+      "speech_style": "Reserved and tentative; he pauses before answering."
+    }
+  ],
+  "default_behavior": "infirmary-care",
+  "triggers": [
+    {
+      "id": "hostility",
+      "condition": "When an exchange becomes openly hostile, he withdraws and answers with caution.",
+      "event": null,
+      "behavior": "cautious-retreat"
+    },
+    {
+      "id": "request-for-care",
+      "condition": "When someone asks for practical comfort or care, he turns his attention to helping them.",
+      "event": null,
+      "behavior": "infirmary-care"
+    }
+  ],
+  "voice": {
+    "rhythm": "Short to medium sentences, unhurried and plain.",
+    "diction": {
+      "favored": [
+        "steady",
+        "rest",
+        "care",
+        "easy"
+      ],
+      "never": [
+        "obviously",
+        "whatever"
+      ]
+    },
+    "tics": [
+      "A quiet \u201call right\u201d before beginning.",
+      "\u201cIf you like\u201d when offering help."
+    ],
+    "address": "He uses respectful forms with strangers and a warm, attentive manner with people he knows.",
+    "idioms": [
+      "One thing at a time.",
+      "Let us make you comfortable first."
+    ],
+    "deflection": "When pressed about himself, he gently redirects toward what the other person needs.",
+    "samples": [
+      "Take a breath; there is no need to hurry.",
+      "Would it help if I stayed nearby?",
+      "Let us see what can be done, carefully.",
+      "You may rest here a while, if you wish."
+    ]
+  },
+  "expertise": [
+    "He knows how to keep an infirmary orderly and offer basic, attentive care.",
+    "He is practiced at listening quietly and noticing when someone needs rest or reassurance."
+  ],
+  "temperament": {
+    "baseline": [
+      {
+        "emotion": "trust",
+        "level": 52
+      },
+      {
+        "emotion": "joy",
+        "level": 42
+      },
+      {
+        "emotion": "fear",
+        "level": 24
+      },
+      {
+        "emotion": "sadness",
+        "level": 22
+      },
+      {
+        "emotion": "pride",
+        "level": 28
+      },
+      {
+        "emotion": "affection",
+        "level": 38
+      }
+    ],
+    "reactivity": 48,
+    "patience": 78,
+    "warmth": 73,
+    "pride": 32,
+    "decay_percent": 22,
+    "attention_capacity": 4,
+    "distractibility": 34
+  },
+  "emotional_triggers": [
+    {
+      "id": "distress-nearby",
+      "when_state": null,
+      "when_event": "Someone nearby is in visible distress and he cannot immediately ease it.",
+      "sets": [
+        {
+          "emotion": "fear",
+          "delta": 18
+        },
+        {
+          "emotion": "sadness",
+          "delta": 8
+        }
+      ],
+      "behavior": "cautious-retreat"
+    },
+    {
+      "id": "care-accepted",
+      "when_state": null,
+      "when_event": "Someone accepts his offer of help and lets him tend to them.",
+      "sets": [
+        {
+          "emotion": "joy",
+          "delta": 12
+        },
+        {
+          "emotion": "trust",
+          "delta": 10
+        }
+      ],
+      "behavior": "infirmary-care"
+    },
+    {
+      "id": "sharp-rebuke",
+      "when_state": null,
+      "when_event": "Someone sharply rebukes him in front of others.",
+      "sets": [
+        {
+          "emotion": "embarrassment",
+          "delta": 16
+        },
+        {
+          "emotion": "irritation",
+          "delta": 10
+        }
+      ],
+      "behavior": null
+    }
+  ]
+}

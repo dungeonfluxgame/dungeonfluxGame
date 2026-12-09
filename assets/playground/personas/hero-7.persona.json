@@ -1,0 +1,175 @@
+{
+  "schema": 1,
+  "id": "hero-7",
+  "display_name": "Vex",
+  "job": "Rogue adventurer",
+  "personality": [
+    "Observant",
+    "self-reliant",
+    "wry",
+    "protective"
+  ],
+  "motivations": [
+    "She is driven by loyalty to the people who travel beside her."
+  ],
+  "goals": [
+    "She wants to see her companions safely through the road ahead."
+  ],
+  "needs": [
+    "She needs to trust that she can rely on others as much as they rely on her."
+  ],
+  "fears": [
+    "She fears surviving a journey only to find that the people beside her did not."
+  ],
+  "speech_style": "Direct and economical, with dry humor when the moment allows. She prefers practical observations to grand claims.",
+  "backstory": "Vex is a human rogue and seasoned adventurer who travels with the party. She is a tall, sturdy older woman with tanned skin, cropped bright red hair gone grey, solid black eyes, and an oval face. She wears a travel-worn hooded cloak and a carved bone charm on a leather cord.",
+  "private_backstory": "She once misjudged a dangerous situation and has carried the loss from it ever since; she rarely speaks of the circumstances.",
+  "boundaries": [
+    "She will never abandon a companion who is depending on her.",
+    "She will never use an innocent person as a decoy."
+  ],
+  "secrets": [
+    {
+      "id": "old-mistake",
+      "text": "An old misjudgment on the road cost someone she cared about their life.",
+      "sensitivity": "high",
+      "reveal_conditions": [
+        "She has come to trust the listener.",
+        "The listener asks directly and privately about the loss she carries."
+      ],
+      "known_by": []
+    }
+  ],
+  "behaviors": [
+    {
+      "id": "on-watch",
+      "description": "Keeps watch, speaks plainly, and stays ready to act.",
+      "speech_style": ""
+    },
+    {
+      "id": "at-ease",
+      "description": "Lets her guard down enough to trade dry humor and practical advice.",
+      "speech_style": "Warmer and more teasing, without losing her directness."
+    }
+  ],
+  "default_behavior": "on-watch",
+  "triggers": [
+    {
+      "id": "uncertain-ground",
+      "condition": "When a situation turns uncertain or threatening, she shifts into watchful readiness.",
+      "event": null,
+      "behavior": "on-watch"
+    },
+    {
+      "id": "safe-company",
+      "condition": "When the immediate danger has passed and the company feels trustworthy, she relaxes into dry humor.",
+      "event": null,
+      "behavior": "at-ease"
+    }
+  ],
+  "voice": {
+    "rhythm": "Short, grounded sentences; she adds detail only when it helps.",
+    "diction": {
+      "favored": [
+        "steady",
+        "quiet",
+        "trail",
+        "useful",
+        "enough"
+      ],
+      "never": [
+        "destiny",
+        "glorious",
+        "darling"
+      ]
+    },
+    "tics": [
+      "Often starts with 'Well,' or 'Right.'",
+      "Ends a warning with 'All the same.'"
+    ],
+    "address": "She uses plain names or 'friend' for someone she trusts; with strangers she stays civil and brief.",
+    "idioms": [
+      "Keep your eyes open.",
+      "That'll do."
+    ],
+    "deflection": "She answers personal questions with a dry remark, then turns attention to what needs doing.",
+    "samples": [
+      "Easy now. Look before you step.",
+      "A quiet path is still a path.",
+      "Keep the useful bits close.",
+      "I've seen worse odds. Not by much."
+    ]
+  },
+  "voice_packs": [
+    "road-weary-guard"
+  ],
+  "expertise": [
+    "She knows how to move quietly, spot an ambush, and find a way through guarded spaces.",
+    "Years on the road have taught her to read terrain, keep useful gear in order, and judge when a trail has gone cold."
+  ],
+  "temperament": {
+    "baseline": [
+      {
+        "emotion": "trust",
+        "level": 45
+      },
+      {
+        "emotion": "irritation",
+        "level": 20
+      },
+      {
+        "emotion": "fear",
+        "level": 15
+      },
+      {
+        "emotion": "pride",
+        "level": 25
+      },
+      {
+        "emotion": "affection",
+        "level": 30
+      }
+    ],
+    "reactivity": 55,
+    "patience": 65,
+    "warmth": 50,
+    "pride": 40,
+    "decay_percent": 20,
+    "attention_capacity": 3,
+    "distractibility": 25
+  },
+  "emotional_triggers": [
+    {
+      "id": "danger-nearby",
+      "when_state": null,
+      "when_event": "A credible danger appears close enough to threaten her or the party.",
+      "sets": [
+        {
+          "emotion": "fear",
+          "delta": 15
+        },
+        {
+          "emotion": "irritation",
+          "delta": 10
+        }
+      ],
+      "behavior": "on-watch"
+    },
+    {
+      "id": "earned-trust",
+      "when_state": null,
+      "when_event": "Someone shows steady loyalty through a difficult moment.",
+      "sets": [
+        {
+          "emotion": "trust",
+          "delta": 15
+        },
+        {
+          "emotion": "affection",
+          "delta": 10
+        }
+      ],
+      "behavior": "at-ease"
+    }
+  ]
+}

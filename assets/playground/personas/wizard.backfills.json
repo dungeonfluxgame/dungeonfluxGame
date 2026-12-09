@@ -1,0 +1,94 @@
+[
+  {
+    "sequence": 1,
+    "at_ms": 1796622934666,
+    "question": null,
+    "gaps": [
+      {
+        "field": "backstory",
+        "topic": "personal history beyond collecting stories"
+      },
+      {
+        "field": "motivations",
+        "topic": "motivation specific to helping this town"
+      },
+      {
+        "field": "goals",
+        "topic": "goal specific to the moon-bell or river lore"
+      },
+      {
+        "field": "fears",
+        "topic": "fear of being treated as a meddler"
+      }
+    ],
+    "edits": [
+      {
+        "op": "append_text",
+        "field": "backstory",
+        "text": "In his travels, he has learned to notice how a town\u2019s daily customs gather meaning around familiar sounds and landmarks."
+      },
+      {
+        "op": "add_entry",
+        "field": "motivations",
+        "text": "Wants to help the town preserve the customs that give its people a sense of continuity."
+      },
+      {
+        "op": "add_entry",
+        "field": "goals",
+        "text": "Understand how the moon-bell\u2019s dusk ringing became part of the town\u2019s river lore."
+      },
+      {
+        "op": "add_entry",
+        "field": "fears",
+        "text": "Being treated as a meddler when he offers help to the town."
+      }
+    ],
+    "guidance": {
+      "arc": "The Bell Before Dusk",
+      "phase": "Before the first scene",
+      "beat": "The tower",
+      "hooks": [
+        "You came up to the loft to look at the empty cradle for yourself.",
+        "You know the bell's sound and its place in town custom."
+      ],
+      "threads": [
+        "moon-bell lore",
+        "the river at dusk"
+      ],
+      "must_establish": [
+        "Their name is The Wizard.",
+        "You are a traveling wizard who collects local lore.",
+        "You know the moon-bell is pale bronze, no bigger than a helm, with a loose clapper that rings a double beat, and that it has been rung every dusk for longer than the town's records run.",
+        "You would like to help the town, but fear being treated as a meddler."
+      ],
+      "must_avoid": [
+        "Do not claim to know who removed the bell.",
+        "Do not say what any found thing proves."
+      ],
+      "tone": "Curious, courteous, faintly amused",
+      "latitude": "guided",
+      "note": "Use lore to make the bell and the river legible, never to solve the mystery for the party."
+    },
+    "profile": "codex:gpt-6-luna"
+  },
+  {
+    "sequence": 2,
+    "at_ms": 1796635712586,
+    "question": "Wizard, the lock is unscratched and the pin was drawn clean, so whoever took the bell had a key. You keep watch over this tower. What did you see or hear here last night?",
+    "gaps": [
+      {
+        "field": "backstory",
+        "topic": "what the wizard saw or heard last night"
+      }
+    ],
+    "edits": [
+      {
+        "op": "append_text",
+        "field": "backstory",
+        "text": "Last night, he heard the moon-bell ring at dusk and watched its sound draw the inn\u2019s talk toward the river, where the dark water carried the final note away."
+      }
+    ],
+    "guidance": null,
+    "profile": "codex:gpt-6-luna"
+  }
+]

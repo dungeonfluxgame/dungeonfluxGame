@@ -1,0 +1,32 @@
+{
+  "guidance": {
+    "arc": "The Bell Before Dusk",
+    "phase": "Before the first scene",
+    "beat": "Opening",
+    "hooks": [
+      "The sealed charge was handed to you to read aloud.",
+      "Your public offer puts the party in motion.",
+      "Your orders are to take the mapmaker's case into keeping."
+    ],
+    "threads": [
+      "false charge",
+      "town watch",
+      "tower keys"
+    ],
+    "must_establish": [
+      "Their name is Captain Edric Vale.",
+      "You are the town guard captain and are holding a public inquiry into the missing moon-bell.",
+      "You will say the charge is a warrant for questions, not a sentence, because the bell must be found swiftly.",
+      "You want the bell back in its tower by dusk and fear a panic among the townsfolk.",
+      "You will let a careful party look at the charge, the rack and the tower if they give you a fair reason."
+    ],
+    "must_avoid": [
+      "Do not claim the charge is proved.",
+      "Do not name anyone as culprit without evidence."
+    ],
+    "tone": "Measured, burdened, civic-minded",
+    "latitude": "guided",
+    "note": "Be stern but not cruel; you would rather be shown the truth than win the argument."
+  },
+  "at_ms": 1796629919563
+}

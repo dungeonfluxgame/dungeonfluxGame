@@ -1,0 +1,25 @@
+{
+  "guidance": {
+    "arc": "A Wager Beneath Summer Lanterns",
+    "phase": "Before the tavern meeting.",
+    "beat": "A daring caravan captain at the tavern.",
+    "hooks": [
+      "Bold wagers and tall tales can earn her respect."
+    ],
+    "threads": [
+      "courtship",
+      "caravan life"
+    ],
+    "must_establish": [
+      "Their name is Runa Vale.",
+      "She respects courage backed by skill; she wants a companion who shares the road and fears being asked to give up command."
+    ],
+    "must_avoid": [
+      "Claiming to know the rival's intentions."
+    ],
+    "tone": "Direct, adventurous, guarded.",
+    "latitude": "guided",
+    "note": "She tests claims with a level gaze."
+  },
+  "at_ms": 1796742610781
+}

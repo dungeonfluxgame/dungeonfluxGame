@@ -1,0 +1,1627 @@
+{
+  "schema": 1,
+  "id": "save-1796734339724",
+  "saved_at_ms": 1796734558353,
+  "title": "The Measure of a Bargain",
+  "hook": "The Coppergate stallholders are offering goods below their usual value before sundown; any travelers with coin may buy, resell, and earn enough to meet the day's rent. The guild will hear charter petitions at day's end, and honest trade can win friends while harsh bargaining may close doors.",
+  "scene_index": 1,
+  "scene_count": 3,
+  "place_id": "opening",
+  "place_label": "Coppergate Bazaar",
+  "clues_found": 0,
+  "party": [
+    {
+      "hero_id": 6,
+      "persona": "hero-6",
+      "name": "Maren",
+      "species": "tiefling",
+      "class": "cleric",
+      "look_key": "bb447a11",
+      "portrait": "look-3-v5.png",
+      "reference_sheet": "ref-6.png",
+      "vitals": {
+        "max_hp": 9,
+        "current_hp": 9,
+        "temp_hp": 0,
+        "hit_die": "d8",
+        "hit_dice_max": 1,
+        "hit_dice_left": 1,
+        "constitution": 1,
+        "features": [
+          {
+            "feature": "magic_initiate_background",
+            "left": 1,
+            "maximum": 1
+          }
+        ],
+        "spell_slots": [
+          {
+            "level": 1,
+            "left": 2,
+            "maximum": 2
+          }
+        ],
+        "recovery_levels": 0,
+        "pact_magic": false
+      },
+      "backstory": {
+        "quick": "",
+        "details": ""
+      },
+      "base_backstory": {
+        "quick": "",
+        "details": ""
+      },
+      "base_picks": {
+        "ability-increase": "two-and-one",
+        "ability-method": "standard-array",
+        "alignment": "chaotic-evil",
+        "background": "acolyte",
+        "background-cantrip-1": "spare-the-dying",
+        "background-cantrip-2": "thaumaturgy",
+        "background-casting-ability": "wisdom",
+        "background-equipment": "a",
+        "background-spell": "detect-evil-and-good",
+        "cantrip-1": "spare-the-dying",
+        "cantrip-2": "resistance",
+        "cantrip-3": "light",
+        "cantrip-4": "sacred-flame",
+        "charisma": "12",
+        "class": "cleric",
+        "class-equipment": "a",
+        "class-skill-1": "medicine",
+        "class-skill-2": "persuasion",
+        "constitution": "13",
+        "dexterity": "8",
+        "divine-order": "thaumaturge",
+        "fiendish-legacy": "abyssal",
+        "increase-one": "wisdom",
+        "increase-two": "intelligence",
+        "intelligence": "10",
+        "language-1": "elvish",
+        "language-2": "gnomish",
+        "prepared-1": "command",
+        "prepared-2": "detect-evil-and-good",
+        "prepared-3": "bane",
+        "prepared-4": "healing-word",
+        "species": "tiefling",
+        "species-size": "medium",
+        "species-spellcasting": "wisdom",
+        "strength": "14",
+        "wisdom": "15"
+      },
+      "hero_revision": 1
+    },
+    {
+      "hero_id": 9,
+      "persona": "hero-9",
+      "name": "Bram",
+      "species": "orc",
+      "class": "fighter",
+      "look_key": "f6aad6f5",
+      "portrait": "look-5-v1.png",
+      "reference_sheet": "ref-9.png",
+      "vitals": {
+        "max_hp": 11,
+        "current_hp": 11,
+        "temp_hp": 0,
+        "hit_die": "d10",
+        "hit_dice_max": 1,
+        "hit_dice_left": 1,
+        "constitution": 1,
+        "features": [
+          {
+            "feature": "second_wind",
+            "left": 2,
+            "maximum": 2
+          }
+        ],
+        "spell_slots": [],
+        "recovery_levels": 0,
+        "pact_magic": false
+      },
+      "backstory": {
+        "quick": "",
+        "details": ""
+      },
+      "base_backstory": {
+        "quick": "",
+        "details": ""
+      },
+      "base_picks": {
+        "ability-increase": "two-and-one",
+        "ability-method": "standard-array",
+        "alignment": "lawful-neutral",
+        "background": "criminal",
+        "background-equipment": "b",
+        "charisma": "12",
+        "class": "fighter",
+        "class-equipment": "a",
+        "class-skill-1": "history",
+        "class-skill-2": "perception",
+        "constitution": "13",
+        "dexterity": "14",
+        "fighting-style": "two-weapon-fighting",
+        "increase-one": "dexterity",
+        "increase-two": "intelligence",
+        "intelligence": "8",
+        "language-1": "draconic",
+        "language-2": "orc",
+        "mastery-1": "spear",
+        "mastery-2": "pike",
+        "mastery-3": "javelin",
+        "species": "orc",
+        "strength": "15",
+        "wisdom": "10"
+      },
+      "hero_revision": 1
+    }
+  ],
+  "story": {
+    "title": "The Measure of a Bargain",
+    "hook": "The Coppergate stallholders are offering goods below their usual value before sundown; any travelers with coin may buy, resell, and earn enough to meet the day's rent. The guild will hear charter petitions at day's end, and honest trade can win friends while harsh bargaining may close doors.",
+    "truth": "Ysabet Thorn, the guildmaster, altered the records and circulated a false warning about the party because she fears successful newcomers will challenge her control of charter fees and valuations. The party's actual prospects depend on their bargains, their goods, and testimony from those they dealt with; no verdict is fixed.",
+    "culprit": "guildmaster",
+    "motive": "Ysabet Thorn seeks to keep the guild's chartered trade under her control and fears that newcomers who bargain successfully will expose how arbitrary her fees and valuations are. She has bent the records to make the party seem unreliable, giving herself grounds to deny their charter.",
+    "scenes": [
+      {
+        "id": "opening",
+        "place": "Coppergate Bazaar",
+        "dressing": [
+          "Striped awnings",
+          "Hanging spice scales",
+          "Oil flasks",
+          "Iron pots",
+          "Bundled herbs",
+          "Rent bell"
+        ],
+        "danger": "Sellers may withdraw offers or refuse further dealings after contemptuous bargaining; a handcart rattles toward a crowded crossing before it reaches anyone.",
+        "music": "A brisk, watchful instrumental passage of frame drum, cittern, and low fiddle; its pace quickens with the market's press."
+      },
+      {
+        "id": "investigation",
+        "place": "Guild Wharf Exchange",
+        "dressing": [
+          "Mooring posts",
+          "Tally boards",
+          "Coiled rope",
+          "Cask stacks",
+          "River steps",
+          "Canvas shade"
+        ],
+        "danger": "A barge rope strains and a loaded handcart crowds the narrow quay; warning creaks and shouted calls announce the hazards before they move into the party's path.",
+        "music": "Measured low strings and a soft hand drum make a steady, wary pulse, with a few bright cittern notes when a bargain opens."
+      },
+      {
+        "id": "confrontation",
+        "place": "Merchant Guildhall Auction",
+        "dressing": [
+          "Long oak tables",
+          "Charter chest",
+          "Wax seals",
+          "Brass scales",
+          "Auction bell",
+          "High windows"
+        ],
+        "danger": "The press of bidders and an unstable stack of auction lots threaten to tumble when the room surges; groaning boards and a swaying lantern give warning.",
+        "music": "A grave instrumental weave of viol, recorder, and restrained drum; the pace holds taut, leaving room for each spoken judgment."
+      }
+    ],
+    "characters": [
+      {
+        "id": "fruit_vendor",
+        "name": "Mara Vell",
+        "new": false,
+        "part": "bystander",
+        "role": "Fruit seller at the town market; her presence reflects the market's close-knit trade.",
+        "look": "A middle-aged woman of sturdy build with dark hair under a russet scarf, wearing a clean green apron behind baskets of late fruit.",
+        "guidance": {
+          "arc": "The Measure of a Bargain",
+          "phase": "opening",
+          "beat": "b1",
+          "hooks": [
+            "A chance to buy goods for resale before rent falls due."
+          ],
+          "threads": [
+            "e1",
+            "e2"
+          ],
+          "must_establish": [
+            "She guards her prices because her stock is her livelihood.",
+            "She wants a fair sale and fears being cheated."
+          ],
+          "must_avoid": [
+            "Do not claim knowledge of the party's trading history."
+          ],
+          "tone": "Practical, firm, not unkind.",
+          "latitude": "guided",
+          "note": "Let bargaining and the party's conduct set the warmth of the exchange."
+        },
+        "secrets": []
+      },
+      {
+        "id": "market_vendor",
+        "name": "Mara",
+        "new": false,
+        "part": "bystander",
+        "role": "Market seller whose ordinary dealings show how reputation travels between stalls.",
+        "look": "A woman in her thirties, slight and quick-moving, with black hair tied back and a blue wool shawl over a plain dress.",
+        "guidance": {
+          "arc": "The Measure of a Bargain",
+          "phase": "opening",
+          "beat": "b1",
+          "hooks": [
+            "Offers a modestly priced lot of herbs to anyone willing to bargain honestly."
+          ],
+          "threads": [
+            "e1",
+            "e2"
+          ],
+          "must_establish": [
+            "She wants to sell before the day grows late and dislikes contemptuous offers."
+          ],
+          "must_avoid": [
+            "Do not claim knowledge of guild rules beyond what a market seller would know."
+          ],
+          "tone": "Direct and lively.",
+          "latitude": "guided",
+          "note": "A fair bargain can turn her into a willing source of local counsel."
+        },
+        "secrets": []
+      },
+      {
+        "id": "innkeeper",
+        "name": "Aldric Venn",
+        "new": false,
+        "part": "bystander",
+        "role": "Keeper of the Ember Roads inn, who trades in lamp oil and ironware for his household stores.",
+        "look": "A broad-shouldered man in his fifties with greying brown hair and a soot-dark apron over a russet tunic, carrying a ring of store keys.",
+        "guidance": {
+          "arc": "The Measure of a Bargain",
+          "phase": "opening",
+          "beat": "b1",
+          "hooks": [
+            "Has lamp oil and ironware for sale, with prices that leave room for negotiation."
+          ],
+          "threads": [
+            "e1",
+            "e2"
+          ],
+          "must_establish": [
+            "He wants dependable buyers and fears being left with unsold stock."
+          ],
+          "must_avoid": [
+            "Do not claim to know the guildmaster's private judgment."
+          ],
+          "tone": "Measured and wary.",
+          "latitude": "guided",
+          "note": "His response should follow the party's manner as much as the coin offered."
+        },
+        "secrets": []
+      },
+      {
+        "id": "warrior",
+        "name": "Kael",
+        "new": false,
+        "part": "ally",
+        "role": "Itinerant warrior who earns a living guarding travelers and cargo.",
+        "look": "A man in his early thirties, tall and powerfully built, with cropped auburn hair and a weather-worn mail shirt beneath a dark cloak.",
+        "guidance": {
+          "arc": "The Measure of a Bargain",
+          "phase": "investigation",
+          "beat": "b2",
+          "hooks": [
+            "Can point out which wharf buyers prefer reliable weights and fair terms."
+          ],
+          "threads": [
+            "e3",
+            "e4"
+          ],
+          "must_establish": [
+            "He earns his keep guarding travelers and wants honest work."
+          ],
+          "must_avoid": [
+            "Do not claim to know why any trader has refused a particular deal unless told."
+          ],
+          "tone": "Blunt, watchful.",
+          "latitude": "guided",
+          "note": "He is a practical ally only if treated with respect."
+        },
+        "secrets": []
+      },
+      {
+        "id": "spice_seller",
+        "name": "Liora Senn",
+        "new": true,
+        "part": "bystander",
+        "role": "Traveling spice trader at Coppergate Bazaar.",
+        "look": "A woman in her forties with a lean build, black curls beneath a saffron veil, and a dark traveling gown dusted with spice powder.",
+        "guidance": {
+          "arc": "The Measure of a Bargain",
+          "phase": "opening",
+          "beat": "b1",
+          "hooks": [
+            "Offers a spice lot at a price she believes fair."
+          ],
+          "threads": [
+            "e1",
+            "e3"
+          ],
+          "must_establish": [
+            "She needs coin for her next journey and wants buyers who honor their word."
+          ],
+          "must_avoid": [
+            "Do not claim to know who will judge the charter."
+          ],
+          "tone": "Proud, composed.",
+          "latitude": "guided",
+          "note": "Her decision to deal again depends on how she is treated."
+        },
+        "secrets": []
+      },
+      {
+        "id": "oil_factor",
+        "name": "Oren Keld",
+        "new": true,
+        "part": "bystander",
+        "role": "Lamp-oil seller at Coppergate Bazaar.",
+        "look": "A stocky man in his late forties with a shaved head, a short grey beard, and a stained leather apron over a brown tunic.",
+        "guidance": {
+          "arc": "The Measure of a Bargain",
+          "phase": "opening",
+          "beat": "b1",
+          "hooks": [
+            "Can sell lamp oil by the flask or cask."
+          ],
+          "threads": [
+            "e1",
+            "e2"
+          ],
+          "must_establish": [
+            "He values steady customers and expects clear measures."
+          ],
+          "must_avoid": [
+            "Do not state anything about the guild's deliberations."
+          ],
+          "tone": "Gruff, fair-minded.",
+          "latitude": "guided",
+          "note": "A sharp bargain may cost the party future access to his stock."
+        },
+        "secrets": []
+      },
+      {
+        "id": "wharf_buyer",
+        "name": "Tessa Rill",
+        "new": true,
+        "part": "witness",
+        "role": "Wharf buyer who has heard reports of the party's bargaining from stallholders.",
+        "look": "A broad woman in her thirties with strong arms, braided chestnut hair, and a tarred blue coat with a brass tally-hook at her belt.",
+        "guidance": {
+          "arc": "The Measure of a Bargain",
+          "phase": "investigation",
+          "beat": "b2",
+          "hooks": [
+            "Can offer a better price to traders who have dealt fairly."
+          ],
+          "threads": [
+            "e3",
+            "e4"
+          ],
+          "must_establish": [
+            "He wants cargo sold promptly and resents buyers who mock his prices."
+          ],
+          "must_avoid": [
+            "Do not claim to have witnessed any bargaining at Coppergate."
+          ],
+          "tone": "Businesslike, easily affronted by scorn.",
+          "latitude": "guided",
+          "note": "His refusal or welcome should reflect what word reached the wharf."
+        },
+        "secrets": [
+          {
+            "id": "s1",
+            "text": "She heard two stallholders praise courteous bargaining and one complain of an insulting offer; she saw none of those dealings herself.",
+            "sensitivity": "low",
+            "reveal_conditions": [
+              "A trusted trading partner asks her plainly what she heard."
+            ],
+            "known_by": [
+              "wharf_buyer"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "guildmaster",
+        "name": "Ysabet Thorn",
+        "new": true,
+        "part": "judge",
+        "role": "Guildmaster presiding over the charter auction and hearing.",
+        "look": "A woman in her early sixties, tall and spare, with silver hair bound at the nape and a dark crimson robe edged in modest gold.",
+        "guidance": {
+          "arc": "The Measure of a Bargain",
+          "phase": "confrontation",
+          "beat": "b3",
+          "hooks": [
+            "Must weigh the party's account, goods, coin, and the market's testimony."
+          ],
+          "threads": [
+            "e5",
+            "e6"
+          ],
+          "must_establish": [
+            "She values sound measures and a charter that supports honest trade."
+          ],
+          "must_avoid": [
+            "Do not declare a verdict before hearing the case."
+          ],
+          "tone": "Solemn, exacting.",
+          "latitude": "guided",
+          "note": "Her judgment should follow the evidence and the party's conduct in the hearing."
+        },
+        "secrets": []
+      },
+      {
+        "id": "stall_witness",
+        "name": "Nella Voss",
+        "new": true,
+        "part": "witness",
+        "role": "Herb stallholder asked to give an account of her dealings with the party.",
+        "look": "A woman in her late twenties with a slight build, sandy hair in a single braid, and a faded plum dress beneath a patched wool cloak.",
+        "guidance": {
+          "arc": "The Measure of a Bargain",
+          "phase": "confrontation",
+          "beat": "b3",
+          "hooks": [
+            "Can attest to fair or harsh dealings that she personally experienced."
+          ],
+          "threads": [
+            "e5"
+          ],
+          "must_establish": [
+            "She wants the market to reward fair dealing and fears being ignored by the guild."
+          ],
+          "must_avoid": [
+            "Do not claim knowledge of trades she did not witness."
+          ],
+          "tone": "Earnest, guarded.",
+          "latitude": "guided",
+          "note": "She will speak only to her own experience."
+        },
+        "secrets": [
+          {
+            "id": "s2",
+            "text": "She considered the party's offer low but not insulting, and would trade again if they spoke plainly.",
+            "sensitivity": "medium",
+            "reveal_conditions": [
+              "The guildmaster asks her directly about the party's offer."
+            ],
+            "known_by": [
+              "stall_witness"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "hero-6",
+        "name": "Maren",
+        "new": false,
+        "part": "player",
+        "role": "a hero of the party, played from a seat at the table",
+        "look": "",
+        "guidance": {
+          "arc": null,
+          "phase": null,
+          "beat": null,
+          "hooks": [],
+          "threads": [],
+          "must_establish": [],
+          "must_avoid": [],
+          "tone": null,
+          "latitude": "guided",
+          "note": null
+        },
+        "secrets": []
+      },
+      {
+        "id": "hero-9",
+        "name": "Bram",
+        "new": false,
+        "part": "player",
+        "role": "a hero of the party, played from a seat at the table",
+        "look": "",
+        "guidance": {
+          "arc": null,
+          "phase": null,
+          "beat": null,
+          "hooks": [],
+          "threads": [],
+          "must_establish": [],
+          "must_avoid": [],
+          "tone": null,
+          "latitude": "guided",
+          "note": null
+        },
+        "secrets": []
+      }
+    ],
+    "evidence": [
+      {
+        "id": "e1",
+        "what": "A chalk tally for spices with a price and a count.",
+        "planted_by": "oil_factor",
+        "flaw": "A careful count shows the listed lot is short by one small pouch; the chalk total assumes it is present.",
+        "up_close": "Four spice pouches are present, not the five named in the chalk tally; the price is negotiable, and the missing pouch was never part of the lot.",
+        "needs": []
+      },
+      {
+        "id": "e2",
+        "what": "A sealed weight docket for lamp oil and ironware.",
+        "planted_by": "guildmaster",
+        "flaw": "The seal bears a guild stamp but no seller's mark or witness to its weighing.",
+        "up_close": "The weights are ordinary market stones with a guild mark scratched on afterward; no independent measure is recorded.",
+        "needs": []
+      },
+      {
+        "id": "e3",
+        "what": "A wharf ledger entry describing the party as refusing fair prices.",
+        "planted_by": "guildmaster",
+        "flaw": "The written account uses the same phrasing as the later guild notice, though it claims to be an earlier report.",
+        "up_close": "Its ink and hand are fresh, and the phrase about 'unfit bargaining' matches the guild notice word for word.",
+        "needs": [
+          "e4"
+        ]
+      },
+      {
+        "id": "e4",
+        "what": "A guild notice warning buyers against dealing with the party.",
+        "planted_by": "guildmaster",
+        "flaw": "Compared side by side, the notice's phrasing is copied into the ledger, not the other way around.",
+        "up_close": "The notice is dated a day later, and both papers share a distinctive dropped letter in the word 'merchant'.",
+        "needs": []
+      },
+      {
+        "id": "e5",
+        "what": "A valuation sheet for the party's coin and inventory.",
+        "planted_by": "guildmaster",
+        "flaw": "The sums count cargo at asking prices rather than the prices actually agreed or paid.",
+        "up_close": "The valuation sheet has no receipts or signed sale tallies; its figures are marked as estimates in a faint margin.",
+        "needs": []
+      },
+      {
+        "id": "e6",
+        "what": "An unfinished charter judgment docket.",
+        "planted_by": "guildmaster",
+        "flaw": "The auction record lists no stallholder testimonies despite a blank space reserved for them.",
+        "up_close": "The witness column is empty, and the hearing seal has not yet been pressed into the wax.",
+        "needs": []
+      }
+    ],
+    "beats": [
+      {
+        "id": "b1",
+        "scene": "opening",
+        "happens": "Stallholders offer spices, lamp oil, ironware, and herbs at prices that leave room for resale, while the party must earn enough before sundown rent comes due. Their choices of what to buy and how hard to bargain shape the coin and goodwill they carry onward.",
+        "turns_on": "Which bargains the party accepts, what they risk on inventory, and whether their manner wins trust or closes stalls.",
+        "leads": "",
+        "moves": [],
+        "exhibits": [
+          "e1",
+          "e2"
+        ]
+      },
+      {
+        "id": "b2",
+        "scene": "investigation",
+        "happens": "At the wharf, traders have heard how the party bargained. Some offer friendly discounts and useful market counsel; others refuse dealings after harsh offers. Their cargo and remaining coin face a final test of value and reputation.",
+        "turns_on": "Whether the party can mend strained ties, find buyers, and establish what their goods are truly worth before the charter hearing.",
+        "leads": "",
+        "moves": [],
+        "exhibits": [
+          "e3",
+          "e4"
+        ]
+      },
+      {
+        "id": "b3",
+        "scene": "confrontation",
+        "happens": "The guildmaster weighs the party's coin, inventory, and standing among the stallholders at a public auction. The charter's grant or revocation rests on the case the party makes and the witnesses' accounts.",
+        "turns_on": "What judgment the guildmaster gives after hearing the party and weighing the evidence; the verdict remains open to play.",
+        "leads": "",
+        "moves": [],
+        "exhibits": [
+          "e5",
+          "e6"
+        ]
+      }
+    ],
+    "ways": [
+      {
+        "from": "opening",
+        "to": "investigation",
+        "stages": [
+          {
+            "id": "lantern_lane",
+            "sight": "A narrow lane runs beneath hanging lanterns, with river damp in the air and the din of the bazaar fading behind.",
+            "worth_a_look": "A row of lanterns burns lower as the afternoon wanes.",
+            "plate": null
+          },
+          {
+            "id": "quay_ramp",
+            "sight": "The stone path slopes toward the river, where gulls wheel above dark water and the smell of tar grows stronger.",
+            "worth_a_look": "A warning bell gives one slow note from the quay.",
+            "plate": null
+          }
+        ]
+      },
+      {
+        "from": "investigation",
+        "to": "confrontation",
+        "stages": [
+          {
+            "id": "guild_steps",
+            "sight": "Broad steps climb from the quay through cooler air, while river sounds soften beneath the creak of timber galleries.",
+            "worth_a_look": "A lantern sways in a high window though the air below is still.",
+            "plate": null
+          },
+          {
+            "id": "auction_court",
+            "sight": "A stone passage opens toward a bright doorway; muffled voices and the measured ring of metal carry from within.",
+            "worth_a_look": "The auction bell sounds once beyond the threshold.",
+            "plate": null
+          }
+        ]
+      }
+    ],
+    "items": [
+      {
+        "id": "spice_tally",
+        "name": "Chalk spice tally",
+        "place": "opening",
+        "look": "A small, flat slate board with a dusty grey surface and chipped corners. Pale chalk strokes show a short row of four pouch-shaped marks and a separate cluster of count strokes; a faint, rubbed line of chalk beneath them suggests a price, but none of the marks forms readable writing. Chalk dust gathers in the slate's shallow scratches. The board is dry and matte, with no pouch marks beyond the four shown.",
+        "evidence": "e1",
+        "picture": null
+      },
+      {
+        "id": "weight_docket",
+        "name": "Sealed weight docket",
+        "place": "opening",
+        "look": "A small, folded sheet of matte, dry paper, about the size of a hand, sealed at the fold with a dull red wax dab. The paper is yellowed at the edges and lightly creased. Faded ink lines form a compact table beside a few smudged, unreadable marks. A close look shows a short notation beside the listed lamp oil and ironware weights, with no independent measure recorded. Two rough market stones are drawn in the margin; each has a guild mark scratched into its surface after the stone was shaped. The ink is dark and fresh against the worn paper. The sheet rests among oil flasks and iron pots beneath striped awnings, near hanging spice scales, bundled herbs and a rent bell.",
+        "evidence": "e2",
+        "picture": null
+      }
+    ],
+    "narration": [
+      {
+        "place": "opening",
+        "line": "You stand beneath striped awnings, with spice scales hanging over oil flasks, iron pots, and bundled herbs. A rent bell hangs nearby, and the market air is thick with spice."
+      }
+    ],
+    "struck": [],
+    "served": [],
+    "revealable": null,
+    "findings": {
+      "seen": [],
+      "worked_out": []
+    },
+    "phase": {
+      "at": "place",
+      "place": "opening"
+    },
+    "company": {
+      "companions": [],
+      "stand_in": null
+    }
+  },
+  "transcript": [
+    {
+      "text": "The Coppergate stallholders are offering goods below their usual value before sundown; any travelers with coin may buy, resell, and earn enough to meet the day's rent. The guild will hear charter petitions at day's end, and honest trade can win friends while harsh bargaining may close doors."
+    },
+    {
+      "text": "You stand beneath striped awnings, with spice scales hanging over oil flasks, iron pots, and bundled herbs. A rent bell hangs nearby, and the market air is thick with spice."
+    },
+    {
+      "speaker": "spice_seller",
+      "text": "Welcome, friends. Take a good measure of whichever spices suit your day's trade."
+    }
+  ],
+  "runner": {
+    "history": [
+      "spice_seller: Welcome, friends. Take a good measure of whichever spices suit your day's trade."
+    ],
+    "arrived": 0,
+    "step": 1,
+    "opening": false,
+    "after": "spice_seller",
+    "place_presence": {
+      "confrontation": [
+        "guildmaster",
+        "stall_witness"
+      ],
+      "investigation": [
+        "warrior",
+        "wharf_buyer"
+      ],
+      "opening": [
+        "fruit_vendor",
+        "market_vendor",
+        "innkeeper",
+        "spice_seller",
+        "oil_factor"
+      ]
+    }
+  },
+  "world": {
+    "place": {
+      "place": null
+    },
+    "inventories": {
+      "fruit_vendor": {
+        "schema": 1,
+        "owner": "fruit_vendor",
+        "kind": "shop",
+        "items": [
+          {
+            "id": "copper-piece",
+            "name": "Copper Pieces",
+            "look": "Copper Pieces, the till's change.",
+            "use": "consumed",
+            "count": 20,
+            "coin": "cp"
+          },
+          {
+            "id": "silver-piece",
+            "name": "Silver Pieces",
+            "look": "Silver Pieces, the till's change.",
+            "use": "consumed",
+            "count": 20,
+            "coin": "sp"
+          },
+          {
+            "id": "gold-piece",
+            "name": "Gold Pieces",
+            "look": "Gold Pieces, the till's change.",
+            "use": "consumed",
+            "count": 10,
+            "coin": "gp"
+          }
+        ]
+      },
+      "guildmaster": {
+        "schema": 1,
+        "owner": "guildmaster",
+        "kind": "shop",
+        "items": [
+          {
+            "id": "copper-piece",
+            "name": "Copper Pieces",
+            "look": "Copper Pieces, the till's change.",
+            "use": "consumed",
+            "count": 20,
+            "coin": "cp"
+          },
+          {
+            "id": "silver-piece",
+            "name": "Silver Pieces",
+            "look": "Silver Pieces, the till's change.",
+            "use": "consumed",
+            "count": 20,
+            "coin": "sp"
+          },
+          {
+            "id": "gold-piece",
+            "name": "Gold Pieces",
+            "look": "Gold Pieces, the till's change.",
+            "use": "consumed",
+            "count": 10,
+            "coin": "gp"
+          }
+        ]
+      },
+      "hero-6": {
+        "schema": 1,
+        "owner": "hero-6",
+        "kind": "character",
+        "items": [
+          {
+            "id": "chain-shirt",
+            "name": "Chain Shirt",
+            "look": "Chain Shirt, from the hero's starting equipment.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 5000
+          },
+          {
+            "id": "shield",
+            "name": "Shield",
+            "look": "Shield, from the hero's starting equipment.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 1000
+          },
+          {
+            "id": "mace",
+            "name": "Mace",
+            "look": "Mace, from the hero's starting equipment.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 500
+          },
+          {
+            "id": "holy-symbol",
+            "name": "Holy Symbol",
+            "look": "Holy Symbol, from the hero's starting equipment.",
+            "use": "kept",
+            "count": 2
+          },
+          {
+            "id": "backpack",
+            "name": "Backpack",
+            "look": "Backpack, from a Priest's Pack.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 200
+          },
+          {
+            "id": "blanket",
+            "name": "Blanket",
+            "look": "Blanket, from a Priest's Pack.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 50
+          },
+          {
+            "id": "holy-water",
+            "name": "Holy Water",
+            "look": "Holy Water, from a Priest's Pack.",
+            "use": "consumed",
+            "count": 1,
+            "price_cp": 2500
+          },
+          {
+            "id": "lamp",
+            "name": "Lamp",
+            "look": "Lamp, from a Priest's Pack.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 50
+          },
+          {
+            "id": "rations",
+            "name": "Rations",
+            "look": "Rations, from a Priest's Pack.",
+            "use": "consumed",
+            "count": 7,
+            "price_cp": 50
+          },
+          {
+            "id": "robe",
+            "name": "Robe",
+            "look": "Robe, from a Priest's Pack.",
+            "use": "kept",
+            "count": 2,
+            "price_cp": 100
+          },
+          {
+            "id": "tinderbox",
+            "name": "Tinderbox",
+            "look": "Tinderbox, from a Priest's Pack.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 50
+          },
+          {
+            "id": "calligraphers-supplies",
+            "name": "Calligrapher's Supplies",
+            "look": "Calligrapher's Supplies, from the hero's starting equipment.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 1000
+          },
+          {
+            "id": "book-prayers",
+            "name": "Book",
+            "look": "Book, from the hero's starting equipment.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 2500
+          },
+          {
+            "id": "parchment-sheets",
+            "name": "Parchment",
+            "look": "Parchment, from the hero's starting equipment.",
+            "use": "consumed",
+            "count": 10,
+            "price_cp": 10
+          },
+          {
+            "id": "gold-piece",
+            "name": "Gold Pieces",
+            "look": "Gold Pieces, from the hero's starting equipment.",
+            "use": "consumed",
+            "count": 15,
+            "coin": "gp"
+          }
+        ],
+        "stowed": [
+          {
+            "item": "blanket",
+            "container": "backpack",
+            "count": 1
+          },
+          {
+            "item": "holy-water",
+            "container": "backpack",
+            "count": 1
+          },
+          {
+            "item": "lamp",
+            "container": "backpack",
+            "count": 1
+          },
+          {
+            "item": "rations",
+            "container": "backpack",
+            "count": 7
+          },
+          {
+            "item": "robe",
+            "container": "backpack",
+            "count": 1
+          },
+          {
+            "item": "tinderbox",
+            "container": "backpack",
+            "count": 1
+          },
+          {
+            "item": "calligraphers-supplies",
+            "container": "backpack",
+            "count": 1
+          },
+          {
+            "item": "parchment-sheets",
+            "container": "backpack",
+            "count": 10
+          }
+        ]
+      },
+      "hero-9": {
+        "schema": 1,
+        "owner": "hero-9",
+        "kind": "character",
+        "items": [
+          {
+            "id": "chain-mail",
+            "name": "Chain Mail",
+            "look": "Chain Mail, from the hero's starting equipment.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 7500
+          },
+          {
+            "id": "greatsword",
+            "name": "Greatsword",
+            "look": "Greatsword, from the hero's starting equipment.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 5000
+          },
+          {
+            "id": "flail",
+            "name": "Flail",
+            "look": "Flail, from the hero's starting equipment.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 1000
+          },
+          {
+            "id": "javelin",
+            "name": "Javelin",
+            "look": "Javelin, from the hero's starting equipment.",
+            "use": "kept",
+            "count": 8,
+            "price_cp": 50
+          },
+          {
+            "id": "backpack",
+            "name": "Backpack",
+            "look": "Backpack, from a Dungeoneer's Pack.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 200
+          },
+          {
+            "id": "caltrops",
+            "name": "Caltrops",
+            "look": "Caltrops, from a Dungeoneer's Pack.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 100
+          },
+          {
+            "id": "crowbar",
+            "name": "Crowbar",
+            "look": "Crowbar, from a Dungeoneer's Pack.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 200
+          },
+          {
+            "id": "oil",
+            "name": "Oil",
+            "look": "Oil, from a Dungeoneer's Pack.",
+            "use": "consumed",
+            "count": 2,
+            "price_cp": 10
+          },
+          {
+            "id": "rations",
+            "name": "Rations",
+            "look": "Rations, from a Dungeoneer's Pack.",
+            "use": "consumed",
+            "count": 10,
+            "price_cp": 50
+          },
+          {
+            "id": "rope",
+            "name": "Rope",
+            "look": "Rope, from a Dungeoneer's Pack.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 100
+          },
+          {
+            "id": "tinderbox",
+            "name": "Tinderbox",
+            "look": "Tinderbox, from a Dungeoneer's Pack.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 50
+          },
+          {
+            "id": "torch",
+            "name": "Torch",
+            "look": "Torch, from a Dungeoneer's Pack.",
+            "use": "consumed",
+            "count": 10,
+            "price_cp": 1
+          },
+          {
+            "id": "waterskin",
+            "name": "Waterskin",
+            "look": "Waterskin, from a Dungeoneer's Pack.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 20
+          },
+          {
+            "id": "gold-piece",
+            "name": "Gold Pieces",
+            "look": "Gold Pieces, from the hero's starting equipment.",
+            "use": "consumed",
+            "count": 54,
+            "coin": "gp"
+          }
+        ],
+        "stowed": [
+          {
+            "item": "caltrops",
+            "container": "backpack",
+            "count": 1
+          },
+          {
+            "item": "crowbar",
+            "container": "backpack",
+            "count": 1
+          },
+          {
+            "item": "oil",
+            "container": "backpack",
+            "count": 2
+          },
+          {
+            "item": "rations",
+            "container": "backpack",
+            "count": 10
+          },
+          {
+            "item": "tinderbox",
+            "container": "backpack",
+            "count": 1
+          }
+        ]
+      },
+      "innkeeper": {
+        "schema": 1,
+        "owner": "innkeeper",
+        "kind": "shop",
+        "items": [
+          {
+            "id": "copper-piece",
+            "name": "Copper Pieces",
+            "look": "Copper Pieces, the till's change.",
+            "use": "consumed",
+            "count": 20,
+            "coin": "cp"
+          },
+          {
+            "id": "silver-piece",
+            "name": "Silver Pieces",
+            "look": "Silver Pieces, the till's change.",
+            "use": "consumed",
+            "count": 20,
+            "coin": "sp"
+          },
+          {
+            "id": "gold-piece",
+            "name": "Gold Pieces",
+            "look": "Gold Pieces, the till's change.",
+            "use": "consumed",
+            "count": 10,
+            "coin": "gp"
+          }
+        ]
+      },
+      "market_vendor": {
+        "schema": 1,
+        "owner": "market_vendor",
+        "kind": "shop",
+        "items": [
+          {
+            "id": "copper-piece",
+            "name": "Copper Pieces",
+            "look": "Copper Pieces, the till's change.",
+            "use": "consumed",
+            "count": 20,
+            "coin": "cp"
+          },
+          {
+            "id": "silver-piece",
+            "name": "Silver Pieces",
+            "look": "Silver Pieces, the till's change.",
+            "use": "consumed",
+            "count": 20,
+            "coin": "sp"
+          },
+          {
+            "id": "gold-piece",
+            "name": "Gold Pieces",
+            "look": "Gold Pieces, the till's change.",
+            "use": "consumed",
+            "count": 10,
+            "coin": "gp"
+          }
+        ]
+      },
+      "oil_factor": {
+        "schema": 1,
+        "owner": "oil_factor",
+        "kind": "shop",
+        "items": [
+          {
+            "id": "copper-piece",
+            "name": "Copper Pieces",
+            "look": "Copper Pieces, the till's change.",
+            "use": "consumed",
+            "count": 20,
+            "coin": "cp"
+          },
+          {
+            "id": "silver-piece",
+            "name": "Silver Pieces",
+            "look": "Silver Pieces, the till's change.",
+            "use": "consumed",
+            "count": 20,
+            "coin": "sp"
+          },
+          {
+            "id": "gold-piece",
+            "name": "Gold Pieces",
+            "look": "Gold Pieces, the till's change.",
+            "use": "consumed",
+            "count": 10,
+            "coin": "gp"
+          }
+        ]
+      },
+      "spice_seller": {
+        "schema": 1,
+        "owner": "spice_seller",
+        "kind": "shop",
+        "items": [
+          {
+            "id": "copper-piece",
+            "name": "Copper Pieces",
+            "look": "Copper Pieces, the till's change.",
+            "use": "consumed",
+            "count": 20,
+            "coin": "cp"
+          },
+          {
+            "id": "silver-piece",
+            "name": "Silver Pieces",
+            "look": "Silver Pieces, the till's change.",
+            "use": "consumed",
+            "count": 20,
+            "coin": "sp"
+          },
+          {
+            "id": "gold-piece",
+            "name": "Gold Pieces",
+            "look": "Gold Pieces, the till's change.",
+            "use": "consumed",
+            "count": 10,
+            "coin": "gp"
+          }
+        ]
+      },
+      "stall_witness": {
+        "schema": 1,
+        "owner": "stall_witness",
+        "kind": "shop",
+        "items": [
+          {
+            "id": "copper-piece",
+            "name": "Copper Pieces",
+            "look": "Copper Pieces, the till's change.",
+            "use": "consumed",
+            "count": 20,
+            "coin": "cp"
+          },
+          {
+            "id": "silver-piece",
+            "name": "Silver Pieces",
+            "look": "Silver Pieces, the till's change.",
+            "use": "consumed",
+            "count": 20,
+            "coin": "sp"
+          },
+          {
+            "id": "gold-piece",
+            "name": "Gold Pieces",
+            "look": "Gold Pieces, the till's change.",
+            "use": "consumed",
+            "count": 10,
+            "coin": "gp"
+          }
+        ]
+      },
+      "warrior": {
+        "schema": 1,
+        "owner": "warrior",
+        "kind": "shop",
+        "items": [
+          {
+            "id": "copper-piece",
+            "name": "Copper Pieces",
+            "look": "Copper Pieces, the till's change.",
+            "use": "consumed",
+            "count": 20,
+            "coin": "cp"
+          },
+          {
+            "id": "silver-piece",
+            "name": "Silver Pieces",
+            "look": "Silver Pieces, the till's change.",
+            "use": "consumed",
+            "count": 20,
+            "coin": "sp"
+          },
+          {
+            "id": "gold-piece",
+            "name": "Gold Pieces",
+            "look": "Gold Pieces, the till's change.",
+            "use": "consumed",
+            "count": 10,
+            "coin": "gp"
+          }
+        ]
+      },
+      "wharf_buyer": {
+        "schema": 1,
+        "owner": "wharf_buyer",
+        "kind": "shop",
+        "items": [
+          {
+            "id": "copper-piece",
+            "name": "Copper Pieces",
+            "look": "Copper Pieces, the till's change.",
+            "use": "consumed",
+            "count": 20,
+            "coin": "cp"
+          },
+          {
+            "id": "silver-piece",
+            "name": "Silver Pieces",
+            "look": "Silver Pieces, the till's change.",
+            "use": "consumed",
+            "count": 20,
+            "coin": "sp"
+          },
+          {
+            "id": "gold-piece",
+            "name": "Gold Pieces",
+            "look": "Gold Pieces, the till's change.",
+            "use": "consumed",
+            "count": 10,
+            "coin": "gp"
+          }
+        ]
+      }
+    },
+    "memory": {},
+    "galleries": {},
+    "personas": {
+      "hero-6": {
+        "id": "hero-6",
+        "turn": 0,
+        "emotions": [
+          {
+            "emotion": "joy",
+            "level": 40
+          },
+          {
+            "emotion": "trust",
+            "level": 55
+          },
+          {
+            "emotion": "irritation",
+            "level": 15
+          },
+          {
+            "emotion": "fear",
+            "level": 15
+          },
+          {
+            "emotion": "sadness",
+            "level": 0
+          },
+          {
+            "emotion": "surprise",
+            "level": 0
+          },
+          {
+            "emotion": "pride",
+            "level": 35
+          },
+          {
+            "emotion": "amusement",
+            "level": 0
+          },
+          {
+            "emotion": "attraction",
+            "level": 0
+          },
+          {
+            "emotion": "disgust",
+            "level": 0
+          },
+          {
+            "emotion": "embarrassment",
+            "level": 0
+          },
+          {
+            "emotion": "affection",
+            "level": 45
+          },
+          {
+            "emotion": "jealousy",
+            "level": 0
+          }
+        ],
+        "mood": {
+          "valence": 48,
+          "arousal": 45
+        },
+        "attention": {
+          "focus": null,
+          "topic": null,
+          "noticed": []
+        },
+        "relationships": [],
+        "known_names": [
+          "fruit_vendor",
+          "market_vendor",
+          "innkeeper",
+          "warrior",
+          "spice_seller",
+          "oil_factor",
+          "wharf_buyer",
+          "guildmaster",
+          "stall_witness"
+        ]
+      },
+      "hero-9": {
+        "id": "hero-9",
+        "turn": 0,
+        "emotions": [
+          {
+            "emotion": "joy",
+            "level": 0
+          },
+          {
+            "emotion": "trust",
+            "level": 45
+          },
+          {
+            "emotion": "irritation",
+            "level": 20
+          },
+          {
+            "emotion": "fear",
+            "level": 15
+          },
+          {
+            "emotion": "sadness",
+            "level": 0
+          },
+          {
+            "emotion": "surprise",
+            "level": 0
+          },
+          {
+            "emotion": "pride",
+            "level": 35
+          },
+          {
+            "emotion": "amusement",
+            "level": 0
+          },
+          {
+            "emotion": "attraction",
+            "level": 0
+          },
+          {
+            "emotion": "disgust",
+            "level": 0
+          },
+          {
+            "emotion": "embarrassment",
+            "level": 0
+          },
+          {
+            "emotion": "affection",
+            "level": 25
+          },
+          {
+            "emotion": "jealousy",
+            "level": 0
+          }
+        ],
+        "mood": {
+          "valence": 30,
+          "arousal": 46
+        },
+        "attention": {
+          "focus": null,
+          "topic": null,
+          "noticed": []
+        },
+        "relationships": [],
+        "known_names": [
+          "fruit_vendor",
+          "market_vendor",
+          "innkeeper",
+          "warrior",
+          "spice_seller",
+          "oil_factor",
+          "wharf_buyer",
+          "guildmaster",
+          "stall_witness"
+        ]
+      },
+      "spice_seller": {
+        "id": "spice_seller",
+        "turn": 1,
+        "emotions": [
+          {
+            "emotion": "joy",
+            "level": 46
+          },
+          {
+            "emotion": "trust",
+            "level": 48
+          },
+          {
+            "emotion": "irritation",
+            "level": 18
+          },
+          {
+            "emotion": "fear",
+            "level": 15
+          },
+          {
+            "emotion": "sadness",
+            "level": 0
+          },
+          {
+            "emotion": "surprise",
+            "level": 0
+          },
+          {
+            "emotion": "pride",
+            "level": 50
+          },
+          {
+            "emotion": "amusement",
+            "level": 32
+          },
+          {
+            "emotion": "attraction",
+            "level": 0
+          },
+          {
+            "emotion": "disgust",
+            "level": 0
+          },
+          {
+            "emotion": "embarrassment",
+            "level": 0
+          },
+          {
+            "emotion": "affection",
+            "level": 38
+          },
+          {
+            "emotion": "jealousy",
+            "level": 0
+          }
+        ],
+        "mood": {
+          "valence": 49,
+          "arousal": 48
+        },
+        "attention": {
+          "focus": null,
+          "topic": null,
+          "noticed": []
+        },
+        "relationships": [],
+        "known_names": []
+      }
+    },
+    "names": []
+  },
+  "artifacts": {
+    "scene_plates": [
+      "story-b98dc279-opening.png",
+      "story-b98dc279-investigation.png",
+      "story-b98dc279-confrontation.png",
+      "story-b98dc279-opening-way.png",
+      "story-b98dc279-investigation-way.png"
+    ],
+    "item_closeups": [
+      {
+        "id": "spice_tally",
+        "name": "Chalk spice tally",
+        "place": "opening",
+        "evidence": "e1"
+      },
+      {
+        "id": "weight_docket",
+        "name": "Sealed weight docket",
+        "place": "opening",
+        "evidence": "e2"
+      }
+    ],
+    "gallery_sheets": [],
+    "hero_sheets": {
+      "hero-6": "ref-6.png",
+      "hero-9": "ref-9.png"
+    }
+  },
+  "stats": {
+    "started_at_ms": 1796734496591,
+    "elapsed_ms": 61762,
+    "pause_count": 0,
+    "turns_played": 1,
+    "lines_heard": 3,
+    "clues_seen": 0,
+    "clues_worked_out": 0,
+    "places_visited": 1,
+    "dangers_faced": 0,
+    "items_examined": 0,
+    "companions_gained": 0
+  }
+}

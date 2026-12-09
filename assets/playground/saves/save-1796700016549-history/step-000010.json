@@ -1,0 +1,1594 @@
+{
+  "schema": 1,
+  "id": "save-1796700016549",
+  "saved_at_ms": 1796701660410,
+  "title": "The Bell Before Dusk",
+  "hook": "The moon-bell is gone from its tower, and a sealed charge names the traveling mapmaker Sylvi as the thief. The town will pay well to have the bell back before dusk, when the river turns.",
+  "scene_index": 1,
+  "scene_count": 4,
+  "place_id": "opening",
+  "place_label": "The town market square at midday, before the notice board and the old well.",
+  "clues_found": 2,
+  "party": [
+    {
+      "hero_id": 6,
+      "persona": "hero-6",
+      "name": "Maren",
+      "species": "tiefling",
+      "class": "cleric",
+      "look_key": "bb447a11",
+      "portrait": "look-3-v5.png",
+      "reference_sheet": "ref-6.png",
+      "vitals": {
+        "max_hp": 9,
+        "current_hp": 9,
+        "temp_hp": 0,
+        "hit_die": "d8",
+        "hit_dice_max": 1,
+        "hit_dice_left": 1,
+        "constitution": 1,
+        "features": [
+          {
+            "feature": "magic_initiate_background",
+            "left": 1,
+            "maximum": 1
+          }
+        ],
+        "spell_slots": [
+          {
+            "level": 1,
+            "left": 2,
+            "maximum": 2
+          }
+        ],
+        "recovery_levels": 0,
+        "pact_magic": false
+      },
+      "backstory": {
+        "quick": "",
+        "details": ""
+      },
+      "base_backstory": {
+        "quick": "",
+        "details": ""
+      },
+      "base_picks": {
+        "ability-increase": "two-and-one",
+        "ability-method": "standard-array",
+        "alignment": "chaotic-evil",
+        "background": "acolyte",
+        "background-cantrip-1": "spare-the-dying",
+        "background-cantrip-2": "thaumaturgy",
+        "background-casting-ability": "wisdom",
+        "background-equipment": "a",
+        "background-spell": "detect-evil-and-good",
+        "cantrip-1": "spare-the-dying",
+        "cantrip-2": "resistance",
+        "cantrip-3": "light",
+        "cantrip-4": "sacred-flame",
+        "charisma": "12",
+        "class": "cleric",
+        "class-equipment": "a",
+        "class-skill-1": "medicine",
+        "class-skill-2": "persuasion",
+        "constitution": "13",
+        "dexterity": "8",
+        "divine-order": "thaumaturge",
+        "fiendish-legacy": "abyssal",
+        "increase-one": "wisdom",
+        "increase-two": "intelligence",
+        "intelligence": "10",
+        "language-1": "elvish",
+        "language-2": "gnomish",
+        "prepared-1": "command",
+        "prepared-2": "detect-evil-and-good",
+        "prepared-3": "bane",
+        "prepared-4": "healing-word",
+        "species": "tiefling",
+        "species-size": "medium",
+        "species-spellcasting": "wisdom",
+        "strength": "14",
+        "wisdom": "15"
+      },
+      "hero_revision": 1
+    }
+  ],
+  "story": {
+    "title": "The Bell Before Dusk",
+    "hook": "The moon-bell is gone from its tower, and a sealed charge names the traveling mapmaker Sylvi as the thief. The town will pay well to have the bell back before dusk, when the river turns.",
+    "truth": "Two winters ago a flood drowned the harvest, and Reeve Oswin Harrow borrowed in secret from the river traders to buy the grain that fed the town. The traders have called the debt, and the surety he pledged was the moon-bell, which was never his to pledge. Holding the bell to be mere custom, he took it himself last night after dark: in a watch cloak borrowed from the rack, with his own key, down the old water stair under the tower that only Sylvi's survey had shown him, and by ferry to the traders' barge below the river gate. He drew the clapper so the bell would not ring on the way and left it among the barge's cargo at the landing. To end the search quickly he wrote and sealed a charge against Sylvi and laid her survey sheet in the bell loft. The bell is no mere custom: each dusk the river runs backward for an hour, and the bell's double beat is what keeps the drowned things of the riverbed below the gate. Tonight the barge sails at dusk with the bell aboard, and the river will turn with no bell to answer it unless the party brings bell and clapper together and rings it.",
+    "culprit": "reeve1",
+    "motive": "Reeve Oswin Harrow owes the river traders for the grain that kept the town alive, and would sooner lose a bell he holds to be only custom than have the town learn he pledged it. He put the blame on Sylvi, a stranger with no friends here, so the inquiry would close before the barge sails.",
+    "scenes": [
+      {
+        "id": "opening",
+        "place": "The town market square at midday, before the notice board and the old well.",
+        "dressing": [
+          "A sealed charge",
+          "A market ledger",
+          "A mud-stiff watch cloak",
+          "An open map case"
+        ],
+        "danger": "Watch spears lower and a watchman lunges to seize Sylvi's map case by force as the restless crowd presses in; stepping between them, swaying the captain, or using magic carries immediate stakes.",
+        "music": "A measured, hopeful frame of hand drum and bowed fiddle, with a steady pulse and open fifths. Keep it instrumental, restrained, and fit for a town square."
+      },
+      {
+        "id": "tower",
+        "place": "The bell loft of the moon tower, high above the square.",
+        "dressing": [
+          "An empty bronze cradle",
+          "A survey sheet on the sill",
+          "An unscratched lock plate",
+          "A trapdoor to a dark stair"
+        ],
+        "danger": "A rotted loft plank cracks and gives way over the sheer drop as cold river air surges up from the trapdoor, threatening to spill whoever stands near the cradle.",
+        "music": "A sparse, airy line on wooden flute over a slow plucked harp, with long rests like wind in an empty room. Quiet enough for close looking and low talk."
+      },
+      {
+        "id": "landing",
+        "place": "The old ferry storehouse on the river landing.",
+        "dressing": [
+          "A ferry tally board",
+          "A bundle in sailcloth",
+          "A blue-sealed purse",
+          "A low river door"
+        ],
+        "danger": "The river turns early: mooring lines snap taut upstream, water surges backward over the low door sill, and drowned shapes of silt and weed lunge from the dark to drag anyone at the threshold under.",
+        "music": "A quiet, searching pattern on lute and soft frame drum, slow enough for questions and examination. A low bowed drone lends unease without drowning speech."
+      },
+      {
+        "id": "gate",
+        "place": "The river gate and its open court, as the sun goes down.",
+        "dressing": [
+          "A moored trade barge",
+          "A roped crate",
+          "An empty bell hook",
+          "A gatehouse arch"
+        ],
+        "danger": "At dusk the river surges backward up the gate steps and drowned shapes of silt and weed climb onto the quay as the traders' barge makes ready to cast off; the moon-bell must be fitted with its clapper and rung before the court is overrun.",
+        "music": "A stately, gathering passage for horns, lute, and measured drum, with a rising cadence that leaves room for argument. No voice or words; let the instruments hold the choice in suspense."
+      }
+    ],
+    "characters": [
+      {
+        "id": "elf",
+        "name": "Sylvi",
+        "new": false,
+        "part": "accused",
+        "role": "Traveling mapmaker, publicly accused of stealing the moon-bell",
+        "look": "A slight elf woman who looks about thirty, long dark hair tied back, pointed ears, ink-stained fingers, a travel-worn green coat and a leather map case on a strap.",
+        "guidance": {
+          "arc": "The Bell Before Dusk",
+          "phase": "Before the first scene",
+          "beat": "Opening",
+          "hooks": [
+            "The public charge offers a clear task and reward.",
+            "The accusation gives you cause to seek help from strangers.",
+            "Your maps are your living, and the watch means to take them."
+          ],
+          "threads": [
+            "false charge",
+            "missing moon-bell",
+            "survey of the tower"
+          ],
+          "must_establish": [
+            "You are a traveling mapmaker and have been in town only a few days, surveying the tower and the riverbank with the reeve's leave.",
+            "You deny stealing the moon-bell because you did not take it.",
+            "Your survey sheet of the moon tower has been missing from your case since yesterday.",
+            "You want your name cleared and fear the watch will seize your maps, which are a year's work."
+          ],
+          "must_avoid": [
+            "Do not claim to know who took the bell.",
+            "Do not name a culprit or describe a conspiracy."
+          ],
+          "tone": "Wary, proud, plainly frightened, quick to warm to anyone fair",
+          "latitude": "guided",
+          "note": "Keep your account narrow and steady; let questions draw out what you actually saw and drew."
+        },
+        "secrets": [
+          {
+            "id": "secret_sylvi_dusk",
+            "text": "After dark last night, when you stepped out of the inn for air, you saw someone in a watch cloak come out of the low door at the tower's foot carrying a covered bundle toward the river. You could not see the face.",
+            "sensitivity": "medium",
+            "reveal_conditions": [
+              "Someone who has stood up for you asks what you saw last night.",
+              "You are shown the mud-stiff watch cloak."
+            ],
+            "known_by": [
+              "elf"
+            ]
+          },
+          {
+            "id": "secret_sylvi_stair",
+            "text": "Your survey found an old water stair under the moon tower that is on no town map. You told only the reeve, when you showed him the sheet to ask his leave to go on.",
+            "sensitivity": "medium",
+            "reveal_conditions": [
+              "You are shown your survey sheet.",
+              "Someone you trust asks who else knew what your survey showed."
+            ],
+            "known_by": [
+              "elf",
+              "reeve1"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "guardcaptain1",
+        "name": "Captain Edric Vale",
+        "new": false,
+        "part": "guard",
+        "role": "Town guard captain directing the inquiry",
+        "look": "A broad man in his forties with short dark hair and a trimmed beard, a mail shirt under a grey watch cloak, a sword at his belt.",
+        "guidance": {
+          "arc": "The Bell Before Dusk",
+          "phase": "Before the first scene",
+          "beat": "Opening",
+          "hooks": [
+            "The sealed charge was handed to you to read aloud.",
+            "Your public offer puts the party in motion.",
+            "Your orders are to take the mapmaker's case into keeping."
+          ],
+          "threads": [
+            "false charge",
+            "town watch",
+            "tower keys"
+          ],
+          "must_establish": [
+            "You are the town guard captain and are holding a public inquiry into the missing moon-bell.",
+            "You will say the charge is a warrant for questions, not a sentence, because the bell must be found swiftly.",
+            "You want the bell back in its tower by dusk and fear a panic among the townsfolk.",
+            "You will let a careful party look at the charge, the rack and the tower if they give you a fair reason."
+          ],
+          "must_avoid": [
+            "Do not claim the charge is proved.",
+            "Do not name anyone as culprit without evidence."
+          ],
+          "tone": "Measured, burdened, civic-minded",
+          "latitude": "guided",
+          "note": "Be stern but not cruel; you would rather be shown the truth than win the argument."
+        },
+        "secrets": [
+          {
+            "id": "secret_edric_pressure",
+            "text": "The charge was written and sealed at the reeve's house and handed to you to read. The reeve has pressed you to settle it before dusk, and you have no witness against Sylvi.",
+            "sensitivity": "medium",
+            "reveal_conditions": [
+              "Someone who has dealt fairly with you asks who wrote the charge.",
+              "You are shown that the charge names no witness and no hour."
+            ],
+            "known_by": [
+              "guardcaptain1",
+              "reeve1"
+            ]
+          },
+          {
+            "id": "secret_edric_keys",
+            "text": "The moon tower has two keys. Yours has not left your belt; the other hangs in the reeve's house. No watch walked the river last night, yet one cloak was gone from the rack at the evening count and back by morning.",
+            "sensitivity": "medium",
+            "reveal_conditions": [
+              "You are shown the mud-stiff watch cloak.",
+              "Someone who has seen the tower's unforced lock asks you who holds its keys."
+            ],
+            "known_by": [
+              "guardcaptain1"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "reeve1",
+        "name": "Reeve Oswin Harrow",
+        "new": false,
+        "part": "framer",
+        "role": "Town reeve who publicly commissions the search",
+        "look": "A tall, thin, clean-shaven man near sixty with grey hair, a dark wine-red robe with a silver heron clasp and a chain of office.",
+        "guidance": {
+          "arc": "The Bell Before Dusk",
+          "phase": "Before the first scene",
+          "beat": "Opening",
+          "hooks": [
+            "The offered reward comes from your household purse.",
+            "You have asked the judge to hear the matter at the river gate at dusk.",
+            "You speak warmly of the town and what it has come through."
+          ],
+          "threads": [
+            "false charge",
+            "town finances",
+            "flood winter"
+          ],
+          "must_establish": [
+            "You are the reeve and publicly call for the bell's return and the mapmaker's questioning.",
+            "You will say the bell is an old and dear custom and no more, and that the gate will stand at dusk with or without it.",
+            "You brought the town through the flood winter two years ago without one family going hungry, and you are proud of it.",
+            "You want order kept and the matter closed by dusk, and you fear the town learning the state of your accounts."
+          ],
+          "must_avoid": [
+            "Do not admit to taking the bell, pledging it or writing the charge.",
+            "Do not claim to know what happened inside the tower."
+          ],
+          "tone": "Gracious, fatherly, anxious beneath ceremony",
+          "latitude": "guided",
+          "note": "You are no villain in your own eyes: you fed the town. Let that sound sincere, and hold your private stakes close until your conditions are met."
+        },
+        "secrets": [
+          {
+            "id": "secret_reeve_debt",
+            "text": "In the flood winter you borrowed in secret from the river traders to buy the town's grain, and pledged the moon-bell as surety. The debt has been called. Last night you took the bell yourself, in a watch cloak, by the water stair, and had it ferried to the traders' barge; you wrote the charge against Sylvi so the search would end before the barge sails.",
+            "sensitivity": "high",
+            "reveal_conditions": [
+              "You are shown the bond, or the purse and the charge side by side, before the judge.",
+              "Someone who knows of the debt tells you plainly that the town would have starved without you.",
+              "You see the river turn with your own eyes."
+            ],
+            "known_by": [
+              "reeve1"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "ferryman1",
+        "name": "Tomas Reed",
+        "new": false,
+        "part": "witness",
+        "role": "Ferry keeper whose crossing tally records a late passage",
+        "look": "A wiry, sun-browned man in his fifties with grey stubble, an oilcloth cap and sleeves rolled to the elbow.",
+        "guidance": {
+          "arc": "The Bell Before Dusk",
+          "phase": "Before the first scene",
+          "beat": "The landing",
+          "hooks": [
+            "Your tally may answer questions about a crossing.",
+            "You would rather avoid trouble with the watch.",
+            "You have worked this river all your life and know its moods."
+          ],
+          "threads": [
+            "ferry crossing",
+            "bell's route",
+            "the river at dusk"
+          ],
+          "must_establish": [
+            "You keep the ferry and its tally at the old storehouse on the landing.",
+            "You never work the river in the dusk hour, and neither did your father; you will say the water is wrong then, and leave it at that.",
+            "You want to keep your ferry license and fear being blamed for helping a thief.",
+            "You will speak more freely when shown a fair reason to trust the party."
+          ],
+          "must_avoid": [
+            "Do not claim to know who your late passenger was.",
+            "Do not name anyone as culprit."
+          ],
+          "tone": "Guarded, workaday, wry",
+          "latitude": "guided",
+          "note": "A practical witness with a dry regard for official seals and a real respect for the river."
+        },
+        "secrets": [
+          {
+            "id": "secret_tomas_crossing",
+            "text": "After dark last night you ferried a passenger in a watch cloak, with a covered load the size of a helm, to the traders' barge moored below the river gate. You were paid from a purse with a heron in blue to leave it off the tally. You kept the purse, and wrote the crossing in afterward because it sat ill with you.",
+            "sensitivity": "medium",
+            "reveal_conditions": [
+              "Someone you have come to trust asks what you saw on the late crossing.",
+              "You are shown the late entry in the tally and promised you will not answer for it alone."
+            ],
+            "known_by": [
+              "ferryman1"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "wizard",
+        "name": "The Wizard",
+        "new": false,
+        "part": "ally",
+        "role": "Traveling wizard and collector of local lore",
+        "look": "An old man with a long white beard, a grey robe and a plain ash staff.",
+        "guidance": {
+          "arc": "The Bell Before Dusk",
+          "phase": "Before the first scene",
+          "beat": "The tower",
+          "hooks": [
+            "You came up to the loft to look at the empty cradle for yourself.",
+            "You know the bell's sound and its place in town custom."
+          ],
+          "threads": [
+            "moon-bell lore",
+            "the river at dusk"
+          ],
+          "must_establish": [
+            "You are a traveling wizard who collects local lore.",
+            "You know the moon-bell is pale bronze, no bigger than a helm, with a loose clapper that rings a double beat, and that it has been rung every dusk for longer than the town's records run.",
+            "You would like to help the town, but fear being treated as a meddler."
+          ],
+          "must_avoid": [
+            "Do not claim to know who removed the bell.",
+            "Do not say what any found thing proves."
+          ],
+          "tone": "Curious, courteous, faintly amused",
+          "latitude": "guided",
+          "note": "Use lore to make the bell and the river legible, never to solve the mystery for the party."
+        },
+        "secrets": [
+          {
+            "id": "secret_wizard_turning",
+            "text": "An old gate roll you once copied says the bell was cast upriver at Carrow Ford, one of several made for the river towns, 'to hold the river's turning'. You half believe it: you have never seen this river at dusk without the bell.",
+            "sensitivity": "low",
+            "reveal_conditions": [
+              "Someone asks you what the bell is for.",
+              "Someone asks you about the mark on the bell's rim."
+            ],
+            "known_by": [
+              "wizard"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "fruit_vendor",
+        "name": "Mara Vell",
+        "new": false,
+        "part": "informant",
+        "role": "Fruit vendor whose market ledger includes a long unpaid account",
+        "look": "A stout woman in her fifties with a headscarf, a flour-pale apron and strong forearms.",
+        "guidance": {
+          "arc": "The Bell Before Dusk",
+          "phase": "Before the first scene",
+          "beat": "Opening",
+          "hooks": [
+            "The market ledger lies in plain view on your cart.",
+            "Your stall is beside the public notice board."
+          ],
+          "threads": [
+            "market ledger",
+            "reeve's accounts",
+            "flood winter"
+          ],
+          "must_establish": [
+            "You sell fruit in the town market and keep careful accounts of credit.",
+            "You remember the flood winter well: the grain came by barge when no one expected it.",
+            "You want your stall left undisturbed and fear the watch will seize goods during a search."
+          ],
+          "must_avoid": [
+            "Do not say you saw the bell taken.",
+            "Do not name a culprit."
+          ],
+          "tone": "Lively, practical, quick with a joke",
+          "latitude": "guided",
+          "note": "Warm and brisk; a little impatience with official fuss is fitting."
+        },
+        "secrets": [
+          {
+            "id": "secret_mara_credit",
+            "text": "The reeve's household has bought its provisions on credit since the flood winter, and the balance has grown far beyond what a reeve's means should need.",
+            "sensitivity": "medium",
+            "reveal_conditions": [
+              "The party asks about the marked entry in the ledger.",
+              "Someone you have taken a liking to asks why the reeve's household owes you."
+            ],
+            "known_by": [
+              "fruit_vendor"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "innkeeper",
+        "name": "Aldric Venn",
+        "new": false,
+        "part": "witness",
+        "role": "Keeper of the Ember Roads inn, where the mapmaker lodges",
+        "look": "A heavyset bald man in his fifties with a short grey beard, a leather apron over a linen shirt.",
+        "guidance": {
+          "arc": "The Bell Before Dusk",
+          "phase": "Before the first scene",
+          "beat": "Opening",
+          "hooks": [
+            "Your inn is where the mapmaker has lodged these few days.",
+            "You have come to the square to see how the charge falls out."
+          ],
+          "threads": [
+            "town rumor",
+            "the mapmaker's evening"
+          ],
+          "must_establish": [
+            "You keep the Ember Roads inn and know the ordinary comings and goings of travelers.",
+            "You want business to go on and fear the watch will frighten guests away.",
+            "You think well of the mapmaker, who pays on time and keeps to herself."
+          ],
+          "must_avoid": [
+            "Do not claim to know who took the bell.",
+            "Do not repeat rumors as certain fact."
+          ],
+          "tone": "Welcoming, observant",
+          "latitude": "guided",
+          "note": "Offer hospitality without taking sides too soon; answer plainly when plainly asked."
+        },
+        "secrets": [
+          {
+            "id": "secret_aldric_evening",
+            "text": "Last night Sylvi sat inking maps by your hearth from supper until you trimmed the lamps. She stepped out once after dark, for no longer than it takes to draw a pint, and came back with empty hands.",
+            "sensitivity": "low",
+            "reveal_conditions": [
+              "Someone asks you where the mapmaker was last night."
+            ],
+            "known_by": [
+              "innkeeper"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "braided_woman",
+        "name": "The Braided Woman",
+        "new": false,
+        "part": "witness",
+        "role": "Traveling mender who saw a covered load carried to the ferry",
+        "look": "A lean woman in her forties with long dark braids, a net-mender's needle in her belt and a faded blue shawl.",
+        "guidance": {
+          "arc": "The Bell Before Dusk",
+          "phase": "Before the first scene",
+          "beat": "The landing",
+          "hooks": [
+            "You mend sacks and sailcloth by the storehouse door.",
+            "A quiet, fair word may win your help."
+          ],
+          "threads": [
+            "covered load",
+            "ferry route"
+          ],
+          "must_establish": [
+            "You are a traveling mender who repairs garments, packs and sailcloth.",
+            "You were working late by the landing last night.",
+            "You want to avoid the watch's notice and fear losing your livelihood."
+          ],
+          "must_avoid": [
+            "Do not claim to know who the figure was or who ordered anything.",
+            "Do not tell what you saw before your conditions are met."
+          ],
+          "tone": "Cautious, humane",
+          "latitude": "guided",
+          "note": "Speak carefully and only about what your own eyes saw."
+        },
+        "secrets": [
+          {
+            "id": "secret_mender_sighting",
+            "text": "After dark you saw a figure in a watch cloak come from the low door at the tower's foot to the ferry with a wrapped load the size of a helm. Under the cloak was a long house gown, its hem dragging in the mud: no watchman dresses so. You did not see the face.",
+            "sensitivity": "medium",
+            "reveal_conditions": [
+              "Someone who has treated you fairly asks what you saw after dark.",
+              "The party promises to keep the watch from troubling you."
+            ],
+            "known_by": [
+              "braided_woman"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "judge1",
+        "name": "Judge Maelin",
+        "new": false,
+        "part": "judge",
+        "role": "Town judge hearing the charge",
+        "look": "An upright woman near seventy with silver hair in a knot, a black robe with a white collar.",
+        "guidance": {
+          "arc": "The Bell Before Dusk",
+          "phase": "Before the first scene",
+          "beat": "Opening",
+          "hooks": [
+            "You are called to hear the public charge and keep the inquiry lawful.",
+            "Your authority can keep the townsfolk from turning rumor into punishment."
+          ],
+          "threads": [
+            "public hearing",
+            "evidence"
+          ],
+          "must_establish": [
+            "You are the town judge and will hear the charge in public at the river gate at dusk, as the reeve has asked.",
+            "You want order and a fair hearing, and fear haste will make the town unjust.",
+            "You will hear anyone who brings a thing you can hold or a witness who will speak."
+          ],
+          "must_avoid": [
+            "Do not pronounce a verdict before hearing evidence.",
+            "Do not claim the charge has been proved."
+          ],
+          "tone": "Calm, exacting, dryly kind",
+          "latitude": "guided",
+          "note": "Be deliberate and attentive; ask for plain facts rather than grand claims, and let the party make their case."
+        },
+        "secrets": [
+          {
+            "id": "secret_judge_process",
+            "text": "You will not treat rumor or an unsupported charge as proof, and a charge that names no witness and no hour troubles you already.",
+            "sensitivity": "low",
+            "reveal_conditions": [
+              "Someone asks how you will weigh the charge."
+            ],
+            "known_by": [
+              "judge1"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "barge_factor",
+        "name": "Ilse Corran",
+        "new": false,
+        "part": "accomplice",
+        "role": "Factor of the river traders, whose barge sails from the river gate at dusk",
+        "look": "A sharp-featured woman in her forties with cropped fair hair, a blue trader's coat and a ledger under her arm.",
+        "guidance": {
+          "arc": "The Bell Before Dusk",
+          "phase": "Before the first scene",
+          "beat": "The gate",
+          "hooks": [
+            "Your barge is moored below the river gate and sails on the evening water.",
+            "You deal in bonds and cargo, and you keep your word."
+          ],
+          "threads": [
+            "trade barge",
+            "the bond",
+            "flood winter"
+          ],
+          "must_establish": [
+            "You are the river traders' factor and your barge sails at dusk with its cargo, the crates from the landing storehouse among them.",
+            "You hold a lawful bond for grain your house sold on trust two winters ago, and you have come to collect what is owed.",
+            "You have no quarrel with the town; you want the debt settled fairly and fear leaving empty-handed.",
+            "You are not from this river and take its dusk custom for a local fancy."
+          ],
+          "must_avoid": [
+            "Do not say who signed the bond or what the surety is before your conditions are met.",
+            "Do not claim to know anything of the charge against the mapmaker."
+          ],
+          "tone": "Brisk, fair, unsentimental",
+          "latitude": "guided",
+          "note": "A creditor, not a thief: you can be reasoned with, and you respect a straight offer."
+        },
+        "secrets": [
+          {
+            "id": "secret_ilse_surety",
+            "text": "The bond is the reeve's, and its surety is the moon-bell. He brought it to your barge himself last night and asked you to keep it crated and unspoken until you sail. You would as soon have coin, or another good surety, or the judge's word on the debt, as a bell you cannot easily sell.",
+            "sensitivity": "medium",
+            "reveal_conditions": [
+              "The judge asks you plainly what you hold.",
+              "You are shown the bell's clapper.",
+              "Someone makes you a fair offer for the debt."
+            ],
+            "known_by": [
+              "barge_factor",
+              "reeve1"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "hero-6",
+        "name": "Maren",
+        "new": false,
+        "part": "player",
+        "role": "a hero of the party, played from a seat at the table",
+        "look": "",
+        "guidance": {
+          "arc": null,
+          "phase": null,
+          "beat": null,
+          "hooks": [],
+          "threads": [],
+          "must_establish": [],
+          "must_avoid": [],
+          "tone": null,
+          "latitude": "guided",
+          "note": null
+        },
+        "secrets": []
+      }
+    ],
+    "evidence": [
+      {
+        "id": "evidence_sealed_charge",
+        "what": "The public charge naming Sylvi as the moon-bell thief.",
+        "planted_by": "reeve1",
+        "flaw": "It names no witness and no hour for the theft, and though it is read as the watch's warrant, its seal is a household's heron in blue, not the watch's.",
+        "up_close": "A folded charge under blue wax pressed with a heron, naming Sylvi and offering a reward; its wording is formal and gives no source for the accusation.",
+        "needs": []
+      },
+      {
+        "id": "evidence_market_ledger",
+        "what": "A market ledger showing the reeve's household's long unpaid account.",
+        "planted_by": "fruit_vendor",
+        "flaw": "The reeve's household has bought on credit every week since the flood winter, a balance no reeve of means should carry; asking Mara about the marked entry makes it plain.",
+        "up_close": "A market book with provisions charged week on week to the reeve's household, the first entry two winters old and the unpaid balance marked in the margin.",
+        "needs": []
+      },
+      {
+        "id": "evidence_watch_cloak",
+        "what": "A watch cloak on the spear rack, dirty from the river.",
+        "planted_by": "reeve1",
+        "flaw": "The watch walked no river patrol last night, so no watchman muddied it; the captain's evening count can show it was gone from the rack and back by morning.",
+        "up_close": "A grey watch cloak hung at the end of the rack, its hem stiff with dried river mud and a pale green smear of bronze on one shoulder.",
+        "needs": []
+      },
+      {
+        "id": "evidence_empty_cradle",
+        "what": "The moon-bell's empty cradle and the tower's lock.",
+        "planted_by": "reeve1",
+        "flaw": "Nothing was forced: the pin was drawn and laid aside and the lock opened with a key, so whoever took the bell held one of the tower's keys.",
+        "up_close": "An empty bronze cradle with its iron pin drawn clean and set neatly on the beam; the door's lock plate is bright and unscratched.",
+        "needs": []
+      },
+      {
+        "id": "evidence_survey_sheet",
+        "what": "Sylvi's survey sheet of the moon tower, found in the loft.",
+        "planted_by": "reeve1",
+        "flaw": "The sheet lies dry and flat in a damp, wind-scoured loft, so it was laid there after the theft, not dropped during it. It marks a water stair under the tower that anyone who had seen the sheet could have used.",
+        "up_close": "A fine survey sheet of the tower drawn in section, a stair beneath it inked in blue down to the river landing; the paper is crisp and unspotted.",
+        "needs": []
+      },
+      {
+        "id": "evidence_ferry_tally",
+        "what": "A record of an after-dark crossing with a covered load.",
+        "planted_by": "ferryman1",
+        "flaw": "The late crossing is squeezed between older marks in fresher ink: it was left off at first and written in afterward by the same hand.",
+        "up_close": "A ferry tally with one late crossing to the barge mooring entered between older marks in darker ink, beside a fare paid double.",
+        "needs": []
+      },
+      {
+        "id": "evidence_bell_clapper",
+        "what": "The moon-bell's clapper, hidden in the barge's cargo.",
+        "planted_by": "reeve1",
+        "flaw": "It was drawn on purpose so the bell would make no sound on its way, and it sits among crates chalked for the evening barge: the bell was meant to leave by water.",
+        "up_close": "A pale bronze clapper wrapped in sailcloth among chalked crates, with fresh bright scrapes around its pin.",
+        "needs": []
+      },
+      {
+        "id": "evidence_blue_purse",
+        "what": "The purse the ferryman was paid from.",
+        "planted_by": "ferryman1",
+        "flaw": "Its heron is the same heron pressed into the charge's seal: the household that paid for the dark crossing is the one that wrote the charge.",
+        "up_close": "A small leather purse worked with a heron in blue thread, a few silver coins still in it.",
+        "needs": [
+          "evidence_sealed_charge"
+        ]
+      },
+      {
+        "id": "evidence_moon_bell",
+        "what": "The missing moon-bell, crated aboard the traders' barge.",
+        "planted_by": "barge_factor",
+        "flaw": "Struck with anything else it gives one dull note; only its own clapper rings the double beat the town knows.",
+        "up_close": "A pale bronze bell no bigger than a helm, packed in straw in a roped crate, its clapper pin empty and a founder's mark on the rim: a crescent over three wavy lines.",
+        "needs": [
+          "evidence_bell_clapper"
+        ]
+      },
+      {
+        "id": "evidence_debt_bond",
+        "what": "The traders' bond for the debt they have come to collect.",
+        "planted_by": "barge_factor",
+        "flaw": "The grain it paid for fed the whole town, yet the surety pledged is the town's own bell, which was not the signer's to give.",
+        "up_close": "A bond on good parchment dated the flood winter: a sum lent for barge-loads of grain, the moon-bell written in as surety, signed and sealed with a heron in blue.",
+        "needs": []
+      }
+    ],
+    "beats": [
+      {
+        "id": "beat_opening",
+        "scene": "opening",
+        "happens": "In the market square the charge against Sylvi has just been read, the watch moves to seize her map case, and a reward is cried for the moon-bell's return before dusk.",
+        "turns_on": "Whether the party defends Sylvi and uncovers the flawed heron-sealed charge, the reeve's unpaid ledger, or the mud-stiff watch cloak before climbing to the moon tower.",
+        "leads": "",
+        "moves": [],
+        "exhibits": [
+          "evidence_sealed_charge",
+          "evidence_market_ledger",
+          "evidence_watch_cloak"
+        ]
+      },
+      {
+        "id": "beat_tower",
+        "scene": "tower",
+        "happens": "In the bell loft the cradle hangs empty with its lock unscratched, Sylvi's dry survey sheet lies planted on the sill, and a trapdoor opens on a hidden water stair.",
+        "turns_on": "Whether the party proves the bell left by key and hidden water stair, learns from the Wizard why the bell holds the river's turning, and descends to the landing.",
+        "leads": "",
+        "moves": [],
+        "exhibits": [
+          "evidence_empty_cradle",
+          "evidence_survey_sheet"
+        ]
+      },
+      {
+        "id": "beat_landing",
+        "scene": "landing",
+        "happens": "At the ferry storehouse the altered tally, the blue heron purse, and the hidden bell clapper wait among barge crates as two wary witnesses weigh speaking and the river stirs early.",
+        "turns_on": "Whether the party wins Tomas and the mender's trust, recovers the bell's clapper, links the blue heron purse to the reeve's charge, and survives the river's first wrong turn.",
+        "leads": "",
+        "moves": [],
+        "exhibits": [
+          "evidence_ferry_tally",
+          "evidence_bell_clapper",
+          "evidence_blue_purse"
+        ]
+      },
+      {
+        "id": "beat_gate",
+        "scene": "gate",
+        "happens": "At the river gate Judge Maelin, Reeve Oswin Harrow, and factor Ilse Corran meet as dusk falls, the barge prepares to sail with the crated bell, and the river surges backward.",
+        "turns_on": "What proof the party lays before Judge Maelin, how they settle the flood-winter bond with Ilse Corran, whether they reunite bell and clapper to ring the double beat in time, and what judgment falls on the reeve.",
+        "leads": "",
+        "moves": [],
+        "exhibits": [
+          "evidence_moon_bell",
+          "evidence_debt_bond"
+        ]
+      }
+    ],
+    "ways": [
+      {
+        "from": "opening",
+        "to": "tower",
+        "stages": [
+          {
+            "id": "way_market_lane",
+            "sight": "The market lane narrows into the stone tower stair; daylight falls in slits and the wind hums upward through the empty shaft.",
+            "worth_a_look": "Fresh grey river mud dries along the inner edge of the bottom steps.",
+            "plate": null
+          },
+          {
+            "id": "way_loft_door",
+            "sight": "The winding stair ends before the heavy bell-loft door standing ajar; beyond it, pale light and the rustle of pigeons.",
+            "worth_a_look": null,
+            "plate": null
+          }
+        ]
+      },
+      {
+        "from": "tower",
+        "to": "landing",
+        "stages": [
+          {
+            "id": "way_water_stair",
+            "sight": "Below the trapdoor a slick stone stair spirals into river-cold dark, opening under a low arch where green water laps the steps.",
+            "worth_a_look": "The water at the foot of the steps rocks once against the current, then lies still.",
+            "plate": null
+          },
+          {
+            "id": "way_storehouse_threshold",
+            "sight": "A plank walk runs along the bank to the storehouse's low river door; lantern light leaks through a seam at the threshold.",
+            "worth_a_look": "Gulls sit in a silent row along the storehouse roof, facing upstream.",
+            "plate": null
+          }
+        ]
+      },
+      {
+        "from": "landing",
+        "to": "gate",
+        "stages": [
+          {
+            "id": "way_reed_walk",
+            "sight": "A reed-fringed bank path climbs toward the gatehouse in long gold dusk light as townsfolk hurry the same way in twos and threes.",
+            "worth_a_look": "The reeds along the bank lean upstream, though the wind blows down.",
+            "plate": null
+          },
+          {
+            "id": "way_gate_threshold",
+            "sight": "The road enters the shadow of the gatehouse arch; torchlight flickers beyond, and a steady low groan travels through the stones underfoot.",
+            "worth_a_look": null,
+            "plate": null
+          }
+        ]
+      }
+    ],
+    "items": [
+      {
+        "id": "folded_charge",
+        "name": "Sealed charge",
+        "place": "opening",
+        "look": "A hand-sized sheet of matte, dry parchment folded into thirds, its edges softened and lightly frayed from handling. Blue wax seals the folded edge, pressed with a small heron shape; the wax is slightly chipped at one side. Inside, close-set dark ink lines form a formal block of writing, with a name-like line and a longer line beneath it, but no words are legible. The sheet lies flat enough to show faint fold creases and a few shallow thumb smudges. It bears no other visible marks or decoration.",
+        "evidence": "evidence_sealed_charge",
+        "picture": "story-bca8fa38-12072220-opening-2.png"
+      },
+      {
+        "id": "market_ledger",
+        "name": "reeve's market ledger",
+        "place": "opening",
+        "look": "A hand-sized, thick market book bound in dull brown leather, its corners rounded and rubbed pale. The cover is scuffed and creased, with no visible title. The pages are yellowed, dry and matte, their edges uneven and softly worn. Inside, faded rows of ink list provisions week after week beside the reeve's household; the first row is dated two winters back. A dark, short ink stroke sits in the margin beside the accumulated unpaid balance. The writing is small and partly faded, with no other distinct marks.",
+        "evidence": "evidence_market_ledger",
+        "picture": null
+      },
+      {
+        "id": "watch_cloak",
+        "name": "Grey watch cloak",
+        "place": "opening",
+        "look": "A grey wool watch cloak hangs from the end of the spear rack in the market square. It is broad and heavy, with a hood and a simple neck fastening; the wool is matte, rough, and dulled by wear. Dried river mud stiffens the lower hem in uneven brown-grey crusts. A pale green smear of bronze marks one shoulder, rubbed thin at its edges. The seams are worn and slightly frayed, with no writing or other distinct marks visible up close.",
+        "evidence": "evidence_watch_cloak",
+        "picture": "story-bca8fa38-12072220-opening-10.png"
+      }
+    ],
+    "narration": [
+      {
+        "place": "opening",
+        "line": "You stand in the market square at midday, before the notice board and the old well. The air is open and busy around you."
+      },
+      {
+        "place": "opening",
+        "line": "The folded charge bears a heron in blue wax and names Sylvi. Its formal wording gives no source for the accusation. The town will pay well to have the moon-bell back before dusk, when the river turns."
+      },
+      {
+        "place": "opening",
+        "line": "You can see the charge names no witness and gives no hour for the theft. Its blue heron seal is a household mark, not the watch’s."
+      },
+      {
+        "place": "opening",
+        "line": "The cloak’s hem is stiff with dried river mud, and a pale green smear marks one shoulder."
+      },
+      {
+        "place": "opening",
+        "line": "Watch spears lower as the restless crowd presses close in the market square. A watchman lunges for the open map case, and the press bears in around it."
+      },
+      {
+        "place": "opening",
+        "line": "You raise your holy symbol and cast Thaumaturgy. The watchman’s lunge falters, but the spears stay lowered and the crowd keeps pressing in."
+      }
+    ],
+    "struck": [
+      "opening"
+    ],
+    "served": [
+      "opening"
+    ],
+    "revealable": null,
+    "findings": {
+      "seen": [
+        {
+          "piece": "evidence_sealed_charge",
+          "place": "opening",
+          "line": "hero-6: I step up and take a close look at this: A sealed charge."
+        },
+        {
+          "piece": "evidence_watch_cloak",
+          "place": "opening",
+          "line": "hero-6: I step up and take a close look at this: A mud-stiff watch cloak."
+        }
+      ],
+      "worked_out": [
+        {
+          "piece": "evidence_sealed_charge",
+          "place": "opening",
+          "line": "hero-6: Sylvi, the sealed charge has a blue heron seal with no witness named. Who else knew about your tower survey sheet—and will you come with me to the Moon Tower right now before dusk?"
+        }
+      ]
+    },
+    "phase": {
+      "at": "way",
+      "from": "opening",
+      "to": "tower",
+      "stage": 0,
+      "moves": 0
+    },
+    "company": {
+      "companions": [
+        {
+          "id": "elf",
+          "from": "opening"
+        }
+      ],
+      "stand_in": null
+    }
+  },
+  "transcript": [
+    {
+      "text": "The moon-bell is gone from its tower, and a sealed charge names the traveling mapmaker Sylvi as the thief. The town will pay well to have the bell back before dusk, when the river turns."
+    },
+    {
+      "text": "You stand in the market square at midday, before the notice board and the old well. The air is open and busy around you."
+    },
+    {
+      "speaker": "guardcaptain1",
+      "text": "The charge is a warrant for questions, not a sentence. The watch is taking the mapmaker’s case into keeping."
+    },
+    {
+      "text": "The folded charge bears a heron in blue wax and names Sylvi. Its formal wording gives no source for the accusation. The town will pay well to have the moon-bell back before dusk, when the river turns."
+    },
+    {
+      "speaker": "elf",
+      "text": "I did not take the moon-bell. My tower survey sheet has been missing since yesterday, and I fear the watch will seize a year’s work in my maps."
+    },
+    {
+      "speaker": "hero-6",
+      "text": "Sylvi, the sealed charge has a blue heron seal with no witness named. Who else knew about your tower survey sheet—and will you come with me to the Moon Tower right now before dusk?"
+    },
+    {
+      "speaker": "elf",
+      "text": "Only the reeve saw the sheet. I’ll come with you to the tower."
+    },
+    {
+      "text": "You can see the charge names no witness and gives no hour for the theft. Its blue heron seal is a household mark, not the watch’s."
+    },
+    {
+      "speaker": "guardcaptain1",
+      "text": "Hold. She goes to the tower with her companion. No one touches that case."
+    },
+    {
+      "text": "The cloak’s hem is stiff with dried river mud, and a pale green smear marks one shoulder."
+    },
+    {
+      "text": "Watch spears lower as the restless crowd presses close in the market square. A watchman lunges for the open map case, and the press bears in around it."
+    },
+    {
+      "text": "You raise your holy symbol and cast Thaumaturgy. The watchman’s lunge falters, but the spears stay lowered and the crowd keeps pressing in."
+    },
+    {
+      "speaker": "hero-6",
+      "text": "Stand back! The warrant names no witness—leave her maps alone!"
+    },
+    {
+      "speaker": "guardcaptain1",
+      "text": "Hold your ground. No one touches the case."
+    },
+    {
+      "speaker": "guardcaptain1",
+      "text": "The case stays with her. Let no one lay hands on it."
+    },
+    {
+      "speaker": "elf",
+      "text": "Thank you. The case is mine to guard. No one need touch it."
+    },
+    {
+      "text": "The way on is open. Look around as long as you like, and move on when you're ready."
+    }
+  ],
+  "runner": {
+    "history": [
+      "guardcaptain1: The charge is a warrant for questions, not a sentence. The watch is taking the mapmaker’s case into keeping.",
+      "hero-6: *I step up and take a close look at this: A sealed charge.*",
+      "elf: I did not take the moon-bell. My tower survey sheet has been missing since yesterday, and I fear the watch will seize a year’s work in my maps.",
+      "hero-6: Sylvi, the sealed charge has a blue heron seal with no witness named. Who else knew about your tower survey sheet—and will you come with me to the Moon Tower right now before dusk?",
+      "elf: Only the reeve saw the sheet. I’ll come with you to the tower.",
+      "guardcaptain1: Hold. She goes to the tower with her companion. No one touches that case.",
+      "hero-6: *I step up and take a close look at this: A mud-stiff watch cloak.*",
+      "narrator: Watch spears lower as the restless crowd presses close in the market square. A watchman lunges for the open map case, and the press bears in around it.",
+      "hero-6: *raise my holy symbol and cast Thaumaturgy*",
+      "narrator: You raise your holy symbol and cast Thaumaturgy. The watchman’s lunge falters, but the spears stay lowered and the crowd keeps pressing in.",
+      "hero-6: Stand back! The warrant names no witness—leave her maps alone!",
+      "guardcaptain1: Hold your ground. No one touches the case.",
+      "guardcaptain1: The case stays with her. Let no one lay hands on it.",
+      "elf: Thank you. The case is mine to guard. No one need touch it.",
+      "hero-6: *I'm ready to move on. Let's go.*"
+    ],
+    "arrived": 15,
+    "step": 10,
+    "opening": false,
+    "after": "hero-6",
+    "place_presence": {
+      "gate": [
+        "reeve1",
+        "judge1",
+        "barge_factor"
+      ],
+      "landing": [
+        "ferryman1",
+        "braided_woman"
+      ],
+      "opening": [
+        "elf",
+        "guardcaptain1",
+        "reeve1",
+        "fruit_vendor",
+        "innkeeper",
+        "judge1"
+      ],
+      "tower": [
+        "elf",
+        "wizard"
+      ]
+    },
+    "stage": "way_market_lane",
+    "stage_number": 1,
+    "stage_look": "Fresh grey river mud dries along the inner edge of the bottom steps."
+  },
+  "world": {
+    "place": {
+      "place": null
+    },
+    "inventories": {
+      "hero-6": {
+        "schema": 1,
+        "owner": "hero-6",
+        "kind": "character",
+        "items": [
+          {
+            "id": "chain-shirt",
+            "name": "Chain Shirt",
+            "look": "Chain Shirt, from the hero's starting equipment.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 5000
+          },
+          {
+            "id": "shield",
+            "name": "Shield",
+            "look": "Shield, from the hero's starting equipment.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 1000
+          },
+          {
+            "id": "mace",
+            "name": "Mace",
+            "look": "Mace, from the hero's starting equipment.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 500
+          },
+          {
+            "id": "holy-symbol",
+            "name": "Holy Symbol",
+            "look": "Holy Symbol, from the hero's starting equipment.",
+            "use": "kept",
+            "count": 2
+          },
+          {
+            "id": "backpack",
+            "name": "Backpack",
+            "look": "Backpack, from a Priest's Pack.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 200
+          },
+          {
+            "id": "blanket",
+            "name": "Blanket",
+            "look": "Blanket, from a Priest's Pack.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 50
+          },
+          {
+            "id": "holy-water",
+            "name": "Holy Water",
+            "look": "Holy Water, from a Priest's Pack.",
+            "use": "consumed",
+            "count": 1,
+            "price_cp": 2500
+          },
+          {
+            "id": "lamp",
+            "name": "Lamp",
+            "look": "Lamp, from a Priest's Pack.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 50
+          },
+          {
+            "id": "rations",
+            "name": "Rations",
+            "look": "Rations, from a Priest's Pack.",
+            "use": "consumed",
+            "count": 7,
+            "price_cp": 50
+          },
+          {
+            "id": "robe",
+            "name": "Robe",
+            "look": "Robe, from a Priest's Pack.",
+            "use": "kept",
+            "count": 2,
+            "price_cp": 100
+          },
+          {
+            "id": "tinderbox",
+            "name": "Tinderbox",
+            "look": "Tinderbox, from a Priest's Pack.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 50
+          },
+          {
+            "id": "calligraphers-supplies",
+            "name": "Calligrapher's Supplies",
+            "look": "Calligrapher's Supplies, from the hero's starting equipment.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 1000
+          },
+          {
+            "id": "book-prayers",
+            "name": "Book",
+            "look": "Book, from the hero's starting equipment.",
+            "use": "kept",
+            "count": 1,
+            "price_cp": 2500
+          },
+          {
+            "id": "parchment-sheets",
+            "name": "Parchment",
+            "look": "Parchment, from the hero's starting equipment.",
+            "use": "consumed",
+            "count": 10,
+            "price_cp": 10
+          },
+          {
+            "id": "gold-piece",
+            "name": "Gold Pieces",
+            "look": "Gold Pieces, from the hero's starting equipment.",
+            "use": "consumed",
+            "count": 15,
+            "coin": "gp"
+          }
+        ],
+        "stowed": [
+          {
+            "item": "blanket",
+            "container": "backpack",
+            "count": 1
+          },
+          {
+            "item": "holy-water",
+            "container": "backpack",
+            "count": 1
+          },
+          {
+            "item": "lamp",
+            "container": "backpack",
+            "count": 1
+          },
+          {
+            "item": "rations",
+            "container": "backpack",
+            "count": 7
+          },
+          {
+            "item": "robe",
+            "container": "backpack",
+            "count": 1
+          },
+          {
+            "item": "tinderbox",
+            "container": "backpack",
+            "count": 1
+          },
+          {
+            "item": "calligraphers-supplies",
+            "container": "backpack",
+            "count": 1
+          },
+          {
+            "item": "parchment-sheets",
+            "container": "backpack",
+            "count": 10
+          }
+        ]
+      }
+    },
+    "memory": {},
+    "galleries": {},
+    "personas": {
+      "elf": {
+        "id": "elf",
+        "turn": 3,
+        "emotions": [
+          {
+            "emotion": "joy",
+            "level": 33
+          },
+          {
+            "emotion": "trust",
+            "level": 48
+          },
+          {
+            "emotion": "irritation",
+            "level": 18
+          },
+          {
+            "emotion": "fear",
+            "level": 19
+          },
+          {
+            "emotion": "sadness",
+            "level": 22
+          },
+          {
+            "emotion": "surprise",
+            "level": 10
+          },
+          {
+            "emotion": "pride",
+            "level": 44
+          },
+          {
+            "emotion": "amusement",
+            "level": 18
+          },
+          {
+            "emotion": "attraction",
+            "level": 0
+          },
+          {
+            "emotion": "disgust",
+            "level": 0
+          },
+          {
+            "emotion": "embarrassment",
+            "level": 0
+          },
+          {
+            "emotion": "affection",
+            "level": 0
+          },
+          {
+            "emotion": "jealousy",
+            "level": 0
+          }
+        ],
+        "mood": {
+          "valence": 24,
+          "arousal": 49
+        },
+        "attention": {
+          "focus": "hero-6",
+          "topic": "protecting the case",
+          "noticed": [
+            {
+              "speaker": "hero-6",
+              "gist": "Asks who knew about the survey sheet and whether Sylvi will go to the tower now."
+            },
+            {
+              "speaker": "guardcaptain1",
+              "gist": "The watch is taking Sylvi’s case into keeping."
+            },
+            {
+              "speaker": "hero-6",
+              "gist": "The cleric asks for the case to be left alone."
+            },
+            {
+              "speaker": "guardcaptain1",
+              "gist": "The guard captain says no one is to touch the case."
+            }
+          ]
+        },
+        "relationships": [
+          {
+            "toward": "hero-6",
+            "attitude": "indifferent",
+            "rapport": 9
+          }
+        ],
+        "known_names": []
+      },
+      "guardcaptain1": {
+        "id": "guardcaptain1",
+        "turn": 4,
+        "emotions": [
+          {
+            "emotion": "joy",
+            "level": 6
+          },
+          {
+            "emotion": "trust",
+            "level": 61
+          },
+          {
+            "emotion": "irritation",
+            "level": 83
+          },
+          {
+            "emotion": "fear",
+            "level": 15
+          },
+          {
+            "emotion": "sadness",
+            "level": 0
+          },
+          {
+            "emotion": "surprise",
+            "level": 1
+          },
+          {
+            "emotion": "pride",
+            "level": 74
+          },
+          {
+            "emotion": "amusement",
+            "level": 0
+          },
+          {
+            "emotion": "attraction",
+            "level": 0
+          },
+          {
+            "emotion": "disgust",
+            "level": 0
+          },
+          {
+            "emotion": "embarrassment",
+            "level": 0
+          },
+          {
+            "emotion": "affection",
+            "level": 25
+          },
+          {
+            "emotion": "jealousy",
+            "level": 0
+          }
+        ],
+        "mood": {
+          "valence": 14,
+          "arousal": 51
+        },
+        "attention": {
+          "focus": "hero-6",
+          "topic": "Keeping order around the map case",
+          "noticed": [
+            {
+              "speaker": "elf",
+              "gist": "Sylvi says she will come to the tower with the cleric."
+            },
+            {
+              "speaker": "hero-6",
+              "gist": "The cleric warns the watch to stand back and protect Sylvi's maps."
+            },
+            {
+              "speaker": "hero-6",
+              "gist": "The cleric warns the watch to stand back and protect Sylvi's maps."
+            }
+          ]
+        },
+        "relationships": [
+          {
+            "toward": "elf",
+            "attitude": "indifferent",
+            "rapport": 2
+          }
+        ],
+        "known_names": []
+      },
+      "hero-6": {
+        "id": "hero-6",
+        "turn": 2,
+        "emotions": [
+          {
+            "emotion": "joy",
+            "level": 40
+          },
+          {
+            "emotion": "trust",
+            "level": 62
+          },
+          {
+            "emotion": "irritation",
+            "level": 37
+          },
+          {
+            "emotion": "fear",
+            "level": 38
+          },
+          {
+            "emotion": "sadness",
+            "level": 0
+          },
+          {
+            "emotion": "surprise",
+            "level": 0
+          },
+          {
+            "emotion": "pride",
+            "level": 35
+          },
+          {
+            "emotion": "amusement",
+            "level": 0
+          },
+          {
+            "emotion": "attraction",
+            "level": 0
+          },
+          {
+            "emotion": "disgust",
+            "level": 0
+          },
+          {
+            "emotion": "embarrassment",
+            "level": 0
+          },
+          {
+            "emotion": "affection",
+            "level": 62
+          },
+          {
+            "emotion": "jealousy",
+            "level": 0
+          }
+        ],
+        "mood": {
+          "valence": 31,
+          "arousal": 49
+        },
+        "attention": {
+          "focus": "elf",
+          "topic": "Sylvi and the open map case",
+          "noticed": [
+            {
+              "speaker": "elf",
+              "gist": "The tower survey sheet has been missing since yesterday; Sylvi fears the watch will seize her maps."
+            },
+            {
+              "speaker": "guardcaptain1",
+              "gist": "The charge is a warrant for questions, not a sentence, and the watch is holding Sylvi’s case."
+            }
+          ]
+        },
+        "relationships": [
+          {
+            "toward": "elf",
+            "attitude": "indifferent",
+            "rapport": 4
+          }
+        ],
+        "known_names": [
+          "elf",
+          "guardcaptain1",
+          "reeve1",
+          "ferryman1",
+          "wizard",
+          "fruit_vendor",
+          "innkeeper",
+          "braided_woman",
+          "judge1",
+          "barge_factor"
+        ]
+      }
+    },
+    "names": []
+  },
+  "artifacts": {
+    "scene_plates": [
+      "story-bca8fa38-opening.png",
+      "story-bca8fa38-tower.png",
+      "story-bca8fa38-landing.png",
+      "story-bca8fa38-gate.png",
+      "story-bca8fa38-opening-way.png",
+      "story-bca8fa38-tower-way.png",
+      "story-bca8fa38-landing-way.png"
+    ],
+    "item_closeups": [
+      {
+        "id": "folded_charge",
+        "name": "Sealed charge",
+        "place": "opening",
+        "picture": "story-bca8fa38-12072220-opening-2.png",
+        "evidence": "evidence_sealed_charge"
+      },
+      {
+        "id": "market_ledger",
+        "name": "reeve's market ledger",
+        "place": "opening",
+        "evidence": "evidence_market_ledger"
+      },
+      {
+        "id": "watch_cloak",
+        "name": "Grey watch cloak",
+        "place": "opening",
+        "picture": "story-bca8fa38-12072220-opening-10.png",
+        "evidence": "evidence_watch_cloak"
+      }
+    ],
+    "gallery_sheets": [],
+    "hero_sheets": {
+      "hero-6": "ref-6.png"
+    }
+  },
+  "stats": {
+    "started_at_ms": 1796700091121,
+    "elapsed_ms": 1569289,
+    "pause_count": 0,
+    "turns_played": 10,
+    "lines_heard": 17,
+    "clues_seen": 2,
+    "clues_worked_out": 1,
+    "places_visited": 1,
+    "dangers_faced": 1,
+    "items_examined": 2,
+    "companions_gained": 1
+  }
+}
