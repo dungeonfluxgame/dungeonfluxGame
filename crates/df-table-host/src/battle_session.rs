@@ -199,8 +199,29 @@ pub async fn launch_battle(
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| humanize_level(&level));
 
+    // Resolve a CounterSplat level id on df-battle (either an exact level id or the default level).
+    let (levels_status, levels_body) =
+        http_request(&battle_url, "GET", "/battle/levels.json").await?;
+    if !(200..300).contains(&levels_status) {
+        return Err(BattleSessionError::HttpStatus {
+            status: levels_status,
+            detail: levels_body,
+        });
+    }
+    let catalog: LevelsCatalog = serde_json::from_str(&levels_body)
+        .map_err(|error| BattleSessionError::BadPayload(error.to_string()))?;
+    let resolved_level = if catalog.levels.iter().any(|entry| entry.id == level) {
+        level.clone()
+    } else {
+        catalog
+            .levels
+            .first()
+            .map(|entry| entry.id.clone())
+            .ok_or_else(|| BattleSessionError::BadPayload("df-battle has no levels".to_owned()))?
+    };
+
     // Reset the level on df-battle so combat always starts fresh at Round 1.
-    let reset_path = format!("/dev/battle/reset?level={level}");
+    let reset_path = format!("/dev/battle/reset?level={resolved_level}");
     let (reset_status, reset_body) = http_request(&battle_url, "POST", &reset_path).await?;
     if !(200..300).contains(&reset_status) {
         return Err(BattleSessionError::HttpStatus {
@@ -210,7 +231,7 @@ pub async fn launch_battle(
     }
 
     // Fetch initial BattleView to discover hero actor ids for seated players.
-    let state_path = format!("/battle/{level}");
+    let state_path = format!("/battle/state/{resolved_level}");
     let (state_status, state_body) = http_request(&battle_url, "GET", &state_path).await?;
     if !(200..300).contains(&state_status) {
         return Err(BattleSessionError::HttpStatus {
@@ -231,7 +252,7 @@ pub async fn launch_battle(
     let seat_actors = assign_seat_actors(&seat_numbers, &hero_actors);
 
     let tv_battle = ActiveBattle {
-        level: level.clone(),
+        level: resolved_level.clone(),
         title: title.clone(),
         battle_url: battle_url.clone(),
         actor_id: None,
@@ -248,7 +269,7 @@ pub async fn launch_battle(
     .map_err(|error| BattleSessionError::Scene(format!("{error:?}")))?;
 
     let app_for_watch = Arc::clone(app);
-    let level_for_watch = level.clone();
+    let level_for_watch = resolved_level.clone();
     let url_for_watch = battle_url.clone();
     let encounter_for_watch = request.encounter_id.clone();
     let watch_handle = tokio::spawn(async move {
@@ -306,8 +327,8 @@ pub async fn finish_battle(
             guard.last_result = Some(result);
         }
     }
-    let _ = crate::playground::apply_scene_changes(app, vec![SceneChange::ClearActiveBattle {}])
-        .await;
+    let _ =
+        crate::playground::apply_scene_changes(app, vec![SceneChange::ClearActiveBattle {}]).await;
     app.battle_session().status()
 }
 
@@ -317,7 +338,7 @@ async fn watch_battle_until_end(
     level: String,
     encounter_id: Option<String>,
 ) {
-    let state_path = format!("/battle/{level}");
+    let state_path = format!("/battle/state/{level}");
     loop {
         tokio::time::sleep(WATCH_POLL_INTERVAL).await;
         let Ok((status, body)) = http_request(&battle_url, "GET", &state_path).await else {
@@ -432,6 +453,17 @@ async fn post_finish(State(app): State<Arc<AppState>>) -> Response {
 }
 
 #[derive(Deserialize)]
+struct LevelsCatalog {
+    #[serde(default)]
+    levels: Vec<LevelEntry>,
+}
+
+#[derive(Deserialize)]
+struct LevelEntry {
+    id: String,
+}
+
+#[derive(Deserialize)]
 struct BattleSnapshot {
     #[serde(default)]
     round: u32,
@@ -466,7 +498,11 @@ fn assign_seat_actors(seats: &[u64], hero_actors: &[String]) -> BTreeMap<u64, St
 
 fn humanize_level(level: &str) -> String {
     let mut out = String::with_capacity(level.len());
-    for (index, word) in level.split(['_', '-']).filter(|w| !w.is_empty()).enumerate() {
+    for (index, word) in level
+        .split(['_', '-'])
+        .filter(|w| !w.is_empty())
+        .enumerate()
+    {
         if index > 0 {
             out.push(' ');
         }

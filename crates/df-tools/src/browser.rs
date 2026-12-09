@@ -684,9 +684,11 @@ async fn owned_close_checks(document: &Document, lines: &mut String) -> Result<(
     append_close(
         document,
         lines,
-        &format!("PASS · Owned connection Drop: input_pending=true reader_pending=true \
+        &format!(
+            "PASS · Owned connection Drop: input_pending=true reader_pending=true \
                         input_drop_before_response_poll=1 retained_reader_terminal=error \
-                        peer_closed=true {witness}"),
+                        peer_closed=true {witness}"
+        ),
     );
     drop(response);
     drop(client);
@@ -771,9 +773,11 @@ async fn owned_close_checks(document: &Document, lines: &mut String) -> Result<(
     append_close(
         document,
         lines,
-        &format!("PASS · Natural driver end: input_pending=true reader_pending=true \
+        &format!(
+            "PASS · Natural driver end: input_pending=true reader_pending=true \
                         input_drop_before_response_poll=1 retained_reader_terminal=error \
-                        explicit_close=false callback_owners=0 completed_native_trigger=1 {witness}"),
+                        explicit_close=false callback_owners=0 completed_native_trigger=1 {witness}"
+        ),
     );
     drop(response);
     drop(client);
@@ -905,10 +909,8 @@ async fn run_close_reconnect(document: Document) -> Result<(), String> {
         &document,
         &mut lines,
         &format!(
-            concat!(
-                "PASS · Preterminal WS loss: transport source present, no domain trailer, ",
-                "code={:?}, old_driver_failed={}, {witness}"
-            ),
+            "PASS · Preterminal WS loss: transport source present, no domain trailer, \
+             code={:?}, old_driver_failed={}, {witness}",
             transport.code(),
             lost_snapshot.driver_failed
         ),

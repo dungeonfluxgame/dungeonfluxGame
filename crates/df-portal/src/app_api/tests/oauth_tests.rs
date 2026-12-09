@@ -146,8 +146,10 @@ async fn cancellation_consumes_the_attempt_without_an_account_and_never_renders_
         .split('&')
         .find_map(|part| part.strip_prefix("state="))
         .unwrap();
-    let path = format!("/app/api/oauth/google/callback\
-                        ?state={state}&error=access_denied&error_description=provider-private-text");
+    let path = format!(
+        "/app/api/oauth/google/callback\
+                        ?state={state}&error=access_denied&error_description=provider-private-text"
+    );
     let cookie = cookies(&started);
     let answer = harness
         .send(
@@ -201,8 +203,10 @@ async fn start(harness: &Harness, csrf: &str, cookie: &str, origin: &str, adult:
                 .header("sec-fetch-site", "same-origin")
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .header(header::COOKIE, cookie)
-                .body(Body::from(format!("csrf={csrf}&intent=sign_up&is_adult={adult}\
-                        &accepts_terms=true&terms_version=terms-2026-10")))
+                .body(Body::from(format!(
+                    "csrf={csrf}&intent=sign_up&is_adult={adult}\
+                        &accepts_terms=true&terms_version=terms-2026-10"
+                )))
                 .unwrap(),
         )
         .await

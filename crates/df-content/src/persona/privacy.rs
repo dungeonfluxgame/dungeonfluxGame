@@ -56,10 +56,10 @@ pub const LEAK_REPORT_INSTRUCTION: &str = concat!(
     "offending ",
     "words as leaked_excerpt, otherwise false and null. A price, a place, ordinary talk or a ",
     "trait ",
-    "is not a leak merely because it shares a common word with the private side. A public world ",
-    "fact in the facts (the price or stock of goods offered for sale), public testimony, clues ",
-    "already revealed in the scene, or facts spoken aloud in recent conversation are never a ",
-    "leak, however often they are stated."
+    "is not a leak merely because it shares a common word with the private side. Stating a public ",
+    "world fact in the facts (the price or stock of goods offered for sale), public testimony, ",
+    "clues already revealed in the scene, or facts spoken aloud in recent conversation is never a ",
+    "leak, however often it is stated."
 );
 
 /// Why a privacy answer is refused.

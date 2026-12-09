@@ -85,10 +85,8 @@ fn base_snapshot() -> ConnectionSnapshot {
 fn render_case(name: &str, verdict: Verdict) -> String {
     let display = qualification_verdict::format_verdict(verdict).replace('\n', "; ");
     format!(
-        concat!(
-            r#"    {{"case":"{name}","observed_subcase":"{}","full_g02":"{}","#,
-            r#""stop_owned_run":{},"block_dependents":{},"display":"{display}"}}"#,
-        ),
+        "    {{\"case\":\"{name}\",\"observed_subcase\":\"{}\",\"full_g02\":\"{}\",\
+         \"stop_owned_run\":{},\"block_dependents\":{},\"display\":\"{display}\"}}",
         verdict.observed_subcase.as_str(),
         verdict.full_g02.as_str(),
         verdict.stop_owned_run,
@@ -235,12 +233,10 @@ fn render_terminal_case(wrapper: &str, trigger: &str) -> String {
     }
     let detail = outcome.detail().replace('"', "'");
     format!(
-        concat!(
-            r#"    {{"wrapper":"{wrapper}","trigger":"{trigger}","#,
-            r#""presentation":"{actual_presentation}","observed_subcase":"{}","#,
-            r#""full_g02":"{}","stop_owned_run":{},"block_dependents":{},"#,
-            r#""first_line":"{first_line}","detail":"{detail}"}}"#,
-        ),
+        "    {{\"wrapper\":\"{wrapper}\",\"trigger\":\"{trigger}\",\
+         \"presentation\":\"{actual_presentation}\",\"observed_subcase\":\"{}\",\
+         \"full_g02\":\"{}\",\"stop_owned_run\":{},\"block_dependents\":{},\
+         \"first_line\":\"{first_line}\",\"detail\":\"{detail}\"}}",
         verdict.observed_subcase.as_str(),
         verdict.full_g02.as_str(),
         verdict.stop_owned_run,

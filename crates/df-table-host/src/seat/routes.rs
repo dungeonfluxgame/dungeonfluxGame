@@ -560,115 +560,114 @@ pub(crate) async fn build_seat_view(
             None => persona,
         };
         let story = match playing.filter(|_| !table::is_gathering(&view)) {
-                Some(persona) => Some(Box::new(story_of(&state, &persona).await)),
-                None => None,
-            };
-            let ask = state.seats().talk().ask_of(seat).cloned();
-            let asked_seat = state.seats().talk().single_asked_seat();
-            let active_hero = if ask.is_none() {
-                match asked_seat {
-                    Some(other) if other != seat => {
-                        let mut open = state.seats().open().await?;
-                        Some(seat_hero_name(open.books(), other))
-                    }
-                    _ => None,
-                }
-            } else {
-                None
-            };
-            // Each read of the seat's talk is its own statement: the talk is locked while one runs.
-            let talk_waiting = state.seats().talk().talk_waiting(seat);
-            let notice = state.seats().talk().notice_of(seat);
-            // The roll called for this seat's hero, and the card the shared screen showed for it:
-            // the phone shows both as the screen does.
-            let pending_roll = crate::persona::check::pending_roll(&state, seat);
-            if let Some(pending) = &pending_roll {
-                state.seats().talk().roll_called(seat, &pending.roll_id);
-            }
-            let shown_roll = match state.playground().snapshot().scene.roll {
-                Edit::Set(shown) => Some(shown.view),
-                Edit::Keep | Edit::Clear => None,
-            };
-            let last_roll = state
-                .seats()
-                .talk()
-                .last_roll(seat, shown_roll.as_ref())
-                .map(Box::new);
-            let stt = stt_of(&state, seat);
-            let answered = state.seats().talk().answered_of(seat).cloned();
-            let answered_by = match answered {
-                Some(answered) => {
+            Some(persona) => Some(Box::new(story_of(&state, &persona).await)),
+            None => None,
+        };
+        let ask = state.seats().talk().ask_of(seat).cloned();
+        let asked_seat = state.seats().talk().single_asked_seat();
+        let active_hero = if ask.is_none() {
+            match asked_seat {
+                Some(other) if other != seat => {
                     let mut open = state.seats().open().await?;
-                    Some(AnsweredBy {
-                        ask: answered.ask,
-                        seat: answered.seat,
-                        hero: seat_hero_name(open.books(), answered.seat),
-                        said: answered.said,
-                    })
+                    Some(seat_hero_name(open.books(), other))
                 }
-                None => None,
-            };
-            let (host_step, story_offers, story_state, story_draft) =
-                super::adventure::view_of(&state, is_host);
-            Ok::<_, SeatError>(SeatView {
-                revision: view
-                    .revision
-                    .as_ref()
-                    .and_then(|revision| revision.sequence)
-                    .unwrap_or_default(),
-                stage: if table::is_gathering(&view) {
-                    TableStage::Gathering
-                } else {
-                    TableStage::Playing
-                },
-                ready: table::is_ready(&view),
-                can_toggle_ready: table::offers(&view, LobbyAction::Ready)
-                    || table::is_ready(&view),
-                can_start: is_host
-                    && table::offers(&view, LobbyAction::Start)
-                    && !super::adventure::plotting(&state)
-                    && super::adventure::story_stands(&state),
-                players,
-                ask,
-                active_hero,
-                story,
-                day_end: state
-                    .seats()
-                    .scenario()
-                    .and_then(|scenario| scenario.day_end(seat)),
-                start_problem: state
-                    .seats()
-                    .scenario()
-                    .and_then(|scenario| scenario.start_problem(seat)),
-                talk_waiting,
-                stt,
-                notice,
-                pending_roll: pending_roll.map(Box::new),
-                last_roll,
-                answered_by,
-                room_private: state.seats().room_private(),
-                is_host,
-                host_name,
-                tv_screen: super::lobby::tv_screen_of(&state, table::is_gathering(&view)),
-                host_step,
-                story_offers,
-                story_state,
-                story_draft,
-                saved_adventures: if is_host {
-                    let dir = super::saves::saves_directory(&state);
-                    crate::blocking::run_blocking(
-                        move || Ok::<_, ()>(super::saves::list_summaries(&dir)),
-                        (),
-                    )
-                    .await
-                    .unwrap_or_default()
-                } else {
-                    Vec::new()
-                },
-                active_battle: state.battle_session().battle_for_seat(seat),
-            })
+                _ => None,
+            }
+        } else {
+            None
+        };
+        // Each read of the seat's talk is its own statement: the talk is locked while one runs.
+        let talk_waiting = state.seats().talk().talk_waiting(seat);
+        let notice = state.seats().talk().notice_of(seat);
+        // The roll called for this seat's hero, and the card the shared screen showed for it:
+        // the phone shows both as the screen does.
+        let pending_roll = crate::persona::check::pending_roll(&state, seat);
+        if let Some(pending) = &pending_roll {
+            state.seats().talk().roll_called(seat, &pending.roll_id);
         }
-        .await;
+        let shown_roll = match state.playground().snapshot().scene.roll {
+            Edit::Set(shown) => Some(shown.view),
+            Edit::Keep | Edit::Clear => None,
+        };
+        let last_roll = state
+            .seats()
+            .talk()
+            .last_roll(seat, shown_roll.as_ref())
+            .map(Box::new);
+        let stt = stt_of(&state, seat);
+        let answered = state.seats().talk().answered_of(seat).cloned();
+        let answered_by = match answered {
+            Some(answered) => {
+                let mut open = state.seats().open().await?;
+                Some(AnsweredBy {
+                    ask: answered.ask,
+                    seat: answered.seat,
+                    hero: seat_hero_name(open.books(), answered.seat),
+                    said: answered.said,
+                })
+            }
+            None => None,
+        };
+        let (host_step, story_offers, story_state, story_draft) =
+            super::adventure::view_of(&state, is_host);
+        Ok::<_, SeatError>(SeatView {
+            revision: view
+                .revision
+                .as_ref()
+                .and_then(|revision| revision.sequence)
+                .unwrap_or_default(),
+            stage: if table::is_gathering(&view) {
+                TableStage::Gathering
+            } else {
+                TableStage::Playing
+            },
+            ready: table::is_ready(&view),
+            can_toggle_ready: table::offers(&view, LobbyAction::Ready) || table::is_ready(&view),
+            can_start: is_host
+                && table::offers(&view, LobbyAction::Start)
+                && !super::adventure::plotting(&state)
+                && super::adventure::story_stands(&state),
+            players,
+            ask,
+            active_hero,
+            story,
+            day_end: state
+                .seats()
+                .scenario()
+                .and_then(|scenario| scenario.day_end(seat)),
+            start_problem: state
+                .seats()
+                .scenario()
+                .and_then(|scenario| scenario.start_problem(seat)),
+            talk_waiting,
+            stt,
+            notice,
+            pending_roll: pending_roll.map(Box::new),
+            last_roll,
+            answered_by,
+            room_private: state.seats().room_private(),
+            is_host,
+            host_name,
+            tv_screen: super::lobby::tv_screen_of(&state, table::is_gathering(&view)),
+            host_step,
+            story_offers,
+            story_state,
+            story_draft,
+            saved_adventures: if is_host {
+                let dir = super::saves::saves_directory(&state);
+                crate::blocking::run_blocking(
+                    move || Ok::<_, ()>(super::saves::list_summaries(&dir)),
+                    (),
+                )
+                .await
+                .unwrap_or_default()
+            } else {
+                Vec::new()
+            },
+            active_battle: state.battle_session().battle_for_seat(seat),
+        })
+    }
+    .await;
     gated(state, &holder, seat, built).await
 }
 

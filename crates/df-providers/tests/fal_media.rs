@@ -936,8 +936,10 @@ async fn captured_queue_urls_refuse_cross_origin_id_and_substituted_paths() {
                 ))
             }
             _ => {
-                value["cancel_url"] = json!(format!("https://queue.fal.run/fal-ai/stable-audio-25/\
-                        text-to-audio/requests/{ID}/cancel?x=1"))
+                value["cancel_url"] = json!(format!(
+                    "https://queue.fal.run/fal-ai/stable-audio-25/\
+                        text-to-audio/requests/{ID}/cancel?x=1"
+                ))
             }
         }
         reply.body = serde_json::to_vec(&value).unwrap();

@@ -596,7 +596,7 @@ class CommandLineTests(unittest.TestCase):
     def test_the_allowlist_holds_only_permanent_phases_and_no_migration_placeholders(self):
         phases = {entry["phase"] for entry in guard.ALLOWLIST.values()}
         self.assertEqual(
-            phases, {"backend", "provider-crate", "image-route-config", "fixture"}
+            phases, {"backend", "provider-crate", "fixture"}
         )
         self.assertEqual(set(guard.PHASE_CEILINGS), phases)
 

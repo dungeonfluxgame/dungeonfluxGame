@@ -230,10 +230,8 @@ fn read_request(socket: &mut TcpStream) -> Seen {
 
 fn wire(status: u16, mime: &str, headers: &str, body: &[u8]) -> Vec<u8> {
     let mut v = format!(
-        concat!(
-            "HTTP/1.1 {status} fixture\r\nContent-Type: {mime}\r\n{headers}",
-            "Content-Length: {}\r\nConnection: close\r\n\r\n",
-        ),
+        "HTTP/1.1 {status} fixture\r\nContent-Type: {mime}\r\n{headers}\
+         Content-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     )
     .into_bytes();
@@ -242,8 +240,10 @@ fn wire(status: u16, mime: &str, headers: &str, body: &[u8]) -> Vec<u8> {
 }
 
 fn chunked(mime: &str, headers: &str, body: &[u8]) -> Vec<u8> {
-    let mut v = format!("HTTP/1.1 200 fixture\r\nContent-Type: {mime}\r\n{headers}\
-                        Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+    let mut v = format!(
+        "HTTP/1.1 200 fixture\r\nContent-Type: {mime}\r\n{headers}\
+                        Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+    )
     .into_bytes();
     for part in body.chunks(7) {
         v.extend_from_slice(format!("{:x}\r\n", part.len()).as_bytes());

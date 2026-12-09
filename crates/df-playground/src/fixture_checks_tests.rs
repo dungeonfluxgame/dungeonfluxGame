@@ -9,10 +9,12 @@ use crate::limits::{
 /// A fixture with `tv` extras (between the status and the elements), `phone` extras, a `music`
 /// entry and the `elements` list, each on lines of their own.
 fn text(tv_extra: &str, phone_extra: &str, music: &str, elements: &str) -> String {
-    format!("{{\n  \"name\": \"F\",\n  \"tv\": {{\n    \"place\": \"P\",\n\
+    format!(
+        "{{\n  \"name\": \"F\",\n  \"tv\": {{\n    \"place\": \"P\",\n\
                             \"status\": {{\"kind\": \"ok\"}},\n    {tv_extra}\n    \"elements\": {elements}\n\
                           }},\n  \"phone\": {{\"hero\": \"H\", \"status\": {{\"kind\": \"ok\"}}{phone_extra}}},\n\
-                          {music}\n  \"description\": \"\"\n}}")
+                          {music}\n  \"description\": \"\"\n}}"
+    )
 }
 
 fn line_of(text: &str, needle: &str) -> usize {
@@ -28,8 +30,10 @@ fn refused(text: &str) -> FixtureError {
 
 fn card(rotation: u32, slide: &str) -> String {
     text(
-        &format!("\"card\": {{\"media\": \"a.png\", \"caption\": null, \
-                        \"rotation_degrees\": {rotation}, \"slide\": {slide}}},"),
+        &format!(
+            "\"card\": {{\"media\": \"a.png\", \"caption\": null, \
+                        \"rotation_degrees\": {rotation}, \"slide\": {slide}}},"
+        ),
         "",
         "",
         "[]",
@@ -69,11 +73,13 @@ fn the_edges_of_every_range_are_accepted() {
     );
     Fixture::parse(&source).expect("reads");
     let widest = text(
-        &format!("\"card\": {{\"media\": \"a.png\", \"caption\": null, \
+        &format!(
+            "\"card\": {{\"media\": \"a.png\", \"caption\": null, \
                         \"slide\": {{\"from_percent\": 0, \"to_percent\": 100, \
                         \"duration_ms\": {MAXIMUM_SLIDE_MS}}}}},\n\
                             \"camera\": {{\"target\": null, \"zoom_percent\": {MAXIMUM_ZOOM_PERCENT}, \
-                        \"duration_ms\": {MAXIMUM_CAMERA_MS}}},"),
+                        \"duration_ms\": {MAXIMUM_CAMERA_MS}}},"
+        ),
         "",
         "",
         "[]",
@@ -157,8 +163,10 @@ fn only_the_card_may_slide_in_a_fixture_as_in_the_overlay() {
 fn a_camera_with_a_zoom_a_time_or_a_target_out_of_range_is_refused() {
     let camera = |target: &str, zoom: u32, ms: u64, elements: &str| {
         text(
-            &format!("\"camera\": {{\"target\": {target}, \"zoom_percent\": {zoom}, \
-                        \"duration_ms\": {ms}}},"),
+            &format!(
+                "\"camera\": {{\"target\": {target}, \"zoom_percent\": {zoom}, \
+                        \"duration_ms\": {ms}}},"
+            ),
             "",
             "",
             elements,
@@ -264,12 +272,14 @@ fn a_figure_with_a_turn_or_a_pivot_out_of_range_is_refused_at_its_line() {
             "",
             "",
             "",
-            &format!("[\n    {{\"id\": \"a\", \"kind\": \"k\", \"label\": \"A\", \
+            &format!(
+                "[\n    {{\"id\": \"a\", \"kind\": \"k\", \"label\": \"A\", \
                         \"x\": 1, \"y\": 1, \"color\": null, \"shape\": \"circle\", \
                         \"width_units\": 1, \"height_units\": 1}},\n\
                             {{\"id\": \"d\", \"kind\": \"door\", \"label\": \"D\", \
                         \"x\": 1, \"y\": 1, \"color\": null, \"shape\": \"rect\", \
-                        \"width_units\": 1, \"height_units\": 1,\n      {extra}}}\n  ]"),
+                        \"width_units\": 1, \"height_units\": 1,\n      {extra}}}\n  ]"
+            ),
         )
     };
     let source =
@@ -342,8 +352,10 @@ fn a_fixture_that_cannot_be_read_at_all_still_reports_where_serde_stopped() {
 fn the_numbers_only_the_host_sets_are_refused_in_a_file() {
     let live_camera = |extra: &str| {
         text(
-            &format!("\"camera\": {{\"target\": \"finn\", \"zoom_percent\": 200, \
-                        \"duration_ms\": 1500{extra}}},"),
+            &format!(
+                "\"camera\": {{\"target\": \"finn\", \"zoom_percent\": 200, \
+                        \"duration_ms\": 1500{extra}}},"
+            ),
             "",
             "",
             "\"live\"",
@@ -496,8 +508,10 @@ fn a_list_past_the_count_the_overlay_allows_is_refused_and_one_at_it_is_not() {
         )
     );
     let member = |index: usize| {
-        format!("{{\"name\": \"m{index}\", \"hit_points\": 1, \
-                        \"maximum_hit_points\": 1, \"color\": null}}")
+        format!(
+            "{{\"name\": \"m{index}\", \"hit_points\": 1, \
+                        \"maximum_hit_points\": 1, \"color\": null}}"
+        )
     };
     let party = (0..=crate::limits::MAXIMUM_PARTY_MEMBERS)
         .map(member)

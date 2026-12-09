@@ -215,8 +215,10 @@ impl ImageUsageJournal for PostgresImageUsage {
         {
             return Err(RuntimeError::InvalidRecord);
         }
-        let query = format!("SELECT {COLUMNS} FROM imagery.image_dispatch_usage u \
-                        WHERE dispatch_id=$1 ORDER BY revision DESC LIMIT 1");
+        let query = format!(
+            "SELECT {COLUMNS} FROM imagery.image_dispatch_usage u \
+                        WHERE dispatch_id=$1 ORDER BY revision DESC LIMIT 1"
+        );
         if let Some(row) = tx
             .query_opt(&query, &[&usage.dispatch.as_bytes().as_slice()])
             .await
@@ -276,8 +278,10 @@ impl ImageUsageJournal for PostgresImageUsage {
             .client
             .as_mut()
             .ok_or(RuntimeError::StorageUnavailable)?;
-        let query = format!("SELECT {COLUMNS} FROM imagery.image_dispatch_usage u \
-                        WHERE dispatch_id=$1 AND owner_scope=$2 ORDER BY revision DESC LIMIT 1");
+        let query = format!(
+            "SELECT {COLUMNS} FROM imagery.image_dispatch_usage u \
+                        WHERE dispatch_id=$1 AND owner_scope=$2 ORDER BY revision DESC LIMIT 1"
+        );
         client
             .query_opt(
                 &query,
@@ -331,13 +335,15 @@ impl ImageUsageJournal for PostgresImageUsage {
             .client
             .as_mut()
             .ok_or(RuntimeError::StorageUnavailable)?;
-        let query = format!("SELECT {COLUMNS} FROM imagery.image_dispatch_usage u \
+        let query = format!(
+            "SELECT {COLUMNS} FROM imagery.image_dispatch_usage u \
                         JOIN imagery.image_execution_stage s \
                         ON s.job_id=u.job_id AND s.stage_id=u.stage_id \
                         WHERE s.capacity_scope=$1 AND NOT u.projection_durable \
                         AND NOT EXISTS(SELECT 1 FROM imagery.image_dispatch_usage newer \
                         WHERE newer.dispatch_id=u.dispatch_id AND newer.revision>u.revision) \
-                        ORDER BY u.observed_at_ms,u.dispatch_id,u.revision LIMIT $2");
+                        ORDER BY u.observed_at_ms,u.dispatch_id,u.revision LIMIT $2"
+        );
         client
             .query(&query, &[&scope, &i64::from(limit)])
             .await
@@ -480,9 +486,11 @@ pub async fn read_usage_in(
     revision: UsageRevision,
 ) -> Result<Option<RuntimeUsage>, RuntimeError> {
     let revision = invalid(i64::try_from(revision.0))?;
-    let query = format!("SELECT {COLUMNS} FROM imagery.image_dispatch_usage u \
+    let query = format!(
+        "SELECT {COLUMNS} FROM imagery.image_dispatch_usage u \
                         WHERE dispatch_id=$1 AND owner_scope=$2 AND job_id=$3 AND stage_id=$4 \
-                        AND revision=$5");
+                        AND revision=$5"
+    );
     tx.query_opt(
         &query,
         &[

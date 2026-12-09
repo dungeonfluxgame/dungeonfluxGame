@@ -248,13 +248,14 @@ pub(crate) fn routes(
             df_playground::path::DISPLAY_FRAME,
             get(crate::server::display_frame_json),
         )
-        // Native gRPC-over-WebSocket stream for real-time TV frames and phone seat views.
-        .route(crate::grpc::GRPC_PATH, get(crate::grpc::ws_upgrade))
         // A phone is served only the media its answers gave it signed links to.
         .route(
             route::PLAYGROUND_MEDIA_FILE,
             get(crate::media_links::signed_media_file),
         )
+        .with_state(Arc::clone(&state));
+    let grpc = Router::new()
+        .route(crate::grpc::GRPC_PATH, get(crate::grpc::ws_upgrade))
         .with_state(Arc::clone(&state));
     crate::playground::player_router(Arc::clone(&state))
         .merge(crate::seat::routes::player_router(Arc::clone(&state)))
@@ -269,6 +270,7 @@ pub(crate) fn routes(
             Arc::clone(&traffic),
             traffic::conditional_answers,
         ))
+        .merge(grpc)
         .layer(DefaultBodyLimit::max(MAXIMUM_PLAYER_REQUEST_BYTES))
         // A phone's own change (a line, a note, a lobby action) wakes the pages waiting for a
         // frame, as a change sent to the dev API does.

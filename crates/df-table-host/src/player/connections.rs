@@ -15,8 +15,8 @@ use axum::Router;
 use axum::extract::ConnectInfo;
 mod stall;
 
-use hyper::server::conn::http1::Builder;
-use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+use hyper_util::server::conn::auto::Builder as AutoBuilder;
 use hyper_util::server::graceful::GracefulShutdown;
 use hyper_util::service::TowerToHyperService;
 use tokio::net::TcpListener;
@@ -87,12 +87,6 @@ pub(super) async fn serve(
     timeouts: Timeouts,
     observe: impl Fn(usize),
 ) -> io::Result<()> {
-    // HTTP/1 only, so there is no protocol detection to wait in: the header deadline runs from
-    // the first poll of the connection, whether the peer sends nothing, a byte or half a head.
-    let mut builder = Builder::new();
-    builder
-        .timer(TokioTimer::new())
-        .header_read_timeout(timeouts.header);
     let mut connections = JoinSet::new();
     let graceful = GracefulShutdown::new();
     let room = Arc::new(Semaphore::new(limit));
@@ -120,14 +114,19 @@ pub(super) async fn serve(
                     let service = TowerToHyperService::new(
                         routes.clone().layer(axum::Extension(ConnectInfo(address))),
                     );
-                    let served = builder.serve_connection(
-                        TokioIo::new(stall::StallGuard::new(stream, timeouts.write_stall)),
-                        service,
-                    );
-                    let watched = graceful.watch(served);
+                    let watcher = graceful.watcher();
                     connections.spawn(async move {
+                        let mut builder = AutoBuilder::new(TokioExecutor::new()).http1_only();
+                        builder
+                            .http1()
+                            .timer(TokioTimer::new())
+                            .header_read_timeout(timeouts.header);
+                        let served = builder.serve_connection_with_upgrades(
+                            TokioIo::new(stall::StallGuard::new(stream, timeouts.write_stall)),
+                            service,
+                        );
                         // A connection that fails ends alone; the listener goes on.
-                        let _ = watched.await;
+                        let _ = watcher.watch(served).await;
                         drop(permit);
                     });
                     observe(connections.len());

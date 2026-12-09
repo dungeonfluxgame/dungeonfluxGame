@@ -51,7 +51,7 @@ fn a_seat_strip_defaults_to_no_looks_and_no_open_seats() {
 fn a_seat_strip_reads_looks_and_open_seats() {
     let fixture = Fixture::parse(&scene(concat!(
         r##""seats":{"looks":[{"name":"Kael","class":"Fighter","level":3,"##,
-        r##","glyph":"shield","accent":"#e0675a"}],"open":2},"##,
+        r##""glyph":"shield","accent":"#e0675a"}],"open":2},"##,
     )))
     .expect("reads");
     let seats = fixture.tv.seats.expect("seats");

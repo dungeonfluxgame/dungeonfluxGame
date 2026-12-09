@@ -533,8 +533,10 @@ async fn back_to_lobby(app: &Arc<AppState>, seat: u64) {
         Err(error) => error.key(),
     };
     app.record_line_and_echo(format!("SCENARIO lobby seat={seat} result={result}"));
-    // The lobby opens again: a new room code for the phones still to come.
+    // The lobby opens again: release any creation start claim so players can edit or re-ready,
+    // and issue a new room code for phones still to come.
     if reopened {
+        let _ = crate::creation::release_start(app).await;
         app.seats().renew_code();
         super::room::open_lobby(app).await;
     }
@@ -841,13 +843,43 @@ pub(crate) async fn launch(
                 },
             )
             .await;
-            let save = match loaded {
+            let mut save = match loaded {
                 Ok(save) => save,
                 Err(_) => {
                     not_started(app, &party, super::story_scenario::NO_STORY).await;
                     return false;
                 }
             };
+            let players: Vec<(String, String)> = prepared
+                .iter()
+                .map(|hero| (hero.persona.clone(), hero.launch.hero.name.clone()))
+                .collect();
+            let removed = match crate::persona::story::replace_story_players(
+                &mut save.story,
+                &players,
+                |id| hero_of_persona(id).is_some(),
+            ) {
+                Ok(removed) => removed,
+                Err(_) => {
+                    not_started(app, &party, super::story_scenario::NO_STORY).await;
+                    return false;
+                }
+            };
+            if !removed.is_empty() {
+                if let Some(after) = &save.runner.after
+                    && removed.contains(after)
+                {
+                    save.runner.after = None;
+                }
+                for ids in save.runner.place_presence.values_mut() {
+                    ids.retain(|id| !removed.contains(id));
+                }
+                app.record_line(format!(
+                    "SCENARIO story_resume_players_replaced count={} ids={}",
+                    removed.len(),
+                    removed.join(",")
+                ));
+            }
             let seats: Vec<u64> = prepared.iter().map(|hero| hero.launch.seat).collect();
             if super::saves::restore_live(app, &save, &seats)
                 .await
@@ -855,6 +887,16 @@ pub(crate) async fn launch(
             {
                 not_started(app, &party, super::story_scenario::NO_STORY).await;
                 return false;
+            }
+            // Any hero joining a resumed adventure without an inventory in the saved world
+            // receives its starting kit now so bag, shop, and kit-sheet lookups work cleanly.
+            for hero in &prepared {
+                if !save.world.inventories.contains_key(&hero.persona)
+                    && let Err(cause) = kit_for_day(app, hero.launch.hero.id).await
+                {
+                    not_started(app, &party, cause).await;
+                    return false;
+                }
             }
             app.seats().set_active_save_id(Some(save.id.clone()));
             app.seats().set_runner_state(Some(save.runner.clone()));

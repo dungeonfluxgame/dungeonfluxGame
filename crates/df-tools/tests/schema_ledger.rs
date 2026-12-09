@@ -76,10 +76,8 @@ fn message_records(
             .and_then(|oneof| oneof.name.as_deref())
             .unwrap_or("-");
         records.insert(format!(
-            concat!(
-                "field {name} {number} {field_name} ",
-                "type={} label={} presence={} target={} oneof={oneof}",
-            ),
+            "field {name} {number} {field_name} \
+             type={} label={} presence={} target={} oneof={oneof}",
             field.r#type.unwrap_or_default(),
             field.label.unwrap_or_default(),
             field.proto3_optional.unwrap_or_default(),

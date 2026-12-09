@@ -250,6 +250,8 @@ pub fn page(view: &CanvasView, events: &[LoggedLine]) -> String {
         "<section class=\"log\"><h2>Newest events first</h2><pre>{}</pre></section>",
         log_text(events)
     );
-    format!("<!doctype html><html lang=\"en\"><head>{head}</head>\
-                        <body>{header}{main}{log}</body></html>")
+    format!(
+        "<!doctype html><html lang=\"en\"><head>{head}</head>\
+                        <body>{header}{main}{log}</body></html>"
+    )
 }

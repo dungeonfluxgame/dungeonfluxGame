@@ -63,9 +63,11 @@ async fn account_for_id(
 ) -> StoreResult<Option<AccountRecord>> {
     transaction
         .query_opt(
-            &format!("SELECT {ACCOUNT_COLUMNS} FROM account a \
+            &format!(
+                "SELECT {ACCOUNT_COLUMNS} FROM account a \
                         LEFT JOIN password_credential p USING (account_id) \
-                        WHERE a.account_id = $1 FOR UPDATE OF a"),
+                        WHERE a.account_id = $1 FOR UPDATE OF a"
+            ),
             &[&&account.as_bytes()[..]],
         )
         .await

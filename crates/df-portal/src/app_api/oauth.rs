@@ -289,7 +289,8 @@ pub(super) async fn error(Path(reason): Path<String>) -> Response {
         }
         _ => "This sign-in link expired or was already used. Start again.",
     };
-    let mut response = Html(format!("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+    let mut response = Html(format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
                         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
                         <title>Google sign-in | DungeonFlux</title>\
                         <link rel=\"stylesheet\" href=\"/app/assets/app.css\"></head>\
@@ -297,7 +298,8 @@ pub(super) async fn error(Path(reason): Path<String>) -> Response {
                         <p role=\"alert\">{message}</p><p>\
                         <a href=\"/app/sign-in\">Return to sign in</a> \
                         <a href=\"/app/sign-up\">Return to sign up</a> \
-                        <a href=\"/app/settings\">Settings</a></p></main></body></html>"))
+                        <a href=\"/app/settings\">Settings</a></p></main></body></html>"
+    ))
     .into_response();
     response.headers_mut().insert(
         header::CONTENT_SECURITY_POLICY,

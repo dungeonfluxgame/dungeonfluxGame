@@ -4686,8 +4686,7 @@ fn direct_winning_inspection_recovery_finalizes_exact_candidate_without_reopenin
         setup_world(&mut client).await;
         let candidate = retain_candidate(&mut client, &scratch.config()).await;
         let tx = client.transaction().await.expect("inspection child");
-        let mut enqueue =
-            enqueue_command(0x11, 0x22, at(7)).with_parent(candidate.scope.dispatch);
+        let mut enqueue = enqueue_command(0x11, 0x22, at(7)).with_parent(candidate.scope.dispatch);
         enqueue.kind = StageKind::Inspection;
         enqueue_stage_in(&tx, &enqueue).await.expect("real child");
         tx.commit().await.expect("enqueue commit");

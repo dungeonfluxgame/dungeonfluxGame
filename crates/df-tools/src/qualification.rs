@@ -32,10 +32,8 @@ fn stop_on_resource_breach(
         evidence.borrow_mut().record_failure(
             verdict,
             format!(
-                concat!(
-                    "{}\nFAIL · measured resource bound exceeded; owned browser connection ",
-                    "closed immediately.\nSnapshot: {snapshot:?}\nBuild: {}\n"
-                ),
+                "{}\nFAIL · measured resource bound exceeded; owned browser connection \
+                 closed immediately.\nSnapshot: {snapshot:?}\nBuild: {}\n",
                 qualification_verdict::format_verdict(verdict),
                 crate::BUILD_ID,
             ),
@@ -164,11 +162,9 @@ fn credit_point(connection: &BrowserConnection, started: Instant) -> Result<Cred
 fn credit_line(label: &str, point: &CreditPoint) -> String {
     let credit = &point.snapshot.receive_credit;
     format!(
-        concat!(
-            "{label} at {:.1}ms: connection available={} DATA={} WINDOW_UPDATE={} ",
-            "peak_grant={} peak_held={}; callback bytes={}/{} items={}/{} ",
-            "retained Vec capacity={}/{}; WASM buffer={} bytes\n"
-        ),
+        "{label} at {:.1}ms: connection available={} DATA={} WINDOW_UPDATE={} \
+         peak_grant={} peak_held={}; callback bytes={}/{} items={}/{} \
+         retained Vec capacity={}/{}; WASM buffer={} bytes\n",
         point.elapsed_ms,
         credit.available,
         credit.data_bytes,
@@ -202,10 +198,8 @@ fn record_pressure_result<T, E: std::fmt::Debug>(
         evidence.borrow_mut().record_failure(
             verdict,
             format!(
-                concat!(
-                    "{}\nFAIL · unchanged simultaneous pressure workload\n",
-                    "First observed error: {error:?}\nBuild: {}\n"
-                ),
+                "{}\nFAIL · unchanged simultaneous pressure workload\n\
+                 First observed error: {error:?}\nBuild: {}\n",
                 qualification_verdict::format_verdict(verdict),
                 crate::BUILD_ID,
             ),
@@ -739,23 +733,21 @@ async fn run(
         && snapshot.receive_credit.data_bytes > 8 * 1024 * 1024
         && snapshot.receive_credit.update_bytes > 0;
     let mut text = format!(
-        concat!(
-            "{}\nPASS · desktop pressure streams complete with generated OK trailers\n",
-            "Slow: {} bytes; paced media: {} bytes; bulk: {} bytes\n",
-            "PASS · same-connection bidi echoed exact sample 10 before request half-close while ",
-            "all four mixed classes were active; held request input open until all four ",
-            "completed; exact sample 11, EOF and terminal trailer followed half-close\n",
-            "Bidi first response from pressure start: {bidi_first_response_ms:.3}ms\n",
-            "Cold connection: {cold_ms:.3}ms\nWarm RPC p95/p99: {:.3}/{:.3}ms\n",
-            "Pressure RPC p95/p99: {:.3}/{:.3}ms\n",
-            "Sampled adjacent rAF gaps p95/p99: {:.3}/{:.3}ms; frames={}\n",
-            "WASM linear memory allocated: before={memory_before}, peak={}, after={} bytes ",
-            "(not live heap or engine memory)\nPressure resource snapshot: {snapshot:?}\n",
-            "PASS · cancellation/server owner cleanup + browser callback cleanup\n",
-            "Closed snapshot: {closed:?}\nWarm samples ms: {warm:?}\n",
-            "Pressure samples ms: {latencies:?}\n",
-            "Sampled adjacent rAF gap samples ms: {frames:?}\n"
-        ),
+        "{}\nPASS · desktop pressure streams complete with generated OK trailers\n\
+         Slow: {} bytes; paced media: {} bytes; bulk: {} bytes\n\
+         PASS · same-connection bidi echoed exact sample 10 before request half-close while \
+         all four mixed classes were active; held request input open until all four \
+         completed; exact sample 11, EOF and terminal trailer followed half-close\n\
+         Bidi first response from pressure start: {bidi_first_response_ms:.3}ms\n\
+         Cold connection: {cold_ms:.3}ms\nWarm RPC p95/p99: {:.3}/{:.3}ms\n\
+         Pressure RPC p95/p99: {:.3}/{:.3}ms\n\
+         Sampled adjacent rAF gaps p95/p99: {:.3}/{:.3}ms; frames={}\n\
+         WASM linear memory allocated: before={memory_before}, peak={}, after={} bytes \
+         (not live heap or engine memory)\nPressure resource snapshot: {snapshot:?}\n\
+         PASS · cancellation/server owner cleanup + browser callback cleanup\n\
+         Closed snapshot: {closed:?}\nWarm samples ms: {warm:?}\n\
+         Pressure samples ms: {latencies:?}\n\
+         Sampled adjacent rAF gap samples ms: {frames:?}\n",
         qualification_verdict::format_verdict(local_verdict(
             &snapshot,
             resource_measurements_observed,
@@ -918,12 +910,10 @@ async fn run(
         .user_agent()
         .map_err(|_| "user agent unavailable")?;
     text.push_str(&format!(
-        concat!(
-            "Engine identity: {user_agent}\nBuild: {}\nG02 INCONCLUSIVE · required physical ",
-            "iOS/Android, network matrix, whole-process CPU/memory and browser pre-callback ",
-            "allocations remain unqualified. Local latency observations have no approved ",
-            "production budget.\n"
-        ),
+        "Engine identity: {user_agent}\nBuild: {}\nG02 INCONCLUSIVE · required physical \
+         iOS/Android, network matrix, whole-process CPU/memory and browser pre-callback \
+         allocations remain unqualified. Local latency observations have no approved \
+         production budget.\n",
         crate::BUILD_ID
     ));
     *measured.borrow_mut() = Some(callback_progress::PressureReport {
@@ -1065,22 +1055,20 @@ async fn run_callback_capacity(
         && peak.callback_items.total > 0
         && peak.browser_callback_vec_capacity.total > 0;
     let report = format!(
-        concat!(
-            "{}\nPASS · eight exact 49,152-byte slow responses ({payload_bytes} bytes), generated ",
-            "terminal trailers and one same-connection unary response\n",
-            "Initial snapshot: {initial:?}\nPeak/finished snapshot: {peak:?}\n",
-            "Closed snapshot: {closed:?}\nPASS · oversized 262,145-byte engine ArrayBuffer ",
-            "rejected before Uint8Array::to_vec; copied callback Vec capacity total={} bytes, ",
-            "callback queue total={} bytes; RPC status {status:?} in {elapsed_ms:.3}ms\n",
-            "Oversized snapshot: {oversized:?}\nOversized closed snapshot: {oversized_closed:?}\n",
-            "WASM linear memory buffer length before={} after={} bytes (whole instance, not ",
-            "live heap)\nBrowser: {user_agent}\nBuild: {}\nScope: callback Vec capacity is ",
-            "original Rust Vec::capacity at the copy boundary, retained through Bytes aliases. It ",
-            "excludes engine/pre-callback storage, allocator and Bytes metadata, h2 buffers and ",
-            "other allocations. Native capacity is unobserved/not applicable. D03/full G02, total ",
-            "8MiB per-connection allocation, reserved control queue/fairness, physical phones and ",
-            "audio remain pending.\n"
-        ),
+        "{}\nPASS · eight exact 49,152-byte slow responses ({payload_bytes} bytes), generated \
+         terminal trailers and one same-connection unary response\n\
+         Initial snapshot: {initial:?}\nPeak/finished snapshot: {peak:?}\n\
+         Closed snapshot: {closed:?}\nPASS · oversized 262,145-byte engine ArrayBuffer \
+         rejected before Uint8Array::to_vec; copied callback Vec capacity total={} bytes, \
+         callback queue total={} bytes; RPC status {status:?} in {elapsed_ms:.3}ms\n\
+         Oversized snapshot: {oversized:?}\nOversized closed snapshot: {oversized_closed:?}\n\
+         WASM linear memory buffer length before={} after={} bytes (whole instance, not \
+         live heap)\nBrowser: {user_agent}\nBuild: {}\nScope: callback Vec capacity is \
+         original Rust Vec::capacity at the copy boundary, retained through Bytes aliases. It \
+         excludes engine/pre-callback storage, allocator and Bytes metadata, h2 buffers and \
+         other allocations. Native capacity is unobserved/not applicable. D03/full G02, total \
+         8MiB per-connection allocation, reserved control queue/fairness, physical phones and \
+         audio remain pending.\n",
         qualification_verdict::format_verdict(
             local_verdict(&peak, capacity_measurements_observed,)
         ),
@@ -1318,8 +1306,10 @@ async fn require_stale_credit_report_rejected(
             "STALE · must not replace current report",
         ));
         let response = wasm_bindgen_futures::JsFuture::from(window.fetch_with_str_and_init(
-            &format!("/fixture-report/connection-credit\
-                        ?generation={stale_generation}&phase={stale_phase}"),
+            &format!(
+                "/fixture-report/connection-credit\
+                        ?generation={stale_generation}&phase={stale_phase}"
+            ),
             &options,
         ))
         .await
@@ -1429,12 +1419,10 @@ async fn observe_browser_connection_drop() -> Result<String, String> {
     )?;
     replacement.close();
     Ok(format!(
-        concat!(
-            "PASS · real generated Wait unary active on server, owner dropped implicitly, pending ",
-            "future returned typed {terminal:?} before 1000ms; cancellation count {}→{}, active ",
-            "calls {}→{}, replacement connection unary recovered. Pre-drop snapshot: ",
-            "{before_drop:?}\n"
-        ),
+        "PASS · real generated Wait unary active on server, owner dropped implicitly, pending \
+         future returned typed {terminal:?} before 1000ms; cancellation count {}→{}, active \
+         calls {}→{}, replacement connection unary recovered. Pre-drop snapshot: \
+         {before_drop:?}\n",
         baseline.sequence, released.sequence, baseline.active_calls, released.active_calls,
     ))
 }
@@ -1508,18 +1496,16 @@ async fn run_connection_credit(
         .user_agent()
         .map_err(|_| "user agent unavailable")?;
     let report = format!(
-        concat!(
-            "{status}\n{}\n{observations}Callback cleanup observed: {cleaned}\n",
-            "Post-close snapshot: {closed:?}\nPASS · post-explicit-close generated unary ",
-            "returned typed {closed_status:?} before 1000ms.\n{drop_observation}PASS · stale ",
-            "phase/generation POST returned HTTP 409 and GET preserved the admitted report.\n",
-            "Browser: {browser}\nBuild: {}\nReport generation: {generation}\nScope: connection ",
-            "wire DATA credit is not stream credit or memory allocation. WASM buffer length is ",
-            "the whole allocated linear memory, not live heap or browser-engine storage. Hostile ",
-            "over-credit bursts, full G02/D03, total 8 MiB, pre-callback allocation, ",
-            "128-frame/256 KiB control queue and fairness, physical phones, audio, gameplay and ",
-            "production remain pending.\n"
-        ),
+        "{status}\n{}\n{observations}Callback cleanup observed: {cleaned}\n\
+         Post-close snapshot: {closed:?}\nPASS · post-explicit-close generated unary \
+         returned typed {closed_status:?} before 1000ms.\n{drop_observation}PASS · stale \
+         phase/generation POST returned HTTP 409 and GET preserved the admitted report.\n\
+         Browser: {browser}\nBuild: {}\nReport generation: {generation}\nScope: connection \
+         wire DATA credit is not stream credit or memory allocation. WASM buffer length is \
+         the whole allocated linear memory, not live heap or browser-engine storage. Hostile \
+         over-credit bursts, full G02/D03, total 8 MiB, pre-callback allocation, \
+         128-frame/256 KiB control queue and fairness, physical phones, audio, gameplay and \
+         production remain pending.\n",
         qualification_verdict::format_verdict(verdict),
         crate::BUILD_ID,
     );

@@ -46,7 +46,6 @@ mod atomic_file;
 pub mod audio_cost;
 pub mod battle_bridge;
 pub mod battle_session;
-pub mod grpc;
 mod blocking;
 pub mod broker;
 #[cfg_attr(
@@ -98,6 +97,7 @@ pub mod event_log;
 #[cfg(feature = "dev-surfaces")]
 pub mod fixture_host;
 pub mod forge;
+pub mod grpc;
 pub mod guard;
 #[cfg_attr(
     not(feature = "dev-surfaces"),

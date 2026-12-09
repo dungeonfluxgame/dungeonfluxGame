@@ -258,10 +258,8 @@ pub(super) fn verify(client: &mut BrowserFixtureClient) -> LocalBoxFuture<'_, Re
             require(
                 status.code() == Code::OutOfRange,
                 &format!(
-                    concat!(
-                        "generated browser client {direction} message limit expected OutOfRange; ",
-                        "actual code={:?}; message={}; details_bytes={}"
-                    ),
+                    "generated browser client {direction} message limit expected OutOfRange; \
+                     actual code={:?}; message={}; details_bytes={}",
                     status.code(),
                     status.message(),
                     status.details().len(),

@@ -332,8 +332,10 @@ fn hand_off_ask(
         [Ok(first), Ok(_), Ok(_)] => {
             report.fail(
                 ConformanceCheck::HandOffAsk,
-                format!("{label}: the ask for a hand-off changed between calls, \
-                        so a refusal strands the table",),
+                format!(
+                    "{label}: the ask for a hand-off changed between calls, \
+                        so a refusal strands the table",
+                ),
             );
             Some(first)
         }

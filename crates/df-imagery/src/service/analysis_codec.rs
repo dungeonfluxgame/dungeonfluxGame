@@ -442,8 +442,8 @@ fn decode_operation(input: &mut Reader<'_>) -> Result<ImageAnalysisOperation, Co
 
 #[cfg(test)]
 mod tests {
-    use super::analysis_types::*;
     use super::*;
+    use crate::service::analysis_types::*;
     use crate::{AssetDigest, ImageAnalysisOperation, SegmentationSpec, VariantRole};
     fn intent() -> DecodedAnalysis {
         DecodedAnalysis {

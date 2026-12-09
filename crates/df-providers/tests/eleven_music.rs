@@ -72,10 +72,8 @@ impl Fake {
                 body: serde_json::from_slice(&data[end..end + length]).unwrap(),
             });
             let reply = format!(
-                concat!(
-                    "HTTP/1.1 {status} X\r\nContent-Type: {content_type}\r\n",
-                    "Content-Length: {}\r\nConnection: close\r\n\r\n",
-                ),
+                "HTTP/1.1 {status} X\r\nContent-Type: {content_type}\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
             );
             socket.write_all(reply.as_bytes()).unwrap();

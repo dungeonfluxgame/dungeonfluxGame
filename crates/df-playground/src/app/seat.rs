@@ -712,7 +712,7 @@ fn sync_phone_battle_overlay() {
     let base = battle.battle_url.trim_end_matches('/');
     let src = match battle.actor_id.as_deref() {
         Some(actor) if !actor.is_empty() => {
-            format!("{base}/hand?level={}&actor={actor}&embedded=1", battle.level)
+            format!("{base}/hand?level={}&hero={actor}&embedded=1", battle.level)
         }
         _ => format!("{base}/hand?level={}&embedded=1", battle.level),
     };
@@ -1060,7 +1060,10 @@ async fn watch_seat_grpc() {
         if let Some(url) = url
             && let Ok((_conn, channel)) = df_rpc_bridge::BrowserConnection::connect(&url).await
         {
-            let mut client = df_protocol::playground::playground_service_client::PlaygroundServiceClient::new(channel)
+            let mut client =
+                df_protocol::playground::playground_service_client::PlaygroundServiceClient::new(
+                    channel,
+                )
                 .max_decoding_message_size(4 * 1024 * 1024)
                 .max_encoding_message_size(4 * 1024 * 1024);
             if let Ok(response) = client

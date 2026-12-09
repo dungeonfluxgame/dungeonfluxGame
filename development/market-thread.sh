@@ -3878,7 +3878,7 @@ explore_approach() { # number, target, toward, distance, line, [direction]
     if [ "$(intent_field "$((${EXPLORE_STEP_AT:-0} + 1))" kind)" = look ]; then
       printf '[approach %02d] arrival told by the look that follows\n' "$1"
     else
-      explore_narrate "$1" look "$HERO_SAID" "" arrival=true
+      explore_narrate "$1" arrival "$HERO_SAID"
     fi
   fi
   if printf '%s\n' "$out" | grep -q '^approach reached '; then
@@ -3952,7 +3952,7 @@ explore_way() { # number, way, line
 explore_tell_here() { # number, deed
   EXPLORE_SEEN=""
   explore_perceive "$1" "$HERO_SAID"
-  explore_narrate "$1" look "$2" "" arrival=true
+  explore_narrate "$1" arrival "$2"
 }
 # A move back to a place the hero has been ($2, its plate, as the intent judge read the line from
 # the places offered it): each spoken part of the line is said once (explore_say), and the place is

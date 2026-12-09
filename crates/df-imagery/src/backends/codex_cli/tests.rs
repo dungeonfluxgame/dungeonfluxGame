@@ -172,10 +172,10 @@ fn turn_response(turn_id: &str) -> Vec<u8> {
 }
 
 fn turn_started_notification(thread_id: &str, turn_id: &str) -> Vec<u8> {
-    format!(concat!(
-        r#"{{"jsonrpc":"2.0","method":"turn/started","#,
-        r#""params":{{"threadId":"{thread_id}","turn":{{"id":"{turn_id}"}}}}}}"#,
-    ))
+    format!(
+        "{{\"jsonrpc\":\"2.0\",\"method\":\"turn/started\",\
+         \"params\":{{\"threadId\":\"{thread_id}\",\"turn\":{{\"id\":\"{turn_id}\"}}}}}}"
+    )
     .into_bytes()
 }
 

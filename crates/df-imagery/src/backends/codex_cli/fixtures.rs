@@ -78,14 +78,12 @@ pub(crate) fn tree_script(marker: &Path, extra: &str) -> String {
     format!(
         // Out-File defaults to UTF-16LE, which `read_to_string` cannot decode;
         // ASCII keeps the pid pair readable as UTF-8 without changing it.
-        concat!(
-            "$helper = '{helper}'; ",
-            "$child = Start-Process -FilePath $helper -ArgumentList ",
-            "'-NoProfile','-NonInteractive','-Command',",
-            "'Start-Sleep {HELPER_SLEEP_SECONDS}' -WindowStyle Hidden -PassThru; ",
-            "\"$PID $($child.Id)\" | Out-File -FilePath '{marker_text}' ",
-            "-NoNewline -Encoding ascii; {extra}Start-Sleep {HELPER_SLEEP_SECONDS}",
-        )
+        "$helper = '{helper}'; \
+         $child = Start-Process -FilePath $helper -ArgumentList \
+         '-NoProfile','-NonInteractive','-Command',\
+         'Start-Sleep {HELPER_SLEEP_SECONDS}' -WindowStyle Hidden -PassThru; \
+         \"$PID $($child.Id)\" | Out-File -FilePath '{marker_text}' \
+         -NoNewline -Encoding ascii; {extra}Start-Sleep {HELPER_SLEEP_SECONDS}"
     )
 }
 

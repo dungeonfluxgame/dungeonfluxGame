@@ -692,8 +692,10 @@ async fn a_wrong_typed_or_oversized_cost_is_an_output_failure() {
 #[test]
 fn present_credit_receipts_are_bounded_before_allocation() {
     let origin = "http://127.0.0.1:9";
-    let good = format!("bfl-portrait-v2|{origin}|flux-3-image|\
-                        {origin}/v1/get_result?id=private-request|private-request|7");
+    let good = format!(
+        "bfl-portrait-v2|{origin}|flux-3-image|\
+                        {origin}/v1/get_result?id=private-request|private-request|7"
+    );
     assert!(BflPortraitCheckpoint::decode(&good).is_ok());
     let absent = format!("bfl-portrait-v2|{origin}|flux-3-image|{origin}/v1/get_result?id=x|x|");
     assert!(

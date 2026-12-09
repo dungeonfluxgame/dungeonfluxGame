@@ -101,12 +101,10 @@ fn pending<F: Future>(future: Pin<&mut F>, wakes: &Arc<WakeCount>) -> bool {
 }
 fn witness(case: &str, blocked: bool, woke: bool, snapshot: &ConnectionSnapshot) -> String {
     format!(
-        concat!(
-            r#"    {{"case":"{case}","reader_pending":{blocked},"reader_woken":{woke},"#,
-            r#""pump":"Ok","closed":{},"rejected":{},"pipe_owners":{},"#,
-            r#""pipe_to_grpc_current":{},"pipe_to_websocket_current":{},"#,
-            r#""websocket_receive_current":{}}}"#,
-        ),
+        "    {{\"case\":\"{case}\",\"reader_pending\":{blocked},\"reader_woken\":{woke},\
+         \"pump\":\"Ok\",\"closed\":{},\"rejected\":{},\"pipe_owners\":{},\
+         \"pipe_to_grpc_current\":{},\"pipe_to_websocket_current\":{},\
+         \"websocket_receive_current\":{}}}",
         snapshot.closed,
         snapshot.rejected,
         snapshot.pipe_owners,

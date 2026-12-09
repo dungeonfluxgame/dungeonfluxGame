@@ -176,7 +176,10 @@ impl PlaygroundService for PlaygroundGrpcService {
                             ));
                         }
                         Err(status) => {
-                            return Some((Err(status), (None, rx, weak_state, seat_key, last_bytes)));
+                            return Some((
+                                Err(status),
+                                (None, rx, weak_state, seat_key, last_bytes),
+                            ));
                         }
                     }
                 }
@@ -206,10 +209,7 @@ pub fn serve_grpc(
 }
 
 /// Axum WebSocket upgrade handler for `GET /playground/grpc`.
-pub async fn ws_upgrade(
-    State(state): State<Arc<AppState>>,
-    upgrade: WebSocketUpgrade,
-) -> Response {
+pub async fn ws_upgrade(State(state): State<Arc<AppState>>, upgrade: WebSocketUpgrade) -> Response {
     if let Some(incoming) = state.take_grpc_incoming() {
         let service = PlaygroundGrpcService::new(Arc::downgrade(&state));
         tokio::spawn(async move {

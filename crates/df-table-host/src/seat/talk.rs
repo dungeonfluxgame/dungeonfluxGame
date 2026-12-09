@@ -619,7 +619,11 @@ impl SeatTalk {
         self.heard.clear();
         for seat in seats {
             self.notices.remove(seat);
+            self.asks.remove(seat);
         }
+        let asks = &self.asks;
+        self.parties
+            .retain(|party, _| asks.values().any(|open| open.id == *party));
         forgotten
     }
 
@@ -640,7 +644,11 @@ impl SeatTalk {
         self.heard.clear();
         for seat in seats {
             self.notices.remove(seat);
+            self.asks.remove(seat);
         }
+        let asks = &self.asks;
+        self.parties
+            .retain(|party, _| asks.values().any(|open| open.id == *party));
         let keep = lines.len().min(MAXIMUM_STORY_LINES);
         let start = lines.len() - keep;
         for line in &lines[start..] {

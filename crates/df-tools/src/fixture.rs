@@ -1037,8 +1037,10 @@ pub async fn serve(
     };
     let telemetry_result = telemetry.shutdown();
     if server_result.is_err() || release_result.is_err() || telemetry_result.is_err() {
-        return Err(io::Error::other(format!("fixture shutdown: server={server_result:?}; \
-                        ownership={release_result:?}; telemetry={telemetry_result:?}"))
+        return Err(io::Error::other(format!(
+            "fixture shutdown: server={server_result:?}; \
+                        ownership={release_result:?}; telemetry={telemetry_result:?}"
+        ))
         .into());
     }
     Ok(())

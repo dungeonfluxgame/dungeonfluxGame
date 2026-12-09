@@ -115,10 +115,8 @@ fn supplier(replies: Vec<(u16, String)>) -> SocketAddr {
                 data.extend_from_slice(&block[..count]);
             }
             let reply = format!(
-                concat!(
-                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n",
-                    "Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                ),
+                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             );
             let _ = socket.write_all(reply.as_bytes());

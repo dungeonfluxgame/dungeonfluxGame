@@ -204,10 +204,12 @@ fn the_label_turns_back_by_the_figures_turn_so_its_text_stays_upright() {
 }
 
 fn fixture_with_element(element: &str) -> String {
-    format!("{{\n  \"name\": \"F\",\n  \
+    format!(
+        "{{\n  \"name\": \"F\",\n  \
                         \"tv\": {{\"place\": \"P\", \"status\": {{\"kind\": \"ok\"}}, \"elements\": [\n\
                         {element}\n  ]}},\n  \
-                        \"phone\": {{\"hero\": \"H\", \"status\": {{\"kind\": \"ok\"}}}}\n}}")
+                        \"phone\": {{\"hero\": \"H\", \"status\": {{\"kind\": \"ok\"}}}}\n}}"
+    )
 }
 
 #[test]
@@ -320,7 +322,7 @@ fn a_figure_look_matches_only_the_element_it_was_made_from() {
 fn the_page_reads_what_the_host_serves_with_and_without_rotation_and_pivot() {
     let full = concat!(
         r##"{"id":"d","kind":"door","label":"Door","x":10.5,"y":20.0,"color":"#aabbcc","##,
-        r##","shape":"rect","width_units":4.0,"height_units":8.0,"fields":{"portrait":"a.png"},"##,
+        r##""shape":"rect","width_units":4.0,"height_units":8.0,"fields":{"portrait":"a.png"},"##,
         r##""rotation_degrees":90,"pivot":{"x_percent":0,"y_percent":50}}"##,
     );
     let element: ElementView = serde_json::from_str(full).expect("reads");

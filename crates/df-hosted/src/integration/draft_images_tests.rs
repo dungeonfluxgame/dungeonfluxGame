@@ -40,6 +40,7 @@ use df_persistence::{
     account_closure::TimeoutPolicy, account_store::PostgresAccountStore,
     media_catalog::PostgresMediaCatalog, postgres_tls::PostgresTransport,
 };
+use df_portal::draft_images::DraftImageSource;
 use df_types::{AccountId, WebSessionId};
 
 use crate::database::Connection;

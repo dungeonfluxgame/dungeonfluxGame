@@ -390,6 +390,7 @@ mod screens {
             story_state: Default::default(),
             story_draft: None,
             saved_adventures: Vec::new(),
+            active_battle: None,
         }
     }
 
@@ -693,6 +694,7 @@ mod play {
             story_state: Default::default(),
             story_draft: None,
             saved_adventures: Vec::new(),
+            active_battle: None,
         }
     }
 
@@ -776,7 +778,10 @@ mod play {
             play.act.notice.as_deref(),
             Some("The painter is still at work.")
         );
-        assert_eq!(play.act.prompt, None);
+        assert_eq!(
+            play.act.prompt.as_deref(),
+            Some("Playing out on the shared screen")
+        );
     }
 
     #[test]
@@ -962,6 +967,7 @@ mod hero_header {
             story_state: Default::default(),
             story_draft: None,
             saved_adventures: Vec::new(),
+            active_battle: None,
         }
     }
 

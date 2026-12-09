@@ -263,9 +263,13 @@ async fn follow_frames() {
             _ => "shared".to_owned(),
         });
         if let Some(url) = grpc_url()
-            && let Ok((_connection, channel)) = df_rpc_bridge::BrowserConnection::connect(&url).await
+            && let Ok((_connection, channel)) =
+                df_rpc_bridge::BrowserConnection::connect(&url).await
         {
-            let mut client = df_protocol::playground::playground_service_client::PlaygroundServiceClient::new(channel)
+            let mut client =
+                df_protocol::playground::playground_service_client::PlaygroundServiceClient::new(
+                    channel,
+                )
                 .max_decoding_message_size(PLAYGROUND_RPC_MESSAGE_BYTES)
                 .max_encoding_message_size(PLAYGROUND_RPC_MESSAGE_BYTES);
             if let Ok(response) = client

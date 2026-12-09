@@ -68,10 +68,8 @@ fn receive_allocation_retains_original_vec_until_last_alias() {
     assert_eq!(settled.browser_callback_vec_capacity.total, capacity);
     assert!(!settled.rejected);
     println!(
-        concat!(
-            "receive_allocation native Rust Vec capacity={capacity}; ",
-            "split_length={}; queue_empty_capacity={}; final_alias_drop_capacity={}",
-        ),
+        "receive_allocation native Rust Vec capacity={capacity}; \
+         split_length={}; queue_empty_capacity={}; final_alias_drop_capacity={}",
         FRAME_BYTES - 3,
         closed.browser_callback_vec_capacity.current,
         settled.browser_callback_vec_capacity.current
@@ -132,10 +130,8 @@ fn receive_allocation_failure_releases_only_dropped_backing() {
         first_capacity + second_capacity
     );
     println!(
-        concat!(
-            "receive_allocation two native Rust Vec capacities=",
-            "{first_capacity}+{second_capacity}; failure_retained={}; settled={}",
-        ),
+        "receive_allocation two native Rust Vec capacities=\
+         {first_capacity}+{second_capacity}; failure_retained={}; settled={}",
         failed.browser_callback_vec_capacity.current, settled.browser_callback_vec_capacity.current
     );
 }
@@ -174,11 +170,9 @@ fn receive_allocation_credit_changes_only_with_data_and_window_update() {
         assert_eq!(granted.sent_frames, 1);
         assert!(!granted.rejected);
         println!(
-            concat!(
-                "receive_allocation passive wire browser_orientation={browser}; ",
-                "DATA=13; available_before={original}; after_DATA={}; ",
-                "after_opposite_WINDOW_UPDATE={}",
-            ),
+            "receive_allocation passive wire browser_orientation={browser}; \
+             DATA=13; available_before={original}; after_DATA={}; \
+             after_opposite_WINDOW_UPDATE={}",
             received.receive_credit.available, granted.receive_credit.available
         );
     }
@@ -246,11 +240,9 @@ fn receive_allocation_reservations_are_distinct_from_observed_vec_capacity() {
         0
     );
     println!(
-        concat!(
-            "receive_allocation conservative native_reservation={}; ",
-            "browser_reservation={}; actual_Rust_Vec_capacity={capacity}; ",
-            "browser_engine_pre_callback=UNPERFORMED",
-        ),
+        "receive_allocation conservative native_reservation={}; \
+         browser_reservation={}; actual_Rust_Vec_capacity={capacity}; \
+         browser_engine_pre_callback=UNPERFORMED",
         native.receive_reservation_bytes, browser.receive_reservation_bytes
     );
 }

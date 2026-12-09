@@ -103,7 +103,7 @@ def _allow(rows):
 # tree as of 2026-11-01. Exact files only; a hit above the recorded count fails.
 PHASE_REASONS = {
     'backend': 'private backend module: the sanctioned raw-egress owner behind its service',
-    'provider-crate': "the provider crate's own implementation, wire tests and re-exports; reached only by the registered backends", 'image-route-config': 'route configuration handed to the image service, not egress code',
+    'provider-crate': "the provider crate's own implementation, wire tests and re-exports; reached only by the registered backends",
     'fixture': 'endpoint fixture in test code',
 }
 
@@ -126,6 +126,9 @@ ALLOWLIST = _allow([
     ("crates/df-providers/src/systemone.rs", "call", "SystemOneChoiceProvider", 2, "provider-crate", PHASE_REASONS["provider-crate"]),
     ("crates/df-providers/src/systemone.rs", "literal", "/v1/systemone", 1, "provider-crate", PHASE_REASONS["provider-crate"]),
     ("crates/df-providers/src/text_response.rs", "call", "NativeTextProvider", 3, "provider-crate", PHASE_REASONS["provider-crate"]),
+    ("crates/df-providers/src/text_response.rs", "call", "NativeTextProvider.submit", 1, "provider-crate", PHASE_REASONS["provider-crate"]),
+    ("crates/df-providers/src/text_response.rs", "call", "registered_text_provider", 1, "provider-crate", PHASE_REASONS["provider-crate"]),
+    ("crates/df-providers/src/text_response.rs", "import", "registered_text_provider", 1, "provider-crate", PHASE_REASONS["provider-crate"]),
     ("crates/df-providers/src/text_response.rs", "literal", "/v1/responses", 2, "provider-crate", PHASE_REASONS["provider-crate"]),
     ("crates/df-providers/tests/metering.rs", "call", "SystemOneChoiceProvider", 3, "provider-crate", PHASE_REASONS["provider-crate"]),
     ("crates/df-providers/tests/metering.rs", "import", "SystemOneChoiceProvider", 1, "provider-crate", PHASE_REASONS["provider-crate"]),
@@ -156,7 +159,7 @@ ALLOWLIST = _allow([
 # provider-crate raised 56 -> 57 on 2026-11-06: three more calls in tests/metering.rs (the SystemOne
 # metering tests added with the provider cleanup), net of the stale entries removed since.
 # 2026-11-06: the df-tools entries were removed with the crate; the other ceilings now equal the recorded totals.
-PHASE_CEILINGS = {"backend": 5, "provider-crate": 57, "image-route-config": 0, "fixture": 23}
+PHASE_CEILINGS = {"backend": 5, "provider-crate": 60, "fixture": 23}
 
 
 def _is_ident(tok, value):

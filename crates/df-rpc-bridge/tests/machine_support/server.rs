@@ -54,7 +54,7 @@ impl SampleMachineService {
     }
 
     /// The shared screen's machine: the view the TV gets, which has no choices.
-    #[allow(dead_code, reason = "used by round-trip test; example server shows a seat")]
+    #[allow(dead_code, reason = "used by round-trip test; example shows a seat")]
     pub fn shared_screen() -> Self {
         Self::showing(sample::shared_screen_view())
     }
@@ -67,7 +67,7 @@ impl SampleMachineService {
     }
 
     /// The intents that passed admission, in order.
-    #[allow(dead_code, reason = "used by round-trip test; example server does not read it")]
+    #[allow(dead_code, reason = "used by round-trip test; example omits it")]
     pub fn admitted(&self) -> Vec<AdmittedMachineIntent> {
         match self.admitted.lock() {
             Ok(admitted) => admitted.clone(),

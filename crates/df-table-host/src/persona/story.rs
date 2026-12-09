@@ -2627,20 +2627,29 @@ pub(super) fn without_play(story: Story) -> Story {
 /// plot wrote in the `player` part that is no seated hero leaves too, with whatever names them
 /// (who knows a secret, who leads a beat, a beat's moves); their ids come back with the story,
 /// for the caller's log. Blocking.
-pub(crate) fn seat_heroes(
-    path: &Path,
+/// Replaces every player entry in `story` with `heroes` (`(id, name)`), without clearing play
+/// state. Any prior player id that is no longer seated leaves `characters` and every reference
+/// (who knows a secret, who leads a beat, a beat's moves, bonds, encounters, surprises); those
+/// removed ids are returned for logging and runner-state cleanup.
+pub(crate) fn replace_story_players(
+    story: &mut Story,
     heroes: &[(String, String)],
     seated: impl Fn(&str) -> bool,
-) -> Result<(Story, Vec<String>), StoryError> {
-    let mut story = without_play(read_story(path)?);
+) -> Result<Vec<String>, StoryError> {
     // The players of a seated story are the seated heroes and nobody else: a player the plot
-    // wrote leaves with whatever names them (rolled story 1: `player_hero`, with no persona,
-    // refused every move of the day).
+    // wrote (or a hero from an earlier save who is no longer seated) leaves with whatever names
+    // them so the storyteller never asks a ghost hero to speak.
     let seating = !heroes.is_empty();
+    let active: std::collections::BTreeSet<&str> =
+        heroes.iter().map(|(id, _)| id.as_str()).collect();
     let removed: Vec<String> = story
         .characters
         .iter()
-        .filter(|character| character.is_player() && seating && !seated(&character.id))
+        .filter(|character| {
+            character.is_player()
+                && seating
+                && (!seated(&character.id) || !active.contains(character.id.as_str()))
+        })
         .map(|character| character.id.clone())
         .collect();
     let gone = |id: &String| removed.contains(id);
@@ -2687,6 +2696,18 @@ pub(crate) fn seat_heroes(
             backstory: CharacterBackstory::default(),
             secrets: Vec::new(),
         }));
+    Ok(removed)
+}
+
+/// Replaces every player of the stored story with `heroes` (`(id, name)`) and clears play state,
+/// so a fresh run starts with the seated party. Blocking.
+pub(crate) fn seat_heroes(
+    path: &Path,
+    heroes: &[(String, String)],
+    seated: impl Fn(&str) -> bool,
+) -> Result<(Story, Vec<String>), StoryError> {
+    let mut story = without_play(read_story(path)?);
+    let removed = replace_story_players(&mut story, heroes, seated)?;
     for stage in story.ways.iter_mut().flat_map(|way| &mut way.stages) {
         stage.plate = None;
     }

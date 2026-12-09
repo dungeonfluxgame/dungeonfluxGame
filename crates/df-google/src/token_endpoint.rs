@@ -58,10 +58,8 @@ impl Endpoint {
                     ""
                 };
                 let head = format!(
-                    concat!(
-                        "HTTP/1.1 {status} Fixture\r\n{location}",
-                        "Content-Length: {}\r\nConnection: close\r\n\r\n",
-                    ),
+                    "HTTP/1.1 {status} Fixture\r\n{location}\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()
                 );
                 socket.write_all(head.as_bytes()).await.unwrap();
