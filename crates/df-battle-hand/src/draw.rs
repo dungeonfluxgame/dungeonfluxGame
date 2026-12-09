@@ -1,12 +1,14 @@
 //! The hand's elements, built from a [`HandView`]. Words come from the host; the page adds only
 //! its own labels. Player and hero text is set as text, never as markup. A tappable element
 //! carries `data-do` (what a tap does) and, for an option, `data-option` (the id it sends).
+use std::borrow::Cow;
+
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Document, Element, Node};
 
 use crate::wire::{
-    Economy, HandOption, HandPhase, HandSide, HandView, HeroEntry, HeroSheet, MapStep, MoveMap,
-    Offer, OfferKind, OptionGroup, OptionGroupKind, OptionId, RollAsk, RollResult,
+    Economy, HandOption, HandPhase, HandSide, HandView, HeroEntry, HeroSheet, MapFigure, MapStep,
+    MoveMap, Offer, OfferKind, OptionGroup, OptionGroupKind, OptionId, RollAsk, RollResult,
 };
 
 /// A tap's meaning, in `data-do`.
@@ -35,17 +37,18 @@ pub fn add(parent: &Element, child: &Element) -> Result<(), JsValue> {
 
 /// Makes `slot`'s children match `fresh`, keeping every node that did not change, so a control
 /// under a finger survives a redraw and an entrance animation plays once.
-pub fn patch(slot: &Node, fresh: Vec<Node>) -> Result<(), JsValue> {
+pub fn patch(slot: &Node, fresh: &[Node]) -> Result<(), JsValue> {
+    let existing = slot.child_nodes();
     let kept = fresh.len();
-    for (index, next) in fresh.into_iter().enumerate() {
-        match slot.child_nodes().item(index as u32) {
-            Some(current) => patch_node(slot, &current, &next)?,
+    for (index, next) in fresh.iter().enumerate() {
+        match existing.item(index as u32) {
+            Some(current) => patch_node(slot, &current, next)?,
             None => {
-                slot.append_child(&next)?;
+                slot.append_child(next)?;
             }
         }
     }
-    while let Some(extra) = slot.child_nodes().item(kept as u32) {
+    while let Some(extra) = existing.item(kept as u32) {
         slot.remove_child(&extra)?;
     }
     Ok(())
@@ -55,36 +58,49 @@ fn patch_node(parent: &Node, current: &Node, next: &Node) -> Result<(), JsValue>
     if current.is_equal_node(Some(next)) {
         return Ok(());
     }
-    if let (Some(old), Some(new)) = (current.dyn_ref::<Element>(), next.dyn_ref::<Element>())
-        && old.tag_name() == new.tag_name()
-    {
-        let names = |element: &Element| -> Vec<String> {
-            element
-                .get_attribute_names()
-                .iter()
-                .filter_map(|name| name.as_string())
-                .collect()
-        };
-        let is_details = old.tag_name().eq_ignore_ascii_case("details");
-        for name in names(old) {
-            if is_details && name == "open" {
-                continue;
+    if let (Some(old), Some(new)) = (current.dyn_ref::<Element>(), next.dyn_ref::<Element>()) {
+        let old_tag = old.tag_name();
+        if old_tag == new.tag_name() {
+            let is_details = old_tag.eq_ignore_ascii_case("details");
+            for name in old.get_attribute_names().iter() {
+                let Some(name) = name.as_string() else {
+                    continue;
+                };
+                if is_details && name == "open" {
+                    continue;
+                }
+                if !new.has_attribute(&name) {
+                    old.remove_attribute(&name)?;
+                }
             }
-            if !new.has_attribute(&name) {
-                old.remove_attribute(&name)?;
+            for name in new.get_attribute_names().iter() {
+                let Some(name) = name.as_string() else {
+                    continue;
+                };
+                let value = new.get_attribute(&name).unwrap_or_default();
+                if old.get_attribute(&name).as_deref() != Some(value.as_str()) {
+                    old.set_attribute(&name, &value)?;
+                }
             }
+            let children = next.child_nodes();
+            let count = children.length();
+            if count == 0 {
+                return patch(current, &[]);
+            }
+            if count == 1 {
+                return match children.item(0) {
+                    Some(only) => patch(current, &[only]),
+                    None => patch(current, &[]),
+                };
+            }
+            let mut fresh = Vec::with_capacity(count as usize);
+            for index in 0..count {
+                if let Some(child) = children.item(index) {
+                    fresh.push(child);
+                }
+            }
+            return patch(current, &fresh);
         }
-        for name in names(new) {
-            let value = new.get_attribute(&name).unwrap_or_default();
-            if old.get_attribute(&name).as_deref() != Some(value.as_str()) {
-                old.set_attribute(&name, &value)?;
-            }
-        }
-        let children = next.child_nodes();
-        let fresh = (0..children.length())
-            .filter_map(|index| children.item(index))
-            .collect();
-        return patch(current, fresh);
     }
     if current.node_type() == Node::TEXT_NODE && next.node_type() == Node::TEXT_NODE {
         current.set_node_value(next.node_value().as_deref());
@@ -120,8 +136,8 @@ fn side_key(side: HandSide) -> &'static str {
 }
 
 /// The first letter of `name`, for a medallion or a map figure.
-fn initial(name: &str) -> String {
-    name.chars().next().map(String::from).unwrap_or_default()
+fn initial(name: &str) -> &str {
+    name.chars().next().map_or("", |ch| &name[..ch.len_utf8()])
 }
 
 /// The health colour: green, amber at half, red at a quarter.
@@ -172,7 +188,7 @@ fn health(
 pub fn header(document: &Document, sheet: &HeroSheet) -> Result<Element, JsValue> {
     let head = element(document, "header", "bh-head")?;
     let top = element(document, "div", "bh-head-top")?;
-    let medallion = text(document, "div", "bh-medallion", &initial(&sheet.name))?;
+    let medallion = text(document, "div", "bh-medallion", initial(&sheet.name))?;
     medallion.set_attribute("aria-hidden", "true")?;
     add(&top, &medallion)?;
     let who = element(document, "div", "bh-who")?;
@@ -184,7 +200,7 @@ pub fn header(document: &Document, sheet: &HeroSheet) -> Result<Element, JsValue
         add(&shields, &stat(document, "AC", &armor_class.to_string())?)?;
     }
     if let Some(speed_ft) = sheet.speed_ft {
-        add(&shields, &stat(document, "Speed", &format!("{speed_ft}"))?)?;
+        add(&shields, &stat(document, "Speed", &speed_ft.to_string())?)?;
     }
     add(&top, &shields)?;
     add(&head, &top)?;
@@ -397,14 +413,14 @@ pub fn hero_list(document: &Document, heroes: &[HeroEntry]) -> Result<Element, J
         card.set_attribute("data-hero", &hero.id)?;
         add(
             &card,
-            &text(document, "span", "bh-medallion", &initial(&hero.name))?,
+            &text(document, "span", "bh-medallion", initial(&hero.name))?,
         )?;
         let words = element(document, "span", "bh-hero-words")?;
         add(&words, &text(document, "span", "bh-hero-name", &hero.name)?)?;
         let note = if hero.controlled {
-            format!("{} - played by a phone", hero.summary)
+            Cow::Owned(format!("{} - played by a phone", hero.summary))
         } else {
-            hero.summary.clone()
+            Cow::Borrowed(hero.summary.as_str())
         };
         add(&words, &text(document, "span", "bh-hero-note", &note)?)?;
         add(&card, &words)?;
@@ -432,21 +448,9 @@ pub fn body(
     roll_shown: bool,
 ) -> Result<Element, JsValue> {
     // While the table still throws the newest roll, its lines wait too.
-    let held;
-    let view = match (&sheet.last_roll, roll_shown) {
-        (Some(result), false) => {
-            held = HandView {
-                feed: view
-                    .feed
-                    .iter()
-                    .filter(|line| line.seq < result.seq)
-                    .cloned()
-                    .collect(),
-                ..view.clone()
-            };
-            &held
-        }
-        _ => view,
+    let feed_before = match (&sheet.last_roll, roll_shown) {
+        (Some(result), false) => Some(result.seq),
+        _ => None,
     };
     let body = element(document, "main", "bh-body")?;
     if busy {
@@ -494,11 +498,11 @@ pub fn body(
             claim.set_text_content(Some(&format!("Play {} next battle", sheet.name)));
             add(&body, &claim)?;
         }
-        add(&body, &feed(document, view, FEED_SHOWN)?)?;
+        add(&body, &feed(document, view, FEED_SHOWN, feed_before)?)?;
     } else if view.opening {
         add(&body, &opening(document, view)?)?;
     } else if !sheet.controlled {
-        add(&body, &take_control(document, view, sheet)?)?;
+        add(&body, &take_control(document, view, sheet, feed_before)?)?;
     } else if view.reviewing {
         add(
             &body,
@@ -508,7 +512,7 @@ pub fn body(
                 "The table is reviewing the replay. Your choices return when it plays live.",
             )?,
         )?;
-        add(&body, &feed(document, view, FEED_SHOWN)?)?;
+        add(&body, &feed(document, view, FEED_SHOWN, feed_before)?)?;
     } else if let Some(roll) = &sheet.roll {
         add(&body, &roll_section(document, roll)?)?;
     } else {
@@ -516,8 +520,13 @@ pub fn body(
             add(&body, &roll_result(document, result, roll_shown)?)?;
         }
         match &sheet.offer {
-            Some(offer) => add(&body, &offer_section(document, view, offer, selected)?)?,
-            None => add(&body, &elsewhere(document, view)?)?,
+            Some(offer) => {
+                add(
+                    &body,
+                    &offer_section(document, view, offer, selected, feed_before)?,
+                )?;
+            }
+            None => add(&body, &elsewhere(document, view, feed_before)?)?,
         }
     }
     add(&body, &footer(document, sheet)?)?;
@@ -600,6 +609,7 @@ fn take_control(
     document: &Document,
     view: &HandView,
     sheet: &HeroSheet,
+    feed_before: Option<u64>,
 ) -> Result<Element, JsValue> {
     let section = element(document, "section", "bh-take")?;
     add(
@@ -614,16 +624,20 @@ fn take_control(
     let claim = button(document, "bh-btn bh-btn-primary bh-btn-big", DO_CLAIM)?;
     claim.set_text_content(Some(&format!("Play {}", sheet.name)));
     add(&section, &claim)?;
-    add(&section, &feed(document, view, FEED_SHOWN)?)?;
+    add(&section, &feed(document, view, FEED_SHOWN, feed_before)?)?;
     Ok(section)
 }
 
 /// Another creature acts: whose turn it is and what just happened.
-fn elsewhere(document: &Document, view: &HandView) -> Result<Element, JsValue> {
+fn elsewhere(
+    document: &Document,
+    view: &HandView,
+    feed_before: Option<u64>,
+) -> Result<Element, JsValue> {
     let section = element(document, "section", "bh-elsewhere")?;
     let words = match &view.turn {
-        Some(turn) => format!("{} is acting", turn.name),
-        None => "The battle is starting".to_owned(),
+        Some(turn) => Cow::Owned(format!("{} is acting", turn.name)),
+        None => Cow::Borrowed("The battle is starting"),
     };
     let heading = banner(document, &words, "bh-banner")?;
     if let Some(turn) = &view.turn {
@@ -642,7 +656,7 @@ fn elsewhere(document: &Document, view: &HandView) -> Result<Element, JsValue> {
         )?,
     )?;
     add(&section, &heading)?;
-    add(&section, &feed(document, view, FEED_SHOWN)?)?;
+    add(&section, &feed(document, view, FEED_SHOWN, feed_before)?)?;
     Ok(section)
 }
 
@@ -665,8 +679,8 @@ fn opening(document: &Document, view: &HandView) -> Result<Element, JsValue> {
         list.set_attribute("aria-label", "Turn order")?;
         for entry in &view.turn_order {
             let words = match entry.initiative {
-                Some(total) => format!("{}, initiative {total}", entry.name),
-                None => entry.name.clone(),
+                Some(total) => Cow::Owned(format!("{}, initiative {total}", entry.name)),
+                None => Cow::Borrowed(entry.name.as_str()),
             };
             let line = text(document, "li", "bh-feed-line", &words)?;
             line.set_attribute("data-side", side_key(entry.side))?;
@@ -677,12 +691,22 @@ fn opening(document: &Document, view: &HandView) -> Result<Element, JsValue> {
     Ok(section)
 }
 
-/// The last `shown` feed lines, newest first.
-fn feed(document: &Document, view: &HandView, shown: usize) -> Result<Element, JsValue> {
+/// The last `shown` feed lines before `before_seq` (if any), newest first.
+fn feed(
+    document: &Document,
+    view: &HandView,
+    shown: usize,
+    before_seq: Option<u64>,
+) -> Result<Element, JsValue> {
     let list = element(document, "ol", "bh-feed")?;
     list.set_attribute("aria-label", "What just happened")?;
-    let first = view.feed.len().saturating_sub(shown);
-    for line in view.feed[first..].iter().rev() {
+    for line in view
+        .feed
+        .iter()
+        .rev()
+        .filter(|line| before_seq.is_none_or(|seq| line.seq < seq))
+        .take(shown)
+    {
         add(&list, &text(document, "li", "bh-feed-line", &line.text)?)?;
     }
     Ok(list)
@@ -695,6 +719,7 @@ fn offer_section(
     view: &HandView,
     offer: &Offer,
     selected: Option<[u16; 2]>,
+    feed_before: Option<u64>,
 ) -> Result<Element, JsValue> {
     let section = element(document, "section", "bh-offer")?;
     section.set_attribute(
@@ -716,7 +741,10 @@ fn offer_section(
     if offer.kind == OfferKind::Turn {
         add(&section, &jump_bar(document, offer)?)?;
     }
-    add(&section, &feed(document, view, FEED_SHOWN_ON_TURN)?)?;
+    add(
+        &section,
+        &feed(document, view, FEED_SHOWN_ON_TURN, feed_before)?,
+    )?;
     if let Some(map) = &offer.map {
         add(&section, &map_section(document, map, selected)?)?;
     }
@@ -750,6 +778,18 @@ fn group_id(kind: OptionGroupKind) -> &'static str {
     }
 }
 
+fn group_href(kind: OptionGroupKind) -> &'static str {
+    match kind {
+        OptionGroupKind::Reaction => "#bh-sec-reaction",
+        OptionGroupKind::Attack => "#bh-sec-attack",
+        OptionGroupKind::Cast => "#bh-sec-cast",
+        OptionGroupKind::Action => "#bh-sec-action",
+        OptionGroupKind::BonusAction => "#bh-sec-bonus",
+        OptionGroupKind::Feature => "#bh-sec-feature",
+        OptionGroupKind::Turn => "#bh-sec-end",
+    }
+}
+
 fn jump_label(kind: OptionGroupKind) -> &'static str {
     match kind {
         OptionGroupKind::Reaction => "Answer",
@@ -778,7 +818,7 @@ fn jump_bar(document: &Document, offer: &Offer) -> Result<Element, JsValue> {
             continue;
         }
         let link = text(document, "a", "bh-jump", jump_label(group.kind))?;
-        link.set_attribute("href", &format!("#{}", group_id(group.kind)))?;
+        link.set_attribute("href", group_href(group.kind))?;
         add(&nav, &link)?;
     }
     if has_end {
@@ -863,12 +903,12 @@ fn option_bundle(
     add(&summary, &top)?;
     // Show shared cost tags (spell slot / Bonus Action / charge) on the summary card.
     if let Some(detail) = options.first().and_then(|o| o.detail.as_deref()) {
-        let cost_parts: Vec<&str> = detail
+        let mut cost_parts = detail
             .split(", ")
             .map(str::trim)
             .filter(|part| detail_tone(part) == "cost")
-            .collect();
-        if !cost_parts.is_empty() {
+            .peekable();
+        if cost_parts.peek().is_some() {
             let tags = element(document, "span", "bh-option-tags")?;
             for part in cost_parts {
                 let tag = text(document, "span", "bh-tag", part)?;
@@ -891,12 +931,12 @@ fn option_bundle(
             &text(document, "span", "bh-target-name", target_name)?,
         )?;
         if let Some(detail) = &option.detail {
-            let parts: Vec<&str> = detail
+            let mut parts = detail
                 .split(", ")
                 .map(str::trim)
                 .filter(|part| !part.is_empty() && detail_tone(part) != "cost")
-                .collect();
-            if !parts.is_empty() {
+                .peekable();
+            if parts.peek().is_some() {
                 let tags = element(document, "span", "bh-option-tags")?;
                 for part in parts {
                     let tag = text(document, "span", "bh-tag", part)?;
@@ -967,31 +1007,93 @@ fn map_section(
     )?;
     grid.set_attribute("role", "grid")?;
     grid.set_attribute("aria-label", "Where you can move")?;
-    for row in map.origin[1]..map.origin[1].saturating_add(map.rows) {
-        for col in map.origin[0]..map.origin[0].saturating_add(map.cols) {
-            add(&grid, &map_cell(document, map, col, row, selected)?)?;
+    let origin_col = map.origin[0];
+    let origin_row = map.origin[1];
+    let end_col = origin_col.saturating_add(map.cols);
+    let end_row = origin_row.saturating_add(map.rows);
+    let cols = usize::from(end_col - origin_col);
+    let rows = usize::from(end_row - origin_row);
+    let cell_count = cols.saturating_mul(rows);
+    let mut step_at: Vec<Option<&MapStep>> = vec![None; cell_count];
+    for step in &map.steps {
+        if let (Some(dc), Some(dr)) = (
+            step.col.checked_sub(origin_col).map(usize::from),
+            step.row.checked_sub(origin_row).map(usize::from),
+        ) && dc < cols
+            && dr < rows
+        {
+            step_at[dr * cols + dc].get_or_insert(step);
+        }
+    }
+    let mut blocked_at = vec![false; cell_count];
+    for &[col, row] in &map.blocked {
+        if let (Some(dc), Some(dr)) = (
+            col.checked_sub(origin_col).map(usize::from),
+            row.checked_sub(origin_row).map(usize::from),
+        ) && dc < cols
+            && dr < rows
+        {
+            blocked_at[dr * cols + dc] = true;
+        }
+    }
+    let mut figure_at: Vec<Option<&MapFigure>> = vec![None; cell_count];
+    for figure in &map.figures {
+        let row_start = figure.row.max(origin_row);
+        let row_end = figure.row.saturating_add(figure.squares).min(end_row);
+        let col_start = figure.col.max(origin_col);
+        let col_end = figure.col.saturating_add(figure.squares).min(end_col);
+        for row in row_start..row_end {
+            let row_offset = usize::from(row - origin_row) * cols;
+            for col in col_start..col_end {
+                let idx = row_offset + usize::from(col - origin_col);
+                figure_at[idx].get_or_insert(figure);
+            }
+        }
+    }
+    for row in origin_row..end_row {
+        let row_offset = usize::from(row - origin_row) * cols;
+        for col in origin_col..end_col {
+            let idx = row_offset + usize::from(col - origin_col);
+            add(
+                &grid,
+                &map_cell(
+                    document,
+                    col,
+                    row,
+                    step_at[idx],
+                    blocked_at[idx],
+                    figure_at[idx],
+                    selected,
+                )?,
+            )?;
         }
     }
     add(&section, &grid)?;
     let chosen = selected.and_then(|[col, row]| {
-        map.steps
-            .iter()
-            .find(|step| step.col == col && step.row == row)
+        if let (Some(dc), Some(dr)) = (
+            col.checked_sub(origin_col).map(usize::from),
+            row.checked_sub(origin_row).map(usize::from),
+        ) && dc < cols
+            && dr < rows
+        {
+            step_at[dr * cols + dc]
+        } else {
+            map.steps
+                .iter()
+                .find(|step| step.col == col && step.row == row)
+        }
     });
     add(&section, &move_bar(document, map, chosen)?)?;
     let legend = element(document, "div", "bh-map-legend")?;
     legend.set_attribute("aria-hidden", "true")?;
     for (cls, label) in [
-        ("bh-leg-self", "You"),
-        ("bh-leg-ally", "Ally"),
-        ("bh-leg-foe", "Foe"),
-        ("bh-leg-step", "Reachable"),
+        ("bh-leg-dot bh-leg-self", "You"),
+        ("bh-leg-dot bh-leg-ally", "Ally"),
+        ("bh-leg-dot bh-leg-foe", "Foe"),
+        ("bh-leg-dot bh-leg-step", "Reachable"),
     ] {
         let item = element(document, "span", "bh-leg-item")?;
-        add(
-            &item,
-            &element(document, "span", &format!("bh-leg-dot {cls}"))?,
-        )?;
+        add(&item, &element(document, "span", cls)?)?;
         add(&item, &text(document, "span", "bh-leg-label", label)?)?;
         add(&legend, &item)?;
     }
@@ -1001,19 +1103,13 @@ fn map_section(
 
 fn map_cell(
     document: &Document,
-    map: &MoveMap,
     col: u16,
     row: u16,
+    step: Option<&MapStep>,
+    blocked: bool,
+    figure: Option<&MapFigure>,
     selected: Option<[u16; 2]>,
 ) -> Result<Element, JsValue> {
-    let figure = map.figures.iter().find(|figure| {
-        (figure.col..figure.col.saturating_add(figure.squares)).contains(&col)
-            && (figure.row..figure.row.saturating_add(figure.squares)).contains(&row)
-    });
-    let step = map
-        .steps
-        .iter()
-        .find(|step| step.col == col && step.row == row);
     let cell = match step {
         Some(step) => {
             let cell = button(document, "bh-cell bh-cell-step", DO_SQUARE)?;
@@ -1042,7 +1138,7 @@ fn map_cell(
         }
         None => element(document, "div", "bh-cell")?,
     };
-    if map.blocked.contains(&[col, row]) {
+    if blocked {
         cell.set_attribute("data-blocked", "true")?;
     }
     if let Some(figure) = figure {
@@ -1054,7 +1150,7 @@ fn map_cell(
             cell.set_attribute("data-down", "true")?;
         }
         if figure.col == col && figure.row == row {
-            let token = text(document, "span", "bh-token", &initial(&figure.name))?;
+            let token = text(document, "span", "bh-token", initial(&figure.name))?;
             token.set_attribute("title", &figure.name)?;
             add(&cell, &token)?;
         }

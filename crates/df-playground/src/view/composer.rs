@@ -24,6 +24,9 @@ fn find(root: &Element, name: &str) -> Result<Element, JsValue> {
 }
 
 fn set_flag(element: &Element, attribute: &str, on: bool) -> Result<(), JsValue> {
+    if element.has_attribute(attribute) == on {
+        return Ok(());
+    }
     if on {
         element.set_attribute(attribute, "")
     } else {
@@ -241,9 +244,10 @@ fn apply(bar: &Element, view: &ComposerView) -> Result<(), JsValue> {
     set_flag(&note_element, "data-hint", is_hint)?;
 
     let mic = find(bar, "mic")?;
+    let mic_title = view.mic.title();
     mic.set_text_content(Some(view.mic.label()));
-    mic.set_attribute("title", &view.mic.title())?;
-    mic.set_attribute("aria-label", &view.mic.title())?;
+    mic.set_attribute("title", &mic_title)?;
+    mic.set_attribute("aria-label", &mic_title)?;
     mic.set_attribute(
         "aria-pressed",
         if view.mic == MicLook::Recording {

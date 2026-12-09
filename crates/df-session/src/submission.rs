@@ -723,6 +723,7 @@ where
             .state()
             .decisions
             .iter()
+            .rev()
             .find(|d| d.operation == operation.operation())
         else {
             return refused(
@@ -730,12 +731,12 @@ where
                 RepositoryError::InvalidCandidate,
             );
         };
-        if receipt_retained_bytes(decision).is_none_or(|bytes| bytes > self.maximum_receipt_bytes) {
+        let retained_bytes = receipt_retained_bytes(decision);
+        if retained_bytes.is_none_or(|bytes| bytes > self.maximum_receipt_bytes) {
             note_refusal_diagnostic(
                 "session-receipt-budget",
                 format!(
-                    "Capacity actual={:?} limit={}",
-                    receipt_retained_bytes(decision),
+                    "Capacity actual={retained_bytes:?} limit={}",
                     self.maximum_receipt_bytes
                 ),
             );
@@ -748,22 +749,16 @@ where
             context,
         ) {
             Ok(CommitOutcome::Confirmed(receipt)) => {
-                if self.check_receipt(&receipt, operation).is_err()
-                    || receipt.basis() != candidate.basis()
-                    || candidate
-                        .state()
-                        .decisions
-                        .iter()
-                        .find(|d| d.operation == operation.operation())
-                        != Some(receipt.decision())
-                {
-                    let check = if self.check_receipt(&receipt, operation).is_err() {
-                        "scope"
-                    } else if receipt.basis() != candidate.basis() {
-                        "basis"
-                    } else {
-                        "decision"
-                    };
+                let mismatch = if self.check_receipt(&receipt, operation).is_err() {
+                    Some("scope")
+                } else if receipt.basis() != candidate.basis() {
+                    Some("basis")
+                } else if decision != receipt.decision() {
+                    Some("decision")
+                } else {
+                    None
+                };
+                if let Some(check) = mismatch {
                     let revision = self.checkpoint.basis().revision;
                     let retained = receipt.basis().revision;
                     df_observe::record_audit_line(
@@ -964,6 +959,7 @@ where
             .state()
             .decisions
             .iter()
+            .rev()
             .find(|d| d.operation == operation.operation())
         else {
             return refused(
@@ -971,12 +967,12 @@ where
                 RepositoryError::InvalidCandidate,
             );
         };
-        if receipt_retained_bytes(decision).is_none_or(|bytes| bytes > self.maximum_receipt_bytes) {
+        let retained_bytes = receipt_retained_bytes(decision);
+        if retained_bytes.is_none_or(|bytes| bytes > self.maximum_receipt_bytes) {
             note_refusal_diagnostic(
                 "session-receipt-budget",
                 format!(
-                    "Capacity actual={:?} limit={}",
-                    receipt_retained_bytes(decision),
+                    "Capacity actual={retained_bytes:?} limit={}",
                     self.maximum_receipt_bytes
                 ),
             );
@@ -989,22 +985,16 @@ where
             context,
         ) {
             Ok(CommitOutcome::Confirmed(receipt)) => {
-                if self.check_receipt(&receipt, operation).is_err()
-                    || receipt.basis() != candidate.basis()
-                    || candidate
-                        .state()
-                        .decisions
-                        .iter()
-                        .find(|d| d.operation == operation.operation())
-                        != Some(receipt.decision())
-                {
-                    let check = if self.check_receipt(&receipt, operation).is_err() {
-                        "scope"
-                    } else if receipt.basis() != candidate.basis() {
-                        "basis"
-                    } else {
-                        "decision"
-                    };
+                let mismatch = if self.check_receipt(&receipt, operation).is_err() {
+                    Some("scope")
+                } else if receipt.basis() != candidate.basis() {
+                    Some("basis")
+                } else if decision != receipt.decision() {
+                    Some("decision")
+                } else {
+                    None
+                };
+                if let Some(check) = mismatch {
                     let revision = self.checkpoint.basis().revision;
                     let retained = receipt.basis().revision;
                     df_observe::record_audit_line(

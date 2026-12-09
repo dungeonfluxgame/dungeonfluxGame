@@ -118,7 +118,14 @@ pub struct Voice {
 impl Voice {
     /// Whether the voice says nothing yet.
     pub fn is_blank(&self) -> bool {
-        *self == Self::default()
+        self.rhythm.is_empty()
+            && self.diction.favored.is_empty()
+            && self.diction.never.is_empty()
+            && self.tics.is_empty()
+            && self.address.is_empty()
+            && self.idioms.is_empty()
+            && self.deflection.is_empty()
+            && self.samples.is_empty()
     }
 
     /// The text of `field`, or none when it is a list.
@@ -163,7 +170,7 @@ impl Voice {
 
 /// That every pack id is a label and none repeats.
 pub(super) fn check_pack_ids(packs: &[String]) -> Result<(), PersonaError> {
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = std::collections::HashSet::with_capacity(packs.len());
     for pack in packs {
         if !is_label(pack) {
             return Err(PersonaError::InvalidItemId {

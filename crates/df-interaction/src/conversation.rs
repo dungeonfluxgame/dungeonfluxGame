@@ -394,10 +394,13 @@ impl<'a> ConversationContext<'a> {
         &self,
         current: &ConversationObservation<'_>,
     ) -> Result<(), ConversationError> {
-        project_conversation(self.plan, current)?;
-        self.expression
-            .validate_current(&current.speech)
-            .map_err(ConversationError::Speech)
+        let next = project_conversation(self.plan, current)?;
+        if next.expression.semantic_basis() != self.expression.semantic_basis()
+            || next.expression.claims() != self.expression.claims()
+        {
+            return Err(ConversationError::Speech(SpeechError::ContextChanged));
+        }
+        Ok(())
     }
 }
 

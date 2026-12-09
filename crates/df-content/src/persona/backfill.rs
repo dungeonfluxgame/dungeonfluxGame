@@ -662,19 +662,21 @@ pub fn read_backfill(
             maximum: MAXIMUM_EDITS,
         });
     }
+    if read.edits.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut edits = Vec::with_capacity(read.edits.len());
     let mut working = persona.clone();
     for (index, wire) in read.edits.into_iter().enumerate() {
         let edit = wire_to_edit(index, wire)?;
         check_additive(&working, &edit, index, latitude)?;
         // Apply each edit as it is read: a later edit's ids are checked against earlier ones.
-        working =
-            working
-                .edit(std::slice::from_ref(&edit))
-                .map_err(|error| BackfillError::Edit {
-                    index,
-                    cause: error,
-                })?;
+        working = working
+            .edit_consuming(&edit)
+            .map_err(|error| BackfillError::Edit {
+                index,
+                cause: error,
+            })?;
         edits.push(edit);
     }
     Ok(edits)

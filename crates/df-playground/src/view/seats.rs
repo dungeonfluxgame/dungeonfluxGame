@@ -59,18 +59,17 @@ fn hero_card(
     // The hit points and Armor Class are a line of the card's words, under the class line, so a
     // narrow screen keeps them in sight with the name.
     let health = member.health();
-    let words: Vec<String> = [
+    let hp_line = match (
         health.map(|(hit_points, maximum)| hit_points_text(hit_points, maximum)),
         member.armor_class.map(armor_class_text),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    if !words.is_empty() {
-        append(
-            &info,
-            &text_element(document, "div", "party-hp", &words.join(" · "))?,
-        )?;
+    ) {
+        (Some(hp), Some(ac)) => Some(format!("{hp} · {ac}")),
+        (Some(hp), None) => Some(hp),
+        (None, Some(ac)) => Some(ac),
+        (None, None) => None,
+    };
+    if let Some(line) = hp_line {
+        append(&info, &text_element(document, "div", "party-hp", &line)?)?;
     }
     append(&body, &info)?;
     if !member.conditions.is_empty() {

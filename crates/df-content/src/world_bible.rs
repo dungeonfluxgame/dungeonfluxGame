@@ -14,7 +14,7 @@
 //! product saturates instead of overflowing.
 
 use std::collections::BTreeSet;
-use std::fmt;
+use std::fmt::{self, Write as _};
 
 use serde::{Deserialize, Serialize};
 
@@ -246,41 +246,50 @@ impl std::error::Error for BibleError {}
 pub fn is_valid_id(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= MAXIMUM_ID_CHARS
-        && text
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+        && text.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
+        })
 }
 
-fn check_id(list: &str, id: &str, seen: &mut BTreeSet<String>) -> Result<(), BibleError> {
+fn check_id<'a>(
+    list: impl FnOnce() -> String,
+    id: &'a str,
+    seen: &mut BTreeSet<&'a str>,
+) -> Result<(), BibleError> {
     if !is_valid_id(id) {
         return Err(BibleError::BadId {
-            list: list.to_owned(),
+            list: list(),
             id: id.to_owned(),
         });
     }
-    if !seen.insert(id.to_owned()) {
+    if !seen.insert(id) {
         return Err(BibleError::DuplicateId {
-            list: list.to_owned(),
+            list: list(),
             id: id.to_owned(),
         });
     }
     Ok(())
 }
 
-fn check_text(path: String, text: &str) -> Result<(), BibleError> {
+fn check_text(path: impl FnOnce() -> String, text: &str) -> Result<(), BibleError> {
     if text.trim().is_empty() {
-        Err(BibleError::EmptyText { path })
+        Err(BibleError::EmptyText { path: path() })
     } else {
         Ok(())
     }
 }
 
-fn check_range(path: String, value: u64, low: u64, high: u64) -> Result<(), BibleError> {
+fn check_range(
+    path: impl FnOnce() -> String,
+    value: u64,
+    low: u64,
+    high: u64,
+) -> Result<(), BibleError> {
     if (low..=high).contains(&value) {
         Ok(())
     } else {
         Err(BibleError::OutOfRange {
-            path,
+            path: path(),
             allowed: format!("from {low} to {high}"),
         })
     }
@@ -302,10 +311,10 @@ impl WorldBible {
     pub fn validate(&self) -> Result<(), BibleError> {
         let mut coin_ids = BTreeSet::new();
         for (index, coin) in self.coins.iter().enumerate() {
-            check_id("coins", &coin.id, &mut coin_ids)?;
-            check_text(format!("coins[{index}].name"), &coin.name)?;
+            check_id(|| "coins".to_owned(), &coin.id, &mut coin_ids)?;
+            check_text(|| format!("coins[{index}].name"), &coin.name)?;
             check_range(
-                format!("coins[{index}].value_cp"),
+                || format!("coins[{index}].value_cp"),
                 coin.value_cp,
                 1,
                 u64::MAX,
@@ -313,11 +322,11 @@ impl WorldBible {
         }
         let mut item_ids = BTreeSet::new();
         for (index, item) in self.items.iter().enumerate() {
-            check_id("items", &item.id, &mut item_ids)?;
-            check_text(format!("items[{index}].name"), &item.name)?;
-            check_text(format!("items[{index}].unit"), &item.unit)?;
+            check_id(|| "items".to_owned(), &item.id, &mut item_ids)?;
+            check_text(|| format!("items[{index}].name"), &item.name)?;
+            check_text(|| format!("items[{index}].unit"), &item.unit)?;
             check_range(
-                format!("items[{index}].base_value_cp"),
+                || format!("items[{index}].base_value_cp"),
                 item.base_value_cp,
                 1,
                 u64::MAX,
@@ -325,14 +334,14 @@ impl WorldBible {
         }
         let mut place_ids = BTreeSet::new();
         for (index, place) in self.places.iter().enumerate() {
-            check_id("places", &place.id, &mut place_ids)?;
-            check_place(&format!("places[{index}]"), place, &item_ids)?;
+            check_id(|| "places".to_owned(), &place.id, &mut place_ids)?;
+            check_place(&|| format!("places[{index}]"), place, &item_ids)?;
         }
         let mut pack_ids = BTreeSet::new();
         for (index, pack) in self.voice_packs.iter().enumerate() {
-            check_id("voice_packs", &pack.id, &mut pack_ids)?;
+            check_id(|| "voice_packs".to_owned(), &pack.id, &mut pack_ids)?;
             check_text(
-                format!("voice_packs[{index}].description"),
+                || format!("voice_packs[{index}].description"),
                 &pack.description,
             )?;
         }
@@ -342,9 +351,14 @@ impl WorldBible {
     /// Checks a place that is not in the bible (one designed in play) as the bible's own places are
     /// checked, against the bible's items.
     pub fn check_place(&self, place: &Place) -> Result<(), BibleError> {
-        check_id("place", &place.id, &mut BTreeSet::new())?;
-        let item_ids = self.items.iter().map(|item| item.id.clone()).collect();
-        check_place("place", place, &item_ids)
+        if !is_valid_id(&place.id) {
+            return Err(BibleError::BadId {
+                list: "place".to_owned(),
+                id: place.id.clone(),
+            });
+        }
+        let item_ids: BTreeSet<&str> = self.items.iter().map(|item| item.id.as_str()).collect();
+        check_place(&|| "place".to_owned(), place, &item_ids)
     }
 
     pub fn item(&self, id: &str) -> Option<&Item> {
@@ -388,18 +402,24 @@ impl WorldBible {
     /// `amount_cp` as it is said, in the largest coins that fit ("608 gold and 5 silver"); `None`
     /// when the bible has no coins, or none small enough to make up the amount exactly.
     pub fn spoken_amount(&self, amount_cp: u64) -> Option<String> {
+        if self.coins.is_empty() {
+            return None;
+        }
         let mut coins: Vec<&Coin> = self.coins.iter().collect();
         coins.sort_by_key(|coin| std::cmp::Reverse(coin.value_cp));
         let mut left = amount_cp;
-        let mut parts = Vec::new();
+        let mut out = String::new();
         for coin in coins {
             let count = left / coin.value_cp;
             if count > 0 {
-                parts.push(format!("{count} {}", coin.name));
+                if !out.is_empty() {
+                    out.push_str(" and ");
+                }
+                let _ = write!(out, "{count} {}", coin.name);
                 left -= count * coin.value_cp;
             }
         }
-        (left == 0 && !parts.is_empty()).then(|| parts.join(" and "))
+        (left == 0 && !out.is_empty()).then_some(out)
     }
 
     /// The quote for `qty` of `item_id` at the stall `keeper` keeps; `None` when the bible has no
@@ -417,66 +437,72 @@ impl WorldBible {
 
 /// The name, stalls and things of the place at `path`. A thing's id is unique among the place's
 /// things and is no item's id, so a judge that names one by id names one thing.
-fn check_place(path: &str, place: &Place, item_ids: &BTreeSet<String>) -> Result<(), BibleError> {
-    check_text(format!("{path}.name"), &place.name)?;
+fn check_place(
+    path: &dyn Fn() -> String,
+    place: &Place,
+    item_ids: &BTreeSet<&str>,
+) -> Result<(), BibleError> {
+    check_text(|| format!("{}.name", path()), &place.name)?;
     for (index, stall) in place.stalls.iter().enumerate() {
-        check_stall(&format!("{path}.stalls[{index}]"), stall, item_ids)?;
+        check_stall(&|| format!("{}.stalls[{index}]", path()), stall, item_ids)?;
     }
     let mut thing_ids = BTreeSet::new();
     for (index, thing) in place.things.iter().enumerate() {
-        let list = format!("{path}.things");
-        check_id(&list, &thing.id, &mut thing_ids)?;
-        if item_ids.contains(&thing.id) {
+        check_id(|| format!("{}.things", path()), &thing.id, &mut thing_ids)?;
+        if item_ids.contains(thing.id.as_str()) {
             return Err(BibleError::DuplicateId {
-                list: format!("{list} and items"),
+                list: format!("{}.things and items", path()),
                 id: thing.id.clone(),
             });
         }
-        check_text(format!("{list}[{index}].name"), &thing.name)?;
-        check_text(format!("{list}[{index}].look"), &thing.look)?;
+        check_text(|| format!("{}.things[{index}].name", path()), &thing.name)?;
+        check_text(|| format!("{}.things[{index}].look", path()), &thing.look)?;
     }
     Ok(())
 }
 
-fn check_stall(path: &str, stall: &Stall, item_ids: &BTreeSet<String>) -> Result<(), BibleError> {
+fn check_stall(
+    path: &dyn Fn() -> String,
+    stall: &Stall,
+    item_ids: &BTreeSet<&str>,
+) -> Result<(), BibleError> {
     if PersonaId::new(&stall.keeper).is_err() {
         return Err(BibleError::BadKeeper {
-            path: format!("{path}.keeper"),
+            path: format!("{}.keeper", path()),
             keeper: stall.keeper.clone(),
         });
     }
     if stall.sells.is_empty() {
         return Err(BibleError::EmptyText {
-            path: format!("{path}.sells"),
+            path: format!("{}.sells", path()),
         });
     }
     let mut sold = BTreeSet::new();
     for id in &stall.sells {
-        if !item_ids.contains(id) {
+        if !item_ids.contains(id.as_str()) {
             return Err(BibleError::Dangling {
-                path: format!("{path}.sells"),
+                path: format!("{}.sells", path()),
                 list: "items".to_owned(),
                 id: id.clone(),
             });
         }
-        if !sold.insert(id) {
+        if !sold.insert(id.as_str()) {
             return Err(BibleError::Repeated {
-                path: format!("{path}.sells"),
+                path: format!("{}.sells", path()),
                 entry: id.clone(),
             });
         }
     }
     let mut previous: Option<BulkTier> = None;
     for (index, tier) in stall.bulk.iter().enumerate() {
-        let tier_path = format!("{path}.bulk[{index}]");
         check_range(
-            format!("{tier_path}.min_qty"),
+            || format!("{}.bulk[{index}].min_qty", path()),
             tier.min_qty.into(),
             2,
             u32::MAX.into(),
         )?;
         check_range(
-            format!("{tier_path}.discount_permille"),
+            || format!("{}.bulk[{index}].discount_permille", path()),
             tier.discount_permille.into(),
             1,
             (WHOLE_PERMILLE - 1).into(),
@@ -485,13 +511,13 @@ fn check_stall(path: &str, stall: &Stall, item_ids: &BTreeSet<String>) -> Result
             && (tier.min_qty <= before.min_qty || tier.discount_permille < before.discount_permille)
         {
             return Err(BibleError::NotAscending {
-                path: format!("{path}.bulk"),
+                path: format!("{}.bulk", path()),
             });
         }
         previous = Some(*tier);
     }
     check_range(
-        format!("{path}.haggle_floor_permille"),
+        || format!("{}.haggle_floor_permille", path()),
         stall.haggle_floor_permille.into(),
         1,
         WHOLE_PERMILLE.into(),

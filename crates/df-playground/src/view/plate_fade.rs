@@ -80,14 +80,6 @@ fn media_of(layer: &Element) -> Result<Option<String>, JsValue> {
         .and_then(|image| image.get_attribute("data-media")))
 }
 
-/// The slot's layers, bottom first.
-fn layers(slot: &Element) -> Vec<Element> {
-    let children = slot.children();
-    (0..children.length())
-        .filter_map(|index| children.item(index))
-        .collect()
-}
-
 fn plain(slot: &Element, built: Option<Element>) -> Result<(), JsValue> {
     clear(slot);
     match built {
@@ -102,17 +94,14 @@ fn plain(slot: &Element, built: Option<Element>) -> Result<(), JsValue> {
 pub fn swap(slot: &Element, built: Option<Element>, transition: Transition) -> Result<(), JsValue> {
     let duration = crossfade_ms(transition);
     let wanted = built.as_ref().map(media_of).transpose()?.flatten();
-    let shown = layers(slot);
-    let (Some(built), Some(duration), Some(media), false) =
-        (built.clone(), duration, wanted, shown.is_empty())
+    let top_layer = slot.last_element_child();
+    let (Some(built), Some(duration), Some(media), Some(top)) =
+        (built.clone(), duration, wanted, top_layer)
     else {
         reset();
         return plain(slot, built);
     };
-    let top_media = match shown.last() {
-        Some(top) => media_of(top)?,
-        None => None,
-    };
+    let top_media = media_of(&top)?;
     if top_media.as_deref() == Some(media.as_str()) {
         // The same picture again, with another caption or turn: while it is still arriving it is
         // left alone, and otherwise the frame is replaced where it stands.
@@ -123,8 +112,8 @@ pub fn swap(slot: &Element, built: Option<Element>, transition: Transition) -> R
     }
     let prior = with_driver(|driver| driver.fade.begin(&media));
     let now = now_ms();
-    match (prior, shown.last()) {
-        (FadeStage::Loading, Some(top)) => {
+    match prior {
+        FadeStage::Loading => {
             // Never seen: dropped, and the wait for its image ends.
             top.remove();
             with_driver(|driver| {
@@ -133,26 +122,24 @@ pub fn swap(slot: &Element, built: Option<Element>, transition: Transition) -> R
                 }
             });
         }
-        (FadeStage::Fading, Some(top)) => {
-            hold(top)?;
+        FadeStage::Fading => {
+            hold(&top)?;
             with_driver(|driver| {
                 if let Some(seq) = driver.fade_seq.take() {
                     with_log(|log| log.close(seq, now, EndReason::Replaced));
                 }
             });
         }
-        _ => {}
+        FadeStage::Idle => {}
     }
     // The pictures under the new one no longer count as the pictures shown.
-    for layer in layers(slot) {
-        let images = layer.query_selector_all("img[data-media]")?;
-        for index in 0..images.length() {
-            if let Some(image) = images
-                .item(index)
-                .and_then(|node| node.dyn_into::<Element>().ok())
-            {
-                image.remove_attribute("data-media")?;
-            }
+    let images = slot.query_selector_all("img[data-media]")?;
+    for index in 0..images.length() {
+        if let Some(image) = images
+            .item(index)
+            .and_then(|node| node.dyn_into::<Element>().ok())
+        {
+            image.remove_attribute("data-media")?;
         }
     }
     enter_lower_third(slot)?;
@@ -362,8 +349,11 @@ pub fn hold_anchors(slot: &Element, built: &Option<Element>) -> Result<bool, JsV
     if built.is_some() || !fading || slot.first_element_child().is_none() {
         return Ok(false);
     }
-    for layer in layers(slot) {
-        layer.set_attribute("data-stale", "true")?;
+    let children = slot.children();
+    for index in 0..children.length() {
+        if let Some(layer) = children.item(index) {
+            layer.set_attribute("data-stale", "true")?;
+        }
     }
     Ok(true)
 }
@@ -376,13 +366,24 @@ fn has_class(element: &Element, class: &str) -> bool {
 
 /// Adds or takes away one class of `element`, leaving the others.
 fn set_class(element: &Element, class: &str, on: bool) {
-    let mut names: Vec<String> = crate::dom::class_attribute(element)
-        .split_whitespace()
-        .filter(|name| *name != class)
-        .map(str::to_owned)
-        .collect();
-    if on {
-        names.push(class.to_owned());
+    let current = crate::dom::class_attribute(element);
+    if current.split_whitespace().any(|name| name == class) == on {
+        return;
     }
-    element.set_class_name(&names.join(" "));
+    let mut next = String::with_capacity(current.len() + class.len() + 1);
+    for name in current.split_whitespace() {
+        if name != class {
+            if !next.is_empty() {
+                next.push(' ');
+            }
+            next.push_str(name);
+        }
+    }
+    if on {
+        if !next.is_empty() {
+            next.push(' ');
+        }
+        next.push_str(class);
+    }
+    element.set_class_name(&next);
 }

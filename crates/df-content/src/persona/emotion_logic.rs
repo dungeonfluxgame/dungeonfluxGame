@@ -456,7 +456,7 @@ impl EmotionConfig {
         if self.emotions.is_empty() {
             return Err(EmotionConfigError::NoEmotions);
         }
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::with_capacity(self.emotions.len());
         for emotion in &self.emotions {
             if !is_label(&emotion.id) {
                 return Err(EmotionConfigError::InvalidId {
@@ -473,9 +473,7 @@ impl EmotionConfig {
                 });
             }
             let texts_fit = [&emotion.label, &emotion.tone].into_iter().all(|text| {
-                !text.trim().is_empty()
-                    && check_line(PersonaField::Temperament, text, MAXIMUM_ENTRY_CHARS, true)
-                        .is_ok()
+                check_line(PersonaField::Temperament, text, MAXIMUM_ENTRY_CHARS, true).is_ok()
             });
             if !texts_fit {
                 return Err(EmotionConfigError::InvalidText {
@@ -587,7 +585,14 @@ impl TemperamentField {
 impl Temperament {
     /// Whether the temperament says nothing yet.
     pub fn is_blank(&self) -> bool {
-        *self == Self::default()
+        self.baseline.is_empty()
+            && self.reactivity.is_none()
+            && self.patience.is_none()
+            && self.warmth.is_none()
+            && self.pride.is_none()
+            && self.decay_percent.is_none()
+            && self.attention_capacity.is_none()
+            && self.distractibility.is_none()
     }
 
     /// Sets `field` to `value`.
@@ -671,15 +676,16 @@ fn level_from(value: i32) -> u8 {
     u8::try_from(value.clamp(0, i32::from(MAXIMUM_LEVEL))).unwrap_or(MAXIMUM_LEVEL)
 }
 
-/// How much of the gap to its baseline `emotion` closes this turn: the emotion's own rate, scaled
-/// by how the character's decay compares with an ordinary one (the config's).
-fn decay_of(config: &EmotionConfig, temperament: &Temperament, emotion: &str) -> u8 {
+/// How much of the gap to its baseline `definition` closes this turn: the emotion's own rate,
+/// scaled by how the character's decay compares with an ordinary one (the config's).
+fn decay_of_definition(
+    config: &EmotionConfig,
+    temperament: &Temperament,
+    definition: &EmotionDefinition,
+) -> u8 {
     let ordinary = u32::from(config.decay_percent);
     let own = u32::from(temperament.decay_percent.unwrap_or(config.decay_percent));
-    let base = config
-        .definition(emotion)
-        .and_then(|definition| definition.decay_percent)
-        .map_or(own, u32::from);
+    let base = definition.decay_percent.map_or(own, u32::from);
     let scaled = base
         .saturating_mul(own)
         .checked_div(ordinary)
@@ -702,8 +708,13 @@ pub fn derive_mood(config: &EmotionConfig, emotions: &[EmotionLevel]) -> Mood {
     let mut weight = 0_i32;
     let mut valence = 0_i32;
     let mut arousal = 0_i32;
-    for level in emotions {
-        if let Some(definition) = config.definition(&level.emotion) {
+    for (index, level) in emotions.iter().enumerate() {
+        let definition = config
+            .emotions
+            .get(index)
+            .filter(|definition| definition.id == level.emotion)
+            .or_else(|| config.definition(&level.emotion));
+        if let Some(definition) = definition {
             let level = i32::from(level.level);
             weight += level;
             valence += level * i32::from(definition.valence);
@@ -738,31 +749,31 @@ pub fn fresh_state(id: &str, config: &EmotionConfig, temperament: &Temperament) 
     }
 }
 
-/// `state` with exactly the listed emotions, in list order, each within range: a stored state
-/// survives a campaign that added or dropped an emotion, and a hand-edited level cannot escape.
-fn conform(
+/// `emotions` conformed to exactly the listed emotions, in list order, each within range: a stored
+/// state survives a campaign that added or dropped an emotion, and a hand-edited level cannot
+/// escape.
+fn conform_emotions(
     config: &EmotionConfig,
     temperament: &Temperament,
-    state: &PersonaState,
-) -> PersonaState {
-    let mut conformed = state.clone();
-    conformed.emotions = config
+    emotions: &[EmotionLevel],
+) -> Vec<EmotionLevel> {
+    config
         .emotions
         .iter()
-        .map(|definition| EmotionLevel {
-            emotion: definition.id.clone(),
-            level: if state
-                .emotions
-                .iter()
-                .any(|seen| seen.emotion == definition.id)
-            {
-                state.level(&definition.id).min(MAXIMUM_LEVEL)
-            } else {
-                temperament.rest_of(&definition.id).min(MAXIMUM_LEVEL)
-            },
+        .enumerate()
+        .map(|(index, definition)| {
+            let level = emotions
+                .get(index)
+                .filter(|seen| seen.emotion == definition.id)
+                .or_else(|| emotions.iter().find(|seen| seen.emotion == definition.id))
+                .map_or_else(|| temperament.rest_of(&definition.id), |seen| seen.level)
+                .min(MAXIMUM_LEVEL);
+            EmotionLevel {
+                emotion: definition.id.clone(),
+                level,
+            }
         })
-        .collect();
-    conformed
+        .collect()
 }
 
 fn trimmed(text: &str) -> Option<String> {
@@ -781,15 +792,25 @@ fn take_attention(
     appraised: &Attention,
     dropped: &mut Dropped,
 ) -> Attention {
-    let mut noticed = before.noticed.clone();
+    let mut incoming = Vec::with_capacity(appraised.noticed.len());
     for line in &appraised.noticed {
         match (trimmed(&line.speaker), trimmed(&line.gist)) {
-            (Some(speaker), Some(gist)) => noticed.push(Noticed { speaker, gist }),
+            (Some(speaker), Some(gist)) => incoming.push(Noticed { speaker, gist }),
             _ => dropped.noticed += 1,
         }
     }
-    let excess = noticed.len().saturating_sub(capacity);
-    noticed.drain(..excess);
+    let noticed = if incoming.len() >= capacity {
+        let excess = incoming.len() - capacity;
+        incoming.drain(..excess);
+        incoming
+    } else {
+        let keep_before = (capacity - incoming.len()).min(before.noticed.len());
+        let start = before.noticed.len() - keep_before;
+        let mut noticed = Vec::with_capacity(keep_before + incoming.len());
+        noticed.extend_from_slice(&before.noticed[start..]);
+        noticed.append(&mut incoming);
+        noticed
+    };
     Attention {
         focus: appraised
             .focus
@@ -860,13 +881,14 @@ pub fn set_known_name(state: &mut PersonaState, toward: &str, known: bool) -> bo
     if !is_label(toward) || toward == state.id {
         return false;
     }
-    let listed = state.known_names.iter().any(|name| name == toward);
-    if known && !listed && state.known_names.len() >= MAXIMUM_KNOWN_NAMES {
-        return false;
-    }
-    if known && !listed {
-        state.known_names.push(toward.to_owned());
-    } else if !known {
+    if known {
+        if !state.known_names.iter().any(|name| name == toward) {
+            if state.known_names.len() >= MAXIMUM_KNOWN_NAMES {
+                return false;
+            }
+            state.known_names.push(toward.to_owned());
+        }
+    } else {
         state.known_names.retain(|name| name != toward);
     }
     true
@@ -918,7 +940,7 @@ pub fn apply_appraisal(
     appraisal: &Appraisal,
 ) -> (PersonaState, Dropped) {
     let mut dropped = Dropped::default();
-    let mut next = conform(config, temperament, state);
+    let mut emotions = conform_emotions(config, temperament, &state.emotions);
     // An emotion this appraisal pushes does not fade this turn: a person does not calm down
     // while they are still being provoked; the rest fade toward their baseline.
     let pushed = |emotion: &str| {
@@ -927,14 +949,18 @@ pub fn apply_appraisal(
             .iter()
             .any(|change| change.emotion == emotion && change.delta != 0)
     };
-    for level in &mut next.emotions {
+    for (level, definition) in emotions.iter_mut().zip(&config.emotions) {
         if pushed(&level.emotion) {
             continue;
         }
         let rest = i32::from(temperament.rest_of(&level.emotion).min(MAXIMUM_LEVEL));
         let now = i32::from(level.level);
-        level.level =
-            level_from(now + fade_step(rest - now, decay_of(config, temperament, &level.emotion)));
+        level.level = level_from(
+            now + fade_step(
+                rest - now,
+                decay_of_definition(config, temperament, definition),
+            ),
+        );
     }
     let reactivity = i32::from(
         temperament
@@ -943,8 +969,7 @@ pub fn apply_appraisal(
             .min(MAXIMUM_LEVEL),
     );
     for change in &appraisal.emotions {
-        match next
-            .emotions
+        match emotions
             .iter_mut()
             .find(|seen| seen.emotion == change.emotion)
         {
@@ -958,17 +983,25 @@ pub fn apply_appraisal(
             None => dropped.emotions += 1,
         }
     }
-    if let (Some(toward), Some(delta)) = (appraisal.toward.as_deref(), appraisal.rapport_delta) {
-        take_rapport(config, &mut next, toward, delta, &mut dropped);
-    }
-    next.attention = take_attention(
+    let mood = derive_mood(config, &emotions);
+    let attention = take_attention(
         capacity_of(config, temperament),
         &state.attention,
         &appraisal.attention,
         &mut dropped,
     );
-    next.mood = derive_mood(config, &next.emotions);
-    next.turn = state.turn.saturating_add(1);
+    let mut next = PersonaState {
+        id: state.id.clone(),
+        turn: state.turn.saturating_add(1),
+        emotions,
+        mood,
+        attention,
+        relationships: state.relationships.clone(),
+        known_names: state.known_names.clone(),
+    };
+    if let (Some(toward), Some(delta)) = (appraisal.toward.as_deref(), appraisal.rapport_delta) {
+        take_rapport(config, &mut next, toward, delta, &mut dropped);
+    }
     (next, dropped)
 }
 
@@ -984,16 +1017,12 @@ pub fn set_emotion(
     if !config.knows(emotion) {
         return false;
     }
-    let mut conformed = conform(config, temperament, state);
-    if let Some(slot) = conformed
-        .emotions
-        .iter_mut()
-        .find(|seen| seen.emotion == emotion)
-    {
+    let mut emotions = conform_emotions(config, temperament, &state.emotions);
+    if let Some(slot) = emotions.iter_mut().find(|seen| seen.emotion == emotion) {
         slot.level = level.min(MAXIMUM_LEVEL);
     }
-    conformed.mood = derive_mood(config, &conformed.emotions);
-    *state = conformed;
+    state.mood = derive_mood(config, &emotions);
+    state.emotions = emotions;
     true
 }
 
@@ -1053,7 +1082,7 @@ fn check_temperament(temperament: &Temperament) -> Result<(), PersonaError> {
             maximum: MAXIMUM_LIST_ENTRIES,
         });
     }
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::with_capacity(temperament.baseline.len());
     for rest in &temperament.baseline {
         check_label(field, &rest.emotion)?;
         check_level(field, rest.level)?;
@@ -1102,7 +1131,7 @@ fn check_emotional_triggers(
             maximum: MAXIMUM_LIST_ENTRIES,
         });
     }
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::with_capacity(triggers.len());
     for trigger in triggers {
         check_label(field, &trigger.id)?;
         if !seen.insert(trigger.id.as_str()) {

@@ -151,7 +151,11 @@ impl TryFrom<String> for RegionId {
     type Error = RegionIdError;
 
     fn try_from(text: String) -> Result<Self, Self::Error> {
-        Self::new(&text)
+        if is_region_id(&text) {
+            Ok(Self(text))
+        } else {
+            Err(RegionIdError::InvalidText { text })
+        }
     }
 }
 
@@ -594,10 +598,10 @@ impl SceneLayout {
 /// Whether `name` can name a character: 1 to [`MAXIMUM_NAME_CHARS`] letters, digits, `-` or `_`.
 pub fn is_character_name(name: &str) -> bool {
     !name.is_empty()
-        && name.chars().count() <= MAXIMUM_NAME_CHARS
+        && name.len() <= MAXIMUM_NAME_CHARS
         && name
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 /// A named point of a character, taken from its region's box and head point.
@@ -832,15 +836,34 @@ pub fn shot_zoom_percent(region: &SceneRegion, shot: Shot) -> u16 {
 /// The camera target of the character `name`, with or without a shot: `region:innkeeper:face`.
 pub fn region_target(name: &str, shot: Option<Shot>) -> String {
     match shot {
-        Some(shot) => format!("{REGION_TARGET_PREFIX}{name}:{}", shot.key()),
-        None => format!("{REGION_TARGET_PREFIX}{name}"),
+        Some(shot) => {
+            let key = shot.key();
+            let mut target =
+                String::with_capacity(REGION_TARGET_PREFIX.len() + name.len() + 1 + key.len());
+            target.push_str(REGION_TARGET_PREFIX);
+            target.push_str(name);
+            target.push(':');
+            target.push_str(key);
+            target
+        }
+        None => {
+            let mut target = String::with_capacity(REGION_TARGET_PREFIX.len() + name.len());
+            target.push_str(REGION_TARGET_PREFIX);
+            target.push_str(name);
+            target
+        }
     }
 }
 
 /// Every camera target the named regions of `layout` offer, with the point each looks at:
 /// `region:<name>` (the upper shot's focus) and one per shot.
 pub fn region_targets(layout: &SceneLayout) -> Vec<(String, (u16, u16))> {
-    let mut targets = Vec::new();
+    let named_count = layout
+        .regions
+        .iter()
+        .filter(|region| region.label.is_some())
+        .count();
+    let mut targets = Vec::with_capacity(named_count * (1 + Shot::ALL.len()));
     for region in &layout.regions {
         let Some(name) = region.label.as_deref() else {
             continue;

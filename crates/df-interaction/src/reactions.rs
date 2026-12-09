@@ -305,9 +305,9 @@ pub fn react(
     let mut matches = policy.entries.iter().filter(|entry| {
         entry.event == *definition
             && entry.personality == npc.personality
-            && npc.motivations.contains(&entry.motivation)
             && entry.relationship_policy == original.policy
             && entry.from_state == original.state
+            && npc.motivations.contains(&entry.motivation)
     });
     let Some(entry) = matches.next() else {
         return Ok(ReactionOutcome::NoReaction(
@@ -411,9 +411,8 @@ fn axis_heap_bytes(axis: &RelationshipAxisState) -> Option<usize> {
     axis.value.retained_heap_bytes().checked_add(provenance)
 }
 
-fn relationship_heap_bytes(relationship: &Relationship, state: &RevisionLabel) -> Option<usize> {
-    let mut bytes =
-        content_heap_bytes(&relationship.policy)?.checked_add(state.retained_heap_bytes())?;
+fn relationship_common_heap_bytes(relationship: &Relationship) -> Option<usize> {
+    let mut bytes = content_heap_bytes(&relationship.policy)?;
     for axis in [
         &relationship.trust,
         &relationship.affection,
@@ -433,11 +432,12 @@ fn proposal_bytes(
     entry: &ReactionEntry,
     pins: &ContentPins,
 ) -> Option<usize> {
+    let common = relationship_common_heap_bytes(original)?;
     size_of::<ReactionOutcome>()
         .checked_add(size_of::<ReactionProposal>())?
         .checked_add(pins.content.retained_heap_bytes())?
         .checked_add(pins.package.retained_heap_bytes())?
-        .checked_add(relationship_heap_bytes(original, &original.state)?)?
-        .checked_add(relationship_heap_bytes(original, &entry.to_state)?)?
+        .checked_add(common.checked_add(original.state.retained_heap_bytes())?)?
+        .checked_add(common.checked_add(entry.to_state.retained_heap_bytes())?)?
         .checked_add(entry_heap_bytes(entry)?)
 }

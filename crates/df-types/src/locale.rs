@@ -121,20 +121,30 @@ fn parse_subtags(input: &str) -> Result<(), LocaleTagError> {
     let mut variants: Vec<&str> = Vec::new();
     let mut duplicate_variant = false;
     while let Some(variant) = subtags.next_if(|tag| is_variant(tag)) {
-        duplicate_variant |= variants
-            .iter()
-            .any(|previous| variant.eq_ignore_ascii_case(previous));
-        variants.push(variant);
+        if !duplicate_variant {
+            if variants
+                .iter()
+                .any(|previous| variant.eq_ignore_ascii_case(previous))
+            {
+                duplicate_variant = true;
+            } else {
+                variants.push(variant);
+            }
+        }
     }
-    let mut extensions: Vec<&str> = Vec::new();
+    let mut seen_extensions: u64 = 0;
     let mut duplicate_extension = false;
     while let Some(singleton) = subtags.next_if(|tag| {
         tag.len() == 1 && !tag.eq_ignore_ascii_case("x") && is_alphanumeric(tag, 1, 1)
     }) {
-        duplicate_extension |= extensions
-            .iter()
-            .any(|previous| singleton.eq_ignore_ascii_case(previous));
-        extensions.push(singleton);
+        if !duplicate_extension {
+            let bit = extension_singleton_bit(singleton.as_bytes()[0]);
+            if (seen_extensions & bit) != 0 {
+                duplicate_extension = true;
+            } else {
+                seen_extensions |= bit;
+            }
+        }
         if subtags.next_if(|tag| is_alphanumeric(tag, 2, 8)).is_none() {
             return Err(LocaleTagError::InvalidSyntax);
         }
@@ -176,6 +186,15 @@ fn is_alpha(tag: &str, minimum: usize, maximum: usize) -> bool {
 
 fn is_alphanumeric(tag: &str, minimum: usize, maximum: usize) -> bool {
     (minimum..=maximum).contains(&tag.len()) && tag.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+fn extension_singleton_bit(byte: u8) -> u64 {
+    let index = match byte.to_ascii_lowercase() {
+        b'0'..=b'9' => byte - b'0',
+        b'a'..=b'z' => 10 + (byte.to_ascii_lowercase() - b'a'),
+        _ => return 0,
+    };
+    1u64 << index
 }
 
 fn is_variant(tag: &str) -> bool {

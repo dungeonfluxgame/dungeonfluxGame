@@ -8,6 +8,8 @@
 //! (`kit::speaker`, `kit::caption_bar`, `kit::title_card`); the caption sits above the party strip,
 //! which this card never covers.
 
+use std::fmt::Write as _;
+
 use wasm_bindgen::JsValue;
 use web_sys::{Document, Element};
 
@@ -320,18 +322,29 @@ fn lean_of(root_percent: u8, tip_percent: u8) -> TailLean {
 /// Every named character's face box of `layout` as `face_text` gives it, joined with `;`: what the
 /// page keeps every bubble and the clue board off (`view::bubble_layout`).
 pub fn named_faces(layout: &ImageLayout) -> String {
-    layout
+    let mut out = String::new();
+    for region in layout
         .regions()
         .iter()
         .filter(|region| region.label().is_some())
-        .map(|region| face_text(layout, region))
-        .collect::<Vec<_>>()
-        .join(";")
+    {
+        if !out.is_empty() {
+            out.push(';');
+        }
+        write_face_text(&mut out, layout, region);
+    }
+    out
 }
 
 /// A character's face box as `left,top,right,bottom` in thousandths of the screen, where the
 /// picture's fit puts it.
 fn face_text(layout: &ImageLayout, region: &df_scene_layout::SceneRegion) -> String {
+    let mut out = String::new();
+    write_face_text(&mut out, layout, region);
+    out
+}
+
+fn write_face_text(out: &mut String, layout: &ImageLayout, region: &df_scene_layout::SceneRegion) {
     let picture = layout.picture();
     let face = df_scene_layout::face_box(region, picture.width_px, picture.height_px);
     let (left, top, right, bottom) = PlateFit::of_picture(picture).stage_box_permille((
@@ -340,5 +353,5 @@ fn face_text(layout: &ImageLayout, region: &df_scene_layout::SceneRegion) -> Str
         face.right_permille,
         face.bottom_permille,
     ));
-    format!("{left},{top},{right},{bottom}")
+    let _ = write!(out, "{left},{top},{right},{bottom}");
 }

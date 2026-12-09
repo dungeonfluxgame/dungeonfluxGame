@@ -595,12 +595,19 @@ impl SceneOverlay {
 
     /// True when the overlay changes nothing about what is drawn. Past cues do not count.
     pub fn is_empty(&self) -> bool {
-        self.changed_slots().is_empty()
+        self.slot_flags().into_iter().all(|(_, kept)| kept)
     }
 
     /// The JSON names of the slots this overlay changes (every one that is not `Keep`), in field
     /// order. Every slot is named, so a new one cannot be left out of the report.
     pub fn changed_slots(&self) -> Vec<&'static str> {
+        self.slot_flags()
+            .into_iter()
+            .filter_map(|(name, kept)| (!kept).then_some(name))
+            .collect()
+    }
+
+    fn slot_flags(&self) -> [(&'static str, bool); 26] {
         let Self {
             caption,
             party,
@@ -662,9 +669,6 @@ impl SceneOverlay {
             ("shown_clue", shown_clue.is_keep()),
             ("title_card", title_card.is_keep()),
         ]
-        .into_iter()
-        .filter_map(|(name, kept)| (!kept).then_some(name))
-        .collect()
     }
 
     /// This overlay as a reader should see it `now_ms` after the host started: each move that is

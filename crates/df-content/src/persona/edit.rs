@@ -377,6 +377,41 @@ impl Persona {
         }
     }
 
+    /// Consumes the persona into an unchecked draft without cloning its fields.
+    pub(super) fn into_draft(self) -> PersonaDraft {
+        PersonaDraft {
+            id: self.id.into(),
+            display_name: self.display_name,
+            job: self.job,
+            personality: self.personality,
+            motivations: self.motivations,
+            goals: self.goals,
+            needs: self.needs,
+            fears: self.fears,
+            speech_style: self.speech_style,
+            backstory: self.backstory,
+            private_backstory: self.private_backstory,
+            boundaries: self.boundaries,
+            secrets: self.secrets,
+            behaviors: self.behaviors,
+            default_behavior: self.default_behavior,
+            triggers: self.triggers,
+            voice: self.voice,
+            voice_packs: self.voice_packs,
+            expertise: self.expertise,
+            temperament: self.temperament,
+            emotional_triggers: self.emotional_triggers,
+        }
+    }
+
+    /// Consumes `self`, applies one edit, and validates the result without cloning untouched
+    /// fields.
+    pub(super) fn edit_consuming(self, edit: &PersonaEdit) -> Result<Persona, EditError> {
+        let mut draft = self.into_draft();
+        apply(&mut draft, edit)?;
+        Ok(Persona::new(draft)?)
+    }
+
     /// The persona with `edits` applied in order, all together or not at all: the result is
     /// checked as a whole, so an edit list that leaves it invalid changes nothing.
     pub fn edit(&self, edits: &[PersonaEdit]) -> Result<Persona, EditError> {

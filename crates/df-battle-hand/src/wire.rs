@@ -375,8 +375,21 @@ impl Serialize for OptionId {
 
 impl<'de> Deserialize<'de> for OptionId {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        text.parse().map_err(serde::de::Error::custom)
+        struct OptionIdVisitor;
+
+        impl serde::de::Visitor<'_> for OptionIdVisitor {
+            type Value = OptionId;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("an option id string formatted as stamp:index")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Self::Value, E> {
+                text.parse().map_err(E::custom)
+            }
+        }
+
+        deserializer.deserialize_str(OptionIdVisitor)
     }
 }
 

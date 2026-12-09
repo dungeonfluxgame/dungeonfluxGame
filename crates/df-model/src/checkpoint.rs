@@ -981,19 +981,25 @@ fn validate_state(
     count!(&state.presentation);
     let members = unique(state.members.iter().map(|x| x.member))?;
     let entities = unique(state.entities.iter().map(|x| x.id))?;
-    let facts = unique(state.facts.iter().map(|x| x.id))?;
-    let fact_index = state
-        .facts
-        .iter()
-        .map(|fact| (fact.id, (fact.operation, fact.revision)))
-        .collect::<std::collections::BTreeMap<_, _>>();
-    let intent_operations = state
-        .intents
-        .iter()
-        .map(|intent| (intent.id, intent.operation))
-        .collect::<std::collections::BTreeMap<_, _>>();
+    let mut fact_index = std::collections::BTreeMap::new();
+    for fact in &state.facts {
+        if fact_index
+            .insert(fact.id, (fact.operation, fact.revision))
+            .is_some()
+        {
+            return Err(CheckpointError::DuplicateIdentity);
+        }
+    }
+    let mut intent_operations = std::collections::BTreeMap::new();
+    for intent in &state.intents {
+        if intent_operations
+            .insert(intent.id, intent.operation)
+            .is_some()
+        {
+            return Err(CheckpointError::DuplicateIdentity);
+        }
+    }
     unique(state.pending.iter().map(|x| x.id))?;
-    unique(state.intents.iter().map(|x| x.id))?;
     let timers = unique(state.timers.iter().map(|x| x.id))?;
     unique(state.pending.iter().map(|x| x.window.id))?;
     unique(state.active_effects.iter().map(|x| x.id))?;
@@ -1030,7 +1036,12 @@ fn validate_state(
     };
     let entity = |id: EntityId| require(entities.contains(&id), CheckpointError::InvalidReference);
     let member = |id: MemberId| require(members.contains(&id), CheckpointError::InvalidReference);
-    let fact = |id: FactId| require(facts.contains(&id), CheckpointError::InvalidReference);
+    let fact = |id: FactId| {
+        require(
+            fact_index.contains_key(&id),
+            CheckpointError::InvalidReference,
+        )
+    };
     let audience = |scope: &AudienceScope, records: &mut usize| -> Result<(), CheckpointError> {
         if let AudienceScope::Members(ids) = scope {
             count_records(records, ids.len(), limits.maximum_records)?;
@@ -3079,9 +3090,12 @@ fn validate_continuity(
         }
     }
     // Dependencies are immutable references; any cycle is rejected before canonical admission.
+    let mut pending = Vec::new();
+    let mut visited = Vec::new();
     for start in &all.asset_dependencies {
-        let mut pending = vec![&start.asset];
-        let mut visited = Vec::new();
+        pending.clear();
+        visited.clear();
+        pending.push(&start.asset);
         while let Some(current) = pending.pop() {
             if visited.contains(&current) {
                 continue;

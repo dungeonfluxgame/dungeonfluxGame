@@ -79,21 +79,80 @@ impl<Value, Provenance> RelationshipAxes<Value, Provenance> {
         }
     }
 
-    fn replace(
-        &mut self,
+    fn clone_with_replaced(
+        &self,
         axis: RelationshipAxis,
         replacement: RelationshipAxisValue<Value, Provenance>,
-    ) {
-        let destination = match axis {
-            RelationshipAxis::Trust => &mut self.trust,
-            RelationshipAxis::Affection => &mut self.affection,
-            RelationshipAxis::Respect => &mut self.respect,
-            RelationshipAxis::Fear => &mut self.fear,
-            RelationshipAxis::Suspicion => &mut self.suspicion,
-            RelationshipAxis::Debt => &mut self.debt,
-            RelationshipAxis::Familiarity => &mut self.familiarity,
-        };
-        *destination = replacement;
+    ) -> Self
+    where
+        Value: Clone,
+        Provenance: Clone,
+    {
+        match axis {
+            RelationshipAxis::Trust => Self {
+                trust: replacement,
+                affection: self.affection.clone(),
+                respect: self.respect.clone(),
+                fear: self.fear.clone(),
+                suspicion: self.suspicion.clone(),
+                debt: self.debt.clone(),
+                familiarity: self.familiarity.clone(),
+            },
+            RelationshipAxis::Affection => Self {
+                trust: self.trust.clone(),
+                affection: replacement,
+                respect: self.respect.clone(),
+                fear: self.fear.clone(),
+                suspicion: self.suspicion.clone(),
+                debt: self.debt.clone(),
+                familiarity: self.familiarity.clone(),
+            },
+            RelationshipAxis::Respect => Self {
+                trust: self.trust.clone(),
+                affection: self.affection.clone(),
+                respect: replacement,
+                fear: self.fear.clone(),
+                suspicion: self.suspicion.clone(),
+                debt: self.debt.clone(),
+                familiarity: self.familiarity.clone(),
+            },
+            RelationshipAxis::Fear => Self {
+                trust: self.trust.clone(),
+                affection: self.affection.clone(),
+                respect: self.respect.clone(),
+                fear: replacement,
+                suspicion: self.suspicion.clone(),
+                debt: self.debt.clone(),
+                familiarity: self.familiarity.clone(),
+            },
+            RelationshipAxis::Suspicion => Self {
+                trust: self.trust.clone(),
+                affection: self.affection.clone(),
+                respect: self.respect.clone(),
+                fear: self.fear.clone(),
+                suspicion: replacement,
+                debt: self.debt.clone(),
+                familiarity: self.familiarity.clone(),
+            },
+            RelationshipAxis::Debt => Self {
+                trust: self.trust.clone(),
+                affection: self.affection.clone(),
+                respect: self.respect.clone(),
+                fear: self.fear.clone(),
+                suspicion: self.suspicion.clone(),
+                debt: replacement,
+                familiarity: self.familiarity.clone(),
+            },
+            RelationshipAxis::Familiarity => Self {
+                trust: self.trust.clone(),
+                affection: self.affection.clone(),
+                respect: self.respect.clone(),
+                fear: self.fear.clone(),
+                suspicion: self.suspicion.clone(),
+                debt: self.debt.clone(),
+                familiarity: replacement,
+            },
+        }
     }
 }
 
@@ -197,8 +256,9 @@ pub fn propose_relationship_change<Owner: RelationshipOwner>(
             &change.replacement,
         )
         .map_err(RelationshipRefusal::PolicyRefusal)?;
-    let mut axes = current.axes.clone();
-    axes.replace(change.axis, change.replacement);
+    let axes = current
+        .axes
+        .clone_with_replaced(change.axis, change.replacement);
     Ok(RelationshipProposal {
         subject: current.subject.clone(),
         target: current.target.clone(),

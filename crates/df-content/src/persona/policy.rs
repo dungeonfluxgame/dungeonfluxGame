@@ -142,7 +142,7 @@ fn check_unique<'a>(
 
 fn check_secrets(secrets: &[PersonaSecret]) -> Result<(), PersonaError> {
     check_count(PersonaField::Secrets, secrets.len())?;
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::with_capacity(secrets.len());
     for secret in secrets {
         check_item_id(PersonaField::Secrets, &secret.id)?;
         check_unique(PersonaField::Secrets, &mut seen, &secret.id)?;
@@ -164,7 +164,7 @@ fn check_secrets(secrets: &[PersonaSecret]) -> Result<(), PersonaError> {
 /// Checks the behaviors and answers their ids, for the references that follow.
 fn check_behaviors(behaviors: &[PersonaBehavior]) -> Result<HashSet<&str>, PersonaError> {
     check_count(PersonaField::Behaviors, behaviors.len())?;
-    let mut known = HashSet::new();
+    let mut known = HashSet::with_capacity(behaviors.len());
     for behavior in behaviors {
         check_item_id(PersonaField::Behaviors, &behavior.id)?;
         check_unique(PersonaField::Behaviors, &mut known, &behavior.id)?;
@@ -189,7 +189,7 @@ fn check_triggers(
     known_behaviors: &HashSet<&str>,
 ) -> Result<(), PersonaError> {
     check_count(PersonaField::Triggers, triggers.len())?;
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::with_capacity(triggers.len());
     for trigger in triggers {
         check_item_id(PersonaField::Triggers, &trigger.id)?;
         check_unique(PersonaField::Triggers, &mut seen, &trigger.id)?;
@@ -215,13 +215,13 @@ fn check_triggers(
 }
 
 /// Checks the whole policy: every item valid, ids unique within their list, and every behavior a
-/// trigger or the default names present.
-pub(super) fn check(
+/// trigger or the default names present. Returns the set of behavior ids for downstream checks.
+pub(super) fn check<'a>(
     secrets: &[PersonaSecret],
-    behaviors: &[PersonaBehavior],
+    behaviors: &'a [PersonaBehavior],
     default_behavior: Option<&str>,
     triggers: &[PersonaTrigger],
-) -> Result<(), PersonaError> {
+) -> Result<HashSet<&'a str>, PersonaError> {
     check_secrets(secrets)?;
     let known_behaviors = check_behaviors(behaviors)?;
     if let Some(default) = default_behavior
@@ -232,5 +232,6 @@ pub(super) fn check(
             used_by: BehaviorUse::Default,
         });
     }
-    check_triggers(triggers, &known_behaviors)
+    check_triggers(triggers, &known_behaviors)?;
+    Ok(known_behaviors)
 }

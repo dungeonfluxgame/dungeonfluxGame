@@ -241,6 +241,8 @@ pub struct TvHandles {
     stage: Element,
     /// Where the anchored bubbles were placed, so they move only when they must.
     bubbles: BubbleLayout,
+    /// The `data-faces` value last written to `top`, so unchanged frames skip the DOM write.
+    faces_drawn: Option<String>,
 }
 
 /// A zoom ceiling and what it was worked out from.
@@ -284,12 +286,21 @@ impl TvHandles {
             None => elements,
         };
         // The faces of the plate's cast, whoever is speaking, for the bubbles and the clue board.
-        self.top.set_attribute(
-            "data-faces",
-            &layout
-                .map(crate::view::roleplay::named_faces)
-                .unwrap_or_default(),
-        )?;
+        match layout {
+            Some(layout) => {
+                let faces = crate::view::roleplay::named_faces(layout);
+                if self.faces_drawn.as_deref() != Some(faces.as_str()) {
+                    self.top.set_attribute("data-faces", &faces)?;
+                    self.faces_drawn = Some(faces);
+                }
+            }
+            None => {
+                if self.faces_drawn.as_deref() != Some("") {
+                    self.top.set_attribute("data-faces", "")?;
+                    self.faces_drawn = Some(String::new());
+                }
+            }
+        }
         let now = now_ms()?;
         let plan =
             with_continuity(|continuity| continuity.camera_plan(now, camera, followed, ceiling));
@@ -474,6 +485,7 @@ pub fn shell(document: &Document) -> Result<TvShell, JsValue> {
             clamp_logged: 0,
             stage,
             bubbles: BubbleLayout::default(),
+            faces_drawn: None,
         },
         slots,
     })

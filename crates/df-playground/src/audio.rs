@@ -80,27 +80,37 @@ pub fn prefs() -> AudioPrefs {
 /// Takes `prefs` as the page's: every sound and the song playing take the master volume and the
 /// mute at once, and the music stops or plays on where it was. Keeping them is the host's.
 pub fn set_prefs(prefs: AudioPrefs) {
-    let (before, music, effects) = with_engine(|engine| {
-        let before = std::mem::replace(&mut engine.prefs, prefs);
-        (
-            before,
-            engine
-                .music
-                .as_ref()
-                .map(|(track, audio)| (track.clone(), audio.clone())),
-            engine.effects.clone(),
-        )
-    });
-    for audio in &effects {
-        apply_prefs(audio, &prefs, false);
+    enum MusicAction {
+        None,
+        Start(String, HtmlAudioElement),
+        Pause(HtmlAudioElement),
     }
-    if let Some((track, audio)) = music {
-        apply_prefs(&audio, &prefs, true);
+
+    let action = with_engine(|engine| {
+        let before = std::mem::replace(&mut engine.prefs, prefs);
+        for audio in &engine.effects {
+            apply_prefs(audio, &prefs, false);
+        }
+        let Some((track, audio)) = &engine.music else {
+            return MusicAction::None;
+        };
+        apply_prefs(audio, &prefs, true);
         if prefs.music_on {
             if before.music_on != prefs.music_on || audio.paused() {
-                start(&audio, track.media, Kind::Music);
+                MusicAction::Start(track.media.clone(), audio.clone())
+            } else {
+                MusicAction::None
             }
         } else if before.music_on != prefs.music_on || !audio.paused() {
+            MusicAction::Pause(audio.clone())
+        } else {
+            MusicAction::None
+        }
+    });
+    match action {
+        MusicAction::None => {}
+        MusicAction::Start(media, audio) => start(&audio, media, Kind::Music),
+        MusicAction::Pause(audio) => {
             end_record(&audio, EndReason::Removed);
             if let Err(error) = audio.pause() {
                 note_error(format!("could not pause the music: {}", js_message(&error)));

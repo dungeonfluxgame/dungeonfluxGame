@@ -186,7 +186,7 @@ impl BubbleLayout {
     // TODO(DEV-12): a browser-target test that a bubble drawn again with the same content is
     // marked settled and a changed one is not.
     fn settle_repeats(&mut self, bubbles: &[Measured]) {
-        let mut shown = HashMap::new();
+        let mut shown = HashMap::with_capacity(bubbles.len());
         for bubble in bubbles {
             let classes = crate::dom::class_attribute(&bubble.element);
             let has = |wanted: &str| classes.split_whitespace().any(|class| class == wanted);
@@ -208,7 +208,7 @@ impl BubbleLayout {
     /// remembers who is outlined now.
     fn settle_outlines(&mut self, stage: &Element) -> Result<(), JsValue> {
         let found = stage.query_selector_all(OUTLINES)?;
-        let mut outlined = HashSet::new();
+        let mut outlined = HashSet::with_capacity(found.length() as usize);
         for index in 0..found.length() {
             let Some(element) = found
                 .item(index)
@@ -221,7 +221,12 @@ impl BubbleLayout {
             };
             if self.outlined.contains(&character) {
                 let classes = crate::dom::class_attribute(&element);
-                element.set_class_name(&format!("{classes} rp-settled"));
+                if !classes
+                    .split_whitespace()
+                    .any(|class| class == "rp-settled")
+                {
+                    element.set_class_name(&format!("{classes} rp-settled"));
+                }
             }
             outlined.insert(character);
         }
@@ -378,14 +383,23 @@ fn follow_side(frame: &Element, side: BubbleSide) -> Result<(), JsValue> {
         BubbleSide::RightOfFace => TailSide::Left,
     };
     let classes = crate::dom::class_attribute(&shape);
-    let kept: Vec<&str> = classes
-        .split_whitespace()
-        .filter(|class| !class.starts_with("kit-shape-tail-"))
-        .collect();
-    shape.set_attribute(
-        "class",
-        &format!("{} kit-shape-tail-{}", kept.join(" "), tail.key()),
-    )
+    let tail_class = tail.key();
+    let mut next =
+        String::with_capacity(classes.len() + "kit-shape-tail-".len() + tail_class.len() + 1);
+    for class in classes.split_whitespace() {
+        if !class.starts_with("kit-shape-tail-") {
+            if !next.is_empty() {
+                next.push(' ');
+            }
+            next.push_str(class);
+        }
+    }
+    if !next.is_empty() {
+        next.push(' ');
+    }
+    next.push_str("kit-shape-tail-");
+    next.push_str(tail_class);
+    shape.set_attribute("class", &next)
 }
 
 /// Keeps the clue board off the people and the lower third. The board, open or folded, fades out
@@ -578,16 +592,22 @@ fn set_class(element: &Element, name: &str, on: bool) -> Result<(), JsValue> {
     if current.split_whitespace().any(|class| class == name) == on {
         return Ok(());
     }
-    let kept: Vec<&str> = current
-        .split_whitespace()
-        .filter(|class| *class != name)
-        .collect();
-    let next = if on {
-        [kept, vec![name]].concat()
-    } else {
-        kept
-    };
-    element.set_attribute("class", &next.join(" "))
+    let mut next = String::with_capacity(current.len() + name.len() + 1);
+    for class in current.split_whitespace() {
+        if class != name {
+            if !next.is_empty() {
+                next.push(' ');
+            }
+            next.push_str(class);
+        }
+    }
+    if on {
+        if !next.is_empty() {
+            next.push(' ');
+        }
+        next.push_str(name);
+    }
+    element.set_attribute("class", &next)
 }
 
 /// The faces of every named character of `stage`'s bubble layer, on the stage.

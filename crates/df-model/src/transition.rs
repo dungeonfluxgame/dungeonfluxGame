@@ -50,11 +50,11 @@ pub enum TransitionError {
     Disposition,
 }
 
-fn pending_identity(
+fn pending_identity<'a>(
     source_checkpoint: &Checkpoint,
-    staged_checkpoint: &Checkpoint,
+    staged_checkpoint: &'a Checkpoint,
     operation_id: OperationId,
-) -> Result<Option<(ResolutionId, WindowId, PendingInput)>, TransitionError> {
+) -> Result<Option<(ResolutionId, WindowId, &'a PendingInput)>, TransitionError> {
     let previous = source_checkpoint.basis();
     let next = staged_checkpoint.basis();
     if previous.session != next.session
@@ -79,33 +79,33 @@ fn pending_identity(
         if pending.basis != next {
             return false;
         }
-        let new_resolution = !source_checkpoint
+        if decision.facts.contains(&pending.window.causal_fact) {
+            return true;
+        }
+        if let Some(previous) = source_checkpoint
             .state()
             .pending
             .iter()
-            .any(|previous| previous.id == pending.id)
-            && source_checkpoint
+            .find(|previous| previous.id == pending.id)
+        {
+            previous.continuation != pending.continuation
+                || previous.window != pending.window
+                || previous.next != pending.next
+                || previous.choices != pending.choices
+                || previous.draw_ordinals != pending.draw_ordinals
+                || previous.spent != pending.spent
+                || previous.rulings != pending.rulings
+        } else {
+            source_checkpoint
                 .state()
                 .facts
                 .iter()
-                .any(|fact| fact.id == pending.window.causal_fact);
-        if decision.facts.contains(&pending.window.causal_fact) || new_resolution {
-            return true;
+                .any(|fact| fact.id == pending.window.causal_fact)
         }
-        source_checkpoint.state().pending.iter().any(|previous| {
-            previous.id == pending.id
-                && (previous.continuation != pending.continuation
-                    || previous.window != pending.window
-                    || previous.next != pending.next
-                    || previous.choices != pending.choices
-                    || previous.draw_ordinals != pending.draw_ordinals
-                    || previous.spent != pending.spent
-                    || previous.rulings != pending.rulings)
-        })
     });
     let identity = matching
         .next()
-        .map(|pending| (pending.id, pending.window.id, pending.next.clone()));
+        .map(|pending| (pending.id, pending.window.id, &pending.next));
     if matching.next().is_some() {
         return Err(TransitionError::AmbiguousPending);
     }
@@ -124,15 +124,17 @@ impl<R> TransitionResult<R> {
         candidate: Checkpoint,
         operation: OperationId,
     ) -> Result<Self, TransitionError> {
-        match pending_identity(current, &candidate, operation)? {
-            Some((resolution, window, next)) => Ok(Self::Pending {
-                candidate,
-                resolution,
-                window,
-                next,
-            }),
-            None => Ok(Self::Accepted(candidate)),
-        }
+        let Some((resolution, window, next)) = pending_identity(current, &candidate, operation)?
+        else {
+            return Ok(Self::Accepted(candidate));
+        };
+        let next = next.clone();
+        Ok(Self::Pending {
+            candidate,
+            resolution,
+            window,
+            next,
+        })
     }
 
     /// The serialized owner rechecks even an engine-supplied variant before attempting commit.
@@ -156,7 +158,7 @@ impl<R> TransitionResult<R> {
                 next,
             } => {
                 if pending_identity(current, candidate, operation)?
-                    != Some((*resolution, *window, next.clone()))
+                    != Some((*resolution, *window, next))
                 {
                     Err(TransitionError::Disposition)
                 } else {

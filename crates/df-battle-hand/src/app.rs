@@ -57,6 +57,8 @@ struct App {
     level: Option<String>,
     hero: Option<String>,
     view: Option<HandView>,
+    /// Raw JSON of the last stream snapshot applied to `view`, used to skip redundant parses.
+    last_stream_json: Vec<u8>,
     selected: Option<[u16; 2]>,
     /// A claim, release or choice is on its way; taps wait for its answer.
     busy: bool,
@@ -102,6 +104,7 @@ pub fn start() -> Result<(), JsValue> {
         level: query.get("level").filter(|level| !level.is_empty()),
         hero: query.get("hero").filter(|hero| !hero.is_empty()),
         view: None,
+        last_stream_json: Vec::new(),
         selected: None,
         busy: false,
         note_serial: 0,
@@ -168,19 +171,32 @@ async fn watch_hand(app: Rc<RefCell<App>>) {
                 .max_encoding_message_size(BATTLE_RPC_MESSAGE_BYTES);
             if let Ok(response) = client
                 .watch_hand(WatchHandRequest {
-                    level: level_id.clone(),
+                    level: level_id,
                     actor_id: hero,
                 })
                 .await
             {
                 let mut stream = response.into_inner();
                 while let Ok(Some(event)) = stream.message().await {
+                    {
+                        let state = app.borrow();
+                        if state.busy {
+                            continue;
+                        }
+                        if state.drew_roll
+                            && state.view.is_some()
+                            && state.last_stream_json == event.hand_view_json
+                        {
+                            continue;
+                        }
+                    }
                     if let Ok(view) = serde_json::from_slice::<HandView>(&event.hand_view_json) {
                         let needs_reveal = {
                             let mut state = app.borrow_mut();
                             if state.busy {
                                 false
                             } else {
+                                state.last_stream_json = event.hand_view_json;
                                 state.show(view);
                                 !state.drew_roll
                             }
@@ -210,6 +226,7 @@ async fn refresh(app: &Rc<RefCell<App>>) {
             if app.busy {
                 return;
             }
+            app.last_stream_json.clear();
             app.show(view);
         }
         Err(error) => show_note(app, link_words(&error)),
@@ -331,8 +348,11 @@ impl App {
             _ => hero_list(&self.document, &view.heroes).map(|list| (None, list)),
         };
         let patched = drawn.and_then(|(head, main)| {
-            patch(&self.head, head.into_iter().map(Into::into).collect())?;
-            patch(&self.main, vec![main.into()])
+            match head {
+                Some(head) => patch(&self.head, &[head.into()])?,
+                None => patch(&self.head, &[])?,
+            }
+            patch(&self.main, &[main.into()])
         });
         if patched.is_err() {
             self.show_message("The page failed", "Reload the page.");
@@ -480,6 +500,7 @@ fn finish(app: &Rc<RefCell<App>>, reply: Result<HandReply, FetchError>) {
         Ok(HandReply::Done { view }) => {
             let mut state = app.borrow_mut();
             state.view = None;
+            state.last_stream_json.clear();
             state.show(*view);
         }
         Ok(HandReply::Rejected { error, .. }) => {

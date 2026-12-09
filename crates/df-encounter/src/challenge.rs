@@ -365,9 +365,11 @@ fn proposal_bytes<OwnerError>(
             )
         })
         .ok_or(EncounterError::Capacity)?;
+    let mut reference_bytes = 0_usize;
     for usage in request_references(request) {
-        add_reference_bytes(&mut input, usage.reference)?;
+        add_reference_bytes(&mut reference_bytes, usage.reference)?;
     }
+    add_bytes(&mut input, reference_bytes)?;
     for reference in request.inventory.content {
         add_content_bytes(&mut input, reference)?;
     }
@@ -413,9 +415,7 @@ fn proposal_bytes<OwnerError>(
             )
         })
         .ok_or(EncounterError::Capacity)?;
-    for usage in request_references(request) {
-        add_reference_bytes(&mut output, usage.reference)?;
-    }
+    add_bytes(&mut output, reference_bytes)?;
     Ok((input, output))
 }
 

@@ -14,10 +14,13 @@
 //! standard bones a rig lacks (their change is carried by the next bone down the chain).
 use crate::convention::Convention;
 use crate::error::RigError;
-use crate::math::{Mat4, Quat, Transform, Vec3};
+use crate::math::{Quat, Transform, Vec3};
 use crate::pose::StandardPose;
 use crate::rig::Rig;
 use crate::skeleton::{BONE_COUNT, StandardBone};
+
+/// Stack buffer capacity for per-frame node rotation evaluation before falling back to the heap.
+const STACK_NODES: usize = 128;
 
 /// A rig's profile (see the module).
 #[derive(Debug, Clone, PartialEq)]
@@ -60,11 +63,10 @@ impl RigProfile {
                 bones[node] = Some(bone);
             }
         }
-        let rest: Vec<Transform> = rig.rest.clone();
         let mut worlds = Vec::new();
-        rig.world_matrices(&rest, &mut worlds);
+        rig.world_matrices(&rig.rest, &mut worlds);
         let mut rotations = Vec::new();
-        rig.world_rotations(&rest, &mut rotations);
+        rig.world_rotations(&rig.rest, &mut rotations);
         let position = |node: usize| worlds[node].translation();
         let aligned = StandardBone::ALL.map(|bone| {
             let Some(node) = nodes[bone.index()] else {
@@ -115,7 +117,7 @@ impl RigProfile {
             hip_height_m: (hips_rest_position.y - ground).max(1e-3),
             bind: StandardPose::REST,
         };
-        profile.bind = profile.standard_pose(rig, &rest);
+        profile.bind = profile.standard_pose(rig, &rig.rest);
         Ok(profile)
     }
 
@@ -158,32 +160,52 @@ impl RigProfile {
         let turns = Self::world_turns(pose);
         out.clear();
         out.extend_from_slice(&rig.rest);
-        let mut rotations = vec![Quat::IDENTITY; rig.len()];
-        let mut matrices = vec![Mat4::IDENTITY; rig.len()];
+        let mut stack_rotations = [Quat::IDENTITY; STACK_NODES];
+        let mut heap_rotations;
+        let rotations: &mut [Quat] = if rig.len() <= STACK_NODES {
+            &mut stack_rotations[..rig.len()]
+        } else {
+            heap_rotations = vec![Quat::IDENTITY; rig.len()];
+            &mut heap_rotations
+        };
         let hips = self.nodes[StandardBone::Hips.index()];
         for &node in rig.order() {
             let parent = rig.parent(node);
             let parent_rotation = parent.map_or(Quat::IDENTITY, |parent| rotations[parent]);
-            let parent_matrix = parent.map_or(Mat4::IDENTITY, |parent| matrices[parent]);
             if let Some(bone) = self.bones[node] {
                 let world = turns[bone.index()] * self.aligned[bone.index()];
                 out[node].rotation = (parent_rotation.inverse() * world).normalized();
             }
             if Some(node) == hips {
                 let travelled = self.hips_rest_position + pose.hips_travel() * self.hip_height_m;
-                if let Some(inverse) = parent_matrix.inverse_affine() {
-                    out[node].translation = inverse.transform_point(travelled);
+                if let Some(mut ancestor) = parent {
+                    let mut parent_matrix = out[ancestor].matrix();
+                    while let Some(next) = rig.parent(ancestor) {
+                        parent_matrix = out[next].matrix() * parent_matrix;
+                        ancestor = next;
+                    }
+                    if let Some(inverse) = parent_matrix.inverse_affine() {
+                        out[node].translation = inverse.transform_point(travelled);
+                    }
+                } else {
+                    out[node].translation = travelled;
                 }
             }
             rotations[node] = parent_rotation * out[node].rotation;
-            matrices[node] = parent_matrix * out[node].matrix();
         }
     }
 
     /// The backwards retarget: `rig`'s pose `locals` (one per node) as a standard pose.
     pub fn standard_pose(&self, rig: &Rig, locals: &[Transform]) -> StandardPose {
-        let mut rotations = Vec::new();
-        rig.world_rotations(locals, &mut rotations);
+        let mut stack_rotations = [Quat::IDENTITY; STACK_NODES];
+        let mut heap_rotations;
+        let rotations: &mut [Quat] = if rig.len() <= STACK_NODES {
+            &mut stack_rotations[..rig.len()]
+        } else {
+            heap_rotations = vec![Quat::IDENTITY; rig.len()];
+            &mut heap_rotations
+        };
+        rig.write_world_rotations(locals, rotations);
         let mut turns = [Quat::IDENTITY; BONE_COUNT];
         let mut pose = StandardPose::REST;
         for bone in StandardBone::ALL {
@@ -197,10 +219,14 @@ impl RigProfile {
             pose.set_rotation(bone, (parent.inverse() * turns[bone.index()]).normalized());
         }
         if let Some(hips) = self.nodes[StandardBone::Hips.index()] {
-            let mut worlds = Vec::new();
-            rig.world_matrices(locals, &mut worlds);
+            let mut world = locals.get(hips).copied().unwrap_or(rig.rest[hips]).matrix();
+            let mut ancestor = rig.parent(hips);
+            while let Some(node) = ancestor {
+                world = locals.get(node).copied().unwrap_or(rig.rest[node]).matrix() * world;
+                ancestor = rig.parent(node);
+            }
             pose.set_hips_travel(
-                (worlds[hips].translation() - self.hips_rest_position) * (1.0 / self.hip_height_m),
+                (world.translation() - self.hips_rest_position) * (1.0 / self.hip_height_m),
             );
         }
         pose

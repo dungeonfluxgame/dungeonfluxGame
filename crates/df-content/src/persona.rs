@@ -304,10 +304,10 @@ pub struct PersonaId(String);
 /// of a persona id and of the ids of a persona's items.
 fn is_label(text: &str) -> bool {
     !text.is_empty()
-        && text.chars().count() <= MAXIMUM_ID_CHARS
+        && text.len() <= MAXIMUM_ID_CHARS
         && text
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 impl PersonaId {
@@ -332,7 +332,13 @@ impl TryFrom<String> for PersonaId {
     type Error = PersonaError;
 
     fn try_from(text: String) -> Result<Self, Self::Error> {
-        Self::new(&text)
+        if is_label(&text) {
+            Ok(Self(text))
+        } else {
+            Err(PersonaError::InvalidId {
+                id: text.chars().take(MAXIMUM_ID_CHARS + 1).collect(),
+            })
+        }
     }
 }
 
@@ -557,7 +563,14 @@ fn check_text(
     if required && text.trim().is_empty() {
         return Err(PersonaError::Blank { field });
     }
-    let characters = text.chars().count();
+    let mut characters = 0_usize;
+    let mut has_control = false;
+    for character in text.chars() {
+        characters += 1;
+        if character.is_control() && !matches!(character, '\n' | '\t') {
+            has_control = true;
+        }
+    }
     if characters > maximum {
         return Err(PersonaError::TooLong {
             field,
@@ -565,10 +578,7 @@ fn check_text(
             maximum,
         });
     }
-    if text
-        .chars()
-        .any(|character| character.is_control() && !matches!(character, '\n' | '\t'))
-    {
+    if has_control {
         return Err(PersonaError::ControlCharacter { field });
     }
     Ok(())
@@ -582,10 +592,7 @@ fn check_line(
     maximum: usize,
     required: bool,
 ) -> Result<(), PersonaError> {
-    if text
-        .chars()
-        .any(|character| matches!(character, '\n' | '\t'))
-    {
+    if text.bytes().any(|byte| matches!(byte, b'\n' | b'\t')) {
         return Err(PersonaError::ControlCharacter { field });
     }
     check_text(field, text, maximum, required)
@@ -611,7 +618,7 @@ fn check_list(field: PersonaField, entries: &[String]) -> Result<(), PersonaErro
 impl Persona {
     /// The persona `draft` describes, when every part of it is valid.
     pub fn new(draft: PersonaDraft) -> Result<Self, PersonaError> {
-        let id = PersonaId::new(&draft.id)?;
+        let id = PersonaId::try_from(draft.id)?;
         check_line(
             PersonaField::DisplayName,
             &draft.display_name,
@@ -646,17 +653,12 @@ impl Persona {
         draft.voice.check()?;
         voice::check_pack_ids(&draft.voice_packs)?;
         check_list(PersonaField::Expertise, &draft.expertise)?;
-        policy::check(
+        let known_behaviors = policy::check(
             &draft.secrets,
             &draft.behaviors,
             draft.default_behavior.as_deref(),
             &draft.triggers,
         )?;
-        let known_behaviors = draft
-            .behaviors
-            .iter()
-            .map(|behavior| behavior.id.as_str())
-            .collect();
         emotion_logic::check_emotional(
             &draft.temperament,
             &draft.emotional_triggers,

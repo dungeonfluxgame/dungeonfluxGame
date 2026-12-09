@@ -191,6 +191,9 @@ impl StandardClip {
         let position = time_s / self.frame_s;
         let before = (position.floor() as usize).min(last);
         let after = (before + 1).min(last);
+        if before == after {
+            return self.frames[before].clone();
+        }
         self.frames[before].blend(&self.frames[after], position - before as f32)
     }
 }
@@ -213,7 +216,7 @@ fn foot_contacts(profile: &RigProfile, worlds: &[Mat4]) -> [Option<Vec3>; 2] {
 /// The planted (lower) foot's mean backward speed over `contacts`, one per frame `frame_s`
 /// apart, in the rig's metres a second; `None` with fewer than two frames.
 fn planted_speed(contacts: &[[Option<Vec3>; 2]], frame_s: f32) -> Option<f32> {
-    let speeds: Vec<f32> = contacts
+    let (sum, count) = contacts
         .windows(2)
         .filter_map(|pair| {
             let planted = match pair[0] {
@@ -225,6 +228,8 @@ fn planted_speed(contacts: &[[Option<Vec3>; 2]], frame_s: f32) -> Option<f32> {
             let (now, next) = (pair[0][planted]?, pair[1][planted]?);
             Some((now.z - next.z) / frame_s)
         })
-        .collect();
-    (!speeds.is_empty()).then(|| speeds.iter().sum::<f32>() / speeds.len() as f32)
+        .fold((0.0_f32, 0_usize), |(sum, count), speed| {
+            (sum + speed, count + 1)
+        });
+    (count > 0).then(|| sum / count as f32)
 }

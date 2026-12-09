@@ -10,6 +10,7 @@
 //! (`carry_over`): only a note that is new fades in.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Document, Element};
@@ -83,7 +84,8 @@ fn observe(key: Option<String>) -> (Option<Phase>, u64) {
 pub fn board(document: &Document, scene: &TvScene) -> Result<Option<Element>, JsValue> {
     // The lobby shows no board: the last run's clues stay out of it.
     let clues = scene.clues.as_ref().filter(|_| scene.lobby.is_none());
-    let (phase, open_for_ms) = observe(clues.map(ClueBoard::board_identity));
+    let identity = clues.map(ClueBoard::board_identity);
+    let (phase, open_for_ms) = observe(identity.clone());
     let (Some(clues), Some(phase)) = (clues, phase) else {
         return Ok(None);
     };
@@ -106,7 +108,9 @@ pub fn board(document: &Document, scene: &TvScene) -> Result<Option<Element>, Js
         },
     )?;
     layer.set_attribute("aria-label", "Clues found")?;
-    layer.set_attribute("data-board", &clues.board_identity())?;
+    if let Some(identity) = &identity {
+        layer.set_attribute("data-board", identity)?;
+    }
     if phase == Phase::Open {
         // The hold is a CSS animation whose end shuts the board (`on_animation_end`); a redraw
         // carries on from where it was instead of starting it again.
@@ -218,34 +222,35 @@ pub fn carry_over(slot: &Element, built: Option<Element>) -> Result<Option<Eleme
         )?;
     }
     let shown = slot.query_selector_all(".kit-note")?;
+    if shown.length() == 0 {
+        return Ok(built);
+    }
+    let mut shown_ids = HashSet::with_capacity(shown.length() as usize);
     for index in 0..shown.length() {
-        let Some(id) = shown
+        if let Some(id) = shown
             .item(index)
             .and_then(|node| node.dyn_into::<Element>().ok())
             .and_then(|old| old.get_attribute("data-clue-id"))
-        else {
-            continue;
-        };
-        if let Some(new) = find_note(root, &id)? {
-            new.set_attribute(
-                "class",
-                &format!("{} clue-settled", crate::dom::class_attribute(&new)),
-            )?;
+        {
+            shown_ids.insert(id);
         }
     }
-    Ok(built)
-}
-
-fn find_note(root: &Element, id: &str) -> Result<Option<Element>, JsValue> {
+    if shown_ids.is_empty() {
+        return Ok(built);
+    }
     let notes = root.query_selector_all(".kit-note")?;
     for index in 0..notes.length() {
         if let Some(note) = notes
             .item(index)
             .and_then(|node| node.dyn_into::<Element>().ok())
-            && note.get_attribute("data-clue-id").as_deref() == Some(id)
+            && let Some(id) = note.get_attribute("data-clue-id")
+            && shown_ids.contains(&id)
         {
-            return Ok(Some(note));
+            note.set_attribute(
+                "class",
+                &format!("{} clue-settled", crate::dom::class_attribute(&note)),
+            )?;
         }
     }
-    Ok(None)
+    Ok(built)
 }

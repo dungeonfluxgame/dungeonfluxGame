@@ -27,10 +27,12 @@ impl Vec3 {
         [self.x, self.y, self.z]
     }
 
+    #[inline]
     pub fn dot(self, other: Self) -> f32 {
         self.x * other.x + self.y * other.y + self.z * other.z
     }
 
+    #[inline]
     pub fn cross(self, other: Self) -> Self {
         Self::new(
             self.y * other.z - self.z * other.y,
@@ -39,21 +41,25 @@ impl Vec3 {
         )
     }
 
+    #[inline]
     pub fn length(self) -> f32 {
         self.dot(self).sqrt()
     }
 
     /// This direction at unit length; `None` for a zero vector.
+    #[inline]
     pub fn normalized(self) -> Option<Self> {
         let length = self.length();
         (length > 1e-8).then(|| self * (1.0 / length))
     }
 
     /// Each component times the other's.
+    #[inline]
     pub fn scaled(self, other: Self) -> Self {
         Self::new(self.x * other.x, self.y * other.y, self.z * other.z)
     }
 
+    #[inline]
     pub fn lerp(self, other: Self, share: f32) -> Self {
         self + (other - self) * share
     }
@@ -61,6 +67,8 @@ impl Vec3 {
 
 impl Add for Vec3 {
     type Output = Self;
+
+    #[inline]
     fn add(self, other: Self) -> Self {
         Self::new(self.x + other.x, self.y + other.y, self.z + other.z)
     }
@@ -68,6 +76,8 @@ impl Add for Vec3 {
 
 impl Sub for Vec3 {
     type Output = Self;
+
+    #[inline]
     fn sub(self, other: Self) -> Self {
         Self::new(self.x - other.x, self.y - other.y, self.z - other.z)
     }
@@ -75,6 +85,8 @@ impl Sub for Vec3 {
 
 impl Mul<f32> for Vec3 {
     type Output = Self;
+
+    #[inline]
     fn mul(self, factor: f32) -> Self {
         Self::new(self.x * factor, self.y * factor, self.z * factor)
     }
@@ -82,6 +94,8 @@ impl Mul<f32> for Vec3 {
 
 impl Neg for Vec3 {
     type Output = Self;
+
+    #[inline]
     fn neg(self) -> Self {
         self * -1.0
     }
@@ -164,10 +178,12 @@ impl Quat {
         .normalized()
     }
 
+    #[inline]
     pub fn dot(self, other: Self) -> f32 {
         self.x * other.x + self.y * other.y + self.z * other.z + self.w * other.w
     }
 
+    #[inline]
     pub fn normalized(self) -> Self {
         let length = self.dot(self).sqrt();
         if length <= 1e-12 {
@@ -183,6 +199,7 @@ impl Quat {
     }
 
     /// The opposite turn (the conjugate of a unit quaternion).
+    #[inline]
     pub fn inverse(self) -> Self {
         Self {
             x: -self.x,
@@ -192,6 +209,7 @@ impl Quat {
         }
     }
 
+    #[inline]
     pub fn rotate(self, vector: Vec3) -> Vec3 {
         let axis = Vec3::new(self.x, self.y, self.z);
         let twice = axis.cross(vector) * 2.0;
@@ -199,6 +217,7 @@ impl Quat {
     }
 
     /// The turn `share` of the way from `self` to `other`, along the shorter arc.
+    #[inline]
     pub fn slerp(self, other: Self, share: f32) -> Self {
         let mut cosine = self.dot(other);
         let other = if cosine < 0.0 {
@@ -216,10 +235,10 @@ impl Quat {
             (1.0 - share, share)
         } else {
             let angle = cosine.acos();
-            let sin = angle.sin();
+            let inv_sin = 1.0 / angle.sin();
             (
-                ((1.0 - share) * angle).sin() / sin,
-                (share * angle).sin() / sin,
+                ((1.0 - share) * angle).sin() * inv_sin,
+                (share * angle).sin() * inv_sin,
             )
         };
         Self {
@@ -239,6 +258,8 @@ impl Quat {
 
 impl Mul for Quat {
     type Output = Self;
+
+    #[inline]
     fn mul(self, other: Self) -> Self {
         Self {
             x: self.w * other.x + self.x * other.w + self.y * other.z - self.z * other.y,
@@ -270,6 +291,7 @@ impl Transform {
         scale: Vec3::ONE,
     };
 
+    #[inline]
     pub fn matrix(&self) -> Mat4 {
         let Quat { x, y, z, w } = self.rotation;
         let Vec3 {
@@ -278,18 +300,30 @@ impl Transform {
             z: sz,
         } = self.scale;
         let t = self.translation;
+        let x2 = x + x;
+        let y2 = y + y;
+        let z2 = z + z;
+        let xx = x * x2;
+        let xy = x * y2;
+        let xz = x * z2;
+        let yy = y * y2;
+        let yz = y * z2;
+        let zz = z * z2;
+        let wx = w * x2;
+        let wy = w * y2;
+        let wz = w * z2;
         Mat4([
-            (1.0 - 2.0 * (y * y + z * z)) * sx,
-            2.0 * (x * y + z * w) * sx,
-            2.0 * (x * z - y * w) * sx,
+            (1.0 - (yy + zz)) * sx,
+            (xy + wz) * sx,
+            (xz - wy) * sx,
             0.0,
-            2.0 * (x * y - z * w) * sy,
-            (1.0 - 2.0 * (x * x + z * z)) * sy,
-            2.0 * (y * z + x * w) * sy,
+            (xy - wz) * sy,
+            (1.0 - (xx + zz)) * sy,
+            (yz + wx) * sy,
             0.0,
-            2.0 * (x * z + y * w) * sz,
-            2.0 * (y * z - x * w) * sz,
-            (1.0 - 2.0 * (x * x + y * y)) * sz,
+            (xz + wy) * sz,
+            (yz - wx) * sz,
+            (1.0 - (xx + yy)) * sz,
             0.0,
             t.x,
             t.y,
@@ -308,10 +342,12 @@ impl Mat4 {
         1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
     ]);
 
+    #[inline]
     fn at(&self, row: usize, column: usize) -> f32 {
         self.0[column * 4 + row]
     }
 
+    #[inline]
     pub fn transform_point(&self, point: Vec3) -> Vec3 {
         Vec3::new(
             self.at(0, 0) * point.x
@@ -330,6 +366,7 @@ impl Mat4 {
     }
 
     /// Where the matrix moves the origin.
+    #[inline]
     pub fn translation(&self) -> Vec3 {
         Vec3::new(self.0[12], self.0[13], self.0[14])
     }
@@ -372,10 +409,23 @@ impl Mat4 {
 
 impl Mul for Mat4 {
     type Output = Self;
+
+    #[inline]
     fn mul(self, other: Self) -> Self {
-        Self(std::array::from_fn(|index| {
-            let (column, row) = (index / 4, index % 4);
-            (0..4).map(|k| self.at(row, k) * other.at(k, column)).sum()
-        }))
+        let a = &self.0;
+        let b = &other.0;
+        let mut out = [0.0f32; 16];
+        for col in 0..4 {
+            let c = col * 4;
+            let b0 = b[c];
+            let b1 = b[c + 1];
+            let b2 = b[c + 2];
+            let b3 = b[c + 3];
+            out[c] = a[0] * b0 + a[4] * b1 + a[8] * b2 + a[12] * b3;
+            out[c + 1] = a[1] * b0 + a[5] * b1 + a[9] * b2 + a[13] * b3;
+            out[c + 2] = a[2] * b0 + a[6] * b1 + a[10] * b2 + a[14] * b3;
+            out[c + 3] = a[3] * b0 + a[7] * b1 + a[11] * b2 + a[15] * b3;
+        }
+        Self(out)
     }
 }

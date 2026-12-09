@@ -13,7 +13,7 @@
 //!
 //! Like [`super::backfill`] this does no I/O.
 
-use std::fmt;
+use std::fmt::{self, Write as _};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -148,37 +148,27 @@ pub fn parse_privacy(answer: &Value) -> Result<PrivacyVerdict, PrivacyError> {
 
 /// The private side of `persona` as text, one labelled line per entry.
 pub fn private_side(persona: &Persona) -> String {
-    let strings = |entries: &[String]| entries.iter().map(String::clone).collect::<Vec<_>>();
-    let lists = [
-        (
-            PersonaField::Secrets,
-            persona
-                .private_secrets()
-                .iter()
-                .map(|secret| secret.text.clone())
-                .collect(),
-        ),
-        (PersonaField::Fears, strings(persona.private_fears())),
-        (PersonaField::Goals, strings(persona.private_goals())),
-        (PersonaField::Needs, strings(persona.private_needs())),
-        (
-            PersonaField::Motivations,
-            strings(persona.private_motivations()),
-        ),
-    ];
-    let mut lines = vec![format!(
+    let mut out = format!(
         "{}: {}",
         PersonaField::PrivateBackstory.key(),
         persona.private_backstory()
-    )];
-    for (field, entries) in lists {
-        lines.extend(
-            entries
-                .into_iter()
-                .map(|entry| format!("{}: {entry}", field.key())),
-        );
+    );
+    let secret_key = PersonaField::Secrets.key();
+    for secret in persona.private_secrets() {
+        let _ = write!(out, "\n{secret_key}: {}", secret.text);
     }
-    lines.join("\n")
+    for (field, entries) in [
+        (PersonaField::Fears, persona.private_fears()),
+        (PersonaField::Goals, persona.private_goals()),
+        (PersonaField::Needs, persona.private_needs()),
+        (PersonaField::Motivations, persona.private_motivations()),
+    ] {
+        let key = field.key();
+        for entry in entries {
+            let _ = write!(out, "\n{key}: {entry}");
+        }
+    }
+    out
 }
 
 /// The texts `edits` add to a public field (an appended backstory or a personality entry): what
@@ -243,19 +233,29 @@ pub fn split_leak_report(answer: &Value) -> Result<(Value, LeakReport), PrivacyE
     let Value::Object(object) = answer else {
         return Err(malformed("the answer is not an object"));
     };
-    let mut rest: Map<String, Value> = object.clone();
-    let leaks = match rest.remove(LEAK_FLAG) {
-        Some(Value::Bool(leaks)) => leaks,
-        _ => return Err(malformed("leaks_private_side is missing or not a boolean")),
+    let Some(Value::Bool(leaks)) = object.get(LEAK_FLAG) else {
+        return Err(malformed("leaks_private_side is missing or not a boolean"));
     };
-    let excerpt = match rest.remove(LEAK_EXCERPT) {
+    let excerpt = match object.get(LEAK_EXCERPT) {
         Some(Value::Null) => None,
-        Some(Value::String(text)) => Some(text),
+        Some(Value::String(text)) => Some(text.clone()),
         _ => {
             return Err(malformed(
                 "leaked_excerpt is missing or neither text nor null",
             ));
         }
     };
-    Ok((Value::Object(rest), LeakReport { leaks, excerpt }))
+    let mut rest = Map::with_capacity(object.len().saturating_sub(2));
+    for (key, value) in object {
+        if key != LEAK_FLAG && key != LEAK_EXCERPT {
+            rest.insert(key.clone(), value.clone());
+        }
+    }
+    Ok((
+        Value::Object(rest),
+        LeakReport {
+            leaks: *leaks,
+            excerpt,
+        },
+    ))
 }

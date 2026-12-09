@@ -114,14 +114,17 @@ impl WorkBudget {
     }
 }
 
-fn find_reachable_nodes(
+fn mark_reachable_nodes(
     edges: &[Vec<usize>],
     start: usize,
     budget: &mut WorkBudget,
-) -> Result<Vec<bool>, GraphLimit> {
+    reachable: &mut [bool],
+    pending_indices: &mut Vec<usize>,
+) -> Result<(), GraphLimit> {
     budget.charge(edges.len())?;
-    let mut reachable = vec![false; edges.len()];
-    let mut pending_indices = vec![start];
+    reachable.fill(false);
+    pending_indices.clear();
+    pending_indices.push(start);
     // Indices are created internally from the validated, enumerated beat map.
     reachable[start] = true;
     while let Some(current) = pending_indices.pop() {
@@ -134,7 +137,7 @@ fn find_reachable_nodes(
             }
         }
     }
-    Ok(reachable)
+    Ok(())
 }
 
 fn find_cycle(
@@ -250,8 +253,16 @@ pub fn validate_graph<BeatId: Ord + Clone, FactId: Ord + Clone, AlternativeId: O
             to: graph.beats[to].id.clone(),
         });
     }
-    let reachable_from_start =
-        find_reachable_nodes(&edges, start, &mut budget).map_err(GraphError::LimitExceeded)?;
+    let mut reachable_from_start = vec![false; edges.len()];
+    let mut pending_indices = Vec::new();
+    mark_reachable_nodes(
+        &edges,
+        start,
+        &mut budget,
+        &mut reachable_from_start,
+        &mut pending_indices,
+    )
+    .map_err(GraphError::LimitExceeded)?;
     let mut has_reachable_exit = false;
     for (index, beat) in graph.beats.iter().enumerate() {
         budget.charge(1).map_err(GraphError::LimitExceeded)?;
@@ -260,6 +271,11 @@ pub fn validate_graph<BeatId: Ord + Clone, FactId: Ord + Clone, AlternativeId: O
     if !has_reachable_exit {
         return Err(GraphError::NoReachableExit);
     }
+    let mut reachable_scratch = if graph.alternatives.is_empty() {
+        Vec::new()
+    } else {
+        vec![false; edges.len()]
+    };
     for alternative in graph.alternatives {
         budget.charge(1).map_err(GraphError::LimitExceeded)?;
         if let Some(fact) = alternative.disclosure_fact
@@ -296,9 +312,15 @@ pub fn validate_graph<BeatId: Ord + Clone, FactId: Ord + Clone, AlternativeId: O
                 owner: alternative.owner.clone(),
             });
         }
-        if !find_reachable_nodes(&edges, owner, &mut budget).map_err(GraphError::LimitExceeded)?
-            [entry]
-        {
+        mark_reachable_nodes(
+            &edges,
+            owner,
+            &mut budget,
+            &mut reachable_scratch,
+            &mut pending_indices,
+        )
+        .map_err(GraphError::LimitExceeded)?;
+        if !reachable_scratch[entry] {
             return Err(GraphError::UnreachableAlternativeEntry {
                 alternative: alternative.id.clone(),
                 owner: alternative.owner.clone(),
@@ -311,9 +333,15 @@ pub fn validate_graph<BeatId: Ord + Clone, FactId: Ord + Clone, AlternativeId: O
                 exit: alternative.exit.clone(),
             });
         }
-        if !find_reachable_nodes(&edges, entry, &mut budget).map_err(GraphError::LimitExceeded)?
-            [exit]
-        {
+        mark_reachable_nodes(
+            &edges,
+            entry,
+            &mut budget,
+            &mut reachable_scratch,
+            &mut pending_indices,
+        )
+        .map_err(GraphError::LimitExceeded)?;
+        if !reachable_scratch[exit] {
             return Err(GraphError::UnreachableAlternativeExit {
                 alternative: alternative.id.clone(),
                 entry: alternative.entry.clone(),

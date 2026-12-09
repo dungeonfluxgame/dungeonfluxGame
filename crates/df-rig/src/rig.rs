@@ -239,7 +239,6 @@ impl Rig {
 
     /// Each node's world matrix for `locals` (one per node), into `out`.
     pub fn world_matrices(&self, locals: &[Transform], out: &mut Vec<Mat4>) {
-        out.clear();
         out.resize(self.len(), Mat4::IDENTITY);
         for &node in &self.order {
             let local = locals
@@ -256,8 +255,12 @@ impl Rig {
 
     /// Each node's world rotation for `locals` (scale ignored), into `out`.
     pub fn world_rotations(&self, locals: &[Transform], out: &mut Vec<Quat>) {
-        out.clear();
         out.resize(self.len(), Quat::IDENTITY);
+        self.write_world_rotations(locals, out);
+    }
+
+    /// Writes each node's world rotation into a pre-sized slice of length `self.len()`.
+    pub(crate) fn write_world_rotations(&self, locals: &[Transform], out: &mut [Quat]) {
         for &node in &self.order {
             let local = locals
                 .get(node)
@@ -538,13 +541,25 @@ impl RigClip {
             let local = &mut out[track.node];
             match &track.values {
                 TrackValues::Rotation(values) => {
-                    local.rotation = values[before].slerp(values[after], share);
+                    local.rotation = if before == after {
+                        values[before]
+                    } else {
+                        values[before].slerp(values[after], share)
+                    };
                 }
                 TrackValues::Translation(values) => {
-                    local.translation = values[before].lerp(values[after], share);
+                    local.translation = if before == after {
+                        values[before]
+                    } else {
+                        values[before].lerp(values[after], share)
+                    };
                 }
                 TrackValues::Scale(values) => {
-                    local.scale = values[before].lerp(values[after], share);
+                    local.scale = if before == after {
+                        values[before]
+                    } else {
+                        values[before].lerp(values[after], share)
+                    };
                 }
             }
         }
