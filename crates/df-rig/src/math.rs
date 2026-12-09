@@ -1,0 +1,381 @@
+//! The vector, rotation and matrix arithmetic of rigs, in our own types: metres, y up, a figure
+//! facing +Z with its left at +X. Matrices are column-major, as glTF and WGSL keep them.
+use std::ops::{Add, Mul, Neg, Sub};
+
+/// A point or direction in metres.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Vec3 {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}
+
+impl Vec3 {
+    pub const ZERO: Self = Self::new(0.0, 0.0, 0.0);
+    pub const ONE: Self = Self::new(1.0, 1.0, 1.0);
+    pub const UP: Self = Self::new(0.0, 1.0, 0.0);
+
+    pub const fn new(x: f32, y: f32, z: f32) -> Self {
+        Self { x, y, z }
+    }
+
+    pub fn from_array(values: [f32; 3]) -> Self {
+        Self::new(values[0], values[1], values[2])
+    }
+
+    pub fn to_array(self) -> [f32; 3] {
+        [self.x, self.y, self.z]
+    }
+
+    pub fn dot(self, other: Self) -> f32 {
+        self.x * other.x + self.y * other.y + self.z * other.z
+    }
+
+    pub fn cross(self, other: Self) -> Self {
+        Self::new(
+            self.y * other.z - self.z * other.y,
+            self.z * other.x - self.x * other.z,
+            self.x * other.y - self.y * other.x,
+        )
+    }
+
+    pub fn length(self) -> f32 {
+        self.dot(self).sqrt()
+    }
+
+    /// This direction at unit length; `None` for a zero vector.
+    pub fn normalized(self) -> Option<Self> {
+        let length = self.length();
+        (length > 1e-8).then(|| self * (1.0 / length))
+    }
+
+    /// Each component times the other's.
+    pub fn scaled(self, other: Self) -> Self {
+        Self::new(self.x * other.x, self.y * other.y, self.z * other.z)
+    }
+
+    pub fn lerp(self, other: Self, share: f32) -> Self {
+        self + (other - self) * share
+    }
+}
+
+impl Add for Vec3 {
+    type Output = Self;
+    fn add(self, other: Self) -> Self {
+        Self::new(self.x + other.x, self.y + other.y, self.z + other.z)
+    }
+}
+
+impl Sub for Vec3 {
+    type Output = Self;
+    fn sub(self, other: Self) -> Self {
+        Self::new(self.x - other.x, self.y - other.y, self.z - other.z)
+    }
+}
+
+impl Mul<f32> for Vec3 {
+    type Output = Self;
+    fn mul(self, factor: f32) -> Self {
+        Self::new(self.x * factor, self.y * factor, self.z * factor)
+    }
+}
+
+impl Neg for Vec3 {
+    type Output = Self;
+    fn neg(self) -> Self {
+        self * -1.0
+    }
+}
+
+/// A rotation as a unit quaternion (x, y, z, w); `a * b` turns by `b`, then by `a`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Quat {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub w: f32,
+}
+
+impl Default for Quat {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+impl Quat {
+    pub const IDENTITY: Self = Self {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+        w: 1.0,
+    };
+
+    /// From glTF's (x, y, z, w), normalised; a zero quaternion reads as no turn.
+    pub fn from_array(values: [f32; 4]) -> Self {
+        Self {
+            x: values[0],
+            y: values[1],
+            z: values[2],
+            w: values[3],
+        }
+        .normalized()
+    }
+
+    pub fn to_array(self) -> [f32; 4] {
+        [self.x, self.y, self.z, self.w]
+    }
+
+    /// A turn of `radians` about `axis` (right-handed).
+    pub fn from_axis_angle(axis: Vec3, radians: f32) -> Self {
+        let Some(axis) = axis.normalized() else {
+            return Self::IDENTITY;
+        };
+        let (sin, cos) = (radians * 0.5).sin_cos();
+        Self {
+            x: axis.x * sin,
+            y: axis.y * sin,
+            z: axis.z * sin,
+            w: cos,
+        }
+    }
+
+    /// The shortest turn taking unit direction `from` onto unit direction `to`.
+    pub fn from_to(from: Vec3, to: Vec3) -> Self {
+        let (Some(from), Some(to)) = (from.normalized(), to.normalized()) else {
+            return Self::IDENTITY;
+        };
+        let cosine = from.dot(to);
+        if cosine < -0.999_999 {
+            // Opposite directions: half a turn about any axis square to `from`.
+            let axis = from
+                .cross(Vec3::new(1.0, 0.0, 0.0))
+                .normalized()
+                .or_else(|| from.cross(Vec3::new(0.0, 0.0, 1.0)).normalized())
+                .unwrap_or(Vec3::UP);
+            return Self::from_axis_angle(axis, std::f32::consts::PI);
+        }
+        let axis = from.cross(to);
+        Self {
+            x: axis.x,
+            y: axis.y,
+            z: axis.z,
+            w: 1.0 + cosine,
+        }
+        .normalized()
+    }
+
+    pub fn dot(self, other: Self) -> f32 {
+        self.x * other.x + self.y * other.y + self.z * other.z + self.w * other.w
+    }
+
+    pub fn normalized(self) -> Self {
+        let length = self.dot(self).sqrt();
+        if length <= 1e-12 {
+            return Self::IDENTITY;
+        }
+        let inverse = 1.0 / length;
+        Self {
+            x: self.x * inverse,
+            y: self.y * inverse,
+            z: self.z * inverse,
+            w: self.w * inverse,
+        }
+    }
+
+    /// The opposite turn (the conjugate of a unit quaternion).
+    pub fn inverse(self) -> Self {
+        Self {
+            x: -self.x,
+            y: -self.y,
+            z: -self.z,
+            w: self.w,
+        }
+    }
+
+    pub fn rotate(self, vector: Vec3) -> Vec3 {
+        let axis = Vec3::new(self.x, self.y, self.z);
+        let twice = axis.cross(vector) * 2.0;
+        vector + twice * self.w + axis.cross(twice)
+    }
+
+    /// The turn `share` of the way from `self` to `other`, along the shorter arc.
+    pub fn slerp(self, other: Self, share: f32) -> Self {
+        let mut cosine = self.dot(other);
+        let other = if cosine < 0.0 {
+            cosine = -cosine;
+            Self {
+                x: -other.x,
+                y: -other.y,
+                z: -other.z,
+                w: -other.w,
+            }
+        } else {
+            other
+        };
+        let (from_weight, to_weight) = if cosine > 0.9995 {
+            (1.0 - share, share)
+        } else {
+            let angle = cosine.acos();
+            let sin = angle.sin();
+            (
+                ((1.0 - share) * angle).sin() / sin,
+                (share * angle).sin() / sin,
+            )
+        };
+        Self {
+            x: self.x * from_weight + other.x * to_weight,
+            y: self.y * from_weight + other.y * to_weight,
+            z: self.z * from_weight + other.z * to_weight,
+            w: self.w * from_weight + other.w * to_weight,
+        }
+        .normalized()
+    }
+
+    /// The angle between two rotations, in radians (0 to pi), whichever sign each is written in.
+    pub fn angle_to(self, other: Self) -> f32 {
+        2.0 * self.dot(other).abs().min(1.0).acos()
+    }
+}
+
+impl Mul for Quat {
+    type Output = Self;
+    fn mul(self, other: Self) -> Self {
+        Self {
+            x: self.w * other.x + self.x * other.w + self.y * other.z - self.z * other.y,
+            y: self.w * other.y - self.x * other.z + self.y * other.w + self.z * other.x,
+            z: self.w * other.z + self.x * other.y - self.y * other.x + self.z * other.w,
+            w: self.w * other.w - self.x * other.x - self.y * other.y - self.z * other.z,
+        }
+    }
+}
+
+/// A node's place relative to its parent: scaled, then turned, then moved.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Transform {
+    pub translation: Vec3,
+    pub rotation: Quat,
+    pub scale: Vec3,
+}
+
+impl Default for Transform {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+impl Transform {
+    pub const IDENTITY: Self = Self {
+        translation: Vec3::ZERO,
+        rotation: Quat::IDENTITY,
+        scale: Vec3::ONE,
+    };
+
+    pub fn matrix(&self) -> Mat4 {
+        let Quat { x, y, z, w } = self.rotation;
+        let Vec3 {
+            x: sx,
+            y: sy,
+            z: sz,
+        } = self.scale;
+        let t = self.translation;
+        Mat4([
+            (1.0 - 2.0 * (y * y + z * z)) * sx,
+            2.0 * (x * y + z * w) * sx,
+            2.0 * (x * z - y * w) * sx,
+            0.0,
+            2.0 * (x * y - z * w) * sy,
+            (1.0 - 2.0 * (x * x + z * z)) * sy,
+            2.0 * (y * z + x * w) * sy,
+            0.0,
+            2.0 * (x * z + y * w) * sz,
+            2.0 * (y * z - x * w) * sz,
+            (1.0 - 2.0 * (x * x + y * y)) * sz,
+            0.0,
+            t.x,
+            t.y,
+            t.z,
+            1.0,
+        ])
+    }
+}
+
+/// A 4x4 matrix, column-major.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Mat4(pub [f32; 16]);
+
+impl Mat4 {
+    pub const IDENTITY: Self = Self([
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ]);
+
+    fn at(&self, row: usize, column: usize) -> f32 {
+        self.0[column * 4 + row]
+    }
+
+    pub fn transform_point(&self, point: Vec3) -> Vec3 {
+        Vec3::new(
+            self.at(0, 0) * point.x
+                + self.at(0, 1) * point.y
+                + self.at(0, 2) * point.z
+                + self.at(0, 3),
+            self.at(1, 0) * point.x
+                + self.at(1, 1) * point.y
+                + self.at(1, 2) * point.z
+                + self.at(1, 3),
+            self.at(2, 0) * point.x
+                + self.at(2, 1) * point.y
+                + self.at(2, 2) * point.z
+                + self.at(2, 3),
+        )
+    }
+
+    /// Where the matrix moves the origin.
+    pub fn translation(&self) -> Vec3 {
+        Vec3::new(self.0[12], self.0[13], self.0[14])
+    }
+
+    /// The inverse of an affine matrix (its last row 0, 0, 0, 1); `None` when it flattens space.
+    pub fn inverse_affine(&self) -> Option<Self> {
+        let m = |row: usize, column: usize| self.at(row, column);
+        let cofactor = [
+            m(1, 1) * m(2, 2) - m(1, 2) * m(2, 1),
+            m(0, 2) * m(2, 1) - m(0, 1) * m(2, 2),
+            m(0, 1) * m(1, 2) - m(0, 2) * m(1, 1),
+            m(1, 2) * m(2, 0) - m(1, 0) * m(2, 2),
+            m(0, 0) * m(2, 2) - m(0, 2) * m(2, 0),
+            m(0, 2) * m(1, 0) - m(0, 0) * m(1, 2),
+            m(1, 0) * m(2, 1) - m(1, 1) * m(2, 0),
+            m(0, 1) * m(2, 0) - m(0, 0) * m(2, 1),
+            m(0, 0) * m(1, 1) - m(0, 1) * m(1, 0),
+        ];
+        let determinant = m(0, 0) * cofactor[0] + m(0, 1) * cofactor[3] + m(0, 2) * cofactor[6];
+        if determinant.abs() < 1e-12 {
+            return None;
+        }
+        let inverse = 1.0 / determinant;
+        // `rows[r][c]` is the inverse's 3x3 part, row r and column c.
+        let rows = [
+            [cofactor[0], cofactor[1], cofactor[2]].map(|value| value * inverse),
+            [cofactor[3], cofactor[4], cofactor[5]].map(|value| value * inverse),
+            [cofactor[6], cofactor[7], cofactor[8]].map(|value| value * inverse),
+        ];
+        let t = self.translation();
+        let moved: [f32; 3] = std::array::from_fn(|row| {
+            -(rows[row][0] * t.x + rows[row][1] * t.y + rows[row][2] * t.z)
+        });
+        Some(Self([
+            rows[0][0], rows[1][0], rows[2][0], 0.0, rows[0][1], rows[1][1], rows[2][1], 0.0,
+            rows[0][2], rows[1][2], rows[2][2], 0.0, moved[0], moved[1], moved[2], 1.0,
+        ]))
+    }
+}
+
+impl Mul for Mat4 {
+    type Output = Self;
+    fn mul(self, other: Self) -> Self {
+        Self(std::array::from_fn(|index| {
+            let (column, row) = (index / 4, index % 4);
+            (0..4).map(|k| self.at(row, k) * other.at(k, column)).sum()
+        }))
+    }
+}

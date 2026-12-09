@@ -1,0 +1,301 @@
+//! The battle's rigged figures: `assets/battle/models/manifest.json`
+//! (`df_battlefield::models::ModelManifest`) and the convention table, rigged models and standard
+//! clips it names. The host serves only those files, so a request reaches nothing the manifest
+//! does not list (planning/battle-models.md, "Serving"). It also times the modelled figures as the
+//! page plays them ([`ModelTiming`]), so the paced ticks wait for their walks and actions
+//! ([`MoveHold`]).
+use std::collections::BTreeMap;
+use std::path::{Path as FilePath, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
+
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+
+use df_battle_script::{BattleSnapshot, FeedEvent};
+use df_battlefield::animator::{Role, action_ms, feed_acts, footing, hip_height_m, move_pace};
+use df_battlefield::models::ModelManifest;
+use df_battlefield::sprites::SpriteManifest;
+use df_battlefield::wire::{CombatantView, FeedLine, MODELS_MANIFEST_FILE};
+use df_rig::{Conventions, RigProfile, RiggedModel, StandardClip};
+
+use crate::dice::{DicePoll, HoldClock};
+use crate::feed::{HIDDEN_EVENTS, actor_of, cue_of, path_of, target_of};
+use crate::limits::SQUARE_M;
+use crate::routes::{BattleHost, send_file};
+use crate::view::combatant_view;
+
+/// The models' folder in the battle assets folder.
+pub const MODELS_DIRECTORY: &str = "models";
+
+/// The files of the models folder `manifest` names: itself, its convention table, every model
+/// and every clip.
+pub fn model_files(manifest: &ModelManifest) -> Vec<&str> {
+    std::iter::once(MODELS_MANIFEST_FILE)
+        .chain(manifest.files())
+        .collect()
+}
+
+/// The models manifest in `assets_directory`, or why it cannot be read.
+pub fn read_manifest(assets_directory: &FilePath) -> Result<ModelManifest, String> {
+    let path = assets_directory
+        .join(MODELS_DIRECTORY)
+        .join(MODELS_MANIFEST_FILE);
+    let bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let manifest: ModelManifest =
+        serde_json::from_slice(&bytes).map_err(|error| format!("{}: {error}", path.display()))?;
+    manifest.validate().map_err(|error| error.to_string())?;
+    Ok(manifest)
+}
+
+fn record(line: String) {
+    df_observe::record_audit_line("BATTLE", line);
+}
+
+/// GET `wire::path::MODEL_FILE`: a file of the models folder, when its manifest lists it. The
+/// manifest and the clips are sent fresh; a model (megabytes) may be cached.
+pub async fn file(State(host): State<Arc<BattleHost>>, Path(file): Path<String>) -> Response {
+    let assets = host.assets_directory().to_owned();
+    let listed = tokio::task::spawn_blocking(move || {
+        read_manifest(&assets).map(|manifest| {
+            let listed = model_files(&manifest).contains(&file.as_str());
+            (manifest.characters.len(), file, listed)
+        })
+    })
+    .await;
+    let (characters, file, listed) = match listed {
+        Ok(Ok(read)) => read,
+        Ok(Err(error)) => {
+            record(format!("BATTLE models manifest_unreadable error={error}"));
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    if !listed {
+        record(format!("BATTLE models file_refused file={file}"));
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if file == MODELS_MANIFEST_FILE {
+        record(format!(
+            "BATTLE models manifest served characters={characters}"
+        ));
+    }
+    let fresh = !file.ends_with(".glb");
+    let path: PathBuf = host.assets_directory().join(MODELS_DIRECTORY).join(&file);
+    send_file(path, &file, fresh).await
+}
+
+/// How the page times the modelled figures, read once per battle from the models manifest, its
+/// clips, each character's rigged model and the sprites' art lookup. Its sums come from the
+/// same functions the page paces and plays them by (`df_battlefield::animator::move_pace` and
+/// `action_ms`), so the host and the page agree on how long a walk or a cast lasts.
+pub struct ModelTiming {
+    manifest: ModelManifest,
+    clips: BTreeMap<String, StandardClip>,
+    /// Each character's hips' height on the battlefield, in metres; a character whose model
+    /// cannot be read has none (the page draws it as its sprite).
+    hip_heights: BTreeMap<String, f32>,
+    sprites: SpriteManifest,
+}
+
+/// The longest acting out of a tick's events by one modelled figure.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Acting {
+    /// The combatant.
+    pub who: String,
+    /// How many squares it walked.
+    pub squares: usize,
+    /// How long its walks and actions play on the page, one after another.
+    pub ms: u32,
+}
+
+impl ModelTiming {
+    /// Reads the timing from `assets_directory`; a character whose model cannot be read is
+    /// logged and left out.
+    pub fn read(assets_directory: &FilePath) -> Result<Self, String> {
+        let manifest = read_manifest(assets_directory)?;
+        let folder = assets_directory.join(MODELS_DIRECTORY);
+        let read = |file: &str| {
+            let path = folder.join(file);
+            std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))
+        };
+        let conventions = Conventions::from_json(&read(&manifest.skeletons)?)
+            .map_err(|error| error.to_string())?;
+        let mut clips = BTreeMap::new();
+        for (id, entry) in &manifest.clips {
+            let clip = StandardClip::from_json(&read(&entry.file)?)
+                .map_err(|error| format!("{id}: {error}"))?;
+            clips.insert(id.clone(), clip);
+        }
+        let mut hip_heights = BTreeMap::new();
+        for (id, entry) in &manifest.characters {
+            let hip_height = read(&entry.model).and_then(|glb| {
+                let model = RiggedModel::from_glb(&glb).map_err(|error| error.to_string())?;
+                let convention = conventions
+                    .get(&entry.convention)
+                    .map_err(|error| error.to_string())?;
+                let profile =
+                    RigProfile::new(&model.rig, convention).map_err(|error| error.to_string())?;
+                let height_m = entry
+                    .height_m()
+                    .ok_or_else(|| format!("no height for species {}", entry.species))?;
+                Ok(hip_height_m(&profile, &footing(&model, &profile), height_m))
+            });
+            match hip_height {
+                Ok(hip_height) => {
+                    hip_heights.insert(id.clone(), hip_height);
+                }
+                Err(error) => record(format!(
+                    "BATTLE models model_unreadable character={id} error={error}"
+                )),
+            }
+        }
+        let sprites = crate::vfx::read_manifest(assets_directory)?.sprites;
+        Ok(Self {
+            manifest,
+            clips,
+            hip_heights,
+            sprites,
+        })
+    }
+
+    /// The hips' height of `combatant`'s model, when it is drawn as one.
+    fn hip_height_of(&self, combatant: &CombatantView) -> Option<f32> {
+        let art = self
+            .sprites
+            .art_for(&combatant.id, &combatant.kind, combatant.size)?;
+        let character = self.manifest.character_for_art(art)?;
+        self.hip_heights.get(character).copied()
+    }
+
+    /// The longest acting out of `snapshot`'s events after `after_seq` by one modelled figure:
+    /// each of its moves at its pace and each action it acts (a cast, a strike), one after
+    /// another as the page plays them; `None` when no modelled figure moves or acts.
+    pub fn acting(&self, snapshot: &BattleSnapshot, after_seq: u64) -> Option<Acting> {
+        let hip_heights: BTreeMap<String, f32> = snapshot
+            .combatants
+            .iter()
+            .filter_map(|combatant| combatant_view(combatant).ok())
+            .filter_map(|view| Some((view.id.clone(), self.hip_height_of(&view)?)))
+            .collect();
+        let shown: Vec<&FeedEvent> = snapshot
+            .feed
+            .iter()
+            .filter(|event| !HIDDEN_EVENTS.contains(&event.name.as_str()))
+            .collect();
+        let mut acted: BTreeMap<String, (usize, f64)> = BTreeMap::new();
+        for (index, event) in shown.iter().enumerate() {
+            if event.seq <= after_seq {
+                continue;
+            }
+            // The facts of the event `feed_acts` and the walk read, as the page's line has them.
+            let line = FeedLine {
+                seq: event.seq,
+                kind: event.name.clone(),
+                text: String::new(),
+                actor: actor_of(&event.payload),
+                target: target_of(&event.payload),
+                path: path_of(&event.payload),
+                shots: Vec::new(),
+                area: None,
+                cue: cue_of(&event.name, &event.payload, &shown[index + 1..]),
+            };
+            if let Some(actor) = &line.actor
+                && !line.path.is_empty()
+                && let Some(&hip_height) = hip_heights.get(actor)
+                && let Some(pace) = move_pace(
+                    &self.manifest,
+                    &self.clips,
+                    hip_height,
+                    line.path.len(),
+                    SQUARE_M,
+                )
+            {
+                let (squares, ms) = acted.entry(actor.clone()).or_default();
+                *squares += line.path.len();
+                *ms += pace.walk_ms(line.path.len());
+            }
+            for act in feed_acts(&line) {
+                if act.role == Role::Actor
+                    && hip_heights.contains_key(&act.id)
+                    && let Some(action_ms) = action_ms(&self.manifest, &self.clips, act.state)
+                {
+                    acted.entry(act.id).or_default().1 += action_ms;
+                }
+            }
+        }
+        acted
+            .into_iter()
+            .max_by(|(_, (_, one)), (_, (_, other))| one.total_cmp(other))
+            .map(|(who, (squares, ms))| Acting {
+                who,
+                squares,
+                ms: ms.ceil() as u32,
+            })
+    }
+}
+
+/// The paced ticks' wait for the modelled figures: a figure drawn as its model walks at its
+/// clip's pace and plays its cast in full, which can outlast a tick, so the next paced tick
+/// waits for the longest acting out of the last tick's events ([`ModelTiming::acting`]) and no
+/// turn starts while a figure still walks or casts. Sprites keep the ticks' own pace.
+#[derive(Debug, Default)]
+pub struct MoveHold {
+    clock: HoldClock,
+    /// The newest event already counted.
+    seen_seq: u64,
+}
+
+impl MoveHold {
+    /// Holds for the acting out of `snapshot`'s events not counted before, from `now`; returns
+    /// it when there was any.
+    pub fn note(
+        &mut self,
+        timing: &ModelTiming,
+        snapshot: &BattleSnapshot,
+        now: Instant,
+    ) -> Option<Acting> {
+        let newest = snapshot.feed.iter().map(|event| event.seq).max()?;
+        if newest < self.seen_seq {
+            // The battle began again: its sequence numbers start over.
+            self.seen_seq = 0;
+        }
+        let seen = self.seen_seq;
+        self.seen_seq = newest;
+        let acting = timing
+            .acting(snapshot, seen)
+            .filter(|acting| acting.ms > 0)?;
+        self.clock.extend(acting.ms, now);
+        Some(acting)
+    }
+
+    /// Whether the figures still act at `now`; the poll that finds them done says so once.
+    pub fn poll(&mut self, now: Instant) -> DicePoll {
+        self.clock.poll(now)
+    }
+
+    /// Forgets the hold and the events counted (the battle began again or was moved).
+    pub fn clear(&mut self) {
+        self.clear_to(0);
+    }
+
+    /// Stops the hold while the battle is paused (`HoldClock::freeze`).
+    pub fn freeze(&mut self, now: Instant) {
+        self.clock.freeze(now);
+    }
+
+    /// Starts the hold again at `now` (`HoldClock::thaw`).
+    pub fn thaw(&mut self, now: Instant) -> std::time::Duration {
+        self.clock.thaw(now)
+    }
+
+    /// Forgets the hold and counts every event up to `seq` as seen: the battle was moved (a
+    /// replay seek) to a point whose feed ends at `seq`, and only what plays from there holds.
+    pub fn clear_to(&mut self, seq: u64) {
+        *self = Self {
+            clock: self.clock.emptied(),
+            seen_seq: seq,
+        };
+    }
+}
