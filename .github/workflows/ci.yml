@@ -73,7 +73,8 @@ jobs:
         shell: bash
         env:
           # Windows SDK 10.0.26100.0 wingdi.h triggers C4865 under joltc-sys /WX.
-          CL: "/wd4865"
+          # Use '-' prefix so Git Bash (MSYS2) does not convert '/wd4865' to a path.
+          CL: "-wd4865"
         run: cargo check --workspace --all-targets --locked
 
   # clippy with warnings denied. Continue-on-error until the tree is clippy-clean; then remove the flag.
@@ -94,7 +95,8 @@ jobs:
         shell: bash
         env:
           # Windows SDK 10.0.26100.0 wingdi.h triggers C4865 under joltc-sys /WX.
-          CL: "/wd4865"
+          # Use '-' prefix so Git Bash (MSYS2) does not convert '/wd4865' to a path.
+          CL: "-wd4865"
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   # cargo check of df-tools for the browser target. The check needs no Windows tooling
