@@ -19,12 +19,19 @@ pub mod audio;
 pub mod catalog;
 pub mod dice;
 pub mod feed;
+mod feed_words;
 pub mod finisher;
 pub mod floor;
+pub mod gauntlet;
+pub mod grpc;
 pub mod hand;
 pub mod intro;
 pub mod level;
 pub mod limits;
+pub mod mcp;
+pub mod models;
+pub mod narration;
+pub mod narration_facts;
 pub mod options;
 pub mod party;
 pub mod replay;
@@ -43,15 +50,27 @@ mod catalog_tests;
 #[cfg(test)]
 mod dice_tests;
 #[cfg(test)]
+mod feed_words_tests;
+#[cfg(test)]
 mod finisher_tests;
 #[cfg(test)]
 mod floor_tests;
+#[cfg(test)]
+mod grpc_tests;
 #[cfg(test)]
 mod hand_roll_tests;
 #[cfg(test)]
 mod hand_tests;
 #[cfg(test)]
 mod intro_tests;
+#[cfg(test)]
+mod mcp_tests;
+#[cfg(test)]
+mod models_tests;
+#[cfg(test)]
+mod narration_facts_tests;
+#[cfg(test)]
+mod narration_tests;
 #[cfg(test)]
 mod party_tests;
 #[cfg(test)]

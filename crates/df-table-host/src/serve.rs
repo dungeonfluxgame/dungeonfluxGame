@@ -21,19 +21,18 @@ use std::fmt;
 use std::io::{ErrorKind, Write};
 use std::sync::Arc;
 
+#[cfg(feature = "dev-surfaces")]
+use tokio::sync::Notify;
+
 use df_table::canvas::Canvas;
 use df_table::event::TableEvent;
 use df_table::kind::KindRegistry;
 use df_table::ports::EventSink;
-#[cfg(feature = "dev-surfaces")]
-use tokio::sync::Notify;
 
 #[cfg(not(feature = "dev-surfaces"))]
 use crate::custody::CustodyPaths;
 #[cfg(not(feature = "dev-surfaces"))]
-use crate::descriptor::BindRole;
-#[cfg(not(feature = "dev-surfaces"))]
-use crate::descriptor::PackSource;
+use crate::descriptor::{BindRole, PackSource};
 use crate::descriptor::{PlacedError, PlacedStart};
 use crate::engine::commit::RestoreError;
 #[cfg(feature = "dev-surfaces")]
@@ -496,10 +495,11 @@ async fn serve_started(
         }
     });
     state.record_line(shared_path_audit);
-    // The production host composes no world owner until the runner does (`planning/in-host-runner.md`
-    // A18, S5): it starts and stays not ready (`Readiness::AwaitingRunner`), so no play is
-    // admitted, and every change of the world is refused `unavailable` and nothing is kept in
-    // memory. Say so, so a host that cannot keep the world is never silent about it.
+    // The production host composes no world owner until the runner does
+    // (`planning/in-host-runner.md` A18, S5): it starts and stays not ready
+    // (`Readiness::AwaitingRunner`), so no play is admitted, and every change of the world is
+    // refused `unavailable` and nothing is kept in memory. Say so, so a host that cannot keep the
+    // world is never silent about it.
     #[cfg(not(feature = "dev-surfaces"))]
     state.record_line(
         "WORLD owner none world_changes=refused reason=no_production_owner".to_owned(),
@@ -580,6 +580,15 @@ async fn serve_started(
     }
     let audit_sink = AuditSinkHeld(Arc::clone(&log));
     state.record_line(format!("HOST audit_sink lost_before_start={lost_before}"));
+    state.emit_structured_log(
+        "info",
+        "HOST",
+        "startup",
+        std::collections::BTreeMap::from([
+            ("kinds".to_owned(), kinds.to_string()),
+            ("build_profile".to_owned(), crate::BUILD_PROFILE.to_owned()),
+        ]),
+    );
     // Every listener the host owns is announced as it is found bound: a test reads these lines
     // for the host's own listeners.
     #[cfg(feature = "dev-surfaces")]

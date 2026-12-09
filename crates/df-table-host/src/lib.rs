@@ -30,6 +30,8 @@
 //! Differences from section O of the plan are listed in the `df-table` crate docs. The host has no
 //! player surfaces yet: this is the workbench the machines and pipeline plug into.
 
+#![forbid(unsafe_code)]
+
 /// What `df-table build-profile` prints: `production` for the build without the developer API,
 /// `development` for the one with it. The placer runs only a binary that prints `production`
 /// (`planning/hosted-placement.md` 2.4, `NotProduction`).
@@ -41,6 +43,8 @@ pub const BUILD_PROFILE: &str = "development";
 
 pub mod adapters;
 mod atomic_file;
+pub mod audio_cost;
+pub mod battle_bridge;
 mod blocking;
 pub mod broker;
 #[cfg_attr(
@@ -108,6 +112,7 @@ pub mod limits;
 pub mod locate;
 pub mod look;
 pub mod machine_wire;
+pub mod mcp;
 #[cfg_attr(
     not(feature = "dev-surfaces"),
     allow(dead_code, unused_imports, reason = "dev-only")
@@ -216,6 +221,8 @@ mod guard_tests;
 mod kind_files_tests;
 #[cfg(test)]
 mod machine_wire_tests;
+#[cfg(test)]
+mod mcp_tests;
 #[cfg(test)]
 mod media_range_tests;
 #[cfg(test)]

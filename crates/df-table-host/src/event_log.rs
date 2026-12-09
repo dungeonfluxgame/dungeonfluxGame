@@ -11,12 +11,14 @@
 //! only being counted as undelivered. A line that finds no log is counted too
 //! (`lost_audit_lines`), never dropped unseen.
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use df_table::ports::Clock;
 use serde::{Deserialize, Serialize};
+
+use df_table::ports::Clock;
 
 use crate::limits::{MAXIMUM_LOGGED_BYTES, MAXIMUM_LOGGED_LINES};
 use crate::observe::WallClock;
@@ -72,6 +74,26 @@ pub struct EventLog {
     /// Where every line pushed with `push` is also given, once the host has set it: the durable
     /// outlets of the sink, so no audit line stays only in this bounded memory.
     tap: OnceLock<LineTap>,
+    /// Optional structured runtime log ring buffer mirrored on every kept audit line.
+    runtime_logs: OnceLock<Arc<crate::mcp::RuntimeLogBuffer>>,
+}
+
+thread_local! {
+    static SUPPRESS_RUNTIME_LOG_MIRROR: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs `work` without mirroring `EventLog::keep` calls into the attached `RuntimeLogBuffer`
+/// (used when the caller has already recorded the rich structured entry directly).
+pub(crate) fn with_runtime_log_mirror_suppressed<R>(work: impl FnOnce() -> R) -> R {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            SUPPRESS_RUNTIME_LOG_MIRROR.with(|flag| flag.set(self.0));
+        }
+    }
+    let previous = SUPPRESS_RUNTIME_LOG_MIRROR.with(|flag| flag.replace(true));
+    let _reset = Reset(previous);
+    work()
 }
 
 /// What a tapped line is given to.
@@ -103,7 +125,13 @@ impl EventLog {
             maximum_bytes,
             clock: Arc::new(WallClock),
             tap: OnceLock::new(),
+            runtime_logs: OnceLock::new(),
         }
+    }
+
+    /// Attaches a bounded structured runtime log ring buffer to receive every kept audit line.
+    pub(crate) fn attach_runtime_logs(&self, buffer: Arc<crate::mcp::RuntimeLogBuffer>) {
+        let _ = self.runtime_logs.set(buffer);
     }
 
     /// The same log with `clock` stamping its lines, so a test controls `at_ms`.
@@ -138,6 +166,11 @@ impl EventLog {
     /// Keeps `text` without giving it to the tap: the sink's own records, which it has already
     /// delivered to its outlets.
     pub(crate) fn keep(&self, text: String) {
+        if !SUPPRESS_RUNTIME_LOG_MIRROR.with(Cell::get)
+            && let Some(buffer) = self.runtime_logs.get()
+        {
+            buffer.record_audit_text(&text);
+        }
         // The clock is read before the lock, so a slow clock never holds up another writer.
         let at_ms = self.clock.now_ms();
         let mut lines = self.lock();

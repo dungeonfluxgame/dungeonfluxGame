@@ -19,6 +19,9 @@ use std::time::{Duration, Instant};
 use axum::body::Bytes;
 use tokio::sync::{Notify, watch};
 
+use df_playground::controls::ControlsReply;
+use df_playground::frame::{FrameCanvas, player_controls};
+use df_playground::overlay::Edit;
 use df_table::canvas::Canvas;
 use df_table::element::ElementId;
 use df_table::event::{EffectKind, RejectionCause, TableEvent};
@@ -38,9 +41,6 @@ use crate::seat::{PLAYERS_DIRECTORY, SeatDesk};
 use crate::server::request::{ClockStatus, HostStatus, LogStatus};
 use crate::sink::LineEcho;
 use crate::view::{ViewError, frame_canvas};
-use df_playground::controls::ControlsReply;
-use df_playground::frame::{FrameCanvas, player_controls};
-use df_playground::overlay::Edit;
 
 /// A frame as the pieces of its JSON: the canvas half is built once for a change count and shared
 /// by every reader of it; the head (the count) and the tail (what the playground shows, with each
@@ -255,6 +255,12 @@ pub struct AppState {
     text: OnceLock<Arc<crate::text::TextRuntime>>,
     /// Single shared Narrative Engine director.
     narrative: crate::narrative::NarrativeDirector,
+    /// Persistent daily cost ledger for TTS and music generation (with daily TTS budget cap).
+    audio_cost: Arc<crate::audio_cost::AudioCostLedger>,
+    /// Bounded ring buffer of structured runtime log events for live inspection via MCP.
+    runtime_logs: Arc<crate::mcp::RuntimeLogBuffer>,
+    /// Thread-safe registry of built-in and custom runtime toggles exposed via MCP.
+    toggles: Arc<crate::mcp::ToggleRegistry>,
     /// The seat actions' work, on tasks of their own that shutdown waits for.
     owned: crate::blocking::OwnedWork,
 }
@@ -272,12 +278,22 @@ impl AppState {
         playground_files: PlaygroundFiles,
     ) -> Self {
         let seats = SeatDesk::new(playground_files.assets().join(PLAYERS_DIRECTORY));
+        let audio_cost = Arc::new(crate::audio_cost::AudioCostLedger::from_environment(
+            playground_files.assets(),
+        ));
+        let playground = PlaygroundState::new(playground_files, new_boot_id());
+        let runtime_logs = Arc::new(crate::mcp::RuntimeLogBuffer::default());
+        sink.log().attach_runtime_logs(Arc::clone(&runtime_logs));
+        let toggles = Arc::new(crate::mcp::ToggleRegistry::with_builtin_defaults(
+            &playground.snapshot().controls,
+            sink.level() == crate::observe::EventLevel::Verbose,
+        ));
         Self {
             canvas: Mutex::new(canvas),
             sink: Arc::new(sink),
             echo,
             kind_directory,
-            playground: PlaygroundState::new(playground_files, new_boot_id()),
+            playground,
             changes: watch::channel(0).0,
             frame: Mutex::new(None),
             building: tokio::sync::Mutex::new(()),
@@ -311,6 +327,9 @@ impl AppState {
             tempo: OnceLock::new(),
             text: OnceLock::new(),
             narrative: crate::narrative::NarrativeDirector::new(),
+            audio_cost,
+            runtime_logs,
+            toggles,
             owned: crate::blocking::OwnedWork::default(),
         }
     }
@@ -427,6 +446,44 @@ impl AppState {
     /// The shared tempo music director, once mounted.
     pub(crate) fn tempo(&self) -> Option<&Arc<crate::tempo::TempoDirector>> {
         self.tempo.get()
+    }
+
+    /// Persistent daily cost ledger for TTS and music generation.
+    pub fn audio_cost(&self) -> &Arc<crate::audio_cost::AudioCostLedger> {
+        &self.audio_cost
+    }
+
+    /// Bounded ring buffer of structured runtime log events for live inspection via MCP.
+    pub fn runtime_logs(&self) -> &Arc<crate::mcp::RuntimeLogBuffer> {
+        &self.runtime_logs
+    }
+
+    /// Thread-safe registry of built-in and custom toggles exposed via MCP.
+    pub fn toggles(&self) -> &Arc<crate::mcp::ToggleRegistry> {
+        &self.toggles
+    }
+
+    /// Records a structured runtime log event into the bounded ring buffer and emits it to
+    /// `df_observe::record_audit_line` for telemetry/audit delivery without duplicating it in the
+    /// ring buffer.
+    pub fn emit_structured_log(
+        &self,
+        level: &str,
+        subsystem: &'static str,
+        message: &str,
+        fields: BTreeMap<String, String>,
+    ) {
+        let mut line = format!("{subsystem} {message}");
+        for (key, value) in &fields {
+            line.push(' ');
+            line.push_str(key);
+            line.push('=');
+            line.push_str(value);
+        }
+        self.runtime_logs.record(level, subsystem, message, fields);
+        crate::event_log::with_runtime_log_mirror_suppressed(|| {
+            df_observe::record_audit_line(subsystem, line);
+        });
     }
 
     /// Remembers the phone page's addresses once the player listener listens. A second call keeps

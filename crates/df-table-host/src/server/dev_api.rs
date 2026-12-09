@@ -13,6 +13,7 @@ use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+
 use df_table::canvas::{Canvas, CanvasEffect};
 use df_table::element::{Degrees, ElementId};
 use df_table::event::{EffectKind, RejectionCause, TableEvent};
@@ -30,19 +31,20 @@ use crate::request::RequestError;
 use crate::state::{AppState, FrameAudience};
 use crate::view::{CanvasView, ViewError};
 use crate::wire::{Changed, EffectRequest, EventsReply, capped, route};
-use crate::{dev_http, guard};
-use crate::{media_library, playground, render};
+use crate::{dev_http, guard, media_library, playground, render};
 
-/// Whether an answer of `route` gets an `HTTP served` line: a `/dev/` route but a page's report,
-/// unless it is a read that succeeded.
+/// Whether an answer of `route` gets an `HTTP served` line: a `/dev/` route (except a page's
+/// report) or `/mcp`, unless it is a read that succeeded.
 fn logs_served(route: &str, method: RequestMethod, status: StatusCode) -> bool {
     let quiet_read = method.reads() && !status.is_client_error() && !status.is_server_error();
-    route.starts_with("/dev/") && route != route::DEV_CLIENT_REPORT && !quiet_read
+    let tracked = (route.starts_with("/dev/") && route != route::DEV_CLIENT_REPORT)
+        || route == crate::mcp::MCP_PATH;
+    tracked && !quiet_read
 }
 
-/// Records `HTTP served method= route= status= duration_ms=` for a `/dev/` route's answer,
-/// including the 400 and 413 answers of the body and query readers. It runs as a route layer, so
-/// the route is the matched template, never the raw path.
+/// Records `HTTP served method= route= status= duration_ms=` for a `/dev/` or `/mcp` route's
+/// answer, including the 400 and 413 answers of the body and query readers. It runs as a route
+/// layer, so the route is the matched template, never the raw path.
 async fn record_served(
     State(state): State<Arc<AppState>>,
     request: Request,
@@ -57,12 +59,33 @@ async fn record_served(
     let response = next.run(request).await;
     let status = response.status();
     if let Some(route) = route.filter(|route| logs_served(route, method, status)) {
-        state.record_line(format!(
-            "HTTP served method={} route={route} status={} duration_ms={}",
-            method.key(),
-            status.as_u16(),
-            saturating_millis(started.elapsed())
-        ));
+        let duration_ms = saturating_millis(started.elapsed());
+        if route == crate::mcp::MCP_PATH {
+            let level = if status.is_server_error() {
+                "error"
+            } else if status.is_client_error() {
+                "warn"
+            } else {
+                "info"
+            };
+            state.emit_structured_log(
+                level,
+                "HTTP",
+                "mcp_served",
+                std::collections::BTreeMap::from([
+                    ("method".to_owned(), method.key().to_owned()),
+                    ("route".to_owned(), route),
+                    ("status".to_owned(), status.as_u16().to_string()),
+                    ("duration_ms".to_owned(), duration_ms.to_string()),
+                ]),
+            );
+        } else {
+            state.record_line(format!(
+                "HTTP served method={} route={route} status={} duration_ms={duration_ms}",
+                method.key(),
+                status.as_u16(),
+            ));
+        }
     }
     response
 }
@@ -340,6 +363,7 @@ pub fn router_with_playground(state: Arc<AppState>, dev_playground: bool) -> Rou
     .merge(crate::tempo::routes::router(state.clone(), music))
     .merge(crate::player::dev_router(state.clone()))
     .merge(crate::fixture_host::routes::router())
+    .merge(crate::mcp::router(state.clone()))
     // A route layer sees the matched route, and the answers of the body and query readers.
     .route_layer(middleware::from_fn_with_state(state.clone(), record_served))
     .layer(DefaultBodyLimit::max(MAXIMUM_REQUEST_BYTES))

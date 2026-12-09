@@ -1,0 +1,1066 @@
+//! JSON-RPC 2.0 MCP server (`POST /mcp`), thread-safe `ToggleRegistry`, and bounded
+//! `RuntimeLogBuffer` for `df-table-host`.
+//!
+//! Exposes full CRUD over built-in and custom toggles (synced with live playground controls and
+//! event sink level where applicable) plus live structured runtime log querying (`logs_query`).
+
+use std::collections::{BTreeMap, VecDeque};
+use std::fmt;
+use std::sync::{Arc, RwLock};
+
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use df_playground::controls::{Controls, ControlsChange};
+use df_table::ports::Clock;
+
+use crate::observe::{EventLevel, WallClock};
+use crate::state::AppState;
+
+/// HTTP path where the JSON-RPC 2.0 MCP server is mounted.
+pub const MCP_PATH: &str = "/mcp";
+
+/// Maximum structured runtime log entries kept in memory.
+pub const MAX_RUNTIME_LOG_ENTRIES: usize = 500;
+
+/// Default number of entries returned by `logs_query` when `limit` is omitted.
+const DEFAULT_LOGS_QUERY_LIMIT: usize = 50;
+
+/// MCP protocol version advertised during `initialize`.
+const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
+
+// Bounded structured runtime log ring buffer
+
+/// One structured runtime log event captured by `df-table-host`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogEntry {
+    pub timestamp_ms: u64,
+    pub level: String,
+    pub subsystem: String,
+    pub message: String,
+    pub fields: BTreeMap<String, String>,
+}
+
+/// Thread-safe bounded ring buffer of structured runtime log events.
+pub struct RuntimeLogBuffer {
+    entries: RwLock<VecDeque<LogEntry>>,
+    max_entries: usize,
+}
+
+impl fmt::Debug for RuntimeLogBuffer {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let len = self.entries.read().map_or(0, |guard| guard.len());
+        formatter
+            .debug_struct("RuntimeLogBuffer")
+            .field("len", &len)
+            .field("max_entries", &self.max_entries)
+            .finish()
+    }
+}
+
+impl Default for RuntimeLogBuffer {
+    fn default() -> Self {
+        Self::new(MAX_RUNTIME_LOG_ENTRIES)
+    }
+}
+
+impl RuntimeLogBuffer {
+    /// Creates a ring buffer keeping at most `max_entries` entries (clamped to at least 1).
+    pub fn new(max_entries: usize) -> Self {
+        let bound = max_entries.max(1);
+        Self {
+            entries: RwLock::new(VecDeque::with_capacity(bound.min(MAX_RUNTIME_LOG_ENTRIES))),
+            max_entries: bound,
+        }
+    }
+
+    /// Maximum capacity of this ring buffer.
+    pub fn capacity(&self) -> usize {
+        self.max_entries
+    }
+
+    /// Current number of buffered entries.
+    pub fn len(&self) -> usize {
+        self.entries
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
+    }
+
+    /// Whether the buffer currently holds no entries.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Appends one entry, evicting the oldest entry if the buffer is full.
+    pub fn push(&self, entry: LogEntry) {
+        let mut guard = self
+            .entries
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        while guard.len() >= self.max_entries {
+            guard.pop_front();
+        }
+        guard.push_back(entry);
+    }
+
+    /// Records a structured event stamped with the current wall clock time.
+    pub fn record(
+        &self,
+        level: &str,
+        subsystem: &str,
+        message: impl Into<String>,
+        fields: BTreeMap<String, String>,
+    ) {
+        self.push(LogEntry {
+            timestamp_ms: WallClock.now_ms(),
+            level: level.to_owned(),
+            subsystem: subsystem.to_owned(),
+            message: message.into(),
+            fields,
+        });
+    }
+
+    /// Parses an audit line (`SUBSYSTEM action key=val ...`) into a structured [`LogEntry`].
+    pub fn record_audit_text(&self, text: &str) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let mut tokens = trimmed.split_ascii_whitespace();
+        let subsystem = tokens.next().unwrap_or("HOST").to_owned();
+        let mut message_parts = Vec::new();
+        let mut fields = BTreeMap::new();
+        for token in tokens {
+            if let Some((key, value)) = token.split_once('=') {
+                if !key.is_empty() {
+                    fields.insert(key.to_owned(), value.to_owned());
+                    continue;
+                }
+            }
+            message_parts.push(token);
+        }
+        let message = if message_parts.is_empty() {
+            trimmed.to_owned()
+        } else {
+            message_parts.join(" ")
+        };
+        let lower = trimmed.to_ascii_lowercase();
+        let level =
+            if lower.contains("failed") || lower.contains("error=") || lower.contains("degraded") {
+                "error"
+            } else if lower.contains("refused")
+                || lower.contains("reject")
+                || lower.contains("unsaved")
+                || lower.contains("stall")
+            {
+                "warn"
+            } else {
+                "info"
+            };
+        self.record(level, &subsystem, message, fields);
+    }
+
+    /// Returns the most recent entries matching optional `subsystem` and `level` filters
+    /// (case-insensitive), ordered oldest-to-newest within the selected tail.
+    pub fn query(
+        &self,
+        subsystem: Option<&str>,
+        level: Option<&str>,
+        limit: Option<usize>,
+    ) -> Vec<LogEntry> {
+        let cap = limit
+            .unwrap_or(DEFAULT_LOGS_QUERY_LIMIT)
+            .min(self.max_entries);
+        if cap == 0 {
+            return Vec::new();
+        }
+        let guard = self
+            .entries
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut matched: Vec<LogEntry> = guard
+            .iter()
+            .rev()
+            .filter(|entry| {
+                subsystem.is_none_or(|wanted| entry.subsystem.eq_ignore_ascii_case(wanted))
+                    && level.is_none_or(|wanted| entry.level.eq_ignore_ascii_case(wanted))
+            })
+            .take(cap)
+            .cloned()
+            .collect();
+        matched.reverse();
+        matched
+    }
+}
+
+// Thread-safe ToggleRegistry (built-in + dynamic custom CRUD)
+
+/// One toggle entry managed by [`ToggleRegistry`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToggleRecord {
+    pub key: String,
+    pub name: String,
+    pub enabled: bool,
+    pub category: String,
+    pub description: String,
+    pub built_in: bool,
+    pub updated_at: u64,
+}
+
+/// Outcome of deleting a toggle key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeleteAction {
+    /// A custom toggle was removed from the registry.
+    Deleted,
+    /// A built-in toggle was reset to its default value and description.
+    ResetToDefault,
+}
+
+/// Result returned by [`ToggleRegistry::delete`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToggleDeleteResult {
+    pub key: String,
+    pub action: DeleteAction,
+    pub built_in: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub toggle: Option<ToggleRecord>,
+}
+
+/// Typed errors for toggle CRUD operations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToggleError {
+    EmptyKey,
+    EmptyCategory,
+    DuplicateKey { key: String },
+    NotFound { key: String },
+    NoFieldsToUpdate { key: String },
+}
+
+impl ToggleError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::EmptyKey => "invalid_toggle_key",
+            Self::EmptyCategory => "invalid_toggle_category",
+            Self::DuplicateKey { .. } => "duplicate_toggle",
+            Self::NotFound { .. } => "toggle_not_found",
+            Self::NoFieldsToUpdate { .. } => "no_fields_to_update",
+        }
+    }
+}
+
+impl fmt::Display for ToggleError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EmptyKey => formatter.write_str("toggle key must not be empty"),
+            Self::EmptyCategory => formatter.write_str("toggle category must not be empty"),
+            Self::DuplicateKey { key } => write!(formatter, "toggle '{key}' already exists"),
+            Self::NotFound { key } => write!(formatter, "toggle '{key}' was not found"),
+            Self::NoFieldsToUpdate { key } => {
+                write!(
+                    formatter,
+                    "toggle_update for '{key}' requires 'enabled' and/or 'description'"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for ToggleError {}
+
+#[derive(Debug, Clone)]
+struct BuiltinDefault {
+    key: &'static str,
+    category: &'static str,
+    description: &'static str,
+    default_enabled: bool,
+}
+
+const BUILTIN_TOGGLES: &[BuiltinDefault] = &[
+    BuiltinDefault {
+        key: "playground.show_unavailable",
+        category: "playground",
+        description: "Show unavailable controls and fixtures in the playground UI",
+        default_enabled: false,
+    },
+    BuiltinDefault {
+        key: "playground.show_grid",
+        category: "playground",
+        description: "Draw the tactical alignment grid overlay on the playground stage",
+        default_enabled: false,
+    },
+    BuiltinDefault {
+        key: "playground.show_sam",
+        category: "playground",
+        description: "Draw scanned SAM backdrop regions and head points over the plate",
+        default_enabled: false,
+    },
+    BuiltinDefault {
+        key: "audio.tts_on",
+        category: "audio",
+        description: "Enable text-to-speech voicing for spoken narration and character lines",
+        default_enabled: false,
+    },
+    BuiltinDefault {
+        key: "audio.stt_on",
+        category: "audio",
+        description: "Enable speech-to-text microphone transcription for player seats",
+        default_enabled: false,
+    },
+    BuiltinDefault {
+        key: "audio.sound_on",
+        category: "audio",
+        description: "Enable master sound playback across connected table pages",
+        default_enabled: true,
+    },
+    BuiltinDefault {
+        key: "audio.music_on",
+        category: "audio",
+        description: "Enable background music playback and track composition",
+        default_enabled: false,
+    },
+    BuiltinDefault {
+        key: "narration.auto_dwell",
+        category: "narration",
+        description: "Automatically clear the DM narration box after speech or reading dwell",
+        default_enabled: true,
+    },
+    BuiltinDefault {
+        key: "narration.world_experience_ticks",
+        category: "world_experience",
+        description: "Advance df-world and df-experience state on story narration turns",
+        default_enabled: true,
+    },
+    BuiltinDefault {
+        key: "world_experience.spotlight_fairness",
+        category: "world_experience",
+        description: "Enable voluntary seat spotlight fairness recommendations",
+        default_enabled: true,
+    },
+    BuiltinDefault {
+        key: "world_experience.macro_pacing",
+        category: "world_experience",
+        description: "Enable macro story pacing suggestions during play",
+        default_enabled: true,
+    },
+    BuiltinDefault {
+        key: "tabletop.verbose_events",
+        category: "tabletop",
+        description: "Record verbose class B table events in the host event sink",
+        default_enabled: true,
+    },
+    BuiltinDefault {
+        key: "tabletop.battle_bridge_logging",
+        category: "tabletop",
+        description: "Emit structured audit events for battle bridge wave transitions",
+        default_enabled: true,
+    },
+];
+
+/// Thread-safe registry of built-in and custom toggles.
+pub struct ToggleRegistry {
+    toggles: RwLock<BTreeMap<String, ToggleRecord>>,
+}
+
+impl fmt::Debug for ToggleRegistry {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let count = self.toggles.read().map_or(0, |guard| guard.len());
+        formatter
+            .debug_struct("ToggleRegistry")
+            .field("count", &count)
+            .finish()
+    }
+}
+
+impl ToggleRegistry {
+    /// Creates a registry pre-populated with all built-in toggles synced to initial live state.
+    pub fn with_builtin_defaults(controls: &Controls, verbose_events: bool) -> Self {
+        let now = WallClock.now_ms();
+        let mut map = BTreeMap::new();
+        for spec in BUILTIN_TOGGLES {
+            let enabled =
+                live_value_for(spec.key, controls, verbose_events).unwrap_or(spec.default_enabled);
+            map.insert(
+                spec.key.to_owned(),
+                ToggleRecord {
+                    key: spec.key.to_owned(),
+                    name: spec.key.to_owned(),
+                    enabled,
+                    category: spec.category.to_owned(),
+                    description: spec.description.to_owned(),
+                    built_in: true,
+                    updated_at: now,
+                },
+            );
+        }
+        Self {
+            toggles: RwLock::new(map),
+        }
+    }
+
+    /// Synchronizes live-backed built-in toggle values from current playground controls & sink.
+    pub fn sync_from_live(&self, controls: &Controls, verbose_events: bool) {
+        let mut guard = self
+            .toggles
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for (key, record) in guard.iter_mut() {
+            if let Some(live) = live_value_for(key, controls, verbose_events) {
+                record.enabled = live;
+            }
+        }
+    }
+
+    /// Lists all toggles, optionally filtered by `category`.
+    pub fn list(&self, category: Option<&str>) -> Vec<ToggleRecord> {
+        let guard = self
+            .toggles
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .values()
+            .filter(|record| {
+                category.is_none_or(|wanted| record.category.eq_ignore_ascii_case(wanted))
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Reads one toggle by `key`.
+    pub fn get(&self, key: &str) -> Result<ToggleRecord, ToggleError> {
+        let guard = self
+            .toggles
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .get(key)
+            .cloned()
+            .ok_or_else(|| ToggleError::NotFound {
+                key: key.to_owned(),
+            })
+    }
+
+    /// Creates a new custom toggle. Rejects empty keys/categories and duplicates.
+    pub fn create(
+        &self,
+        key: String,
+        enabled: bool,
+        category: String,
+        description: String,
+    ) -> Result<ToggleRecord, ToggleError> {
+        let key = key.trim().to_owned();
+        if key.is_empty() {
+            return Err(ToggleError::EmptyKey);
+        }
+        let category = category.trim().to_owned();
+        if category.is_empty() {
+            return Err(ToggleError::EmptyCategory);
+        }
+        let mut guard = self
+            .toggles
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.contains_key(&key) {
+            return Err(ToggleError::DuplicateKey { key });
+        }
+        let record = ToggleRecord {
+            name: key.clone(),
+            key: key.clone(),
+            enabled,
+            category,
+            description,
+            built_in: false,
+            updated_at: WallClock.now_ms(),
+        };
+        guard.insert(key, record.clone());
+        Ok(record)
+    }
+
+    /// Updates `enabled` and/or `description` of an existing toggle (built-in or custom).
+    pub fn update(
+        &self,
+        key: &str,
+        enabled: Option<bool>,
+        description: Option<String>,
+    ) -> Result<ToggleRecord, ToggleError> {
+        if enabled.is_none() && description.is_none() {
+            return Err(ToggleError::NoFieldsToUpdate {
+                key: key.to_owned(),
+            });
+        }
+        let mut guard = self
+            .toggles
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(record) = guard.get_mut(key) else {
+            return Err(ToggleError::NotFound {
+                key: key.to_owned(),
+            });
+        };
+        if let Some(next_enabled) = enabled {
+            record.enabled = next_enabled;
+        }
+        if let Some(next_desc) = description {
+            record.description = next_desc;
+        }
+        record.updated_at = WallClock.now_ms();
+        Ok(record.clone())
+    }
+
+    /// Deletes a custom toggle or resets a built-in toggle to its default state.
+    pub fn delete(&self, key: &str) -> Result<ToggleDeleteResult, ToggleError> {
+        let mut guard = self
+            .toggles
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(existing) = guard.get(key) else {
+            return Err(ToggleError::NotFound {
+                key: key.to_owned(),
+            });
+        };
+        if existing.built_in {
+            let spec = BUILTIN_TOGGLES.iter().find(|spec| spec.key == key);
+            let default_enabled = spec.map_or(false, |spec| spec.default_enabled);
+            let default_desc = spec.map_or("", |spec| spec.description);
+            let updated = ToggleRecord {
+                key: existing.key.clone(),
+                name: existing.name.clone(),
+                enabled: default_enabled,
+                category: existing.category.clone(),
+                description: default_desc.to_owned(),
+                built_in: true,
+                updated_at: WallClock.now_ms(),
+            };
+            guard.insert(key.to_owned(), updated.clone());
+            Ok(ToggleDeleteResult {
+                key: key.to_owned(),
+                action: DeleteAction::ResetToDefault,
+                built_in: true,
+                toggle: Some(updated),
+            })
+        } else {
+            guard.remove(key);
+            Ok(ToggleDeleteResult {
+                key: key.to_owned(),
+                action: DeleteAction::Deleted,
+                built_in: false,
+                toggle: None,
+            })
+        }
+    }
+}
+
+fn live_value_for(key: &str, controls: &Controls, verbose_events: bool) -> Option<bool> {
+    match key {
+        "playground.show_unavailable" => Some(controls.show_unavailable),
+        "playground.show_grid" => Some(controls.show_grid),
+        "playground.show_sam" => Some(controls.show_sam),
+        "audio.tts_on" => Some(controls.tts_on),
+        "audio.stt_on" => Some(controls.stt_on),
+        "audio.sound_on" => Some(controls.audio.sound_on),
+        "audio.music_on" => Some(controls.audio.music_on),
+        "tabletop.verbose_events" => Some(verbose_events),
+        _ => None,
+    }
+}
+
+fn apply_live_toggle(state: &AppState, key: &str, enabled: bool) {
+    let control_change = match key {
+        "playground.show_unavailable" => Some(ControlsChange::ShowUnavailable(enabled)),
+        "playground.show_grid" => Some(ControlsChange::ShowGrid(enabled)),
+        "playground.show_sam" => Some(ControlsChange::ShowSam(enabled)),
+        "audio.tts_on" => Some(ControlsChange::Tts(enabled)),
+        "audio.stt_on" => Some(ControlsChange::Stt(enabled)),
+        "audio.sound_on" => Some(ControlsChange::Sound(enabled)),
+        "audio.music_on" => Some(ControlsChange::Music(enabled)),
+        _ => None,
+    };
+    if let Some(change) = control_change {
+        let generation = state.playground().generation();
+        if state
+            .playground()
+            .change_all(vec![change], &[], generation, |_| {})
+            .is_ok()
+        {
+            state.announce_change();
+        }
+        return;
+    }
+    if key == "tabletop.verbose_events" {
+        state.sink().set_level(if enabled {
+            EventLevel::Verbose
+        } else {
+            EventLevel::Always
+        });
+    }
+}
+
+// JSON-RPC 2.0 MCP HTTP Router (`POST /mcp`)
+
+#[derive(Debug, Deserialize)]
+struct JsonRpcRequest {
+    jsonrpc: String,
+    #[serde(default)]
+    id: Option<Value>,
+    method: String,
+    #[serde(default)]
+    params: Value,
+}
+
+#[derive(Debug, Serialize)]
+struct JsonRpcResponse {
+    jsonrpc: &'static str,
+    id: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    result: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<JsonRpcError>,
+}
+
+#[derive(Debug, Serialize)]
+struct JsonRpcError {
+    code: i32,
+    message: String,
+}
+
+impl JsonRpcResponse {
+    fn ok(id: Value, result: Value) -> Self {
+        Self {
+            jsonrpc: "2.0",
+            id,
+            result: Some(result),
+            error: None,
+        }
+    }
+
+    fn err(id: Value, code: i32, message: impl Into<String>) -> Self {
+        Self {
+            jsonrpc: "2.0",
+            id,
+            result: None,
+            error: Some(JsonRpcError {
+                code,
+                message: message.into(),
+            }),
+        }
+    }
+}
+
+/// Mounts the JSON-RPC 2.0 MCP endpoint at `POST /mcp`.
+pub fn router(state: Arc<AppState>) -> Router {
+    Router::new()
+        .route(MCP_PATH, post(handle_mcp))
+        .with_state(state)
+}
+
+async fn handle_mcp(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
+    let request: JsonRpcRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(error) => {
+            return Json(JsonRpcResponse::err(
+                Value::Null,
+                -32700,
+                format!("parse error: {error}"),
+            ))
+            .into_response();
+        }
+    };
+    if request.jsonrpc != "2.0" {
+        return Json(JsonRpcResponse::err(
+            request.id.unwrap_or(Value::Null),
+            -32600,
+            "invalid request: jsonrpc must be \"2.0\"",
+        ))
+        .into_response();
+    }
+
+    match request.method.as_str() {
+        "initialize" => {
+            let id = request.id.unwrap_or(Value::Null);
+            let result = json!({
+                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "capabilities": {
+                    "tools": { "listChanged": false }
+                },
+                "serverInfo": {
+                    "name": "df-table-host-mcp",
+                    "version": env!("CARGO_PKG_VERSION")
+                }
+            });
+            Json(JsonRpcResponse::ok(id, result)).into_response()
+        }
+        "notifications/initialized" => match request.id {
+            Some(id) => Json(JsonRpcResponse::ok(id, json!({}))).into_response(),
+            None => StatusCode::ACCEPTED.into_response(),
+        },
+        "ping" => {
+            let id = request.id.unwrap_or(Value::Null);
+            Json(JsonRpcResponse::ok(id, json!({}))).into_response()
+        }
+        "tools/list" => {
+            let id = request.id.unwrap_or(Value::Null);
+            Json(JsonRpcResponse::ok(
+                id,
+                json!({ "tools": tool_definitions() }),
+            ))
+            .into_response()
+        }
+        "tools/call" => {
+            let id = request.id.unwrap_or(Value::Null);
+            let response = dispatch_tool_call(&state, id, &request.params);
+            Json(response).into_response()
+        }
+        other => {
+            let id = request.id.unwrap_or(Value::Null);
+            Json(JsonRpcResponse::err(
+                id,
+                -32601,
+                format!("method not found: {other}"),
+            ))
+            .into_response()
+        }
+    }
+}
+
+fn tool_definitions() -> Value {
+    json!([
+        {
+            "name": "toggle_list",
+            "description": "List all built-in and custom toggles in df-table-host.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "category": {
+                        "type": "string",
+                        "description": "Optional category filter (playground, audio, narration, \
+                                        world_experience, tabletop)."
+                    }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "toggle_get",
+            "description": "Read a single toggle by key.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "key": { "type": "string", "description": "Toggle key to retrieve." }
+                },
+                "required": ["key"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "toggle_create",
+            "description": "Create a new custom toggle. Rejects duplicate keys.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "key": { "type": "string" },
+                    "enabled": { "type": "boolean" },
+                    "category": { "type": "string" },
+                    "description": { "type": "string" }
+                },
+                "required": ["key", "enabled", "category", "description"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "toggle_update",
+            "description": "Update enabled and/or description of any built-in or custom toggle, \
+                            syncing live host state.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "key": { "type": "string" },
+                    "enabled": { "type": "boolean" },
+                    "description": { "type": "string" }
+                },
+                "required": ["key"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "toggle_delete",
+            "description": "Delete a custom toggle by key, or reset a built-in toggle to its \
+                            default state.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "key": { "type": "string" }
+                },
+                "required": ["key"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "logs_query",
+            "description": "Read recent structured runtime log entries from the ring buffer.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "subsystem": { "type": "string", "description": "Optional subsystem filter." },
+                    "level": {
+                        "type": "string",
+                        "description": "Optional level filter (info, warn, error)."
+                    },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 500 }
+                },
+                "additionalProperties": false
+            }
+        }
+    ])
+}
+
+fn tool_ok(payload: Value) -> Value {
+    let text = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_owned());
+    json!({
+        "content": [{ "type": "text", "text": text }],
+        "structuredContent": payload,
+        "isError": false
+    })
+}
+
+fn tool_error(code: &str, message: impl Into<String>) -> Value {
+    let message = message.into();
+    let payload = json!({
+        "error": code,
+        "message": message
+    });
+    let text = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_owned());
+    json!({
+        "content": [{ "type": "text", "text": text }],
+        "structuredContent": payload,
+        "isError": true
+    })
+}
+
+fn sync_registry_from_state(state: &AppState) {
+    let controls = state.playground().snapshot().controls;
+    let verbose = state.sink().level() == EventLevel::Verbose;
+    state.toggles().sync_from_live(&controls, verbose);
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ToggleListArgs {
+    #[serde(default)]
+    category: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ToggleKeyArgs {
+    key: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ToggleCreateArgs {
+    key: String,
+    enabled: bool,
+    category: String,
+    description: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ToggleUpdateArgs {
+    key: String,
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LogsQueryArgs {
+    #[serde(default)]
+    subsystem: Option<String>,
+    #[serde(default)]
+    level: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+fn dispatch_tool_call(state: &AppState, id: Value, params: &Value) -> JsonRpcResponse {
+    let Some(name) = params.get("name").and_then(Value::as_str) else {
+        return JsonRpcResponse::err(id, -32602, "invalid params: missing tool 'name'");
+    };
+    let arguments = params
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+
+    match name {
+        "toggle_list" => {
+            let args: ToggleListArgs = match serde_json::from_value(arguments) {
+                Ok(args) => args,
+                Err(error) => {
+                    return JsonRpcResponse::ok(
+                        id,
+                        tool_error("invalid_argument", error.to_string()),
+                    );
+                }
+            };
+            sync_registry_from_state(state);
+            let toggles = state.toggles().list(args.category.as_deref());
+            JsonRpcResponse::ok(
+                id,
+                tool_ok(json!({
+                    "count": toggles.len(),
+                    "toggles": toggles
+                })),
+            )
+        }
+        "toggle_get" => {
+            let args: ToggleKeyArgs = match serde_json::from_value(arguments) {
+                Ok(args) => args,
+                Err(error) => {
+                    return JsonRpcResponse::ok(
+                        id,
+                        tool_error("invalid_argument", error.to_string()),
+                    );
+                }
+            };
+            sync_registry_from_state(state);
+            match state.toggles().get(&args.key) {
+                Ok(toggle) => JsonRpcResponse::ok(id, tool_ok(json!({ "toggle": toggle }))),
+                Err(error) => JsonRpcResponse::ok(id, tool_error(error.code(), error.to_string())),
+            }
+        }
+        "toggle_create" => {
+            let args: ToggleCreateArgs = match serde_json::from_value(arguments) {
+                Ok(args) => args,
+                Err(error) => {
+                    return JsonRpcResponse::ok(
+                        id,
+                        tool_error("invalid_argument", error.to_string()),
+                    );
+                }
+            };
+            match state
+                .toggles()
+                .create(args.key, args.enabled, args.category, args.description)
+            {
+                Ok(toggle) => {
+                    state.emit_structured_log(
+                        "info",
+                        "MCP_TOGGLE",
+                        "toggle_created",
+                        BTreeMap::from([
+                            ("key".to_owned(), toggle.key.clone()),
+                            ("enabled".to_owned(), toggle.enabled.to_string()),
+                            ("category".to_owned(), toggle.category.clone()),
+                            ("built_in".to_owned(), toggle.built_in.to_string()),
+                        ]),
+                    );
+                    JsonRpcResponse::ok(id, tool_ok(json!({ "toggle": toggle })))
+                }
+                Err(error) => JsonRpcResponse::ok(id, tool_error(error.code(), error.to_string())),
+            }
+        }
+        "toggle_update" => {
+            let args: ToggleUpdateArgs = match serde_json::from_value(arguments) {
+                Ok(args) => args,
+                Err(error) => {
+                    return JsonRpcResponse::ok(
+                        id,
+                        tool_error("invalid_argument", error.to_string()),
+                    );
+                }
+            };
+            match state
+                .toggles()
+                .update(&args.key, args.enabled, args.description)
+            {
+                Ok(toggle) => {
+                    if let Some(enabled) = args.enabled {
+                        apply_live_toggle(state, &toggle.key, enabled);
+                    }
+                    state.emit_structured_log(
+                        "info",
+                        "MCP_TOGGLE",
+                        "toggle_updated",
+                        BTreeMap::from([
+                            ("key".to_owned(), toggle.key.clone()),
+                            ("enabled".to_owned(), toggle.enabled.to_string()),
+                            ("category".to_owned(), toggle.category.clone()),
+                            ("built_in".to_owned(), toggle.built_in.to_string()),
+                        ]),
+                    );
+                    JsonRpcResponse::ok(id, tool_ok(json!({ "toggle": toggle })))
+                }
+                Err(error) => JsonRpcResponse::ok(id, tool_error(error.code(), error.to_string())),
+            }
+        }
+        "toggle_delete" => {
+            let args: ToggleKeyArgs = match serde_json::from_value(arguments) {
+                Ok(args) => args,
+                Err(error) => {
+                    return JsonRpcResponse::ok(
+                        id,
+                        tool_error("invalid_argument", error.to_string()),
+                    );
+                }
+            };
+            match state.toggles().delete(&args.key) {
+                Ok(deleted) => {
+                    if let Some(ref reset) = deleted.toggle {
+                        apply_live_toggle(state, &reset.key, reset.enabled);
+                    }
+                    let action_str = match deleted.action {
+                        DeleteAction::Deleted => "toggle_deleted",
+                        DeleteAction::ResetToDefault => "toggle_reset",
+                    };
+                    state.emit_structured_log(
+                        "info",
+                        "MCP_TOGGLE",
+                        action_str,
+                        BTreeMap::from([
+                            ("key".to_owned(), deleted.key.clone()),
+                            ("built_in".to_owned(), deleted.built_in.to_string()),
+                        ]),
+                    );
+                    JsonRpcResponse::ok(id, tool_ok(json!(deleted)))
+                }
+                Err(error) => JsonRpcResponse::ok(id, tool_error(error.code(), error.to_string())),
+            }
+        }
+        "logs_query" => {
+            let args: LogsQueryArgs = match serde_json::from_value(arguments) {
+                Ok(args) => args,
+                Err(error) => {
+                    return JsonRpcResponse::ok(
+                        id,
+                        tool_error("invalid_argument", error.to_string()),
+                    );
+                }
+            };
+            let entries = state.runtime_logs().query(
+                args.subsystem.as_deref(),
+                args.level.as_deref(),
+                args.limit,
+            );
+            JsonRpcResponse::ok(
+                id,
+                tool_ok(json!({
+                    "count": entries.len(),
+                    "total_buffered": state.runtime_logs().len(),
+                    "capacity": state.runtime_logs().capacity(),
+                    "entries": entries
+                })),
+            )
+        }
+        other => JsonRpcResponse::err(id, -32602, format!("unknown tool: {other}")),
+    }
+}
