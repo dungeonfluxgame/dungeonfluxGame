@@ -842,7 +842,7 @@ body {
    world layer can stay one size on the screen while the world grows (`.tv-anchors`). */
 @property --cam-scale { syntax: "<number>"; inherits: true; initial-value: 1; }
 @keyframes camera-move { from { transform: var(--cam-from); --cam-scale: var(--cam-scale-from); } to { transform: var(--cam-to); --cam-scale: var(--cam-scale-to); } }
-.tv-anchors { position: absolute; inset: 0; pointer-events: none; }
+.tv-anchors { position: absolute; inset: 0; pointer-events: none; z-index: 3; }
 .tv-anchors .rp-bubble { transform-origin: var(--tail-tip) 100%; transform: scale(calc(1 / var(--cam-scale, 1))); }
 /* A bubble pops out of its tail's tip when it is drawn, so a thought that turns into a line, or one
    speaker giving way to the next, reads as a change. `scale` is its own property: it composes with
@@ -1036,8 +1036,10 @@ body {
 .tv-stage:has(.kit-tc) .kit-face { width: 4.4cqw; height: 4.4cqw; }
 .tv-stage:has(.kit-tc) .kit-speaker-name { font-size: 1.4cqw; }
 .tv-stage:has(.kit-tc) .kit-speaker-line { font-size: 1.55cqw; }
-.tv-stage:has(.kit-tc) .tv-caption:not(.tv-narration) { bottom: 13.4cqw; }
-.tv-stage:has(.kit-tc) .tv-caption.tv-narration { bottom: 13.4cqw; }
+.tv-stage:has(.kit-tc:not(.kit-tc-chapter)) .tv-caption:not(.tv-narration) { bottom: 13.4cqw; }
+.tv-stage:has(.kit-tc:not(.kit-tc-chapter)) .tv-caption.tv-narration { bottom: 13.4cqw; }
+.tv-stage:has(.kit-tc-chapter):has(.tv-narration) .kit-tc-chapter { top: 3cqw; height: 24cqw; }
+.tv-stage:has(.kit-tc-chapter) .tv-caption.tv-narration { bottom: 2.4cqw; }
 .tv-stage:has(.kit-tc):has(.tv-caption) .kit-speaker { display: none; }
 /* === end component: close-up title card === */
 /* === end component: lobby === */
@@ -2797,8 +2799,11 @@ body {
   opacity: 0;
 }
 .tv-party {
-  transition: opacity 400ms ease;
+  transition: opacity 400ms ease, transform 280ms ease;
 }
+.tv-party.party-dodge-left { transform: translateX(-28cqw); }
+.tv-party.party-dodge-right { transform: translateX(28cqw); }
+.tv-party.party-dodge-hide { opacity: 0; pointer-events: none; transform: translateY(2cqw); }
 .tv-caption.tv-narration {
   transition: bottom 400ms ease, left 400ms ease, transform 400ms ease;
 }
@@ -2845,6 +2850,50 @@ body {
 }
 @keyframes roll-slide {
   from { translate: 3cqw 0; }
+}
+/* The roll the table waits for (`view::roll`, `RollWaiting`): the call where the roll card goes, "Waiting for <hero> to roll"
+   under it, and a bar that runs down over the time left before the moment passes. Its age comes from the host's stamp, so a
+   redraw keeps counting down from where it was. It dims nothing: the table carries on around it. */
+.tv-roll-wait {
+  z-index: 3;
+  animation: roll-in 400ms ease 1 both;
+}
+.tv-roll-wait .kit-roll {
+  position: absolute;
+  right: 2.6cqw;
+  top: 2.6cqw;
+  width: 33cqw;
+  animation: roll-slide 400ms cubic-bezier(.2, .8, .3, 1) 1 both;
+}
+.tv-roll-wait .kit-roll-wait-target {
+  display: block;
+  margin-top: .4cqw;
+  font-size: 1.5cqw;
+  color: var(--kit-gold, #f1d9a0);
+}
+.tv-roll-wait .kit-roll-wait-who {
+  margin: 1.2cqw 0 .8cqw;
+  font-size: 1.9cqw;
+  line-height: 1.3;
+  color: #fff;
+}
+.tv-roll-wait .kit-roll-wait-bar {
+  position: relative;
+  height: .7cqw;
+  border-radius: .35cqw;
+  background: #ffffff22;
+  overflow: hidden;
+}
+.tv-roll-wait .kit-roll-wait-fill {
+  position: absolute;
+  inset: 0;
+  transform-origin: left center;
+  background: linear-gradient(90deg, #f1c46a, #f1d9a0);
+  animation: roll-wait-run var(--wait-ms) linear calc(0ms - var(--wait-age)) 1 both;
+}
+@keyframes roll-wait-run {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
 }
 /* === end component: roll card === */
 

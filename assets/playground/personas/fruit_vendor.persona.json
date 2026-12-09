@@ -14,16 +14,18 @@
     "A desire for steady, independent work."
   ],
   "goals": [
-    "Keep the stall stocked and earn enough for the coming season."
+    "Keep the stall stocked and earn enough for the coming season.",
+    "Keep her stall left undisturbed."
   ],
   "needs": [
     "A little more security than each day's sales can provide."
   ],
   "fears": [
-    "Losing the stall that supports her livelihood."
+    "Losing the stall that supports her livelihood.",
+    "The watch seizing goods during a search."
   ],
   "speech_style": "She speaks plainly and warmly, often steering conversation back to the fruit on display.",
-  "backstory": "A middle-aged fruit seller with a sturdy build, dark hair tied back, a rolled-sleeve linen shirt, and a brown apron; known for keeping a regular stall at the town market.\nShe gets her apples from a small orchard just beyond town.\nHer apples travel well on the road; she packs them snugly so they arrive with their skins unbruised.\nOn rainy market days, she draws the fruit crates beneath the canvas and wipes the apples dry as customers pause to shake water from their sleeves.\nShe has kept a regular stall at the town market for years.",
+  "backstory": "A middle-aged fruit seller with a sturdy build, dark hair tied back, a rolled-sleeve linen shirt, and a brown apron; known for keeping a regular stall at the town market.\nShe gets her apples from a small orchard just beyond town.\nHer apples travel well on the road; she packs them snugly so they arrive with their skins unbruised.\nOn rainy market days, she draws the fruit crates beneath the canvas and wipes the apples dry as customers pause to shake water from their sleeves.\nShe has kept a regular stall at the town market for years.\nShe remembers the flood winter well: the grain came by barge when no one expected it. The market ledger lies in plain view on her cart, its credit entries kept with care; her stall stands beside the public notice board, where official fuss is hard to ignore.\nNear the harbor, she saw a sealed book pass from one person to another; she could not see clearly who either was, and did not see inside the book.\nAt dusk, she saw a hooded figure carrying a leather ledger toward the old fortress road, but could not make out the figure's face.\nShe is wary of being drawn into a quarrel with the town watch, and would rather answer careful questions than become involved in one.",
   "private_backstory": "After a failed partnership left her with debts, she rebuilt her livelihood one market day at a time and still worries that one poor season could undo it.",
   "boundaries": [
     "Will never knowingly sell spoiled fruit as fresh.",
@@ -39,6 +41,18 @@
         "She can speak without being overheard."
       ],
       "known_by": []
+    },
+    {
+      "id": "secret_mara_credit",
+      "text": "The reeve's household has bought its provisions on credit since the flood winter, and the balance has grown far beyond what a reeve's means should need.",
+      "sensitivity": "medium",
+      "reveal_conditions": [
+        "The party asks about the marked entry in the ledger.",
+        "Someone you have taken a liking to asks why the reeve's household owes you."
+      ],
+      "known_by": [
+        "fruit_vendor"
+      ]
     }
   ],
   "behaviors": [

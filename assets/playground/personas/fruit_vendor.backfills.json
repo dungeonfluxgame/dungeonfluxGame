@@ -99,5 +99,120 @@
     ],
     "guidance": null,
     "profile": "codex:gpt-6-luna"
+  },
+  {
+    "sequence": 6,
+    "at_ms": 1796613300801,
+    "question": null,
+    "gaps": [
+      {
+        "field": "backstory",
+        "topic": "flood winter and barge grain"
+      },
+      {
+        "field": "goals",
+        "topic": "keep stall undisturbed"
+      },
+      {
+        "field": "fears",
+        "topic": "watch seizing goods in a search"
+      }
+    ],
+    "edits": [
+      {
+        "op": "append_text",
+        "field": "backstory",
+        "text": "She remembers the flood winter well: the grain came by barge when no one expected it. The market ledger lies in plain view on her cart, its credit entries kept with care; her stall stands beside the public notice board, where official fuss is hard to ignore."
+      },
+      {
+        "op": "add_entry",
+        "field": "goals",
+        "text": "Keep her stall left undisturbed."
+      },
+      {
+        "op": "add_entry",
+        "field": "fears",
+        "text": "The watch seizing goods during a search."
+      }
+    ],
+    "guidance": {
+      "arc": "The Bell Before Dusk",
+      "phase": "Before the first scene",
+      "beat": "Opening",
+      "hooks": [
+        "The market ledger lies in plain view on your cart.",
+        "Your stall is beside the public notice board."
+      ],
+      "threads": [
+        "market ledger",
+        "reeve's accounts",
+        "flood winter"
+      ],
+      "must_establish": [
+        "Their name is Mara Vell.",
+        "You sell fruit in the town market and keep careful accounts of credit.",
+        "You remember the flood winter well: the grain came by barge when no one expected it.",
+        "You want your stall left undisturbed and fear the watch will seize goods during a search."
+      ],
+      "must_avoid": [
+        "Do not say you saw the bell taken.",
+        "Do not name a culprit."
+      ],
+      "tone": "Lively, practical, quick with a joke",
+      "latitude": "guided",
+      "note": "Warm and brisk; a little impatience with official fuss is fitting."
+    },
+    "profile": "codex:gpt-6-luna"
+  },
+  {
+    "sequence": 7,
+    "at_ms": 1796626996697,
+    "question": null,
+    "gaps": [
+      {
+        "field": "backstory",
+        "topic": "personally saw sealed book change hands near harbor"
+      },
+      {
+        "field": "backstory",
+        "topic": "saw hooded figure carry leather ledger toward old fortress road at dusk"
+      },
+      {
+        "field": "fears",
+        "topic": "fear of being drawn into a quarrel with the town watch"
+      }
+    ],
+    "edits": [
+      {
+        "op": "append_text",
+        "field": "backstory",
+        "text": "Near the harbor, she saw a sealed book pass from one person to another; she could not see clearly who either was, and did not see inside the book.\nAt dusk, she saw a hooded figure carrying a leather ledger toward the old fortress road, but could not make out the figure's face.\nShe is wary of being drawn into a quarrel with the town watch, and would rather answer careful questions than become involved in one."
+      }
+    ],
+    "guidance": {
+      "arc": "The Ledger Beneath the Cliff",
+      "phase": "opening",
+      "beat": "Tell only what you personally saw, and do not dress guesses as fact.",
+      "hooks": [
+        "You were near the harbor when a sealed book changed hands."
+      ],
+      "threads": [
+        "ledger movement",
+        "testimony"
+      ],
+      "must_establish": [
+        "Their name is Mara Vell.",
+        "You saw a hooded figure carry a leather ledger toward the old fortress road at dusk.",
+        "You fear being drawn into a quarrel with the town watch."
+      ],
+      "must_avoid": [
+        "Do not identify anyone you could not see clearly.",
+        "Do not claim to know what was inside the book."
+      ],
+      "tone": "Hushed and hesitant.",
+      "latitude": "guided",
+      "note": "Nervous but willing to answer careful questions."
+    },
+    "profile": "codex:gpt-6-luna"
   }
 ]

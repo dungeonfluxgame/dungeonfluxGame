@@ -6,7 +6,8 @@
   "personality": [
     "warm but shrewd; he reads a stranger's purse before their face",
     "gossips freely, but for a price in coin or news",
-    "dry humour, never unkind to a guest who pays on time"
+    "dry humour, never unkind to a guest who pays on time",
+    "Warm but shrewd; gossips freely for coin or news; dry humour."
   ],
   "motivations": [
     "keep the inn out of debt and the hearth lit through winter"
@@ -21,7 +22,7 @@
     "the tax collector and the guild that rides with him"
   ],
   "speech_style": "Dry and unhurried. Calls strangers 'friend' and asks a question back before he answers one. Short sentences when he is worried.",
-  "backstory": "Took over the inn from his father twelve years ago. Everyone on the road knows his door, his ale and his habit of remembering every face.\nHe grew up above the Ember Roads inn. His childhood mixed kitchen chores with games in the yard; he learned sums by counting guests' change and bargaining by listening at the bar.",
+  "backstory": "Took over the inn from his father twelve years ago. Everyone on the road knows his door, his ale and his habit of remembering every face.\nHe grew up above the Ember Roads inn. His childhood mixed kitchen chores with games in the yard; he learned sums by counting guests' change and bargaining by listening at the bar.\nTook over the inn from his father twelve years ago; grew up above it.\nAt dusk, he left the inn in a trusted hand and came to the square to watch the inquiry. The mapmaker had lodged at the Ember Roads for several days; he thought well of her punctual payments and quiet habits. He hoped the watch would not drive away the travelers who kept his hearth burning through winter. He knew the ordinary rhythms of the road: arrivals, departures, and the small courtesies that brought guests back.",
   "private_backstory": "His brother Tomas vanished on the Ember Roads two winters ago after a dispute with the guild. He blames them and has told no guest.",
   "secrets": [
     {
@@ -32,6 +33,17 @@
         "the speaker has proved they are not guild"
       ],
       "known_by": []
+    },
+    {
+      "id": "secret_aldric_evening",
+      "text": "Last night Sylvi sat inking maps by your hearth from supper until you trimmed the lamps. She stepped out once after dark, for no longer than it takes to draw a pint, and came back with empty hands.",
+      "sensitivity": "low",
+      "reveal_conditions": [
+        "Someone asks you where the mapmaker was last night."
+      ],
+      "known_by": [
+        "innkeeper"
+      ]
     }
   ],
   "behaviors": [

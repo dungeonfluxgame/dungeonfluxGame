@@ -118,3 +118,35 @@ Not yet: a person who follows the party out (escort), a dossier for the people a
 stand in the scene and on the TV but have no dossier to talk from), and carrying a hero's
 purchases from an earlier place into the phone inventory of a later one (items are still scoped
 to the place whose scene model holds them).
+
+## Whole-story generation, backstories, encounters, surprises, and coherent steering (Narrative Engine v2, 2026-12-08)
+
+`df-narrative::story_blueprint` defines the shared pure-Rust blueprint and coherence contract used by
+`df-table-host::persona::story*`:
+- **Genre-flexible stories (`StoryGenre`):** `mystery`, `romance`, `heist`, `quest`, `intrigue`,
+  `survival`, `comedy`, and `drama`, each with genre-appropriate default closing questions and an
+  expanded cast `PARTS` list (preserving all legacy roles and defaulting omitted fields for full
+  backward compatibility with existing `story.json` files).
+- **Rich cast backstories & relationship web (`CharacterBackstory`, `CharacterBond`):** every
+  character carries structured `history`, `interests`, `values`, and `sore_spots`, plus directed
+  cast `bonds` (`from`, `to`, `kind`, `history`, `public`). `persona::story::apply_story` bakes
+  each character's backstory and public/held bonds into their `NarrativeGuidance::must_establish`
+  so NPCs can answer personal questions in character.
+- **Structured encounters & foreshadowed surprises (`StoryEncounter`, `StorySurprise`):** scenes
+  and travel stages can anchor typed encounters (`social`, `hazard`, `rival`, `ambush`, `bargain`,
+  `discovery`, `complication`) with stakes, trigger, escalation, and resolution paths; surprises
+  (`twist`, `betrayal`, `hidden_ally`, `secret_identity`, `unexpected_arrival`, `false_lead`,
+  `lucky_break`, `reversal`) require a `setup_scene` at or before `reveal_scene`, foreshadowing,
+  a trigger condition, and a truth shift.
+- **Two-pass coherent plotting & Rust coherence validation (`validate_story_coherence`):**
+  `StoryRequest::two_pass` (enabled by default in the live lobby `narrative.rs` plotter) runs Pass 1
+  (`story_spine`: genre, spine, cast backstories, bonds) followed by Pass 2 (`story_weave`: scenes,
+  evidence, beats, ways, encounters, surprises), and every parsed story is checked in Rust for valid
+  character/location references, no self-bonds, non-empty encounter resolution paths, acyclic
+  evidence dependencies with no future-scene prerequisites, and surprise setup-before-reveal order.
+- **Adaptive plot steering & genre-aware epilogues (`PlotSteeringState`, `Moment::Encounter`,
+  `Moment::Surprise`):** `story_next` feeds genre, tension, pending encounters, and (on non-NPC
+  moves) ready surprises into the GM while `open_side` strips private bonds and un-sprung surprises;
+  `story_narrate` plants foreshadowing on arrival, protects unrevealed surprises in the hidden
+  judge, narrates encounters and springing surprises, updates `PlotSteeringState` (cleared on
+  `without_play`), and closes epilogues against `closing_questions` and `genre`.

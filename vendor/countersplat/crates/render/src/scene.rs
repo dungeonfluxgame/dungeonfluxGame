@@ -1071,6 +1071,20 @@ impl GsplatScene {
         model: &Mat4,
         cutout: Option<&crate::sort::Cutout>,
     ) {
+        self.prepare_with_cuts(queue, encoder, view, model, cutout, None);
+    }
+
+    /// `prepare_with_cutout`, also cutting softly what stands between the camera and `view_cut`'s
+    /// subjects (see `sort::ViewCut`).
+    pub fn prepare_with_cuts(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &View,
+        model: &Mat4,
+        cutout: Option<&crate::sort::Cutout>,
+        view_cut: Option<&crate::sort::ViewCut>,
+    ) {
         self.set_uniform(queue, "matrix_model", f32s_le_bytes(model).as_ref());
         self.set_uniform(queue, "matrix_view", f32s_le_bytes(&view.view).as_ref());
         self.set_uniform(
@@ -1100,6 +1114,8 @@ impl GsplatScene {
             blur_scale: effects[2],
             motion_blur: effects[3] > 0.0,
         }));
+        self.sorter
+            .set_view_cut(view_cut.map(|cut| (cut, &view.view, model)));
         self.sorter.encode(
             queue,
             encoder,

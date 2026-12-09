@@ -32,7 +32,11 @@ const DEPTH_RANGE_SRC: &str = include_str!("shaders/depth_range.wgsl");
 const DEPTH_RANGE_UNIFORM_SIZE: u64 = 80;
 
 /// WGSL depth uniform size, including alignment padding.
-const DEPTH_UNIFORM_SIZE: u64 = 304;
+const DEPTH_UNIFORM_SIZE: u64 = 384;
+/// Where the view cut's fields (`ViewCut`) sit in the depth uniform, after `group_cull` and its
+/// padding, and their size.
+const VIEW_CUT_OFFSET: u64 = 304;
+const VIEW_CUT_SIZE: usize = 80;
 /// Where `fade_mode` sits in the depth uniform: after everything the cached order depends on.
 const FADE_MODE_OFFSET: usize = 288;
 /// Where `bounds_first` and `group_cull` sit in the depth uniform.
@@ -209,6 +213,74 @@ pub struct Cutout {
     pub splat_reach: f32,
 }
 
+/// A soft cut on the camera's side of its subjects, so nothing between the lens and them hides
+/// them. Its subjects are a capsule from `from` to `to` (world space) with radii `from_radius` and
+/// `to_radius` (metres). A splat is cut when it lies within the capsule's outline on screen and
+/// nearer than the capsule's depth there less `depth_margin`, unless it is lower than `floor_y`
+/// (world height): the floor stays. Every splat nearer than `near_clear` (view depth) is cut too,
+/// whatever its place on screen, unless it is under `floor_y`. The outline, the depth limit and the
+/// near clearing each fade over `edge` metres: a splat on an edge keeps the rest of its opacity
+/// (no stipple), and one larger than `big_splat` (its largest scale, metres) is cut wherever the
+/// cut reaches it. A splat's own size (three deviations) widens the outline when larger than
+/// `splat_reach`; both need the splat textures (the footprint cull), else `splat_reach` alone
+/// counts and no splat is big. `strength` (0 off, 1 whole) scales every share, for easing the cut
+/// in and out.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewCut {
+    pub from: [f32; 3],
+    pub from_radius: f32,
+    pub to: [f32; 3],
+    pub to_radius: f32,
+    pub near_clear: f32,
+    pub floor_y: f32,
+    pub depth_margin: f32,
+    /// How wide the cut's edges fade, in metres.
+    pub edge: f32,
+    /// How far a splat reaches past its centre at least (metres); near the camera that widens the
+    /// outline (see `Cutout`).
+    pub splat_reach: f32,
+    pub big_splat: f32,
+    pub strength: f32,
+}
+
+/// `cut`'s fields as `depth_keys.wgsl`'s `view_cut_*` fields read them, for the camera's `view` and
+/// the scene's `model`; all zeros (strength 0, off) without a cut.
+fn pack_view_cut(cut: Option<(&ViewCut, &Mat4, &Mat4)>) -> [u8; VIEW_CUT_SIZE] {
+    let mut bytes = [0; VIEW_CUT_SIZE];
+    let Some((cut, view, model)) = cut else {
+        return bytes;
+    };
+    let from = crate::camera::transform_point(view, cut.from);
+    let to = crate::camera::transform_point(view, cut.to);
+    let values = [
+        from[0],
+        from[1],
+        from[2],
+        cut.from_radius,
+        to[0],
+        to[1],
+        to[2],
+        cut.to_radius,
+        cut.near_clear,
+        cut.floor_y,
+        cut.depth_margin,
+        cut.strength.clamp(0.0, 1.0),
+        cut.edge.max(0.01),
+        cut.splat_reach,
+        cut.big_splat,
+        0.0,
+        // The model's world-height row: world y = dot(row.xyz, centre) + row.w.
+        model[1],
+        model[5],
+        model[9],
+        model[13],
+    ];
+    for (dst, value) in bytes.chunks_exact_mut(4).zip(values) {
+        dst.copy_from_slice(&value.to_le_bytes());
+    }
+    bytes
+}
+
 /// One level of the recursive exclusive scan over the block histograms.
 struct ScanLevel {
     workgroups: u32,
@@ -264,8 +336,14 @@ pub struct DepthSorter {
     scan_levels: Vec<ScanLevel>,
     /// Final sorted indices live in `values[0]` after the last pass.
     values: [wgpu::Buffer; 2],
-    /// Exact depth/cull inputs for the cached index order; None before the first sort.
-    sorted_for: std::cell::RefCell<Option<[u8; FADE_MODE_OFFSET]>>,
+    /// Exact depth/cull inputs for the cached index order, the view cut's among them; None before
+    /// the first sort.
+    sorted_for: std::cell::RefCell<Option<([u8; FADE_MODE_OFFSET], [u8; VIEW_CUT_SIZE])>>,
+    /// This frame's view cut as the depth uniform holds it (`set_view_cut`), whether it is on, and
+    /// whether the last sort's fade shares carry its fading (see `write_fade_mode`).
+    view_cut: Cell<[u8; VIEW_CUT_SIZE]>,
+    view_cut_on: Cell<bool>,
+    view_cut_faded: Cell<bool>,
     /// Whether `fade` holds every slot's current share (a compacting sort's mode-1 key pass wrote them and `set_fades`
     /// has not changed them since), so later sorts can skip the fade writes (`fade_mode` 2 in `depth_keys.wgsl`).
     fades_written: Cell<bool>,
@@ -352,6 +430,14 @@ impl DepthSorter {
     /// keeps every splat the coarse view test keeps. A sorter without splat textures ignores it.
     pub fn set_footprint(&self, footprint: Option<Footprint>) {
         self.footprint.set(footprint);
+    }
+
+    /// Sets the view cut the next sorts apply, with the camera's `view` and the scene's `model`
+    /// (see `ViewCut`); `None` turns it off.
+    pub fn set_view_cut(&self, cut: Option<(&ViewCut, &Mat4, &Mat4)>) {
+        self.view_cut_on
+            .set(cut.is_some_and(|(cut, _, _)| cut.strength > 0.0));
+        self.view_cut.set(pack_view_cut(cut));
     }
 
     /// A sorter that skips the GPU visibility count and draw arguments. The scene now draws through those
@@ -884,6 +970,9 @@ impl DepthSorter {
             depth_range,
             footprint_width: splat_textures.map(|textures| textures.width),
             footprint: Cell::new(None),
+            view_cut: Cell::new([0; VIEW_CUT_SIZE]),
+            view_cut_on: Cell::new(false),
+            view_cut_faded: Cell::new(false),
             fades_written: Cell::new(false),
             last_fade_mode: Cell::new(u32::MAX),
             bounds_pipeline,
@@ -1009,8 +1098,9 @@ impl DepthSorter {
                     .copy_from_slice(&footprint.uniform_bytes(view_model, width));
             }
         }
+        let view_cut = self.view_cut.get();
         // Nothing changed since the last sort (an unchanged camera and scene): the order is still right.
-        if self.sorted_for.borrow().as_ref() == Some(&uniform) {
+        if self.sorted_for.borrow().as_ref() == Some(&(uniform, view_cut)) {
             if self.fades_dirty.replace(false) {
                 // Only crossfade shares changed (see `set_fades`): rewrite them for the active slots with the same
                 // key pass, without counting, compacting or sorting. The depth uniform on the GPU is still this one.
@@ -1038,6 +1128,7 @@ impl DepthSorter {
         self.fades_dirty.set(false);
         self.metrics.borrow_mut().count("sorts", 1);
         queue.write_buffer(&self.depth_uniform, 0, &uniform);
+        queue.write_buffer(&self.depth_uniform, VIEW_CUT_OFFSET, &view_cut);
         self.write_fade_mode(queue);
         if let Some((start, end)) = self.bounds_dirty.take().filter(|_| self.group_cull) {
             let first = start / THREADS_PER_WORKGROUP;
@@ -1049,7 +1140,7 @@ impl DepthSorter {
             );
             self.pending_bounds.set(Some((first, groups)));
         }
-        *self.sorted_for.borrow_mut() = Some(uniform);
+        *self.sorted_for.borrow_mut() = Some((uniform, view_cut));
 
         if self.count_visible {
             encoder.clear_buffer(&self.visible, 0, None);
@@ -1144,7 +1235,14 @@ impl DepthSorter {
     /// Sets how the next key pass writes the per-slot fade shares (see `put_fade` in `depth_keys.wgsl`): direct
     /// sorters always write every slot (0 for culled ones, which they still draw); compacting sorters write every
     /// share once after `set_fades` changes them (1), then nothing (2) until they change again.
+    ///
+    /// The view cut fades splats on its edges through the same shares, which change with the
+    /// camera: while it is on, and for the first sort after, every share is written again (1).
     fn write_fade_mode(&self, queue: &wgpu::Queue) {
+        let was_faded = self.view_cut_faded.replace(self.view_cut_on.get());
+        if was_faded || self.view_cut_on.get() {
+            self.fades_written.set(false);
+        }
         let mode: u32 = if !self.compact || !self.fade_skip {
             0
         } else if self.fades_written.replace(true) {
@@ -2017,6 +2115,93 @@ mod uniform_tests {
             "depth keys for {count} splats: counted {:.3} ms, direct {:.3} ms",
             samples[0][5], samples[1][5]
         );
+    }
+
+    #[test]
+    fn view_cut_culls_what_hides_its_subject_and_keeps_the_floor_and_the_backdrop() {
+        let Some((device, queue)) = crate::try_device() else {
+            return;
+        };
+        // The camera at the origin looks down -z (identity view and model); the subject stands 6 m
+        // ahead.
+        let points: [[f32; 3]; 6] = [
+            // Between the eye and the subject: cut.
+            [0.0, 0.0, -3.0],
+            // The floor under the subject, below the kept height: kept.
+            [0.0, -1.0, -5.5],
+            // Behind the subject: kept.
+            [0.0, 0.0, -9.0],
+            // A metre from the lens, well off the subject's outline: cut.
+            [3.0, 2.0, -1.0],
+            // Beside the line of sight, off the outline and past the near clearing: kept.
+            [4.0, 0.0, -3.0],
+            // Halfway across the outline's edge: kept at half its opacity.
+            [0.875, 0.0, -3.0],
+        ];
+        let count = points.len() as u32;
+        let storage = |label: &str, size: u64, usage: wgpu::BufferUsages| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let centers = storage(
+            "view cut centres",
+            u64::from(count) * 12,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        );
+        queue.write_buffer(&centers, 0, bytemuck::cast_slice(&points));
+        let bytes = u64::from(count) * 4;
+        let fade = storage(
+            "view cut fade",
+            bytes,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        );
+        let order = storage(
+            "view cut order",
+            bytes,
+            wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+        );
+        let readback = storage(
+            "view cut readback",
+            bytes,
+            wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        );
+        let sorter = DepthSorter::new_for_direct_draw(&device, &queue, count, &centers, &fade);
+        let matrix = crate::camera::IDENTITY;
+        let cut = ViewCut {
+            from: [0.0, 0.0, -6.0],
+            from_radius: 1.0,
+            to: [0.0, 0.0, -6.0],
+            to_radius: 1.0,
+            near_clear: 2.0,
+            floor_y: -0.75,
+            depth_margin: 0.6,
+            edge: 0.3,
+            splat_reach: 0.3,
+            big_splat: 0.15,
+            strength: 1.0,
+        };
+        sorter.set_view_cut(Some((&cut, &matrix, &matrix)));
+        let mut encoder = device.create_command_encoder(&Default::default());
+        sorter.encode(&queue, &mut encoder, &matrix, None, None, &order);
+        encoder.copy_buffer_to_buffer(&fade, 0, &readback, 0, bytes);
+        queue.submit(Some(encoder.finish()));
+        let slice = readback.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let data = slice.get_mapped_range().unwrap();
+        // A direct sorter writes 0 for a culled splat's share, 1 for a shown one without
+        // crossfades, and what the view cut leaves of a splat on its edge.
+        let shares: Vec<f32> = data
+            .chunks_exact(4)
+            .map(|word| f32::from_le_bytes(word.try_into().unwrap()))
+            .collect();
+        for (share, expected) in shares.iter().zip([0.0, 1.0, 1.0, 0.0, 1.0, 0.5]) {
+            assert!((share - expected).abs() < 0.01, "{shares:?}");
+        }
     }
 
     #[test]

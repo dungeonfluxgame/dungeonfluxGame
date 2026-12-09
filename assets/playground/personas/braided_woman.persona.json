@@ -10,7 +10,8 @@
     "Nosy"
   ],
   "motivations": [
-    "She wants a livelihood she can take pride in."
+    "She wants a livelihood she can take pride in.",
+    "She avoids the watch\u2019s notice so she can keep earning work without drawing questions to the landing."
   ],
   "goals": [
     "Repay an old debt and rent a small workshop."
@@ -24,7 +25,7 @@
     "Having her worst mistake become the only thing people know about her."
   ],
   "speech_style": "Speaks quickly and warmly, teases people, and compares everything to thread, seams and mending. Asks about the hole in your sleeve before your name.",
-  "backstory": "The braided woman travels between inns, earning her meals by mending clothes and repairing travel gear.",
+  "backstory": "The braided woman travels between inns, earning her meals by mending clothes and repairing travel gear.\nThe Braided Woman is a traveling mender who repairs garments, packs, and sailcloth; she was working late by the landing last night.",
   "private_backstory": "She ruined an expensive commission through carelessness and left before admitting the damage was hers.",
   "boundaries": [
     "She will never knowingly conceal a weapon in work entrusted to her.",
@@ -50,6 +51,18 @@
         "She needs their help safeguarding her belongings."
       ],
       "known_by": []
+    },
+    {
+      "id": "secret_mender_sighting",
+      "text": "After dark you saw a figure in a watch cloak come from the low door at the tower's foot to the ferry with a wrapped load the size of a helm. Under the cloak was a long house gown, its hem dragging in the mud: no watchman dresses so. You did not see the face.",
+      "sensitivity": "medium",
+      "reveal_conditions": [
+        "Someone who has treated you fairly asks what you saw after dark.",
+        "The party promises to keep the watch from troubling you."
+      ],
+      "known_by": [
+        "braided_woman"
+      ]
     }
   ],
   "behaviors": [

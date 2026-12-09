@@ -580,7 +580,7 @@
 .ph-join-room-title { margin: 0; font: italic 600 var(--ph-t-title)/1.2 var(--ui-font); color: var(--ui-brass-hi); overflow-wrap: anywhere; }
 .ph-join-room-players { margin: 0; font: italic var(--ph-t-small)/1.3 var(--ui-font); color: var(--ui-muted-warm); }
 .ph-join-heading { margin: 0; font: italic 600 var(--ph-t-lead)/1.25 var(--ui-font); color: var(--ui-brass-hi); }
-.ph-join-lead { margin: 0; font: var(--ph-t-body)/1.45 var(--ui-font); color: var(--ui-text); }
+.ph-join-lead { margin: 0; font: var(--ph-t-body)/1.45 var(--ui-font); color: var(--ui-text); white-space: pre-line; }
 .ph-join-body > .ph-status { padding: 0; }
 .ph-join-field { display: flex; flex-direction: column; gap: 6px; }
 .ph-join-field-label { font: 600 var(--ph-t-small)/1.2 var(--ui-font); letter-spacing: .06em; text-transform: uppercase; color: var(--ui-brass); }

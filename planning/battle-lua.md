@@ -88,15 +88,17 @@ One entity per combatant:
 | `DeathSaves` | `{ successes, failures, stable }` |
 | `Conditions` | `{ [name] = { source, ends } }` |
 | `Resources` | `{ action, bonus_action, reaction, movement_ft, slots = {...}, uses = {...} }` |
+| `Derived` | `{ ac, bloodied }`: what the rules publish for the host each tick (`rules.publish`): the Armor Class now, with Shield and conditions, and whether the creature is Bloodied (`state.bloodied`: `0 < hp <= max / 2`). The host copies these; it never works them out. |
 
 Resources (whole-battle state):
 
 | Resource | Fields |
 |---|---|
-| `battle.turn` | `{ round, order = {ids}, index, active }` |
+| `battle.turn` | `{ round, order = {ids}, index, active, acting }`; `acting` is the combatant to act now (the first reactor of a paused move, else `active`), set by `state.set_turn`. |
 | `battle.state` | `{ phase = "setup" or "running" or "ended", winner, reason }` |
 | `battle.feed` | Recent events, kept bounded by the runtime. |
 | `battle.config` | `{ seed, level_id, scene_id }` |
+| `battle.stat_sources` | By combatant id: `{ side, entry, base, base_hp }`, what each combatant's `Stats` were built from (`rules.spawn`), so `rules.refresh` can rebuild them after a data edit. |
 
 ## The rules interface (C provides `require("rules")`; D and the runtime call it)
 
@@ -420,6 +422,36 @@ Each Haiku:
 - edits nothing outside its own slice;
 - writes a missing hook or field to `artifacts/tmp/battle-splat/requests-<slice>.md` and goes on.
 
+## Runtime editing (owner request, 2026-12-08)
+
+Lua owns the battle so a saved edit plays without a Rust build. What a save reaches:
+
+| Edit | Reaches the battle | How |
+|---|---|---|
+| `rules/*.lua`, `rules/features/**`, `rules/spells/**`, `scripts/*.lua` | Live, next tick | The module and the modules that required it reload; the ECS world stays. A broken save keeps the last good code and shows `reload.error`. |
+| `data/*.lua` (monsters, weapons, armor, classes, heroes, spells) | Live, next tick, in the fight in progress | After the reload `turns.reloaded` calls `rules.refresh`: each combatant's `Stats` are rebuilt from its kind or sheet (`battle.stat_sources`). Hit Points taken, conditions, spent resources and `Stats` fields the fight changed stay. A new maximum moves current HP by the same amount (a standing creature keeps at least 1; one at 0 stays at 0). A Wild Shape form's own stats are rebuilt; summoned creatures keep theirs until the next battle. |
+| `rules/words.lua` (the feed's wording) | Live, next event | `state.emit` fills each event's `text` (combatants left as `{field}`, named by the host) and `detail` from its template. Ids show by their display names from data (`{condition!}`). An event without a template reads as its name. |
+| `vfx/manifest.json` `features` | Live, within 250 ms | The feed shows an effect for each feature event the library has a look for (`vfx::feature_events`). |
+| `audio/music.json`, the models' timing (`vfx/manifest.json` models) | At reset | `Arena::reset` reads them again. |
+| `scenes/*.json` grid placement, level floors | At restart | The floor is fitted when the host starts (`scene::grid_fit_for` in `BattleHost::new`, `routes.rs`). |
+| Rust (`df-battle-host`, `df-battle-script`) | Rebuild and restart | Plumbing only: the ECS, the Lua host, dice, grid, routes, logs. |
+
+Event order: a feature that acts on a hit or a roll's result (Sneak Attack, a smite rider, Legendary
+Resistance) is emitted after the attack roll, save or check that decides it (`state.after`, `state.release`).
+A dead combatant takes no turn and gets no turn line. Each state kept as a condition reads by its words in
+`words.STATES` or by the spell or feature it is named for, never by its id.
+
+Reload edge cases: a deleted module counts as a reload (it is dropped and the modules that need it
+load again; if one still requires it, the reload fails and the last good code stays). A saved file
+no module was loaded from (a new test, a note) is no reload and does not add to `reload.count`.
+
+The host asks the rules through `BattleRuntime::query(name, args)` → `rules.query`: `inspect`
+(`{col,row}` → `{from, distance_ft, cover}` from the acting side's grid rules) and `words`
+(`{name, payload}` → `{text, detail}`). The rules also give every number the dice tray and the
+hand show: an attack's `cover_bonus` and `shield_bonus`, damage parts' `doubled`, a death save's
+`dc` and `failures_added`, initiative's `detail`, each spell target's cover (`spell_cast`
+`covers`), an attack option's `thrown` and `mastery`, and `Derived` above.
+
 ## Handheld control (agent HAND, 2026-12-08)
 
 A player can play one hero from a phone at `/hand?level=<id>&hero=<id>` (crate `df-battle-hand`).
@@ -464,3 +496,118 @@ Measured in `planning/battle-integration.md` ("Measurements"). Script authors ca
 - **Live reload.** The runtime looks for saved scripts before each tick, step, reset, restore and
   resource write, and at least every 250 ms while idle; a read (snapshot, checkpoint, resource
   read) may see a save up to 250 ms late.
+
+## Narration (owner request, 2026-12-08)
+
+The DM narrates the battle aloud: "the DM TTS describing the narrating the scene". The words are
+model-written on the server and voiced; the Lua rules stay the only source of what happened.
+
+- **Route.** `df-battle-host` depends on `df-table-host` (lib) and `df-ai` and reuses the main
+  game's text surface (`df_table_host::text::TextRuntime`, backend chosen by `DF_TEXT_BACKEND`)
+  and speech port (`df_table_host::speech::SpeechPort`, `port_from_environment`, ElevenLabs by
+  default). No second text client or speech adapter; no `df-table-host` file changed. The
+  production text backends live only in `df-table-host`, so the dependency is the one route that
+  needs no shared piece moved.
+- **Moments** (`narration::FeedWatch`). After each live paced tick the feed's new events (by
+  protocol event name) give at most one moment, the most telling: `battle_start` (the first
+  events), `big_hit` (a `damage` of at least 30% of the target's maximum), `critical`, `down`
+  (`damage` to 0 hit points without `died`), `kill` (`died`), `battle_end` (`battle.state.winner`,
+  once). At most `DF_BATTLE_NARRATION_LINES` (default 40) lines a battle.
+- **Facts and answer.** The facts are only the feed's: the moment, the round, each new event's
+  kind, its rules wording (`feed::describe`), actor and target ids, the creatures involved (all at
+  the start and end) with names, sides, hit points and conditions, and the winner. The
+  instructions are `narration::NARRATION_INSTRUCTIONS` (one or two sentences, present tense,
+  never the second person, a fantasy DM's voice, only what the facts say happened). The answer
+  `{line, speaks_of}` is checked in code (`read_line`): a line that is not empty and only creature
+  ids the facts gave. A refused or failed answer is skipped silently; there is no template line.
+  The model decides no outcome. The operation is `narration:<sha256 of the facts>` in scope
+  `battle-narration`, so the same facts replay a kept answer.
+- **Voice.** The narrator's voice is found by id in `assets/battle/narration/manifest.json`
+  (`voice_name` `narrator`, the supplier's voice id). Clips are kept in
+  `artifacts/battle/narration/<sha256(voice, text)>.mp3` and served at
+  `GET /battle/narration/{clip}` (a kept digest name only); a line said again is not voiced again.
+  The key is read by the speech port from the environment and never logged.
+- **Timing.** The line is asked for as soon as the tick resolves; the paced ticks wait while it is
+  written and voiced (at most 8 s, `READY_DEADLINE`), then for its clip and a 1.2 s beat, the same
+  hold clock as the dice and the figures. Not ready in time: skipped with a log line. The page
+  (`BattleView::narration`, `NarrationView`) plays the clip once per line number on the voice bus
+  with the music and ambience ducked for its length and captions it under the banner for its clip
+  and the beat; a line whose clip would already be over is dropped (`stale_narration`,
+  `late_narration`).
+- **Replay.** Each voiced line is a `{"line":"narration","step":..,"narration":{number, moment,
+  seq, text, voice, clip, duration_ms}}` line of the replay at the step it narrates; reviewing
+  narrates nothing new.
+- **Switch and logs.** Off unless `DF_BATTLE_NARRATION=on`. Logs: `BATTLE narration on|off ...`,
+  `BATTLE narration asked level= line= moment= text_id= seq=`, `BATTLE narration level= line=
+  moment= text_id= text_ms= voice_ms= duration_ms= characters= voice= clip= recorded= text=`
+  (characters is the speech usage; 0 for a kept clip), `BATTLE narration skipped ... cause=
+  deadline|text|voice|cache|stale|limit why=`, `BATTLE narration hold resumed level=`, and the page's
+  `BATTLE audio` play, duck and drop lines. The text surface logs its own `TEXT` lines.
+- **Richer facts (built, not yet wired; 2026-12-08).** `narration_facts` builds what the lines
+  are grounded in, all from data: the place per level (`assets/battle/narration/scenes.json`, a
+  title and a short description by level id, `SceneCatalog`), creatures named as the page names
+  them (`named_creatures`: `Goblin 2`), each one's look from its `Stats` (`look_of`: a hero's
+  species, class, subclass, level, armour, shield and weapons; a monster's kind, type, size,
+  challenge and weapons), each attack's weapon or spell, mode, cover, reach and elevation from the
+  move paths' floor heights (`event_detail`, `Heights`), a hero's notable `turn` (`notable_turn`:
+  a spell, a charge, a fall, a climb, or a miss against a foe with at least the hero's maximum hit
+  points) after two ticks with nothing bigger, a 6 s least gap between lines and the last three
+  lines (`LineMemory`), and the instructions `narration_facts::INSTRUCTIONS` (the place in every
+  line, exact names, varied openings, two sentences at the start and the end, one sentence of at
+  most twenty words otherwise). `enrich` adds them to a line's facts. The narrator calls them once
+  `narration.rs` is free to change. The descriptions of the barn, the sunlit hall and El Romeral
+  are written from the levels' titles, not from a look at the scans. Sheets carry no appearance,
+  so a hero's look is its rules data. The main game's looks (`assets/playground/players/looks/`)
+  are not read.
+
+## Audio mix (owner report, 2026-12-08)
+
+The owner heard sounds doubled and the music too high. Levels are set by measurement
+(`ffmpeg ebur128`, integrated LUFS and true peak; a short sound's loudest 400 ms momentary
+loudness) around one anchor, the DM's line (N): every clip is played at `NARRATION_LUFS` (-21),
+so with the house faders (voice -1) N is -22 LUFS before the master. Every music track and stinger is
+played at `MUSIC_LUFS` (-23, EBU R128): the page measures each decoded file once (BS.1770, gated,
+`audio_levels::integrated_loudness`). Before this, the library was at -23.4 but composed tracks were at
+-14 to -17, so a composed cue played about 9 dB louder. The cue's `volume_percent` in `music.json` and the
+music fader set the rest. Sound gains are in `assets/battle/audio/manifest.json`. Loudness is the level
+after the sound's gain and its bus fader, relative to N; no sound alone peaks over -3 dBFS out.
+
+| Role | Sounds | Before | Now |
+|---|---|---|---|
+| Voice anchor | DM's line | -19.9 to -21.8 LUFS clips | N (-22) |
+| Fight music in play | combat, tension cues (56%) | N-20 (library), N-10.5 (composed) | N-14 |
+| Music under a line | narration duck -8 dB | N-28 | N-22 |
+| Other music | calm, release, defeat 40%, victory 50% | N-20 to N-22 | N-15 to N-17 |
+| Stingers | music stingers 100%; critical, fumble sounds | N-11; critical N+3 | about N-3 at their loudest (2 dB under the hits); victory N-7, defeat N-5 at full volume; cue ducked -12 dB under a stinger for its length |
+| Ambience beds | wind, timbers (life, rain at their bed offsets) | N-9 | N-21 per scene, 7 dB under the fight music |
+| Ambience one-shots | larks, crows, bell, animals (pool middle) | N-6 to N-17 | N-19 |
+| Hits and impacts | weapon hits, spell impacts | N-12 to N+5.6 | N-1 (cold, crossbow N-4, N-5 by peak) |
+| Falls, cries | body fall, down, pain | N-6 to N+4.6 | N-2, N-3 |
+| Casts, swings, misses, calls, efforts | | N-14 to N+3.9 | N-4, N-5 |
+| Conditions | | N-12 to N-3 | N-6 |
+| Dice | throw, riser, reveal | N-7, N-4, N-0.5 | N-8, N-9, N-5 |
+| Cues (UI) | death save, round, turn | N-7, N-5, N-10 | N-9, N-11, N-14 |
+| Footsteps | by surface | N-23 to N-15 | N-20 |
+
+Ducks: a bus sits at the deepest duck holding it (`audio_levels::Ducks`), so a stinger's deep duck
+ends back at a line's duck, not at full. Under a line the music is -8 dB and the ambience -12 dB,
+going down with a 40 ms time constant and back with 350 ms after the clip; a dice beat holds the
+music -4 dB and the ambience -8 dB for 1.5 s. Tests pin the music under the voice
+(`the_fight_music_sits_14_lu_under_the_voice_and_22_under_while_it_speaks`) and every scene's beds
+6 dB under the fight music (`every_scenes_ambience_beds_sit_6_db_under_the_fight_music`). Doubling fixes: a melee miss is one swing then one glance (the whoosh variant left
+`melee_miss`), a thrown miss thuds (`arrow_miss`), a cast that sounds like its landing is not played
+(the landing alone), an area's burst is not repeated on each creature, a natural 20's stinger sounds
+once (on its dice beat), and a DM's line is taken once (`NarrationOnce`). Each `BATTLE audio play` line
+carries `bus=` and `gain_db=` (own gain, match, bus fader and master; ducks are their own lines).
+Sound families: every effect family in `vfx/manifest.json` has its own sounds in
+`families` (a test fails on a new or renamed one); a lookup falls back to the damage type's family
+(`damage_families`), then to `family_default` (a plain hit and whoosh), so a blow or a spell is never
+silent. Weapon sounds follow `families.<id>.weapon` (physical, steel, blood), not a family's name.
+Every attack in `vfx/manifest.json` of a weapon family (or none) has a melee class in `melee` (claw,
+bite, blunt, pierce, blade, axe, slam), and every missile or weapon shot a class in `ranged` (bow,
+crossbow, sling, thrown); an attack of another family sounds that family's impact (a test holds both).
+One moment (2.5 s) sounds one stinger, the most important: the battle's end, a hero's death, a hero's
+fall, a boss's kill, a critical or fumble, the battle's start; a lower one is dropped and logged
+`cause=stinger_moment` (`StingerMoments`).
+Known gap: variants of one sound differ by up to 7.5 LU (`blade_swing`, `step_stone`, `arrow_hit`)
+and the manifest has one gain per sound.

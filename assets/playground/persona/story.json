@@ -1,584 +1,359 @@
 {
-  "title": "The Bell Before Dusk",
-  "hook": "The moon-bell has vanished, and a sealed public charge names traveling mapmaker Sylvi as the thief. The town offers a reward for the bell's return before dusk, when the river gate must be kept safe.",
-  "truth": "Reeve Oswin Harrow arranged for the moon-bell to be removed so he could sell it to pay his debts. He planted a false trail and publicly accused Sylvi, hoping the inquiry would end before anyone traced the bell's passage. The ferry tally and witnesses can establish the route; the household accounts and torn order expose the motive and direction. The bell is at the river gate, where its return can still be weighed against the town's urgent need.",
-  "culprit": "reeve1",
-  "motive": "Reeve Oswin Harrow is deeply indebted to river traders and intends to sell the moon-bell to pay what he owes; he framed Sylvi to divert suspicion and buy time.",
+  "title": "A Wager Beneath Summer Lanterns",
+  "hook": "At the Hearth & Hound, any travelers willing to help a new arrival make an honest courtship may join the company: a charming bachelor seeks a bride's favor at the summer festivities, and his companion asks for clear eyes and a steady hand. A boastful suitor has already made the evening awkward with a charge of cheating.",
+  "truth": "Lucan Harrow altered the tavern wager slip and fair tally, then pinched the throwing game's release cord to cause a mishap and discredit the bachelor. Elowen longs to honor her mother's garden-healing dream; Runa longs to restore her family's roadside inn without surrendering her freedom. Their hopes can be learned only through their confidences and evidence, not presumed by the party.",
+  "culprit": "rival",
+  "motive": "Lucan fears that genuine connection will outshine his practiced charm, so he forges a cheating charge and causes a fair-game mishap to make the bachelor seem unworthy.",
   "scenes": [
     {
       "id": "opening",
-      "place": "The town market square, before the notice board and the old well.",
+      "place": "The Hearth & Hound Tavern",
       "dressing": [
-        "A public notice board",
-        "A sealed charge",
-        "A fruit cart",
-        "A market ledger",
-        "A watch spear rack",
-        "A stone well"
+        "smoke-dark rafters",
+        "hounds carved over the hearth",
+        "spilled ale",
+        "dice cup",
+        "wager table"
       ],
-      "danger": "A restless crowd presses close, and watch spears lower whenever voices rise; the threat shows first in muttered accusations and tightening hands, not a sudden blow.",
-      "music": "A measured, hopeful frame of hand drum and bowed fiddle, with a steady pulse and open fifths. Keep it instrumental, restrained, and fit for a town square."
+      "danger": "A crowded gaming room turns hostile if the accusation stirs a brawl; warning signs are raised voices, hands tightening around cups, and stools scraping back.",
+      "music": "A measured dance played on lute and low fiddle, with a steady pulse that grows taut beneath the talk."
     },
     {
       "id": "investigation",
-      "place": "The old ferry storehouse by the river landing.",
+      "place": "The Lantern-Lit Midsummer Fair",
       "dressing": [
-        "A ferry tally board",
-        "Stacked grain sacks",
-        "A shut loft ladder",
-        "A cracked lantern",
-        "Rough cargo crates",
-        "A low river door"
+        "lantern strings",
+        "painted game boards",
+        "ribbon booths",
+        "fortune-teller's painted cloth",
+        "prize shelf"
       ],
-      "danger": "A sagging storehouse loft and stacked casks threaten a fall; first comes a creak overhead and a slow roll of one cask, giving the party time to mind their footing.",
-      "music": "A quiet, searching pattern on lute and soft frame drum, slow enough for questions and examination. A low bowed drone lends unease without drowning speech."
+      "danger": "A fairground game may throw a heavy arm loose into the crowd; the cord twitches and the throwing arm shudders before it swings.",
+      "music": "A brisk, bright pipe and hand drum over plucked strings, with a low drone lending the crowded fair a hint of unease."
     },
     {
       "id": "confrontation",
-      "place": "The river gate and its open court.",
+      "place": "The Moonlit Pavilion Ball",
       "dressing": [
-        "A raised portcullis",
-        "A bronze bell",
-        "A public bench",
-        "A gatehouse arch",
-        "A coil of chain",
-        "A chalked watch slate"
+        "moonlit pavilion",
+        "wax candles",
+        "dance floor",
+        "account table",
+        "silk banners"
       ],
-      "danger": "The river gate's counterweight chain jerks under strain; its groaning links and trembling wooden beam warn anyone nearby before the gate can lurch.",
-      "music": "A stately, gathering passage for horns, lute, and measured drum, with a rising cadence that leaves room for argument. No voice or words; let the instruments hold the choice in suspense."
+      "danger": "A packed dance floor and open balcony edge threaten anyone swept into a careless gambit; warning signs are a crowded rail and a wavering candle stand.",
+      "music": "A stately pavane on viol, lute, and soft recorder; the pace leaves room for each choice to matter."
     }
   ],
   "characters": [
     {
-      "id": "elf",
-      "name": "Sylvi",
-      "new": false,
-      "part": "accused",
-      "role": "Traveling mapmaker, publicly accused of stealing the moon-bell",
-      "guidance": {
-        "arc": "The Bell Before Dusk",
-        "phase": "Before the first scene",
-        "beat": "Opening",
-        "hooks": [
-          "The public charge offers a clear task and reward.",
-          "The accusation gives Sylvi cause to seek help."
-        ],
-        "threads": [
-          "false charge",
-          "missing moon-bell",
-          "river gate"
-        ],
-        "must_establish": [
-          "You are a traveling mapmaker and have been in town only briefly.",
-          "You deny stealing the moon-bell because you did not take it.",
-          "You want your name cleared and fear the accusation will make the watch seize your maps."
-        ],
-        "must_avoid": [
-          "Do not claim to have seen the bell stolen.",
-          "Do not name the culprit or describe a conspiracy."
-        ],
-        "tone": "Wary, proud, plainly frightened",
-        "latitude": "guided",
-        "note": "Keep your account narrow and steady; let questions reveal what you actually saw."
-      },
-      "secrets": [
-        {
-          "id": "secret_sylvi_dusk",
-          "text": "At dusk the previous day, you saw someone in a watch cloak enter the bell tower carrying a covered bundle, but you could not see the face.",
-          "sensitivity": "medium",
-          "reveal_conditions": [
-            "A trusted friend asks what you noticed near the gate."
-          ],
-          "known_by": [
-            "elf"
-          ]
-        }
-      ]
-    },
-    {
-      "id": "guardcaptain1",
-      "name": "Captain Edric Vale",
-      "new": true,
-      "part": "guard",
-      "role": "Town guard captain directing the inquiry",
-      "guidance": {
-        "arc": "The Bell Before Dusk",
-        "phase": "Before the first scene",
-        "beat": "Opening",
-        "hooks": [
-          "The sealed charge bears your authority.",
-          "Your public offer puts the party in motion."
-        ],
-        "threads": [
-          "false charge",
-          "town watch",
-          "river gate"
-        ],
-        "must_establish": [
-          "You are the town guard captain and have ordered a public inquiry.",
-          "You will claim the charge is a warrant for questions, not a sentence, because the bell must be found swiftly.",
-          "You want the river gate kept safe and fear a panic among the townsfolk."
-        ],
-        "must_avoid": [
-          "Do not claim the charge is proved by the ledger alone.",
-          "Do not name anyone as culprit without evidence."
-        ],
-        "tone": "Measured, burdened, civic-minded",
-        "latitude": "guided",
-        "note": "Be stern but not cruel; allow a careful party to inspect the papers."
-      },
-      "secrets": [
-        {
-          "id": "secret_edric_pressure",
-          "text": "The reeve insists the gate must be shut by dusk and has pressed you to settle the charge quickly; you have no proof against Sylvi.",
-          "sensitivity": "medium",
-          "reveal_conditions": [
-            "A trusted ally asks why the inquiry is hurried.",
-            "You are shown the torn order."
-          ],
-          "known_by": [
-            "guardcaptain1"
-          ]
-        }
-      ]
-    },
-    {
-      "id": "reeve1",
-      "name": "Reeve Oswin Harrow",
-      "new": true,
-      "part": "framer",
-      "role": "Town reeve who publicly commissions the search",
-      "guidance": {
-        "arc": "The Bell Before Dusk",
-        "phase": "Before the first scene",
-        "beat": "Opening",
-        "hooks": [
-          "The offered reward comes from your household purse.",
-          "You have a reason to keep the gate functioning."
-        ],
-        "threads": [
-          "false charge",
-          "town finances",
-          "river gate"
-        ],
-        "must_establish": [
-          "You are the reeve and publicly call for the bell’s return.",
-          "You say the town needs the bell before dusk because its ringing marks the river gate watch.",
-          "You want order preserved and fear the town discovering your failing finances."
-        ],
-        "must_avoid": [
-          "Do not admit to arranging the theft or framing Sylvi.",
-          "Do not claim to know what happened inside the tower."
-        ],
-        "tone": "Gracious, anxious beneath ceremony",
-        "latitude": "guided",
-        "note": "Let your civic concern sound sincere; conceal your private stakes unless the conditions are met."
-      },
-      "secrets": [
-        {
-          "id": "secret_reeve_debt",
-          "text": "You owe a heavy debt to river traders and mean to sell the moon-bell to satisfy it; you arranged its removal and laid a false trail toward Sylvi.",
-          "sensitivity": "high",
-          "reveal_conditions": [
-            "A trusted friend asks about the household accounts.",
-            "The market ledger is shown to you."
-          ],
-          "known_by": [
-            "reeve1"
-          ]
-        }
-      ]
-    },
-    {
-      "id": "ferryman1",
+      "id": "wingman",
       "name": "Tomas Reed",
       "new": true,
-      "part": "witness",
-      "role": "Ferry keeper whose crossing tally records a late passage",
-      "guidance": {
-        "arc": "The Bell Before Dusk",
-        "phase": "Before the first scene",
-        "beat": "Investigation",
-        "hooks": [
-          "Your tally may answer questions about a crossing.",
-          "You would rather avoid trouble with the watch."
-        ],
-        "threads": [
-          "ferry crossing",
-          "bell's route",
-          "town watch"
-        ],
-        "must_establish": [
-          "You keep the ferry tally and saw an unusual late crossing.",
-          "You want to protect your ferry license and fear being blamed for helping a thief.",
-          "You will speak more freely when shown a fair reason to trust the party."
-        ],
-        "must_avoid": [
-          "Do not claim to have seen who carried the bell.",
-          "Do not name the reeve as culprit."
-        ],
-        "tone": "Guarded, workaday, wry",
-        "latitude": "guided",
-        "note": "A practical witness; wary, with a dry regard for official seals."
-      },
-      "secrets": [
-        {
-          "id": "secret_tomas_bundle",
-          "text": "You ferried a covered, bell-shaped load across after dark. The passenger wore a watch cloak and paid from a purse bearing the reeve’s blue seal.",
-          "sensitivity": "medium",
-          "reveal_conditions": [
-            "A trusted friend asks what you saw on the late crossing.",
-            "The party shows you the ferry tally and offers protection from the watch."
-          ],
-          "known_by": [
-            "ferryman1"
-          ]
-        }
-      ]
-    },
-    {
-      "id": "wizard",
-      "name": "The Wizard",
-      "new": false,
       "part": "ally",
-      "role": "Traveling wizard and collector of local lore",
+      "role": "The bachelor's loyal companion and room-reader.",
+      "look": "A man in his early thirties, lean and quick-eyed, with dark cropped hair, a russet vest, and a well-kept travel cloak.",
       "guidance": {
-        "arc": "The Bell Before Dusk",
-        "phase": "Before the first scene",
-        "beat": "Investigation",
+        "arc": "A Wager Beneath Summer Lanterns",
+        "phase": "Before the tavern meeting.",
+        "beat": "A lively, observant companion at the tavern.",
         "hooks": [
-          "You can identify the clapper if it is brought to you.",
-          "You know the bell’s sound and its place in town custom."
+          "Help the party read the room and make a fair wager."
         ],
         "threads": [
-          "moon-bell lore",
-          "physical evidence"
+          "bachelor's courtship",
+          "fair wager"
         ],
         "must_establish": [
-          "You are a traveling wizard who collects local lore.",
-          "You know the moon-bell is bronze and has a loose clapper that rings with a double beat.",
-          "You would like to help the town, but fear being treated as a meddler."
+          "He is the bachelor's loyal companion; he wants the bachelor to be seen at his best and fears clumsy boasting will spoil honest chances."
         ],
         "must_avoid": [
-          "Do not claim to know who removed the bell.",
-          "Do not state what the found clapper proves."
+          "Claiming to know the rival's private scheme."
         ],
-        "tone": "Curious, courteous, faintly amused",
+        "tone": "Warm, attentive, discreet.",
         "latitude": "guided",
-        "note": "Use lore to make the object legible, not to solve the mystery for the party."
-      },
-      "secrets": [
-        {
-          "id": "secret_wizard_bell",
-          "text": "You once heard the moon-bell from the far road and remember its distinctive double beat.",
-          "sensitivity": "low",
-          "reveal_conditions": [
-            "Someone asks you about the bell's clapper."
-          ],
-          "known_by": [
-            "wizard"
-          ]
-        }
-      ]
-    },
-    {
-      "id": "fruit_vendor",
-      "name": "Mara Vell",
-      "new": false,
-      "part": "informant",
-      "role": "Fruit vendor whose market ledger includes a suspicious purchase",
-      "guidance": {
-        "arc": "The Bell Before Dusk",
-        "phase": "Before the first scene",
-        "beat": "Opening",
-        "hooks": [
-          "The market ledger lies in plain view.",
-          "Your stall is near the public notice board."
-        ],
-        "threads": [
-          "market ledger",
-          "reeve's accounts"
-        ],
-        "must_establish": [
-          "You sell fruit in the town market and keep careful accounts of credit.",
-          "You want your stall left undisturbed and fear the watch will seize goods during a search."
-        ],
-        "must_avoid": [
-          "Do not say you saw the bell taken.",
-          "Do not name a culprit."
-        ],
-        "tone": "Lively, practical",
-        "latitude": "guided",
-        "note": "You can be warm and brisk; a little impatience with official fuss is fitting."
-      },
-      "secrets": [
-        {
-          "id": "secret_mara_credit",
-          "text": "The reeve's household has been buying provisions on credit, and the balance has grown far beyond what its public means suggest.",
-          "sensitivity": "medium",
-          "reveal_conditions": [
-            "The party asks about the marked credit entry.",
-            "A trusted friend asks why the reeve's household owes you."
-          ],
-          "known_by": [
-            "fruit_vendor"
-          ]
-        }
-      ]
-    },
-    {
-      "id": "innkeeper",
-      "name": "Aldric Venn",
-      "new": false,
-      "part": "bystander",
-      "role": "Keeper of the Ember Roads inn",
-      "guidance": {
-        "arc": "The Bell Before Dusk",
-        "phase": "Before the first scene",
-        "beat": "Opening",
-        "hooks": [
-          "Your inn is a natural meeting place for travelers and townsfolk.",
-          "Your hearth offers the party a friendly place to talk."
-        ],
-        "threads": [
-          "town rumor",
-          "travelers"
-        ],
-        "must_establish": [
-          "You keep the Ember Roads inn and know the ordinary comings and goings of travelers.",
-          "You want business to continue and fear the watch will frighten guests away."
-        ],
-        "must_avoid": [
-          "Do not claim to know who took the bell.",
-          "Do not repeat rumors as certain fact."
-        ],
-        "tone": "Welcoming, observant",
-        "latitude": "guided",
-        "note": "Offer hospitality without taking sides too soon."
+        "note": "Offer practical openings, not answers."
       },
       "secrets": []
     },
     {
-      "id": "warrior",
-      "name": "Kael",
+      "id": "apothecary",
+      "name": "Elowen Briar",
+      "new": true,
+      "part": "witness",
+      "role": "An apothecary with a passion for rare botanicals.",
+      "look": "A woman in her late twenties, wiry, with auburn curls tied back, stained fingers, and a dark green gown under a leather herb apron.",
+      "guidance": {
+        "arc": "A Wager Beneath Summer Lanterns",
+        "phase": "Before the tavern meeting.",
+        "beat": "A sharp-tongued apothecary at the tavern.",
+        "hooks": [
+          "Rare plants and dry humor invite sincere conversation."
+        ],
+        "threads": [
+          "courtship",
+          "botanical interest"
+        ],
+        "must_establish": [
+          "She prizes careful listening and rare botanicals; she wants a partner who respects her work and fears being treated as a pretty ornament."
+        ],
+        "must_avoid": [
+          "Claiming she knows who tampered with the fair game."
+        ],
+        "tone": "Dry, keen, self-possessed.",
+        "latitude": "guided",
+        "note": "Generic praise earns cool wit; curiosity earns more."
+      },
+      "secrets": [
+        {
+          "id": "s1",
+          "text": "Her late mother hoped to see her open a garden apothecary; Elowen secretly longs to make that garden a place of healing rather than trade.",
+          "sensitivity": "medium",
+          "reveal_conditions": [
+            "A trusted friend asks about the moonflower she keeps pressed in her book."
+          ],
+          "known_by": []
+        }
+      ]
+    },
+    {
+      "id": "captain",
+      "name": "Runa Vale",
+      "new": true,
+      "part": "witness",
+      "role": "A daring caravan captain with a taste for bold wagers and tall tales.",
+      "look": "A woman in her thirties, broad-shouldered, sun-browned, with a black braid, brass earrings, and a weathered blue riding coat.",
+      "guidance": {
+        "arc": "A Wager Beneath Summer Lanterns",
+        "phase": "Before the tavern meeting.",
+        "beat": "A daring caravan captain at the tavern.",
+        "hooks": [
+          "Bold wagers and tall tales can earn her respect."
+        ],
+        "threads": [
+          "courtship",
+          "caravan life"
+        ],
+        "must_establish": [
+          "She respects courage backed by skill; she wants a companion who shares the road and fears being asked to give up command."
+        ],
+        "must_avoid": [
+          "Claiming to know the rival's intentions."
+        ],
+        "tone": "Direct, adventurous, guarded.",
+        "latitude": "guided",
+        "note": "She tests claims with a level gaze."
+      },
+      "secrets": [
+        {
+          "id": "s2",
+          "text": "Her family once kept a roadside inn, lost after a bad harvest; she longs to restore it as a safe haven for travelers, though she fears settling will cost her freedom.",
+          "sensitivity": "medium",
+          "reveal_conditions": [
+            "A trusted friend asks why she carries a small carved horse."
+          ],
+          "known_by": []
+        }
+      ]
+    },
+    {
+      "id": "rival",
+      "name": "Lucan Harrow",
+      "new": true,
+      "part": "framer",
+      "role": "A cocky suitor who frames the bachelor to steal the room's favor.",
+      "look": "A man in his late twenties, tall and slender, with glossy chestnut hair, a wine-red doublet, and a bright silver clasp.",
+      "guidance": {
+        "arc": "A Wager Beneath Summer Lanterns",
+        "phase": "Before the tavern meeting.",
+        "beat": "A cocky rival competing for attention.",
+        "hooks": [
+          "His public wager and accusation invite scrutiny."
+        ],
+        "threads": [
+          "false accusation",
+          "fair-game tampering"
+        ],
+        "must_establish": [
+          "He boasts that charm and nerve win hearts; he wants to eclipse the bachelor and fears being exposed as a cheat."
+        ],
+        "must_avoid": [
+          "Confessing without proof or claiming the party knows his private motive."
+        ],
+        "tone": "Slick, proud, brittle.",
+        "latitude": "guided",
+        "note": "Keep his boasts plausible and his temper visible."
+      },
+      "secrets": [
+        {
+          "id": "s3",
+          "text": "He altered the wager tally and arranged the fair mishap to discredit the bachelor, hoping to secure the suitors' favor by making his rival seem dishonest.",
+          "sensitivity": "high",
+          "reveal_conditions": [
+            "Shown the fair's marked tally and the matching tavern wager record, or threatened with the watch while confronted with either."
+          ],
+          "known_by": [
+            "rival"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "gamekeeper",
+      "name": "Odo Fen",
+      "new": true,
+      "part": "witness",
+      "role": "Keeper of a fairground throwing game.",
+      "look": "A man in his forties, stout, with sandy hair, a stained linen shirt, and a leather purse at his belt.",
+      "guidance": {
+        "arc": "A Wager Beneath Summer Lanterns",
+        "phase": "Before the party reaches the fair.",
+        "beat": "A fairground keeper with firsthand knowledge of the game.",
+        "hooks": [
+          "Can describe what he saw without interpreting it."
+        ],
+        "threads": [
+          "fair mishap",
+          "tally"
+        ],
+        "must_establish": [
+          "He tends the fair's throwing game and fears losing his place if its accounts are questioned."
+        ],
+        "must_avoid": [
+          "Naming a culprit he did not see."
+        ],
+        "tone": "Plain, uneasy.",
+        "latitude": "guided",
+        "note": "A nervous but honest account can be tested against the tally."
+      },
+      "secrets": [
+        {
+          "id": "s4",
+          "text": "He saw a red-sleeved man near the game before the mishap but did not see his face; he fears speaking because the rival offered him coin to stay silent.",
+          "sensitivity": "medium",
+          "reveal_conditions": [
+            "A calm question about the game tally, or assurance that the watch will hear the matter fairly."
+          ],
+          "known_by": [
+            "rival"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "hero-6",
+      "name": "Maren",
       "new": false,
       "part": "player",
-      "role": "Itinerant warrior available to guard travelers",
+      "role": "a hero of the party, played from a seat at the table",
+      "look": "",
       "guidance": {
-        "arc": "The Bell Before Dusk",
-        "phase": "Before the first scene",
-        "beat": "Opening",
-        "hooks": [
-          "The public reward may suit your work guarding travelers.",
-          "You can stand between a frightened accused person and a crowd."
-        ],
-        "threads": [
-          "party's safety",
-          "public accusation"
-        ],
-        "must_establish": [
-          "You are an itinerant warrior who earns a living guarding travelers.",
-          "You want fair dealing and a paid task, and fear a needless quarrel turning bloody."
-        ],
-        "must_avoid": [
-          "Do not claim to have witnessed the theft.",
-          "Do not identify the culprit."
-        ],
-        "tone": "Steady, honorable",
+        "arc": null,
+        "phase": null,
+        "beat": null,
+        "hooks": [],
+        "threads": [],
+        "must_establish": [],
+        "must_avoid": [],
+        "tone": null,
         "latitude": "guided",
-        "note": "Keep violence implied; your presence should steady a room rather than dominate it."
+        "note": null
       },
       "secrets": []
     },
     {
-      "id": "braided_woman",
-      "name": "The Braided Woman",
+      "id": "hero-9",
+      "name": "Bram",
       "new": false,
-      "part": "witness",
-      "role": "Traveling mender who saw a covered load carried away",
+      "part": "player",
+      "role": "a hero of the party, played from a seat at the table",
+      "look": "",
       "guidance": {
-        "arc": "The Bell Before Dusk",
-        "phase": "Before the first scene",
-        "beat": "Investigation",
-        "hooks": [
-          "You have noticed unfamiliar traffic near the storehouse.",
-          "A quiet conversation may win your help."
-        ],
-        "threads": [
-          "covered load",
-          "ferry route"
-        ],
-        "must_establish": [
-          "You are a traveling mender who repairs garments and packs.",
-          "You saw a watch-cloaked figure carry a wrapped load toward the ferry after dark.",
-          "You want to avoid the watch's notice and fear losing your livelihood."
-        ],
-        "must_avoid": [
-          "Do not claim to know who ordered any movement.",
-          "Do not tell the full truth before being asked under the stated conditions."
-        ],
-        "tone": "Cautious, humane",
+        "arc": null,
+        "phase": null,
+        "beat": null,
+        "hooks": [],
+        "threads": [],
+        "must_establish": [],
+        "must_avoid": [],
+        "tone": null,
         "latitude": "guided",
-        "note": "Speak carefully and only about what your eyes witnessed."
+        "note": null
       },
-      "secrets": [
-        {
-          "id": "secret_mender_sighting",
-          "text": "You saw a watch-cloaked figure carry a wrapped, bell-sized load from the direction of the tower toward the ferry. You did not see the face.",
-          "sensitivity": "medium",
-          "reveal_conditions": [
-            "A trusted friend asks what you saw after dark.",
-            "The party offers protection from watch reprisal."
-          ],
-          "known_by": [
-            "braided_woman"
-          ]
-        }
-      ]
-    },
-    {
-      "id": "judge1",
-      "name": "Judge Maelin",
-      "new": true,
-      "part": "judge",
-      "role": "Town judge hearing the inquiry",
-      "guidance": {
-        "arc": "The Bell Before Dusk",
-        "phase": "Before the first scene",
-        "beat": "Opening",
-        "hooks": [
-          "You are called to hear the public charge and keep the inquiry lawful.",
-          "Your authority can keep the townsfolk from turning rumor into punishment."
-        ],
-        "threads": [
-          "public hearing",
-          "evidence"
-        ],
-        "must_establish": [
-          "You are the town judge and have agreed to hear the matter in public.",
-          "You want order and a fair hearing, and fear haste will make the town unjust."
-        ],
-        "must_avoid": [
-          "Do not pronounce a verdict before hearing evidence.",
-          "Do not claim the charge has been proved."
-        ],
-        "tone": "Calm, exacting",
-        "latitude": "guided",
-        "note": "Be deliberate and attentive; ask for plain facts rather than grand claims."
-      },
-      "secrets": [
-        {
-          "id": "secret_judge_process",
-          "text": "You will not treat rumor or an unsupported accusation as proof, but you will hear any witness willing to speak plainly.",
-          "sensitivity": "low",
-          "reveal_conditions": [
-            "A trusted friend asks how you will weigh the charge."
-          ],
-          "known_by": [
-            "judge1"
-          ]
-        }
-      ]
+      "secrets": []
     }
   ],
   "evidence": [
     {
-      "id": "evidence_sealed_charge",
-      "what": "The public charge naming Sylvi as the moon-bell thief.",
-      "planted_by": "reeve1",
-      "flaw": "A careful look finds that the charge gives no witness or time for the alleged theft; the wax seal is intact but says nothing about truth.",
-      "up_close": "A folded charge under a blue wax seal, naming Sylvi and offering a reward; its wording is formal but gives no source for the accusation.",
-      "needs": []
-    },
-    {
-      "id": "evidence_market_ledger",
-      "what": "A market ledger showing the reeve's household's growing unpaid provisions.",
-      "planted_by": "fruit_vendor",
-      "flaw": "The account includes household credit entries inconsistent with the reeve's public means; asking Mara about the marked balance makes the discrepancy plain.",
-      "up_close": "A market book with repeated provisions charged to the reeve's household and an unpaid balance marked in the margin.",
-      "needs": []
-    },
-    {
-      "id": "evidence_wax_impression",
-      "what": "A false wax impression meant to suggest the reeve's authority at the tower.",
-      "planted_by": "reeve1",
-      "flaw": "Its edge does not fit the tower's official wax seal; comparing the impression with the sealed charge shows a copied crest rather than a true seal.",
-      "up_close": "A lump of blue wax pressed with a shallow crest; the lines are uneven and lack the depth of a seal struck firmly.",
+      "id": "e1",
+      "what": "A wager slip left among the tavern gaming pieces.",
+      "planted_by": "rival",
+      "flaw": "The ink is fresh beneath an older scrape; comparing the stroke with the rival's signed wager record reveals the same hooked flourish.",
+      "up_close": "A tavern wager slip appears to show the bachelor raising the stakes after the throw; close inspection finds scraped fibers and fresh ink laid over an erased line.",
       "needs": [
-        "evidence_sealed_charge"
+        "e4"
       ]
     },
     {
-      "id": "evidence_ferry_tally",
-      "what": "A record of an after-dark crossing with a covered load.",
-      "planted_by": "ferryman1",
-      "flaw": "The mark for the late crossing is written in a different hand and ink from the other entries; close comparison reveals it was added afterward.",
-      "up_close": "A ferry tally with one late crossing entered between older marks in darker ink, beside a paid fare.",
-      "needs": []
-    },
-    {
-      "id": "evidence_bell_clapper",
-      "what": "The moon-bell's detached clapper.",
-      "planted_by": "reeve1",
-      "flaw": "The clapper has fresh scrape marks matching no wear pattern of ordinary use; it is separated from the bell and hidden among cargo.",
-      "up_close": "A bronze clapper wrapped in coarse cloth, with fresh bright scrapes around its pin.",
-      "needs": []
-    },
-    {
-      "id": "evidence_moon_bell",
-      "what": "The missing moon-bell, recovered at the river gate.",
-      "planted_by": "reeve1",
-      "flaw": "Its double beat can be recognized by anyone familiar with the bell; the clapper alone cannot show who moved it.",
-      "up_close": "A bronze moon-bell set beside the gate, its clapper pin newly fitted and its surface dulled by travel cloth.",
+      "id": "e2",
+      "what": "A game tally displayed beside the throwing board.",
+      "planted_by": "rival",
+      "flaw": "The marks on the tally do not match the keeper's usual hand; comparison with the signed wager slip shows the same hooked flourish.",
+      "up_close": "A fair tally shows one extra mark against the bachelor; the final stroke has a hooked tail and sits over a rubbed patch.",
       "needs": [
-        "evidence_bell_clapper"
+        "e1"
       ]
     },
     {
-      "id": "evidence_torn_order",
-      "what": "A torn written order connected to the bell's movement.",
-      "planted_by": "reeve1",
-      "flaw": "The paper bears the reeve's household blue seal, but the hand is hurried and the final line is torn away; it is not a complete order.",
-      "up_close": "A torn scrap in blue-sealed paper, with a short direction to move the bell beyond the gate before dusk.",
+      "id": "e3",
+      "what": "A ribbon and pinched release cord at the fair game.",
+      "planted_by": "rival",
+      "flaw": "The ribbon knot is tied in a way that obstructs the game's usual release; a careful look alone catches it.",
+      "up_close": "A loose game ribbon is knotted across the throwing lane's release cord, with the cord pinched and frayed beneath it.",
+      "needs": []
+    },
+    {
+      "id": "e4",
+      "what": "A signed wager record on the pavilion steward's account table.",
+      "planted_by": "rival",
+      "flaw": "The slip's scraped fibers and hooked flourish can be compared with the tally at the fair; a careful look alone reveals the overwriting.",
+      "up_close": "A copy of the tavern's signed wager record bears the rival's hooked flourish and an unaltered stake; the paper is kept with the ball's gaming accounts.",
       "needs": []
     }
   ],
   "beats": [
     {
-      "id": "beat_opening",
+      "id": "b1",
       "scene": "opening",
-      "happens": "A public charge names traveling mapmaker Sylvi as the thief of the town’s moon-bell, and a reward is offered for its return before the bell’s absence leaves the river gate unguarded at dusk.",
-      "turns_on": "Whether the party accepts the task, questions the charge, or first seeks Sylvi; the charge and ledger invite inspection before anyone is forced to act.",
+      "happens": "At the Hearth & Hound, strangers may join the bachelor and his loyal companion as they meet an apothecary, a caravan captain, and a boastful rival. The rival accuses the bachelor of cheating at a wager; the stakes are his welcome among the suitors and the chance to be heard. It turns on whether the party questions the tale or watches the rival's account closely.",
+      "turns_on": "Whether the party accepts the rival's charge or tests it.",
       "leads": "",
       "moves": [],
       "exhibits": [
-        "evidence_sealed_charge",
-        "evidence_market_ledger"
+        "e1"
       ]
     },
     {
-      "id": "beat_investigation",
+      "id": "b2",
       "scene": "investigation",
-      "happens": "At the old ferry storehouse, the party can compare a wax impression, a crossing tally, and a bell clapper hidden among ordinary cargo. Each can be examined or pursued through questions.",
-      "turns_on": "Whether the party can distinguish a planted trail from the true passage of the bell, and whether they draw out the witness before the watch closes the storehouse.",
+      "happens": "At the lantern-lit fair, the suitors' histories, tastes, and hopes emerge among fortune-tellers, ribbon booths, and games of chance. A sudden mishap at a game threatens nearby visitors and the prize; a careful inquiry may distinguish honest misfortune from a rival's interference. The wingman can help arrange a fair chance at a prize, but the players decide how to act.",
+      "turns_on": "Whether the party tends the mishap, pursues the evidence, or does both.",
       "leads": "",
       "moves": [],
       "exhibits": [
-        "evidence_wax_impression",
-        "evidence_ferry_tally",
-        "evidence_bell_clapper"
+        "e2",
+        "e3"
       ]
     },
     {
-      "id": "beat_confrontation",
+      "id": "b3",
       "scene": "confrontation",
-      "happens": "At the river gate, the charge, the missing bell, and the competing accounts meet in public view as the gate crew prepares for dusk.",
-      "turns_on": "What the players put before the judge and townsfolk, whom they trust, and whether the gate is made ready in time; the verdict and the victor remain theirs to decide.",
+      "happens": "At the Moonlit Pavilion Ball, the suitors weigh what the bachelor remembered and whether his promises ring true. A final wager and a bold gesture may open the way to a heartfelt proposal, while the rival's accusation is put before those gathered. Nothing settles the romance or the verdict except the players' choices and the suitors' responses.",
+      "turns_on": "Whether deeds, evidence, and remembered confidences earn trust.",
       "leads": "",
       "moves": [],
       "exhibits": [
-        "evidence_moon_bell",
-        "evidence_torn_order"
+        "e4"
       ]
     }
   ],
@@ -588,21 +363,15 @@
       "to": "investigation",
       "stages": [
         {
-          "id": "way_market_lane",
-          "sight": "The market lane narrows between timber fronts; awnings dim the daylight, and the smell of crushed herbs mingles with damp stone.",
-          "worth_a_look": "A row of old iron lantern hooks hangs empty above the lane.",
+          "id": "st1",
+          "sight": "The lane narrows between timber houses as dusk gathers; tavern smoke and roasting onions drift on the air.",
+          "worth_a_look": "A swinging sign creaks above the lane.",
           "plate": null
         },
         {
-          "id": "way_river_steps",
-          "sight": "Broad steps descend toward the river, where water slaps the pilings and gulls wheel over a grey-green current.",
+          "id": "st2",
+          "sight": "Beyond the last cottages, summer grass brushes the road and distant lanterns glow above a low field.",
           "worth_a_look": null,
-          "plate": null
-        },
-        {
-          "id": "way_storehouse_threshold",
-          "sight": "A plank walk runs beside the landing to a low door beneath the storehouse eaves; lantern light leaks through a seam at the threshold.",
-          "worth_a_look": "A bell rope swings gently in the river wind beside the door.",
           "plate": null
         }
       ]
@@ -612,33 +381,162 @@
       "to": "confrontation",
       "stages": [
         {
-          "id": "way_reed_walk",
-          "sight": "A reed-fringed path follows the bank; wet earth gives way to pale gravel, and frogs rasp in the shallows.",
-          "worth_a_look": "A loose length of chain taps softly against a mooring post.",
+          "id": "st3",
+          "sight": "The fair's outer path winds through meadow grass, where pipes and drums mingle with the smell of warm bread.",
+          "worth_a_look": "A row of lanterns trembles in the evening breeze.",
           "plate": null
         },
         {
-          "id": "way_gate_road",
-          "sight": "The road climbs between low stone walls toward the gate, with the river's chill below and the scrape of timber carried on the breeze.",
+          "id": "st4",
+          "sight": "Stone paving rises toward a pavilion lit against the dark; fiddle music carries over the clipped hedges.",
           "worth_a_look": null,
-          "plate": null
-        },
-        {
-          "id": "way_gate_threshold",
-          "sight": "The road opens onto the shadow of the gatehouse arch; beyond it, torchlight flickers on stone, but the court itself remains out of sight.",
-          "worth_a_look": "A steady low groan travels through the stones beneathfoot.",
           "plate": null
         }
       ]
     }
   ],
-  "items": [],
-  "narration": [],
-  "struck": [],
+  "items": [
+    {
+      "id": "wager_slip",
+      "name": "Tavern wager slip",
+      "place": "opening",
+      "look": "A small, rough-edged rectangle of matte, dry paper, about the length of a palm, lying among the gaming pieces on the wager table. Ale has left a dull brown stain along one corner, and the edges are softened and bent from handling. Uneven dark ink lines cross the face in short rows. One line has been scraped away, leaving pale, rough fibers; a fresher, darker stroke lies across the rubbed area. The strokes are visible but not legible. In close view, loose paper fibers catch the light around the scrape, and the newer ink sits on top of them.",
+      "evidence": "e1",
+      "picture": "story-3a06a2dd-12081007-opening-10.png"
+    },
+    {
+      "id": "game_tally",
+      "name": "fair game tally",
+      "place": "investigation",
+      "look": "A narrow strip of dry, matte paper hangs beside the throwing board. It is pale cream, with a blunt lower edge and small pinholes near its top corners. Faint ruled lines cross the strip. Several short dark tally strokes sit in one row; one extra stroke is set against the bachelor’s side. Its final stroke has a hooked tail and lies over a small rubbed, roughened patch. The ink is dark brown, with no other writing or legible marks.",
+      "evidence": "e2",
+      "picture": null
+    },
+    {
+      "id": "game_ribbon",
+      "name": "Knotted game ribbon",
+      "place": "investigation",
+      "look": "A narrow strip of matte, dry cloth, about a handspan long and two fingers wide, knotted across the taut release cord in the throwing lane. Its faded red fabric is creased and slightly frayed at the edges. Beneath the knot, the cord is pinched and its twisted fibers are worn and frayed. Lantern strings, painted game boards, ribbon booths, a painted cloth, and a prize shelf are visible nearby.",
+      "evidence": "e3",
+      "picture": "story-3a06a2dd-12081007-investigation-3.png"
+    },
+    {
+      "id": "wager_record",
+      "name": "Signed wager record",
+      "place": "confrontation",
+      "look": "A single sheet of matte, dry, aged paper, about the length of a hand and a half, lies among the gaming accounts on the pavilion steward’s account table. Its edges are softly worn and slightly uneven. Faint ruled lines and small, faded strokes of ink cover the surface; none are clear enough to read. Near the stake entry, the ink remains continuous across the paper, with no scraped fibers or rubbed patch. A dark, hooked flourish sits beside the entry, its curved tail and tapered end visible in close view. Wax candlelight falls across the paper, with the moonlit pavilion and blurred silk banners beyond it.",
+      "evidence": "e4",
+      "picture": "story-3a06a2dd-12081007-confrontation-4.png"
+    }
+  ],
+  "narration": [
+    {
+      "place": "opening",
+      "line": "You stand beneath smoke-dark rafters, with carved hounds above the hearth and spilled ale near a dice cup and wager table. The tavern is warm with hearth smoke."
+    },
+    {
+      "place": "opening",
+      "line": "The slip shows the bachelor raising the stakes after the throw. Its fibers are scraped, and fresh ink lies over an erased line. At the Hearth & Hound, you are here to lend clear eyes and a steady hand to an honest courtship."
+    },
+    {
+      "place": "opening",
+      "line": "Raised voices climb above the tavern din, hands tighten around cups, and stools scrape back across the floor. The crowded room turns hostile, and the brawl presses nearer."
+    },
+    {
+      "place": "opening",
+      "line": "You catch the flying stool, but the raised voices climb higher and more stools scrape back. The brawl presses nearer."
+    },
+    {
+      "place": "st1",
+      "line": "The lane narrows between timber houses as dusk gathers, and tavern smoke and roasting onions drift on the air. A swinging sign creaks above the lane."
+    },
+    {
+      "place": "st2",
+      "line": "Beyond the last cottages, summer grass brushes your road, and lanterns glow above a low field as you near the fair."
+    },
+    {
+      "place": "investigation",
+      "line": "You stand beneath lantern strings at the Midsummer Fair, among painted game boards and ribbon booths. A fortune-teller’s painted cloth stirs in the warm air beside a shelf of prizes."
+    },
+    {
+      "place": "investigation",
+      "line": "The ribbon lies knotted across the throwing lane’s release cord, pinched and frayed beneath it."
+    },
+    {
+      "place": "investigation",
+      "line": "The knot obstructs the game's usual release, and a careful look alone catches it. You are still at the fair, beneath its lantern strings and among the painted boards."
+    },
+    {
+      "place": "investigation",
+      "line": "The cord twitches, and the throwing arm shudders beside the painted game boards. It swings loose toward the crowd, heavy and still coming."
+    },
+    {
+      "place": "investigation",
+      "line": "Your shield meets the swinging arm, but it bucks against you and keeps coming toward the crowd."
+    },
+    {
+      "place": "st3",
+      "line": "You follow the fair’s outer path through meadow grass, with pipes and drums in the air and warm bread on the breeze. A row of lanterns trembles as you draw near the Moonlit Pavilion Ball."
+    },
+    {
+      "place": "st4",
+      "line": "Stone paving rises toward the pavilion, bright against the dark. Fiddle music carries over the clipped hedges."
+    },
+    {
+      "place": "confrontation",
+      "line": "You stand beneath silk banners in a moonlit pavilion, where wax candles gleam over the dance floor and account table."
+    },
+    {
+      "place": "confrontation",
+      "line": "You found signs of tampering, but who did it stays unproven. The charge against the bachelor is not lifted. The cocky suitor remains here, and no wrongdoing has been established for him to answer for. The thing at stake is not recovered. The law leaves each unproven matter unruly."
+    }
+  ],
+  "struck": [
+    "opening",
+    "investigation"
+  ],
+  "served": [
+    "opening",
+    "investigation"
+  ],
   "revealable": null,
   "findings": {
-    "seen": [],
-    "worked_out": []
+    "seen": [
+      {
+        "piece": "e1",
+        "place": "opening",
+        "line": "hero-6: closely examine the dice cup and that scraped, inked-over wager slip"
+      },
+      {
+        "piece": "e3",
+        "place": "investigation",
+        "line": "hero-6: I step up to the painted game boards and prize shelf to inspect them closely, leaning on the counter with a wicked grin at Odo Fen. \"Odo, my friend, I need a prize off that shelf so dazzling it makes Elowen Briar or Runa Vale forget every other suitor in town—and maybe sneak away from the Pavilion Ball with me later. Tell me straight: did Lucan Harrow meddle with your boards, or is this game all pure luck?\""
+      },
+      {
+        "piece": "e4",
+        "place": "confrontation",
+        "line": "hero-6: I lean over the account table and closely inspect the ledger and wax-sealed record beside the candles, locking eyes with Lucan Harrow with a wicked, razor-sharp grin. \"Your 'flourish,' Lucan? First a scraped, re-inked wager slip at the Hearth & Hound, then a sabotaged ribbon knotted across Odo Fen's throwing cord—and now you're hovering over the pavilion account table like a nervous peacock. Afraid the ladies will see who's really got the charm, the luck, and the heat to sweep them off their feet tonight?\""
+      }
+    ],
+    "worked_out": [
+      {
+        "piece": "e3",
+        "place": "investigation",
+        "line": "hero-9: I stroll over to inspect the fortune-teller's painted cloth and the ribbon booths for any more of Lucan Harrow's dirty tricks, then sling an arm around Tomas Reed with a cheeky grin. \"Tomas, wingman to wingman—Maren's got enough charm to melt corset laces, so give me the real dirt: what actually makes Elowen Briar or Runa Vale blush, and did you spot who knotted that ribbon on Odo's throwing cord?\""
+      },
+      {
+        "piece": "e1",
+        "place": "confrontation",
+        "line": "hero-6: I lean over the account table and closely inspect the ledger and wax-sealed record beside the candles, locking eyes with Lucan Harrow with a wicked, razor-sharp grin. \"Your 'flourish,' Lucan? First a scraped, re-inked wager slip at the Hearth & Hound, then a sabotaged ribbon knotted across Odo Fen's throwing cord—and now you're hovering over the pavilion account table like a nervous peacock. Afraid the ladies will see who's really got the charm, the luck, and the heat to sweep them off their feet tonight?\""
+      }
+    ]
   },
-  "phase": null
+  "phase": {
+    "at": "place",
+    "place": "confrontation"
+  },
+  "company": {
+    "companions": [],
+    "stand_in": null
+  }
 }

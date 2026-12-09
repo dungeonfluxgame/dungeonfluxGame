@@ -97,5 +97,9 @@ development/evidence/journey/journal.lock
 # Voice clips the host synthesises (regenerable)
 assets/playground/media/voice-*.mp3
 
+# Persistent daily TTS/music spend ledger and composed music cache (regenerable)
+assets/playground/audio-spend.json
+assets/playground/music-cache/
+
 # Seat, friend and hero books the dev host writes (hold seat key hashes)
 assets/playground/players/

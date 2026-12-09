@@ -334,6 +334,7 @@ STORY_ENDED="The story has come to its end."
 # on a player's ask there is what they do about it, and a deed there is a stand against it. A
 # place before the last holds it for the one ask its danger is put with (story_danger).
 STORY_STRUCK=""
+STORY_DANGER_LINE=""
 STORY_DANGER_ASK="The danger is upon you. What do you do about it?"
 # What the host holds true after a hero's deed of leaving that play does not follow: a place is
 # left when it has given what it has (`persona story phase`).
@@ -1125,7 +1126,8 @@ enter_place() { # place
   PLACE=$1
   STAGE=""
   # The lines said before play came here: a place is left only once every player has spoken there.
-  ARRIVED=${#HISTORY[@]}
+  # On resume, ARRIVED was restored from the saved adventure and is kept intact.
+  [ -n "${STORY_RESUMING:-}" ] || ARRIVED=${#HISTORY[@]}
   # Played from the phones, the place's plate is made for this party when the library holds none.
   [ -n "$STORY_SEATED" ] && story_arrive "$1"
   # A place played on a stand-in picture has no plate to put up: the host put the stand-in up.
@@ -1173,7 +1175,12 @@ enter_place() { # place
     { sleep 5; $D dev --port $P persona story apply > /dev/null 2>&1; } ||
     echo '       <story apply failed>'
   # The dungeon master sets the scene once the place's plate is up, before the first move.
-  narrate arrival
+  # On resume, the place's arrival was already narrated before the adventure was paused.
+  if [ -n "${STORY_RESUMING:-}" ]; then
+    STORY_RESUMING=""
+  else
+    narrate arrival
+  fi
 }
 
 # Play goes on to a stage of the way: plates of the stage (its sight, the thing worth a look and the
@@ -1267,10 +1274,11 @@ onward() {
 
 # Flowing play: the storyteller's next move each turn, from everything said so far.
 play_flow() {
-  local out speaker to goal served end strike line all opening=true opened after="" seat tries=0
+  local out speaker to goal served end strike line all opening=${RESUME_OPENING:-true} opened after="${RESUME_AFTER:-}" seat tries=0
   local danger
   local passed unplayed="" unplayed_tries=0 before
   enter_place "$FLOW"
+  [ -n "$STORY_SEATED" ] && story_checkpoint "$opening" "$after"
   while true; do
     if [ -n "$STORY_SEATED" ]; then
       # Played from the phones: the last line is heard out, and what the seats said on their Talk
@@ -1337,7 +1345,7 @@ play_flow() {
       [ "$danger" = true ] && story_danger "$seat"
       story_player_turn "$seat" "$served"
       after=$STORY_MOVED
-      [ "$danger" = true ] && STORY_STRUCK=""
+      [ "$danger" = true ] && STORY_STRUCK="" STORY_DANGER_LINE=""
     else
       # The move as the storyteller set it, so a line can be checked against what it was asked.
       printf '       > %s to %s: %s%s%s\n' "$speaker" "$to" "$goal" \
@@ -1414,6 +1422,7 @@ play_flow() {
       opening=true
       after=""
     fi
+    [ -n "$STORY_SEATED" ] && story_checkpoint "$opening" "$after"
   done
 }
 # A flow played by the model runs here; one played from the phones (or planned) runs once the
@@ -2785,7 +2794,7 @@ prepare_clean_tv() {
   # narration box intact while the opening plate loads instead of wiping it mid-speech.
   if [ -n "${DF_RUN_PLAYER:-}" ]; then
     $D dev --port $P world place - >/dev/null 2>&1
-    $D dev --port $P scene clues clear >/dev/null 2>&1
+    [ -n "${DF_RUN_RESUME:-}" ] || $D dev --port $P scene clues clear >/dev/null 2>&1
     printf '[prepare] clean: keeping live DM intro narration on %s\n' "$CLEAN_FIXTURE"
     return 0
   fi
@@ -2795,7 +2804,7 @@ prepare_clean_tv() {
   out=$($D dev --port $P scene image-clear tv-backdrop 2>&1) ||
     { prepare_failed clean "$out"; return 1; }
   $D dev --port $P world place - >/dev/null 2>&1
-  $D dev --port $P scene clues clear >/dev/null 2>&1
+  [ -n "${DF_RUN_RESUME:-}" ] || $D dev --port $P scene clues clear >/dev/null 2>&1
   $D dev --port $P scene narration clear >/dev/null 2>&1
   printf '[prepare] clean: %s with nothing shown\n' "$CLEAN_FIXTURE"
 }
@@ -4935,8 +4944,12 @@ journey_prepare_heroes() {
       { prepare_failed sheet "$out"; return 1; }
     [ -s "${RULES_SHEET_OF[$seat]}" ] || { prepare_failed sheet "no sheet was written: $out"; return 1; }
     printf '[prepare] rules sheet of seat %s: %s\n' "$seat" "$(printf '%s\n' "$out" | head -1)"
-    out=$($D dev --port $P scene party add "${HERO_NAME_OF[$seat]:-$hero}" "character=$hero" 2>&1) ||
-      { prepare_failed party "$out"; return 1; }
+    out=$($D dev --port $P scene party add "${HERO_NAME_OF[$seat]:-$hero}" "character=$hero" 2>&1) || {
+      case "$out" in
+        *"already in the party"*) ;;
+        *) prepare_failed party "$out"; return 1 ;;
+      esac
+    }
     printf '[prepare] party: %s\n' "$(printf '%s\n' "$out" | head -1)"
   done
 }
@@ -6019,6 +6032,7 @@ story_prepare_cast() {
   [ -z "$failed" ] || return 1
   for id in "${STORY_CAST[@]}"; do
     $D dev --port $P persona state "$id" reset >/dev/null 2>&1
+    $D dev --port $P world inventory till "$id" >/dev/null 2>&1
   done
   return 0
 }
@@ -6044,8 +6058,99 @@ story_names_known() {
 # stuck count); the host seated the heroes as its players when it wrote the beats.
 story_prepare_story() {
   local out
+  if [ -n "${DF_RUN_RESUME:-}" ]; then
+    printf '[prepare] story resume: keeping restored story state\n'
+    return 0
+  fi
   out=$($D dev --port $P persona story reset 2>&1) || { prepare_failed story "$out"; return 1; }
   printf '[prepare] story reset: %s\n' "$(printf '%s\n' "$out" | head -1)"
+}
+
+# Escapes a string for a JSON string literal without external tools.
+story_json_escape() {
+  local s=$1
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  s=${s//$'\r'/ }
+  s=${s//$'\n'/\\n}
+  s=${s//$'\t'/\\t}
+  printf '%s' "$s"
+}
+
+# Writes the runner's current flow state to JSON and posts it to `players save` so the host keeps
+# an up-to-date durable save of the adventure after every turn.
+story_checkpoint() { # opening, after
+  local opening=${1:-false} after=${2:-} file="${FRAMES_LOG%.log}-checkpoint.json"
+  local first line place id first_id
+  [ -n "${DF_RUN_SAVE_ID:-}" ] || return 0
+  mkdir -p "$(dirname "$file")"
+  {
+    printf '{\n  "history": ['
+    first=yes
+    for line in "${HISTORY[@]}"; do
+      [ "$first" = yes ] && first=no || printf ','
+      printf '"%s"' "$(story_json_escape "$line")"
+    done
+    printf '],\n'
+    printf '  "arrived": %s,\n' "${ARRIVED:-0}"
+    printf '  "step": %s,\n' "${STEP:-0}"
+    printf '  "opening": %s,\n' "$([ "$opening" = true ] && printf true || printf false)"
+    if [ -n "$after" ]; then
+      printf '  "after": "%s",\n' "$(story_json_escape "$after")"
+    fi
+    if [ -n "${STORY_STRUCK:-}" ]; then
+      printf '  "story_struck": "%s",\n' "$(story_json_escape "$STORY_STRUCK")"
+    fi
+    if [ -n "${STAGE:-}" ]; then
+      printf '  "stage": "%s",\n' "$(story_json_escape "$STAGE")"
+    fi
+    if [ -n "${STAGE_NUMBER:-}" ]; then
+      printf '  "stage_number": %s,\n' "$STAGE_NUMBER"
+    fi
+    if [ -n "${STAGE_LOOK:-}" ]; then
+      printf '  "stage_look": "%s",\n' "$(story_json_escape "$STAGE_LOOK")"
+    fi
+    printf '  "place_presence": {'
+    first=yes
+    for place in "${PLACE_ORDER[@]}"; do
+      [ -n "${STORY_PRESENT[$place]:-}" ] || continue
+      [ "$first" = yes ] && first=no || printf ','
+      printf '"%s":[' "$(story_json_escape "$place")"
+      first_id=yes
+      for id in ${STORY_PRESENT[$place]}; do
+        [ "$first_id" = yes ] && first_id=no || printf ','
+        printf '"%s"' "$(story_json_escape "$id")"
+      done
+      printf ']'
+    done
+    printf '}\n}\n'
+  } > "$file"
+  $D dev --port $P players save "$file" >/dev/null 2>&1 || true
+}
+
+# Restores runner flow state (`HISTORY`, `ARRIVED`, `STEP`, `RESUME_OPENING`, `RESUME_AFTER`,
+# `STORY_STRUCK`, `STORY_PRESENT`, `STAGE`, `STAGE_NUMBER`, `STAGE_LOOK`) from `DF_RUN_RESUME`.
+story_restore_resume() {
+  local key val rest
+  [ -n "${DF_RUN_RESUME:-}" ] && [ -f "$DF_RUN_RESUME" ] || return 0
+  STORY_RESUMING=yes
+  HISTORY=()
+  while IFS=$'\t' read -r key val rest; do
+    case "$key" in
+      STEP) STEP=${val:-0} ;;
+      ARRIVED) ARRIVED=${val:-0} ;;
+      OPENING) RESUME_OPENING=${val:-false} ;;
+      AFTER) RESUME_AFTER=$val ;;
+      STRUCK) STORY_STRUCK=$val ;;
+      STAGE) STAGE=$val ;;
+      STAGE_NUMBER) STAGE_NUMBER=$val ;;
+      STAGE_LOOK) STAGE_LOOK=$val ;;
+      PRESENT) [ -n "$val" ] && STORY_PRESENT[$val]=$rest ;;
+      HISTORY) HISTORY+=("$val${rest:+	$rest}") ;;
+    esac
+  done < "$DF_RUN_RESUME"
+  printf '[resume] restored step=%s arrived=%s opening=%s history=%s\n' \
+    "${STEP:-0}" "${ARRIVED:-0}" "${RESUME_OPENING:-false}" "${#HISTORY[@]}"
 }
 
 # Who of the story's cast is at each place (`persona story present`: the presence judge reads the
@@ -6444,6 +6549,7 @@ story_danger() { # seat
     wait_heard
     journey_dm "$line"
     HISTORY+=("narrator: $line")
+    STORY_DANGER_LINE=$line
   else
     printf '[danger %02d] <no word on the danger at %s: %s>: seat %s is asked all the same\n' \
       "$STEP" "$PLACE" "$(printf '%s\n' "$line" | head -1)" "$1"
@@ -6490,7 +6596,7 @@ story_epilogue() {
 # check judge (deed_check, the free roam's own): `[check NN]` lines, and a roll made by the player
 # on their phone.
 story_deed() { # seat, hero, kind, deed, [what is so after it], [the thing a look card named]
-  local moment=act NARRATED came=${5:-} fields=() stand=""
+  local moment=act NARRATED came=${5:-} fields=() stand="" check_situation
   case "$3" in
     look) moment=look ;;
     ask) moment=answer ;;
@@ -6500,6 +6606,9 @@ story_deed() { # seat, hero, kind, deed, [what is so after it], [the thing a loo
   # does to the danger (story_stand), by the roll when one was made.
   [ "$3" = act ] && [ -z "${5:-}" ] && [ -z "$STAGE" ] && [ "$STORY_STRUCK" = "$PLACE" ] &&
     stand=yes
+  check_situation=${SPEAKER_SITUATION:-$PLACE}
+  [ -n "$stand" ] &&
+    check_situation="${check_situation:+$check_situation }Active danger right now: ${STORY_DANGER_LINE:-$STORY_DANGER_ASK}"
   printf '[deed %02d] seat %s (%s) kind=%s chars=%s\n' "$STEP" "$1" "$2" "${3:-?}" "${#4}"
   HISTORY+=("$2: *$4*")
   watch_line "$2" "$4"
@@ -6512,7 +6621,7 @@ story_deed() { # seat, hero, kind, deed, [what is so after it], [the thing a loo
   # `CHECK awaiting_roll`, the result and the narration by it), and of one the rules forbid.
   if [ "$3" = act ] && [ -z "${5:-}" ] && [ -n "${RULES_SHEET_OF[$1]:-}" ]; then
     wait_heard
-    if ! deed_check "$STEP" "$2" "${RULES_SHEET_OF[$1]}" "$4" "${SPEAKER_SITUATION:-$PLACE}" \
+    if ! deed_check "$STEP" "$2" "${RULES_SHEET_OF[$1]}" "$4" "$check_situation" \
       check; then
       seat_notice "$STEP" "$1" "$EXPLORE_UNROLLED"
       return 0
@@ -6540,8 +6649,20 @@ story_deed() { # seat, hero, kind, deed, [what is so after it], [the thing a loo
   CLUE_MOMENT=""
   [ "$moment" = answer ] || journey_clues "$STOP" "$2" "$4" look "${6:-}"
   [ -n "$CLUE_MOMENT" ] && return 0
+  # A freeform typed look that did not match a plain exhibit (for example reading a suspect's face
+  # for deception or studying an arcane omen) may still call for a skill check (Insight, Perception,
+  # Investigation, Arcana, Religion) so typed exploration is mechanically rewarded.
+  if [ "$3" = look ] && [ -z "${6:-}" ] && [ -z "${5:-}" ] && [ -n "${RULES_SHEET_OF[$1]:-}" ]; then
+    wait_heard
+    if ! deed_check "$STEP" "$2" "${RULES_SHEET_OF[$1]}" "$4" "$check_situation" check; then
+      seat_notice "$STEP" "$1" "$EXPLORE_UNROLLED"
+      return 0
+    fi
+    [ "$CHECK_REASON" = impossible_no_check ] && fields+=(impossible=true)
+    [ -n "$CHECK_OUTCOME" ] && came="The roll came out: $CHECK_OUTCOME."
+  fi
   ROAM=$2 ROAM_PLAYER=$1 DF_RUN_HERO_LOOK=${HERO_LOOK_OF[$1]:-} \
-    explore_narrate "$STEP" "$moment" "$4" "$came"
+    explore_narrate "$STEP" "$moment" "$4" "$came" "${fields[@]}"
 }
 
 # A player's move: the seat $1 (a seat number, or `party` when no one seat is to move) is asked
@@ -6636,7 +6757,8 @@ story_player_turn() { # seat, served
     # Where play is belongs to the host (`persona story phase`), never to a line. A place that
     # has given what it has is left when a player sets off, whatever words came with it: the
     # host is told so (onward), and the way's own word follows. On the way a move goes on.
-    if [ "$INTENT_KIND" = move ] && { [ "$2" = true ] || [ -n "$STAGE" ]; }; then
+    if [ "$INTENT_KIND" = move ] && { [ "$2" = true ] || [ -n "$STAGE" ]; } &&
+      { [ "$count" -eq 1 ] || [ -n "$INTENT_WAY" ]; }; then
       [ -n "$STORY_LEAVING" ] || HISTORY+=("$hero: *$SAID_LINE*")
       STORY_LEAVING=yes
       continue
@@ -6657,7 +6779,10 @@ story_player_turn() { # seat, served
           move) stays=$STORY_STAYS ;;
         esac
         did=$SAID_LINE
-        [ -n "$INTENT_SPOKEN" ] && did=${INTENT_WORDS:-$SAID_LINE}
+        if [ -n "$INTENT_SPOKEN" ] &&
+          ! { [ "$INTENT_KIND" = act ] && [ -z "$STAGE" ] && [ "$STORY_STRUCK" = "$PLACE" ]; }; then
+          did=${INTENT_WORDS:-$SAID_LINE}
+        fi
         [ -n "$INTENT_SPOKEN" ] &&
           printf '[deed %02d] with words: the deed is played, then the words are said\n' "$STEP"
         story_deed "$seat" "$hero" "$INTENT_KIND" "$did" "$stays"
@@ -6671,13 +6796,21 @@ story_player_turn() { # seat, served
     said+=("$INTENT_SPOKEN")
     target=$SAID_TO
     case "$INTENT_KIND" in talk | trade | act | look) target=${INTENT_TARGET:-$SAID_TO} ;; esac
+    local trade_before="" trade_after="" answer_situation
+    [ "$INTENT_KIND" = trade ] && trade_before=$(held_counts)
     wait_heard
     if ! seat_say "$STEP" "$seat" "$target" "$INTENT_SPOKEN" "$SPEAKER_SITUATION"; then
       seat_notice "$STEP" "$seat" "Your words didn't reach the table. Try again."
       continue
     fi
+    answer_situation="${SPEAKER_SITUATION}${SAID_CHANGES:+ What changed hands as it was said: $SAID_CHANGES.}"
     wait_heard
-    seat_answer "$STEP" "$seat" "$target" "$HERO_SAID" "" "$SPEAKER_SITUATION"
+    seat_answer "$STEP" "$seat" "$target" "$HERO_SAID" "" "$answer_situation"
+    if [ "$INTENT_KIND" = trade ]; then
+      trade_after=$(held_counts)
+      printf '[trade %02d] with %s: %s; gained: %s\n' "$STEP" "${target:--}" \
+        "$(held_diff "$trade_before" "$trade_after")" "$(held_gains "$trade_before" "$trade_after")"
+    fi
     # The hero's own line is judged last, so the stuck count it leaves is this turn's.
     wait_heard
     journey_clues "$STOP" "$hero" "$HERO_SAID"
@@ -6713,9 +6846,16 @@ play_story() {
   SAY_SPEAK=true
   CLUE_STOPS=("${PLACE_ORDER[@]}")
   if ! prepare_clean_tv || ! journey_prepare_heroes || ! story_prepare_cast ||
-    ! story_names_known || ! story_prepare_story || ! story_presence; then
+    ! story_names_known || ! story_prepare_story; then
     # The host tells every seat of the party in words (`SCENARIO start_failed
     # cause=story_not_ready`, the seat view's start problem).
+    printf '[prepare] the story does not start: the party or the cast could not be made ready\n'
+    exit 3
+  fi
+  if [ -n "${DF_RUN_RESUME:-}" ]; then
+    story_restore_resume
+  fi
+  if ! story_presence; then
     printf '[prepare] the story does not start: the party or the cast could not be made ready\n'
     exit 3
   fi

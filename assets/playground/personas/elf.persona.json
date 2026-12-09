@@ -26,7 +26,7 @@
     "Being trusted with a journey they cannot safely guide."
   ],
   "speech_style": "Speaks softly and exactly, in formal, concrete phrases. Never wastes a word and corrects small errors gently.",
-  "backstory": "The Elf is a traveling mapmaker who trades route sketches for meals and lodging at roadside inns.",
+  "backstory": "The Elf is a traveling mapmaker who trades route sketches for meals and lodging at roadside inns.\nSylvi has been in town only a few days, surveying the tower and riverbank with the reeve\u2019s leave. They deny stealing the moon-bell: they did not take it. Their survey sheet of the moon tower has been missing from their case since yesterday. They want their name cleared, and fear the watch will seize their maps, a year\u2019s work.",
   "private_backstory": "They left home after concealing their uncertainty about a mountain route and have avoided returning out of shame.",
   "boundaries": [
     "They will never knowingly sell a route they believe will endanger its traveler.",
@@ -52,6 +52,31 @@
         "The Elf has decided to ask for help with the journey."
       ],
       "known_by": []
+    },
+    {
+      "id": "secret_sylvi_dusk",
+      "text": "After dark last night, when you stepped out of the inn for air, you saw someone in a watch cloak come out of the low door at the tower's foot carrying a covered bundle toward the river. You could not see the face.",
+      "sensitivity": "medium",
+      "reveal_conditions": [
+        "Someone who has stood up for you asks what you saw last night.",
+        "You are shown the mud-stiff watch cloak."
+      ],
+      "known_by": [
+        "elf"
+      ]
+    },
+    {
+      "id": "secret_sylvi_stair",
+      "text": "Your survey found an old water stair under the moon tower that is on no town map. You told only the reeve, when you showed him the sheet to ask his leave to go on.",
+      "sensitivity": "medium",
+      "reveal_conditions": [
+        "You are shown your survey sheet.",
+        "Someone you trust asks who else knew what your survey showed."
+      ],
+      "known_by": [
+        "elf",
+        "reeve1"
+      ]
     }
   ],
   "behaviors": [

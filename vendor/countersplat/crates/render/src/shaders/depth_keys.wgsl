@@ -9,6 +9,9 @@
 // An optional target cutout culls splats between the camera and a world-space target. Its edge dissolves over
 // a band (a per-splat hash decides); geometry below the supplied world-space floor height is retained.
 //
+// An optional view cut (`ViewCut` in sort.rs) culls, softly, what stands between the camera and its subjects (a
+// capsule) and what is very near the lens; the floor under a world height and everything behind the subjects stay.
+//
 // Crossfades (a streamed level changing a leaf's level of detail): `fades` lists slot ranges, sorted by start, each
 // with the share of its opacity to draw. Every splat's share goes into `fade` (1 outside the ranges), which the splat
 // shaders multiply into its opacity, so a new range fades in smoothly over the old one, which then fades out. A
@@ -42,6 +45,17 @@ struct DepthUniforms {
     // 1 when `main` may skip a group whose box of centres is wholly outside the view (compacting sorts only: the
     // skipped slots' keys are left stale, and `compact` skips groups with nothing in view).
     group_cull: u32,
+    // The view cut, all in view space but the floor: the subjects' capsule ends (xyz) and their radii (w, metres).
+    view_cut_from: vec4f,
+    view_cut_to: vec4f,
+    // x: the near clearing's depth; y: the world height kept below; z: the depth margin in front of the subjects;
+    // w: the strength (0 when the view cut is off).
+    view_cut_params: vec4f,
+    // x: the width of the cut's edges (metres); y: a splat's least reach past its centre (metres); z: the largest scale
+    // (metres) a splat may have and still fade on an edge rather than be cut.
+    view_cut_edge: vec4f,
+    // The model's world-height row: world y = dot(xyz, centre) + w.
+    view_cut_floor: vec4f,
 };
 
 @group(0) @binding(0) var<uniform> params: DepthUniforms;
@@ -125,6 +139,73 @@ fn in_cutout(p: vec3f, c: vec3f, i: u32) -> bool {
     return t < 1.0 && hash01(i) > t;
 }
 
+// The largest scale of splat `i` (its biggest standard deviation, scene units) when the splat textures can be read
+// (the footprint cull is on), else 0.
+fn splat_sigma(i: u32) -> f32 {
+    let extra = params.footprint_extra;
+    if (extra.y == 0.0) {
+        return 0.0;
+    }
+    let width = bitcast<u32>(extra.w);
+    let s = textureLoad(splat_scales, vec2i(i32(i % width), i32(i / width)), 0).xyz;
+    let b = vec3i(s * 255.0 + 0.5);
+    let log_max = max(textureLoad(splat_codebook, vec2i(b.x, 0), 0).r,
+        max(textureLoad(splat_codebook, vec2i(b.y, 0), 0).r, textureLoad(splat_codebook, vec2i(b.z, 0), 0).r));
+    return exp(log_max);
+}
+
+// 0 at or under `low`, 1 at or over `low + band`, smooth between (`band` is never 0).
+fn ease_up(low: f32, band: f32, x: f32) -> f32 {
+    let t = clamp((x - low) / max(band, 0.001), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+// The share of the view cut's cutting at view-space `p` (model-space `c`) for a splat whose largest scale is `sigma`
+// (0 when unknown): 0 keeps it, 1 cuts it, between is its edge. Mirrored by `df-battlefield`'s
+// `view_cut::ViewCut::share` for native tests.
+fn view_cut_share(p: vec3f, c: vec3f, sigma: f32) -> f32 {
+    let cut = params.view_cut_params;
+    let edge = params.view_cut_edge;
+    let depth = -p.z;
+    let world_y = dot(params.view_cut_floor.xyz, c) + params.view_cut_floor.w;
+    if (cut.w <= 0.0 || depth <= 0.0 || world_y < cut.y) {
+        return 0.0;
+    }
+    let band = max(edge.x, 0.01);
+    // Whatever is very near the lens.
+    let near = 1.0 - ease_up(cut.x - band, band, depth);
+    // The subjects' capsule on screen: the nearest point of the segment between its ends' projections.
+    let end_a = params.view_cut_from;
+    let end_b = params.view_cut_to;
+    let from_depth = max(-end_a.z, 0.01);
+    let to_depth = max(-end_b.z, 0.01);
+    let a = end_a.xy / from_depth;
+    let b = end_b.xy / to_depth;
+    let s = p.xy / depth;
+    let ab = b - a;
+    let u = clamp(dot(s - a, ab) / max(dot(ab, ab), 1e-8), 0.0, 1.0);
+    let subject_depth = mix(from_depth, to_depth, u);
+    // A splat reaches past its centre by its own size (three deviations) or the fixed reach, the larger.
+    let reach = max(edge.y, sigma * 3.0);
+    let radius = mix(end_a.w, end_b.w, u) / subject_depth + reach / depth;
+    let off = length(s - (a + ab * u));
+    let outline = 1.0 - ease_up(radius, band / subject_depth, off);
+    // Only in front of the subjects: whole from one band nearer than the depth margin, none at the margin.
+    let front = 1.0 - ease_up(subject_depth - cut.z - band, band, depth);
+    return clamp(max(near, outline * front) * cut.w, 0.0, 1.0);
+}
+
+// The share of a splat's opacity the view cut leaves (see `view_cut_share`): 1 outside the cut, 1 less its share on
+// the edge, and none for a splat larger than the big-splat size anywhere the cut reaches (a big blurry splat half
+// faded reads as a smudge on the lens).
+fn view_cut_kept(p: vec3f, c: vec3f, sigma: f32) -> f32 {
+    let share = view_cut_share(p, c, sigma);
+    if (sigma > params.view_cut_edge.z && share > 0.0) {
+        return 0.0;
+    }
+    return 1.0 - share;
+}
+
 // The share of splat `i`'s opacity drawn now: its fading range's share, or 1.
 fn fade_share(i: u32) -> f32 {
     // The last range starting at or before i.
@@ -145,7 +226,8 @@ fn fade_share(i: u32) -> f32 {
     return select(1.0, bitcast<f32>(f.z), i < f.y);
 }
 
-// True when the vertex stage is sure to discard splat `i` (clip-space centre `p`, view-space centre `v`): its
+// True when the vertex stage is sure to discard a splat (clip-space centre `p`, view-space centre `v`, largest scale
+// `s_max` from `splat_sigma`): its
 // footprint is under minPixelSize, or off screen even at its full extent. Those splats draw nothing, so leaving them
 // out of the sort and the draw changes no pixel; they would otherwise each cost four vertex invocations.
 //
@@ -153,7 +235,7 @@ fn fade_share(i: u32) -> f32 {
 // Its largest eigenvalue is at most s_max^2 |W|^2 |J|^2, with |J|^2 bounded by J's Frobenius norm; the stage then adds
 // 0.3 to the diagonal, plus depth-of-field and motion-blur variance when those are on. The bound only ever grows the
 // footprint (with a margin for the vertex stage's half-precision scale), so a cut splat is one the stage discards.
-fn footprint_culled(i: u32, p: vec4f, v: vec3f) -> bool {
+fn footprint_culled(p: vec4f, v: vec3f, s_max: f32) -> bool {
     let extra = params.footprint_extra;
     if (extra.y == 0.0) {
         return false;
@@ -162,12 +244,6 @@ fn footprint_culled(i: u32, p: vec4f, v: vec3f) -> bool {
     if (!(z > 1e-6)) {
         return false;
     }
-    let width = bitcast<u32>(extra.w);
-    let s = textureLoad(splat_scales, vec2i(i32(i % width), i32(i / width)), 0).xyz;
-    let b = vec3i(s * 255.0 + 0.5);
-    let log_max = max(textureLoad(splat_codebook, vec2i(b.x, 0), 0).r,
-        max(textureLoad(splat_codebook, vec2i(b.y, 0), 0).r, textureLoad(splat_codebook, vec2i(b.z, 0), 0).r));
-    let s_max = exp(log_max);
     let focal = params.footprint_focal;
     let fp = params.footprint_params;
     let z2 = z * z;
@@ -227,7 +303,11 @@ fn write_key(i: u32) -> bool {
         return cull(i, share);
     }
     let v = (params.view_model * vec4f(c, 1.0)).xyz;
-    if (in_cutout(v, c, i) || footprint_culled(i, p, v)) {
+    // `splat_sigma` reads the scale the footprint cull needs anyway; 0 when it is off.
+    let sigma = splat_sigma(i);
+    // What the view cut leaves of its opacity: a splat it leaves almost nothing of is cut.
+    let kept = view_cut_kept(v, c, sigma);
+    if (in_cutout(v, c, i) || kept < 0.004 || footprint_culled(p, v, sigma)) {
         return cull(i, share);
     }
     // A 16-bit logarithmic depth key in the top half of the word (the radix passes sort bits 16..31). Over
@@ -245,7 +325,7 @@ fn write_key(i: u32) -> bool {
     if (key == 0xffffffffu) {
         return cull(i, share);
     }
-    put_fade(i, share, false);
+    put_fade(i, share * kept, false);
     keys[i] = key;
     return true;
 }

@@ -1,24 +1,20 @@
 {
   "title": "The Bell Before Dusk",
-  "hook": "The moon-bell is gone from its tower, and a sealed charge names the traveling mapmaker Sylvi as the thief. The town will pay well to have the bell back before dusk, when the river turns.",
-  "truth": "Two winters ago a flood drowned the harvest, and Reeve Oswin Harrow borrowed in secret from the river traders to buy the grain that fed the town. The traders have called the debt, and the surety he pledged was the moon-bell, which was never his to pledge. Holding the bell to be mere custom, he took it himself last night after dark: in a watch cloak borrowed from the rack, with his own key, down the old water stair under the tower that only Sylvi's survey had shown him, and by ferry to the traders' barge below the river gate. He drew the clapper so the bell would not ring on the way and left it among the barge's cargo at the landing. To end the search quickly he wrote and sealed a charge against Sylvi and laid her survey sheet in the bell loft. The bell is no mere custom: each dusk the river runs backward for an hour, and the bell's double beat is what keeps the drowned things of the riverbed below the gate. Tonight the barge sails at dusk with the bell aboard, and the river will turn with no bell to answer it unless the party brings bell and clapper together and rings it.",
+  "hook": "The moon-bell has vanished from its tower, a heron-sealed charge names the traveling mapmaker Sylvi as the thief, and the river already shudders against its banks. The town offers 100 gold crowns and the Freedom of the River Gate to return the bell before dusk — when the river turns backward.",
+  "truth": "Two winters ago a flood drowned the harvest, and Reeve Oswin Harrow borrowed in secret from the river traders to buy the grain that kept the town alive. The traders have called the debt, and the surety he pledged was the moon-bell, which was never his to pledge. Holding the bell to be mere custom, he slipped away after a council dinner past midnight, took a watch cloak from the rack, unlocked the tower with his own key, carried the bell down the old water stair under the tower that only Sylvi's survey had shown him, and crossed by ferry to the traders' barge below the river gate. He drew the clapper so the bell would not ring on the way and hid it among the barge's cargo at the landing. To close the inquiry before the barge sails, he wrote and sealed a charge against Sylvi with his household heron and planted her stolen survey sheet in the bell loft, leaving a smudge of silver clasp polish on the torn margin in her map case. The bell is no mere custom: each dusk the river runs backward for an hour, and the bell's resonant double beat is what holds the drowned riverbed husks below the gate. Tonight the barge casts off at dusk with the bell aboard, and the river will surge over the gate court unless the party exposes the false charge, settles or breaks the bond with factor Ilse Corran, reunites bell and clapper, and rings the double beat before dusk overwhelms the town. Victory clears Sylvi's name, brings a fair town settlement of the grain bond and a poignant reckoning for the reeve, and earns the party 100 gold crowns, Sylvi's master survey of the riverlands, the Wizard's bronze-chime charm, and the Freedom of the River Gate.",
   "culprit": "reeve1",
-  "motive": "Reeve Oswin Harrow owes the river traders for the grain that kept the town alive, and would sooner lose a bell he holds to be only custom than have the town learn he pledged it. He put the blame on Sylvi, a stranger with no friends here, so the inquiry would close before the barge sails.",
+  "motive": "Reeve Oswin Harrow owes the river traders for the grain that kept the town from starving in the flood winter, and would sooner lose a bell he holds to be only custom than let the town learn he pledged it. He framed Sylvi — a friendless outsider with a map of the tower — and relies on his council-dinner alibi and office to force the inquiry shut before the barge sails at dusk.",
   "scenes": [
     {
       "id": "opening",
       "place": "The town market square at midday, before the notice board and the old well.",
       "dressing": [
-        "A public notice board",
         "A sealed charge",
-        "A fruit cart",
         "A market ledger",
-        "A watch spear rack",
         "A mud-stiff watch cloak",
-        "A stone well",
         "An open map case"
       ],
-      "danger": "A restless crowd presses close and the watch has orders to seize the mapmaker's case; the threat shows first in muttered accusations, a hand on a strap and spears lowering whenever voices rise, not in a sudden blow.",
+      "danger": "Watch spears lower and a watchman lunges to seize Sylvi's map case by force as the restless crowd presses in and the well water behind them shudders cold and dark; stepping between them, swaying the captain, or using sharp wit or magic carries immediate stakes.",
       "music": "A measured, hopeful frame of hand drum and bowed fiddle, with a steady pulse and open fifths. Keep it instrumental, restrained, and fit for a town square."
     },
     {
@@ -26,13 +22,11 @@
       "place": "The bell loft of the moon tower, high above the square.",
       "dressing": [
         "An empty bronze cradle",
-        "A drawn iron pin",
-        "A coiled bell rope",
         "A survey sheet on the sill",
         "An unscratched lock plate",
         "A trapdoor to a dark stair"
       ],
-      "danger": "The loft boards are old and the drop is long; a board bows and dust sifts down through the gaps before any plank gives, and cold river air breathes up from the trapdoor.",
+      "danger": "A rotted loft beam cracks and gives way over the sheer sixty-foot drop as an icy river gust howls up through the trapdoor, carrying a faint metallic hum from the empty cradle and threatening to spill whoever stands near the edge.",
       "music": "A sparse, airy line on wooden flute over a slow plucked harp, with long rests like wind in an empty room. Quiet enough for close looking and low talk."
     },
     {
@@ -40,29 +34,23 @@
       "place": "The old ferry storehouse on the river landing.",
       "dressing": [
         "A ferry tally board",
-        "Crates chalked for the evening barge",
         "A bundle in sailcloth",
-        "A cracked lantern",
         "A blue-sealed purse",
-        "A low river door",
-        "Straining mooring lines"
+        "A low river door"
       ],
-      "danger": "The river stirs before its hour: the gulls fall silent, the mooring lines strain upstream, and the water at the low door checks and runs the wrong way, climbing the sill. Shapes of silt and weed gather under the planks and reach slowly, giving the party time to stand, flee or fight.",
+      "danger": "The river turns early: mooring chains shriek taut upstream, black silt water surges backward over the low door sill, and two drowned husks of silt, weed, and rusted chain heave through the dark threshold to drag anyone nearby under while the bell's clapper lies wrapped among the far crates.",
       "music": "A quiet, searching pattern on lute and soft frame drum, slow enough for questions and examination. A low bowed drone lends unease without drowning speech."
     },
     {
       "id": "gate",
       "place": "The river gate and its open court, as the sun goes down.",
       "dressing": [
-        "A raised portcullis",
         "A moored trade barge",
         "A roped crate",
-        "A public bench",
-        "A gatehouse arch",
         "An empty bell hook",
-        "A chalked watch slate"
+        "A gatehouse arch"
       ],
-      "danger": "At dusk the river turns in full: water runs backward through the gate and climbs the steps a hand at a time, and drowned shapes of silt and weed rise with it. It shows first in the barge swinging against its lines, a cold breath through the arch and the crowd backing from the wet stones.",
+      "danger": "As dusk bleeds red across the arch, the river surges backward up the gate steps and drowned shapes of silt and weed climb onto the quay while Ilse Corran's bargemen heave on the mooring lines to cast off; the party must expose the bond, secure the crated moon-bell, fit its clapper, and ring the double beat before the court is overrun.",
       "music": "A stately, gathering passage for horns, lute, and measured drum, with a rising cadence that leaves room for argument. No voice or words; let the instruments hold the choice in suspense."
     }
   ],
@@ -212,28 +200,29 @@
           "flood winter"
         ],
         "must_establish": [
-          "You are the reeve and publicly call for the bell's return and the mapmaker's questioning.",
+          "You are the reeve and publicly call for the bell's return and the mapmaker's questioning, offering 100 gold crowns and the Freedom of the River Gate.",
           "You will say the bell is an old and dear custom and no more, and that the gate will stand at dusk with or without it.",
+          "You insist you dined with the council elders last evening and challenge outsiders who question town officials without solid proof.",
           "You brought the town through the flood winter two years ago without one family going hungry, and you are proud of it.",
           "You want order kept and the matter closed by dusk, and you fear the town learning the state of your accounts."
         ],
         "must_avoid": [
-          "Do not admit to taking the bell, pledging it or writing the charge.",
+          "Do not admit to taking the bell, pledging it or writing the charge until confronted with hard proof.",
           "Do not claim to know what happened inside the tower."
         ],
-        "tone": "Gracious, fatherly, anxious beneath ceremony",
+        "tone": "Gracious, fatherly, shrewd and deflective under pressure",
         "latitude": "guided",
-        "note": "You are no villain in your own eyes: you fed the town. Let that sound sincere, and hold your private stakes close until your conditions are met."
+        "note": "You are no villain in your own eyes: you fed the town. Push back firmly on unsupported accusations with your council-dinner alibi and civic dignity; only crack when shown matching hard proof or when the river turns before your eyes."
       },
       "secrets": [
         {
           "id": "secret_reeve_debt",
-          "text": "In the flood winter you borrowed in secret from the river traders to buy the town's grain, and pledged the moon-bell as surety. The debt has been called. Last night you took the bell yourself, in a watch cloak, by the water stair, and had it ferried to the traders' barge; you wrote the charge against Sylvi so the search would end before the barge sails.",
+          "text": "In the flood winter you borrowed in secret from the river traders to buy the town's grain, and pledged the moon-bell as surety. The debt has been called. After your council dinner ended past midnight, you took the bell yourself in a watch cloak, by the water stair, and had it ferried to the traders' barge; you wrote the charge against Sylvi so the search would end before the barge sails.",
           "sensitivity": "high",
           "reveal_conditions": [
-            "You are shown the bond, or the purse and the charge side by side, before the judge.",
+            "You are shown the bond, or at least two linked proofs such as the blue-sealed purse and the charge or the unforced tower lock, before Judge Maelin.",
             "Someone who knows of the debt tells you plainly that the town would have starved without you.",
-            "You see the river turn with your own eyes."
+            "You see the river turn backward and the drowned shapes climb the gate steps with your own eyes."
           ],
           "known_by": [
             "reeve1"
@@ -539,18 +528,18 @@
           "flood winter"
         ],
         "must_establish": [
-          "You are the river traders' factor and your barge sails at dusk with its cargo, the crates from the landing storehouse among them.",
-          "You hold a lawful bond for grain your house sold on trust two winters ago, and you have come to collect what is owed.",
-          "You have no quarrel with the town; you want the debt settled fairly and fear leaving empty-handed.",
-          "You are not from this river and take its dusk custom for a local fancy."
+          "You are the river traders' factor and your bargemen are already casting off the bow line to catch the dusk water with the crates from the landing storehouse.",
+          "You hold a lawful, sealed bond for grain your house sold on trust two winters ago, and you will not surrender your surety for empty speeches.",
+          "You have no quarrel with the town; you want the debt settled fairly by coin, lawful guarantee, or worthy substitute surety, and fear leaving empty-handed.",
+          "You are not from this river and take its dusk custom for a local fancy until the black water surges."
         ],
         "must_avoid": [
           "Do not say who signed the bond or what the surety is before your conditions are met.",
           "Do not claim to know anything of the charge against the mapmaker."
         ],
-        "tone": "Brisk, fair, unsentimental",
+        "tone": "Brisk, hard-bargaining, fair, unsentimental",
         "latitude": "guided",
-        "note": "A creditor, not a thief: you can be reasoned with, and you respect a straight offer."
+        "note": "A creditor under a tight tide, not a cartoon villain: make the party earn the bell's release with the clapper, Judge Maelin's lawful guarantee, or a sharp bargain — or test them if they try to board by force."
       },
       "secrets": [
         {
@@ -593,6 +582,14 @@
       "planted_by": "reeve1",
       "flaw": "The watch walked no river patrol last night, so no watchman muddied it; the captain's evening count can show it was gone from the rack and back by morning.",
       "up_close": "A grey watch cloak hung at the end of the rack, its hem stiff with dried river mud and a pale green smear of bronze on one shoulder.",
+      "needs": []
+    },
+    {
+      "id": "evidence_map_case",
+      "what": "Sylvi's open leather map case beside the notice board.",
+      "planted_by": "reeve1",
+      "flaw": "A torn corner of blue-inked vellum remains inside where the missing moon-tower survey sheet was ripped out in haste, smudged with silver clasp polish from a fine robe rather than Sylvi's ink.",
+      "up_close": "An open leather map case packed with tidy rolls of river charts; tucked in the seam is a torn corner of blue-inked vellum smudged with bright silver polish.",
       "needs": []
     },
     {
@@ -660,22 +657,23 @@
     {
       "id": "beat_opening",
       "scene": "opening",
-      "happens": "In the market square the charge against the traveling mapmaker Sylvi has just been read, the watch is reaching for her map case, and a reward is cried for the moon-bell's return before dusk.",
-      "turns_on": "Whether the party speaks up for Sylvi, takes the town's reward, or both; and what they make of the charge, the ledger and the cloak before the square empties.",
-      "leads": "",
+      "happens": "In the market square the heron-sealed charge against Sylvi has just been read, the watch moves to seize her map case, and 100 gold crowns plus the Freedom of the River Gate are cried for the moon-bell's return before dusk.",
+      "turns_on": "Whether the party defends Sylvi, pierces the reeve's council-dinner deflection, and uncovers the flawed heron-sealed charge, the unpaid market ledger, the mud-stiff watch cloak, or the silver-smudged torn corner in Sylvi's map case before climbing to the moon tower.",
+      "leads": "Inspect the moon tower loft above the square to see how the bell left it.",
       "moves": [],
       "exhibits": [
         "evidence_sealed_charge",
         "evidence_market_ledger",
-        "evidence_watch_cloak"
+        "evidence_watch_cloak",
+        "evidence_map_case"
       ]
     },
     {
       "id": "beat_tower",
       "scene": "tower",
-      "happens": "In the bell loft the cradle hangs empty, a survey sheet lies on the sill as proof against the mapmaker, and a trapdoor opens on a stair no town map shows.",
-      "turns_on": "Whether the party sees how the bell truly left the tower and who could have taken it that way, and whether they ask what the bell is for.",
-      "leads": "",
+      "happens": "In the bell loft the cradle hangs empty with its lock unscratched, Sylvi's dry survey sheet lies planted on the sill, and a trapdoor opens on a hidden water stair.",
+      "turns_on": "Whether the party proves the bell left by key and hidden water stair, learns from the Wizard why the bell holds the river's turning, and descends to the landing.",
+      "leads": "Follow the hidden water stair beneath the trapdoor down to the river landing storehouse.",
       "moves": [],
       "exhibits": [
         "evidence_empty_cradle",
@@ -685,9 +683,9 @@
     {
       "id": "beat_landing",
       "scene": "landing",
-      "happens": "At the ferry storehouse the tally, a purse and a bundle among the barge's cargo wait to be found, two wary witnesses weigh whether to speak, and the river begins to stir before its hour.",
-      "turns_on": "Whether the party wins the witnesses' trust, follows the bell's road to the barge, and how they meet the river's first wrong turn.",
-      "leads": "",
+      "happens": "At the ferry storehouse the altered tally, the blue heron purse, and the hidden bell clapper wait among barge crates as two wary witnesses weigh speaking and the river stirs early.",
+      "turns_on": "Whether the party wins Tomas and the mender's trust, recovers the bell's clapper, links the blue heron purse to the reeve's charge, and survives the river's first wrong turn.",
+      "leads": "Carry the clapper and proof to the river gate before dusk, where the traders' barge sails.",
       "moves": [],
       "exhibits": [
         "evidence_ferry_tally",
@@ -698,9 +696,9 @@
     {
       "id": "beat_gate",
       "scene": "gate",
-      "happens": "At the river gate the judge, the reeve, the traders' factor and the town meet as the sun goes down, the barge makes ready to sail, and the river starts to turn with no bell to answer it.",
-      "turns_on": "What the party puts before the judge, how the debt is answered, whether bell and clapper are brought together and rung in time, and what becomes of the reeve; the verdict and who wins are theirs to decide.",
-      "leads": "",
+      "happens": "At the river gate Judge Maelin, Reeve Oswin Harrow, and factor Ilse Corran meet as dusk falls red, the barge casts off its bow line with the crated bell, and the river surges backward with drowned husks climbing the steps.",
+      "turns_on": "What proof the party lays before Judge Maelin to shatter the reeve's alibi, how they settle or contest the flood-winter bond with Ilse Corran, whether they reunite bell and clapper to ring the double beat in time to drive back the tide, and the rewards and judgment that follow (100 gold crowns, Sylvi's master survey of the riverlands, the Wizard's bronze-chime charm, and the Freedom of the River Gate).",
+      "leads": "Expose the reeve's bond before Judge Maelin, settle with Ilse Corran, and ring the moon-bell with its clapper to shatter the dark tide and claim the town's reward.",
       "moves": [],
       "exhibits": [
         "evidence_moon_bell",
@@ -715,19 +713,13 @@
       "stages": [
         {
           "id": "way_market_lane",
-          "sight": "The market lane narrows between timber fronts; awnings dim the daylight, and the smell of crushed herbs mingles with damp stone.",
-          "worth_a_look": "A row of old iron lantern hooks hangs empty above the lane.",
-          "touches": []
-        },
-        {
-          "id": "way_tower_steps",
-          "sight": "A worn stair winds up inside the tower's wall; daylight falls in slits, and the wind hums in the stone.",
-          "worth_a_look": "A stair tread shifts and settles underfoot with a dry creak.",
+          "sight": "The market lane narrows into the stone tower stair; daylight falls in slits and the wind hums upward through the empty shaft.",
+          "worth_a_look": "Fresh river mud on the steps",
           "touches": []
         },
         {
           "id": "way_loft_door",
-          "sight": "The stair ends at a narrow landing before a heavy door standing ajar; beyond it, pale light and the sound of pigeons.",
+          "sight": "The winding stair ends before the heavy bell-loft door standing ajar; beyond it, pale light and the rustle of pigeons.",
           "worth_a_look": null,
           "touches": []
         }
@@ -739,20 +731,14 @@
       "stages": [
         {
           "id": "way_water_stair",
-          "sight": "Below the trapdoor a stair of slick stone turns down into the dark; the air grows cold and smells of river and old moss.",
-          "worth_a_look": null,
-          "touches": []
-        },
-        {
-          "id": "way_drowned_arch",
-          "sight": "The stair opens under a low arch where green water laps the bottom steps and daylight wavers on the vault.",
-          "worth_a_look": "The water at the foot of the steps rocks once against the current, then lies still.",
+          "sight": "Below the trapdoor a slick stone stair spirals into river-cold dark, opening under a low arch where green water laps the steps.",
+          "worth_a_look": "Water rocking against the current",
           "touches": []
         },
         {
           "id": "way_storehouse_threshold",
-          "sight": "A plank walk runs along the bank to a low door beneath the storehouse eaves; lantern light leaks through a seam at the threshold.",
-          "worth_a_look": "Gulls sit in a silent row along the storehouse roof.",
+          "sight": "A plank walk runs along the bank to the storehouse's low river door; lantern light leaks through a seam at the threshold.",
+          "worth_a_look": "Silent gulls facing upstream",
           "touches": []
         }
       ]
@@ -763,20 +749,14 @@
       "stages": [
         {
           "id": "way_reed_walk",
-          "sight": "A reed-fringed path follows the bank; wet earth gives way to pale gravel, and the light turns long and gold.",
-          "worth_a_look": "The reeds along the bank lean upstream, though the wind blows down.",
-          "touches": []
-        },
-        {
-          "id": "way_gate_road",
-          "sight": "The road climbs between low stone walls toward the gate, with the river's chill below and townsfolk walking the same way in twos and threes.",
-          "worth_a_look": null,
+          "sight": "A reed-fringed bank path climbs toward the gatehouse in long gold dusk light as townsfolk hurry the same way in twos and threes.",
+          "worth_a_look": "Reeds leaning against the wind",
           "touches": []
         },
         {
           "id": "way_gate_threshold",
-          "sight": "The road opens onto the shadow of the gatehouse arch; beyond it torchlight flickers on stone, but the court itself remains out of sight.",
-          "worth_a_look": "A steady low groan travels through the stones underfoot.",
+          "sight": "The road enters the shadow of the gatehouse arch; torchlight flickers beyond, and a steady low groan travels through the stones underfoot.",
+          "worth_a_look": null,
           "touches": []
         }
       ]

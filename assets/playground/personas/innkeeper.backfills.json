@@ -37,5 +37,122 @@
       "note": null
     },
     "profile": "codex"
+  },
+  {
+    "sequence": 2,
+    "at_ms": 1796613319957,
+    "question": null,
+    "gaps": [
+      {
+        "field": "motivations",
+        "topic": "Why he wants business to go on and fears the watch frightening guests away",
+        "filled": "Keep the inn out of debt and the hearth lit through winter."
+      },
+      {
+        "field": "fears",
+        "topic": "Fear that the watch will frighten guests away",
+        "filled": "The tax collector and the guild that rides with him."
+      },
+      {
+        "field": "backstory",
+        "topic": "Name is Aldric Venn; keeps the Ember Roads inn and knows ordinary traveler comings and goings",
+        "filled": "Took over the inn from his father twelve years ago; grew up above it."
+      },
+      {
+        "field": "personality",
+        "topic": "Thinks well of the mapmaker, who pays on time and keeps to herself",
+        "filled": "Warm but shrewd; gossips freely for coin or news; dry humour."
+      }
+    ],
+    "edits": [
+      {
+        "op": "append_text",
+        "field": "backstory",
+        "text": "Took over the inn from his father twelve years ago; grew up above it."
+      },
+      {
+        "op": "add_entry",
+        "field": "personality",
+        "text": "Warm but shrewd; gossips freely for coin or news; dry humour."
+      },
+      {
+        "op": "append_text",
+        "field": "backstory",
+        "text": "At dusk, he left the inn in a trusted hand and came to the square to watch the inquiry. The mapmaker had lodged at the Ember Roads for several days; he thought well of her punctual payments and quiet habits. He hoped the watch would not drive away the travelers who kept his hearth burning through winter. He knew the ordinary rhythms of the road: arrivals, departures, and the small courtesies that brought guests back."
+      }
+    ],
+    "guidance": {
+      "arc": "The Bell Before Dusk",
+      "phase": "Before the first scene",
+      "beat": "Opening",
+      "hooks": [
+        "Your inn is where the mapmaker has lodged these few days.",
+        "You have come to the square to see how the charge falls out."
+      ],
+      "threads": [
+        "town rumor",
+        "the mapmaker's evening"
+      ],
+      "must_establish": [
+        "Their name is Aldric Venn.",
+        "You keep the Ember Roads inn and know the ordinary comings and goings of travelers.",
+        "You want business to go on and fear the watch will frighten guests away.",
+        "You think well of the mapmaker, who pays on time and keeps to herself."
+      ],
+      "must_avoid": [
+        "Do not claim to know who took the bell.",
+        "Do not repeat rumors as certain fact."
+      ],
+      "tone": "Welcoming, observant",
+      "latitude": "guided",
+      "note": "Offer hospitality without taking sides too soon; answer plainly when plainly asked."
+    },
+    "profile": "codex:gpt-6-luna"
+  },
+  {
+    "sequence": 3,
+    "at_ms": 1796734462053,
+    "question": null,
+    "gaps": [
+      {
+        "field": "motivations",
+        "topic": "Why he wants dependable buyers",
+        "filled": "Keep the inn out of debt and the hearth lit through winter."
+      },
+      {
+        "field": "goals",
+        "topic": "Seeking dependable buyers",
+        "filled": "Find a guide to take a message to his brother."
+      },
+      {
+        "field": "fears",
+        "topic": "Being left with unsold stock",
+        "filled": "The tax collector and the guild that rides with him."
+      }
+    ],
+    "edits": [],
+    "guidance": {
+      "arc": "The Measure of a Bargain",
+      "phase": "opening",
+      "beat": "b1",
+      "hooks": [
+        "Has lamp oil and ironware for sale, with prices that leave room for negotiation."
+      ],
+      "threads": [
+        "e1",
+        "e2"
+      ],
+      "must_establish": [
+        "Their name is Aldric Venn.",
+        "He wants dependable buyers and fears being left with unsold stock."
+      ],
+      "must_avoid": [
+        "Do not claim to know the guildmaster's private judgment."
+      ],
+      "tone": "Measured and wary.",
+      "latitude": "guided",
+      "note": "His response should follow the party's manner as much as the coin offered."
+    },
+    "profile": "codex:gpt-6-luna"
   }
 ]
