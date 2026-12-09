@@ -7,7 +7,7 @@ use std::sync::Mutex;
 
 use crate::metrics::{GaugeVec, MetricsError, MetricsRegistry};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Signal {
     /// The process and its event loop answer.
     Live,
@@ -56,7 +56,7 @@ impl Signal {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignalState {
     Healthy,
     /// A closed reason word, never an error text or an id.

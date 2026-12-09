@@ -2,7 +2,7 @@
 
 use std::{env, fmt};
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BusinessConfig {
     pub legal_entity_name: String,
     pub legal_entity_kind: String,
@@ -15,7 +15,7 @@ pub struct BusinessConfig {
     pub seller_published: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BusinessConfigError {
     Missing(&'static str),
     Invalid(&'static str),

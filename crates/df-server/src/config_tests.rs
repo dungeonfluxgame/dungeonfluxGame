@@ -479,7 +479,8 @@ fn a_longer_stop_grace_needs_a_longer_backdate_window() {
 #[test]
 fn sections_owned_by_other_agents_pass_through_unread() {
     let text = format!(
-        "{CONTROL_PLANE}\n[objects]\nbucket = \"media\"\n[identity]\nprovider = \"workos\"\n[payments]\nmode = \"test\"\n"
+        "{CONTROL_PLANE}\n[objects]\nbucket = \"media\"\n\
+         [identity]\nprovider = \"workos\"\n[payments]\nmode = \"test\"\n"
     );
     let config = load(&text).expect("valid");
     assert_eq!(
@@ -518,7 +519,8 @@ fn an_inline_secret_in_an_owned_section_is_refused_and_a_file_reference_is_not()
         "in an array of tables"
     );
     let by_file = format!(
-        "{CONTROL_PLANE}\n[identity]\napi_key_file = \"/run/secrets/workos_api_key\"\nmode = \"live\"\n"
+        "{CONTROL_PLANE}\n[identity]\n\
+         api_key_file = \"/run/secrets/workos_api_key\"\nmode = \"live\"\n"
     );
     assert!(load(&by_file).is_ok());
 }
@@ -526,7 +528,8 @@ fn an_inline_secret_in_an_owned_section_is_refused_and_a_file_reference_is_not()
 #[test]
 fn the_listing_redacts_every_non_file_string_of_an_owned_section_and_renders_arrays_of_tables() {
     let text = format!(
-        "{CONTROL_PLANE}\n[objects]\nendpoint = \"https://spaces.example\"\nmedia_secret_key_file = \"/run/secrets/k\"\n\
+        "{CONTROL_PLANE}\n[objects]\nendpoint = \"https://spaces.example\"\n\
+         media_secret_key_file = \"/run/secrets/k\"\n\
          [[objects.buckets]]\nname = \"media\"\nsize = 3\n"
     );
     let lines = load(&text).expect("valid").listing().expect("listing");

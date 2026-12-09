@@ -1,17 +1,18 @@
 //! Initial deployment ownership policy; it does not construct server runtime services.
+
 use std::path::{Component, Path, PathBuf};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Default)]
-pub(crate) enum DeploymentMode {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DeploymentMode {
     #[default]
     SingleNode,
     MultiNode,
 }
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct InstanceId(String);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InstanceIdRefusal {
     Empty,
     TooLong,
@@ -44,24 +45,24 @@ impl InstanceId {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DeploymentRefusal {
     MultiNodeUnqualified,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SessionRoute<'a> {
     pub(crate) instance: &'a InstanceId,
     pub(crate) owner: SessionOwner,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SessionOwner {
     ProcessOwnedPerSessionActor,
 }
 
 /// A selected single-process policy. Construction starts no listener, actor, or storage client.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DeploymentPolicy {
     mode: DeploymentMode,
     instance: InstanceId,
@@ -70,10 +71,8 @@ pub(crate) struct DeploymentPolicy {
 impl DeploymentPolicy {
     /// Select the initial mode using the bounded default of one native server process.
     pub(crate) fn initial(instance: InstanceId) -> Self {
-        Self {
-            mode: DeploymentMode::default(),
-            instance,
-        }
+        Self::select(DeploymentMode::default(), instance)
+            .expect("default single-node deployment mode is always qualified")
     }
 
     /// Multi-node selection fails closed until durable owner routing and fencing are qualified.
@@ -104,7 +103,7 @@ impl DeploymentPolicy {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StorageRoot {
     TelemetryDatabase,
     TelemetrySpool,
@@ -114,7 +113,7 @@ pub(crate) enum StorageRoot {
     WorkflowDatabase,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TelemetryRootRefusal {
     InstanceMismatch,
     NotAbsolute(StorageRoot),
@@ -128,7 +127,7 @@ pub(crate) enum TelemetryRootRefusal {
 /// Local telemetry storage roots are separate from gameplay, media, and workflow storage.
 /// This is a lexical configuration check; it performs no filesystem access and cannot detect
 /// symlink aliases or prove that a configured store is actually mounted or writable.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TelemetryRoots {
     pub(crate) instance: InstanceId,
     pub(crate) database: PathBuf,
@@ -137,7 +136,7 @@ pub(crate) struct TelemetryRoots {
 }
 
 /// Local filesystem projections for the other storage owners, supplied by configuration.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct OtherStorageRoots<'a> {
     pub(crate) postgresql: &'a Path,
     pub(crate) durable_media: &'a Path,

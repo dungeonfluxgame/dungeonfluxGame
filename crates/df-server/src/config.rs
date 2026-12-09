@@ -27,7 +27,7 @@ pub use validation::ConfigError;
 /// Largest secret or CA file the loader accepts; a bigger file is a mistake, not a secret.
 const MAXIMUM_REFERENCED_FILE_BYTES: u64 = 64 * 1024;
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Role {
     ControlPlane,
@@ -35,7 +35,7 @@ pub enum Role {
     Egress,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Environment {
     Local,
@@ -50,7 +50,7 @@ impl Environment {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InstanceSection {
     pub role: Role,
@@ -58,7 +58,7 @@ pub struct InstanceSection {
     pub instance_id: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ListenSection {
     /// The edge-facing listener of a control plane; refused for the other roles.
@@ -68,7 +68,7 @@ pub struct ListenSection {
     pub metrics_address: SocketAddr,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TlsMode {
     VerifyFull,
@@ -76,7 +76,7 @@ pub enum TlsMode {
     LoopbackPlaintext,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TlsSection {
     pub mode: TlsMode,
@@ -84,7 +84,7 @@ pub struct TlsSection {
     pub server_name: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DatabaseSection {
     pub host: String,
@@ -109,14 +109,14 @@ impl DatabaseSection {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PathsSection {
     /// Explicit scratch directory, so nothing falls back to the process environment.
     pub temp_directory: PathBuf,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TelemetrySection {
     pub otlp_endpoint: String,
@@ -138,7 +138,7 @@ impl TelemetrySection {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct LeaseSection {
     pub seconds: u32,
@@ -159,7 +159,7 @@ impl Default for LeaseSection {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct MeterSection {
     pub segment_roll_seconds: u32,
@@ -175,7 +175,7 @@ impl Default for MeterSection {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct PresenceSection {
     pub window_ms: u32,
@@ -193,7 +193,7 @@ impl Default for PresenceSection {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct BlockingWaitSection {
     pub gated_grace_ms: u32,
@@ -211,7 +211,7 @@ impl Default for BlockingWaitSection {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct OwnerSection {
     pub stall_seconds: u32,
@@ -227,7 +227,7 @@ impl Default for OwnerSection {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct MoneySection {
     pub reconstruction_deadline_seconds: u32,
@@ -241,7 +241,7 @@ impl Default for MoneySection {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct DrainSection {
     pub effect_wait_seconds: u32,
@@ -260,7 +260,7 @@ impl Default for DrainSection {
 }
 
 /// Table lifecycle and ownership settings (hosted runtime design 5, 6.2, 6.5).
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct RuntimeSection {
     pub maximum_seats: u8,
@@ -288,7 +288,7 @@ impl Default for RuntimeSection {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ProvidersMode {
     Fake,
@@ -296,7 +296,7 @@ pub enum ProvidersMode {
 }
 
 /// The dispatcher's provider wiring; only the egress role has one.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProvidersSection {
     pub mode: ProvidersMode,
@@ -306,7 +306,7 @@ pub struct ProvidersSection {
 }
 
 /// Keys that exist only for local development; a hosted environment refuses the section.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LocalDevSection {
     /// Mounts the `/dev/*` control surface.
@@ -317,7 +317,7 @@ pub struct LocalDevSection {
 /// A section another owner defines and validates; carried through unread.
 pub type OwnedSection = toml::Table;
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServerConfig {
     pub instance: InstanceSection,

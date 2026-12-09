@@ -26,12 +26,19 @@ impl ConfigFixture {
         fs::write(&password_file, "synthetic-test-password").expect("write test password");
         fs::write(&ca_file, "synthetic-test-ca").expect("write test CA");
         let config = format!(
-            "[instance]\nrole = \"control-plane\"\nenvironment = \"staging\"\ninstance_id = \"migrate-cli-test\"\n\
-             [listen]\npublic_address = \"127.0.0.1:63310\"\ninternal_address = \"127.0.0.1:63311\"\nmetrics_address = \"127.0.0.1:63312\"\n\
-             [database]\nhost = \"db.example.test\"\nport = 5432\nname = \"dungeonflux\"\nuser = \"df_migrator\"\npassword_file = {}\n\
-             [database.tls]\nmode = \"verify-full\"\nca_file = {}\nserver_name = \"db.example.test\"\n\
-             [paths]\ntemp_directory = {}\n\
-             [telemetry]\notlp_endpoint = \"https://telemetry.example.test\"\nservice_name = \"df-server-test\"\nspool_directory = {}\n",
+            concat!(
+                "[instance]\nrole = \"control-plane\"\nenvironment = \"staging\"\n",
+                "instance_id = \"migrate-cli-test\"\n",
+                "[listen]\npublic_address = \"127.0.0.1:63310\"\n",
+                "internal_address = \"127.0.0.1:63311\"\nmetrics_address = \"127.0.0.1:63312\"\n",
+                "[database]\nhost = \"db.example.test\"\nport = 5432\nname = \"dungeonflux\"\n",
+                "user = \"df_migrator\"\npassword_file = {}\n",
+                "[database.tls]\nmode = \"verify-full\"\nca_file = {}\n",
+                "server_name = \"db.example.test\"\n",
+                "[paths]\ntemp_directory = {}\n",
+                "[telemetry]\notlp_endpoint = \"https://telemetry.example.test\"\n",
+                "service_name = \"df-server-test\"\nspool_directory = {}\n",
+            ),
             toml_string(&password_file),
             toml_string(&ca_file),
             toml_string(directory.path()),

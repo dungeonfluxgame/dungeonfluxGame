@@ -91,7 +91,8 @@ async fn answer(mut stream: TcpStream, registry: Arc<MetricsRegistry>, board: Ar
     };
     let response = route(&head, &registry, &board);
     let message = format!(
-        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{}",
+        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n\
+         Cache-Control: no-store\r\nConnection: close\r\n\r\n{}",
         response.status,
         response.content_type,
         response.body.len(),

@@ -2,8 +2,9 @@
 
 use std::{future::Future, pin::Pin, time::Duration};
 
-use df_persistence::postgres_tls::{self, PostgresTransport};
 use tokio::sync::mpsc;
+
+use df_persistence::postgres_tls::{self, PostgresTransport};
 
 const MAXIMUM_BREAK_ATTEMPTS_PER_WINDOW: u8 = 3;
 const BREAK_ATTEMPT_WINDOW: Duration = Duration::from_secs(60);
@@ -24,14 +25,14 @@ pub trait RecoveryStore: Send + Sync + 'static {
     fn break_service_lock(&self) -> RecoveryFuture<'_>;
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecoveryFailure {
     DatabaseUnavailable,
     PreparedTransactionsEnabled,
     ProcedureFailed,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartupRefusal {
     DatabaseUnavailable,
     PreparedTransactionsEnabled,
@@ -71,7 +72,8 @@ pub async fn start_hosted<S: RecoveryStore>(store: S) -> Result<RecoveryHandle, 
     start_hosted_with_connection(store, None).await
 }
 
-/// Local development skips the hosted recovery connection; hosted configs run it before service setup.
+/// Local development skips the hosted recovery connection; hosted configs run it before service
+/// setup.
 pub async fn start_configured(
     config: &crate::config::ServerConfig,
 ) -> Result<Option<RecoveryHandle>, StartupRefusal> {

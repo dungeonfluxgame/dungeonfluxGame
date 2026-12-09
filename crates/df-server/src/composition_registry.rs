@@ -1,10 +1,9 @@
 //! Checked ownership for native composition. An ownership declaration grants no runtime authority.
 //! Consumer contracts remain in their owning crates; this module defines no substitute ports.
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CrateOwner {
     Session,
-    Engine,
     Assets,
     Auth,
     Observe,
@@ -22,7 +21,6 @@ impl CrateOwner {
     pub(crate) const fn crate_name(self) -> &'static str {
         match self {
             Self::Session => "df-session",
-            Self::Engine => "df-engine",
             Self::Assets => "df-assets",
             Self::Auth => "df-auth",
             Self::Observe => "df-observe",
@@ -38,7 +36,7 @@ impl CrateOwner {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BoundaryKind {
     Consumer,
     Executor,
@@ -47,7 +45,7 @@ pub(crate) enum BoundaryKind {
     Listener,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct BoundaryKey {
     pub(crate) kind: BoundaryKind,
     pub(crate) name: &'static str,
@@ -55,7 +53,7 @@ pub(crate) struct BoundaryKey {
 
 /// Source evidence distinguishes an existing definition from a working native adapter.
 /// The two df-tools listeners are synthetic fixtures, not production game admission.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SourceEvidence {
     ConsumerContract,
     MissingEffectExecutor,
@@ -65,7 +63,7 @@ pub(crate) enum SourceEvidence {
     MissingProductionListener,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct BoundarySpec {
     pub(crate) key: BoundaryKey,
     pub(crate) contract_owner: CrateOwner,
@@ -99,7 +97,7 @@ const fn boundary(
 /// define input/serialization rather than external I/O. No public native port in
 /// the cited consumer modules is silently excluded. Server lifetime ownership is
 /// a composition responsibility; this catalogue does not construct those services.
-pub(crate) const NATIVE_BOUNDARIES: [BoundarySpec; 40] = [
+pub(crate) const NATIVE_BOUNDARIES: [BoundarySpec; 39] = [
     boundary(
         BoundaryKind::Consumer,
         "df_session::inbox::ActorInput",
@@ -161,15 +159,6 @@ pub(crate) const NATIVE_BOUNDARIES: [BoundarySpec; 40] = [
         CrateOwner::Server,
         "crates/df-session/src/effects.rs",
         "EffectRepository",
-        SourceEvidence::ConsumerContract,
-    ),
-    boundary(
-        BoundaryKind::Consumer,
-        "df_engine::effect_emission::EffectRegistrationInspector",
-        CrateOwner::Engine,
-        CrateOwner::Server,
-        "crates/df-engine/src/effect_emission.rs",
-        "EffectRegistrationInspector",
         SourceEvidence::ConsumerContract,
     ),
     boundary(
@@ -462,20 +451,20 @@ pub(crate) const NATIVE_BOUNDARIES: [BoundarySpec; 40] = [
     ),
 ];
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct OwnershipAssignment {
     pub(crate) boundary: BoundaryKey,
     pub(crate) contract_owner: Option<CrateOwner>,
     pub(crate) lifetime_owner: Option<CrateOwner>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OwnerRole {
     Contract,
     Lifetime,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OwnershipRefusal {
     Capacity,
     UnknownBoundary(BoundaryKey),
@@ -493,7 +482,7 @@ pub(crate) enum OwnershipRefusal {
     },
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NativeRefusal {
     MissingEffectExecutor(BoundaryKey),
     FixtureListenerOnly(BoundaryKey),
@@ -510,6 +499,17 @@ pub(crate) struct OwnershipRegistry<'a> {
 }
 
 impl<'a> OwnershipRegistry<'a> {
+    pub(crate) fn canonical_assignments() -> Vec<OwnershipAssignment> {
+        NATIVE_BOUNDARIES
+            .iter()
+            .map(|spec| OwnershipAssignment {
+                boundary: spec.key,
+                contract_owner: Some(spec.contract_owner),
+                lifetime_owner: Some(spec.lifetime_owner),
+            })
+            .collect()
+    }
+
     pub(crate) fn validate(
         assignments: &'a [OwnershipAssignment],
     ) -> Result<Self, OwnershipRefusal> {

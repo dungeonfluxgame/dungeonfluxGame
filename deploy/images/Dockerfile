@@ -17,11 +17,12 @@
 # content), campaign-runtime (content only), egress (nothing else: it is the only holder of provider keys).
 # The trusted runner (`df-runner`) and the docker proxy are the last two targets (round 2).
 #
-# df-server exists (crates/df-server) but so far has only `config check`; the subcommands above are still O1's to add. It and df-runner are
-# STANDALONE crates until the coordinator adds them to the workspace (each has its own [workspace] and Cargo.lock), so they are built by
-# --manifest-path, which works the same once they are members. `--no-default-features` drops the `local-dev` feature ("off in production
-# images", crates/df-server/Cargo.toml). TODO(O1): df-runner is a library today; the runner target needs a `df-runner` binary. TODO(O1): the media decode worker may need ffmpeg, which distroless lacks; if so it becomes
-# another image (service-operations.md, "Additional security enforcement details").
+# df-server (crates/df-server) and df-runner (crates/df-runner) are workspace members built via
+# --manifest-path with --locked against the root Cargo.lock. df-server implements all six subcommands
+# above (`config check`, `control-plane`, `campaign-runtime`, `egress`, `migrate`, `healthcheck`);
+# `--no-default-features` drops the `local-dev` feature ("off in production images",
+# crates/df-server/Cargo.toml). TODO(O1): the media decode worker may need ffmpeg, which distroless
+# lacks; if so it becomes another image (service-operations.md, "Additional security enforcement details").
 
 ARG RUST_BASE
 ARG RUNTIME_BASE
@@ -133,8 +134,7 @@ ENTRYPOINT ["/usr/local/bin/df-server"]
 CMD ["egress", "--config", "/etc/dungeonflux/egress.toml"]
 
 # ---------------------------------------------------------------------------------------------
-# build-runner: the trusted runner (round 2). TODO(O1): crates/df-runner is a library today and has no binary, so this stage fails until
-# O1 adds one; the binary name df-runner is a proposal.
+# build-runner: the trusted runner (`df-runner` binary from crates/df-runner).
 # It is a separate binary from df-server on purpose: it holds no game, payment or provider code and talks to the host only through
 # the docker proxy's unix socket (no Docker socket of its own).
 FROM source AS build-runner

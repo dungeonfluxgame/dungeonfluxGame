@@ -18,7 +18,7 @@ use crate::{
 };
 
 /// One request the proxy accepted, in order.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
     Create(Box<CreateBody>),
     Start(ContainerId),

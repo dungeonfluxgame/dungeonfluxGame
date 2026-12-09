@@ -1,4 +1,7 @@
-use crate::composition_registry::*;
+use crate::composition_registry::{
+    BoundaryKey, BoundaryKind, CrateOwner, NATIVE_BOUNDARIES, NativeRefusal, OwnerRole,
+    OwnershipAssignment, OwnershipRefusal, OwnershipRegistry, SourceEvidence,
+};
 
 const CONSUMER_SOURCES: &[(&str, &str)] = &[
     (
@@ -12,10 +15,6 @@ const CONSUMER_SOURCES: &[(&str, &str)] = &[
     (
         "crates/df-session/src/effects.rs",
         include_str!("../../df-session/src/effects.rs"),
-    ),
-    (
-        "crates/df-engine/src/effect_emission.rs",
-        include_str!("../../df-engine/src/effect_emission.rs"),
     ),
     (
         "crates/df-assets/src/publication.rs",
@@ -186,7 +185,9 @@ fn complete_registry_covers_actual_source_ports_effects_and_owned_native_surface
         assert!(registry.native_admission(spec.key).is_err());
     }
     println!(
-        "ownership witness: {declared_ports} actual consumer ports, {effects} canonical effect routes, 3 native backing declarations, 3 native bridge contracts, 2 fixture listeners, 3 unimplemented production listeners; runtime admission refused"
+        "ownership witness: {declared_ports} actual consumer ports, {effects} canonical effect \
+         routes, 3 native backing declarations, 3 native bridge contracts, 2 fixture listeners, 3 \
+         unimplemented production listeners; runtime admission refused"
     );
 }
 
@@ -228,9 +229,10 @@ fn duplicate_wrong_unknown_and_over_capacity_registrations_cannot_mint_ownership
         let mut duplicate = normal.clone();
         let target = (index + 1) % normal.len();
         duplicate[target] = *entry;
-        assert!(
-            matches!(OwnershipRegistry::validate(&duplicate), Err(OwnershipRefusal::DuplicateBoundary(key)) if key == entry.boundary)
-        );
+        assert!(matches!(
+            OwnershipRegistry::validate(&duplicate),
+            Err(OwnershipRefusal::DuplicateBoundary(key)) if key == entry.boundary
+        ));
         for role in [OwnerRole::Contract, OwnerRole::Lifetime] {
             let mut wrong = normal.clone();
             let expected = match role {

@@ -1,9 +1,9 @@
+use std::path::Path;
+
 use crate::deployment::{
     DeploymentMode, DeploymentPolicy, DeploymentRefusal, InstanceId, InstanceIdRefusal,
-    SessionOwner,
+    OtherStorageRoots, SessionOwner, StorageRoot, TelemetryRootRefusal, TelemetryRoots,
 };
-use crate::deployment::{OtherStorageRoots, StorageRoot, TelemetryRootRefusal, TelemetryRoots};
-use std::path::Path;
 
 fn instance(value: &str) -> InstanceId {
     InstanceId::new(value).unwrap()

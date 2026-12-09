@@ -16,7 +16,7 @@ use std::{
 /// Series one family may hold; a label value outside program text would exceed it.
 pub const MAXIMUM_SERIES_PER_FAMILY: usize = 64;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MetricsError {
     InvalidName,
     InvalidLabelName,

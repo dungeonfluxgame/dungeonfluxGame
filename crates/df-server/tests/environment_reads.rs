@@ -268,8 +268,7 @@ fn scan(crate_name: &str) -> BTreeMap<String, Sites> {
 }
 
 #[test]
-fn the_hosted_binaries_read_the_environment_only_in_their_two_designated_files_with_one_pattern_each()
- {
+fn hosted_binaries_read_environment_only_in_their_two_designated_files_with_one_pattern_each() {
     for crate_name in ["df-server", "df-runner"] {
         for (file, sites) in scan(crate_name) {
             for (pattern, count) in &sites.environment {
@@ -290,7 +289,8 @@ fn child_processes_start_only_through_the_runners_cleared_environment_helper() {
         for (file, sites) in scan(crate_name) {
             assert!(
                 sites.spawns == 0 || file == helper,
-                "{file} starts a child process directly ({} sites); use the cleared-environment helper",
+                "{file} starts a child process directly ({} sites); use the cleared-environment \
+                 helper",
                 sites.spawns
             );
         }

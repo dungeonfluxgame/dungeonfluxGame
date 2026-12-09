@@ -3,7 +3,7 @@
 
 use std::{ffi::OsString, net::SocketAddr, path::PathBuf};
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum Command {
     /// `config check --config <path>`: load and validate, print the effective listing.
     ConfigCheck { config: Option<PathBuf> },
@@ -27,7 +27,7 @@ pub enum Command {
     },
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum UsageError {
     MissingCommand,
     UnknownCommand(String),

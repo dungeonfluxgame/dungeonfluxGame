@@ -55,7 +55,7 @@ macro_rules! migration {
 /// The whole hosted migration set in order (0004 needs pgvector and 0002 is local-only), so the
 /// catalog walk sees every owner's grants. `every_hosted_migration_file_is_in_the_harness`
 /// fails when a file is added to the directory and not listed here.
-pub const MIGRATIONS: [Migration; 84] = [
+pub const MIGRATIONS: [Migration; 85] = [
     migration!("0001", "0001_game_decisions.sql"),
     migration!("0003", "0003_story_memory.sql"),
     migration!("0005", "0005_accounts.sql", in "accounts"),
@@ -184,7 +184,10 @@ impl Scratch {
             if let Some(schema) = migration.search_path {
                 client
                     .batch_execute(&format!(
-                        "CREATE SCHEMA IF NOT EXISTS {schema}; SET search_path TO {schema}; \n                         CREATE TABLE IF NOT EXISTS schema_migration (version integer PRIMARY KEY, \n                         applied_at timestamptz NOT NULL DEFAULT now())"
+                        "CREATE SCHEMA IF NOT EXISTS {schema}; SET search_path TO {schema}; \n\
+                         CREATE TABLE IF NOT EXISTS schema_migration \
+                         (version integer PRIMARY KEY, \n\
+                         applied_at timestamptz NOT NULL DEFAULT now())"
                     ))
                     .await
                     .expect("search_path");
@@ -368,7 +371,8 @@ pub async fn as_runtime(
 
 fn runtime_setup(token: &str) -> String {
     format!(
-        "SET LOCAL ROLE df_campaign_runtime; SELECT set_config('df.placement_token', '{token}', true)"
+        "SET LOCAL ROLE df_campaign_runtime; \
+         SELECT set_config('df.placement_token', '{token}', true)"
     )
 }
 
@@ -545,7 +549,7 @@ pub async fn request_placement(client: &Client, table: &Table) {
 }
 
 /// The fence a successful place or claim returned.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Fence {
     pub recovery_epoch: i64,
     pub claim_seq: i64,
@@ -582,7 +586,8 @@ pub struct Claimed {
 }
 
 pub const CLAIM_SQL: &str = "SELECT out_recovery_epoch, out_claim_seq, out_money_state, \
-     out_reconstruction_id FROM df_runtime.claim($1, $2, $3, 'https://runtime.internal:9000', $4, $5)";
+     out_reconstruction_id \
+     FROM df_runtime.claim($1, $2, $3, 'https://runtime.internal:9000', $4, $5)";
 
 pub async fn claim(client: &Client, table: &Table, placement: &Placement) -> Option<Claimed> {
     claim_with(client, table, placement, &placement.token, 30, &[0xee; 16]).await
@@ -629,7 +634,8 @@ pub struct Renewed {
 }
 
 pub const RENEW_SQL: &str = "SELECT extract(epoch FROM out_lease_until)::float8, out_rolled, \
-     out_roll_failed, out_funding_required FROM df_runtime.renew($1, $2, $3, $4, $5, 30, $6, $7, 60)";
+     out_roll_failed, out_funding_required \
+     FROM df_runtime.renew($1, $2, $3, $4, $5, 30, $6, $7, 60)";
 
 pub async fn renew(
     client: &Client,
@@ -696,7 +702,8 @@ pub async fn owner_row(client: &Client, table: &Table) -> Owner {
 pub async fn expire_leases(client: &Client, table: &Table) {
     client
         .execute(
-            "UPDATE df_runtime.campaign_owners SET lease_until = clock_timestamp() - interval '1 second', \
+            "UPDATE df_runtime.campaign_owners \
+             SET lease_until = clock_timestamp() - interval '1 second', \
              placement_lease_until = CASE WHEN placement_lease_until IS NULL THEN NULL \
              ELSE clock_timestamp() - interval '1 second' END \
              WHERE tenant_id = $1 AND campaign_id = $2",
@@ -706,7 +713,8 @@ pub async fn expire_leases(client: &Client, table: &Table) {
         .expect("expire leases");
     client
         .execute(
-            "UPDATE df_runtime.placement_secrets SET lease_until = clock_timestamp() - interval '1 second' \
+            "UPDATE df_runtime.placement_secrets \
+             SET lease_until = clock_timestamp() - interval '1 second' \
              WHERE tenant_id = $1 AND campaign_id = $2",
             &[&table.tenant, &table.campaign],
         )
@@ -742,7 +750,8 @@ pub const SHORT: Duration = Duration::from_secs(3);
 pub async fn add_game_session(client: &Client, table: &Table, session: &[u8]) {
     client
         .execute(
-            "INSERT INTO df_runtime.campaign_game_sessions (tenant_id, campaign_id, game_session_id) \
+            "INSERT INTO df_runtime.campaign_game_sessions \
+             (tenant_id, campaign_id, game_session_id) \
              VALUES ($1, $2, $3)",
             &[&table.tenant, &table.campaign, &session],
         )
@@ -750,10 +759,16 @@ pub async fn add_game_session(client: &Client, table: &Table, session: &[u8]) {
         .expect("map game session");
     client
         .execute(
-            "INSERT INTO df_game.sessions (tenant_id, session_id, run_id, recovery_epoch, in_epoch_sequence, \
+            "INSERT INTO df_game.sessions \
+             (tenant_id, session_id, run_id, recovery_epoch, in_epoch_sequence, \
              owner_fence, lease_until) VALUES ($1::bytea, $2::bytea, $3::bytea, 1, 0, $4::bytea, \
              clock_timestamp() + interval '1 hour')",
-            &[&table.tenant, &session, &vec![0x01_u8; 16], &vec![0x02_u8; 16]],
+            &[
+                &table.tenant,
+                &session,
+                &vec![0x01_u8; 16],
+                &vec![0x02_u8; 16],
+            ],
         )
         .await
         .expect("game session");
@@ -777,9 +792,11 @@ pub async fn add_game_rows(client: &Client, table: &Table, session: &[u8]) {
         .expect("checkpoint fixture");
     client
         .execute(
-            "INSERT INTO df_game.operations (tenant_id, session_id, principal_id, command_namespace, \
-             recovery_epoch, operation_id, fingerprint_version, canonical_fingerprint, committed_epoch, \
-             committed_sequence, receipt_version, receipt) VALUES ($1::bytea, $2::bytea, $3::bytea, \
+            "INSERT INTO df_game.operations \
+             (tenant_id, session_id, principal_id, command_namespace, \
+             recovery_epoch, operation_id, fingerprint_version, canonical_fingerprint, \
+             committed_epoch, committed_sequence, receipt_version, receipt) \
+             VALUES ($1::bytea, $2::bytea, $3::bytea, \
              $4::bytea, 1, $5::bytea, 1, $6, 1, 1, 1, NULL)",
             &[
                 &table.tenant,
@@ -795,16 +812,19 @@ pub async fn add_game_rows(client: &Client, table: &Table, session: &[u8]) {
     client
         .execute(
             "INSERT INTO df_game.facts (tenant_id, session_id, committed_epoch, \
-             committed_sequence, ordinal, fact_version, fact) VALUES ($1::bytea, $2::bytea, 1, 1, 0, 1, '\\x01')",
+             committed_sequence, ordinal, fact_version, fact) \
+             VALUES ($1::bytea, $2::bytea, 1, 1, 0, 1, '\\x01')",
             &[&table.tenant, &session],
         )
         .await
         .expect("fact fixture");
     client
         .execute(
-            "INSERT INTO df_game.intents (tenant_id, session_id, principal_id, command_namespace, \
-             recovery_epoch, operation_id, slot, effect_id, run_id, committed_epoch, committed_sequence, \
-             process_generation, execution_mode, intent_kind, intent_version, intent) \
+            "INSERT INTO df_game.intents \
+             (tenant_id, session_id, principal_id, command_namespace, \
+             recovery_epoch, operation_id, slot, effect_id, run_id, committed_epoch, \
+             committed_sequence, process_generation, execution_mode, intent_kind, \
+             intent_version, intent) \
              VALUES ($1::bytea, $2::bytea, $3::bytea, $4::bytea, 1, $5::bytea, 0, $6::bytea, \
              $7::bytea, 1, 1, 1, 1, 1, 1, '\\x01')",
             &[

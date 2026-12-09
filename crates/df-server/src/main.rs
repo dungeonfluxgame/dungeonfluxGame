@@ -17,7 +17,8 @@ mod native {
             Ok(command) => command,
             Err(usage) => {
                 eprintln!(
-                    "usage: df-server <config check|control-plane|campaign-runtime|egress|migrate|healthcheck> ({usage:?})"
+                    "usage: df-server <config check|control-plane|campaign-runtime|egress|migrate|\
+                     healthcheck> ({usage:?})"
                 );
                 return ExitCode::from(2);
             }
@@ -93,11 +94,33 @@ mod native {
                     return ExitCode::FAILURE;
                 }
             };
-            // Keep the recovery handle and workers alive until a shutdown signal.
-            let _ = tokio::signal::ctrl_c().await;
+            // Keep the recovery handle and workers alive until SIGINT or SIGTERM.
+            shutdown_signal().await;
             serving.shutdown().await;
             ExitCode::SUCCESS
         })
+    }
+
+    async fn shutdown_signal() {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            match signal(SignalKind::terminate()) {
+                Ok(mut sigterm) => {
+                    tokio::select! {
+                        _ = tokio::signal::ctrl_c() => {}
+                        _ = sigterm.recv() => {}
+                    }
+                }
+                Err(_) => {
+                    let _ = tokio::signal::ctrl_c().await;
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = tokio::signal::ctrl_c().await;
+        }
     }
 
     fn healthcheck(address: Option<std::net::SocketAddr>, signal: Option<String>) -> ExitCode {

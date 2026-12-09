@@ -254,3 +254,54 @@ fn readiness_is_not_healthy_before_startup_checks_pass() {
         assert!(matches!(result, Err(ServingError::WrongRole { .. })));
     });
 }
+
+#[test]
+fn serving_wires_deployment_admission_and_incident_policy() {
+    run(async {
+        let cfg = config(Role::ControlPlane);
+        let store = Arc::new(FakeStore::default());
+        let (worker, _counter) = FakeMaintenance::started();
+        let mut serving = start_with_store(
+            &cfg,
+            Role::ControlPlane,
+            store,
+            fake_maintenance_starter(worker),
+        )
+        .await
+        .expect("serving");
+        assert_eq!(serving.instance_id(), "test-a");
+        assert_eq!(
+            serving.deployment_mode(),
+            crate::serving::DeploymentMode::SingleNode
+        );
+        assert!(serving.is_admitting());
+        serving
+            .retain_possible_send(df_session::effects::DispatchRecord {
+                attempt_id: "att-1".to_string(),
+                reservation_id: "res-1".to_string(),
+                provider_key: "key-1".to_string(),
+                knowledge: df_session::effects::DispatchKnowledge::Unknown,
+            })
+            .expect("retain possible send");
+        serving.enter_incident();
+        assert!(!serving.is_admitting());
+        assert!(!serving.is_ready());
+        let decision = serving.admit_new_work(
+            Ok(df_session::effects::DispatchLookup::Recorded(
+                df_session::effects::DispatchRecord {
+                    attempt_id: "att-2",
+                    reservation_id: "res-2",
+                    provider_key: "key-2",
+                    knowledge: df_session::effects::DispatchKnowledge::Completed,
+                },
+            )),
+            None,
+        );
+        assert!(matches!(
+            decision,
+            crate::serving::AdmissionDecision::Held(hold)
+                if hold.reason == crate::serving::AdmissionRefusal::Incident
+        ));
+        serving.shutdown().await;
+    });
+}

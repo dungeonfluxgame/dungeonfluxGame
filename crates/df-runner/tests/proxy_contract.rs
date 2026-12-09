@@ -31,6 +31,7 @@ use df_runner::{
     launcher::RuntimeLauncher,
     spec::{PlacementId, RuntimeLimits, RuntimeSpec},
 };
+
 use policy::{Kind, Meta, Policy, Probe};
 
 const SLOT: u8 = 3;
@@ -225,7 +226,11 @@ fn the_fake_and_the_real_proxy_agree_on_every_broken_body() {
         (
             "another slot's bind",
             Box::new(|b| {
-                b.host_config.binds = vec!["/run/dungeonflux/runtime/slot4/descriptor.toml:/etc/dungeonflux/runtime.toml:ro".into()]
+                b.host_config.binds = vec![
+                    "/run/dungeonflux/runtime/slot4/descriptor.toml:\
+                     /etc/dungeonflux/runtime.toml:ro"
+                        .into(),
+                ]
             }),
         ),
         (

@@ -6,7 +6,7 @@ use std::{future::Future, io, time::Duration};
 use crate::{docker::ProxyError, spec::RuntimeSpec};
 
 /// How a runtime ended. `exit_code` is `None` when it was killed rather than exiting.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExitReport {
     pub exit_code: Option<i32>,
 }
@@ -19,7 +19,7 @@ impl ExitReport {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchError {
     /// The operating system refused to start the process.
     Spawn(io::ErrorKind),

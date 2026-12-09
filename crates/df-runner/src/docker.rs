@@ -43,7 +43,7 @@ pub const MAXIMUM_NAME_LENGTH: usize = 100;
 /// An image reference the proxy's allow-list holds: `repository[:tag]@sha256:<manifest digest>`.
 /// A bare `sha256:` is not one: Docker reads it as an image id, not the manifest digest the
 /// deploy tool verified.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageReference(String);
 
 impl ImageReference {
@@ -66,11 +66,11 @@ impl ImageReference {
 }
 
 /// An opaque container id returned by the proxy.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContainerId(pub String);
 
 /// The create-body rules of the proxy's policy, by the outcome they protect.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PolicyRule {
     ImageNotAllowListed,
     UserOutsideSlotRange,
@@ -104,7 +104,7 @@ impl fmt::Display for PolicyRule {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProxyError {
     /// The proxy's policy refused the request; names the rule.
     Refused(PolicyRule),
@@ -112,7 +112,7 @@ pub enum ProxyError {
     UnknownContainer,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostConfig {
     pub privileged: bool,
     pub binds: Vec<String>,
@@ -135,7 +135,7 @@ pub struct HostConfig {
 
 /// A create request: the container name (a query parameter) and the fields of Docker's create
 /// body the runner sets.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreateBody {
     pub name: String,
     pub image: String,
@@ -210,7 +210,7 @@ pub trait DockerProxy {
 }
 
 /// The deployed container settings: which images the runner may start.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContainerConfig {
     image: ImageReference,
     allowed_images: Vec<ImageReference>,
@@ -282,7 +282,8 @@ impl ContainerConfig {
                     (
                         SPOOL_MOUNT.to_string(),
                         format!(
-                            "rw,noexec,nosuid,size={spool_bytes},uid={uid},gid={RUNTIME_GID},mode=0700"
+                            "rw,noexec,nosuid,size={spool_bytes},\
+                             uid={uid},gid={RUNTIME_GID},mode=0700"
                         ),
                     ),
                 ],

@@ -6,7 +6,7 @@ use std::{fmt, io, net::IpAddr, path::Path, path::PathBuf};
 use super::{Environment, ProvidersMode, Role, ServerConfig, TlsMode};
 use crate::deployment::InstanceIdRefusal;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigError {
     Unreadable {
         path: PathBuf,
@@ -88,7 +88,10 @@ impl fmt::Display for ConfigError {
             Self::RoleForbids { role, key } => write!(formatter, "role {role:?} forbids {key}"),
             Self::PlaintextToRemoteHost => write!(
                 formatter,
-                "database.tls.mode loopback-plaintext needs a literal loopback address or a socket path"
+                concat!(
+                    "database.tls.mode loopback-plaintext needs a literal loopback address or a ",
+                    "socket path",
+                )
             ),
             Self::TlsRequires { key } => write!(formatter, "database.tls requires {key}"),
             Self::LiveProvidersNeedAllowLive => {

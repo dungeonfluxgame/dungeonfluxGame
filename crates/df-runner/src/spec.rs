@@ -12,7 +12,7 @@ pub const SECRETS_MOUNT: &str = "/run/secrets";
 pub const SPOOL_MOUNT: &str = "/var/lib/dungeonflux/spool";
 
 /// The 16-byte id of a placement (hosted runtime design 6.2).
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PlacementId([u8; 16]);
 
 impl PlacementId {
@@ -31,7 +31,7 @@ impl fmt::Display for PlacementId {
 
 /// Resource limits of one runtime. The defaults are placeholders until the capacity round
 /// measures p95 memory and CPU (design 7); they are configuration, not constants of the model.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RuntimeLimits {
     pub memory_bytes: u64,
     pub cpu_millis: u32,
@@ -52,7 +52,7 @@ impl Default for RuntimeLimits {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeSpec {
     pub placement_id: PlacementId,
     /// The runtime slot on this host: it fixes the container's user id, network and mounts.

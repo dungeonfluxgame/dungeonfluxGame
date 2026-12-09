@@ -1,17 +1,18 @@
 //! Admission and shutdown policy facts; this module does not own or shut down runtime services.
+
 use df_session::effects::{
     DispatchKnowledge, DispatchLookup, DispatchRecord, EffectRepositoryError,
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AdmissionMode {
     Serving,
     Incident,
     ShuttingDown,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum AdmissionRefusal {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdmissionRefusal {
     Incident,
     ShuttingDown,
     JournalMissing,
@@ -23,22 +24,22 @@ pub(crate) enum AdmissionRefusal {
 }
 
 /// A hold carries both identities when a journal result conflicts with a claim.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct AdmissionHold<A, R, K> {
-    pub(crate) reason: AdmissionRefusal,
-    pub(crate) latest_record: Option<DispatchRecord<A, R, K>>,
-    pub(crate) attempted_record: Option<DispatchRecord<A, R, K>>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdmissionHold<A, R, K> {
+    pub reason: AdmissionRefusal,
+    pub latest_record: Option<DispatchRecord<A, R, K>>,
+    pub attempted_record: Option<DispatchRecord<A, R, K>>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum AdmissionDecision<A, R, K> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdmissionDecision<A, R, K> {
     Admitted,
     Held(AdmissionHold<A, R, K>),
 }
 
 /// The caller supplies its latest authenticated journal/repository observation.
 /// Missing or ambiguous evidence closes affected admissions, including new work.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct AdmissionPolicy {
     mode: AdmissionMode,
 }
@@ -165,7 +166,7 @@ pub(crate) fn classify_dispatch<A: PartialEq, R: PartialEq, K: PartialEq>(
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DrainStep {
     StopProducers,
     DrainAcceptedInputs,
@@ -184,7 +185,7 @@ impl DrainStep {
     ];
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DrainRefusal {
     WrongStep {
         expected: DrainStep,
@@ -193,7 +194,7 @@ pub(crate) enum DrainRefusal {
     StepFailed(DrainStep),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DrainStatus {
     Incomplete { next: DrainStep },
     HeldPossibleSends { count: usize },
@@ -203,15 +204,15 @@ pub(crate) enum DrainStatus {
 pub(crate) const MAX_RETAINED_POSSIBLE_SENDS: usize = 256;
 
 /// The caller retains ownership of a record rejected by the bounded policy.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum RetainRefusal<A, R, K> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RetainRefusal<A, R, K> {
     Capacity(DispatchRecord<A, R, K>),
     Allocation(DispatchRecord<A, R, K>),
 }
 
 /// Failed steps remain owned and retryable. Possible-send records survive every incomplete
 /// result so a deadline or close failure cannot hide their exact attempt/provider identities.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DrainPolicy<A, R, K> {
     completed_steps: usize,
     possible_sends: Vec<DispatchRecord<A, R, K>>,

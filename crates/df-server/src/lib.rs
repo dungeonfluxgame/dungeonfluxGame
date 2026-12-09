@@ -4,16 +4,8 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 pub mod command_line;
-#[allow(
-    dead_code,
-    reason = "ownership contract waiting for the production composition"
-)]
 pub(crate) mod composition_registry;
 pub mod config;
-#[allow(
-    dead_code,
-    reason = "ownership contract waiting for the production composition"
-)]
 pub(crate) mod deployment;
 #[cfg(feature = "local-dev")]
 pub mod environment;
@@ -22,10 +14,6 @@ pub mod health;
 pub mod metrics;
 pub mod runtime_recovery;
 pub mod serving;
-#[allow(
-    dead_code,
-    reason = "ownership contract waiting for the production composition"
-)]
 pub(crate) mod shutdown_policy;
 
 #[cfg(test)]
