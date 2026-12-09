@@ -698,11 +698,50 @@
       "scene": "gate",
       "happens": "At the river gate Judge Maelin, Reeve Oswin Harrow, and factor Ilse Corran meet as dusk falls red, the barge casts off its bow line with the crated bell, and the river surges backward with drowned husks climbing the steps.",
       "turns_on": "What proof the party lays before Judge Maelin to shatter the reeve's alibi, how they settle or contest the flood-winter bond with Ilse Corran, whether they reunite bell and clapper to ring the double beat in time to drive back the tide, and the rewards and judgment that follow (100 gold crowns, Sylvi's master survey of the riverlands, the Wizard's bronze-chime charm, and the Freedom of the River Gate).",
-      "leads": "Expose the reeve's bond before Judge Maelin, settle with Ilse Corran, and ring the moon-bell with its clapper to shatter the dark tide and claim the town's reward.",
+      "leads": "Expose the reeve's bond before Judge Maelin, settle with Ilse Corran, and fight back the drowned dusk tide to ring the moon-bell with its clapper and claim the town's reward.",
       "moves": [],
       "exhibits": [
         "evidence_moon_bell",
         "evidence_debt_bond"
+      ]
+    }
+  ],
+  "encounters": [
+    {
+      "id": "enc_gate_dusk_tide",
+      "where_id": "gate",
+      "kind": "ambush",
+      "setup": "As the last red light hits the river gate arch, the current reverses with a hollow groan. Two drowned riverbed husks heave up the slick stone steps while one of Ilse Corran's armed bargemen bars the way to the crated moon-bell.",
+      "stakes": "Hold the quay long enough to seize the crated moon-bell, fit its recovered clapper, and ring the resonant double beat before the backward tide floods the gate court.",
+      "trigger": "Reaching the river gate climax as dusk falls and confronting Reeve Oswin Harrow and Ilse Corran over the crated moon-bell.",
+      "escalation": "Each round the husks close on the bell hook while the barge strains at its bow line; if the party falters, the barge slips free with the bell and the drowned surge spills into the square.",
+      "resolution_paths": [
+        "Defeat the drowned husks and barge guard in tactical combat to clear the quay and ring the moon-bell.",
+        "Hold the steps while an ally fits the clapper and strikes the double beat to banish the tide."
+      ],
+      "participants": [
+        "reeve1",
+        "barge_factor",
+        "judge1",
+        "elf"
+      ],
+      "battle_preset": "bell_before_dusk_gate"
+    }
+  ],
+  "surprises": [
+    {
+      "id": "surp_dusk_surge",
+      "kind": "reversal",
+      "setup_scene": "landing",
+      "foreshadowing": "At the ferry landing the mooring chains shriek upstream and gulls face backward into the wind — the river is turning early because the moon-bell has been silenced.",
+      "reveal_scene": "gate",
+      "trigger_condition": "The party confronts Reeve Oswin Harrow and Ilse Corran at the river gate as dusk falls without the moon-bell rung.",
+      "truth_shift": "The moon-bell is not mere town ceremony: with its double beat silenced, the riverbed turns backward and drowned husks surge up the gate steps, turning the standoff into a decisive battle to ring the bell.",
+      "affected_characters": [
+        "reeve1",
+        "barge_factor",
+        "judge1",
+        "elf"
       ]
     }
   ],

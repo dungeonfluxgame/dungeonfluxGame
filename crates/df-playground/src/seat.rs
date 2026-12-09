@@ -344,9 +344,24 @@ impl SeatMachine {
                 seat.hero_locked = false;
                 self.go(SeatState::Creation { seat })
             }
-            (SeatState::ChooseHero { .. }, SeatEvent::ViewLoaded(view)) => {
+            (SeatState::ChooseHero { mut seat, .. }, SeatEvent::ViewLoaded(view)) => {
                 self.is_host = view.is_host;
-                self.table = Some(Box::new(view));
+                let own_hero = view
+                    .players
+                    .iter()
+                    .find(|player| player.you)
+                    .and_then(|player| player.hero.as_ref());
+                if view.story.is_some() || own_hero.is_some() {
+                    seat.hero_locked = true;
+                    self.returning = Some(seat.clone());
+                    self.table = None;
+                    self.state = SeatState::Seated {
+                        seat,
+                        view: Some(Box::new(view)),
+                    };
+                } else {
+                    self.table = Some(Box::new(view));
+                }
                 true
             }
             (_, SeatEvent::ShowSettings(shown)) => {

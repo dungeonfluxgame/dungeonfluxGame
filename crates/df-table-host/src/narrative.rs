@@ -457,13 +457,13 @@ impl NarrativeDirector {
                     progress: Some(Progress {
                         index: 1,
                         total: total_scenes,
-                        title: Some(place.clone()),
+                        title: Some(clean_phrase(&place)),
                     }),
                 },
             },
             SceneChange::Narration {
                 text: Some(narration.clone()),
-                speaker: Edit::Set(place.clone()),
+                speaker: Edit::Set(title.clone()),
                 badge: Edit::Set(Glyph::Star),
                 continue_label: Edit::Keep,
                 voice: None,
@@ -523,20 +523,69 @@ impl NarrativeDirector {
     }
 }
 
+fn clean_phrase(raw: &str) -> String {
+    raw.trim()
+        .trim_end_matches(['.', '!', '?', ',', ';', ':'])
+        .trim()
+        .to_owned()
+}
+
+fn lowercase_leading_article(raw: &str) -> String {
+    let cleaned = clean_phrase(raw);
+    for (prefix, replacement) in [("The ", "the "), ("An ", "an "), ("A ", "a ")] {
+        if let Some(rest) = cleaned.strip_prefix(prefix) {
+            return format!("{replacement}{rest}");
+        }
+    }
+    cleaned
+}
+
+fn with_definite_article(raw: &str) -> String {
+    let cleaned = clean_phrase(raw);
+    let lower = cleaned.to_ascii_lowercase();
+    if lower.starts_with("the ") || lower.starts_with("a ") || lower.starts_with("an ") {
+        lowercase_leading_article(&cleaned)
+    } else if lower.starts_with("your ") || lower.starts_with("our ") || lower.starts_with("my ") {
+        cleaned
+    } else {
+        format!("the {cleaned}")
+    }
+}
+
+fn strip_leading_article(raw: &str) -> String {
+    let cleaned = clean_phrase(raw);
+    for prefix in ["The ", "the ", "An ", "an ", "A ", "a "] {
+        if let Some(rest) = cleaned.strip_prefix(prefix) {
+            return rest.trim_start().to_owned();
+        }
+    }
+    cleaned
+}
+
+fn join_prose_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [only] => only.clone(),
+        [first, second] => format!("{first} and {second}"),
+        [head @ .., last] => format!("{}, and {last}", head.join(", ")),
+    }
+}
+
 fn compose_opening_narration(story: &Story, first_scene: Option<&StoryScene>) -> String {
     let mut lines = Vec::new();
     if let Some(scene) = first_scene {
+        let place = with_definite_article(&scene.place);
         if scene.dressing.is_empty() {
-            lines.push(format!("You arrive at the {}.", scene.place));
+            lines.push(format!("You arrive at {place}."));
         } else {
-            let props = scene
+            let props: Vec<String> = scene
                 .dressing
                 .iter()
                 .take(3)
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(", ");
-            lines.push(format!("At the {}, you take in {props}.", scene.place));
+                .map(|prop| lowercase_leading_article(prop))
+                .collect();
+            let prop_list = join_prose_list(&props);
+            lines.push(format!("At {place}, you take in {prop_list}."));
         }
     }
     if !story.hook.trim().is_empty() {
@@ -547,12 +596,11 @@ fn compose_opening_narration(story: &Story, first_scene: Option<&StoryScene>) ->
 
 fn opening_ask_for_story(story: &Story, first_scene: Option<&StoryScene>) -> Asking {
     let place = first_scene
-        .map(|scene| scene.place.as_str())
-        .unwrap_or("the square");
-    let first_prop = first_scene
+        .map(|scene| with_definite_article(&scene.place))
+        .unwrap_or_else(|| "the square".to_owned());
+    let first_prop_noun = first_scene
         .and_then(|scene| scene.dressing.first())
-        .map(String::as_str)
-        .unwrap_or("your surroundings");
+        .map(|prop| strip_leading_article(prop));
     let lead_npc = story.characters.first();
 
     let mut cards = Vec::with_capacity(3);
@@ -566,22 +614,32 @@ fn opening_ask_for_story(story: &Story, first_scene: Option<&StoryScene>) -> Ask
             thing: None,
         });
     }
+    let (inspect_label, inspect_line) = match first_prop_noun {
+        Some(noun) if !noun.is_empty() => (
+            format!("Inspect the {noun}"),
+            format!("I move closer to examine the {noun} for anything out of place."),
+        ),
+        _ => (
+            "Inspect your surroundings".to_owned(),
+            "I move closer to examine my surroundings for anything out of place.".to_owned(),
+        ),
+    };
     cards.push(SuggestedLine {
-        label: format!("Inspect the {first_prop}"),
-        line: format!("I move closer to examine the {first_prop} for anything out of place."),
+        label: inspect_label,
+        line: inspect_line,
         thing: None,
     });
     cards.push(SuggestedLine {
         label: "Scan the crowd for trouble".to_owned(),
         line: format!(
-            "I hang back at the edge of the {place} and watch who seems too eager or too quiet."
+            "I hang back at the edge of {place} and watch who seems too eager or too quiet."
         ),
         thing: None,
     });
 
     Asking {
         kind: AskKind::Line,
-        prompt: format!("You stand in the {place}. What do you do first?"),
+        prompt: format!("You stand in {place}. What do you do first?"),
         cards,
         note: first_scene.map(|scene| scene.danger.clone()),
     }

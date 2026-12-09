@@ -223,6 +223,10 @@ pub struct StoryEncounter {
     /// Character ids involved in this encounter.
     #[serde(default)]
     pub participants: Vec<String>,
+    /// Optional tactical battle preset id in `assets/battle/scripts/encounter.lua` when this
+    /// encounter launches a live 3D combat scene via `df-battle-host`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battle_preset: Option<String>,
 }
 
 /// The dramatic category of a foreshadowed surprise or plot twist.
@@ -831,6 +835,7 @@ mod tests {
                 "Have the wingman distract the rival's entourage.".to_owned(),
             ],
             participants: vec!["rival_lord".to_owned(), "hostess".to_owned()],
+            battle_preset: None,
         }
     }
 

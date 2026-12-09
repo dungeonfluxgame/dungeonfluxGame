@@ -91,15 +91,16 @@ pub fn set_prefs(prefs: AudioPrefs) {
             engine.effects.clone(),
         )
     });
-    for audio in effects.iter().chain(music.as_ref().map(|(_, audio)| audio)) {
-        apply_prefs(audio, &prefs);
+    for audio in &effects {
+        apply_prefs(audio, &prefs, false);
     }
-    if let Some((track, audio)) = music
-        && before.music_on != prefs.music_on
-    {
+    if let Some((track, audio)) = music {
+        apply_prefs(&audio, &prefs, true);
         if prefs.music_on {
-            start(&audio, track.media, Kind::Music);
-        } else {
+            if before.music_on != prefs.music_on || audio.paused() {
+                start(&audio, track.media, Kind::Music);
+            }
+        } else if before.music_on != prefs.music_on || !audio.paused() {
             end_record(&audio, EndReason::Removed);
             if let Err(error) = audio.pause() {
                 note_error(format!("could not pause the music: {}", js_message(&error)));
@@ -109,13 +110,13 @@ pub fn set_prefs(prefs: AudioPrefs) {
 }
 
 /// Gives `audio` the volume and the mute of `prefs`, over its own volume.
-fn apply_prefs(audio: &HtmlAudioElement, prefs: &AudioPrefs) {
+fn apply_prefs(audio: &HtmlAudioElement, prefs: &AudioPrefs, is_music: bool) {
     let own = audio
         .get_attribute(VOLUME_ATTRIBUTE)
         .and_then(|percent| percent.parse::<u8>().ok())
         .unwrap_or(100);
     audio.set_volume(prefs.volume_for(own));
-    audio.set_muted(!prefs.sound_on);
+    audio.set_muted(!prefs.sound_on || (is_music && !prefs.music_on));
 }
 
 /// What the page can say about its sound.
@@ -174,10 +175,15 @@ pub fn forget_cues() {
     with_engine(|engine| engine.seen_cue = None);
 }
 
-fn new_audio(media: &str, volume_percent: u8, looping: bool) -> Result<HtmlAudioElement, JsValue> {
+fn new_audio(
+    media: &str,
+    volume_percent: u8,
+    looping: bool,
+    is_music: bool,
+) -> Result<HtmlAudioElement, JsValue> {
     let audio = HtmlAudioElement::new_with_src(&media_file(media))?;
     audio.set_attribute(VOLUME_ATTRIBUTE, &volume_percent.to_string())?;
-    apply_prefs(&audio, &prefs());
+    apply_prefs(&audio, &prefs(), is_music);
     audio.set_loop(looping);
     MEDIA_ENDED.with(|handler| {
         audio.add_event_listener_with_callback("ended", handler.as_ref().unchecked_ref())
@@ -224,7 +230,14 @@ fn start(audio: &HtmlAudioElement, media: String, kind: Kind) {
     let audio = audio.clone();
     spawn_local(async move {
         match JsFuture::from(promise).await {
-            Ok(_) => with_engine(|engine| engine.played_ok = true),
+            Ok(_) => {
+                with_engine(|engine| engine.played_ok = true);
+                if kind == Kind::Music && !prefs().music_on {
+                    audio.set_muted(true);
+                    let _ = audio.pause();
+                    end_record(&audio, EndReason::Removed);
+                }
+            }
             Err(error) => {
                 note_refusal(&error, &media, kind);
                 end_record(&audio, EndReason::Failed);
@@ -347,7 +360,7 @@ pub fn sync_music(desired: Option<&Track>, device: Device) {
 }
 
 fn start_music(track: &Track) {
-    match new_audio(&track.media, track.volume_percent, track.looping) {
+    match new_audio(&track.media, track.volume_percent, track.looping, true) {
         Ok(audio) => {
             with_engine(|engine| engine.music = Some((track.clone(), audio.clone())));
             // With the music off the song is kept, not played, so turning it on plays it.
@@ -381,7 +394,7 @@ pub fn play_cues(cues: &[Cue], cue_count: u64, device: Device) {
     }
     for cue in fresh.play {
         with_engine(|engine| engine.last_cue = engine.last_cue.max(cue.id));
-        match new_audio(&cue.media, cue.volume_percent, false) {
+        match new_audio(&cue.media, cue.volume_percent, false, false) {
             Ok(audio) => {
                 hold_effect(&audio);
                 start(&audio, cue.media.clone(), Kind::Effect);

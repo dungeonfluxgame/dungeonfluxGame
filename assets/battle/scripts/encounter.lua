@@ -60,6 +60,14 @@ local PRESETS = {
         { name = "Berserker", kind = "berserker" }, { name = "Berserker", kind = "berserker" },
         { name = "Berserker", kind = "berserker" },
     },
+    -- The Bell Before Dusk (1st predefined adventure) climax tech-demo battle at the River Gate:
+    -- two drowned riverbed husks climbing the flooded steps plus one of Ilse Corran's bargemen
+    -- guarding the crated moon-bell. Tuned for a fast, winnable Level 1-3 showcase fight.
+    bell_before_dusk_gate = {
+        { name = "Drowned Husk", kind = "zombie" },
+        { name = "Silt Husk", kind = "zombie" },
+        { name = "Barge Guard", kind = "bandit" },
+    },
     -- The Crucible of the Ashen Crown: 5 escalating brutal high-level gauntlet waves.
     gauntlet_w1_ambush = {
         { name = "Velvet Blade", kind = "assassin" },

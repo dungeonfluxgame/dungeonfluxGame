@@ -455,6 +455,7 @@ pub fn ashen_crown_gauntlet() -> (Story, Vec<GauntletWave>) {
                     "Focus-fire the assassins before they poison the healers".to_owned(),
                 ],
                 participants: vec!["ser_veyra".to_owned(), "master_kuro".to_owned()],
+                battle_preset: Some("gauntlet_w1_ambush".to_owned()),
             },
             StoryEncounter {
                 id: "gauntlet_w2_vampire".to_owned(),
@@ -466,6 +467,7 @@ pub fn ashen_crown_gauntlet() -> (Story, Vec<GauntletWave>) {
                 escalation: "Cassian grapples a caster and drains their life force.".to_owned(),
                 resolution_paths: vec!["Radiant Execution Smite and Spirit Guardians".to_owned()],
                 participants: vec!["lord_cassian".to_owned(), "ser_veyra".to_owned()],
+                battle_preset: Some("gauntlet_w2_vampire".to_owned()),
             },
             StoryEncounter {
                 id: "gauntlet_w3_dragons".to_owned(),
@@ -478,6 +480,7 @@ pub fn ashen_crown_gauntlet() -> (Story, Vec<GauntletWave>) {
                     .to_owned(),
                 resolution_paths: vec!["Stunning Strike + focus-fire burst on Maledrix".to_owned()],
                 participants: vec!["maledrix".to_owned(), "archmage_orion".to_owned()],
+                battle_preset: Some("gauntlet_w3_dragons".to_owned()),
             },
             StoryEncounter {
                 id: "gauntlet_w4_sanctum".to_owned(),
@@ -493,6 +496,7 @@ pub fn ashen_crown_gauntlet() -> (Story, Vec<GauntletWave>) {
                     "Paladin and Monk blitz Malakor while casters handle Frostmaw".to_owned(),
                 ],
                 participants: vec!["vizier_malakor".to_owned(), "archmage_orion".to_owned()],
+                battle_preset: Some("gauntlet_w4_sanctum".to_owned()),
             },
             StoryEncounter {
                 id: "gauntlet_w5_finale".to_owned(),
@@ -513,6 +517,7 @@ pub fn ashen_crown_gauntlet() -> (Story, Vec<GauntletWave>) {
                     "ser_veyra".to_owned(),
                     "high_priestess_lyra".to_owned(),
                 ],
+                battle_preset: Some("gauntlet_w5_finale".to_owned()),
             },
         ],
         surprises: vec![
@@ -980,6 +985,48 @@ mod tests {
         assert!(
             !report.chronicle.is_empty(),
             "gauntlet must record a narrative chronicle"
+        );
+    }
+
+    #[test]
+    fn bell_before_dusk_climax_battle_runs_cleanly_as_tech_demo() {
+        let story_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("assets")
+            .join("playground")
+            .join("stories")
+            .join("the-bell-before-dusk.json");
+        let raw = std::fs::read_to_string(&story_path).expect("read the-bell-before-dusk.json");
+        let mut story: Story = serde_json::from_str(&raw).expect("parse the-bell-before-dusk.json");
+        let enc = story
+            .encounters
+            .iter()
+            .find(|e| e.id == "enc_gate_dusk_tide")
+            .expect("climax encounter enc_gate_dusk_tide must exist");
+        assert_eq!(enc.where_id, "gate");
+        let preset = enc
+            .battle_preset
+            .clone()
+            .expect("climax encounter must declare battle_preset");
+        assert_eq!(preset, "bell_before_dusk_gate");
+
+        let wave = GauntletWave {
+            index: 1,
+            title: "The Dusk Tide at the River Gate".to_owned(),
+            scene_id: "gate".to_owned(),
+            encounter_id: enc.id.clone(),
+            preset_id: preset,
+            surprise_id: Some("surp_dusk_surge".to_owned()),
+            foreshadowing: "The river turns early as the moon-bell stays silent.".to_owned(),
+            climax_note: "Clear the drowned husks and ring the double beat before dusk.".to_owned(),
+        };
+        let result = run_gauntlet_wave(&battle_assets_root(), &mut story, &wave, 20261208)
+            .expect("bell_before_dusk_gate battle runs cleanly");
+        assert!(result.rounds >= 1, "battle should last at least 1 round");
+        assert!(
+            story.steering.triggered_encounters.contains(&enc.id),
+            "battle must mark enc_gate_dusk_tide triggered in Story::steering"
         );
     }
 }
