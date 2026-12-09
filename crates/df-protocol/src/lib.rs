@@ -12,6 +12,10 @@ pub mod transport_fixture {
     tonic::include_proto!("dungeonflux.experimental.transport.v1");
 }
 
+pub mod battle {
+    tonic::include_proto!("dungeonflux.battle.v1");
+}
+
 pub mod public {
     #[allow(
         clippy::large_enum_variant,

@@ -1,0 +1,134 @@
+{
+  "skeletons": "skeletons.json",
+  "characters": {
+    "maren": {
+      "model": "maren/maren-rigged.glb",
+      "species": "tiefling",
+      "size": "medium",
+      "convention": "mixamo",
+      "source": "Tripo h3.5 mesh of assets/playground/media/ref-6.png, rigged by Meshy (skeleton_template mixamo), models.json"
+    },
+    "kaelen": {
+      "model": "kaelen/kaelen-rigged.glb",
+      "species": "human",
+      "size": "medium",
+      "convention": "mixamo",
+      "source": "Tripo h3.5 mesh, rigged by Meshy (skeleton_template mixamo), models.json"
+    },
+    "wren": {
+      "model": "wren/wren-rigged.glb",
+      "species": "dwarf",
+      "size": "medium",
+      "convention": "mixamo",
+      "source": "Tripo h3.5 mesh, rigged by Meshy (skeleton_template mixamo), models.json"
+    },
+    "vex": {
+      "model": "vex/vex-rigged.glb",
+      "species": "human",
+      "size": "small",
+      "convention": "mixamo",
+      "source": "Tripo h3.5 mesh, rigged by Meshy (skeleton_template mixamo), models.json"
+    },
+    "lyra": {
+      "model": "lyra/lyra-rigged.glb",
+      "species": "human",
+      "size": "medium",
+      "convention": "mixamo",
+      "source": "Tripo h3.5 mesh, rigged by Meshy (skeleton_template mixamo), models.json"
+    },
+    "bram": {
+      "model": "bram/bram-rigged.glb",
+      "species": "orc",
+      "size": "medium",
+      "convention": "mixamo",
+      "source": "Tripo h3.5 mesh, rigged by Meshy (skeleton_template mixamo), models.json"
+    }
+  },
+  "clips": {
+    "walk": {
+      "file": "clips/walk.clip.json",
+      "source": "maren/maren-walking.glb (Meshy free walking clip), mixamo, df-rig import_clip at 30 frames a second"
+    },
+    "run": {
+      "file": "clips/run.clip.json",
+      "source": "maren/maren-running.glb (Meshy free running clip), mixamo, df-rig import_clip at 30 frames a second"
+    },
+    "cast": {
+      "file": "clips/cast.clip.json",
+      "source": "maren/maren-action-125.glb (Meshy library 125 Charged_Spell_Cast), mixamo, df-rig import_clip at 30 frames a second",
+      "speed": 1.6,
+      "release_s": 1.7
+    },
+    "combat_idle": {
+      "file": "clips/combat_idle.clip.json",
+      "source": "maren/maren-action-89.glb (Meshy library 89 Combat_Stance), mixamo, df-rig import_clip at 30 frames a second"
+    },
+    "attack": {
+      "file": "clips/attack.clip.json",
+      "source": "maren/maren-action-4.glb (Meshy library 4 Attack), mixamo, df-rig import_clip at 30 frames a second",
+      "from_s": 0.35,
+      "to_s": 2.4,
+      "speed": 1.3,
+      "release_s": 1.08
+    },
+    "axe_chop": {
+      "file": "clips/axe_chop.clip.json",
+      "source": "maren/maren-action-237.glb (Meshy library 237 Charged_Axe_Chop), mixamo, df-rig import_clip at 30 frames a second",
+      "from_s": 3.3,
+      "to_s": 4.9,
+      "speed": 1.1,
+      "release_s": 4.42
+    },
+    "archery_shot": {
+      "file": "clips/archery_shot.clip.json",
+      "source": "maren/maren-action-224.glb (Meshy library 224 Archery_Shot), mixamo, df-rig import_clip at 30 frames a second",
+      "from_s": 2.0,
+      "to_s": 4.6,
+      "speed": 1.4,
+      "release_s": 3.4,
+      "turn_deg": -90
+    },
+    "hit_reaction": {
+      "file": "clips/hit_reaction.clip.json",
+      "source": "maren/maren-action-178.glb (Meshy library 178 Hit_Reaction), mixamo, df-rig import_clip at 30 frames a second",
+      "from_s": 0.1,
+      "to_s": 1.6,
+      "speed": 1.85
+    },
+    "dying_backwards": {
+      "file": "clips/dying_backwards.clip.json",
+      "source": "maren/maren-action-189.glb (Meshy library 189 dying_backwards), mixamo, df-rig import_clip at 30 frames a second",
+      "from_s": 0.35,
+      "hold": true
+    }
+  },
+  "states": {
+    "idle": { "clip": "combat_idle" },
+    "walk": { "clip": "walk" },
+    "run": { "clip": "run" },
+    "cast": { "clip": "cast" },
+    "melee": { "clip": "attack" },
+    "melee_heavy": { "clip": "axe_chop" },
+    "critical": { "fallback": "melee_heavy" },
+    "ranged": { "clip": "archery_shot" },
+    "thrown": { "fallback": "melee" },
+    "parry": { "fallback": "hurt" },
+    "dodge": { "fallback": "hurt" },
+    "hurt": { "clip": "hit_reaction" },
+    "prone": { "procedural": "lie" },
+    "down": { "clip": "dying_backwards" },
+    "death": { "fallback": "down" }
+  },
+  "locomotion": {
+    "run_from_squares": 3,
+    "square_ms": [450, 900]
+  },
+  "art": {
+    "maren": "maren",
+    "kaelen": "kaelen",
+    "wren": "wren",
+    "vex": "vex",
+    "lyra": "lyra",
+    "bram": "bram"
+  }
+}

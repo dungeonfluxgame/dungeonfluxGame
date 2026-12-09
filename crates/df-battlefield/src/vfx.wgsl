@@ -19,7 +19,7 @@ struct Stage {
     eye: vec4f,
     // the view's width and height in pixels
     size: vec4f,
-    families: array<Family, 16>,
+    families: array<Family, 32>,
 };
 
 @group(0) @binding(0) var<uniform> stage: Stage;
@@ -31,6 +31,9 @@ const DECAL_TOWARD_EYE_M: f32 = 0.25;
 const PIECE_TOWARD_EYE_M: f32 = 0.1;
 const FIGURE_TOWARD_EYE_M: f32 = 0.08;
 const PI: f32 = 3.14159265;
+// A hot spark's colour (linear, over 1 so it glows under the tone map) and dry grit's.
+const SPARK: vec3f = vec3f(3.4, 1.75, 0.6);
+const DUST: vec3f = vec3f(0.42, 0.36, 0.29);
 
 fn toward_eye(position: vec3f, metres: f32) -> vec3f {
     return position + normalize(stage.eye.xyz - position) * metres;
@@ -129,8 +132,149 @@ struct PieceOut {
     return out;
 }
 
+// ---- the crisp effect masks (40 and up): blows, strikes, chains, breath, smites and smoke.
+
+// A tapering cut through the middle along `dir`, grown to `reach`.
+fn cut_line(p: vec2f, dir: vec2f, reach: f32) -> f32 {
+    let along = dot(p, dir);
+    let off = abs(dot(p, vec2f(-dir.y, dir.x)));
+    let taper = clamp(1.0 - abs(along) / max(reach, 1e-3), 0.0, 1.0);
+    return smoothstep(0.075 * taper + 0.012, 0.0, off) * taper;
+}
+
+// A swing's smear: a crescent thin at its tail (u = 0) and full near its head (u = 1), the
+// blade's edge a hot line through it over a faint streaked body, its head softly rounded. As
+// `life` runs (its dissolve) grain eats it away from the tail.
+fn swing_mask(uv: vec2f, life: f32, seed: f32) -> vec2f {
+    let width = mix(0.1, 1.0, smoothstep(0.0, 0.8, uv.x));
+    let side = abs(uv.y * 2.0 - 1.0) / width;
+    let inside = clamp(1.0 - side, 0.0, 1.0);
+    let edge = exp(-squared(side / 0.2));
+    let body = pow(inside, 1.8) * (0.75 + 0.25 * sin(uv.y * 41.0 + seed * 13.0));
+    let along = pow(max(uv.x, 0.0), 1.6) * smoothstep(1.0, 0.95, uv.x);
+    let grain = noise(vec2f(uv.x * 16.0 + seed * 40.0, uv.y * 4.0));
+    let keep = smoothstep(life * 1.15 - 0.1, life * 1.15 + 0.05, grain * 0.6 + uv.x * 0.4);
+    let cover = (body * 0.4 + edge * 0.95) * along * keep;
+    return vec2f(cover, edge * (0.35 + 0.65 * uv.x));
+}
+
+// A spark's streak along u: a hot head at u = 1 thinning to its tail.
+fn spark_mask(uv: vec2f) -> vec2f {
+    let side = abs(uv.y * 2.0 - 1.0) / mix(0.35, 1.0, uv.x);
+    let line = exp(-squared(side * 2.0));
+    let along = pow(max(uv.x, 0.0), 1.2) * smoothstep(1.0, 0.94, uv.x);
+    return vec2f(line * along * 1.5, 0.8 + 0.5 * line * uv.x);
+}
+
+// A puff of grit thrown up where something struck (v up), swelling and settling as its life runs.
+fn puff_mask(uv: vec2f, life: f32, seed: f32) -> vec2f {
+    let swell = 0.45 + 0.55 * sqrt(life);
+    let p = vec2f(uv.x * 2.0 - 1.0, uv.y * 2.0 - 0.7 - 0.25 * life) / swell;
+    let billow = fbm(uv * 5.0 + vec2f(seed * 19.0, -life * 1.5)) - 0.5;
+    let cover = smoothstep(1.0, 0.35, length(p) + billow * 0.6) * pow(1.0 - life, 1.4);
+    return vec2f(cover * 0.8, 0.15 * cover);
+}
+
+// Two crossed cuts opening fast.
+fn cut_mask(centred: vec2f, life: f32) -> vec2f {
+    let reach = 0.95 * min(life * 5.0, 1.0);
+    let first = cut_line(centred, vec2f(0.7071, 0.7071), reach);
+    let second = cut_line(centred + vec2f(0.12, -0.05), vec2f(0.8, -0.6), reach * 0.8);
+    let lines = max(first, second);
+    let glow = 0.18 * squared(clamp(1.0 - length(centred), 0.0, 1.0));
+    return vec2f(lines + glow, lines);
+}
+
+// A star of thin spikes round a hot point.
+fn puncture_mask(centred: vec2f, seed: f32, life: f32) -> vec2f {
+    let d = length(centred);
+    let angle = atan2(centred.y, centred.x) + seed * 3.0;
+    let spike = pow(abs(cos(angle * 4.0)), 36.0) + 0.6 * pow(abs(cos(angle * 4.0 + 0.39)), 60.0);
+    let reach = 0.35 + 0.6 * min(life * 4.0, 1.0);
+    let rays = spike * smoothstep(reach, 0.05, d);
+    let point = smoothstep(0.2, 0.0, d);
+    return vec2f(rays + point, point + rays * 0.5);
+}
+
+// A shock ring crumpling outward with cracks inside it.
+fn shock_mask(centred: vec2f, life: f32) -> vec2f {
+    let d = length(centred);
+    let angle = atan2(centred.y, centred.x);
+    let radius = 0.2 + 0.7 * life;
+    let ring = exp(-squared((d - radius) / (0.05 + 0.1 * life))) * (1.0 - life * 0.6);
+    let bend = noise(vec2f(d * 7.0, angle * 2.0)) * 1.4;
+    let crack = step(0.94, abs(sin(angle * 5.0 + bend))) * step(d, radius) * smoothstep(0.05, 0.15, d);
+    let core = smoothstep(0.3, 0.0, d) * (1.0 - life);
+    return vec2f(ring + crack * 0.8 + core, ring + core);
+}
+
+// Two rows of fangs closing as `life` runs (y up).
+fn jaws_mask(centred: vec2f, life: f32) -> vec2f {
+    let x = centred.x;
+    let y = -centred.y;
+    let gap = 0.04 + 0.6 * (1.0 - life);
+    let tooth = fract((x + 1.0) * 3.5) - 0.5;
+    let fang = 0.3 * (1.0 - abs(tooth) * 2.0);
+    let gum = gap + 0.28 * x * x;
+    let upper = smoothstep(gum - fang - 0.02, gum - fang + 0.02, y) * step(y, gum);
+    let lower = smoothstep(-gum + fang + 0.02, -gum + fang - 0.02, y) * step(-gum, y);
+    let gums = exp(-squared((y - gum - 0.05) / 0.05)) + exp(-squared((y + gum + 0.05) / 0.05));
+    let span = smoothstep(0.95, 0.7, abs(x));
+    let fangs = (upper + lower) * span;
+    return vec2f(fangs + gums * span * 0.6, fangs * 0.8);
+}
+
+// Jagged lightning along u, struck anew many times a second, with a branch (ends pinned).
+fn chain_mask(uv: vec2f, seed: f32, time: f32) -> vec2f {
+    let strike = floor(time * 14.0);
+    let pinned = sin(PI * clamp(uv.x, 0.0, 1.0));
+    let wobble = (fbm(vec2f(uv.x * 6.0 + seed * 20.0, strike * 1.7)) - 0.5) * pinned;
+    let bolt = smoothstep(0.07, 0.0, abs(uv.y - 0.5 - wobble * 0.5));
+    let fork = (fbm(vec2f(uv.x * 11.0 + 5.0, strike * 2.3 + seed)) - 0.5) * 1.2 * pinned;
+    let branch = smoothstep(0.04, 0.0, abs(uv.y - 0.5 - fork * 0.5))
+        * step(0.5, noise(vec2f(uv.x * 4.0, strike)));
+    let glow = exp(-squared((uv.y - 0.5 - wobble * 0.5) / 0.2)) * 0.35;
+    return vec2f(max(bolt, branch * 0.7) + glow, bolt + branch * 0.5);
+}
+
+// A breath billowing outward from its source (u out, v across), hottest at the mouth.
+fn breath_mask(uv: vec2f, seed: f32, time: f32) -> vec2f {
+    let q = vec2f(uv.x * 3.0 - time * 1.6, uv.y * 2.5) + vec2f(seed * 7.0, seed * 3.0);
+    let billow = fbm(q) * 0.7 + fbm(q * 2.3 + vec2f(-time, 0.0)) * 0.4;
+    let body = smoothstep(0.32, 0.72, billow);
+    let sides = smoothstep(0.0, 0.25, uv.y) * smoothstep(1.0, 0.75, uv.y);
+    let ends = smoothstep(0.0, 0.12, uv.x) * smoothstep(1.0, 0.8, uv.x);
+    return vec2f(body * sides * ends, (1.0 - uv.x) * 0.8 + body * 0.3);
+}
+
+// A shaft of light striking down (v up): a hot core, rays falling along it, brightest as it
+// strikes.
+fn smite_mask(uv: vec2f, life: f32, seed: f32, time: f32) -> vec2f {
+    let middle = clamp(1.0 - abs(uv.x * 2.0 - 1.0), 0.0, 1.0);
+    let core = pow(middle, 8.0);
+    let shaft = pow(middle, 2.5) * 0.6;
+    let row = uv.y * 3.0 + time * 2.8 + seed;
+    let falling = smoothstep(0.7, 1.0, fract(row))
+        * step(0.45, hash2(vec2f(floor(uv.x * 9.0), floor(row)))) * pow(middle, 1.5);
+    let strike = 1.0 - smoothstep(0.0, 0.35, life);
+    let top = smoothstep(1.0, 0.55, uv.y);
+    return vec2f((shaft + core + falling * 0.6) * (0.7 + 0.6 * strike) * top, core + strike * middle);
+}
+
+// Smoke billowing up and spreading as it rises (v up).
+fn smoke_mask(uv: vec2f, seed: f32, time: f32) -> vec2f {
+    let q = vec2f(uv.x * 2.5 + seed * 5.0, uv.y * 2.0 - time * 0.7);
+    let n = fbm(q + vec2f(fbm(q * 1.7 + vec2f(time * 0.3, 0.0)), 0.0));
+    let puffs = smoothstep(0.38, 0.75, n);
+    let across = abs(uv.x * 2.0 - 1.0);
+    let sides = 1.0 - smoothstep(0.35 + 0.5 * uv.y, 0.55 + 0.45 * uv.y, across);
+    let height = smoothstep(0.0, 0.1, uv.y) * smoothstep(1.0, 0.55, uv.y);
+    let cover = puffs * sides * height;
+    return vec2f(cover, cover * (1.0 - uv.y) * 0.5);
+}
+
 // The shape a piece is cut to: x its cover (0 to 1), y its heat (how near its core).
-fn mask(kind: u32, uv: vec2f, life: f32, time: f32) -> vec2f {
+fn mask(kind: u32, uv: vec2f, life: f32, time: f32, seed: f32) -> vec2f {
     let centred = uv * 2.0 - 1.0;
     let d = length(centred);
     let across = abs(uv.y * 2.0 - 1.0);
@@ -149,9 +293,12 @@ fn mask(kind: u32, uv: vec2f, life: f32, time: f32) -> vec2f {
             let cover = pow(clamp(1.0 - across, 0.0, 1.0), 1.6) * ends;
             return vec2f(cover, pow(max(1.0 - across, 0.0), 4.0));
         }
-        case 3u: { // trail
-            let cover = pow(clamp(1.0 - across, 0.0, 1.0), 2.0) * pow(max(uv.x, 0.0), 1.5);
-            return vec2f(cover, uv.x * (1.0 - across));
+        case 3u: { // trail: tapering to a point at its tail, a hot line down its middle
+            let side = across / mix(0.18, 1.0, uv.x);
+            let body = squared(clamp(1.0 - side, 0.0, 1.0));
+            let core = exp(-squared(side / 0.3));
+            let along = pow(max(uv.x, 0.0), 1.3) * smoothstep(1.0, 0.96, uv.x);
+            return vec2f((body * 0.7 + core * 0.5) * along, core * uv.x);
         }
         case 4u: { // fill
             let edge = max(abs(centred.x), abs(centred.y));
@@ -190,6 +337,17 @@ fn mask(kind: u32, uv: vec2f, life: f32, time: f32) -> vec2f {
             let middle = clamp(1.0 - abs(uv.x * 2.0 - 1.0), 0.0, 1.0);
             return vec2f(mote + 0.15 * middle * (1.0 - uv.y), mote);
         }
+        case 40u: { return swing_mask(uv, life, seed); }
+        case 41u: { return cut_mask(centred, life); }
+        case 42u: { return puncture_mask(centred, seed, life); }
+        case 43u: { return shock_mask(centred, life); }
+        case 45u: { return jaws_mask(centred, life); }
+        case 46u: { return chain_mask(uv, seed, time); }
+        case 47u: { return breath_mask(uv, seed, time); }
+        case 48u: { return smite_mask(uv, life, seed, time); }
+        case 49u: { return smoke_mask(uv, seed, time); }
+        case 50u: { return spark_mask(uv); }
+        case 51u: { return puff_mask(uv, life, seed); }
         default: { // wall
             let cover = (1.0 - uv.y * 0.8) * smoothstep(0.0, 0.05, uv.x)
                 * smoothstep(1.0, 0.95, uv.x);
@@ -523,24 +681,6 @@ fn sigil(centred: vec2f, seed: f32, time: f32) -> vec3f {
     return vec3f(cover, cover * 0.7, cover * 0.2);
 }
 
-// The active combatant's beacon on the floor: a lit ring beating gently once a second and a
-// soft wave running out from it.
-fn beacon(d: f32, time: f32) -> vec3f {
-    let beat = 0.78 + 0.22 * sin(time * TAU);
-    let rim = ring_at(d, 0.74, 0.07) * beat;
-    let phase = fract(time);
-    let wave = ring_at(d, 0.74 + phase * 0.22, 0.05) * (1.0 - phase) * 0.6;
-    let pool = smoothstep(0.78, 0.0, d) * 0.2 * beat;
-    return vec3f(rim + wave + pool, rim * 0.9 + wave * 0.5, 0.0);
-}
-
-// Soft light rising from the floor (v up).
-fn uplight(uv: vec2f, time: f32) -> vec3f {
-    let middle = pow(clamp(1.0 - abs(uv.x * 2.0 - 1.0), 0.0, 1.0), 1.6);
-    let cover = middle * squared(1.0 - uv.y) * (0.8 + 0.2 * sin(time * TAU));
-    return vec3f(cover, cover * 0.4, 0.0);
-}
-
 // A shimmering shell with a sheen passing over it.
 fn ward(centred: vec2f, time: f32) -> vec3f {
     let d = length(centred);
@@ -576,8 +716,6 @@ fn status_mask(kind: u32, uv: vec2f, seed: f32, time: f32) -> vec3f {
         case 28u: { // contact shadow: darkens only
             return vec3f(0.0, 0.0, pow(clamp(1.0 - d, 0.0, 1.0), 1.4) * 0.6);
         }
-        case 29u: { return beacon(d, time); }
-        case 30u: { return uplight(uv, time); }
         case 31u: { return ward(centred, time); }
         case 33u: { return blood(uv, seed, time); }
         default: { // a dust mote, twinkling slowly
@@ -591,7 +729,7 @@ fn status_mask(kind: u32, uv: vec2f, seed: f32, time: f32) -> vec3f {
 @fragment fn fs_piece(input: PieceOut) -> @location(0) vec4f {
     let family = stage.families[u32(input.look.x + 0.5)];
     let kind = u32(input.look.y + 0.5);
-    if (kind >= 12u) {
+    if (kind >= 12u && kind < 40u) {
         let shape = status_mask(kind, input.uv, input.look.w, stage.eye.w);
         let cover = clamp(shape.x, 0.0, 2.0) * input.strength;
         let heat = clamp(shape.y, 0.0, 1.5);
@@ -599,16 +737,34 @@ fn status_mask(kind: u32, uv: vec2f, seed: f32, time: f32) -> vec3f {
             * (1.0 + max(heat - 1.0, 0.0));
         return vec4f(colour * cover, clamp(shape.z * input.strength, 0.0, 0.9));
     }
-    let shape = mask(kind, input.uv, input.look.z, stage.eye.w);
+    let shape = mask(kind, input.uv, input.look.z, stage.eye.w, input.look.w);
     let shader = u32(family.core.w + 0.5);
     let look = pattern(shader, input.uv, input.world, shape.y, input.look.w, stage.eye.w);
-    let cover = clamp(shape.x * look.x, 0.0, 2.0) * input.strength;
-    let heat = clamp(look.y, 0.0, 1.5);
-    let colour = mix(family.edge.rgb, family.core.rgb, clamp(heat, 0.0, 1.0))
+    // The crisp masks (and a trail) keep their lines: the family's pattern shades them without
+    // cutting them. A smear, sparks and grit keep their own look: the pattern only grains them.
+    let crisp = kind >= 40u || kind == 3u;
+    let clean = kind == 40u || kind >= 50u;
+    let grain = select(0.55 + 0.45 * clamp(look.x, 0.0, 1.0), 0.8 + 0.2 * clamp(look.x, 0.0, 1.0), clean);
+    let texture = select(look.x, grain, crisp);
+    let cover = clamp(shape.x * texture, 0.0, 2.0) * input.strength;
+    let heat = clamp(select(look.y, max(look.y, shape.y), crisp), 0.0, 1.5);
+    var colour = mix(family.edge.rgb, family.core.rgb, clamp(heat, 0.0, 1.0))
         * (1.0 + max(heat - 1.0, 0.0));
-    // Smoke and shadow cover what is behind; the glow adds to it.
-    let shadow = clamp(shape.x * look.z * family.edge.w, 0.0, 0.9) * input.strength;
-    return vec4f(colour * cover, shadow);
+    // A neutral family's (steel's) sparks burn warm and its grit is earthen; a coloured family's
+    // keep its own colour (a flame blade's sparks are fire).
+    if (kind >= 50u) {
+        let hottest = max(family.core.r, max(family.core.g, family.core.b));
+        let coolest = min(family.core.r, min(family.core.g, family.core.b));
+        let neutral = 1.0 - smoothstep(0.08, 0.3, (hottest - coolest) / max(hottest, 1e-3));
+        let own = select(DUST * (0.6 + heat), SPARK * (0.5 + 0.5 * heat), kind == 50u);
+        colour = mix(colour, own, neutral);
+    }
+    // Smoke and shadow cover what is behind; the glow adds to it. Smoke (49) and grit (51)
+    // always darken.
+    let smoke = kind == 49u || kind == 51u;
+    let darkening = select(look.z * family.edge.w, max(look.z, 0.6) * max(family.edge.w, 0.55), smoke);
+    let shadow = clamp(shape.x * darkening, 0.0, 0.9) * input.strength;
+    return vec4f(colour * cover * select(1.0, 0.45, smoke), shadow);
 }
 
 // ---- missiles

@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "scenes": {
+    "34eb266d": {
+      "title": "The Church of the Holy Apostles",
+      "description": "A ruined Armenian church of grey stone: moss on the fallen blocks, broken walls open to the sky, daylight falling through empty arches onto rubble."
+    },
+    "58d333ae": {
+      "title": "The Barn",
+      "description": "An old timber barn: straw and dust underfoot, rough plank walls and heavy beams, light slanting in through the gaps between the boards."
+    },
+    "942c5f7e": {
+      "title": "The Sunlit Hall",
+      "description": "A tall hall flooded with sunlight: polished stone floors, glass walls, stairs and galleries climbing above the open floor."
+    },
+    "fb3b5ed5": {
+      "title": "Nelson Ghost Town",
+      "description": "An abandoned mining town: weathered wooden shacks, rusted wrecks and scrap, dry dust and rubble baking under a hard sun."
+    },
+    "b0ff3cb9": {
+      "title": "El Romeral",
+      "description": "An old country house: worn stone and whitewashed walls, a quiet courtyard, deep shade under its arches and bright sun beyond."
+    }
+  }
+}

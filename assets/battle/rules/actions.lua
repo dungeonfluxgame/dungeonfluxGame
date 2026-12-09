@@ -451,7 +451,9 @@ local function attack_option(ctx, view, entry, target, mode, extra)
     if not ok then return nil end
     local option = { kind = "attack", weapon = entry.id, attack = entry.id, name = entry.name, target = target.id,
         mode = mode, ranged = mode == "ranged", reach = entry.reach, damage_type = entry.damage_type,
-        damage = entry.damage_avg, distance = info.distance, cover = info.cover }
+        damage = entry.damage_avg, distance = info.distance, cover = info.cover,
+        -- A ranged attack with a Thrown weapon is a throw (p. 89); the weapon's mastery when it has one.
+        thrown = mode == "ranged" and entry.thrown == true, mastery = entry.mastery }
     if not entry.save then
         local heavy = attack.heavy_ability(view, entry, mode)
         local advantage, disadvantage = attack.reasons(ctx, view, target,

@@ -147,7 +147,7 @@ H.test("a one-thing status (Daze, p. 63): after moving, no action or Bonus Actio
     local ok, events = rules.apply("hero", { kind = "move", path = { { col = 6, row = 5 } } })
     t.ok(ok, tostring(events))
     t.eq(H.named(events, "one_thing_used")[1], { who = "hero", used = "movement_ft", lost = { "action", "bonus_action" },
-        action_kind = "move", kind = "one_thing_used" })
+        action_kind = "move", kind = "one_thing_used", text = "{who} has spent its move this turn" })
     t.eq({ H.view("hero").res.action, H.view("hero").res.bonus_action }, { 0, 0 })
     t.ok(H.view("hero").res.movement_ft > 0, "the rest of the move is left")
     t.eq(select(2, rules.apply("hero", { kind = "dodge" })), "no_action")

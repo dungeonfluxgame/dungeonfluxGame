@@ -1,5 +1,5 @@
 //! The tactical orbit camera: it looks down on the battle area; dragging orbits, the wheel zooms
-//! and a right drag pans along the floor. The follow (`App`) moves its target and distance. It
+//! and a right drag pans along the floor. The follow (`App`) glides its pose (`follow::Pose`). It
 //! never goes below its lowest eye height (above the floor, and above the roof cutaway's cut while
 //! that is on), and its distance stays within its range.
 use countersplat_render::camera::{self, Mat4};
@@ -7,7 +7,8 @@ use countersplat_render::camera::{self, Mat4};
 use crate::feel::Feel;
 
 /// Vertical field of view, in radians.
-const FIELD_OF_VIEW: f32 = 0.9;
+/// The vertical field of view, in radians.
+pub const FIELD_OF_VIEW: f32 = 0.9;
 const NEAR_M: f32 = 0.05;
 /// Steepest and shallowest look down, in radians above the floor.
 const PITCH_RANGE: (f32, f32) = (0.15, 1.5);
@@ -18,7 +19,7 @@ const ZOOM_PER_UNIT: f32 = 0.0012;
 const DISTANCE_RANGE_M: (f32, f32) = (2.0, 400.0);
 
 /// One frame's camera, as the renderers take it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct CameraFrame {
     pub eye: [f32; 3],
     pub target: [f32; 3],
@@ -28,6 +29,8 @@ pub struct CameraFrame {
     pub height: u32,
     pub near: f32,
     pub far: f32,
+    /// The lowest the eye may be (above the floor and the roof cutaway's cut), in world metres.
+    pub lowest_eye_m: f32,
 }
 
 impl CameraFrame {
@@ -52,13 +55,27 @@ impl CameraFrame {
         camera::mul(&self.projection, &self.view)
     }
 
-    /// This frame moved by the camera's `feel`: dollied along its view, shifted across it and
-    /// over the floor, rolled about it and its field of view widened.
+    /// This frame moved by the camera's `feel`: leaned into a two-shot (turned to it, closer
+    /// and lower), dollied along its view, shifted across it and over the floor, rolled about it
+    /// and its field of view widened.
     pub fn felt(&self, feel: &Feel) -> Self {
         if *feel == Feel::STILL {
             return *self;
         }
-        let back: [f32; 3] = std::array::from_fn(|axis| self.eye[axis] - self.target[axis]);
+        let aspect = self.width.max(1) as f32 / self.height.max(1) as f32;
+        let (framed, back) = match feel.shot {
+            Some(shot) => crate::follow::lean_into(
+                &shot,
+                (self.eye, self.target),
+                FIELD_OF_VIEW,
+                aspect,
+                self.lowest_eye_m,
+            ),
+            None => (
+                self.target,
+                std::array::from_fn(|axis| self.eye[axis] - self.target[axis]),
+            ),
+        };
         let distance = length(back).max(1e-3);
         let forward = back.map(|value| -value / distance);
         let right = normalized(cross(forward, [0.0, 1.0, 0.0])).unwrap_or([1.0, 0.0, 0.0]);
@@ -67,13 +84,11 @@ impl CameraFrame {
             (right[axis] * feel.shift[0] + up[axis] * feel.shift[1]) * distance
         });
         let nudge = [feel.nudge[0] * distance, 0.0, feel.nudge[1] * distance];
-        let target: [f32; 3] =
-            std::array::from_fn(|axis| self.target[axis] + shift[axis] + nudge[axis]);
+        let target: [f32; 3] = std::array::from_fn(|axis| framed[axis] + shift[axis] + nudge[axis]);
         let eye: [f32; 3] =
             std::array::from_fn(|axis| target[axis] + back[axis] * feel.distance_scale);
         let (sin, cos) = feel.roll.sin_cos();
         let rolled: [f32; 3] = std::array::from_fn(|axis| up[axis] * cos + right[axis] * sin);
-        let aspect = self.width.max(1) as f32 / self.height.max(1) as f32;
         Self {
             eye,
             target,
@@ -107,7 +122,7 @@ fn normalized(v: [f32; 3]) -> Option<[f32; 3]> {
 }
 
 /// A camera orbiting a point on the floor.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct OrbitCamera {
     target: [f32; 3],
     yaw: f32,
@@ -138,19 +153,29 @@ impl OrbitCamera {
         self.target
     }
 
-    pub fn set_target(&mut self, target: [f32; 3]) {
-        self.target = target;
-    }
-
-    pub fn distance_m(&self) -> f32 {
-        self.distance_m
-    }
-
     pub fn set_distance_m(&mut self, distance_m: f32) {
         self.distance_m = distance_m.clamp(self.distance_range_m.0, self.distance_range_m.1);
     }
 
     /// Bounds the distance to `nearest_m..=farthest_m` from now on.
+    /// Where it stands: look-at point, distance, turn and tilt (the follow's `Pose`).
+    pub fn pose(&self) -> crate::follow::Pose {
+        crate::follow::Pose {
+            target: self.target,
+            distance_m: self.distance_m,
+            yaw: self.yaw,
+            pitch: self.pitch,
+        }
+    }
+
+    /// Stands it at `pose`, its distance and tilt kept within their ranges.
+    pub fn set_pose(&mut self, pose: crate::follow::Pose) {
+        self.target = pose.target;
+        self.yaw = pose.yaw;
+        self.pitch = pose.pitch.clamp(PITCH_RANGE.0, PITCH_RANGE.1);
+        self.set_distance_m(pose.distance_m);
+    }
+
     pub fn set_distance_range(&mut self, nearest_m: f32, farthest_m: f32) {
         self.distance_range_m = (nearest_m, farthest_m.max(nearest_m));
         self.set_distance_m(self.distance_m);
@@ -231,6 +256,7 @@ impl OrbitCamera {
             height,
             near: NEAR_M,
             far: self.far_m,
+            lowest_eye_m: self.lowest_eye_m,
         }
     }
 }

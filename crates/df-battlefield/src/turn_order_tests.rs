@@ -1,11 +1,16 @@
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use crate::pause::{PauseFigure, Standing, StateChip};
 use crate::turn_order::{
-    ACTIVE_ROW_VH, GROUP_ABOVE_ROWS, LADDER_VH, RowMark, TurnSlot, ladder, shared_name,
+    ACTIVE_ROW_VH, GLYPH_RECIPE, GLYPHS_SHOWN, GROUP_ABOVE_ROWS, GlyphChange, GlyphKind,
+    GlyphPicture, GlyphTable, LADDER_VH, RowMark, TurnSlot, glyph_log, ladder, shared_name,
 };
 use crate::wire::{
-    BattleView, CombatantView, CreatureSize, GridSource, GridView, ReloadView, Side,
+    BattleView, CombatantView, CreatureSize, GridSource, GridView, ReloadView, Side, VfxPhase,
 };
 
-fn combatant(id: &str, side: Side, kind: &str) -> CombatantView {
+pub(crate) fn combatant(id: &str, side: Side, kind: &str) -> CombatantView {
     CombatantView {
         id: id.to_owned(),
         name: id.to_owned(),
@@ -22,7 +27,7 @@ fn combatant(id: &str, side: Side, kind: &str) -> CombatantView {
     }
 }
 
-fn battle(combatants: Vec<CombatantView>, active: Option<&str>) -> BattleView {
+pub(crate) fn battle(combatants: Vec<CombatantView>, active: Option<&str>) -> BattleView {
     BattleView {
         level: "level".to_owned(),
         grid: GridView {
@@ -63,6 +68,8 @@ fn battle(combatants: Vec<CombatantView>, active: Option<&str>) -> BattleView {
         opening: None,
         waiting_on: None,
         dice_rolls: Vec::new(),
+        narration: None,
+        gauntlet: None,
     }
 }
 
@@ -171,4 +178,269 @@ fn a_shared_name_drops_its_number() {
     assert_eq!(shared_name("Goblin 2"), "Goblin");
     assert_eq!(shared_name("Brannoch"), "Brannoch");
     assert_eq!(shared_name("Room 2B"), "Room 2B");
+}
+
+fn glyphs() -> GlyphTable {
+    GlyphTable::built_in().expect("the status glyphs' manifest parses")
+}
+
+fn states(ids: &[&str]) -> Vec<String> {
+    ids.iter().map(|id| (*id).to_owned()).collect()
+}
+
+/// The repository's `assets/battle` directory.
+fn battle_assets() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/battle")
+}
+
+/// The keys of the `M.<table> = { ... }` table of `assets/battle/data/conditions.lua`: its lines
+/// indented four spaces that name a key.
+fn conditions_data_keys(table: &str) -> Vec<String> {
+    let source = std::fs::read_to_string(battle_assets().join("data/conditions.lua"))
+        .expect("the conditions data");
+    let opening = format!("M.{table} = {{");
+    let body = source
+        .split_once(&opening)
+        .and_then(|(_, rest)| rest.split_once("\n}"))
+        .map(|(body, _)| body)
+        .expect("the table");
+    body.lines()
+        .filter_map(|line| line.strip_prefix("    "))
+        .filter_map(|line| line.split_once(" = "))
+        .map(|(key, _)| key)
+        .filter(|key| key.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The ids the rules' Lua puts on a combatant by name: `conditions.add(ctx, <who>, "<id>"`.
+fn added_condition_ids(directory: &Path, found: &mut BTreeSet<String>) {
+    for entry in std::fs::read_dir(directory).expect("the rules directory") {
+        let path = entry.expect("an entry").path();
+        if path.is_dir() {
+            added_condition_ids(&path, found);
+        } else if path.extension().is_some_and(|extension| extension == "lua") {
+            let source = std::fs::read_to_string(&path).expect("a rules file");
+            for (at, call) in source.match_indices("conditions.add(ctx, ") {
+                let after = &source[at + call.len()..];
+                let Some((_, rest)) = after.split_once(',') else {
+                    continue;
+                };
+                let Some(quoted) = rest.trim_start().strip_prefix('"') else {
+                    continue;
+                };
+                if let Some((id, _)) = quoted.split_once('"') {
+                    found.insert(id.to_owned());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn every_rules_condition_and_status_has_its_own_glyph() {
+    let table = glyphs();
+    assert_eq!(table.view_box, 24);
+    let conditions = conditions_data_keys("conditions");
+    assert_eq!(
+        conditions.len(),
+        15,
+        "the 15 SRD conditions: {conditions:?}"
+    );
+    let statuses: Vec<String> = conditions_data_keys("statuses")
+        .into_iter()
+        .filter(|key| key != "dead")
+        .collect();
+    assert!(statuses.len() > 20, "the statuses: {statuses:?}");
+    for id in conditions
+        .iter()
+        .chain(&statuses)
+        .map(String::as_str)
+        .chain([
+            "bloodied",
+            "raging",
+            "hasted",
+            "hex",
+            "bardic_inspiration",
+            "invisible",
+        ])
+    {
+        let row = table.row(&states(&[id]));
+        let glyph = &row.shown[0];
+        assert!(
+            matches!(&glyph.picture, GlyphPicture::Path(path) if !path.is_empty()),
+            "{id} has a drawn glyph"
+        );
+    }
+    let ids: BTreeSet<&str> = table.glyphs.iter().map(|glyph| glyph.id.as_str()).collect();
+    assert_eq!(ids.len(), table.glyphs.len(), "each state has one glyph");
+}
+
+#[test]
+fn every_state_the_rules_add_shows_a_glyph_or_a_named_initial() {
+    let table = glyphs();
+    let mut added = BTreeSet::new();
+    added_condition_ids(&battle_assets().join("rules"), &mut added);
+    assert!(added.len() > 30, "the rules' added states: {added:?}");
+    for id in &added {
+        let row = table.row(&states(&[id]));
+        assert_eq!(row.shown.len(), 1, "{id} shows");
+        let glyph = &row.shown[0];
+        match &glyph.picture {
+            GlyphPicture::Path(path) => assert!(!path.is_empty(), "{id}"),
+            GlyphPicture::Initial(initial) => assert!(initial.is_ascii_uppercase(), "{id}"),
+        }
+    }
+    let fallback = table.row(&states(&["pass_without_trace"]));
+    assert_eq!(fallback.shown[0].picture, GlyphPicture::Initial('P'));
+    assert_eq!(fallback.shown[0].label, "Pass without trace");
+    assert_eq!(fallback.shown[0].kind, GlyphKind::Neutral);
+}
+
+#[test]
+fn a_glyph_label_is_a_plain_name_never_a_raw_id() {
+    let table = glyphs();
+    let mut ids: Vec<String> = table.glyphs.iter().map(|glyph| glyph.id.clone()).collect();
+    ids.extend(states(&["summoned", "pass_without_trace", "x"]));
+    for id in &ids {
+        let label = &table.row(std::slice::from_ref(id)).shown[0].label;
+        assert_ne!(label, id);
+        assert!(!label.contains('_'), "{id}: {label}");
+        assert!(
+            label.starts_with(|c: char| c.is_ascii_uppercase()),
+            "{id}: {label}"
+        );
+    }
+    let label = |id: &str| table.row(&states(&[id])).shown[0].label.clone();
+    assert_eq!(label("hunters_mark"), "Hunter's Mark");
+    assert_eq!(label("knocked_out"), "Knocked out");
+}
+
+#[test]
+fn glyphs_run_most_severe_first_as_the_pause_chips_do() {
+    let table = glyphs();
+    let conditions = conditions_data_keys("conditions");
+    let rank = |id: &str| {
+        table
+            .glyphs
+            .iter()
+            .position(|glyph| glyph.id == id)
+            .expect("a glyph")
+    };
+    let figure = |conditions: Vec<String>| PauseFigure {
+        id: "a".to_owned(),
+        name: "A".to_owned(),
+        kind: "fighter".to_owned(),
+        size: CreatureSize::Medium,
+        side: Side::Heroes,
+        hit_points: 7,
+        maximum: 7,
+        temporary: 0,
+        conditions,
+        death_saves: None,
+        standing: Standing::Up,
+    };
+    for first in &conditions {
+        for second in &conditions {
+            if rank(first) < rank(second) {
+                let chip = figure(vec![second.clone(), first.clone()]).state_chip();
+                assert_eq!(chip, Some(StateChip::Condition(first.clone())));
+            }
+        }
+        // Every SRD condition is more severe than any other state, as on the pause screen.
+        assert_eq!(
+            figure(states(&["blessed", first])).state_chip(),
+            Some(StateChip::Condition(first.clone()))
+        );
+        let shown = table
+            .row(&states(&["blessed", "not_in_the_manifest", first]))
+            .shown;
+        let order: Vec<&str> = shown.iter().map(|glyph| glyph.id.as_str()).collect();
+        assert_eq!(order, [first.as_str(), "blessed", "not_in_the_manifest"]);
+    }
+}
+
+#[test]
+fn a_row_shows_four_glyphs_and_counts_the_rest() {
+    let table = glyphs();
+    let row = table.row(&states(&[
+        "blessed",
+        "prone",
+        "concentrating",
+        "poisoned",
+        "stunned",
+        "hidden",
+        "prone",
+    ]));
+    let shown: Vec<&str> = row.shown.iter().map(|glyph| glyph.id.as_str()).collect();
+    assert_eq!(shown.len(), GLYPHS_SHOWN);
+    assert_eq!(shown, ["stunned", "poisoned", "prone", "blessed"]);
+    assert_eq!(row.more, ["Concentrating", "Hidden"]);
+    let kinds: Vec<GlyphKind> = row.shown.iter().map(|glyph| glyph.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            GlyphKind::Harmful,
+            GlyphKind::Harmful,
+            GlyphKind::Harmful,
+            GlyphKind::Helpful
+        ]
+    );
+    assert!(table.row(&states(&["prone"])).more.is_empty());
+    assert_eq!(table.row(&[]), Default::default());
+}
+
+#[test]
+fn a_row_carries_its_states_and_a_dead_row_none() {
+    let mut combatants = four();
+    combatants[0].conditions = states(&["blessed", "prone"]);
+    combatants[1].conditions = states(&["dead", "prone"]);
+    combatants[1].hit_points = 0;
+    let (rows, _) = ladder(&battle(combatants, Some("a")));
+    assert_eq!(rows[0].states, ["blessed", "prone"]);
+    assert!(rows[1].dead && rows[1].states.is_empty());
+    assert!(rows[2].states.is_empty());
+}
+
+#[test]
+fn alike_foes_sharing_a_row_show_every_state_among_them_once() {
+    let mut combatants = vec![combatant("hero", Side::Heroes, "fighter")];
+    combatants.extend(
+        (1..=GROUP_ABOVE_ROWS + 2)
+            .map(|n| combatant(&format!("goblin_{n}"), Side::Enemies, "goblin")),
+    );
+    let last = combatants.len() - 1;
+    combatants[last].conditions = states(&["frightened", "prone"]);
+    combatants[last - 1].conditions = states(&["prone"]);
+    let mut view = battle(combatants, Some("hero"));
+    for slot in &mut view.turn_order {
+        slot.initiative = Some(12);
+    }
+    let (rows, _) = ladder(&view);
+    let shared = rows.last().expect("a row");
+    assert!(shared.ids.len() > 1);
+    assert_eq!(shared.states, ["prone", "frightened"]);
+}
+
+#[test]
+fn a_glyph_change_logs_the_actor_and_its_states() {
+    let entries = glyph_log(
+        &[
+            GlyphChange {
+                actor: "goblin_2".to_owned(),
+                states: states(&["poisoned", "prone"]),
+            },
+            GlyphChange {
+                actor: "hero".to_owned(),
+                states: Vec::new(),
+            },
+        ],
+        1250.0,
+    );
+    let parts: Vec<&str> = entries.iter().map(|entry| entry.part.as_str()).collect();
+    assert_eq!(parts, ["goblin_2:poisoned,prone", "hero:none"]);
+    assert!(entries.iter().all(|entry| entry.recipe == GLYPH_RECIPE
+        && entry.recipe == "feel:status_glyphs"
+        && entry.phase == VfxPhase::Start
+        && entry.at_ms == 1250.0));
 }

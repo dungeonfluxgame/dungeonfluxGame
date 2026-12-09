@@ -239,6 +239,13 @@ enum-value dungeonflux.public.v1.TempoPhase 2 TEMPO_PHASE_BUILD
 enum-value dungeonflux.public.v1.TempoPhase 3 TEMPO_PHASE_ANTICIPATION
 enum-value dungeonflux.public.v1.TempoPhase 4 TEMPO_PHASE_PEAK
 enum-value dungeonflux.public.v1.TempoPhase 5 TEMPO_PHASE_RELEASE
+field dungeonflux.battle.v1.BattleSnapshotEvent 1 version type=4 label=1 presence=false target=- oneof=-
+field dungeonflux.battle.v1.BattleSnapshotEvent 2 battle_view_json type=12 label=1 presence=false target=- oneof=-
+field dungeonflux.battle.v1.HandSnapshotEvent 1 version type=4 label=1 presence=false target=- oneof=-
+field dungeonflux.battle.v1.HandSnapshotEvent 2 hand_view_json type=12 label=1 presence=false target=- oneof=-
+field dungeonflux.battle.v1.WatchBattleRequest 1 level type=9 label=1 presence=false target=- oneof=-
+field dungeonflux.battle.v1.WatchHandRequest 1 level type=9 label=1 presence=false target=- oneof=-
+field dungeonflux.battle.v1.WatchHandRequest 2 actor_id type=9 label=1 presence=false target=- oneof=-
 field dungeonflux.experimental.contract.v1.Capability 1 kind type=14 label=1 presence=true target=.dungeonflux.experimental.contract.v1.CapabilityKind oneof=_kind
 field dungeonflux.experimental.contract.v1.Capability 2 required type=8 label=1 presence=true target=- oneof=_required
 field dungeonflux.experimental.contract.v1.CompatibilityFixture 1 protocol_revision type=13 label=1 presence=true target=- oneof=_protocol_revision
@@ -968,10 +975,15 @@ field dungeonflux.public.v1.WatchViewRequest 1 session_id type=11 label=1 presen
 field dungeonflux.public.v1.WatchViewRequest 2 run_id type=11 label=1 presence=false target=.dungeonflux.public.v1.RunId oneof=-
 field dungeonflux.public.v1.WatchViewRequest 3 client_binding_id type=11 label=1 presence=false target=.dungeonflux.public.v1.ClientBindingId oneof=-
 field dungeonflux.public.v1.WatchViewRequest 4 after_revision type=11 label=1 presence=false target=.dungeonflux.public.v1.SessionRevision oneof=-
+file battle.proto dungeonflux.battle.v1 proto3
 file common.proto dungeonflux.public.v1 proto3
 file contract_fixture.proto dungeonflux.experimental.contract.v1 proto3
 file gameplay.proto dungeonflux.public.v1 proto3
 file transport_fixture.proto dungeonflux.experimental.transport.v1 proto3
+message dungeonflux.battle.v1.BattleSnapshotEvent
+message dungeonflux.battle.v1.HandSnapshotEvent
+message dungeonflux.battle.v1.WatchBattleRequest
+message dungeonflux.battle.v1.WatchHandRequest
 message dungeonflux.experimental.contract.v1.Capability
 message dungeonflux.experimental.contract.v1.CompatibilityFixture
 message dungeonflux.experimental.contract.v1.Identities
@@ -1112,6 +1124,8 @@ message dungeonflux.public.v1.TempoCue
 message dungeonflux.public.v1.TurnBudget
 message dungeonflux.public.v1.ViewMessage
 message dungeonflux.public.v1.WatchViewRequest
+method dungeonflux.battle.v1.BattleService WatchBattle .dungeonflux.battle.v1.WatchBattleRequest .dungeonflux.battle.v1.BattleSnapshotEvent client-stream=false server-stream=true
+method dungeonflux.battle.v1.BattleService WatchHand .dungeonflux.battle.v1.WatchHandRequest .dungeonflux.battle.v1.HandSnapshotEvent client-stream=false server-stream=true
 method dungeonflux.experimental.transport.v1.TransportFixture Bidi .dungeonflux.experimental.transport.v1.Sample .dungeonflux.experimental.transport.v1.Sample client-stream=true server-stream=true
 method dungeonflux.experimental.transport.v1.TransportFixture ClientStream .dungeonflux.experimental.transport.v1.Sample .dungeonflux.experimental.transport.v1.Sample client-stream=true server-stream=false
 method dungeonflux.experimental.transport.v1.TransportFixture ServerStream .dungeonflux.experimental.transport.v1.Sample .dungeonflux.experimental.transport.v1.Sample client-stream=false server-stream=true
@@ -1211,6 +1225,7 @@ reserved-name dungeonflux.public.v1.HomeTheme title
 reserved-name dungeonflux.public.v1.MachineView offers
 reserved-range dungeonflux.public.v1.HomeTheme Some(2) Some(6)
 reserved-range dungeonflux.public.v1.MachineView Some(7) Some(8)
+service dungeonflux.battle.v1.BattleService
 service dungeonflux.experimental.transport.v1.TransportFixture
 service dungeonflux.public.v1.ActionService
 service dungeonflux.public.v1.DialogueService

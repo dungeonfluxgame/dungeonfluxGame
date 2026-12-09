@@ -11,11 +11,13 @@ use web_sys::{Document, Element, HtmlElement};
 use crate::dice_moment::{DicePace, Playing};
 use crate::dice_roll::{ChipTone, NaturalRoll, RollOutcome, RollView};
 
-/// The tray's place on the page, as shares of its width and height: centred in the lower third.
-pub const TRAY_LEFT_SHARE: f32 = 0.27;
-pub const TRAY_TOP_SHARE: f32 = 0.6;
-pub const TRAY_WIDTH_SHARE: f32 = 0.46;
-pub const TRAY_HEIGHT_SHARE: f32 = 0.36;
+/// The tray's place on the page, as shares of its width and height: in the lower left corner,
+/// inside the TV-safe margin with its gauge, a quarter of the page wide, so the follow's
+/// two-shot stays in sight over and right of it while the die rolls.
+pub const TRAY_LEFT_SHARE: f32 = 0.12;
+pub const TRAY_TOP_SHARE: f32 = 0.68;
+pub const TRAY_WIDTH_SHARE: f32 = 0.24;
+pub const TRAY_HEIGHT_SHARE: f32 = 0.27;
 /// The gauge's top number is at least this, and at least this far above the number needed.
 const GAUGE_LEAST_TOP: i64 = 25;
 const GAUGE_HEADROOM: i64 = 6;
@@ -23,7 +25,7 @@ const GAUGE_HEADROOM: i64 = 6;
 const SLAM_SHARE: f32 = 0.4;
 
 /// The moment's stage, as the stage element's class.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Hidden,
     Arriving,
@@ -74,7 +76,9 @@ pub struct DiceSurround {
     shown_number: Option<i64>,
     shown_applied: usize,
     gauge_top: i64,
+    /// The health after the roll, its bar's share and its words, shown once the die lands.
     health_after_share: Option<f32>,
+    health_after_words: Option<String>,
     /// Whether the count has reached the number needed.
     reached: bool,
 }
@@ -161,6 +165,7 @@ impl DiceSurround {
             shown_applied: 0,
             gauge_top: GAUGE_LEAST_TOP,
             health_after_share: None,
+            health_after_words: None,
             reached: false,
         })
     }
@@ -265,13 +270,15 @@ impl DiceSurround {
         self.close_call
             .set_text_content(Some(note.as_deref().unwrap_or("")));
         self.health_after_share = None;
+        self.health_after_words = None;
         if let Some(health) = &roll.health {
             let maximum = health.maximum.max(1) as f32;
             self.health_name.set_text_content(Some(&health.name));
-            self.health_numbers.set_text_content(Some(&format!(
-                "{} \u{2192} {} HP",
-                health.before, health.after
-            )));
+            // The hit points before the roll until its die lands, then the change.
+            self.health_numbers
+                .set_text_content(Some(&format!("{} HP", health.before)));
+            self.health_after_words =
+                Some(format!("{} \u{2192} {} HP", health.before, health.after));
             style(
                 &self.health_bar,
                 "width",
@@ -339,10 +346,12 @@ impl DiceSurround {
         }
         self.shown_stage = stage;
         self.apply_classes();
-        if stage == Stage::Revealed
+        if matches!(stage, Stage::Revealed | Stage::Stamped | Stage::Leaving)
             && let Some(share) = self.health_after_share
         {
             style(&self.health_bar, "width", &percent(share));
+            self.health_numbers
+                .set_text_content(self.health_after_words.as_deref());
         }
         let in_moment = !matches!(stage, Stage::Hidden | Stage::Leaving);
         let body_classes = self.body.class_list();

@@ -23,6 +23,8 @@ pub mod path {
     /// POST a [`super::RollRequest`]: the hero rolls the dice it is asked to roll
     /// ([`super::HeroSheet::roll`]); the battle goes on with the server's faces.
     pub const ROLL: &str = "/battle/hand/{level}/roll";
+    /// POST: advances an active multi-wave gauntlet to its next wave once the heroes have won.
+    pub const NEXT_WAVE: &str = "/battle/gauntlet/{level}/next";
 }
 
 /// `route` (one of the [`path`] routes with `{level}`) for `level`.
@@ -40,7 +42,7 @@ pub fn view_address(level: &str, hero: Option<&str>) -> String {
 }
 
 /// A battle as one phone sees it.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HandView {
     pub level: String,
     pub phase: HandPhase,
@@ -63,10 +65,22 @@ pub struct HandView {
     /// Who acts in what order this round, first first, once initiative is rolled.
     #[serde(default)]
     pub turn_order: Vec<OrderEntry>,
+    /// Next gauntlet wave ready to launch once the heroes win the current wave.
+    #[serde(default)]
+    pub next_wave: Option<NextWaveOffer>,
+}
+
+/// The next gauntlet wave offered on the Phone Hand victory screen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NextWaveOffer {
+    pub wave_number: usize,
+    pub total_waves: usize,
+    pub wave_title: String,
+    pub boss_name: String,
 }
 
 /// One place in the turn order.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OrderEntry {
     pub id: String,
     pub name: String,
@@ -76,7 +90,7 @@ pub struct OrderEntry {
 }
 
 /// Where a battle is.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HandPhase {
     Starting,
@@ -85,7 +99,7 @@ pub enum HandPhase {
 }
 
 /// Which side a combatant fights for.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HandSide {
     Heroes,
@@ -93,7 +107,7 @@ pub enum HandSide {
 }
 
 /// The combatant whose turn it is.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TurnView {
     pub id: String,
     pub name: String,
@@ -101,7 +115,7 @@ pub struct TurnView {
 }
 
 /// A hero in the battle.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HeroEntry {
     pub id: String,
     pub name: String,
@@ -114,14 +128,14 @@ pub struct HeroEntry {
 }
 
 /// One line of the battle.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FeedEntry {
     pub seq: u64,
     pub text: String,
 }
 
 /// One hero as its player needs it now.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HeroSheet {
     pub id: String,
     pub name: String,
@@ -156,7 +170,7 @@ pub struct HeroSheet {
 
 /// Dice a hero's player rolls from the phone. The server draws the faces; the tap only lets the
 /// battle go on, and the table shows the roll.
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RollAsk {
     /// The ask this is; a [`RollRequest`] names it.
     pub stamp: u64,
@@ -167,7 +181,7 @@ pub struct RollAsk {
 }
 
 /// One roll explained in a few words, as the table's dice tray explains it.
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RollResult {
     /// The feed event it is.
     pub seq: u64,
@@ -184,7 +198,7 @@ pub struct RollResult {
 }
 
 /// What is left of a turn, as the rules count it.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Economy {
     pub action: u8,
     pub bonus_action: u8,
@@ -192,14 +206,14 @@ pub struct Economy {
     pub movement_ft: i64,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeathSaves {
     pub successes: u8,
     pub failures: u8,
 }
 
 /// The slots of one spell level.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SlotView {
     pub level: u8,
     pub left: u32,
@@ -207,7 +221,7 @@ pub struct SlotView {
 }
 
 /// A feature's limited uses.
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UseView {
     pub name: String,
     pub left: u32,
@@ -215,7 +229,7 @@ pub struct UseView {
 }
 
 /// The options a waiting hero may choose, grouped as a player thinks of them.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Offer {
     pub kind: OfferKind,
     /// What happened that asks for an answer ("Goblin 2 leaves your reach").
@@ -226,7 +240,7 @@ pub struct Offer {
 }
 
 /// Why a hero waits.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OfferKind {
     /// Its turn.
@@ -236,14 +250,14 @@ pub enum OfferKind {
 }
 
 /// Options of one kind.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OptionGroup {
     pub kind: OptionGroupKind,
     pub options: Vec<HandOption>,
 }
 
 /// The groups a 2024 player sorts a turn's choices into, in the order the page shows them.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OptionGroupKind {
     Reaction,
@@ -256,7 +270,7 @@ pub enum OptionGroupKind {
 }
 
 /// One option, in words.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HandOption {
     pub id: OptionId,
     /// What it does ("Longsword at Goblin 2").
@@ -266,7 +280,7 @@ pub struct HandOption {
 }
 
 /// The squares around a hero a move may end on, and who stands there.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MoveMap {
     /// The top-left square shown, as (col, row).
     pub origin: [u16; 2],
@@ -279,7 +293,7 @@ pub struct MoveMap {
 }
 
 /// A square a move may end on.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MapStep {
     pub col: u16,
     pub row: u16,
@@ -300,7 +314,7 @@ pub struct MapStep {
 }
 
 /// A combatant on the map.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MapFigure {
     pub id: String,
     pub name: String,
@@ -317,14 +331,14 @@ pub struct MapFigure {
 
 /// One offered option: the wait it was offered in and its place in the rules' list (from 1). Sent
 /// as `<stamp>:<index>`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct OptionId {
     pub stamp: u64,
     pub index: u32,
 }
 
 /// Text that is not `<stamp>:<index>`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OptionIdError;
 
 impl fmt::Display for OptionIdError {
@@ -367,14 +381,14 @@ impl<'de> Deserialize<'de> for OptionId {
 }
 
 /// Which hero a claim or release is for.
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HeroRequest {
     pub hero: String,
 }
 
 /// The option a hero plays.
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActRequest {
     pub hero: String,
@@ -382,7 +396,7 @@ pub struct ActRequest {
 }
 
 /// The dice a hero rolls: the ask's stamp ([`RollAsk::stamp`]).
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RollRequest {
     pub hero: String,
@@ -390,7 +404,7 @@ pub struct RollRequest {
 }
 
 /// The answer to a claim, a release, a choice or a roll.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum HandReply {
     /// Done; the battle as it is now, for the hero asked about.
@@ -404,7 +418,7 @@ pub enum HandReply {
 }
 
 /// Why the host turned a hand request down.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HandError {
     /// No hero of this battle has the id.

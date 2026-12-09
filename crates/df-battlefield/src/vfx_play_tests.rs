@@ -1,5 +1,6 @@
-use crate::vfx::{Form, Look, Model, Timing};
-use crate::vfx_play::{Aim, FLASH_MS, Place, STAGGER_MS, Staged, StagedArea, VfxPlay};
+use crate::vfx::{Form, Impact, Look, Model, Timing, VfxManifest};
+use crate::vfx_play::{Aim, BLOW_AT_MS, FLASH_MS, Place, STAGGER_MS, Staged, StagedArea, VfxPlay};
+use crate::vfx_shapes::{Mask, VfxVertex};
 use crate::wire::{AreaView, VfxLogEntry, VfxPhase};
 
 /// A frame every this many milliseconds: the page's 30 frames a second.
@@ -10,6 +11,8 @@ fn place(x: f32, z: f32) -> Place {
         base: [x, 0.0, z],
         eye: [x, 1.6, z],
         height_m: 1.8,
+        hand: None,
+        chest: None,
     }
 }
 
@@ -20,6 +23,8 @@ fn look(form: Form, timing: Timing, model: Option<Model>) -> Look {
         family: "fire".to_owned(),
         timing,
         model,
+        impact: Impact::Flare,
+        rider: None,
     }
 }
 
@@ -50,6 +55,7 @@ fn shot(seq: u64, look: Look, hit: Option<bool>) -> Staged {
         from: None,
         to: None,
         ready_ms: 1000.0,
+        rider: None,
     }
 }
 
@@ -234,4 +240,285 @@ fn a_burst_away_from_its_caster_flies_there_first_then_opens_and_flashes_its_cre
     play.add(&staged);
     let flash_at = opened.at_ms + 120.0 + 10.0;
     assert!(play.flash("goblin", flash_at) > 0.0);
+}
+
+#[test]
+fn a_modelled_figure_s_missile_leaves_its_hand_and_lands_on_its_target_s_posed_chest() {
+    let mut play = VfxPlay::default();
+    let mut aimed = shot(1, look(Form::Bolt, bolt(), None), Some(true));
+    let hand = [0.3, 1.1, 0.4];
+    let chest = [8.0, 0.9, 0.0];
+    if let Some((_, actor)) = &mut aimed.actor {
+        actor.hand = Some(hand);
+    }
+    aimed.aims[0].place.chest = Some(chest);
+    play.add(&aimed);
+    let log = run(&mut play, 1000.0);
+    let flown_m = (0..3)
+        .map(|axis| (chest[axis] - hand[axis]).powi(2))
+        .sum::<f32>()
+        .sqrt();
+    let flight = first(&log, "projectile", VfxPhase::Start);
+    assert!((flight.duration_ms - f64::from(flown_m) * 1000.0 / 14.0).abs() < 0.5);
+    let landed = play.take_landings();
+    assert!(
+        landed
+            .iter()
+            .any(|landing| landing.target.as_deref() == Some("goblin") && landing.point == chest),
+        "{landed:?}"
+    );
+}
+
+#[test]
+fn a_blow_struck_from_beyond_reach_comes_down_at_its_target() {
+    // A spell's hand (Arcane Hand's smash) at a target six metres off: every piece of its arc
+    // stays by the target, never a sheet swept from the caster.
+    let timing = Timing {
+        windup_ms: 200.0,
+        hold_ms: 300.0,
+        fade_ms: 220.0,
+        impact_ms: 600.0,
+        ..Timing::default()
+    };
+    for form in [Form::Smash, Form::Slash, Form::Thrust] {
+        let mut play = VfxPlay::default();
+        play.add(&shot(5, look(form, timing, None), Some(true)));
+        let mut drawn = 0;
+        let mut now = 1000.0;
+        while play.any() && now < 5000.0 {
+            for vertex in play.build(now, now - FRAME_MS).quads {
+                drawn += 1;
+                let gap = (vertex[0] - 6.0).hypot(vertex[2]);
+                assert!(
+                    gap < 1.6,
+                    "{form:?} at {vertex:?}, {gap:.2} m from its target"
+                );
+            }
+            now += FRAME_MS;
+        }
+        assert!(drawn > 0, "{form:?} draws");
+    }
+}
+
+/// A weapon's look in the steel family striking as `impact`.
+fn weapon(form: Form, timing: Timing, model: Option<Model>, impact: Impact) -> Look {
+    Look {
+        recipe: format!("test/{}/steel", form.key()),
+        family: "steel".to_owned(),
+        impact,
+        ..look(form, timing, model)
+    }
+}
+
+fn thrust() -> Timing {
+    Timing {
+        windup_ms: 120.0,
+        hold_ms: 250.0,
+        fade_ms: 180.0,
+        impact_ms: 450.0,
+        ..Timing::default()
+    }
+}
+
+fn missile() -> Timing {
+    Timing {
+        windup_ms: 300.0,
+        speed_mps: 24.0,
+        min_travel_ms: 300.0,
+        max_travel_ms: 800.0,
+        fade_ms: 100.0,
+        impact_ms: 450.0,
+        arc_share: 0.06,
+        ..Timing::default()
+    }
+}
+
+/// Every effect vertex drawn while `play` runs from `from_ms` to its end.
+fn every_vertex(play: &mut VfxPlay, from_ms: f64) -> Vec<VfxVertex> {
+    let mut now = from_ms;
+    let mut drawn = Vec::new();
+    while play.any() && now < from_ms + 20_000.0 {
+        drawn.extend(play.build(now, now - FRAME_MS).quads);
+        now += FRAME_MS;
+    }
+    drawn
+}
+
+/// The vertex's mask, as `vfx_shapes::vertex` packs it.
+fn mask_of(vertex: &VfxVertex) -> f32 {
+    vertex[12]
+}
+
+#[test]
+fn a_thrust_stays_by_its_target_s_chest_whatever_the_gap() {
+    for gap in [1.2, 2.5, 6.0] {
+        for hit in [Some(false), Some(true)] {
+            let mut play = VfxPlay::default();
+            let mut stab = shot(
+                9,
+                weapon(Form::Thrust, thrust(), None, Impact::Puncture),
+                hit,
+            );
+            stab.aims[0].place = place(gap, 0.0);
+            let chest = [gap, 1.6 - 1.8 * 0.3, 0.0];
+            play.add(&stab);
+            // Every piece but the hit's flying sparks (its impact's, not the stab's).
+            let drawn: Vec<VfxVertex> = every_vertex(&mut play, 1000.0)
+                .into_iter()
+                .filter(|vertex| mask_of(vertex) != Mask::Spark as u32 as f32)
+                .collect();
+            assert!(!drawn.is_empty(), "a stab at {gap} m draws");
+            for vertex in drawn {
+                let off = (0..3)
+                    .map(|axis| (vertex[axis] - chest[axis]).powi(2))
+                    .sum::<f32>()
+                    .sqrt()
+                    + vertex[3].hypot(vertex[4]);
+                assert!(
+                    off <= 0.6,
+                    "a stab at {gap} m ({hit:?}) draws {off:.2} m from the chest: {vertex:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_swing_s_smear_faces_the_eye_about_its_path_without_a_crack() {
+    let timing = Timing {
+        windup_ms: 150.0,
+        hold_ms: 300.0,
+        fade_ms: 200.0,
+        impact_ms: 450.0,
+        ..Timing::default()
+    };
+    let mut play = VfxPlay::default();
+    let mut swing = shot(
+        3,
+        weapon(Form::Slash, timing, None, Impact::Cut),
+        Some(true),
+    );
+    swing.aims[0].place = place(1.5, 0.0);
+    if let Some((_, actor)) = &mut swing.actor {
+        actor.hand = Some([0.55, 1.15, 0.25]);
+    }
+    play.add(&swing);
+    // The blow meets its target `BLOW_AT_MS` after its actor is ready (1000 ms).
+    let frame = play.build(1000.0 + BLOW_AT_MS, 1000.0 + BLOW_AT_MS - FRAME_MS);
+    let smear: Vec<VfxVertex> = frame
+        .quads
+        .into_iter()
+        .filter(|vertex| mask_of(vertex) == Mask::Swing as u32 as f32)
+        .collect();
+    assert!(smear.len() >= 6 * 4, "the smear is drawn at its contact");
+    // A low cinematic eye, off to one side.
+    let eye = [-2.5, 1.0, -3.5];
+    let unit = |v: [f32; 3]| {
+        let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        v.map(|value| value / length)
+    };
+    let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let cross = |a: [f32; 3], b: [f32; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    // Where `vfx.wgsl`'s `vs_piece` puts a beam's corner: across its axis, square to the eye.
+    let placed = |vertex: &VfxVertex| {
+        let at = [vertex[0], vertex[1], vertex[2]];
+        let side = unit(cross(
+            unit([vertex[5], vertex[6], vertex[7]]),
+            unit(sub(eye, at)),
+        ));
+        std::array::from_fn::<f32, 3, _>(|axis| at[axis] + side[axis] * vertex[3])
+    };
+    for (index, quad) in smear.chunks(6).enumerate() {
+        let (a, b, c) = (placed(&quad[0]), placed(&quad[1]), placed(&quad[2]));
+        let normal = unit(cross(sub(b, a), sub(c, a)));
+        let middle = std::array::from_fn(|axis| (a[axis] + b[axis] + c[axis]) / 3.0);
+        let to_eye = unit(sub(eye, middle));
+        let path = unit(sub(
+            [quad[1][0], quad[1][1], quad[1][2]],
+            [quad[0][0], quad[0][1], quad[0][2]],
+        ));
+        // The best a strip along `path` can face the eye: all of it where the path crosses the
+        // view, less where the path runs toward the eye and a bend twists the stretch.
+        let best = (1.0 - dot(path, to_eye).powi(2)).sqrt();
+        let facing = dot(normal, to_eye).abs();
+        let least = if best >= 0.8 { 0.95 } else { 0.55 };
+        assert!(
+            facing >= least * best,
+            "stretch {index} faces the eye {facing:.3} of a possible {best:.3}"
+        );
+    }
+    let stretches: Vec<&[VfxVertex]> = smear.chunks(6).collect();
+    for pair in stretches.windows(2) {
+        // A stretch's near edge (its first and last corners) is the one before's far edge.
+        assert_eq!(pair[1][0], pair[0][1], "the smear bends without a crack");
+        assert_eq!(pair[1][5], pair[0][2], "the smear bends without a crack");
+    }
+}
+
+#[test]
+fn a_miss_strikes_no_sparks_and_a_hit_does() {
+    let spark = Mask::Spark as u32 as f32;
+    let blow = Timing {
+        windup_ms: 150.0,
+        hold_ms: 300.0,
+        fade_ms: 200.0,
+        impact_ms: 450.0,
+        ..Timing::default()
+    };
+    for (look, gap) in [
+        (
+            weapon(
+                Form::Missile,
+                missile(),
+                Some(Model::Arrow),
+                Impact::Puncture,
+            ),
+            6.0,
+        ),
+        (weapon(Form::Slash, blow, None, Impact::Cut), 1.5),
+        (weapon(Form::Thrust, thrust(), None, Impact::Puncture), 1.5),
+    ] {
+        for hit in [false, true] {
+            let mut play = VfxPlay::default();
+            let mut attack = shot(4, look.clone(), Some(hit));
+            attack.aims[0].place = place(gap, 0.0);
+            play.add(&attack);
+            let sparks = every_vertex(&mut play, 1000.0)
+                .iter()
+                .filter(|vertex| mask_of(vertex) == spark)
+                .count();
+            assert_eq!(
+                sparks > 0,
+                hit,
+                "{} (hit {hit}) strikes {sparks} spark vertices",
+                look.recipe
+            );
+        }
+    }
+}
+
+#[test]
+fn steel_reads_a_cold_silver_white_never_green() {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets/battle/vfx/manifest.json");
+    let text = std::fs::read_to_string(path).expect("the effect manifest");
+    let manifest: VfxManifest = serde_json::from_str(&text).expect("the effect manifest reads");
+    let steel = &manifest.families["steel"];
+    for [red, green, blue] in [steel.core, steel.edge] {
+        // Green never leads (a cool light over the grass reads mint), blue a touch over the rest
+        // (cold), and nearly grey (silver, not a blue laser).
+        assert!(green <= red && green <= blue, "{steel:?}");
+        assert!(blue >= red && blue <= red * 1.2, "{steel:?}");
+    }
+    assert!(
+        steel.core.iter().all(|channel| *channel > 1.5),
+        "its glint is over white, so the tone map keeps it"
+    );
 }

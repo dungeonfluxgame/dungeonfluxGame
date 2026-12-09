@@ -155,8 +155,7 @@ features.define("remarkable_athlete", {
 features.define("survivor", {
     name = "Survivor", page = 49,
     turn_start = function(view, _, rules_ctx)
-        local hp = view.health.hp
-        if hp >= 1 and hp <= view.health.max // 2 and not view.conditions.dead then
+        if state.bloodied(view) and not view.conditions.dead then
             local amount = 5 + util.modifier(view.stats.abilities.con)
             damage.heal(rules_ctx, view, amount, view.id, { reason = "heroic_rally" })
         end

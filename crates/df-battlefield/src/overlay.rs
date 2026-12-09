@@ -1,48 +1,58 @@
-//! The rules grid and the combatant tokens, drawn over the splats: golden glowing lines around each
-//! open square on its own floor surface (draped over slopes and rubble; `grid_glow` times their
-//! ripple in and out, the shader their waves), the height marks (dark ticks
-//! across the walls between squares, amber climb edges and red drop edges, shown or hidden
-//! together), and the combatants' figures
+//! The rules grid and the combatant tokens, drawn over the splats: the grid as a quiet hint (the
+//! phones carry the exact board): hairline gold crosses at the intersections of straight sides
+//! laid on the floor, gathering light round the acting figure (`grid_glow::grid_edges` lays them,
+//! `GridGlow` times their ripple, focus and highlights, `grid.wgsl` draws them; the full lines are
+//! a dev toggle), the height marks (dark ticks across the walls between squares,
+//! amber climb edges and red drop edges, shown or hidden together), the smoke under each figure
+//! (`bases`, `bases.wgsl`), and the combatants' figures
 //! (`figures`). They are depth tested against the splats' depth (alpha-clipped, without the
 //! cutaway's splats), so a wall in front hides them; each grid vertex is drawn `TOWARD_EYE_M`
 //! nearer the camera so the floor's own splats never do, and each figure vertex
 //! `FIGURE_TOWARD_EYE_M`. Figures write depth, so they hide one another and their own far side.
 //! The effects (`effects`: lines of fire, areas, the inspected square) are drawn last, like the
 //! grid. The figures are drawn before the motion blur (`motion_blur`) and write their own motion
-//! since the last frame to its velocity buffer; the grid, marks and effects are drawn after it,
-//! so they stay sharp.
-use countersplat_render::camera::Mat4;
+//! since the last frame to its velocity buffer; the bases, grid, marks and effects are drawn after
+//! it, so they stay sharp.
 use wgpu::util::DeviceExt;
 
+use countersplat_render::camera::Mat4;
+
+use crate::bases::{BaseInstance, BaseLooks, FigureBase};
 use crate::camera::CameraFrame;
 use crate::effects::strip;
 use crate::figures::Vertex;
-use crate::grid_glow::BAND_M;
+use crate::grid_glow::{
+    BAND_M, CLIMB_COLOUR, DROP_COLOUR, GridEdge, HEIGHT_MARKS_AT_START, LINE_LIFT_M, WALL_COLOUR,
+    grid_edges,
+};
 use crate::motion_blur::VELOCITY_FORMAT;
-use crate::wire::{DRAPE_POINTS, GridView};
+use crate::wire::GridView;
 
-/// Lines sit this far above the floor, in metres.
-const GRID_LIFT_M: f32 = 0.15;
 /// How far towards the camera each grid vertex is drawn, in metres: more than the floor scan's
 /// thickness, less than anything that should stand in front of the grid.
 const TOWARD_EYE_M: f32 = 0.25;
 /// The same for figures: enough to keep their bases out of the floor scan, little enough that a
 /// wall beside a figure still hides it.
 const FIGURE_TOWARD_EYE_M: f32 = 0.08;
-/// Half the width of a grid line's glow quad, in metres; the line itself is a fraction of it.
-const GRID_HALF_WIDTH_M: f32 = 0.2;
-const WALL_COLOUR: [f32; 4] = [0.04, 0.04, 0.06, 0.95];
-const CLIMB_COLOUR: [f32; 4] = [1.0, 0.68, 0.1, 0.95];
-const DROP_COLOUR: [f32; 4] = [1.0, 0.16, 0.12, 0.95];
+/// Half the width of a grid line's ribbon on the floor, in metres: room for the hairline (at most
+/// 1.5 cm, `grid.wgsl`) and its faint soft edge at any distance the camera films from.
+const RIBBON_HALF_WIDTH_M: f32 = 0.04;
+/// How tall the curtain quad standing on each grid line is, in metres: the full lines' glow;
+/// the marks' glow fades out within its lowest 3.5 cm (`grid.wgsl`).
+const CURTAIN_HEIGHT_M: f32 = 0.09;
 /// A wall tick's length as a share of a square, and its width in metres.
 const WALL_TICK_SHARE: f32 = 0.5;
-const WALL_TICK_WIDTH_M: f32 = 0.1;
+const WALL_TICK_WIDTH_M: f32 = 0.04;
 /// A climb or drop edge's width in metres.
-const EDGE_WIDTH_M: f32 = 0.08;
-/// Floors closer than this are one step; up to `CLIMB_M` apart the higher edge is a climb, and
-/// beyond it a drop. Display only: what a height change costs is the rules' (`data/movement.lua`).
-const STEP_M: f32 = 0.3;
+const EDGE_WIDTH_M: f32 = 0.04;
+/// Floors more than a step (`grid_glow::STEP_M`) and up to this far apart make the higher edge a
+/// climb, and beyond it a drop. Display only: what a height change costs is the rules'
+/// (`data/movement.lua`).
 const CLIMB_M: f32 = 1.5;
+/// Bytes in one base instance (`bases::BaseInstance`).
+const BASE_BYTES: usize = std::mem::size_of::<BaseInstance>();
+/// Room for this many bases before the instance buffer grows.
+const BASES_AT_FIRST: usize = 32;
 
 const SHADER: &str = "
 struct Camera {
@@ -106,70 +116,8 @@ struct FigureColour {
 }
 ";
 
-/// The grid lines' shader. Each vertex is a point on a line's floor surface and which side of
-/// the line it lies on (-1 to 1 across the glow quad); the rest is worked out per pixel from the
-/// floor position, the time and the ripple (`grid_glow`), so nothing is rebuilt per frame.
-const GRID_SHADER: &str = "
-struct Camera {
-    view_projection: mat4x4<f32>,
-    eye: vec4f,
-    previous: mat4x4<f32>,
-    size: vec4f,
-};
-// time (s), ripple progress, fade, ripple reach (m) / centre x, centre z, front width (m),
-// quad half width (m)
-struct Glow {
-    a: vec4f,
-    b: vec4f,
-};
-@group(0) @binding(0) var<uniform> camera: Camera;
-@group(1) @binding(0) var<uniform> glow: Glow;
-struct GridOut {
-    @builtin(position) position: vec4f,
-    @location(0) across: f32,
-    @location(1) floor: vec2f,
-};
-@vertex fn vs_grid(@location(0) position: vec3f, @location(1) across: f32) -> GridOut {
-    var out: GridOut;
-    let nearer = position + normalize(camera.eye.xyz - position) * camera.eye.w;
-    out.position = camera.view_projection * vec4f(nearer, 1.0);
-    out.across = across;
-    out.floor = position.xz;
-    return out;
-}
-@fragment fn fs_grid(input: GridOut) -> @location(0) vec4f {
-    let time = glow.a.x;
-    let progress = glow.a.y;
-    let distance_m = distance(input.floor, glow.b.xy);
-    // The ripple: a line shows once the front has passed it, and flares as it does.
-    let band = glow.b.z;
-    let passed = progress * (glow.a.w + band) - distance_m;
-    let shown = smoothstep(0.0, band, passed);
-    let flare = exp(-pow((passed - band * 0.35) / (band * 0.3), 2.0))
-        * smoothstep(0.0, 0.05, progress) * (1.0 - smoothstep(0.8, 1.0, progress));
-    // Two slow waves cross the floor: one travels out from the centre, one drifts diagonally.
-    let wave_out = 0.5 + 0.5 * sin(distance_m * 1.1 - time * 0.9
-        + sin(input.floor.x * 0.7 + time * 0.35) * 0.8);
-    let wave_drift = 0.5 + 0.5 * sin(input.floor.x * 0.45 + input.floor.y * 0.3 - time * 0.5);
-    let wave = 0.55 * wave_out + 0.45 * wave_drift;
-    let shimmer = 0.6 + 0.4 * wave;
-    // The line is thin and bright; the glow falls off softly to either side. The line breathes
-    // a centimetre or so wider with the wave.
-    let across_m = abs(input.across) * glow.b.w;
-    let core_half = 0.03 * (1.0 + 0.3 * (wave - 0.5));
-    let core = 1.0 - smoothstep(core_half * 0.4, core_half, across_m);
-    let halo = exp(-pow(across_m / 0.085, 2.0));
-    let edge = 1.0 - smoothstep(0.7, 1.0, abs(input.across));
-    let body = (core * 0.62 + halo * 0.26) * shimmer + flare * (core * 0.5 + halo * 0.45);
-    let alpha = clamp(body * shown * glow.a.z * edge, 0.0, 1.0);
-    let gold = mix(vec3f(1.0, 0.7, 0.29), vec3f(1.0, 0.89, 0.6), core);
-    let hot = mix(gold, vec3f(1.0, 0.95, 0.8), clamp(flare, 0.0, 1.0) * 0.6);
-    return vec4f(hot, alpha);
-}
-";
-
-/// The glow uniform: two vec4s (`GridGlow::uniform` and the quad's half width).
-const GLOW_BYTES: u64 = 32;
+/// The glow uniform: four vec4s (`GridGlow::uniform`, the ribbon's half width and the style).
+const GLOW_BYTES: u64 = 64;
 
 /// The camera uniform: the view-projection matrix, the eye and how far toward it vertices are
 /// drawn, the last frame's view-projection and the view's size.
@@ -185,8 +133,18 @@ pub struct Overlay {
     uniform: wgpu::Buffer,
     figure_bind_group: wgpu::BindGroup,
     figure_uniform: wgpu::Buffer,
-    /// The grid's glow quads: a point and its side of the line.
+    /// The grid lines' ribbons and curtains: a point, then its place on the line
+    /// (`line_quads`).
     line_vertices: Option<(wgpu::Buffer, u32)>,
+    /// The smoke under each figure: its pipeline, instance buffer and room, the instances drawn
+    /// and their transitions.
+    bases: wgpu::RenderPipeline,
+    base_instances: wgpu::Buffer,
+    base_room: usize,
+    base_count: u32,
+    base_looks: BaseLooks,
+    base_scratch: Vec<BaseInstance>,
+    base_bytes: Vec<u8>,
     mark_vertices: Option<(wgpu::Buffer, u32)>,
     figure_vertices: Option<(wgpu::Buffer, u32)>,
     /// Each figure vertex's position on the last frame.
@@ -194,6 +152,8 @@ pub struct Overlay {
     figures: wgpu::RenderPipeline,
     effect_vertices: Option<(wgpu::Buffer, u32)>,
     marks_shown: bool,
+    /// Whether the grid draws every side whole (the dev toggle) rather than the quiet marks.
+    full_lines: bool,
 }
 
 impl Overlay {
@@ -346,7 +306,7 @@ impl Overlay {
         });
         let grid_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("battlefield grid shader"),
-            source: wgpu::ShaderSource::Wgsl(GRID_SHADER.into()),
+            source: wgpu::ShaderSource::Wgsl(include_str!("grid.wgsl").into()),
         });
         let grid_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("battlefield grid pipeline"),
@@ -360,9 +320,14 @@ impl Overlay {
                 shader_location: 0,
             },
             wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32,
+                format: wgpu::VertexFormat::Float32x3,
                 offset: 12,
                 shader_location: 1,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x2,
+                offset: 24,
+                shader_location: 2,
             },
         ];
         let grid = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -373,7 +338,7 @@ impl Overlay {
                 entry_point: Some("vs_grid"),
                 compilation_options: Default::default(),
                 buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: 16,
+                    array_stride: 32,
                     step_mode: wgpu::VertexStepMode::Vertex,
                     attributes: &grid_attributes,
                 })],
@@ -384,7 +349,7 @@ impl Overlay {
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    blend: Some(ADDITIVE),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
@@ -401,6 +366,13 @@ impl Overlay {
             cache: None,
         });
         Self {
+            bases: base_pipeline(device, format, &pipeline_layout),
+            base_instances: base_buffer(device, BASES_AT_FIRST),
+            base_room: BASES_AT_FIRST,
+            base_count: 0,
+            base_looks: BaseLooks::default(),
+            base_scratch: Vec::new(),
+            base_bytes: Vec::new(),
             grid,
             glow_uniform,
             glow_bind_group,
@@ -415,7 +387,8 @@ impl Overlay {
             figure_vertices: None,
             figure_previous: None,
             effect_vertices: None,
-            marks_shown: true,
+            marks_shown: HEIGHT_MARKS_AT_START,
+            full_lines: false,
         }
     }
 
@@ -428,87 +401,29 @@ impl Overlay {
         self.marks_shown = shown;
     }
 
-    /// Replaces the grid lines and height marks with `grid`'s. Each square's outline follows
-    /// its floor surface (`GridView::surface_m`) through its drape points, so the grid lies on
-    /// slopes and rubble; a climb or drop edge follows the higher square's side.
+    /// Whether the grid draws every side whole rather than the quiet intersection marks.
+    pub fn full_lines(&self) -> bool {
+        self.full_lines
+    }
+
+    pub fn set_full_lines(&mut self, full: bool) {
+        self.full_lines = full;
+    }
+
+    /// Replaces the grid lines and height marks with `grid`'s: each line straight along its
+    /// square's side (`grid_edges`), a climb or drop edge along the higher square's line.
     pub fn set_grid(&mut self, device: &wgpu::Device, grid: &GridView) {
-        let last = DRAPE_POINTS - 1;
-        // Drape point (`x`, `z`) of square (`col`, `row`), lifted off its surface.
-        let point = |col: u16, row: u16, x: u16, z: u16, surface: f32| {
-            [
-                grid.origin_m[0]
-                    + (f32::from(col) + f32::from(x) / f32::from(last)) * grid.square_m,
-                surface + GRID_LIFT_M,
-                grid.origin_m[2]
-                    + (f32::from(row) + f32::from(z) / f32::from(last)) * grid.square_m,
-            ]
-        };
-        // The drape points along each side of a square, corner to corner: north, east, south,
-        // west, as (x, z).
-        let side = |side: usize, step: u16| match side {
-            0 => (step, 0),
-            1 => (last, step),
-            2 => (last - step, last),
-            _ => (0, last - step),
-        };
-        let mut lines: Vec<[f32; 4]> = Vec::new();
+        let mut lines: Vec<LineVertex> = Vec::new();
         let mut marks: Vec<Vertex> = Vec::new();
-        for row in 0..grid.rows {
-            for col in 0..grid.cols {
-                let Some(floor) = grid.height_m(col, row) else {
-                    continue;
+        for edge in grid_edges(grid) {
+            line_quads(&mut lines, &edge);
+            if let Some(drop_m) = edge.drop_m {
+                let colour = if drop_m <= CLIMB_M {
+                    CLIMB_COLOUR
+                } else {
+                    DROP_COLOUR
                 };
-                let along = |which: usize, step: u16| {
-                    let (x, z) = side(which, step);
-                    let surface = grid.surface_m(col, row, x, z).unwrap_or(floor);
-                    point(col, row, x, z, surface)
-                };
-                // Each open square outlines itself on its own surface; a side it shares with a
-                // neighbour at the same height is drawn once, by the neighbour to its north or
-                // west, so the glow does not double up.
-                for which in 0..4 {
-                    let shared = match which {
-                        1 => grid.height_m(col + 1, row),
-                        2 => grid.height_m(col, row + 1),
-                        _ => None,
-                    };
-                    if shared.is_some_and(|there| (there - floor).abs() <= STEP_M) {
-                        continue;
-                    }
-                    for step in 0..last {
-                        glow_strip(&mut lines, along(which, step), along(which, step + 1));
-                    }
-                }
-                // The edge toward the east and south neighbours, marked along the higher floor's
-                // side of it.
-                for (next, mine, theirs) in [((col + 1, row), 1, 3), ((col, row + 1), 2, 0)] {
-                    let Some(there) = grid.height_m(next.0, next.1) else {
-                        continue;
-                    };
-                    let rise = (there - floor).abs();
-                    if rise <= STEP_M {
-                        continue;
-                    }
-                    let colour = if rise <= CLIMB_M {
-                        CLIMB_COLOUR
-                    } else {
-                        DROP_COLOUR
-                    };
-                    for step in 0..last {
-                        let (from, to) = if there > floor {
-                            // The neighbour's side runs the other way round its square.
-                            let neighbour = |step: u16| {
-                                let (x, z) = side(theirs, last - step);
-                                let surface = grid.surface_m(next.0, next.1, x, z).unwrap_or(there);
-                                point(next.0, next.1, x, z, surface)
-                            };
-                            (neighbour(step), neighbour(step + 1))
-                        } else {
-                            (along(mine, step), along(mine, step + 1))
-                        };
-                        strip(&mut marks, from, to, EDGE_WIDTH_M, colour);
-                    }
-                }
+                strip(&mut marks, edge.ends[0], edge.ends[1], EDGE_WIDTH_M, colour);
             }
         }
         for &[col, row, to_col, to_row] in &grid.walls {
@@ -518,7 +433,7 @@ impl Overlay {
             );
             let middle = [
                 (from[0] + to[0]) * 0.5,
-                from[1].max(to[1]) + GRID_LIFT_M,
+                from[1].max(to[1]) + LINE_LIFT_M,
                 (from[2] + to[2]) * 0.5,
             ];
             // Across the line between the centres.
@@ -540,10 +455,11 @@ impl Overlay {
 
     /// Gives the grid lines this frame's ripple, fade and time (`GridGlow::uniform`), before
     /// `draw_marks`.
-    pub fn set_glow(&self, queue: &wgpu::Queue, glow: [f32; 8]) {
+    pub fn set_glow(&self, queue: &wgpu::Queue, glow: [f32; 16]) {
         let mut numbers = glow;
         numbers[6] = BAND_M;
-        numbers[7] = GRID_HALF_WIDTH_M;
+        numbers[7] = RIBBON_HALF_WIDTH_M;
+        numbers[11] = if self.full_lines { 1.0 } else { 0.0 };
         let bytes: Vec<u8> = numbers
             .iter()
             .flat_map(|value| value.to_le_bytes())
@@ -582,6 +498,34 @@ impl Overlay {
                 usage: wgpu::BufferUsages::VERTEX,
             })
         });
+    }
+
+    /// Sets the smoke under each of `figures` at `now_ms` (`BaseLooks::instances`), on squares
+    /// `square_m` wide; called every frame, since the smoke moves.
+    pub fn set_bases(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        figures: &[FigureBase<'_>],
+        square_m: f32,
+        now_ms: f64,
+    ) {
+        self.base_looks
+            .instances(figures, square_m, now_ms, &mut self.base_scratch);
+        if self.base_scratch.len() > self.base_room {
+            self.base_room = self.base_scratch.len().next_power_of_two();
+            self.base_instances = base_buffer(device, self.base_room);
+        }
+        self.base_bytes.clear();
+        self.base_bytes.extend(
+            self.base_scratch
+                .iter()
+                .flatten()
+                .flat_map(|value| value.to_le_bytes()),
+        );
+        queue.write_buffer(&self.base_instances, 0, &self.base_bytes);
+        // A battle has at most some tens of combatants.
+        self.base_count = self.base_scratch.len() as u32;
     }
 
     /// Replaces the lines of fire, areas and inspect outline with `triangles` (`Effects::build`'s).
@@ -659,8 +603,8 @@ impl Overlay {
         }
     }
 
-    /// Draws the grid, marks and effects over `color` (loaded, not cleared), tested against
-    /// `depth`.
+    /// Draws the bases, grid, marks and effects over `color` (loaded, not cleared), tested
+    /// against `depth`.
     pub fn draw_marks(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -689,6 +633,11 @@ impl Overlay {
             &None
         };
         pass.set_bind_group(0, &self.bind_group, &[]);
+        if self.base_count > 0 {
+            pass.set_pipeline(&self.bases);
+            pass.set_vertex_buffer(0, self.base_instances.slice(..));
+            pass.draw(0..BASE_VERTICES, 0..self.base_count);
+        }
         if let Some((buffer, count)) = &self.line_vertices {
             pass.set_bind_group(1, &self.glow_bind_group, &[]);
             pass.set_pipeline(&self.grid);
@@ -715,35 +664,157 @@ fn depth_attachment(depth: &wgpu::TextureView) -> wgpu::RenderPassDepthStencilAt
     }
 }
 
-/// The two triangles of a grid line from `from` to `to`, each corner with its side of the line.
-fn glow_strip(out: &mut Vec<[f32; 4]>, from: [f32; 3], to: [f32; 3]) {
+/// A grid line's vertex: a point, then its place on the line (across the ribbon -1 to 1, up the
+/// curtain in metres, and 1 on the curtain), then how far along the line it is and the line's
+/// length, in metres, as `grid.wgsl` reads it.
+type LineVertex = [f32; 8];
+
+/// The blend that adds light: the grid lines glow over whatever is under them.
+const ADDITIVE: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::SrcAlpha,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Add,
+    },
+    alpha: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::Zero,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Add,
+    },
+};
+
+/// Vertices a base draws: the pool on the floor, then the wisp (`bases.wgsl`).
+const BASE_VERTICES: u32 = 12;
+
+/// `edge`'s two quads: its ribbon lying on the floor and its curtain standing on it.
+fn line_quads(out: &mut Vec<LineVertex>, edge: &GridEdge) {
+    let [from, to] = edge.ends;
     let (along_x, along_z) = (to[0] - from[0], to[2] - from[2]);
     let length = along_x.hypot(along_z).max(f32::EPSILON);
     let (side_x, side_z) = (
-        -along_z / length * GRID_HALF_WIDTH_M,
-        along_x / length * GRID_HALF_WIDTH_M,
+        -along_z / length * RIBBON_HALF_WIDTH_M,
+        along_x / length * RIBBON_HALF_WIDTH_M,
     );
-    let corner = |base: [f32; 3], side: f32| {
+    let ends = [(from, 0.0), (to, length)];
+    let flat = |(base, along): ([f32; 3], f32), side: f32| {
         [
             base[0] + side_x * side,
             base[1],
             base[2] + side_z * side,
             side,
+            0.0,
+            0.0,
+            along,
+            length,
         ]
     };
     let (a, b, c, d) = (
-        corner(from, -1.0),
-        corner(from, 1.0),
-        corner(to, 1.0),
-        corner(to, -1.0),
+        flat(ends[0], -1.0),
+        flat(ends[0], 1.0),
+        flat(ends[1], 1.0),
+        flat(ends[1], -1.0),
     );
     out.extend([a, b, c, a, c, d]);
+    let upright = |(base, along): ([f32; 3], f32), rise_m: f32| {
+        [
+            base[0],
+            base[1] + rise_m,
+            base[2],
+            0.0,
+            rise_m,
+            1.0,
+            along,
+            length,
+        ]
+    };
+    let (a, b, c, d) = (
+        upright(ends[0], 0.0),
+        upright(ends[1], 0.0),
+        upright(ends[1], CURTAIN_HEIGHT_M),
+        upright(ends[0], CURTAIN_HEIGHT_M),
+    );
+    out.extend([a, b, c, a, c, d]);
+}
+
+/// The bases' pipeline: one instance a figure, alpha blended so the floor shows through, depth
+/// tested without writing.
+fn base_pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    layout: &wgpu::PipelineLayout,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("battlefield bases shader"),
+        source: wgpu::ShaderSource::Wgsl(include_str!("bases.wgsl").into()),
+    });
+    let attributes = [
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x4,
+            offset: 0,
+            shader_location: 0,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x4,
+            offset: 16,
+            shader_location: 1,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x3,
+            offset: 32,
+            shader_location: 2,
+        },
+    ];
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("battlefield bases"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_base"),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: BASE_BYTES as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &attributes,
+            })],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_base"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: countersplat_render::DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// An instance buffer with room for `room` bases.
+fn base_buffer(device: &wgpu::Device, room: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("battlefield bases"),
+        size: (room * BASE_BYTES) as u64,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
 }
 
 fn upload_glow(
     device: &wgpu::Device,
     label: &str,
-    vertices: &[[f32; 4]],
+    vertices: &[LineVertex],
 ) -> Option<(wgpu::Buffer, u32)> {
     if vertices.is_empty() {
         return None;

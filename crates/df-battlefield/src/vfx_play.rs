@@ -9,9 +9,9 @@ use std::collections::BTreeMap;
 
 use crate::figures::Vertex;
 use crate::projectiles::{Flight, add_missile, distance, miss_point, spin_at};
-use crate::vfx::{Form, Look, Model, Timing};
+use crate::vfx::{Form, Impact, Look, Model, Timing};
 use crate::vfx_shapes::{
-    Mask, Paint, VfxVertex, beam, billboard, column, cube, decal, fan, ring, upright, wall,
+    Mask, Paint, VfxVertex, beam, billboard, column, cube, decal, fan, ribbon, ring, upright, wall,
 };
 use crate::wire::{AreaView, GridView, VfxLogEntry, VfxPhase};
 
@@ -22,10 +22,13 @@ const DART_STAGGER_MS: f64 = 90.0;
 /// How long a hit target flashes, in milliseconds.
 pub const FLASH_MS: f64 = 220.0;
 /// When a blow lands, as a share of the lunge (`motion::LUNGE_MS`): as the lunge reaches out.
-const BLOW_AT_MS: f64 = 160.0;
-/// A physical missile's streak: how far back along its flight it reaches, and how wide it is.
+pub const BLOW_AT_MS: f64 = 160.0;
+/// A physical missile's streak: how far back along its flight it reaches (a share of it, at
+/// most `MISSILE_STREAK_MOST_M`), how wide it is each side, and how strongly it shows.
 const MISSILE_STREAK_SHARE: f32 = 0.2;
-const MISSILE_STREAK_M: f32 = 0.05;
+const MISSILE_STREAK_MOST_M: f32 = 1.2;
+const MISSILE_STREAK_M: f32 = 0.022;
+const MISSILE_STREAK_STRENGTH: f32 = 0.6;
 /// How long a part takes to fade in, in milliseconds.
 const FADE_IN_MS: f64 = 90.0;
 /// Area pieces lie this far above the floor, in metres.
@@ -48,18 +51,85 @@ const SQUARE_INSET_M: f32 = 0.05;
 const SQUARE_STRENGTH: f32 = 0.55;
 /// Feet in a square, as the rules count distance.
 const FEET_PER_SQUARE: f32 = 5.0;
+/// Between a chain's leap reaching one target and leaving it for the next, in milliseconds.
+const CHAIN_HOP_MS: f64 = 120.0;
+/// A swing's arc: how far round the attacker's shoulder it sweeps (radians) and where along it
+/// the blow meets its target (a share of it); the rest is its follow-through.
+const SWING_ARC_RAD: f32 = 2.0;
+const SWING_CONTACT_SHARE: f32 = 0.7;
+/// A swing's smear, in milliseconds: its head starts round the arc this long before the contact
+/// and reaches the end of its follow-through this long after it; its tail runs this far behind
+/// its head (so the smear shrinks to nothing once the head stops), and it dissolves over this
+/// long from the middle of its follow-through.
+const SMEAR_LEAD_MS: f64 = 100.0;
+const SMEAR_FOLLOW_MS: f64 = 80.0;
+const SMEAR_TAIL_MS: f64 = 70.0;
+const SMEAR_DISSOLVE_MS: f64 = 110.0;
+/// How wide a smear is each side at its head (its mask tapers it to its tail), and how many
+/// points it is drawn through.
+const SMEAR_HALF_WIDTH_M: f32 = 0.15;
+const SMEAR_POINTS: usize = 12;
+/// A whiff (a miss) shows this much of a hit's smear, and strikes nothing.
+const WHIFF_STRENGTH: f32 = 0.5;
+/// A swing turns about the attacker's shoulder, this far over its chest; the smear runs this far
+/// past its weapon hand (the blade's middle), round a reach of at least `SWING_LEAST_REACH_M`.
+const SHOULDER_M: f32 = 0.2;
+const BLADE_M: f32 = 0.35;
+const SWING_LEAST_REACH_M: f32 = 0.5;
+/// How far a slash's arc tilts off the level, so it cuts from high on one side to low on the
+/// other (radians).
+const SLASH_TILT_RAD: f32 = 0.55;
+/// A stab: its point drives this far in over this long before the contact, stops just short of
+/// the chest, and its streak runs out behind it over `STAB_TAIL_MS`; a whiff slides past this far
+/// aside. Every piece stays within 0.6 m of the chest whatever the gap to the attacker.
+const STAB_M: f32 = 0.38;
+const STAB_LEAD_MS: f64 = 70.0;
+const STAB_TAIL_MS: f64 = 60.0;
+const STAB_SHORT_M: f32 = 0.1;
+const STAB_ASIDE_M: f32 = 0.2;
+const STAB_HALF_WIDTH_M: f32 = 0.02;
+/// The glint where a stab's point arrives: its size each way and how long it lasts.
+const GLINT_M: f32 = 0.07;
+const GLINT_MS: f64 = 140.0;
+/// A claw rakes three streaks this far apart, each this long, over its lead.
+const CLAW_GAP_M: f32 = 0.1;
+const CLAW_M: f32 = 0.55;
+const CLAW_HALF_WIDTH_M: f32 = 0.04;
+/// A struck hit's flash: its size each way at its height and how long it lasts.
+const STRIKE_FLASH_M: f32 = 0.22;
+const STRIKE_FLASH_MS: f64 = 110.0;
+/// A struck hit's sparks: how long each flies, how long its streak is behind it (seconds), how
+/// wide each side, and how fast they leave (metres a second, slowest to fastest).
+const SPARK_S: f32 = 0.24;
+const SPARK_STREAK_S: f32 = 0.045;
+const SPARK_HALF_WIDTH_M: f32 = 0.012;
+const SPARK_SPEED_MPS: [f32; 2] = [2.4, 4.2];
+const GRAVITY_MPS2: f32 = 9.8;
+/// A blow at a target farther than this (metres, level) is struck from beyond reach, and comes
+/// down this far before its target.
+const BLOW_REACH_M: f32 = 3.2;
+const FAR_BLOW_STEP_M: f32 = 0.8;
+/// A rider's flare starts this long after its strike, in milliseconds.
+const RIDER_AFTER_MS: f64 = 40.0;
+/// How high a breath leaves its source, in metres above its floor.
+const BREATH_HEIGHT_M: f32 = 1.0;
 
 /// Where a creature stood for an effect.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Place {
     /// The middle of its space on the floor.
     pub base: [f32; 3],
     pub eye: [f32; 3],
     pub height_m: f32,
+    /// Where its effect leaves it, when its model shows it (`ModelStage::release_point`): its
+    /// hands at a cast's release, its weapon hand as its blow lands.
+    pub hand: Option<[f32; 3]>,
+    /// Its posed chest, when its model shows it (`ModelStage::anchors`): where blows land.
+    pub chest: Option<[f32; 3]>,
 }
 
 /// One creature an effect is aimed at.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Aim {
     pub id: String,
     pub place: Place,
@@ -71,7 +141,7 @@ pub struct Aim {
 
 /// What reached a creature or the field, and when, for the camera's feel and the floating
 /// numbers (`beats`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Landing {
     pub seq: u64,
     pub kind: LandingKind,
@@ -88,7 +158,7 @@ pub struct Landing {
 }
 
 /// How something landed.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LandingKind {
     /// A missile, beam or blow (or an area's touch) reaching its target.
     Strike,
@@ -99,7 +169,7 @@ pub enum LandingKind {
 }
 
 /// One cue to play, laid out by the page.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Staged {
     pub seq: u64,
     pub look: Look,
@@ -115,10 +185,12 @@ pub struct Staged {
     pub to: Option<[f32; 3]>,
     /// When its actor is ready (done walking), on the page's clock.
     pub ready_ms: f64,
+    /// The family index of the look's rider (`Look::rider`), flared over each hit.
+    pub rider: Option<u32>,
 }
 
 /// An area laid out on the floor.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StagedArea {
     pub view: AreaView,
     /// The point of origin: its square's centre on the floor, raised by its height.
@@ -180,7 +252,7 @@ impl StagedArea {
 }
 
 /// What a part draws.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Piece {
     /// A missile, bolt, dart or glob on its flight; a beam reaching along it.
     Travel {
@@ -188,24 +260,39 @@ enum Piece {
         form: Form,
         model: Option<Model>,
     },
-    /// A held beam from its source to where it landed.
-    Held { from: [f32; 3], to: [f32; 3] },
-    /// A strike where something landed; `missed` strikes the floor.
-    Impact { at: [f32; 3], missed: bool },
+    /// A held beam (or a chain's leap) from its source to where it landed.
+    Held {
+        from: [f32; 3],
+        to: [f32; 3],
+        form: Form,
+    },
+    /// A strike where something landed, as `impact` strikes; `missed` strikes the floor.
+    Impact {
+        at: [f32; 3],
+        missed: bool,
+        impact: Impact,
+    },
     /// An area's shape over its squares, `toward` its middle from its caster or origin.
     Area {
         area: StagedArea,
         form: Form,
         toward: Option<[f32; 2]>,
     },
-    /// A blow's arc before its attacker.
-    Blow { at: [f32; 3], heading: f32 },
+    /// A melee blow of `form` swung by an attacker whose body is at `from`: its weapon hand
+    /// reaches `at` as the blow meets its target's chest `to`, at `contact_ms`.
+    Blow {
+        from: [f32; 3],
+        at: [f32; 3],
+        to: [f32; 3],
+        form: Form,
+        contact_ms: f64,
+    },
     /// A form on a creature (glow, pillar, rise, mark) or at a point (teleport, summon).
     On { place: Place, form: Form },
 }
 
 /// One timed part of an effect.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Part {
     seq: u64,
     recipe: String,
@@ -257,7 +344,7 @@ impl Part {
 }
 
 /// The pieces to draw on one frame.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct VfxFrame {
     /// Glows, beams, areas and impacts, for the effect shader.
     pub quads: Vec<VfxVertex>,
@@ -268,7 +355,7 @@ pub struct VfxFrame {
 }
 
 /// A target's flash when something hits it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Flash {
     id: String,
     at_ms: f64,
@@ -277,7 +364,7 @@ struct Flash {
 }
 
 /// The effects playing and to come.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct VfxPlay {
     parts: Vec<Part>,
     flashes: Vec<Flash>,
@@ -300,6 +387,18 @@ impl VfxPlay {
         if let Some(id) = actor_id {
             self.free_ms.insert(id, start_ms + STAGGER_MS);
         }
+        // A modelled actor's own gesture is the wind-up: its effect leaves its hand at the
+        // release (`ready_ms`), the glow building before it; a sprite winds up after it is ready.
+        let from_hand = staged
+            .actor
+            .as_ref()
+            .is_some_and(|(_, place)| place.hand.is_some())
+            && staged.look.form != Form::Slash;
+        let start_ms = if from_hand {
+            start_ms - timing.windup_ms
+        } else {
+            start_ms
+        };
         let launch_ms = start_ms + timing.windup_ms;
         let mut layout = Layout {
             staged,
@@ -311,7 +410,10 @@ impl VfxPlay {
         match staged.look.form {
             Form::Bolt | Form::Darts | Form::Spit | Form::Missile => layout.missiles(launch_ms),
             Form::Beam => layout.beams(launch_ms),
-            Form::Slash => layout.blows(start_ms),
+            Form::Chain => layout.chain(launch_ms),
+            Form::Slash | Form::Thrust | Form::Smash | Form::Claw | Form::Bite => {
+                layout.blows(start_ms)
+            }
             Form::Burst
             | Form::Cone
             | Form::Line
@@ -319,8 +421,15 @@ impl VfxPlay {
             | Form::Cube
             | Form::Aura
             | Form::Wall
-            | Form::Zone => layout.area(start_ms, launch_ms),
-            Form::Glow | Form::Pillar | Form::Rise | Form::Mark => layout.on_creatures(launch_ms),
+            | Form::Zone
+            | Form::Breath => layout.area(start_ms, launch_ms),
+            Form::Glow
+            | Form::Pillar
+            | Form::Rise
+            | Form::Mark
+            | Form::Smite
+            | Form::Smoke
+            | Form::Ward => layout.on_creatures(launch_ms),
             Form::Teleport | Form::Summon => layout.at_points(launch_ms),
         }
         self.parts.extend(layout.parts);
@@ -419,6 +528,7 @@ fn entry(part: &Part, phase: VfxPhase, at_ms: f64, duration_ms: f64) -> VfxLogEn
         at_ms,
         duration_ms,
         hit: part.hit,
+        play_ms: None,
     }
 }
 
@@ -536,17 +646,65 @@ impl Layout<'_> {
                 model: None,
             };
             self.part(travel, at_ms, reach_ms, aim.hit);
-            let held = Piece::Held { from, to };
+            let held = Piece::Held {
+                from,
+                to,
+                form: Form::Beam,
+            };
             let hold_ms = self.timing.hold_ms + self.timing.fade_ms;
             self.part(held, at_ms + reach_ms, hold_ms, aim.hit);
             self.land(aim, to, missed, at_ms + reach_ms);
         }
     }
 
-    /// The impact where a missile or beam landed at `at_ms`; a hit flashes its target.
+    /// Lightning leaping from the actor's hand to its first target, then on from each target
+    /// it struck to the next; each leap holds a while and strikes where it lands.
+    fn chain(&mut self, launch_ms: f64) {
+        let Some((_, actor)) = self.staged.actor.clone() else {
+            return;
+        };
+        let mut from = hand(&actor);
+        let mut at_ms = launch_ms;
+        for (index, aim) in self.staged.aims.clone().iter().enumerate() {
+            let (to, missed) = self.landing(from, aim, index);
+            let flight = Flight {
+                from,
+                to,
+                arc_m: 0.0,
+            };
+            let reach_ms = self.travel_ms(flight.length_m());
+            let travel = Piece::Travel {
+                flight,
+                form: Form::Chain,
+                model: None,
+            };
+            self.part(travel, at_ms, reach_ms, aim.hit);
+            let held = Piece::Held {
+                from,
+                to,
+                form: Form::Chain,
+            };
+            let hold_ms = self.timing.hold_ms + self.timing.fade_ms;
+            self.part(held, at_ms + reach_ms, hold_ms, aim.hit);
+            self.land(aim, to, missed, at_ms + reach_ms);
+            if !missed {
+                from = to;
+            }
+            at_ms += reach_ms + CHAIN_HOP_MS;
+        }
+    }
+
+    /// The impact where a missile, beam or blow landed at `at_ms`, struck as the look's impact
+    /// (its rider flaring over it); a hit flashes its target.
     fn land(&mut self, aim: &Aim, to: [f32; 3], missed: bool, at_ms: f64) {
         let impact_ms = self.timing.impact_ms;
-        self.part(Piece::Impact { at: to, missed }, at_ms, impact_ms, aim.hit);
+        let impact = self.staged.look.impact;
+        let piece = Piece::Impact {
+            at: to,
+            missed,
+            impact,
+        };
+        self.part(piece, at_ms, impact_ms, aim.hit);
         self.landed(LandingKind::Strike, Some(aim), at_ms, to);
         if aim.hit == Some(true) {
             self.flashes.push(Flash {
@@ -555,27 +713,53 @@ impl Layout<'_> {
                 family: self.staged.family,
             });
         }
+        if let (Some(rider), false) = (self.staged.rider, missed || aim.hit == Some(false)) {
+            let flare = Piece::Impact {
+                at: to,
+                missed: false,
+                impact: Impact::Flare,
+            };
+            self.part(flare, at_ms + RIDER_AFTER_MS, impact_ms, aim.hit);
+            if let Some(part) = self.parts.last_mut() {
+                part.family = rider;
+            }
+        }
     }
 
+    /// A blow at each target: its swing starts at `start_ms` (the attacker's wind-up) and meets
+    /// the target `BLOW_AT_MS` later, as the attacker's lunge or its model's clip reaches out.
     fn blows(&mut self, start_ms: f64) {
         let Some((_, actor)) = self.staged.actor.clone() else {
             return;
         };
         let at_ms = start_ms + BLOW_AT_MS;
         for aim in self.staged.aims.clone() {
-            let (x, z) = (
-                aim.place.base[0] - actor.base[0],
-                aim.place.base[2] - actor.base[2],
-            );
-            let heading = x.atan2(z);
             let hold_ms = self.timing.hold_ms;
+            let to = chest(&aim.place);
+            // A modelled attacker's blow is at its weapon hand's reach. One struck from beyond
+            // reach (a spell's hand, a feature on a far target) comes down at its target, from a
+            // step before it.
+            let (from, at) = match level_direction(chest(&actor), Some(to)) {
+                Some(toward) if horizontal(chest(&actor), to) > BLOW_REACH_M => {
+                    let before = [
+                        to[0] - toward[0] * FAR_BLOW_STEP_M,
+                        to[1],
+                        to[2] - toward[1] * FAR_BLOW_STEP_M,
+                    ];
+                    (before, before)
+                }
+                _ => (chest(&actor), actor.hand.unwrap_or_else(|| chest(&actor))),
+            };
             self.part(
                 Piece::Blow {
-                    at: chest(&actor),
-                    heading,
+                    from,
+                    at,
+                    to,
+                    form: self.staged.look.form,
+                    contact_ms: at_ms,
                 },
-                at_ms,
-                hold_ms,
+                start_ms,
+                at_ms - start_ms + hold_ms,
                 aim.hit,
             );
             if aim.hit == Some(false) {
@@ -621,8 +805,9 @@ impl Layout<'_> {
             self.part(travel, launch_ms, flown_ms, None);
             burst_ms += flown_ms;
         }
+        // A caster glows as it casts; a zone is left, and a breath leaves the mouth.
         if let Some(actor) = actor
-            && form != Form::Zone
+            && !matches!(form, Form::Zone | Form::Breath)
         {
             let glow = Piece::On {
                 place: actor,
@@ -671,6 +856,8 @@ impl Layout<'_> {
             base,
             eye: [base[0], base[1] + height_m * 0.75, base[2]],
             height_m,
+            hand: None,
+            chest: None,
         };
         let points: Vec<Place> = [self.staged.from, self.staged.to]
             .into_iter()
@@ -734,9 +921,13 @@ fn draw(part: &Part, now_ms: f64, before_ms: f64, frame: &mut VfxFrame) {
                             .iter()
                             .map(|vertex| [vertex[0], vertex[1], vertex[2]]),
                     );
-                    // A faint streak behind it, so a thin shaft reads from the table's distance.
-                    let tail = flight.at((now - MISSILE_STREAK_SHARE).max(0.0));
-                    let streak = paint(Mask::Trail, now);
+                    // A soft streak tapering behind it, so a thin shaft reads from the table's
+                    // distance.
+                    let reach = MISSILE_STREAK_SHARE
+                        .min(MISSILE_STREAK_MOST_M / flight.length_m().max(f32::EPSILON));
+                    let tail = flight.at((now - reach).max(0.0));
+                    let mut streak = paint(Mask::Trail, now);
+                    streak.strength *= MISSILE_STREAK_STRENGTH;
                     beam(
                         &mut frame.quads,
                         tail,
@@ -754,6 +945,21 @@ fn draw(part: &Part, now_ms: f64, before_ms: f64, frame: &mut VfxFrame) {
                         &paint(Mask::Beam, now),
                     );
                 }
+                (Form::Chain, _) => {
+                    beam(
+                        &mut frame.quads,
+                        flight.from,
+                        flight.at(now),
+                        part.size_m * 1.6,
+                        &paint(Mask::Chain, now),
+                    );
+                    billboard(
+                        &mut frame.quads,
+                        flight.at(now),
+                        part.size_m * 2.0,
+                        &paint(Mask::Disc, now),
+                    );
+                }
                 _ => {
                     let head = flight.at(now);
                     let tail = flight.at((now - 0.25).max(0.0));
@@ -769,14 +975,32 @@ fn draw(part: &Part, now_ms: f64, before_ms: f64, frame: &mut VfxFrame) {
                 }
             }
         }
-        Piece::Held { from, to } => beam(
-            &mut frame.quads,
-            *from,
-            *to,
-            part.size_m * 1.2,
-            &paint(Mask::Beam, life),
-        ),
-        Piece::Impact { at, missed } => {
+        Piece::Held { from, to, form } => {
+            let (mask, width) = if *form == Form::Chain {
+                (Mask::Chain, 1.9)
+            } else {
+                (Mask::Beam, 1.2)
+            };
+            beam(
+                &mut frame.quads,
+                *from,
+                *to,
+                part.size_m * width,
+                &paint(mask, life),
+            );
+        }
+        Piece::Impact { at, missed, impact } if *impact != Impact::Flare => {
+            draw_strike(
+                frame,
+                *at,
+                *missed,
+                *impact,
+                now_ms - part.start_ms,
+                &paint,
+                life,
+            );
+        }
+        Piece::Impact { at, missed, .. } => {
             let size = if *missed { 0.35 } else { 0.55 };
             billboard(
                 &mut frame.quads,
@@ -784,8 +1008,8 @@ fn draw(part: &Part, now_ms: f64, before_ms: f64, frame: &mut VfxFrame) {
                 size * (0.6 + life * 0.6),
                 &paint(Mask::Disc, life),
             );
-            let floor = [at[0], at[1] + 0.02, at[2]];
             if *missed {
+                let floor = [at[0], at[1] + 0.02, at[2]];
                 ring(
                     &mut frame.quads,
                     floor,
@@ -795,21 +1019,303 @@ fn draw(part: &Part, now_ms: f64, before_ms: f64, frame: &mut VfxFrame) {
             }
         }
         Piece::Area { area, form, toward } => draw_area(frame, area, *form, *toward, &paint, life),
-        Piece::Blow { at, heading } => {
-            let (sin, cos) = heading.sin_cos();
-            let ahead = [at[0] + sin * 0.55, at[1], at[2] + cos * 0.55];
-            let side = [cos * 0.6, 0.0, -sin * 0.6];
-            let swing = life * 2.0 - 1.0;
-            let from = [ahead[0] - side[0], ahead[1] + 0.35, ahead[2] - side[2]];
-            let to = [
-                ahead[0] + side[0] * swing.max(-0.6),
-                ahead[1] - 0.25 * swing,
-                ahead[2] + side[2] * swing.max(-0.6),
-            ];
-            beam(&mut frame.quads, from, to, 0.12, &paint(Mask::Arc, life));
+        Piece::Blow {
+            from,
+            at,
+            to,
+            form,
+            contact_ms,
+        } => {
+            let since_ms = now_ms - contact_ms;
+            draw_blow(frame, [*from, *at, *to], *form, since_ms, part.hit, &paint);
         }
         Piece::On { place, form } => draw_on(frame, place, *form, &paint, life),
     }
+}
+
+/// The mark a weapon's hit strikes as (`draw_strike`); `None` for a flare.
+fn impact_mask(impact: Impact) -> Option<Mask> {
+    match impact {
+        Impact::Flare => None,
+        Impact::Cut => Some(Mask::Cut),
+        Impact::Puncture => Some(Mask::Puncture),
+        Impact::Shock => Some(Mask::Shock),
+    }
+}
+
+/// How far a swing's head has run round its arc `since_ms` after its contact (negative before
+/// it): from 0 `SMEAR_LEAD_MS` before the contact, speeding up into `SWING_CONTACT_SHARE` at it,
+/// then easing out to 1 over `SMEAR_FOLLOW_MS` of follow-through.
+fn swung_at(since_ms: f64) -> f32 {
+    let contact = SWING_CONTACT_SHARE;
+    if since_ms <= 0.0 {
+        let share = (1.0 + since_ms / SMEAR_LEAD_MS).clamp(0.0, 1.0) as f32;
+        contact * share * share
+    } else {
+        let share = (since_ms / SMEAR_FOLLOW_MS).clamp(0.0, 1.0) as f32;
+        contact + (1.0 - contact) * (1.0 - (1.0 - share) * (1.0 - share))
+    }
+}
+
+/// How far a smear has dissolved `since_ms` after its contact, 0 to 1.
+fn dissolved_at(since_ms: f64) -> f32 {
+    ((since_ms - SMEAR_FOLLOW_MS * 0.5) / SMEAR_DISSOLVE_MS).clamp(0.0, 1.0) as f32
+}
+
+/// A melee blow of `form` by an attacker whose chest is at `from`, its weapon hand at `at` as
+/// it meets the chest `to`, `since_ms` after that contact (negative before it). A swing is a
+/// short smear following its weapon round its arc over the contact, thin at its tail and bright
+/// at its edge, gone a moment after; a stab a short streak arriving at the chest with a glint;
+/// a claw three rakes across it. A miss (`hit` false) is a fainter whiff past its target; its
+/// sparks are its impact's, which a miss has none of.
+fn draw_blow(
+    frame: &mut VfxFrame,
+    [from, at, to]: [[f32; 3]; 3],
+    form: Form,
+    since_ms: f64,
+    hit: Option<bool>,
+    paint: &dyn Fn(Mask, f32) -> Paint,
+) {
+    let quads = &mut frame.quads;
+    let missed = hit == Some(false);
+    let shown = if missed { WHIFF_STRENGTH } else { 1.0 };
+    let toward = level_direction(from, Some(to)).unwrap_or([0.0, 1.0]);
+    let forward = [toward[0], 0.0, toward[1]];
+    let level_side = [toward[1], 0.0, -toward[0]];
+    let pivot = [from[0], from[1] + SHOULDER_M, from[2]];
+    // The swing turns about the shoulder through the weapon hand at the contact (straight at
+    // the target when the hand is not drawn), the blade's middle past it.
+    let reach = horizontal(pivot, at);
+    let contact_direction = if reach > 0.15 {
+        unit([at[0] - pivot[0], at[1] - pivot[1], at[2] - pivot[2]]).unwrap_or(forward)
+    } else {
+        forward
+    };
+    let radius = reach.max(SWING_LEAST_REACH_M) + BLADE_M;
+    let round = |direction: [f32; 3], sweep: [f32; 3], angle: f32| -> [f32; 3] {
+        let (sin, cos) = angle.sin_cos();
+        std::array::from_fn(|axis| {
+            pivot[axis] + radius * (direction[axis] * cos + sweep[axis] * sin)
+        })
+    };
+    match form {
+        Form::Slash => {
+            // From high on the weapon side, down and across through the contact.
+            let (tilt_sin, tilt_cos) = SLASH_TILT_RAD.sin_cos();
+            let tilted = [level_side[0] * tilt_cos, tilt_sin, level_side[2] * tilt_cos];
+            let along = dot(tilted, contact_direction);
+            let sweep = unit(std::array::from_fn(|axis| {
+                tilted[axis] - contact_direction[axis] * along
+            }))
+            .unwrap_or([0.0, 1.0, 0.0]);
+            let point = |share: f32| {
+                round(
+                    contact_direction,
+                    sweep,
+                    (SWING_CONTACT_SHARE - share) * SWING_ARC_RAD,
+                )
+            };
+            streak(quads, &point, since_ms, SMEAR_HALF_WIDTH_M, shown, paint);
+        }
+        Form::Smash => {
+            // Over the shoulder from behind, down onto the target in front.
+            let point = |share: f32| round(forward, [0.0, 1.0, 0.0], 1.75 - share * 2.3);
+            streak(quads, &point, since_ms, SMEAR_HALF_WIDTH_M, shown, paint);
+        }
+        Form::Thrust => {
+            // A short streak driven in at the chest, its point stopping just short of it (or
+            // sliding past it, aside, on a miss); never a beam across the gap to the attacker.
+            let into = unit([to[0] - at[0], to[1] - at[1], to[2] - at[2]]).unwrap_or(forward);
+            let aside = if missed { STAB_ASIDE_M } else { 0.0 };
+            let point = std::array::from_fn(|axis| {
+                to[axis] - into[axis] * STAB_SHORT_M + level_side[axis] * aside
+            });
+            let back = |metres: f32| -> [f32; 3] {
+                std::array::from_fn(|axis| point[axis] - into[axis] * metres)
+            };
+            let driven = |since_ms: f64| -> f32 {
+                let share = (1.0 + since_ms / STAB_LEAD_MS).clamp(0.0, 1.0) as f32;
+                STAB_M * (1.0 - share) * (1.0 - share)
+            };
+            let head = driven(since_ms);
+            let tail = if since_ms < -STAB_LEAD_MS {
+                STAB_M
+            } else {
+                driven(since_ms - STAB_TAIL_MS).min(STAB_M)
+            };
+            if tail - head > 0.01 {
+                let mut stroke = paint(Mask::Trail, 0.0);
+                stroke.strength *= shown;
+                beam(quads, back(tail), back(head), STAB_HALF_WIDTH_M, &stroke);
+            }
+            if !missed && (0.0..GLINT_MS).contains(&since_ms) {
+                let fading = (since_ms / GLINT_MS) as f32;
+                let mut glint = paint(Mask::Disc, fading);
+                glint.strength *= 1.0 - fading;
+                billboard(quads, point, GLINT_M * (1.0 + fading), &glint);
+            }
+        }
+        Form::Claw => {
+            // Three rakes torn down and across the target's chest.
+            let down =
+                unit([level_side[0] * 0.6, -0.8, level_side[2] * 0.6]).unwrap_or([0.0, -1.0, 0.0]);
+            let across = unit(cross(down, forward)).unwrap_or(level_side);
+            let aside = if missed { STAB_ASIDE_M } else { 0.0 };
+            for rake in [-1.0, 0.0, 1.0] {
+                let middle: [f32; 3] = std::array::from_fn(|axis| {
+                    to[axis] - forward[axis] * STAB_SHORT_M
+                        + across[axis] * (rake * CLAW_GAP_M + aside)
+                });
+                let point = |share: f32| -> [f32; 3] {
+                    std::array::from_fn(|axis| {
+                        middle[axis] + down[axis] * CLAW_M * (share - SWING_CONTACT_SHARE)
+                    })
+                };
+                streak(quads, &point, since_ms, CLAW_HALF_WIDTH_M, shown, paint);
+            }
+        }
+        Form::Bite => {
+            let met = (1.0 + since_ms / SMEAR_LEAD_MS).clamp(0.0, 1.0) as f32;
+            let mut jaws = paint(Mask::Jaws, met);
+            jaws.strength *= shown * (1.0 - dissolved_at(since_ms));
+            billboard(quads, to, 0.3, &jaws);
+        }
+        _ => {}
+    }
+}
+
+/// A swept streak through `point` (0 to 1), from where it had swung to `SMEAR_TAIL_MS` before
+/// `since_ms` to where it has swung to then, `half_width` at its head, dissolving after its
+/// follow-through; nothing before its lead or once its tail has caught its head.
+fn streak(
+    quads: &mut Vec<VfxVertex>,
+    point: &dyn Fn(f32) -> [f32; 3],
+    since_ms: f64,
+    half_width: f32,
+    shown: f32,
+    paint: &dyn Fn(Mask, f32) -> Paint,
+) {
+    let head = swung_at(since_ms);
+    let tail = swung_at(since_ms - SMEAR_TAIL_MS);
+    if since_ms <= -SMEAR_LEAD_MS || head - tail <= 0.01 {
+        return;
+    }
+    let points: Vec<[f32; 3]> = (0..SMEAR_POINTS)
+        .map(|index| {
+            let share = index as f32 / (SMEAR_POINTS - 1) as f32;
+            point(tail + (head - tail) * share)
+        })
+        .collect();
+    let mut stroke = paint(Mask::Swing, dissolved_at(since_ms));
+    stroke.strength *= shown;
+    ribbon(quads, &points, half_width, &stroke);
+}
+
+/// A weapon's strike where it landed, `age_ms` into its impact (`impact`, not a flare): on a hit
+/// a brief flash, its mark (a cut, a puncture, a shock) opening small and fast, warm sparks
+/// flying out under gravity and, for a puncture or a shock, a puff of grit; on a miss only a
+/// little dust where it struck the floor.
+fn draw_strike(
+    frame: &mut VfxFrame,
+    at: [f32; 3],
+    missed: bool,
+    impact: Impact,
+    age_ms: f64,
+    paint: &dyn Fn(Mask, f32) -> Paint,
+    life: f32,
+) {
+    let quads = &mut frame.quads;
+    if missed {
+        upright(quads, at, 0.26, 0.34, &paint(Mask::Puff, life));
+        let mut ripple = paint(Mask::Ring, life);
+        ripple.strength *= 0.35;
+        ring(
+            quads,
+            [at[0], at[1] + 0.02, at[2]],
+            0.12 + 0.3 * life,
+            &ripple,
+        );
+        return;
+    }
+    if age_ms < STRIKE_FLASH_MS {
+        let fading = (age_ms / STRIKE_FLASH_MS) as f32;
+        let mut flash = paint(Mask::Disc, fading);
+        flash.strength *= 1.0 - fading;
+        billboard(quads, at, STRIKE_FLASH_M * (0.6 + 0.4 * fading), &flash);
+    }
+    let (mark_m, sparks, puff_m) = match impact {
+        Impact::Cut => (0.32, 7, 0.0),
+        Impact::Puncture => (0.24, 5, 0.2),
+        Impact::Shock | Impact::Flare => (0.36, 4, 0.32),
+    };
+    if let Some(mask) = impact_mask(impact) {
+        let open = (life * 3.0).min(1.0);
+        let mut mark = paint(mask, life);
+        mark.strength *= 1.0 - smoothstep(0.3, 0.7, life);
+        billboard(quads, at, mark_m * (0.75 + 0.25 * open), &mark);
+    }
+    if puff_m > 0.0 {
+        let bottom = [at[0], at[1] - puff_m * 0.6, at[2]];
+        upright(
+            quads,
+            bottom,
+            puff_m,
+            puff_m * 1.4,
+            &paint(Mask::Puff, life),
+        );
+    }
+    let seconds = (age_ms / 1000.0) as f32;
+    if seconds >= SPARK_S {
+        return;
+    }
+    let seed = paint(Mask::Spark, 0.0).seed;
+    for spark in 0..sparks {
+        let turn = (seed * 7.13 + spark as f32 * 0.618).fract() * std::f32::consts::TAU;
+        let rise = -0.25 + 1.1 * (seed * 3.7 + spark as f32 * 0.414).fract();
+        let speed = SPARK_SPEED_MPS[0]
+            + (SPARK_SPEED_MPS[1] - SPARK_SPEED_MPS[0])
+                * (seed * 5.3 + spark as f32 * 0.29).fract();
+        let velocity = [
+            turn.sin() * rise.cos() * speed,
+            rise.sin() * speed,
+            turn.cos() * rise.cos() * speed,
+        ];
+        let flown = |time: f32| -> [f32; 3] {
+            [
+                at[0] + velocity[0] * time,
+                at[1] + velocity[1] * time - 0.5 * GRAVITY_MPS2 * time * time,
+                at[2] + velocity[2] * time,
+            ]
+        };
+        let mut glow = paint(Mask::Spark, seconds / SPARK_S);
+        glow.strength *= 1.0 - seconds / SPARK_S;
+        let tail = flown((seconds - SPARK_STREAK_S).max(0.0));
+        beam(quads, tail, flown(seconds), SPARK_HALF_WIDTH_M, &glow);
+    }
+}
+
+/// 0 below `low`, 1 above `high`, smooth between.
+fn smoothstep(low: f32, high: f32, value: f32) -> f32 {
+    let share = ((value - low) / (high - low)).clamp(0.0, 1.0);
+    share * share * (3.0 - 2.0 * share)
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// `vector` scaled to a length of 1; `None` when it has none.
+fn unit(vector: [f32; 3]) -> Option<[f32; 3]> {
+    let length = dot(vector, vector).sqrt();
+    (length > 1e-5).then(|| vector.map(|value| value / length))
 }
 
 fn draw_on(
@@ -886,6 +1392,49 @@ fn draw_on(
                 [x, y + height * 0.5, z],
                 height * 0.55,
                 &paint(Mask::Disc, life),
+            );
+        }
+        Form::Smite => {
+            // A shaft of light striking down, the floor's sigil burning under it.
+            upright(
+                &mut frame.quads,
+                [x, y, z],
+                0.38,
+                height + 5.0,
+                &paint(Mask::Smite, life),
+            );
+            ring(
+                &mut frame.quads,
+                [x, y + FLOOR_LIFT_M, z],
+                0.85,
+                &paint(Mask::Runes, life),
+            );
+            billboard(
+                &mut frame.quads,
+                [x, y + height * 0.55, z],
+                height * 0.35,
+                &paint(Mask::Disc, life),
+            );
+        }
+        Form::Smoke => upright(
+            &mut frame.quads,
+            [x, y, z],
+            0.75,
+            height * 1.5,
+            &paint(Mask::Smoke, life),
+        ),
+        Form::Ward => {
+            billboard(
+                &mut frame.quads,
+                [x, y + height * 0.5, z],
+                height * 0.62,
+                &paint(Mask::Ward, life),
+            );
+            ring(
+                &mut frame.quads,
+                [x, y + FLOOR_LIFT_M, z],
+                0.75,
+                &paint(Mask::Ring, life),
             );
         }
         Form::Summon => {
@@ -970,6 +1519,56 @@ fn draw_area(
                     size_m * 0.25 * share + 0.2,
                     &paint(Mask::Disc, life),
                 );
+            }
+        }
+        (Form::Breath, toward) => {
+            // A breath rolls out from its source, billowing as it spreads: along a line a
+            // rolling stream, over a cone a widening fan, round its source a billowing ring.
+            let from = [floor[0], floor[1] + BREATH_HEIGHT_M, floor[2]];
+            let reach = size_m * spread;
+            match (area.view.shape.as_str(), toward) {
+                ("line", Some(toward)) => {
+                    let to = [
+                        from[0] + toward[0] * reach,
+                        from[1],
+                        from[2] + toward[1] * reach,
+                    ];
+                    beam(quads, from, to, 0.55, &paint(Mask::Breath, life));
+                }
+                (_, Some(toward)) => {
+                    fan(
+                        quads,
+                        from,
+                        toward,
+                        reach,
+                        0.5_f32.atan(),
+                        10,
+                        &paint(Mask::Breath, life),
+                    );
+                    for step in 1..=4 {
+                        let share = step as f32 / 4.0 * spread;
+                        let at = [
+                            from[0] + toward[0] * size_m * share,
+                            from[1] - 0.2 * share,
+                            from[2] + toward[1] * size_m * share,
+                        ];
+                        billboard(
+                            quads,
+                            at,
+                            size_m * 0.3 * share + 0.25,
+                            &paint(Mask::Breath, life),
+                        );
+                    }
+                }
+                (_, None) => {
+                    billboard(
+                        quads,
+                        from,
+                        size_m * (0.4 + 0.7 * spread),
+                        &paint(Mask::Breath, life),
+                    );
+                    ring(quads, floor, size_m * spread, &paint(Mask::Ring, life));
+                }
             }
         }
         (Form::Line, Some(toward)) => {
@@ -1057,6 +1656,11 @@ fn wall_ends(area: &StagedArea, low: [f32; 3], high: [f32; 3]) -> ([f32; 3], [f3
 }
 
 /// The level unit direction from `from` to `to`, `None` when they stand together.
+/// The level distance from `from` to `to`, in metres.
+fn horizontal(from: [f32; 3], to: [f32; 3]) -> f32 {
+    (to[0] - from[0]).hypot(to[2] - from[2])
+}
+
 fn level_direction(from: [f32; 3], to: Option<[f32; 3]>) -> Option<[f32; 2]> {
     let to = to?;
     let (x, z) = (to[0] - from[0], to[2] - from[2]);
@@ -1064,8 +1668,11 @@ fn level_direction(from: [f32; 3], to: Option<[f32; 3]>) -> Option<[f32; 2]> {
     (length > 0.3).then(|| [x / length, z / length])
 }
 
-/// A creature's hands, where its missiles leave.
+/// A creature's hands, where its missiles leave: its model's, or as high as a figure's hands.
 fn hand(place: &Place) -> [f32; 3] {
+    if let Some(hand) = place.hand {
+        return hand;
+    }
     [
         place.eye[0],
         place.eye[1] - place.height_m * HAND_DROP_SHARE,
@@ -1073,8 +1680,11 @@ fn hand(place: &Place) -> [f32; 3] {
     ]
 }
 
-/// A creature's chest, where hits land.
+/// A creature's chest, where hits land: its model's, or as high as a figure's chest.
 fn chest(place: &Place) -> [f32; 3] {
+    if let Some(chest) = place.chest {
+        return chest;
+    }
     [
         place.eye[0],
         place.eye[1] - place.height_m * CHEST_DROP_SHARE,

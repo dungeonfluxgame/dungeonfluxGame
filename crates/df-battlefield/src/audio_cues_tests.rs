@@ -7,7 +7,7 @@ use crate::audio_cues::{
 };
 use crate::dice_moment::DiceCue;
 use crate::motion::STEP_MS;
-use crate::vfx::VfxManifest;
+use crate::vfx::{Form, VfxManifest};
 use crate::vfx_play::{Landing, LandingKind};
 use crate::wire::{
     CombatantView, CoverView, CreatureSize, CueKind, CueView, FeedLine, ShotView, Side,
@@ -29,6 +29,76 @@ fn director() -> CueDirector {
     let mut director = CueDirector::new(sounds(), effects, 7);
     director.set_ambience(Some("church"));
     director
+}
+
+#[test]
+fn every_effect_family_and_damage_type_has_its_own_sounds() {
+    let text = std::fs::read_to_string(assets().join("vfx/manifest.json")).expect("vfx manifest");
+    let effects: VfxManifest = serde_json::from_str(&text).expect("the vfx manifest parses");
+    let sounds = sounds();
+    sounds.validate().expect("the sound manifest is valid");
+    for family in effects.families.keys() {
+        assert!(
+            sounds.families.contains_key(family),
+            "effect family {family} has no sounds"
+        );
+    }
+    for damage_type in effects.damage_families.keys() {
+        assert!(
+            sounds.damage_families.contains_key(damage_type),
+            "damage type {damage_type} has no sound family"
+        );
+    }
+}
+
+#[test]
+fn every_weapon_and_stat_block_attack_has_its_own_class_or_sounds_its_family() {
+    let text = std::fs::read_to_string(assets().join("vfx/manifest.json")).expect("vfx manifest");
+    let effects: VfxManifest = serde_json::from_str(&text).expect("the vfx manifest parses");
+    let sounds = sounds();
+    // An attack of a weapon family, or of none (its damage type decides), sounds a weapon's
+    // class; an attack of another family deliberately sounds that family's impact.
+    let weapon = |family: &Option<String>| {
+        family
+            .as_ref()
+            .is_none_or(|family| sounds.families[sounds.sound_family(family, None)].weapon)
+    };
+    for (id, attack) in &effects.attacks {
+        if attack.forms.contains_key("melee") && weapon(&attack.family) {
+            assert!(
+                sounds.melee.contains_key(id),
+                "melee attack {id} has no class"
+            );
+        }
+        let missile = attack.forms.get("ranged") == Some(&Form::Missile);
+        let weapon_shot = attack.forms.contains_key("ranged")
+            && attack.family.is_some()
+            && weapon(&attack.family);
+        if missile || weapon_shot {
+            assert!(
+                sounds.ranged.contains_key(id),
+                "ranged attack {id} has no class"
+            );
+        }
+    }
+    for id in sounds.melee.keys().chain(sounds.ranged.keys()) {
+        assert!(
+            effects.attacks.contains_key(id),
+            "{id} names no attack the effects know"
+        );
+    }
+}
+
+#[test]
+fn an_unknown_family_sounds_its_damage_types_family_else_a_plain_hit() {
+    let sounds = sounds();
+    assert_eq!(sounds.sound_family("fire", Some("cold")), "fire");
+    assert_eq!(sounds.sound_family("renamed", Some("cold")), "frost");
+    assert_eq!(
+        sounds.sound_family("renamed", None),
+        sounds.family_default.as_str()
+    );
+    assert!(sounds.families.contains_key(&sounds.family_default));
 }
 
 fn combatant(id: &str, kind: &str, side: Side) -> CombatantView {
@@ -92,6 +162,9 @@ fn cue(kind: CueKind, attack: Option<&str>, spell: Option<&str>, damage_type: &s
         condition: None,
         from: None,
         to: None,
+        thrown: false,
+        heavy: false,
+        feature: None,
     }
 }
 
@@ -104,6 +177,7 @@ fn part(seq: u64, part: &str, at_ms: f64, hit: Option<bool>) -> VfxLogEntry {
         at_ms,
         duration_ms: 300.0,
         hit,
+        play_ms: None,
     }
 }
 
@@ -125,6 +199,17 @@ fn landing(
         family: 0,
         point: [1.0, 0.0, 1.0],
     }
+}
+
+/// The effect sounds of feed line `seq` due by a far horizon, as (sound, moment), without the
+/// cries (those are by chance).
+fn effects_of(director: &mut CueDirector, seq: u64) -> Vec<(String, f64)> {
+    director
+        .due(1.0e9, 0.0)
+        .into_iter()
+        .filter(|play| play.seq == Some(seq) && !["effort", "pain"].contains(&play.cause))
+        .map(|play| (play.sound, play.at_ms))
+        .collect()
 }
 
 /// The sounds due by a far horizon, as (sound, moment) without the ambience one-shots.
@@ -181,7 +266,7 @@ fn a_blade_hit_sounds_on_its_impact_frame_and_a_critical_adds_its_stinger() {
 }
 
 #[test]
-fn a_melee_miss_swings_into_a_miss_sound_and_a_bite_bites() {
+fn a_melee_miss_sounds_one_swing_then_its_glance_never_the_miss_twice() {
     let mut director = director();
     let swing = line(
         2,
@@ -190,6 +275,29 @@ fn a_melee_miss_swings_into_a_miss_sound_and_a_bite_bites() {
         Some(cue(CueKind::Melee, Some("mace"), None, "bludgeoning")),
         &[("goblin_1", false)],
     );
+    director.read(&[&swing], &party(), 0.0);
+    // As the stage logs a miss: the blow part (hit false), then its strike landing.
+    director.parts(&[part(2, "blow", 100.0, Some(false))]);
+    director.landings(&[landing(
+        2,
+        LandingKind::Strike,
+        "goblin_1",
+        280.0,
+        false,
+        false,
+    )]);
+    assert_eq!(
+        effects_of(&mut director, 2),
+        vec![
+            ("heavy_swing".to_owned(), 100.0),
+            ("melee_miss".to_owned(), 280.0)
+        ]
+    );
+}
+
+#[test]
+fn a_bite_bites() {
+    let mut director = director();
     let bite = line(
         3,
         "attack_roll",
@@ -197,8 +305,7 @@ fn a_melee_miss_swings_into_a_miss_sound_and_a_bite_bites() {
         Some(cue(CueKind::Melee, Some("bite"), None, "piercing")),
         &[("hero-1", true)],
     );
-    director.read(&[&swing, &bite], &party(), 0.0);
-    director.parts(&[part(2, "blow", 100.0, Some(false))]);
+    director.read(&[&bite], &party(), 0.0);
     director.landings(&[landing(
         3,
         LandingKind::Strike,
@@ -208,11 +315,107 @@ fn a_melee_miss_swings_into_a_miss_sound_and_a_bite_bites() {
         false,
     )]);
     let heard = heard(&mut director);
-    assert!(
-        heard.contains(&("melee_miss".to_owned(), 100.0)),
-        "{heard:?}"
-    );
     assert!(heard.contains(&("bite".to_owned(), 500.0)), "{heard:?}");
+}
+
+#[test]
+fn a_spell_bolt_whose_cast_sounds_like_its_impact_sounds_only_its_impact() {
+    let mut director = director();
+    let bolt = |seq, spell, damage_type| {
+        line(
+            seq,
+            "attack_roll",
+            "hero-1",
+            Some(cue(CueKind::Ranged, None, Some(spell), damage_type)),
+            &[("goblin_1", true)],
+        )
+    };
+    let (guiding, fire) = (
+        bolt(38, "guiding_bolt", "radiant"),
+        bolt(39, "fire_bolt", "fire"),
+    );
+    director.read(&[&guiding, &fire], &party(), 0.0);
+    director.parts(&[
+        part(38, "projectile", 100.0, Some(true)),
+        part(39, "projectile", 2100.0, Some(true)),
+    ]);
+    director.landings(&[
+        landing(38, LandingKind::Strike, "goblin_1", 900.0, true, false),
+        landing(39, LandingKind::Strike, "goblin_1", 2900.0, true, false),
+    ]);
+    let due = director.due(1.0e9, 0.0);
+    let of = |seq| -> Vec<(String, f64)> {
+        due.iter()
+            .filter(|play| play.seq == Some(seq) && play.cause != "pain")
+            .map(|play| (play.sound.clone(), play.at_ms))
+            .collect()
+    };
+    assert_eq!(of(38), vec![("radiant_chime".to_owned(), 900.0)]);
+    assert_eq!(
+        of(39),
+        vec![
+            ("fire_cast".to_owned(), 2100.0),
+            ("fire_impact".to_owned(), 2900.0)
+        ],
+        "a distinct launch keeps its sound"
+    );
+}
+
+#[test]
+fn a_critical_sounds_once_on_its_dice_moment_and_not_again_on_its_strike() {
+    let mut director = director();
+    let attack = line(
+        71,
+        "attack_roll",
+        "hero-1",
+        Some(cue(CueKind::Melee, Some("longsword"), None, "slashing")),
+        &[("goblin_1", true)],
+    );
+    director.read(&[&attack], &party(), 1000.0);
+    director.landings(&[landing(
+        71,
+        LandingKind::Strike,
+        "goblin_1",
+        1260.0,
+        true,
+        true,
+    )]);
+    let stinger = director.dice(71, DiceCue::Critical, 1050.0);
+    assert_eq!(stinger.sound, "stinger_critical");
+    assert_eq!(
+        effects_of(&mut director, 71),
+        vec![("blade_hit".to_owned(), 1260.0)],
+        "the strike adds no second stinger"
+    );
+}
+
+#[test]
+fn a_miss_never_lands_with_the_sound_it_was_sent_with() {
+    let manifest = sounds();
+    let files = |id: &str| manifest.sounds[id].files.clone();
+    let shared = |left: &str, right: &str| {
+        files(left)
+            .into_iter()
+            .filter(|file| files(right).contains(file))
+            .collect::<Vec<_>>()
+    };
+    for (class, melee) in &manifest.melee_classes {
+        assert_ne!(melee.swing, melee.miss, "melee {class}");
+        assert_eq!(
+            shared(&melee.swing, &melee.miss),
+            Vec::<String>::new(),
+            "{class}"
+        );
+    }
+    for (class, ranged) in &manifest.ranged_classes {
+        for landing in [&ranged.hit, &ranged.miss] {
+            assert_eq!(
+                shared(&ranged.launch, landing),
+                Vec::<String>::new(),
+                "{class}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -247,7 +450,7 @@ fn a_bow_releases_on_launch_and_a_miss_lands_as_a_miss() {
 }
 
 #[test]
-fn a_fireball_casts_once_and_bursts_on_its_release() {
+fn a_fireball_casts_once_and_bursts_once_on_its_release() {
     let mut director = director();
     let fireball = line(
         5,
@@ -270,15 +473,18 @@ fn a_fireball_casts_once_and_bursts_on_its_release() {
         false,
     );
     release.target = None;
-    director.landings(&[release]);
-    let heard = heard(&mut director);
+    director.landings(&[
+        release,
+        landing(5, LandingKind::Strike, "goblin_1", 1020.0, true, false),
+        landing(5, LandingKind::Strike, "hero-1", 1020.0, true, false),
+    ]);
     assert_eq!(
-        heard,
+        effects_of(&mut director, 5),
         vec![
             ("fire_cast".to_owned(), 100.0),
             ("fire_impact".to_owned(), 900.0)
         ],
-        "one cast, then the burst"
+        "one cast, then one burst: its touch on each creature adds none"
     );
 }
 
@@ -328,7 +534,7 @@ fn turns_rounds_and_walks_have_their_sounds() {
     let round = line(8, "round_start", "hero-1", None, &[]);
     let turn = line(9, "turn_start", "hero-1", None, &[]);
     director.read(&[&round, &turn], &party(), 50.0);
-    director.walk("hero-1", 100.0, 3);
+    director.walk("hero-1", 100.0, 3, STEP_MS);
     let heard = heard(&mut director);
     assert!(heard.contains(&("round_start".to_owned(), 50.0)));
     assert!(heard.contains(&("turn_chime".to_owned(), 50.0)));
@@ -354,7 +560,7 @@ fn sounds_are_handed_out_when_due_in_order() {
     let mut director = director();
     let turn = line(10, "turn_start", "hero-1", None, &[]);
     director.read(&[&turn], &party(), 500.0);
-    director.walk("hero-1", 600.0, 1);
+    director.walk("hero-1", 600.0, 1, STEP_MS);
     let early: Vec<Play> = director.due(400.0, 50.0);
     assert!(
         early.iter().all(|play| play.cause == "ambience"),
@@ -499,7 +705,7 @@ fn ambience_one_shots_fall_at_random_within_their_ranges_sparse_and_never_togeth
 
 #[test]
 fn each_dice_beat_plays_its_sound_at_its_moment_in_the_middle() {
-    let director = director();
+    let mut director = director();
     let manifest = sounds();
     let plays = [
         director.dice(4, DiceCue::Throw, 100.0),
@@ -521,4 +727,35 @@ fn each_dice_beat_plays_its_sound_at_its_moment_in_the_middle() {
     assert!(plays.iter().all(|play| play.anchor == Anchor::Pan(0.0)
         && play.seq == Some(4)
         && play.cause == "dice"));
+}
+
+#[test]
+fn a_death_never_sounds_before_the_damage_die_that_decides_it_lands() {
+    let mut director = director();
+    let attack = line(
+        6,
+        "attack_roll",
+        "hero-1",
+        Some(cue(CueKind::Melee, Some("longsword"), None, "slashing")),
+        &[("goblin_1", true)],
+    );
+    let damage = line(7, "damage", "hero-1", None, &[]);
+    let died = line(8, "died", "goblin_1", None, &[]);
+    // The attack die lands at 1400, the damage die at 3400; the blow lands at 1400.
+    director.set_landed(vec![(6, 1400.0), (7, 3400.0)]);
+    director.read(&[&attack, &damage, &died], &party(), 1000.0);
+    director.landings(&[landing(
+        6,
+        LandingKind::Strike,
+        "goblin_1",
+        1400.0,
+        true,
+        false,
+    )]);
+    let heard = heard(&mut director);
+    let after = 3400.0 + AFTER_BLOW_MS;
+    assert!(
+        heard.contains(&("body_fall".to_owned(), after)),
+        "{heard:?}"
+    );
 }

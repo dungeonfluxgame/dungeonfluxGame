@@ -1,6 +1,18 @@
 //! One Lua VM beside one ECS world on the owner thread: the `ecs` bridge, the `host` API, `require`
 //! through `package.path`, and module reload. Script errors come back as Lua's text, which starts
 //! with the file and line.
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+};
+
+use mlua::{DeserializeOptions, Function, IntoLuaMulti, LuaSerdeExt, Table};
+
+use countersplat_ecs::{Value, World, WorldOperation, WorldOutcome};
+use countersplat_scripting_lua::{LuaRuntime, ScriptOptions, WorldBridge};
+
 use crate::{
     checkpoint::{self, BattleCheckpoint},
     dice::SeededDice,
@@ -10,15 +22,6 @@ use crate::{
     modules::{MODULE_PATHS, find_module},
     snapshot::Feed,
     trace::Tape,
-};
-use countersplat_ecs::{Value, World, WorldOperation, WorldOutcome};
-use countersplat_scripting_lua::{LuaRuntime, ScriptOptions, WorldBridge};
-use mlua::{DeserializeOptions, Function, IntoLuaMulti, LuaSerdeExt, Table};
-use std::{
-    cell::RefCell,
-    path::{Path, PathBuf},
-    rc::Rc,
-    sync::Arc,
 };
 
 const LOADER: &str = include_str!("loader.lua");
@@ -33,6 +36,26 @@ impl WorldBridge for WorldAccess {
             .try_borrow_mut()
             .map_err(|_| "the battle world is in use".to_owned())?
             .apply_operation(operation)
+    }
+}
+
+/// Why a saved file's reload failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ReloadFailure {
+    /// The file did not load (a syntax or load error, an unreadable file): the last good code of
+    /// its modules still runs until it loads cleanly.
+    NotLoaded(String),
+    /// Its modules loaded, then the rules' reload hook (`turns.reloaded`) failed: a later fully
+    /// good reload of any file runs the hook again and resolves it.
+    HookFailed(String),
+}
+
+impl ReloadFailure {
+    /// The error as the log and the snapshot show it.
+    pub(crate) fn message(&self) -> &str {
+        match self {
+            Self::NotLoaded(message) | Self::HookFailed(message) => message,
+        }
     }
 }
 
@@ -126,27 +149,70 @@ impl Engine {
         checkpoint::restore(&self.state, saved)
     }
 
-    /// Reloads a saved file and the modules that required it; returns how many modules reloaded.
-    /// A file that fails keeps the last good modules running.
-    pub(crate) fn reload_file(&self, file: &str) -> Result<u64, String> {
-        let source = std::fs::read_to_string(self.root.join(file))
-            .map_err(|error| format!("{file}: could not be read: {error}"))?;
+    /// Reloads a saved or deleted file and the modules that required it, then lets the scripts
+    /// rebuild from the reloaded data (`turns.reloaded`); returns how many modules reloaded (0 for
+    /// a file no module came from, and for a data file the rules do not require). A file that
+    /// fails keeps the last good modules running.
+    pub(crate) fn reload_file(&self, file: &str) -> Result<u64, ReloadFailure> {
+        let path = self.root.join(file);
+        let source = if path.exists() {
+            Some(std::fs::read_to_string(&path).map_err(|error| {
+                ReloadFailure::NotLoaded(format!("{file}: could not be read: {error}"))
+            })?)
+        } else {
+            None
+        };
         if file.ends_with(".json") {
-            return serde_json::from_str::<Value>(&source)
-                .map(|_| 0)
-                .map_err(|error| format!("{file}:{}:{}: {error}", error.line(), error.column()));
+            return source.map_or(Ok(0), |source| {
+                serde_json::from_str::<Value>(&source)
+                    .map(|_| 0)
+                    .map_err(|error| {
+                        ReloadFailure::NotLoaded(format!(
+                            "{file}:{}:{}: {error}",
+                            error.line(),
+                            error.column()
+                        ))
+                    })
+            });
         }
-        let (reloaded, outcome): (bool, mlua::Value) =
-            self.call_internal_returning("reload", (file, source))?;
+        let (reloaded, outcome, refresh_error): (bool, mlua::Value, Option<String>) = self
+            .call_internal_returning("reload", (file, source))
+            .map_err(ReloadFailure::NotLoaded)?;
         if !reloaded {
-            return Err(outcome
-                .to_string()
-                .map_err(|error| script_message(&error))?);
+            return Err(ReloadFailure::NotLoaded(
+                outcome
+                    .to_string()
+                    .unwrap_or_else(|error| script_message(&error)),
+            ));
         }
-        outcome
+        let count = outcome
             .as_integer()
             .and_then(|count| u64::try_from(count).ok())
-            .ok_or_else(|| format!("{file}: the loader returned no module count"))
+            .ok_or_else(|| {
+                ReloadFailure::NotLoaded(format!("{file}: the loader returned no module count"))
+            })?;
+        match refresh_error {
+            Some(error) => Err(ReloadFailure::HookFailed(format!(
+                "{file}: {count} modules reloaded, then turns.reloaded failed: {error}"
+            ))),
+            None => Ok(count),
+        }
+    }
+
+    /// The rules' answer to host question `name` with `args` (`rules.query`).
+    pub(crate) fn query(
+        &self,
+        name: &str,
+        args: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let lua = self.runtime.lua();
+        let args = lua.to_value(args).map_err(|error| script_message(&error))?;
+        let answer: mlua::Value = self.call_internal_returning("query", (name, args))?;
+        let options = DeserializeOptions::new()
+            .deny_unsupported_types(false)
+            .deny_recursive_tables(false);
+        lua.from_value_with::<Value>(answer, options)
+            .map_err(|error| script_message(&error))
     }
 
     /// Runs a Lua file's top level as a chunk named after the file, returning what it returns.

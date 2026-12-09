@@ -6,6 +6,7 @@ use std::future::{Future, ready};
 use std::pin::Pin;
 
 use axum::http::HeaderMap;
+
 use df_battle_hand::wire::HandError;
 
 /// The answer of a [`HeroSeats`] check, awaited by the route.

@@ -6,17 +6,19 @@
 //! level gives its tests floor heights, missing floors and walls (see `test_library.lua`).
 //! `DF_BATTLE_LUA_TEST=<file>` runs one file (relative to `assets/battle/`, the repository or the
 //! crate, or absolute). Add `-- --nocapture` to see the passing tests too.
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use mlua::{Function, LuaSerdeExt, ObjectLike, Table};
+use serde::Deserialize;
+use serde_json::json;
+
 use crate::{
     engine::{Engine, script_message},
     grid::FlatGrid,
     snapshot::{CONFIG_RESOURCE, PARTY_RESOURCE},
-};
-use mlua::{Function, LuaSerdeExt, ObjectLike, Table};
-use serde::Deserialize;
-use serde_json::json;
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
 };
 
 const TEST_LIBRARY: &str = include_str!("test_library.lua");
@@ -263,7 +265,10 @@ fn run_one_test(
 }
 
 /// The failure of a test that made no check and printed no PENDING line.
-const NO_CHECK: &str = "the test made no check (t.eq, t.ok, t.fails, assert) and printed no PENDING, so it cannot fail";
+const NO_CHECK: &str = concat!(
+    "the test made no check (t.eq, t.ok, t.fails, assert) ",
+    "and printed no PENDING, so it cannot fail",
+);
 
 /// The `t.test` registrations in order, then the returned table's functions in name order.
 fn collect_tests(

@@ -178,3 +178,89 @@ fn turned_off_the_feel_keeps_the_camera_still_and_the_clock_true() {
     assert_eq!(run(&mut feel, 0.0, 300.0), 300.0);
     assert_eq!(feel.feel(300.0), Feel::STILL);
 }
+
+#[test]
+fn a_two_shot_eases_in_holds_through_the_blow_and_eases_back_without_a_cut() {
+    let mut feel = CameraFeel::new(FeelSettings::default());
+    feel.advance(0.0);
+    feel.add(
+        100.0,
+        Kick::TwoShot {
+            from: [0.0, 1.2, 0.0],
+            to: [3.0, 1.0, 0.0],
+            hold_ms: 1000.0,
+        },
+    );
+    let mut at = 0.0;
+    let mut previous = 0.0_f32;
+    let mut steepest = 0.0_f32;
+    let mut weights = Vec::new();
+    while at < 3200.0 {
+        at += 1000.0 / 30.0;
+        feel.advance(at);
+        let weight = feel.feel(at).shot.map_or(0.0, |shot| shot.weight);
+        steepest = steepest.max((weight - previous).abs());
+        previous = weight;
+        weights.push((at, weight));
+    }
+    let weight_at = |ms: f64| {
+        weights
+            .iter()
+            .find(|(at, _)| *at >= ms)
+            .map_or(0.0, |(_, weight)| *weight)
+    };
+    assert!(
+        weight_at(300.0) < 0.6,
+        "it eases in, not cuts: {}",
+        weight_at(300.0)
+    );
+    assert!(weight_at(700.0) > 0.99, "in by 550 ms");
+    assert!(weight_at(1600.0) > 0.99, "held through the blow");
+    assert!(
+        weight_at(2400.0) > 0.05 && weight_at(2400.0) < 0.95,
+        "easing back"
+    );
+    assert_eq!(weight_at(2700.0), 0.0, "back by its end");
+    // No frame moves it more than a tenth of the way: a glide a person follows.
+    assert!(steepest < 0.1, "steepest step {steepest}");
+    let shot = feel.feel(1500.0);
+    assert_eq!(shot.shot, None, "played out by the time asked again");
+    let log = feel.take_log();
+    let started = log
+        .iter()
+        .find(|event| event.part == "two_shot" && event.start)
+        .expect("a two_shot start");
+    assert!((started.duration_ms - (550.0 + 1000.0 + 1000.0)).abs() < 1.0);
+    assert!(
+        log.iter()
+            .any(|event| event.part == "two_shot" && !event.start)
+    );
+}
+
+#[test]
+fn a_slow_motion_beat_slows_the_stage_clock_for_under_half_a_second() {
+    let mut feel = CameraFeel::new(FeelSettings::default());
+    feel.advance(0.0);
+    feel.add(200.0, Kick::SlowMotion);
+    run(&mut feel, 0.0, 250.0);
+    let before = feel.stage_ms();
+    run(&mut feel, 250.0, 550.0);
+    let slowed = feel.stage_ms() - before;
+    assert!(
+        slowed < 160.0,
+        "300 ms of page time moved the stage {slowed} ms"
+    );
+    let log = feel.take_log();
+    let beat = log
+        .iter()
+        .find(|event| event.part == "slow_motion" && event.start)
+        .expect("a slow_motion start");
+    assert!(
+        (300.0..=600.0).contains(&beat.duration_ms),
+        "{}",
+        beat.duration_ms
+    );
+    // The clock catches up afterwards.
+    let page = run(&mut feel, 550.0, 3000.0);
+    assert!((page - 3000.0).abs() < 1.0, "caught up: {page}");
+}

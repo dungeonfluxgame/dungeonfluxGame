@@ -10,7 +10,7 @@
 pub type VfxVertex = [f32; 16];
 
 /// How the vertex shader places a vertex.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Expand {
     /// At its position, as given.
     Fixed = 0,
@@ -23,7 +23,7 @@ pub enum Expand {
 }
 
 /// The shape a piece's fragments are cut to; the numbers are `vfx.wgsl`'s.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mask {
     /// A soft round glow.
     Disc = 0,
@@ -85,20 +85,42 @@ pub enum Mask {
     Sigil = 27,
     /// A soft round contact shadow: darkens only.
     Shadow = 28,
-    /// The active combatant's beacon ring on the floor, beating gently.
-    Beacon = 29,
-    /// Soft light rising from the floor: v up it.
-    Uplight = 30,
     /// A shimmering shell (a ward).
     Ward = 31,
     /// One floating dust mote.
     Dust = 32,
     /// A few slow dark drops running down from the chest (bloodied): v up it.
     Blood = 33,
+    // The effect masks below are crisper than those above 12: their family's pattern shades
+    // them without breaking their lines.
+    /// A swing's trail: u along it to its head at u = 1, v across it.
+    Swing = 40,
+    /// Crossed cuts (a slashing hit).
+    Cut = 41,
+    /// A star of sharp spikes (a piercing hit).
+    Puncture = 42,
+    /// A shock ring crumpling outward, with cracks (a bludgeoning hit).
+    Shock = 43,
+    /// Two rows of fangs closing as its life runs.
+    Jaws = 45,
+    /// Jagged lightning along u, branching.
+    Chain = 46,
+    /// A breath billowing out: u out from its source, v across it.
+    Breath = 47,
+    /// A shaft of light striking down, rays falling along it: v up it.
+    Smite = 48,
+    /// Smoke billowing up and darkening: v up it.
+    Smoke = 49,
+    /// A spark's streak: u along it to its hot head at u = 1. A neutral family's (steel's)
+    /// sparks burn warm.
+    Spark = 50,
+    /// A puff of dust thrown up where something struck, swelling and settling as its life runs:
+    /// v up it.
+    Puff = 51,
 }
 
 /// How a piece is painted.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Paint {
     /// The family's index in the page's family table.
     pub family: u32,
@@ -229,6 +251,66 @@ pub fn beam(
             corner(from, 0.0, 1.0),
         ],
     );
+}
+
+/// A ribbon through `points`, `half_width` metres each side, turned to the camera about the
+/// path at each point (the mean of the stretches meeting there), so neighbouring stretches share
+/// their edge and the ribbon bends without a crack; u runs along the whole ribbon from its first
+/// point (0) to its last (1), so its mask can taper and fade along it (a swing's smear, its head
+/// at u = 1).
+pub fn ribbon(out: &mut Vec<VfxVertex>, points: &[[f32; 3]], half_width: f32, paint: &Paint) {
+    let stretches = points.len().saturating_sub(1).max(1) as f32;
+    let step = |from: [f32; 3], to: [f32; 3]| -> Option<[f32; 3]> {
+        let axis = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+        let length = axis.iter().map(|value| value * value).sum::<f32>().sqrt();
+        (length > f32::EPSILON).then(|| axis.map(|value| value / length))
+    };
+    // The path's direction at point `index`: the mean of its stretches in and out.
+    let tangent = |index: usize| -> Option<[f32; 3]> {
+        let before = index
+            .checked_sub(1)
+            .and_then(|previous| step(points[previous], points[index]));
+        let after = points
+            .get(index + 1)
+            .and_then(|&next| step(points[index], next));
+        match (before, after) {
+            (Some(a), Some(b)) => {
+                let mean = [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+                Some(step([0.0; 3], mean).unwrap_or(b))
+            }
+            (one, other) => one.or(other),
+        }
+    };
+    for (index, pair) in points.windows(2).enumerate() {
+        let (from, to) = (pair[0], pair[1]);
+        let Some(own) = step(from, to) else {
+            continue;
+        };
+        let corner = |at: [f32; 3], axis: [f32; 3], u: f32, side: f32| {
+            vertex(
+                at,
+                [side * half_width, 0.0],
+                axis,
+                Expand::AboutAxis,
+                [u, (side + 1.0) * 0.5],
+                paint,
+            )
+        };
+        let (near, far) = (index as f32 / stretches, (index + 1) as f32 / stretches);
+        let (near_axis, far_axis) = (
+            tangent(index).unwrap_or(own),
+            tangent(index + 1).unwrap_or(own),
+        );
+        quad(
+            out,
+            [
+                corner(from, near_axis, near, -1.0),
+                corner(to, far_axis, far, -1.0),
+                corner(to, far_axis, far, 1.0),
+                corner(from, near_axis, near, 1.0),
+            ],
+        );
+    }
 }
 
 /// A flat piece through `corners` (in order round it), u along the first side and v along the

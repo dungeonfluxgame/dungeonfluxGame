@@ -23,10 +23,11 @@ const BOB_PERIOD_MS: f64 = 2400.0;
 /// A trembling figure shakes this far each way at most, as a share of its height, this fast.
 const TREMBLE_SHARE: f32 = 0.012;
 const TREMBLE_HZ: f64 = 7.0;
-/// A lying figure is drawn this far above its base's top, so it lies on it.
-const LYING_LIFT_M: f32 = 0.09;
-/// The base's top, where a standing sprite's feet are.
-const FEET_LIFT_M: f32 = 0.07;
+/// A lying figure is drawn this far above the floor, so it lies on its smoke-and-wave base.
+pub const LYING_LIFT_M: f32 = 0.04;
+/// Where a standing figure's feet are over the floor: on it, a hair up so its soles never sink
+/// into the scan's floor splats.
+pub const FEET_LIFT_M: f32 = 0.02;
 const DOWN_TINT: [f32; 3] = [0.55, 0.55, 0.58];
 const DEAD_TINT: [f32; 3] = [0.22, 0.2, 0.2];
 /// A silhouette is drawn near-black with a bright rim light in its side's colour (steel blue for
@@ -41,7 +42,7 @@ const STAND_IN_LAYER_FLAG: f32 = 1024.0;
 const SILHOUETTE_SHIMMER: f32 = 0.5;
 
 /// The way a picture's figure looks.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Facing {
     Left,
@@ -51,7 +52,7 @@ pub enum Facing {
 }
 
 /// One picture (`sprites.art.<id>`).
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SpriteArt {
     /// Its file in the effect library: WebP with alpha, `layer_px` in size, the figure's feet at
@@ -66,7 +67,7 @@ pub struct SpriteArt {
 }
 
 /// The figures' art (`sprites` in the manifest).
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SpriteManifest {
     /// Every picture's size in pixels, width then height: they share one texture array.
@@ -114,7 +115,7 @@ impl SpriteManifest {
 }
 
 /// One sprite to draw.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Sprite {
     /// The middle of its base on the floor, in metres.
     pub base: [f32; 3],
@@ -150,14 +151,7 @@ pub fn add_sprite(out: &mut Vec<SpriteVertex>, sprite: &Sprite, eye: [f32; 3], a
         Facing::Right => !looks_right,
         Facing::Left => looks_right,
     };
-    let tint = match (sprite.pose, sprite.silhouette, sprite.side) {
-        (Pose::Dead, _, _) => DEAD_TINT,
-        (Pose::Down, _, _) => DOWN_TINT,
-        (_, true, Side::Heroes) => HERO_SILHOUETTE,
-        (_, true, Side::Enemies) => ENEMY_SILHOUETTE,
-        (_, false, _) => [1.0; 3],
-    };
-    let tint: [f32; 3] = std::array::from_fn(|channel| tint[channel] * sprite.look.tint[channel]);
+    let tint = picture_tint(sprite.pose, sprite.silhouette, sprite.side, &sprite.look);
     let shimmer = if sprite.silhouette {
         sprite.look.shimmer.max(SILHOUETTE_SHIMMER)
     } else {
@@ -227,6 +221,28 @@ pub fn add_sprite(out: &mut Vec<SpriteVertex>, sprite: &Sprite, eye: [f32; 3], a
         corner(-1.0, 1.0, left_u, 0.0),
     );
     out.extend([a, b, c, a, c, d]);
+}
+
+/// What a figure's picture (or model) is multiplied by: darker when down or dead, its side's rim
+/// colour for a silhouette, and its looks' tint.
+pub fn picture_tint(pose: Pose, silhouette: bool, side: Side, look: &PictureLook) -> [f32; 3] {
+    let tint = match (pose, silhouette, side) {
+        (Pose::Dead, _, _) => DEAD_TINT,
+        (Pose::Down, _, _) => DOWN_TINT,
+        (_, true, Side::Heroes) => HERO_SILHOUETTE,
+        (_, true, Side::Enemies) => ENEMY_SILHOUETTE,
+        (_, false, _) => [1.0; 3],
+    };
+    std::array::from_fn(|channel| tint[channel] * look.tint[channel])
+}
+
+/// The rim light of a figure of `side`, in linear light: steel blue for heroes, ember for
+/// enemies, as the stand-ins' (and the models') edges.
+pub fn side_rim(side: Side) -> [f32; 3] {
+    match side {
+        Side::Heroes => HERO_SILHOUETTE,
+        Side::Enemies => ENEMY_SILHOUETTE,
+    }
 }
 
 /// The level unit vector to the right on the screen of a viewer at `eye` looking at `at`; +X

@@ -37,8 +37,8 @@ pub const CARDS_BUDGET_MS: u32 = 7000;
 pub const VERSUS_MS: u32 = 1000;
 /// The initiative throw, until the dice moment tells its own length.
 pub const THROW_MS: u32 = 3200;
-/// The turn order assembling into the tracker.
-pub const ORDER_MS: u32 = 1300;
+/// The results sorting into the turn order and flying into the tracker.
+pub const ORDER_MS: u32 = 1600;
 /// The first turn announced.
 pub const ANNOUNCE_MS: u32 = 1100;
 /// The host keeps holding this long past the plan's end before it gives up on a page that never
@@ -46,7 +46,7 @@ pub const ANNOUNCE_MS: u32 = 1100;
 pub const HOLD_MARGIN_MS: u32 = 1500;
 
 /// The opening the host holds the first turn for.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpeningView {
     /// Counts the openings the host has shown since it started: a new number is an opening to
@@ -62,10 +62,14 @@ pub struct OpeningView {
     pub hold_ms: u32,
     /// How far into the opening a page is, in milliseconds; `None` before any page started it.
     pub played_ms: Option<u32>,
+    /// What changed the order after the throw (the rules' `initiative_order` event's words, with
+    /// the features that changed it), shown as the order sorts.
+    #[serde(default)]
+    pub order_note: Option<String>,
 }
 
 /// One name card: a hero, or a group of alike foes.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IntroCard {
     pub side: Side,
@@ -86,7 +90,7 @@ pub struct IntroCard {
 }
 
 /// One combatant's initiative roll (the rules' `initiative` event).
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InitiativeThrow {
     pub id: String,
@@ -101,10 +105,14 @@ pub struct InitiativeThrow {
     /// The roll is its group's: alike foes share one (SRD 5.2.1, Initiative).
     pub shared: bool,
     pub surprised: bool,
+    /// What shaped the roll, in words, shown under its result: Advantage or Disadvantage and
+    /// why, a roll shared with alike foes, a tie kept in the encounter's order.
+    #[serde(default)]
+    pub notes: Vec<String>,
 }
 
 /// One beat of the opening.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Beat {
     Title,
     /// The card at this index of [`OpeningView::cards`].
@@ -130,7 +138,7 @@ impl Beat {
 }
 
 /// A beat and when it plays, in milliseconds from the opening's start.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BeatAt {
     pub beat: Beat,
     pub start_ms: u32,

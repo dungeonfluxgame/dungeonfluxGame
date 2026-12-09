@@ -1,9 +1,10 @@
+use prost::Message;
+
 use df_protocol::common::{
     DisplaySpendView, ExpensiveWorkQuote, HostSpendView, NonPayingSpendView, PayerSpendView,
     SessionSpendStatus, SessionSpendView, expensive_work_quote::PayerScope,
     session_spend_view::Role,
 };
-use prost::Message;
 
 #[test]
 fn host_spend_view_round_trips_low_balance_controls_and_quoted_cost() {

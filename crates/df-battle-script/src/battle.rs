@@ -4,10 +4,16 @@
 //! While a phone plays a hero, each tick is held: a draw that hero's phone must roll undoes the
 //! whole tick and waits in `battle.hand.draw_waiting` until the host writes `rolled[id]`; the
 //! tick is then played again from the same dice, so it draws the faces it would have drawn.
+use std::{path::Path, sync::Arc, time::Instant};
+
+use serde_json::{Map, json};
+
+use countersplat_ecs::Value;
+
 use crate::{
     BattleError,
     checkpoint::BattleCheckpoint,
-    engine::Engine,
+    engine::{Engine, ReloadFailure},
     grid::BattleGrid,
     host_api::{HAND_RESOURCE, HeldTick, PendingDraw, write_line},
     limits::MAXIMUM_TICKS_PER_STEP,
@@ -15,9 +21,6 @@ use crate::{
     trace::{DiceRoll, TickTrace},
     watch::SourceWatch,
 };
-use countersplat_ecs::Value;
-use serde_json::{Map, json};
-use std::{path::Path, sync::Arc, time::Instant};
 
 /// The `battle.state` phase after which ticks do nothing.
 const ENDED_PHASE: &str = "ended";
@@ -28,8 +31,8 @@ pub(crate) struct Battle {
     grid: GridSnapshot,
     is_started: bool,
     reload_count: u64,
-    /// Files whose last save failed to load, oldest first, with the error.
-    reload_errors: Vec<(String, String)>,
+    /// Files whose last save failed, oldest first, with why. The snapshot shows the oldest.
+    reload_errors: Vec<(String, ReloadFailure)>,
     script_error: Option<String>,
 }
 
@@ -63,19 +66,27 @@ impl Battle {
         self.watch.revision().to_owned()
     }
 
-    /// Reloads every file saved since the last look.
+    /// Reloads every file saved or deleted since the last look. A reload counts when it reloaded
+    /// a module: a file no module came from (a test, a scene) changes nothing that runs.
     pub(crate) fn apply_saved_files(&mut self) {
         for file in self.watch.changed_files() {
             let outcome = self.engine.reload_file(&file);
             self.reload_errors.retain(|(failed, _)| failed != &file);
             let fields = match &outcome {
                 Ok(modules) => {
-                    self.reload_count += 1;
-                    json!({ "file": file, "ok": true, "modules": modules })
+                    // A fully good reload of a module ran the reload hook again: a hook failure is
+                    // resolved. A file that did not load stays until it loads cleanly.
+                    let counted = *modules > 0;
+                    if counted {
+                        self.reload_count += 1;
+                        self.reload_errors
+                            .retain(|(_, failure)| matches!(failure, ReloadFailure::NotLoaded(_)));
+                    }
+                    json!({ "file": file, "ok": true, "modules": modules, "counted": counted })
                 }
-                Err(error) => {
-                    self.reload_errors.push((file.clone(), error.clone()));
-                    json!({ "file": file, "ok": false, "error": error })
+                Err(failure) => {
+                    self.reload_errors.push((file.clone(), failure.clone()));
+                    json!({ "file": file, "ok": false, "error": failure.message() })
                 }
             };
             write_line("script reloaded", &fields);
@@ -265,10 +276,20 @@ impl Battle {
             feed: state.feed.borrow().events(),
             reload: ReloadStatus {
                 count: self.reload_count,
-                error: self.reload_errors.last().map(|(_, error)| error.clone()),
+                error: self
+                    .reload_errors
+                    .first()
+                    .map(|(_, failure)| failure.message().to_owned()),
             },
             script_error: self.script_error.clone(),
         }
+    }
+
+    /// The rules' answer to host question `name` (`rules.query`).
+    pub(crate) fn query(&self, name: &str, args: &Value) -> Result<Value, BattleError> {
+        self.engine
+            .query(name, args)
+            .map_err(|message| BattleError::Script { message })
     }
 
     pub(crate) fn resource(&self, name: &str) -> Option<Value> {

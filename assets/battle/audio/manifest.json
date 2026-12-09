@@ -10,7 +10,7 @@
       "files": [
         "battle/sfx/acid-hiss.mp3"
       ],
-      "gain_db": -6,
+      "gain_db": -7.5,
       "pitch_jitter": 0.04
     },
     "arcane_cast": {
@@ -18,7 +18,7 @@
       "files": [
         "battle/sfx/arcane-cast.mp3"
       ],
-      "gain_db": -3,
+      "gain_db": -8,
       "pitch_jitter": 0.04
     },
     "arrow_hit": {
@@ -27,7 +27,7 @@
         "ui/arrow-impact.mp3",
         "battle/sfx/pierce-hit-1.mp3"
       ],
-      "gain_db": -2,
+      "gain_db": 1.5,
       "pitch_jitter": 0.04
     },
     "arrow_miss": {
@@ -35,7 +35,7 @@
       "files": [
         "ui/arrow-miss.mp3"
       ],
-      "gain_db": -5,
+      "gain_db": -1.5,
       "pitch_jitter": 0.04
     },
     "axe_hit": {
@@ -44,7 +44,7 @@
         "battle/sfx/axe-hit-1.mp3",
         "ui/blade-hit-2.mp3"
       ],
-      "gain_db": -2,
+      "gain_db": 0.5,
       "pitch_jitter": 0.04
     },
     "barn_bed_rain": {
@@ -52,21 +52,21 @@
       "files": [
         "battle/ambience/barn-bed-rain.ogg"
       ],
-      "gain_db": 0
+      "gain_db": -11.5
     },
     "barn_bed_timbers": {
       "category": "ambience_bed",
       "files": [
         "battle/ambience/barn-bed-timbers.ogg"
       ],
-      "gain_db": 0
+      "gain_db": -12
     },
     "barn_cat": {
       "category": "ambience_one_shot",
       "files": [
         "battle/ambience/barn-cat.mp3"
       ],
-      "gain_db": 0,
+      "gain_db": -7.5,
       "pitch_jitter": 0.04
     },
     "barn_chickens": {
@@ -74,7 +74,7 @@
       "files": [
         "battle/ambience/barn-chickens.mp3"
       ],
-      "gain_db": 0,
+      "gain_db": -8.5,
       "pitch_jitter": 0.04
     },
     "barn_cow": {
@@ -82,7 +82,7 @@
       "files": [
         "battle/ambience/barn-cow.mp3"
       ],
-      "gain_db": 0,
+      "gain_db": -7.5,
       "pitch_jitter": 0.04
     },
     "barn_creak": {
@@ -90,7 +90,7 @@
       "files": [
         "battle/ambience/barn-creak.mp3"
       ],
-      "gain_db": 0,
+      "gain_db": -9.5,
       "pitch_jitter": 0.04
     },
     "barn_horse": {
@@ -98,7 +98,7 @@
       "files": [
         "battle/ambience/barn-horse.mp3"
       ],
-      "gain_db": 0,
+      "gain_db": -7.5,
       "pitch_jitter": 0.04
     },
     "bite": {
@@ -106,7 +106,7 @@
       "files": [
         "battle/sfx/bite-1.mp3"
       ],
-      "gain_db": -2,
+      "gain_db": 2,
       "pitch_jitter": 0.04
     },
     "blade_hit": {
@@ -116,7 +116,7 @@
         "ui/blade-hit-2.mp3",
         "ui/hit.mp3"
       ],
-      "gain_db": -2,
+      "gain_db": -1.5,
       "pitch_jitter": 0.04
     },
     "blade_swing": {
@@ -125,7 +125,7 @@
         "ui/sword-swing-1.mp3",
         "ui/sword-swing-2.mp3"
       ],
-      "gain_db": -4,
+      "gain_db": -5,
       "pitch_jitter": 0.04
     },
     "blunt_hit": {
@@ -134,7 +134,7 @@
         "battle/sfx/blunt-hit-1.mp3",
         "battle/sfx/blunt-hit-2.mp3"
       ],
-      "gain_db": -2,
+      "gain_db": -3.5,
       "pitch_jitter": 0.04
     },
     "body_fall": {
@@ -142,7 +142,7 @@
       "files": [
         "ui/body-fall.mp3"
       ],
-      "gain_db": -2,
+      "gain_db": 2,
       "pitch_jitter": 0.04,
       "ducks": true
     },
@@ -151,7 +151,7 @@
       "files": [
         "ui/bow-release.mp3"
       ],
-      "gain_db": -4,
+      "gain_db": -4.5,
       "pitch_jitter": 0.04
     },
     "buff_shimmer": {
@@ -159,7 +159,7 @@
       "files": [
         "battle/sfx/buff-shimmer.mp3"
       ],
-      "gain_db": -3,
+      "gain_db": -12,
       "pitch_jitter": 0.04
     },
     "church_bed_life": {
@@ -167,21 +167,21 @@
       "files": [
         "battle/ambience/church-bed-life.ogg"
       ],
-      "gain_db": 0
+      "gain_db": -12
     },
     "church_bed_wind": {
       "category": "ambience_bed",
       "files": [
         "battle/ambience/church-bed-wind.ogg"
       ],
-      "gain_db": 0
+      "gain_db": -12.5
     },
     "church_bell": {
       "category": "ambience_one_shot",
       "files": [
         "battle/ambience/church-bell.mp3"
       ],
-      "gain_db": 0,
+      "gain_db": -12.5,
       "pitch_jitter": 0.04
     },
     "church_crows": {
@@ -189,7 +189,7 @@
       "files": [
         "battle/ambience/church-crows.mp3"
       ],
-      "gain_db": 0,
+      "gain_db": -8.5,
       "pitch_jitter": 0.04
     },
     "church_dog": {
@@ -197,7 +197,7 @@
       "files": [
         "battle/ambience/church-dog.mp3"
       ],
-      "gain_db": 0,
+      "gain_db": -1.5,
       "pitch_jitter": 0.04
     },
     "church_lark": {
@@ -205,7 +205,7 @@
       "files": [
         "battle/ambience/church-lark.mp3"
       ],
-      "gain_db": 0,
+      "gain_db": -9,
       "pitch_jitter": 0.04
     },
     "church_sheep": {
@@ -213,7 +213,7 @@
       "files": [
         "battle/ambience/church-sheep.mp3"
       ],
-      "gain_db": 0,
+      "gain_db": -8.5,
       "pitch_jitter": 0.04
     },
     "claw": {
@@ -221,7 +221,7 @@
       "files": [
         "battle/sfx/claw-1.mp3"
       ],
-      "gain_db": -2,
+      "gain_db": -4.5,
       "pitch_jitter": 0.04
     },
     "cold_cast": {
@@ -229,7 +229,7 @@
       "files": [
         "battle/sfx/cold-cast.mp3"
       ],
-      "gain_db": -6,
+      "gain_db": -10.5,
       "pitch_jitter": 0.04
     },
     "cold_impact": {
@@ -237,7 +237,7 @@
       "files": [
         "battle/sfx/cold-impact.mp3"
       ],
-      "gain_db": -3,
+      "gain_db": 5,
       "pitch_jitter": 0.04
     },
     "condition_burning": {
@@ -245,7 +245,7 @@
       "files": [
         "battle/sfx/cond-burning.mp3"
       ],
-      "gain_db": -6,
+      "gain_db": -8,
       "pitch_jitter": 0.04
     },
     "condition_charmed": {
@@ -253,7 +253,7 @@
       "files": [
         "battle/sfx/cond-charmed.mp3"
       ],
-      "gain_db": -9,
+      "gain_db": -12.5,
       "pitch_jitter": 0.04
     },
     "condition_frightened": {
@@ -261,7 +261,7 @@
       "files": [
         "battle/sfx/cond-frightened.mp3"
       ],
-      "gain_db": -6,
+      "gain_db": -8.5,
       "pitch_jitter": 0.04
     },
     "condition_frozen": {
@@ -269,7 +269,7 @@
       "files": [
         "battle/sfx/cond-frozen.mp3"
       ],
-      "gain_db": -6,
+      "gain_db": -5,
       "pitch_jitter": 0.04
     },
     "condition_grappled": {
@@ -277,7 +277,7 @@
       "files": [
         "battle/sfx/cond-grappled.mp3"
       ],
-      "gain_db": -6,
+      "gain_db": -8,
       "pitch_jitter": 0.04
     },
     "condition_poisoned": {
@@ -285,7 +285,7 @@
       "files": [
         "battle/sfx/cond-poisoned.mp3"
       ],
-      "gain_db": -6,
+      "gain_db": -9.5,
       "pitch_jitter": 0.04
     },
     "condition_prone": {
@@ -293,7 +293,7 @@
       "files": [
         "battle/sfx/cond-prone.mp3"
       ],
-      "gain_db": -6,
+      "gain_db": -0.5,
       "pitch_jitter": 0.04
     },
     "condition_stunned": {
@@ -301,7 +301,7 @@
       "files": [
         "battle/sfx/cond-stunned.mp3"
       ],
-      "gain_db": -9,
+      "gain_db": -11,
       "pitch_jitter": 0.04
     },
     "crossbow_shot": {
@@ -309,7 +309,7 @@
       "files": [
         "battle/sfx/crossbow-shot.mp3"
       ],
-      "gain_db": -4,
+      "gain_db": 5,
       "pitch_jitter": 0.04
     },
     "death_save": {
@@ -317,14 +317,14 @@
       "files": [
         "battle/sfx/death-save.mp3"
       ],
-      "gain_db": -5
+      "gain_db": -7
     },
     "dice_land_wood": {
       "category": "sfx",
       "files": [
         "ui/dice-land.mp3"
       ],
-      "gain_db": -8,
+      "gain_db": 1.5,
       "pitch_jitter": 0.04
     },
     "dice_reveal": {
@@ -332,7 +332,7 @@
       "files": [
         "battle/sfx/dice-reveal.mp3"
       ],
-      "gain_db": -7,
+      "gain_db": -11.5,
       "ducks": true
     },
     "dice_riser": {
@@ -340,14 +340,14 @@
       "files": [
         "battle/sfx/dice-riser.mp3"
       ],
-      "gain_db": -10
+      "gain_db": -15
     },
     "dice_tumble_felt": {
       "category": "sfx",
       "files": [
         "battle/sfx/dice-tumble-felt.mp3"
       ],
-      "gain_db": -8,
+      "gain_db": -9,
       "pitch_jitter": 0.04
     },
     "dice_tumble_wood": {
@@ -356,7 +356,7 @@
         "battle/sfx/dice-tumble-wood.mp3",
         "ui/dice-rattle.mp3"
       ],
-      "gain_db": -8,
+      "gain_db": -8.5,
       "pitch_jitter": 0.04
     },
     "fire_cast": {
@@ -364,7 +364,7 @@
       "files": [
         "battle/sfx/fire-cast.mp3"
       ],
-      "gain_db": -3,
+      "gain_db": -8.5,
       "pitch_jitter": 0.04
     },
     "fire_impact": {
@@ -372,7 +372,7 @@
       "files": [
         "battle/sfx/fire-impact.mp3"
       ],
-      "gain_db": -3,
+      "gain_db": -6,
       "pitch_jitter": 0.04,
       "ducks": true
     },
@@ -381,7 +381,7 @@
       "files": [
         "battle/sfx/force-thrum.mp3"
       ],
-      "gain_db": -3,
+      "gain_db": -6.5,
       "pitch_jitter": 0.04
     },
     "goblin_cackle": {
@@ -389,7 +389,7 @@
       "files": [
         "battle/sfx/goblin-cackle.mp3"
       ],
-      "gain_db": -6,
+      "gain_db": -11.5,
       "pitch_jitter": 0.05
     },
     "healing_swell": {
@@ -398,7 +398,7 @@
         "battle/sfx/healing-swell.mp3",
         "ui/heal-chime.mp3"
       ],
-      "gain_db": -6,
+      "gain_db": -10.5,
       "pitch_jitter": 0.04
     },
     "heavy_swing": {
@@ -407,7 +407,7 @@
         "battle/sfx/blunt-swing-1.mp3",
         "ui/sword-swing-2.mp3"
       ],
-      "gain_db": -4,
+      "gain_db": -5,
       "pitch_jitter": 0.04
     },
     "lightning_zap": {
@@ -415,18 +415,17 @@
       "files": [
         "battle/sfx/lightning-zap.mp3"
       ],
-      "gain_db": -3,
+      "gain_db": -5.5,
       "pitch_jitter": 0.04
     },
     "melee_miss": {
       "category": "sfx",
       "files": [
-        "ui/miss.mp3",
         "ui/weapon-parry.mp3",
         "battle/sfx/armour-hit-1.mp3",
         "battle/sfx/armour-hit-2.mp3"
       ],
-      "gain_db": -4,
+      "gain_db": -8,
       "pitch_jitter": 0.04
     },
     "missile_miss": {
@@ -434,7 +433,7 @@
       "files": [
         "ui/arrow-flight.mp3"
       ],
-      "gain_db": -6,
+      "gain_db": -7,
       "pitch_jitter": 0.04
     },
     "monster_roar": {
@@ -442,7 +441,7 @@
       "files": [
         "battle/sfx/monster-roar.mp3"
       ],
-      "gain_db": -6,
+      "gain_db": -10.5,
       "pitch_jitter": 0.05
     },
     "necrotic_drain": {
@@ -450,7 +449,7 @@
       "files": [
         "battle/sfx/necrotic-drain.mp3"
       ],
-      "gain_db": -3,
+      "gain_db": -5.5,
       "pitch_jitter": 0.04
     },
     "pierce_hit": {
@@ -459,7 +458,7 @@
         "battle/sfx/pierce-hit-1.mp3",
         "ui/arrow-impact.mp3"
       ],
-      "gain_db": -2,
+      "gain_db": 1.5,
       "pitch_jitter": 0.04
     },
     "poison_bubble": {
@@ -467,7 +466,7 @@
       "files": [
         "battle/sfx/poison-bubble.mp3"
       ],
-      "gain_db": -3,
+      "gain_db": -3.5,
       "pitch_jitter": 0.04
     },
     "psychic_whine": {
@@ -475,7 +474,7 @@
       "files": [
         "battle/sfx/psychic-whine.mp3"
       ],
-      "gain_db": -3,
+      "gain_db": -5.5,
       "pitch_jitter": 0.04
     },
     "radiant_chime": {
@@ -483,7 +482,7 @@
       "files": [
         "battle/sfx/radiant-chime.mp3"
       ],
-      "gain_db": -3,
+      "gain_db": -7,
       "pitch_jitter": 0.04
     },
     "round_start": {
@@ -491,14 +490,14 @@
       "files": [
         "battle/sfx/round-start.mp3"
       ],
-      "gain_db": -7
+      "gain_db": -12.5
     },
     "slam": {
       "category": "sfx",
       "files": [
         "battle/sfx/slam-1.mp3"
       ],
-      "gain_db": -1,
+      "gain_db": -3,
       "pitch_jitter": 0.04,
       "ducks": true
     },
@@ -507,7 +506,7 @@
       "files": [
         "battle/sfx/sling-shot.mp3"
       ],
-      "gain_db": -5,
+      "gain_db": 0.5,
       "pitch_jitter": 0.04
     },
     "step_dirt": {
@@ -516,7 +515,7 @@
         "ui/step-dirt-1.mp3",
         "ui/step-dirt-2.mp3"
       ],
-      "gain_db": -17,
+      "gain_db": -16.5,
       "pitch_jitter": 0.08
     },
     "step_grass": {
@@ -525,7 +524,7 @@
         "battle/sfx/step-grass-1.mp3",
         "battle/sfx/step-grass-2.mp3"
       ],
-      "gain_db": -17,
+      "gain_db": -22.5,
       "pitch_jitter": 0.08
     },
     "step_rubble": {
@@ -534,7 +533,7 @@
         "battle/sfx/step-rubble-1.mp3",
         "battle/sfx/step-rubble-2.mp3"
       ],
-      "gain_db": -17,
+      "gain_db": -14.5,
       "pitch_jitter": 0.08
     },
     "step_stone": {
@@ -543,7 +542,7 @@
         "ui/step-stone-1.mp3",
         "ui/step-stone-2.mp3"
       ],
-      "gain_db": -17,
+      "gain_db": -17.5,
       "pitch_jitter": 0.08
     },
     "step_wood": {
@@ -552,7 +551,7 @@
         "ui/step-wood-1.mp3",
         "ui/step-wood-2.mp3"
       ],
-      "gain_db": -17,
+      "gain_db": -14,
       "pitch_jitter": 0.08
     },
     "stinger_critical": {
@@ -560,7 +559,7 @@
       "files": [
         "battle/sfx/stinger-critical.mp3"
       ],
-      "gain_db": -2,
+      "gain_db": -8,
       "pitch_jitter": 0.04,
       "ducks": true
     },
@@ -569,7 +568,7 @@
       "files": [
         "battle/sfx/stinger-fumble.mp3"
       ],
-      "gain_db": -3,
+      "gain_db": -5.5,
       "pitch_jitter": 0.04,
       "ducks": true
     },
@@ -578,7 +577,7 @@
       "files": [
         "battle/sfx/summon-rise.mp3"
       ],
-      "gain_db": -3,
+      "gain_db": -8.5,
       "pitch_jitter": 0.04
     },
     "teleport_pop": {
@@ -586,7 +585,7 @@
       "files": [
         "battle/sfx/teleport-pop.mp3"
       ],
-      "gain_db": -3,
+      "gain_db": -6.5,
       "pitch_jitter": 0.04
     },
     "thrown_whoosh": {
@@ -595,7 +594,7 @@
         "battle/sfx/thrown-whoosh.mp3",
         "ui/arrow-flight.mp3"
       ],
-      "gain_db": -5,
+      "gain_db": -6,
       "pitch_jitter": 0.04
     },
     "thunder_boom": {
@@ -603,7 +602,7 @@
       "files": [
         "battle/sfx/thunder-boom.mp3"
       ],
-      "gain_db": -1,
+      "gain_db": -7.5,
       "pitch_jitter": 0.04,
       "ducks": true
     },
@@ -612,14 +611,14 @@
       "files": [
         "ui/turn-chime.mp3"
       ],
-      "gain_db": -12
+      "gain_db": -15.5
     },
     "undead_moan": {
       "category": "voice",
       "files": [
         "battle/sfx/undead-moan.mp3"
       ],
-      "gain_db": -6,
+      "gain_db": -12,
       "pitch_jitter": 0.05
     },
     "voice_beast_down": {
@@ -627,7 +626,7 @@
       "files": [
         "ui/voice-beast-down.mp3"
       ],
-      "gain_db": -3,
+      "gain_db": -9.5,
       "pitch_jitter": 0.05
     },
     "voice_beast_effort": {
@@ -635,7 +634,7 @@
       "files": [
         "ui/voice-beast-effort.mp3"
       ],
-      "gain_db": -5,
+      "gain_db": -13,
       "pitch_jitter": 0.05
     },
     "voice_beast_pain": {
@@ -643,7 +642,7 @@
       "files": [
         "ui/voice-beast-pain.mp3"
       ],
-      "gain_db": -5,
+      "gain_db": -5.5,
       "pitch_jitter": 0.05
     },
     "voice_female_down": {
@@ -651,7 +650,7 @@
       "files": [
         "ui/voice-female-down.mp3"
       ],
-      "gain_db": -3,
+      "gain_db": -7.5,
       "pitch_jitter": 0.05
     },
     "voice_female_effort": {
@@ -660,7 +659,7 @@
         "ui/voice-female-effort.mp3",
         "ui/voice-female-effort-2.mp3"
       ],
-      "gain_db": -5,
+      "gain_db": -12,
       "pitch_jitter": 0.05
     },
     "voice_female_pain": {
@@ -668,7 +667,7 @@
       "files": [
         "ui/voice-female-pain.mp3"
       ],
-      "gain_db": -5,
+      "gain_db": -8.5,
       "pitch_jitter": 0.05
     },
     "voice_humanoid_down": {
@@ -676,7 +675,7 @@
       "files": [
         "ui/voice-humanoid-down.mp3"
       ],
-      "gain_db": -3,
+      "gain_db": -8.5,
       "pitch_jitter": 0.05
     },
     "voice_humanoid_effort": {
@@ -684,7 +683,7 @@
       "files": [
         "ui/voice-humanoid-effort.mp3"
       ],
-      "gain_db": -5,
+      "gain_db": -9.5,
       "pitch_jitter": 0.05
     },
     "voice_humanoid_pain": {
@@ -692,7 +691,7 @@
       "files": [
         "ui/voice-humanoid-pain.mp3"
       ],
-      "gain_db": -5,
+      "gain_db": -8,
       "pitch_jitter": 0.05
     },
     "voice_male_down": {
@@ -700,7 +699,7 @@
       "files": [
         "ui/voice-male-down.mp3"
       ],
-      "gain_db": -3,
+      "gain_db": -9.5,
       "pitch_jitter": 0.05
     },
     "voice_male_effort": {
@@ -709,7 +708,7 @@
         "ui/voice-male-effort.mp3",
         "ui/voice-male-effort-2.mp3"
       ],
-      "gain_db": -5,
+      "gain_db": -12,
       "pitch_jitter": 0.05
     },
     "voice_male_pain": {
@@ -717,7 +716,7 @@
       "files": [
         "ui/voice-male-pain.mp3"
       ],
-      "gain_db": -5,
+      "gain_db": -7.5,
       "pitch_jitter": 0.05
     },
     "voice_small_down": {
@@ -725,7 +724,7 @@
       "files": [
         "ui/voice-small-down.mp3"
       ],
-      "gain_db": -3,
+      "gain_db": -8,
       "pitch_jitter": 0.05
     },
     "voice_small_effort": {
@@ -733,7 +732,7 @@
       "files": [
         "ui/voice-small-effort.mp3"
       ],
-      "gain_db": -5,
+      "gain_db": -10.5,
       "pitch_jitter": 0.05
     },
     "voice_small_pain": {
@@ -741,7 +740,7 @@
       "files": [
         "ui/voice-small-pain.mp3"
       ],
-      "gain_db": -5,
+      "gain_db": -7.5,
       "pitch_jitter": 0.05
     },
     "voice_undead_down": {
@@ -749,7 +748,7 @@
       "files": [
         "ui/voice-undead-down.mp3"
       ],
-      "gain_db": -3,
+      "gain_db": -8,
       "pitch_jitter": 0.05
     },
     "voice_undead_effort": {
@@ -757,7 +756,7 @@
       "files": [
         "ui/voice-undead-effort.mp3"
       ],
-      "gain_db": -5,
+      "gain_db": -10.5,
       "pitch_jitter": 0.05
     },
     "voice_undead_pain": {
@@ -765,7 +764,7 @@
       "files": [
         "ui/voice-undead-pain.mp3"
       ],
-      "gain_db": -5,
+      "gain_db": -8,
       "pitch_jitter": 0.05
     },
     "ward_hum": {
@@ -773,7 +772,7 @@
       "files": [
         "battle/sfx/ward-hum.mp3"
       ],
-      "gain_db": -3,
+      "gain_db": -8.5,
       "pitch_jitter": 0.04
     },
     "wolf_howl": {
@@ -781,57 +780,135 @@
       "files": [
         "battle/sfx/wolf-howl.mp3"
       ],
-      "gain_db": -6,
+      "gain_db": -10.5,
       "pitch_jitter": 0.05
     }
   },
   "melee": {
+    "abyssal_glaive": "blade",
+    "arcane_burst": "blade",
+    "attach": "pierce",
     "battleaxe": "axe",
     "beak": "pierce",
+    "beaks": "pierce",
+    "beard": "pierce",
     "bite": "bite",
     "bites": "bite",
+    "bladed_arm": "blade",
+    "bone_cudgel": "blunt",
+    "burn": "blade",
+    "burning_hammer": "blunt",
+    "chain": "blade",
+    "charged_tendril": "blunt",
     "claw": "claw",
+    "claws": "claw",
     "club": "blunt",
     "constrict": "slam",
+    "crush": "blunt",
+    "cursed_touch": "slam",
     "dagger": "blade",
+    "devilish_claw": "claw",
+    "dissolving_pseudopod": "slam",
+    "draining_swipe": "blade",
+    "eldritch_burst": "blade",
+    "fiendish_touch": "blade",
+    "fiery_mace": "blunt",
+    "fist": "blunt",
     "flail": "blunt",
+    "flame_spear": "pierce",
+    "flame_sword": "blade",
+    "flame_whip": "blade",
+    "flying_sword": "blade",
+    "foreleg": "pierce",
+    "frost_axe": "axe",
     "glaive": "axe",
     "gore": "pierce",
+    "gouge": "pierce",
+    "grab": "slam",
+    "grave_strike": "blunt",
     "greataxe": "axe",
     "greatclub": "blunt",
     "greatsword": "blade",
     "halberd": "axe",
     "handaxe": "axe",
+    "harpoon": "pierce",
+    "heated_blade": "blade",
+    "holy_mace": "blunt",
     "hooves": "blunt",
+    "ice_spear": "pierce",
+    "infernal_glaive": "blade",
+    "infernal_sting": "pierce",
     "javelin": "pierce",
     "lance": "pierce",
+    "life_drain": "blade",
     "light_hammer": "blunt",
+    "lightning_blade": "blade",
     "longsword": "blade",
     "mace": "blunt",
     "maul": "blunt",
     "morningstar": "blunt",
+    "necrotic_sword": "blade",
+    "needle_sword": "pierce",
+    "ocean_spear": "pierce",
+    "otherworldly_slam": "slam",
+    "pact_blade": "blade",
+    "paralyzing_touch": "blade",
+    "petrifying_bite": "bite",
     "pike": "pierce",
+    "pincer": "blunt",
+    "poison_jab": "pierce",
+    "proboscis": "bite",
     "pseudopod": "slam",
     "quarterstaff": "blunt",
+    "radiant_horn": "pierce",
+    "radiant_sword": "blade",
+    "rake": "claw",
     "ram": "blunt",
     "rapier": "blade",
     "rend": "claw",
+    "restless_touch": "blade",
+    "ritual_sickle": "blade",
+    "rotting_fist": "blunt",
+    "rotting_touch": "blade",
     "scimitar": "blade",
     "scratch": "claw",
+    "searing_fork": "pierce",
+    "shock": "blade",
     "shortsword": "blade",
+    "shred": "claw",
     "sickle": "blade",
     "slam": "slam",
+    "slash": "claw",
+    "smother": "slam",
+    "snake_hair": "pierce",
     "spear": "pierce",
     "sting": "pierce",
+    "stone_club": "blunt",
+    "storm_blade": "blade",
+    "storm_sword": "blade",
+    "swarm_of_grasping_hands": "blade",
     "tail": "blunt",
+    "tail_stinger": "pierce",
     "talons": "claw",
     "tentacle": "slam",
     "tentacles": "slam",
+    "thunderous_mace": "blunt",
+    "thunderous_slam": "slam",
+    "touch": "blade",
+    "tree_club": "blunt",
     "trident": "pierce",
+    "tusk": "pierce",
+    "umbral_dagger": "pierce",
     "unarmed_strike": "blunt",
+    "vile_slime": "blade",
+    "vine_lash": "blade",
+    "vine_staff": "blunt",
     "war_pick": "pierce",
     "warhammer": "blunt",
-    "whip": "blade"
+    "whip": "blade",
+    "wind_swipe": "blade",
+    "withering_sword": "blade",
+    "withering_touch": "blade"
   },
   "melee_damage": {
     "slashing": "blade",
@@ -879,19 +956,27 @@
   "ranged": {
     "blowgun": "thrown",
     "bone_bow": "bow",
+    "boulder": "sling",
     "dagger": "thrown",
     "dart": "thrown",
     "enchanting_bow": "bow",
+    "flame_spear": "thrown",
+    "flying_sword": "thrown",
     "great_bow": "bow",
+    "hail_of_bark": "bow",
+    "hammer_throw": "thrown",
     "hand_crossbow": "crossbow",
     "handaxe": "thrown",
+    "harpoon": "thrown",
     "heavy_crossbow": "crossbow",
+    "ice_spear": "thrown",
     "javelin": "thrown",
     "light_crossbow": "crossbow",
     "light_hammer": "thrown",
     "longbow": "bow",
     "musket": "crossbow",
     "necrotic_bow": "bow",
+    "ocean_spear": "thrown",
     "pistol": "crossbow",
     "rock": "sling",
     "rock_launch": "sling",
@@ -899,7 +984,13 @@
     "slaying_bow": "bow",
     "sling": "sling",
     "spear": "thrown",
-    "trident": "thrown"
+    "tail_spike": "bow",
+    "thorn_burst": "bow",
+    "trash_lob": "sling",
+    "trident": "thrown",
+    "umbral_dagger": "thrown",
+    "web": "sling",
+    "web_bolt": "sling"
   },
   "ranged_classes": {
     "bow": {
@@ -920,7 +1011,7 @@
     "thrown": {
       "launch": "thrown_whoosh",
       "hit": "pierce_hit",
-      "miss": "missile_miss"
+      "miss": "arrow_miss"
     }
   },
   "ranged_default": "bow",
@@ -1001,9 +1092,94 @@
       "cast": "heavy_swing",
       "impact": "blunt_hit",
       "area": "slam",
+      "on": "buff_shimmer",
+      "weapon": true
+    },
+    "steel": {
+      "cast": "arcane_cast",
+      "impact": "blade_hit",
+      "area": "slam",
+      "on": "buff_shimmer",
+      "weapon": true
+    },
+    "blood": {
+      "cast": "heavy_swing",
+      "impact": "claw",
+      "area": "slam",
+      "on": "buff_shimmer",
+      "weapon": true
+    },
+    "earth": {
+      "cast": "arcane_cast",
+      "impact": "slam",
+      "area": "thunder_boom",
+      "on": "ward_hum"
+    },
+    "nature": {
+      "cast": "buff_shimmer",
+      "impact": "blunt_hit",
+      "area": "summon_rise",
+      "on": "ward_hum"
+    },
+    "holy": {
+      "cast": "radiant_chime",
+      "impact": "radiant_chime",
+      "area": "radiant_chime",
+      "on": "radiant_chime"
+    },
+    "gold": {
+      "cast": "buff_shimmer",
+      "impact": "radiant_chime",
+      "area": "radiant_chime",
       "on": "buff_shimmer"
+    },
+    "hero": {
+      "cast": "buff_shimmer",
+      "impact": "blunt_hit",
+      "area": "slam",
+      "on": "buff_shimmer"
+    },
+    "moon": {
+      "cast": "arcane_cast",
+      "impact": "radiant_chime",
+      "area": "radiant_chime",
+      "on": "buff_shimmer"
+    },
+    "shadow": {
+      "cast": "necrotic_drain",
+      "impact": "psychic_whine",
+      "area": "necrotic_drain",
+      "on": "psychic_whine"
+    },
+    "hellfire": {
+      "cast": "fire_cast",
+      "impact": "fire_impact",
+      "area": "fire_impact",
+      "on": "fire_cast"
+    },
+    "venom": {
+      "cast": "poison_bubble",
+      "impact": "acid_hiss",
+      "area": "poison_bubble",
+      "on": "poison_bubble"
     }
   },
+  "damage_families": {
+    "acid": "acid",
+    "bludgeoning": "physical",
+    "cold": "frost",
+    "fire": "fire",
+    "force": "force",
+    "lightning": "lightning",
+    "necrotic": "necrotic",
+    "piercing": "steel",
+    "poison": "poison",
+    "psychic": "psychic",
+    "radiant": "radiant",
+    "slashing": "steel",
+    "thunder": "thunder"
+  },
+  "family_default": "physical",
   "teleport": "teleport_pop",
   "summon": "summon_rise",
   "conditions": {
@@ -1266,7 +1442,7 @@
       "beds": [
         {
           "sound": "barn_bed_timbers",
-          "gain_db": 0.0
+          "gain_db": -3.0
         },
         {
           "sound": "barn_bed_rain",

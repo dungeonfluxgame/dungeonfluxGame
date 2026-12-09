@@ -1,5 +1,18 @@
 //! The `host` table the battle scripts call (`planning/battle-lua.md`, "The `host` API"): seeded
 //! dice, dice the player will roll, grid queries, log lines and the battle feed.
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, HashMap},
+    rc::Rc,
+    sync::Arc,
+};
+
+use mlua::{Lua, LuaSerdeExt, Table, Value};
+use serde::{Deserialize, Serialize};
+use serde_json::Value as JsonValue;
+
+use countersplat_ecs::World;
+
 use crate::{
     dice::SeededDice,
     grid::{BattleGrid, Cover, GridSquare},
@@ -8,16 +21,6 @@ use crate::{
     },
     snapshot::{FEED_RESOURCE, Feed},
     trace::Tape,
-};
-use countersplat_ecs::World;
-use mlua::{Lua, LuaSerdeExt, Table, Value};
-use serde::{Deserialize, Serialize};
-use serde_json::Value as JsonValue;
-use std::{
-    cell::RefCell,
-    collections::{BTreeMap, HashMap},
-    rc::Rc,
-    sync::Arc,
 };
 
 /// Everything the host calls share on the owner thread. The world is borrowed only for the length
@@ -113,7 +116,7 @@ impl SightLines {
 }
 
 /// Dice the player rolls themselves; the dev runtime answers each at once from the seeded dice.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub(crate) struct Draws {
     answered: BTreeMap<String, Vec<u32>>,
     last_id: u64,

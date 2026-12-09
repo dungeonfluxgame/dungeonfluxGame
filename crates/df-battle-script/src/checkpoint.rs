@@ -6,14 +6,17 @@
 //! components and resources that is one of the saved entity ids (as a value or as a key) is
 //! rewritten to the restored entity's id. Living entities keep their slots, so queries list them
 //! in the same order.
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+
+use countersplat_ecs::{Entity, Value, World};
+
 use crate::{
     dice::SeededDice,
     host_api::{Draws, HostState},
     snapshot::Feed,
 };
-use countersplat_ecs::{Entity, Value, World};
-use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
 
 /// The state of a battle at one moment, serializable; restore it with
 /// [`crate::BattleRuntime::restore`]. Its fields are the runtime's own.

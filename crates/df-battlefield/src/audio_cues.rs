@@ -8,9 +8,9 @@
 //! one-shots fall at random times and places. Nothing here decides anything about the fight.
 use std::collections::BTreeMap;
 
+use crate::animator::TURN_EVENT;
 use crate::audio::{AmbienceSet, AudioManifest, Bus, Category, VoiceSet};
-use crate::dice_moment::DiceCue;
-use crate::motion::STEP_MS;
+use crate::dice_moment::{DiceCue, outcome_at};
 use crate::vfx::VfxManifest;
 use crate::vfx_play::{Landing, LandingKind};
 use crate::wire::{CombatantView, CueKind, FeedLine, Side, VfxLogEntry, VfxPhase};
@@ -40,17 +40,19 @@ const CALL_SHARE: f32 = 0.35;
 const MISSED_SPELL_DB: f32 = -6.0;
 /// Footsteps wander this much in gain, in decibels.
 const STEP_GAIN_SPREAD_DB: f32 = 3.0;
-/// The rules' feed event names this module listens to (protocol ids, as the feed names them).
-const TURN_EVENT: &str = "turn_start";
+/// The rules' feed event names this module listens to (protocol ids, as the feed names them; the
+/// turn's is `animator::TURN_EVENT`).
 const ROUND_EVENT: &str = "round_start";
 const DEATH_SAVE_EVENT: &str = "death_save";
 const DIED_EVENT: &str = "died";
 const CONDITION_EVENT: &str = "condition_added";
 /// The rules' condition id of a creature dropped to 0 hit points.
 const UNCONSCIOUS: &str = "unconscious";
+/// The log cause of a critical hit's sound over its strike.
+const CRITICAL_CAUSE: &str = "critical";
 
 /// Where a sound comes from, for its stereo place.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Anchor {
     /// Where a combatant's figure stands.
     Combatant(String),
@@ -61,7 +63,7 @@ pub enum Anchor {
 }
 
 /// One sound to play.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Play {
     pub sound: String,
     /// When it should reach the speakers, on the stage's clock.
@@ -77,7 +79,7 @@ pub struct Play {
 }
 
 /// A small deterministic random source (xorshift), so a seeded test replays exactly.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Shuffle(u64);
 
 impl Shuffle {
@@ -114,7 +116,7 @@ impl Shuffle {
 }
 
 /// Picks each sound's next variant at random, never the one it played last.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Variants {
     last: BTreeMap<String, usize>,
 }
@@ -134,7 +136,7 @@ impl Variants {
 }
 
 /// Why a sound was not played.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DropReason {
     /// Its bus already plays its most voices.
     BusFull,
@@ -166,7 +168,7 @@ pub fn most_voices(bus: Bus) -> usize {
 }
 
 /// The sounds playing on each bus, so none piles up.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct VoiceLimit {
     /// Each sound playing: its bus, id, start and end, in milliseconds on one clock.
     playing: Vec<(Bus, String, f64, f64)>,
@@ -204,7 +206,7 @@ impl VoiceLimit {
 
 /// A scene's ambience one-shots: each pool waits a random time in its range, then plays at a
 /// random gain and stereo place, never within [`AMBIENCE_GAP_MS`] of another.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AmbienceClock {
     set: AmbienceSet,
     /// When each pool plays next, by its index; set on the first `due`.
@@ -273,32 +275,36 @@ impl AmbienceClock {
 }
 
 /// What a remembered feed line made, for the sounds of its parts and landings.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct LineFacts {
     kind: CueKind,
     attack: Option<String>,
     damage_type: Option<String>,
     /// Whether a spell made it (its sounds are its family's, not a weapon's).
     spell: bool,
+    /// Its sound family (`AudioManifest::sound_family`), always in the manifest's `families`.
     family: String,
+    /// Whether its family is a weapon's (`FamilySounds::weapon`).
+    weapon_family: bool,
     actor: Option<String>,
     /// Whether its casting sound played (an area's glow, or its bolt's launch).
     cast_played: bool,
-    /// Sounds that wait for a strike on a creature: (creature, sound, cause).
-    after_strike: Vec<(String, String, &'static str)>,
+    /// Whether its dice moment sounded the critical, so its strike does not sound it again.
+    critical_sounded: bool,
+    /// Sounds that wait for a strike on a creature: (creature, sound, cause, and the reveal of
+    /// the roll deciding it, before which it never plays).
+    after_strike: Vec<(String, String, &'static str, f64)>,
 }
 
 impl LineFacts {
     fn is_weapon(&self) -> bool {
-        !self.spell
-            && matches!(self.kind, CueKind::Melee | CueKind::Ranged)
-            && self.family == "physical"
+        !self.spell && matches!(self.kind, CueKind::Melee | CueKind::Ranged) && self.weapon_family
     }
 }
 
 /// The battle's sound cues: it reads the feed, the effect parts and the landings, and hands out
 /// the sounds due.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct CueDirector {
     manifest: AudioManifest,
     effects: VfxManifest,
@@ -311,6 +317,9 @@ pub struct CueDirector {
     ambience_id: Option<String>,
     ambience: Option<AmbienceClock>,
     shuffle: Shuffle,
+    /// When each roll still to land reveals (`dice_moment::DiceQueue::reveals`): a fall's sounds
+    /// wait for the roll that decides it.
+    landed: Vec<(u64, f64)>,
 }
 
 impl CueDirector {
@@ -326,6 +335,7 @@ impl CueDirector {
             ambience_id: None,
             ambience: None,
             shuffle: Shuffle::new(seed),
+            landed: Vec::new(),
         }
     }
 
@@ -348,6 +358,11 @@ impl CueDirector {
 
     pub fn ambience(&self) -> Option<&AmbienceSet> {
         self.ambience.as_ref().map(AmbienceClock::set)
+    }
+
+    /// Takes when each roll still to land reveals, before a read (`read`).
+    pub fn set_landed(&mut self, reveals: Vec<(u64, f64)>) {
+        self.landed = reveals;
     }
 
     /// Forgets every line and waiting sound (a restarted battle).
@@ -375,6 +390,15 @@ impl CueDirector {
                 let look = self
                     .effects
                     .look(cue, line.area.as_ref().map(|area| area.shape.as_str()));
+                let family = self
+                    .manifest
+                    .sound_family(&look.family, cue.damage_type.as_deref())
+                    .to_owned();
+                let weapon_family = self
+                    .manifest
+                    .families
+                    .get(&family)
+                    .is_some_and(|sounds| sounds.weapon);
                 self.remember(
                     line.seq,
                     LineFacts {
@@ -382,9 +406,11 @@ impl CueDirector {
                         attack: cue.attack.clone(),
                         damage_type: cue.damage_type.clone(),
                         spell: cue.spell.is_some(),
-                        family: look.family,
+                        family,
+                        weapon_family,
                         actor: line.actor.clone(),
                         cast_played: false,
+                        critical_sounded: false,
                         after_strike: Vec::new(),
                     },
                 );
@@ -491,18 +517,22 @@ impl CueDirector {
         now_ms: f64,
         cause: &'static str,
     ) {
+        // Never before the roll deciding it lands (a death waits for its damage die).
+        let decided_ms = outcome_at(&self.landed, fresh[index].seq).unwrap_or(f64::MIN);
         let blow = fresh[..index]
             .iter()
             .rev()
             .find(|line| line.shots.iter().any(|shot| shot.target == id))
             .and_then(|line| self.lines.get_mut(&line.seq));
         match blow {
-            Some(facts) => facts
-                .after_strike
-                .push((id.to_owned(), sound.to_owned(), cause)),
+            Some(facts) => {
+                facts
+                    .after_strike
+                    .push((id.to_owned(), sound.to_owned(), cause, decided_ms));
+            }
             None => self.push(Play {
                 sound: sound.to_owned(),
-                at_ms: now_ms + UNTIMED_AFTER_MS,
+                at_ms: (now_ms + UNTIMED_AFTER_MS).max(decided_ms + AFTER_BLOW_MS),
                 anchor: Anchor::Combatant(id.to_owned()),
                 gain_db: 0.0,
                 seq: None,
@@ -522,6 +552,7 @@ impl CueDirector {
                 continue;
             };
             let sound = match entry.part.as_str() {
+                // The swing, hit or miss: a miss's own sound is its strike's (`strike`).
                 "blow" => {
                     let Some(melee) = self
                         .manifest
@@ -529,11 +560,7 @@ impl CueDirector {
                     else {
                         continue;
                     };
-                    if entry.hit == Some(false) {
-                        melee.miss.clone()
-                    } else {
-                        melee.swing.clone()
-                    }
+                    melee.swing.clone()
                 }
                 "missile" | "projectile" | "beam" if facts.is_weapon() => {
                     let Some(ranged) = self.manifest.ranged_sounds(facts.attack.as_deref()) else {
@@ -548,10 +575,21 @@ impl CueDirector {
                     let Some(family) = self.manifest.families.get(&facts.family) else {
                         continue;
                     };
+                    // A cast sounding like what lands (a radiant bolt's chime) would be heard
+                    // twice for one spell: the landing alone sounds it.
+                    let lands = if entry.part == "glow" {
+                        &family.area
+                    } else {
+                        &family.impact
+                    };
+                    if family.cast == *lands {
+                        continue;
+                    }
+                    let cast = family.cast.clone();
                     if let Some(remembered) = self.lines.get_mut(&entry.seq) {
                         remembered.cast_played = true;
                     }
-                    family.cast.clone()
+                    cast
                 }
                 "teleport" => self.manifest.teleport.clone(),
                 "summon" => self.manifest.summon.clone(),
@@ -563,7 +601,7 @@ impl CueDirector {
                 .map_or(Anchor::Pan(0.0), Anchor::Combatant);
             self.push(Play {
                 sound,
-                at_ms: entry.at_ms,
+                at_ms: entry.timed_ms(),
                 anchor,
                 gain_db: 0.0,
                 seq: Some(entry.seq),
@@ -577,7 +615,7 @@ impl CueDirector {
                     .as_deref()
                     .and_then(|id| Some((id.to_owned(), self.voice_of(id)?.effort.clone())));
                 if let Some((id, effort)) = effort {
-                    self.cry(&id, &effort, entry.at_ms, Some(entry.seq), "effort");
+                    self.cry(&id, &effort, entry.timed_ms(), Some(entry.seq), "effort");
                 }
             }
         }
@@ -649,10 +687,13 @@ impl CueDirector {
             let gain_db = if missed { MISSED_SPELL_DB } else { 0.0 };
             (family.impact.clone(), gain_db)
         };
-        self.landed(&sound, landing, anchor.clone(), gain_db, "strike");
-        if landing.critical && !missed {
+        // An area's burst sounded at its release; its touch on each creature adds no second one.
+        if facts.kind != CueKind::Area {
+            self.landed(&sound, landing, anchor.clone(), gain_db, "strike");
+        }
+        if landing.critical && !missed && !facts.critical_sounded {
             let critical = self.manifest.events.critical.clone();
-            self.landed(&critical, landing, anchor, 0.0, "critical");
+            self.landed(&critical, landing, anchor, 0.0, CRITICAL_CAUSE);
         }
         let Some(target) = &landing.target else {
             return;
@@ -664,10 +705,10 @@ impl CueDirector {
             .cloned()
             .collect();
         let falls = !waiting.is_empty();
-        for (id, sound, cause) in waiting {
+        for (id, sound, cause, decided_ms) in waiting {
             self.push(Play {
                 sound,
-                at_ms: landing.at_ms + AFTER_BLOW_MS,
+                at_ms: landing.at_ms.max(decided_ms) + AFTER_BLOW_MS,
                 anchor: Anchor::Combatant(id),
                 gain_db: 0.0,
                 seq: Some(landing.seq),
@@ -707,9 +748,9 @@ impl CueDirector {
         });
     }
 
-    /// A walk by `id` from `started_ms` over `squares` squares: one footstep a square, on one of
-    /// the scene's floor surfaces.
-    pub fn walk(&mut self, id: &str, started_ms: f64, squares: usize) {
+    /// A walk by `id` from `started_ms` over `squares` squares, `step_ms` a square: one footstep a
+    /// square, on one of the scene's floor surfaces.
+    pub fn walk(&mut self, id: &str, started_ms: f64, squares: usize, step_ms: f64) {
         let Some(set) = self.ambience.as_ref().map(AmbienceClock::set) else {
             return;
         };
@@ -726,7 +767,7 @@ impl CueDirector {
             let gain_db = self.shuffle.between(-STEP_GAIN_SPREAD_DB, 0.0);
             self.push(Play {
                 sound: sound.clone(),
-                at_ms: started_ms + step as f64 * STEP_MS,
+                at_ms: started_ms + step as f64 * step_ms,
                 anchor: Anchor::Combatant(id.to_owned()),
                 gain_db,
                 seq: None,
@@ -737,8 +778,16 @@ impl CueDirector {
     }
 
     /// The sound of dice moment beat `cue` of roll `seq`, shown at `now_ms`, in the middle: for
-    /// the page to play at once (the beat is already on screen).
-    pub fn dice(&self, seq: u64, cue: DiceCue, now_ms: f64) -> Play {
+    /// the page to play at once (the beat is already on screen). A natural 20's beat is the
+    /// critical's one sound: its strike then sounds none of its own.
+    pub fn dice(&mut self, seq: u64, cue: DiceCue, now_ms: f64) -> Play {
+        if cue == DiceCue::Critical {
+            if let Some(facts) = self.lines.get_mut(&seq) {
+                facts.critical_sounded = true;
+            }
+            self.pending
+                .retain(|play| !(play.seq == Some(seq) && play.cause == CRITICAL_CAUSE));
+        }
         let sounds = &self.manifest.dice;
         let sound = match cue {
             DiceCue::Throw => &sounds.throw,

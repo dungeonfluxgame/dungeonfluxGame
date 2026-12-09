@@ -1,7 +1,8 @@
+use prost::Message;
+
 use df_protocol::common::{
     CharacterCreationOffer, CharacterSelection, HeroAppearance, HeroIdentity, JourneyGroup,
 };
-use prost::Message;
 
 #[test]
 fn character_selection_keeps_absent_identity_distinct_from_an_empty_choice() {

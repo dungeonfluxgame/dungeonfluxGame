@@ -31,11 +31,6 @@ local conditions = require("rules.conditions")
 -- amorphous, incorporeal_movement, telepathic_bond, training, siege_monster, tunneler, earth_glide,
 -- immutable_form, coven_magic, and the restorations (demonic_, diabolical_, fiendish_, ...).
 
--- Bloodied (p. 16): at or below half of the Hit Point maximum.
-local function bloodied(view)
-    return view.health.hp * 2 <= view.health.max
-end
-
 -- Within an emanation of `area.size` feet from `owner` (another living creature).
 local function in_emanation(owner, other, area)
     return other.id ~= owner.id and not other.conditions.dead and grid.distance(owner, other) <= area.size
@@ -107,7 +102,7 @@ features.define("parry", {
 features.define("bloodied_fury", {
     name = "Bloodied Fury", page = 346,
     attack_roll = function(ctx, owner)
-        if ctx.attacker.id ~= owner.id or not bloodied(owner) then return end
+        if ctx.attacker.id ~= owner.id or not state.bloodied(owner) then return end
         ctx.advantage[#ctx.advantage + 1] = "bloodied_fury"
     end,
 })

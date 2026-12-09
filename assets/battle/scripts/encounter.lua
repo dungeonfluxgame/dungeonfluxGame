@@ -13,6 +13,13 @@ local SETUP = {
         { id = "hero_fighter", name = "Brannoch", class = "fighter", build = "melee", level = 3 },
         { id = "hero_archer", name = "Ilsa", class = "fighter", build = "longbow", level = 3 },
     },
+    -- Level 20 champions used automatically by the `gauntlet_*` presets when `battle.party` is empty.
+    gauntlet_heroes = {
+        { id = "ser_veyra", name = "Ser Veyra", class = "paladin", build = "devotion", level = 20 },
+        { id = "master_kuro", name = "Master Kuro", class = "monk", build = "open_hand", level = 20 },
+        { id = "archmage_orion", name = "Archmage Orion", class = "wizard", build = "evoker", level = 20 },
+        { id = "high_priestess_lyra", name = "High Priestess Lyra", class = "cleric", build = "life", level = 20 },
+    },
     -- Heroes start in the columns from this share of the grid's width in from the west, monsters
     -- the same share in from the east: close enough that the fight starts within a few turns.
     start_inset_share = 0.2,
@@ -45,6 +52,40 @@ local PRESETS = {
     bandit_captain = {
         { name = "Captain", kind = "scout" }, { name = "Bandit", kind = "bandit" },
         { name = "Bandit", kind = "bandit" }, { name = "Bandit", kind = "bandit" },
+    },
+    -- A dev check of the falls: Medium Berserkers (Greataxe 1d12 + 3, SRD 5.2.1 p. 263) fit the
+    -- narrow levels a Large Ogre cannot path through, and can drop a level 1 hero, so heroes go
+    -- down and die on the battlefield.
+    heroes_fall = {
+        { name = "Berserker", kind = "berserker" }, { name = "Berserker", kind = "berserker" },
+        { name = "Berserker", kind = "berserker" },
+    },
+    -- The Crucible of the Ashen Crown: 5 escalating brutal high-level gauntlet waves.
+    gauntlet_w1_ambush = {
+        { name = "Velvet Blade", kind = "assassin" },
+        { name = "Shadow Stalker", kind = "assassin" },
+        { name = "Cinder Fiend", kind = "barbed_devil" },
+        { name = "Brimstone Guard", kind = "barbed_devil" },
+    },
+    gauntlet_w2_vampire = {
+        { name = "Lord Cassian", kind = "vampire" },
+        { name = "Night Fang", kind = "assassin" },
+        { name = "Crimson Blade", kind = "assassin" },
+        { name = "Hellspike", kind = "barbed_devil" },
+    },
+    gauntlet_w3_dragons = {
+        { name = "Maledrix the Mire", kind = "adult_black_dragon" },
+        { name = "Stormcoil", kind = "behir" },
+        { name = "Gale Wraith", kind = "air_elemental" },
+    },
+    gauntlet_w4_sanctum = {
+        { name = "Vizier Malakor", kind = "rakshasa" },
+        { name = "Frostmaw", kind = "adult_white_dragon" },
+        { name = "Lady Vespera", kind = "vampire" },
+    },
+    gauntlet_w5_finale = {
+        { name = "Ignis-Vorn", kind = "balor" },
+        { name = "Vorathax", kind = "ancient_black_dragon" },
     },
 }
 
@@ -127,7 +168,12 @@ end
 
 local function hero_entries()
     local sheets = party_sheets()
-    if not sheets then return SETUP.default_heroes end
+    if not sheets then
+        local config = ecs and ecs.get_resource and ecs.get_resource("battle.config")
+        local preset = tostring((config and config.preset) or SETUP.preset)
+        if preset:sub(1, 9) == "gauntlet_" then return SETUP.gauntlet_heroes end
+        return SETUP.default_heroes
+    end
     local out = {}
     for index, sheet in ipairs(sheets) do
         out[index] = { id = tostring(sheet.id or sheet.name or index), name = sheet.name, sheet = sheet }

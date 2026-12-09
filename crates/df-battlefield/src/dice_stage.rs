@@ -5,18 +5,20 @@
 //! The look is `dice.wgsl`; the triangles are `crate::dice_mesh`.
 use std::collections::BTreeMap;
 
-use countersplat_render::DEPTH_FORMAT;
-use countersplat_render::camera::{Mat4, look_at, mul, perspective, quat_to_mat4, translate};
-use df_battle_dice::playback::pose_at;
-use df_battle_dice::wire::{TRAY_HALF_LENGTH_MM, TRAY_HALF_WIDTH_MM};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 use web_sys::{CanvasRenderingContext2d, Document, HtmlCanvasElement};
 use wgpu::util::DeviceExt;
 
+use countersplat_render::DEPTH_FORMAT;
+use countersplat_render::camera::{Mat4, look_at, mul, perspective, quat_to_mat4, translate};
+use df_battle_dice::playback::pose_at;
+use df_battle_dice::wire::{TRAY_HALF_LENGTH_MM, TRAY_HALF_WIDTH_MM};
+
+use crate::animator::TURN_EVENT;
 use crate::dice_mesh::{
     ATLAS_COLUMNS, ATLAS_ROWS, DiceVertex, GLYPHS, RIM_HEIGHT_M, RIM_THICKNESS_M, die_triangles,
-    tray_triangles,
+    kept_on_screen, tray_triangles,
 };
 use crate::dice_moment::{DiceCue, DicePace, DiceQueue, DiceSettled, Playing};
 use crate::dice_roll::{NaturalRoll, RollKind};
@@ -25,7 +27,7 @@ use crate::dice_surround::{
 };
 use crate::fetch;
 use crate::vfx_stage::{sprite_array, write_layer};
-use crate::wire::{BattleView, Side, VfxLogReport, vfx_log_address};
+use crate::wire::{BattleView, Side, VfxLogEntry, VfxLogReport, vfx_log_address};
 
 const SHADER: &str = include_str!("dice.wgsl");
 /// The shader's globals: a matrix and two vectors.
@@ -290,6 +292,16 @@ impl DiceStage {
         self.queue.release_kind(kind, now_ms);
     }
 
+    /// Lets go of `kind` and drops its moments (`DiceQueue::drop_kind`).
+    pub fn drop_kind(&mut self, kind: RollKind, now_ms: f64) {
+        self.queue.drop_kind(kind, now_ms);
+    }
+
+    /// When each roll waiting or playing shows its result (`DiceQueue::reveals`).
+    pub fn reveals(&self, now_ms: f64) -> Vec<(u64, f64)> {
+        self.queue.reveals(now_ms)
+    }
+
     /// The dice that came to rest since the last call, with their page points (at most the
     /// newest 64 wait).
     pub fn take_settled(&mut self) -> Vec<DiceSettled> {
@@ -313,11 +325,27 @@ impl DiceStage {
             .iter()
             .map(|combatant| (combatant.id.clone(), combatant.side))
             .collect();
-        if self.offered_any {
+        let behind = self.offered_any && self.queue.is_behind(&battle.dice_rolls);
+        if behind {
+            // The battle began again or a replay moved back: nothing queued plays, and no
+            // earlier roll plays again.
+            self.queue.restart(now_ms);
+        }
+        if let Some(turn_seq) = battle
+            .feed
+            .iter()
+            .rev()
+            .find(|line| line.kind == TURN_EVENT)
+            .map(|line| line.seq)
+        {
+            self.queue
+                .skip_stale_initiative(turn_seq, battle.opening.is_some(), now_ms);
+        }
+        if self.offered_any && !behind {
             self.queue.offer(&battle.dice_rolls, now_ms);
         } else {
-            // A page opened mid-fight starts with the next roll; only an opening that is still to
-            // play keeps its initiative throw.
+            // A page opened mid-fight, a restarted battle or a replay moved back starts with the
+            // next roll; only an opening that is still to play keeps its initiative throw.
             let opening = battle.opening.is_some();
             self.queue.offer_first(
                 &battle.dice_rolls,
@@ -328,8 +356,8 @@ impl DiceStage {
         }
     }
 
-    /// Moves the moments to `now_ms` and draws the playing one over `target`, then sends the
-    /// tray's log lines.
+    /// Moves the moments to `now_ms` (the play clock) and draws the playing one over `target`,
+    /// then sends the tray's log lines, on the page's clock (`page_ms` now).
     pub fn draw(
         &mut self,
         device: &wgpu::Device,
@@ -337,6 +365,7 @@ impl DiceStage {
         encoder: &mut wgpu::CommandEncoder,
         target: &TrayTarget<'_>,
         now_ms: f64,
+        page_ms: f64,
     ) {
         let TrayTarget {
             view: target,
@@ -350,7 +379,10 @@ impl DiceStage {
         if let Some(surround) = &mut self.surround {
             surround.update(self.queue.playing(), now_ms, &points, &self.names);
         }
-        self.log.entries.extend(self.queue.take_log());
+        // The tray runs on the play clock; the log keeps the page's.
+        let mut logged = self.queue.take_log();
+        VfxLogEntry::onto_page_clock(&mut logged, page_ms, now_ms);
+        self.log.entries.extend(logged);
         self.flush_log(now_ms);
         let Some(playing) = self.queue.playing() else {
             self.dice_mesh = None;
@@ -573,7 +605,7 @@ fn tray_camera(playing: &Playing, size: [u32; 2], now_ms: f64) -> TrayCamera {
         focus[0] + (centre[0] - focus[0]) * drift,
         focus[1] + (centre[1] - focus[1]) * drift,
     ];
-    let pushed: Mat4 = [
+    let mut pushed: Mat4 = [
         zoom,
         0.0,
         0.0,
@@ -591,6 +623,26 @@ fn tray_camera(playing: &Playing, size: [u32; 2], now_ms: f64) -> TrayCamera {
         0.0,
         1.0,
     ];
+    // Pushed in on dice near its rim, the tray would run past the screen's edge: it moves back
+    // inside the safe area.
+    let shown = mul(&pushed, &fitted);
+    let mut low = [f32::MAX; 2];
+    let mut high = [f32::MIN; 2];
+    for x in [-length, length] {
+        for y in [0.0, RIM_HEIGHT_M] {
+            for z in [-width, width] {
+                if let Some(point) = project(&shown, [x, y, z]) {
+                    for axis in 0..2 {
+                        low[axis] = low[axis].min(point[axis]);
+                        high[axis] = high[axis].max(point[axis]);
+                    }
+                }
+            }
+        }
+    }
+    let shift = kept_on_screen(low, high, slide);
+    pushed[12] += shift[0];
+    pushed[13] += shift[1];
     TrayCamera {
         view_projection: mul(&pushed, &fitted),
         eye,

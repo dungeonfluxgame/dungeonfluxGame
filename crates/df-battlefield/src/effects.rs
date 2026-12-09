@@ -68,7 +68,7 @@ pub fn eye_point(base: [f32; 3], size: CreatureSize) -> [f32; 3] {
 }
 
 /// One line of fire.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Shot {
     from: [f32; 3],
     to: [f32; 3],
@@ -79,14 +79,14 @@ struct Shot {
 }
 
 /// One area of effect.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Area {
     view: AreaView,
     started_ms: f64,
 }
 
 /// The marks shown now and the square inspected.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Effects {
     shots: Vec<Shot>,
     areas: Vec<Area>,

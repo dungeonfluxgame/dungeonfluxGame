@@ -3,10 +3,11 @@
 //! generated code and the real protoc descriptor. Its ledger lines are checked, in both
 //! directions, by `df-tools` `schema_ledger.rs`.
 
-use df_protocol::common as wire;
-use df_protocol::common::machine_intent::Payload;
 use prost::Message;
 use prost_types::FileDescriptorSet;
+
+use df_protocol::common as wire;
+use df_protocol::common::machine_intent::Payload;
 
 const PACKAGE: &str = "dungeonflux.public.v1";
 

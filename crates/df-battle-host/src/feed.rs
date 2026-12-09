@@ -1,19 +1,15 @@
 //! Battle feed events as lines of text for the page. The events and their payloads are the Lua
 //! rules' (`assets/battle/rules/`, emitted through `host.event`); the known ones are written out in
-//! words, any other as its name and fields, so a new event shows before it has its own words.
+//! words here, the others by the rules' own words (`feed_words`).
 use std::collections::BTreeMap;
+
+use serde_json::Value;
 
 use df_battle_script::{BattleSnapshot, FeedEvent};
 use df_battlefield::wire::{AreaView, CoverView, CueKind, CueView, DataFailureView};
-use serde_json::Value;
 
-/// Payload fields that hold a combatant id, shown as the combatant's name.
-const COMBATANT_FIELDS: &[&str] = &[
-    "who", "target", "attacker", "source", "by", "reactor", "mover", "winner",
-];
-
-/// Events the feed leaves out: the next turn's start says as much.
-pub const HIDDEN_EVENTS: &[&str] = &["turn_end"];
+/// Events the feed leaves out: internal turn/window markers the next line already implies.
+pub const HIDDEN_EVENTS: &[&str] = &["turn_end", "legendary_window"];
 
 /// Payload fields naming the combatant an event is by, the first present one counting.
 const ACTOR_FIELDS: &[&str] = &["attacker", "caster", "mover", "who", "source", "reactor"];
@@ -120,7 +116,7 @@ impl SliceFailures {
 }
 
 /// One line of fire of an event, before the caller fills in the cover the payload does not give.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AimedShot {
     pub target: String,
     /// `None` when the payload gives none, for the caller to work out from the grid.
@@ -151,8 +147,10 @@ pub fn shots_of(name: &str, payload: &Value) -> Vec<AimedShot> {
                 })
                 .unwrap_or_default()
         }
+        // Each target's cover is the rules' (`covers`, by target id).
         SPELL_EVENT => {
             let caster = payload.get("caster").and_then(Value::as_str);
+            let covers = payload.get("covers");
             payload
                 .get("targets")
                 .and_then(Value::as_array)
@@ -163,7 +161,10 @@ pub fn shots_of(name: &str, payload: &Value) -> Vec<AimedShot> {
                         .filter(|target| Some(*target) != caster)
                         .map(|target| AimedShot {
                             target: target.to_owned(),
-                            cover: None,
+                            cover: covers
+                                .and_then(|covers| covers.get(target))
+                                .and_then(Value::as_str)
+                                .and_then(CoverView::from_key),
                             hit: None,
                             critical: false,
                         })
@@ -192,6 +193,9 @@ pub fn cue_of(name: &str, payload: &Value, later: &[&FeedEvent]) -> Option<CueVi
         condition: None,
         from: None,
         to: None,
+        thrown: false,
+        heavy: false,
+        feature: None,
     };
     match name {
         ATTACK_EVENT => {
@@ -205,6 +209,8 @@ pub fn cue_of(name: &str, payload: &Value, later: &[&FeedEvent]) -> Option<CueVi
                 attack: text("attack"),
                 damage_type: named_type()
                     .or_else(|| damage_type_after(later, target.as_deref(), &[ATTACK_EVENT])),
+                thrown: bool_of(payload.get("thrown")),
+                heavy: bool_of(payload.get("heavy")),
                 ..cue(kind)
             })
         }
@@ -252,6 +258,19 @@ pub fn cue_of(name: &str, payload: &Value, later: &[&FeedEvent]) -> Option<CueVi
         "zone_created" => Some(CueView {
             damage_type: named_type(),
             ..cue(CueKind::Zone)
+        }),
+        // The class and species features' events the effect library has a look for (its
+        // `features` keys, `crate::vfx::feature_events`): each is by its `who` and, when its
+        // payload names one, at its `target`.
+        _ if crate::vfx::feature_events().contains(name) => Some(CueView {
+            spell: None,
+            damage_type: text("type"),
+            feature: Some(name.to_owned()),
+            ..cue(if target_of(payload).is_some() {
+                CueKind::Target
+            } else {
+                CueKind::Caster
+            })
         }),
         _ => None,
     }
@@ -411,8 +430,6 @@ pub fn describe(name: &str, payload: &Value, name_of: &dyn Fn(&str) -> String) -
             text("successes"),
             text("failures"),
         ),
-        "condition_added" => format!("{} is {}", who("who"), text("condition")),
-        "condition_removed" => format!("{} is no longer {}", who("who"), text("condition")),
         "died" => format!("{} dies", who("who")),
         "spell_cast" => {
             let slot = match field("level").and_then(Value::as_i64) {
@@ -441,6 +458,37 @@ pub fn describe(name: &str, payload: &Value, name_of: &dyn Fn(&str) -> String) -
                 format!(" on {}", targets.join(", "))
             };
             format!("{} casts {} ({slot}){on}", who("caster"), text("name"))
+        }
+        "legendary_action" => {
+            let label = field("name")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .unwrap_or_else(|| title_words(&text("legendary")));
+            let left = field("uses_left")
+                .map(|n| format!(" ({} left)", plain(n)))
+                .unwrap_or_default();
+            format!("{} uses Legendary Action: {label}{left}", who("who"))
+        }
+        "monster_action" => {
+            let label = field("name")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .unwrap_or_else(|| title_words(&text("action")));
+            let targets: Vec<String> = field("targets")
+                .and_then(Value::as_array)
+                .map(|targets| {
+                    targets
+                        .iter()
+                        .map(|target| target.as_str().map_or_else(|| plain(target), name_of))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let on = if targets.is_empty() {
+                String::new()
+            } else {
+                format!(" on {}", targets.join(", "))
+            };
+            format!("{} uses {label}{on}", who("who"))
         }
         "healed" => {
             let spell =
@@ -624,23 +672,42 @@ pub fn describe(name: &str, payload: &Value, name_of: &dyn Fn(&str) -> String) -
                 rolls("second"),
             )
         }
-        _ => {
-            let fields: Vec<String> = payload
-                .as_object()
-                .map(|object| {
-                    object
-                        .iter()
-                        .map(|(key, value)| match value.as_str() {
-                            Some(id) if COMBATANT_FIELDS.contains(&key.as_str()) => {
-                                format!("{key}={}", name_of(id))
-                            }
-                            _ => format!("{key}={}", plain(value)),
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            format!("{}: {}", name.replace('_', " "), fields.join(" "))
+        "ability_check" => {
+            let skill = field("skill").map_or_else(
+                || text("ability").to_uppercase(),
+                |skill| title_words(&plain(skill)),
+            );
+            let against =
+                field("dc").map_or_else(String::new, |dc| format!(" vs DC {}", plain(dc)));
+            format!(
+                "{} makes a {skill} check: d20 {} {} = {}{against}",
+                who("who"),
+                text("kept"),
+                signed(field("bonus")),
+                text("total"),
+            )
         }
+        // `success` is the grappler's or shover's: the target failed its save.
+        "grapple" if bool_of(field("success")) => {
+            format!("{} grapples {}", who("who"), who("target"))
+        }
+        "grapple" => format!("{} slips {}'s grapple", who("target"), who("who")),
+        "shove" if bool_of(field("success")) => format!(
+            "{} shoves {}{}",
+            who("who"),
+            who("target"),
+            if text("shove") == "push" {
+                " back"
+            } else {
+                " to the ground"
+            },
+        ),
+        "shove" => format!(
+            "{} stands firm against {}'s shove",
+            who("target"),
+            who("who")
+        ),
+        _ => crate::feed_words::worded(name, payload, name_of),
     }
 }
 

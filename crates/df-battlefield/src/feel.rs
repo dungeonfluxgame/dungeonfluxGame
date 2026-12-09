@@ -12,13 +12,16 @@
 //!   release kicks the view wider; a heal breathes it in softly, with no shake.
 //! - Death beat: the stage's clock slows, the picture loses some colour and the camera settles
 //!   on the fallen (the page's director holds it there).
+//! - Two-shot: a blow or spell by or against a modelled figure eases the camera in, low, on the
+//!   two of them, holds through the blow and eases back; a modelled figure's critical blow slows
+//!   the stage's clock to a brief slow-motion beat.
 //!
 //! The stage's clock falls behind the page's clock while it is slowed; afterwards it runs a little
 //! fast until it has caught up, so the effects of later reads never wait on old slow-downs.
 
 /// The feel's settings: the settings panel's "Camera feel" section and the address's `cf`,
 /// `cfi` and `cfh` (`look`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FeelSettings {
     pub enabled: bool,
     /// Scales the shake, punch-ins, kicks and breathing, 0 to 2.
@@ -39,7 +42,7 @@ impl Default for FeelSettings {
 
 /// How trauma becomes motion and how kicks become trauma: one table, so the feel is tuned in
 /// one place.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FeelTuning {
     /// Trauma lost per second.
     pub decay_per_s: f32,
@@ -95,6 +98,17 @@ pub struct FeelTuning {
     /// A shove's nudge (share of the distance) and its envelope.
     pub nudge_share: f32,
     pub nudge_ms: f64,
+    /// A two-shot: how long it eases in and back (never quicker than a person follows), how far
+    /// it lowers the camera (radians) and the room round the two (metres).
+    pub two_shot_in_ms: f64,
+    pub two_shot_out_ms: f64,
+    pub two_shot_lower_rad: f32,
+    pub two_shot_margin_m: f32,
+    /// A slow-motion beat: the clock's rate at its slowest and its envelope.
+    pub slow_motion_rate: f64,
+    pub slow_motion_in_ms: f64,
+    pub slow_motion_hold_ms: f64,
+    pub slow_motion_out_ms: f64,
 }
 
 impl Default for FeelTuning {
@@ -136,12 +150,20 @@ impl Default for FeelTuning {
             breath_ms: 1500.0,
             nudge_share: 0.02,
             nudge_ms: 420.0,
+            two_shot_in_ms: 550.0,
+            two_shot_out_ms: 1000.0,
+            two_shot_lower_rad: 0.32,
+            two_shot_margin_m: 0.9,
+            slow_motion_rate: 0.3,
+            slow_motion_in_ms: 90.0,
+            slow_motion_hold_ms: 330.0,
+            slow_motion_out_ms: 160.0,
         }
     }
 }
 
 /// Something in the battle the camera feels.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Kick {
     /// A hit taking `share` of its target's hit points (0 to 1); a `rumble` one is thunder or
     /// force.
@@ -164,6 +186,15 @@ pub enum Kick {
     Death {
         id: String,
     },
+    /// A blow or spell from chest point `from` to chest point `to`: the camera eases in low on
+    /// the two and holds `hold_ms` before easing back.
+    TwoShot {
+        from: [f32; 3],
+        to: [f32; 3],
+        hold_ms: f64,
+    },
+    /// A brief slow-motion beat (a modelled figure's critical blow).
+    SlowMotion,
 }
 
 impl Kick {
@@ -177,12 +208,14 @@ impl Kick {
             Self::Heal => "heal",
             Self::Shove { .. } => "shove",
             Self::Death { .. } => "death",
+            Self::TwoShot { .. } => "two_shot",
+            Self::SlowMotion => "slow_motion",
         }
     }
 }
 
 /// The camera's change this frame, over its framing.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Feel {
     /// Shift across the view (right, up), as a share of the camera's distance.
     pub shift: [f32; 2],
@@ -196,6 +229,8 @@ pub struct Feel {
     pub view_scale: f32,
     /// How much colour the picture loses, 0 to 1.
     pub desaturate: f32,
+    /// A two-shot the camera leans into, while one plays.
+    pub shot: Option<Shot>,
 }
 
 impl Feel {
@@ -206,11 +241,23 @@ impl Feel {
         distance_scale: 1.0,
         view_scale: 1.0,
         desaturate: 0.0,
+        shot: None,
     };
 }
 
+/// A two-shot's framing this frame: the camera turns its target to `centre`, comes close enough
+/// to frame `radius_m` (never further out) and lowers its eye by `lower_rad`, all by `weight`
+/// (0 to 1, eased).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shot {
+    pub centre: [f32; 3],
+    pub radius_m: f32,
+    pub lower_rad: f32,
+    pub weight: f32,
+}
+
 /// One timing the feel played, for the page's effect log: what, on the page's clock.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FeelEvent {
     /// The kick's name (`hit`, `critical`, ...).
     pub kick: &'static str,
@@ -225,7 +272,7 @@ pub struct FeelEvent {
 }
 
 /// An envelope on the page's clock: rises over `in_ms`, holds, falls over `out_ms`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Envelope {
     started_ms: f64,
     in_ms: f64,
@@ -261,7 +308,7 @@ fn smooth(t: f64) -> f64 {
 }
 
 /// A slow-down of the stage's clock on the page's clock: to `rate` and back by its envelope.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct SlowDown {
     envelope: Envelope,
     rate: f64,
@@ -286,7 +333,7 @@ impl SlowDown {
 }
 
 /// A started effect, kept to log its end.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Playing {
     kick: &'static str,
     part: &'static str,
@@ -296,7 +343,7 @@ struct Playing {
 
 /// The camera's feel: kicks waiting on the stage's clock, the trauma, the envelopes playing and
 /// the stage's clock itself.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct CameraFeel {
     settings: FeelSettings,
     tuning: FeelTuning,
@@ -312,6 +359,8 @@ pub struct CameraFeel {
     kicks: Vec<Envelope>,
     greys: Vec<Envelope>,
     nudges: Vec<(Envelope, [f32; 2])>,
+    /// Two-shots, each with its framing's centre and radius.
+    shots: Vec<(Envelope, [f32; 3], f32)>,
     playing: Vec<Playing>,
     /// The page's clock and the stage's on the last advance.
     page_ms: Option<f64>,
@@ -338,6 +387,7 @@ impl CameraFeel {
             kicks: Vec::new(),
             greys: Vec::new(),
             nudges: Vec::new(),
+            shots: Vec::new(),
             playing: Vec::new(),
             page_ms: None,
             stage_ms: 0.0,
@@ -361,6 +411,7 @@ impl CameraFeel {
             self.kicks.clear();
             self.greys.clear();
             self.nudges.clear();
+            self.shots.clear();
         }
     }
 
@@ -535,6 +586,28 @@ impl CameraFeel {
                 });
                 self.fallen.push(id.clone());
             }
+            Kick::TwoShot { from, to, hold_ms } => {
+                let centre = std::array::from_fn(|axis| (from[axis] + to[axis]) * 0.5);
+                let half = distance(*from, *to) * 0.5;
+                let shot = Envelope {
+                    started_ms: now_ms,
+                    in_ms: tuning.two_shot_in_ms,
+                    hold_ms: hold_ms.max(0.0),
+                    out_ms: tuning.two_shot_out_ms,
+                    amount: 1.0,
+                };
+                self.started(name, "two_shot", now_ms, shot.end_ms());
+                self.shots
+                    .push((shot, centre, half + tuning.two_shot_margin_m));
+            }
+            Kick::SlowMotion => {
+                let timing = (
+                    tuning.slow_motion_in_ms,
+                    tuning.slow_motion_hold_ms,
+                    tuning.slow_motion_out_ms,
+                );
+                self.slow(name, "slow_motion", now_ms, timing, tuning.slow_motion_rate);
+            }
         }
         if trauma > 0.0 {
             self.trauma = (self.trauma + trauma).min(1.0);
@@ -624,6 +697,8 @@ impl CameraFeel {
         self.greys.retain(|envelope| now_ms < envelope.end_ms());
         self.nudges
             .retain(|(envelope, _)| now_ms < envelope.end_ms());
+        self.shots
+            .retain(|(envelope, _, _)| now_ms < envelope.end_ms());
     }
 
     /// The camera's change at the page's clock `now_ms` (the last advance's).
@@ -670,8 +745,38 @@ impl CameraFeel {
             distance_scale: (1.0 - dolly).clamp(0.6, 1.0),
             view_scale: (1.0 + kick).clamp(1.0, 1.3),
             desaturate: grey.clamp(0.0, 1.0),
+            shot: self.shot(now_ms),
         }
     }
+
+    /// The two-shots playing at `now_ms` as one: their framings blended by their levels, so a
+    /// second blow while one holds glides rather than cuts.
+    fn shot(&self, now_ms: f64) -> Option<Shot> {
+        let mut total = 0.0;
+        let mut centre = [0.0; 3];
+        let mut radius_m = 0.0;
+        for (envelope, middle, radius) in &self.shots {
+            let level = envelope.at(now_ms);
+            total += level;
+            for axis in 0..3 {
+                centre[axis] += middle[axis] * level;
+            }
+            radius_m += radius * level;
+        }
+        (total > 1e-4).then(|| Shot {
+            centre: centre.map(|value| value / total),
+            radius_m: radius_m / total,
+            lower_rad: self.tuning.two_shot_lower_rad,
+            weight: total.min(1.0),
+        })
+    }
+}
+
+fn distance(from: [f32; 3], to: [f32; 3]) -> f32 {
+    (0..3)
+        .map(|axis| (to[axis] - from[axis]).powi(2))
+        .sum::<f32>()
+        .sqrt()
 }
 
 /// Smooth noise in -1 to 1 along `t` (cycles), one stream per `channel`: value noise with a

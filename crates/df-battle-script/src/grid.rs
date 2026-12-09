@@ -1,7 +1,8 @@
 //! The battle grid as the scripts see it through `host.grid`: one square is 5 ft, columns and rows
 //! count from 0 at the top-left, and anything outside `size()` is not open.
-use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
 
 /// One square of the battle grid, as `(col, row)`.
 pub type GridSquare = (u16, u16);

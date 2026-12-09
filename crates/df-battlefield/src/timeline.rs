@@ -28,7 +28,7 @@ pub mod path {
 }
 
 /// Where a seek goes.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SeekTarget {
     /// That step (clamped to the recording's end).
     Step(u32),
@@ -82,7 +82,7 @@ pub fn load_address(level: &str, id: &str) -> String {
 }
 
 /// Whether the battle shown is the recording's newest point or an earlier one.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TimelineMode {
     /// At the newest step: paced ticks play on and are recorded.
@@ -94,7 +94,7 @@ pub enum TimelineMode {
 }
 
 /// A level's replay timeline.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TimelineView {
     /// The replay being shown: its file is `<id>.jsonl` in the host's replay folder.
     pub replay: String,
@@ -120,7 +120,7 @@ pub struct TimelineView {
 }
 
 /// One recorded step: one tick of the battle.
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TimelineStep {
     pub step: u32,
     /// The round after the step.
@@ -136,7 +136,7 @@ pub struct TimelineStep {
 }
 
 /// Where and how a re-simulation differed from its recording.
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DivergenceView {
     pub step: u32,
     /// What differed first: `decision 1`, `roll 2`, `event 3`, `error` or `ran`.
@@ -148,14 +148,14 @@ pub struct DivergenceView {
 }
 
 /// The saved replays.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReplayList {
     /// Newest first.
     pub replays: Vec<ReplayEntry>,
 }
 
 /// One saved replay.
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplayEntry {
     pub id: String,
     pub level: String,

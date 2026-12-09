@@ -4,6 +4,7 @@
 //! through the timeline, one at a time, so each is recorded or checked against the recording. The
 //! paced loop is a task that ends when the arena is dropped.
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -13,14 +14,19 @@ use df_battle_hand::wire::{HandError, HandView};
 use df_battle_script::{BattleConfig, BattleError, BattleRuntime, BattleSnapshot};
 use df_battlefield::dice_roll::RollView;
 use df_battlefield::timeline::{SeekTarget, TimelineView};
-use df_battlefield::wire::{BattleView, DataFailureView, MusicView};
+use df_battlefield::wire::{BattleView, DataFailureView, InspectView, MusicView, NarrationView};
 
-use crate::dice::{DiceHold, DicePoll, DiceThrows, maxima as dice_maxima};
+use crate::dice::{CaptionHold, DiceHold, DicePoll, DiceThrows, maxima as dice_maxima};
 use crate::feed::SliceFailures;
+use crate::floor::FloorGrid;
 use crate::hand::view::{HandContext, hand_view};
 use crate::hand::{HandInput, HandState, OfferClock};
 use crate::intro::{HoldEnd, OpeningClock, opening_of};
+use crate::mcp::{LogSink, ToggleRegistry};
+use crate::models::{ModelTiming, MoveHold};
+use crate::narration::{self, Ask, NarratedLine, Narration, NarrationState};
 use crate::replay::{Advance, Recording, ReplayError, ReplaySource, Timeline, log_loaded};
+use crate::tempo::table::MusicTable;
 use crate::tempo::{BattleMusic, compose, read_table};
 
 fn record(line: String) {
@@ -67,6 +73,9 @@ pub struct Arena {
     /// What a new recording (after a reset) is of.
     source: ReplaySource,
     paused: AtomicBool,
+    /// When the paced ticks were paused, while they are: on resume the holds move on by as long,
+    /// as the page's clock stopped too.
+    paused_since: Mutex<Option<Instant>>,
     tick: Duration,
     /// The last tick error logged, so a standing error is logged once, not every tick.
     last_tick_error: Mutex<Option<String>>,
@@ -85,6 +94,28 @@ pub struct Arena {
     dice: Arc<DiceThrows>,
     /// The paced ticks' wait for the TV's dice moments (`crate::dice`).
     dice_hold: Mutex<DiceHold>,
+    /// The paced ticks' wait for the DM's caption, which the page holds until the dice land
+    /// (`crate::dice::CaptionHold`).
+    caption_hold: Mutex<CaptionHold>,
+    /// How the page times the modelled figures (`crate::models`); `None` when the models cannot
+    /// be read (every figure is a sprite then). Read again at each reset.
+    model_timing: Mutex<Option<Arc<ModelTiming>>>,
+    /// The battle assets folder: the music table and the models' timing are read from it again
+    /// at each reset, so a saved edit plays from the next battle.
+    assets_root: PathBuf,
+    /// The scene the battle is in, for its music.
+    scene: String,
+    /// The paced ticks' wait for the modelled figures' walks and actions (`crate::models`).
+    move_hold: Mutex<MoveHold>,
+    /// The DM's lines and the paced ticks' wait for them (`crate::narration`); shared with the
+    /// task voicing a line.
+    narration: Arc<Mutex<NarrationState>>,
+    /// Monotonic state-version notifier shared with `BattleHost` to wake active gRPC streams.
+    state_version: Arc<tokio::sync::watch::Sender<u64>>,
+    /// Structured log ring buffer shared with `BattleHost`.
+    log_sink: Arc<LogSink>,
+    /// Live feature toggle registry shared with `BattleHost`.
+    toggles: Arc<ToggleRegistry>,
 }
 
 /// What a phone's request did, and the battle after it.
@@ -102,10 +133,39 @@ impl Arena {
         source: ReplaySource,
         tick: Duration,
     ) -> Result<Arc<Self>, ArenaError> {
+        let state_version = Arc::new(tokio::sync::watch::channel(0).0);
+        Self::start_notifying(
+            config,
+            source,
+            tick,
+            state_version,
+            Arc::new(LogSink::new()),
+            Arc::new(ToggleRegistry::new()),
+        )
+        .await
+    }
+
+    /// Starts the battle `config` describes and notifies `state_version` on every state mutation.
+    pub(crate) async fn start_notifying(
+        config: BattleConfig,
+        source: ReplaySource,
+        tick: Duration,
+        state_version: Arc<tokio::sync::watch::Sender<u64>>,
+        log_sink: Arc<LogSink>,
+        toggles: Arc<ToggleRegistry>,
+    ) -> Result<Arc<Self>, ArenaError> {
         let begin_source = source.clone();
-        Self::launch(config, source, tick, false, move |runtime| {
-            Timeline::begin(runtime, begin_source)
-        })
+        let initial_paused = toggles.is_enabled("paused");
+        Self::launch(
+            config,
+            source,
+            tick,
+            initial_paused,
+            state_version,
+            log_sink,
+            toggles,
+            move |runtime| Timeline::begin(runtime, begin_source),
+        )
         .await
     }
 
@@ -117,46 +177,83 @@ impl Arena {
         tick: Duration,
         recording: Recording,
     ) -> Result<Arc<Self>, ArenaError> {
-        let open_source = source.clone();
-        let started = Instant::now();
-        Self::launch(config, source, tick, true, move |runtime| {
-            let timeline = Timeline::open(runtime, recording, open_source)?;
-            log_loaded(&timeline, started.elapsed().as_millis());
-            Ok(timeline)
-        })
+        let state_version = Arc::new(tokio::sync::watch::channel(0).0);
+        Self::load_notifying(
+            config,
+            source,
+            tick,
+            recording,
+            state_version,
+            Arc::new(LogSink::new()),
+            Arc::new(ToggleRegistry::new()),
+        )
         .await
     }
 
+    /// Starts a replay battle and notifies `state_version` on every state mutation.
+    pub(crate) async fn load_notifying(
+        config: BattleConfig,
+        source: ReplaySource,
+        tick: Duration,
+        recording: Recording,
+        state_version: Arc<tokio::sync::watch::Sender<u64>>,
+        log_sink: Arc<LogSink>,
+        toggles: Arc<ToggleRegistry>,
+    ) -> Result<Arc<Self>, ArenaError> {
+        let open_source = source.clone();
+        let started = Instant::now();
+        Self::launch(
+            config,
+            source,
+            tick,
+            true,
+            state_version,
+            log_sink,
+            toggles,
+            move |runtime| {
+                let timeline = Timeline::open(runtime, recording, open_source)?;
+                log_loaded(&timeline, started.elapsed().as_millis());
+                Ok(timeline)
+            },
+        )
+        .await
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal constructor forwarding shared host handles"
+    )]
     async fn launch(
         config: BattleConfig,
         source: ReplaySource,
         tick: Duration,
         paused: bool,
+        state_version: Arc<tokio::sync::watch::Sender<u64>>,
+        log_sink: Arc<LogSink>,
+        toggles: Arc<ToggleRegistry>,
         timeline: impl FnOnce(&BattleRuntime) -> Result<Timeline, ReplayError> + Send + 'static,
     ) -> Result<Arc<Self>, ArenaError> {
         let scene = config.scene_id.clone();
-        let (runtime, timeline, music_table) = tokio::task::spawn_blocking(move || {
-            let music_table = read_table(&config.assets_root);
-            let runtime = BattleRuntime::new(config).map_err(ArenaError::Runtime)?;
-            let timeline = timeline(&runtime)?;
-            Ok::<_, ArenaError>((runtime, timeline, music_table))
-        })
-        .await
-        .map_err(|_| ArenaError::Interrupted)??;
-        let music =
-            music_table.and_then(|table| BattleMusic::new(&source.level, &scene, table, 0).ok());
-        if let (Some(composer), Some((profile, prompt, length_ms))) = (
-            compose::installed(),
-            music.as_ref().and_then(BattleMusic::compose_wish),
-        ) {
-            composer.request(&source.level, &profile, &prompt, length_ms);
-        }
+        let assets_root = config.assets_root.clone();
+        let (runtime, timeline, music_table, model_timing) =
+            tokio::task::spawn_blocking(move || {
+                let music_table = read_table(&config.assets_root);
+                let model_timing = ModelTiming::read(&config.assets_root);
+                let runtime = BattleRuntime::new(config).map_err(ArenaError::Runtime)?;
+                let timeline = timeline(&runtime)?;
+                Ok::<_, ArenaError>((runtime, timeline, music_table, model_timing))
+            })
+            .await
+            .map_err(|_| ArenaError::Interrupted)??;
+        let model_timing = timing_of(&source.level, model_timing);
+        let music = music_of(&source.level, &scene, music_table, 0);
         let arena = Arc::new(Self {
             level: source.level.clone(),
             runtime: Arc::new(runtime),
             timeline: Arc::new(Mutex::new(timeline)),
             source,
             paused: AtomicBool::new(paused),
+            paused_since: Mutex::new(paused.then(Instant::now)),
             tick,
             last_tick_error: Mutex::new(None),
             slice_failures: Mutex::new(SliceFailures::default()),
@@ -166,10 +263,26 @@ impl Arena {
             opening: Arc::new(Mutex::new(OpeningClock::default())),
             dice: Arc::new(DiceThrows::new(Arc::new(JoltTumbler::new()))),
             dice_hold: Mutex::new(DiceHold::default()),
+            caption_hold: Mutex::new(CaptionHold::default()),
+            model_timing: Mutex::new(model_timing),
+            assets_root,
+            scene,
+            move_hold: Mutex::new(MoveHold::default()),
+            narration: Arc::new(Mutex::new(NarrationState::default())),
+            state_version,
+            log_sink,
+            toggles,
         });
         arena.show_opening().await;
+        arena.notify();
         tokio::spawn(paced_ticks(Arc::downgrade(&arena), tick));
         Ok(arena)
+    }
+
+    fn notify(&self) {
+        self.state_version.send_modify(|version| {
+            *version = version.wrapping_add(1);
+        });
     }
 
     pub fn level(&self) -> &str {
@@ -189,8 +302,74 @@ impl Arena {
     /// `None` toggles. Returns whether they are paused now.
     pub fn set_paused(&self, paused: Option<bool>) -> bool {
         let now = paused.unwrap_or(!self.paused());
-        self.paused.store(now, Ordering::Relaxed);
+        let was = self.paused.swap(now, Ordering::Relaxed);
+        let mut since = self
+            .paused_since
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match (was, now) {
+            (false, true) => {
+                let at = Instant::now();
+                *since = Some(at);
+                self.freeze_holds(at);
+            }
+            (true, false) if since.take().is_some() => self.thaw_holds(Instant::now()),
+            _ => {}
+        }
+        if was != now {
+            let mut fields = serde_json::Map::new();
+            fields.insert("level".to_owned(), serde_json::json!(self.level));
+            fields.insert("paused".to_owned(), serde_json::json!(now));
+            self.log_sink.record(
+                "arena",
+                "info",
+                if now { "arena_pause" } else { "arena_resume" },
+                format!(
+                    "arena {} {}",
+                    self.level,
+                    if now { "paused" } else { "resumed" }
+                ),
+                fields,
+            );
+            self.notify();
+        }
         now
+    }
+
+    /// Stops the opening, dice, move and caption holds at `at`, the battle paused: the page's play
+    /// clock stands still, so none of them may run out or end while it does.
+    fn freeze_holds(&self, at: Instant) {
+        self.opening_clock().freeze(&self.level, at);
+        self.dice_hold
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .freeze(at);
+        self.move_hold_now().freeze(at);
+        self.caption_hold
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .freeze(at);
+    }
+
+    /// Starts the holds again at `at`, each keeping the time it had left, so the page's dice,
+    /// walks and caption resume where they stopped.
+    fn thaw_holds(&self, at: Instant) {
+        self.opening_clock().thaw(&self.level, at);
+        let by = self
+            .dice_hold
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .thaw(at);
+        self.move_hold_now().thaw(at);
+        self.caption_hold
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .thaw(at);
+        record(format!(
+            "BATTLE pause resumed level={} paused_ms={}",
+            self.level,
+            by.as_millis()
+        ));
     }
 
     pub fn tick_ms(&self) -> u32 {
@@ -209,7 +388,9 @@ impl Arena {
     pub async fn step(&self) -> Result<(), ArenaError> {
         self.end_opening(HoldEnd::Step);
         self.with_timeline(|runtime, timeline| timeline.step_turn(runtime))
-            .await
+            .await?;
+        self.notify();
+        Ok(())
     }
 
     /// Starts the battle again from its seed, in a new recording; heroes played by phones stay
@@ -233,11 +414,28 @@ impl Arena {
             Ok(())
         })
         .await?;
+        self.reread_assets().await;
         self.clear_dice_hold();
+        self.clear_move_hold();
+        self.narration_now().clear();
+        self.caption_hold
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
         *self
             .slice_failures
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = SliceFailures::default();
+        let mut fields = serde_json::Map::new();
+        fields.insert("level".to_owned(), serde_json::json!(self.level));
+        self.log_sink.record(
+            "arena",
+            "info",
+            "arena_reset",
+            format!("arena {} reset", self.level),
+            fields,
+        );
+        self.notify();
         Ok(())
     }
 
@@ -260,10 +458,28 @@ impl Arena {
                 Ok(timeline.diverged())
             })
             .await?;
-        self.clear_dice_hold();
+        // What the battle was moved to has been played: only what plays from there holds the
+        // ticks, for its own movers and rolls.
+        let seen = self
+            .snapshot()
+            .await
+            .ok()
+            .and_then(|snapshot| snapshot.feed.iter().map(|event| event.seq).max())
+            .unwrap_or(0);
+        self.dice_hold
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear_to(seen);
+        self.move_hold_now().clear_to(seen);
+        self.narration_now().clear();
+        self.caption_hold
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
         if diverged {
             self.set_paused(Some(true));
         }
+        self.notify();
         self.timeline().await
     }
 
@@ -272,6 +488,7 @@ impl Arena {
         self.with_timeline(|runtime, timeline| timeline.resume(runtime))
             .await?;
         self.set_paused(Some(false));
+        self.notify();
         self.timeline().await
     }
 
@@ -301,6 +518,7 @@ impl Arena {
     ) -> Result<HandAnswer, ArenaError> {
         let level = self.level.clone();
         let opening = self.holds_opening();
+        let had_input = input.is_some();
         let (outcome, view, state) = self
             .with_timeline(move |runtime, timeline| {
                 let outcome = match (hero.as_deref(), input) {
@@ -323,7 +541,52 @@ impl Arena {
         if !opening {
             self.hand_offers.note(&self.level, &state);
         }
+        if had_input && outcome.is_ok() {
+            self.notify();
+        }
         Ok(HandAnswer { outcome, view })
+    }
+
+    /// Reads the music table and the models' timing again (`assets/battle/audio/music.json`, the
+    /// models' manifest): the battle that starts now plays them as they are saved.
+    async fn reread_assets(&self) {
+        let assets_root = self.assets_root.clone();
+        let Ok((table, timing)) = tokio::task::spawn_blocking(move || {
+            (read_table(&assets_root), ModelTiming::read(&assets_root))
+        })
+        .await
+        else {
+            return;
+        };
+        let now_ms = u64::try_from(self.music_clock.elapsed().as_millis()).unwrap_or(u64::MAX);
+        *self
+            .music
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            music_of(&self.level, &self.scene, table, now_ms);
+        *self
+            .model_timing
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = timing_of(&self.level, timing);
+        record(format!("BATTLE assets reread level={}", self.level));
+    }
+
+    /// Square (`col`, `row`) of the battle on `floor` as the rules answer it
+    /// (`rules.query("inspect")`: distance and cover from the active combatant).
+    pub async fn inspect(
+        &self,
+        floor: &FloorGrid,
+        col: u16,
+        row: u16,
+    ) -> Result<InspectView, ArenaError> {
+        let runtime = Arc::clone(&self.runtime);
+        let answer = tokio::task::spawn_blocking(move || {
+            runtime.query("inspect", serde_json::json!({ "col": col, "row": row }))
+        })
+        .await
+        .map_err(|_| ArenaError::Interrupted)?
+        .map_err(ArenaError::Runtime)?;
+        Ok(crate::view::inspected(&answer, floor, col, row))
     }
 
     /// The music after hearing `snapshot` of this battle; `None` without a music table.
@@ -407,6 +670,184 @@ impl Arena {
         }
     }
 
+    /// Whether the paced ticks wait for the modelled figures' walks and actions now; logs when
+    /// the wait ends.
+    fn holds_moves(&self) -> bool {
+        let poll = self.move_hold_now().poll(Instant::now());
+        if poll == DicePoll::Resumed {
+            record(format!("BATTLE move hold resumed level={}", self.level));
+        }
+        poll == DicePoll::Held
+    }
+
+    fn clear_move_hold(&self) {
+        self.move_hold_now().clear();
+    }
+
+    fn move_hold_now(&self) -> std::sync::MutexGuard<'_, MoveHold> {
+        self.move_hold
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Holds the paced ticks for the walks and actions of the modelled figures in the events the
+    /// tick just played (`crate::models::MoveHold`).
+    async fn hold_for_moves(&self) {
+        let Some(timing) = self
+            .model_timing
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+        else {
+            return;
+        };
+        let Ok(snapshot) = self.snapshot().await else {
+            return;
+        };
+        let held = self
+            .move_hold_now()
+            .note(&timing, &snapshot, Instant::now());
+        if let Some(acting) = held {
+            record(format!(
+                "BATTLE move hold level={} who={} squares={} ms={}",
+                self.level, acting.who, acting.squares, acting.ms
+            ));
+        }
+    }
+
+    /// Whether the paced ticks wait for the DM's line now (being written and voiced, or
+    /// playing); logs when the wait ends.
+    fn holds_narration(&self) -> bool {
+        let now = Instant::now();
+        let poll = self.narration_now().poll(now);
+        if poll == DicePoll::Resumed {
+            record(format!(
+                "BATTLE narration hold resumed level={}",
+                self.level
+            ));
+        }
+        // The page shows a line once the dice before it land, so its caption may end as late as
+        // the dice hold plus its time left: the ticks wait for that too.
+        let line = self.narration();
+        let dice_until = self
+            .dice_hold
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .until();
+        let mut caption = self
+            .caption_hold
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(line) = line {
+            let left_ms = u64::from(line.caption_ms).saturating_sub(line.age_ms);
+            if caption.note(line.number, left_ms, dice_until, now) {
+                let after_dice_ms =
+                    dice_until.map_or(0, |until| until.saturating_duration_since(now).as_millis());
+                record(format!(
+                    concat!(
+                        "BATTLE narration caption hold level={} line={} ",
+                        "after_dice_ms={} caption_ms={}"
+                    ),
+                    self.level, line.number, after_dice_ms, left_ms
+                ));
+            }
+        }
+        let caption_poll = caption.poll(now);
+        if caption_poll == DicePoll::Resumed {
+            record(format!(
+                "BATTLE narration caption hold resumed level={}",
+                self.level
+            ));
+        }
+        poll == DicePoll::Held || caption_poll == DicePoll::Held
+    }
+
+    fn narration_now(&self) -> std::sync::MutexGuard<'_, NarrationState> {
+        self.narration
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The DM's line playing now, for the page.
+    pub fn narration(&self) -> Option<NarrationView> {
+        self.narration_now().view(Instant::now())
+    }
+
+    /// Asks for the DM's line about the events the tick just played, when they hold a key moment
+    /// and the battle plays live: the ticks wait while it is written and voiced in its own task,
+    /// at most the narration's deadline, then for the line itself (`crate::narration`).
+    async fn narrate(&self) {
+        if !self.toggles.is_enabled("narration_enabled") {
+            return;
+        }
+        let Some(narrator) = narration::installed() else {
+            return;
+        };
+        let Ok(live) = self
+            .with_timeline(|_, timeline| Ok(timeline.is_live()))
+            .await
+        else {
+            return;
+        };
+        if !live {
+            return;
+        }
+        let Ok(snapshot) = self.snapshot().await else {
+            return;
+        };
+        let asked = self.narration_now().ask(
+            &snapshot,
+            narrator.most_lines(),
+            narrator.deadline(),
+            Instant::now(),
+        );
+        let (number, ask) = match asked {
+            None => return,
+            Some(Err(moment)) => {
+                let mut fields = serde_json::Map::new();
+                fields.insert("level".to_owned(), serde_json::json!(self.level));
+                fields.insert("moment".to_owned(), serde_json::json!(moment.key()));
+                fields.insert("cause".to_owned(), serde_json::json!("limit"));
+                fields.insert(
+                    "most_lines".to_owned(),
+                    serde_json::json!(narrator.most_lines()),
+                );
+                self.log_sink.record(
+                    "narration",
+                    "warn",
+                    "narration_skipped",
+                    format!("narration skipped on {} (limit)", self.level),
+                    fields,
+                );
+                return;
+            }
+            Some(Ok(asked)) => asked,
+        };
+        let mut fields = serde_json::Map::new();
+        fields.insert("level".to_owned(), serde_json::json!(self.level));
+        fields.insert("line".to_owned(), serde_json::json!(number));
+        fields.insert("moment".to_owned(), serde_json::json!(ask.moment.key()));
+        fields.insert("text_id".to_owned(), serde_json::json!(ask.text_id()));
+        fields.insert("seq".to_owned(), serde_json::json!(ask.seq));
+        self.log_sink.record(
+            "narration",
+            "info",
+            "narration_asked",
+            format!("narration asked line={number} moment={}", ask.moment.key()),
+            fields,
+        );
+        tokio::spawn(voice_line(
+            narrator,
+            ask,
+            number,
+            self.level.clone(),
+            Arc::clone(&self.narration),
+            Arc::clone(&self.timeline),
+            Arc::clone(&self.state_version),
+            Arc::clone(&self.log_sink),
+        ));
+    }
+
     /// Whether the paced ticks wait for the opening now.
     pub fn holds_opening(&self) -> bool {
         self.opening_clock().holds(&self.level, Instant::now())
@@ -432,6 +873,7 @@ impl Arena {
     pub fn opening_report(&self, number: u64, part: &str) {
         self.opening_clock()
             .page_report(&self.level, number, part, Instant::now());
+        self.notify();
     }
 
     /// The newest rolls of `snapshot`'s feed with their dice thrown, named as `view` names its
@@ -530,6 +972,8 @@ impl Arena {
             self.hand_offers.note(&self.level, &state);
         }
         self.hold_for_dice().await;
+        self.hold_for_moves().await;
+        self.narrate().await;
         // The music hears every tick, whether or not a page is watching.
         let has_music = self
             .music
@@ -539,6 +983,7 @@ impl Arena {
         if has_music && let Ok(snapshot) = self.snapshot().await {
             self.music(&snapshot);
         }
+        self.notify();
     }
 
     /// Logs a tick's outcome when it differs from the last one logged.
@@ -575,7 +1020,139 @@ fn show_opening_of(clock: &Mutex<OpeningClock>, level: &str, runtime: &BattleRun
         .show(level, opening, Instant::now());
 }
 
+/// Writes and voices line `number` about `ask`, then plays it (`NarrationState::voiced`) and
+/// records it in the replay at the step it narrates, or skips it with a log line.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "spawned narration worker taking shared arena handles"
+)]
+async fn voice_line(
+    narrator: Arc<Narration>,
+    ask: Ask,
+    number: u64,
+    level: String,
+    state: Arc<Mutex<NarrationState>>,
+    timeline: Arc<Mutex<Timeline>>,
+    state_version: Arc<tokio::sync::watch::Sender<u64>>,
+    log_sink: Arc<LogSink>,
+) {
+    let text_id = ask.text_id();
+    let voiced = match narrator.voice_line(&ask).await {
+        Ok(voiced) => voiced,
+        Err(skip) => {
+            let mut fields = serde_json::Map::new();
+            fields.insert("level".to_owned(), serde_json::json!(level));
+            fields.insert("line".to_owned(), serde_json::json!(number));
+            fields.insert("moment".to_owned(), serde_json::json!(ask.moment.key()));
+            fields.insert("text_id".to_owned(), serde_json::json!(text_id));
+            fields.insert("cause".to_owned(), serde_json::json!(skip.key()));
+            fields.insert("why".to_owned(), serde_json::json!(skip.to_string()));
+            log_sink.record(
+                "narration",
+                "warn",
+                "narration_skipped",
+                format!("narration skipped line={number} cause={}", skip.key()),
+                fields,
+            );
+            state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .skipped(number);
+            return;
+        }
+    };
+    let line = NarratedLine {
+        number,
+        moment: ask.moment,
+        seq: ask.seq,
+        text: voiced.text.clone(),
+        voice: narrator.voice_name().to_owned(),
+        clip: voiced.clip.clone(),
+        duration_ms: voiced.duration_ms,
+    };
+    let playing = state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .voiced(line.clone(), Instant::now());
+    if !playing {
+        let mut fields = serde_json::Map::new();
+        fields.insert("level".to_owned(), serde_json::json!(level));
+        fields.insert("line".to_owned(), serde_json::json!(number));
+        fields.insert("moment".to_owned(), serde_json::json!(ask.moment.key()));
+        fields.insert("text_id".to_owned(), serde_json::json!(text_id));
+        fields.insert("cause".to_owned(), serde_json::json!("stale"));
+        log_sink.record(
+            "narration",
+            "warn",
+            "narration_skipped",
+            format!("narration skipped line={number} cause=stale"),
+            fields,
+        );
+        return;
+    }
+    state_version.send_modify(|version| {
+        *version = version.wrapping_add(1);
+    });
+    let recorded = tokio::task::spawn_blocking(move || {
+        timeline
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .record_narration(line)
+    })
+    .await
+    .unwrap_or(false);
+    let mut fields = serde_json::Map::new();
+    fields.insert("level".to_owned(), serde_json::json!(level));
+    fields.insert("line".to_owned(), serde_json::json!(number));
+    fields.insert("moment".to_owned(), serde_json::json!(ask.moment.key()));
+    fields.insert("text_id".to_owned(), serde_json::json!(text_id));
+    fields.insert("text_ms".to_owned(), serde_json::json!(voiced.text_ms));
+    fields.insert("voice_ms".to_owned(), serde_json::json!(voiced.voice_ms));
+    fields.insert(
+        "duration_ms".to_owned(),
+        serde_json::json!(voiced.duration_ms),
+    );
+    fields.insert(
+        "characters".to_owned(),
+        serde_json::json!(voiced.characters),
+    );
+    fields.insert("voice".to_owned(), serde_json::json!(narrator.voice_name()));
+    fields.insert("clip".to_owned(), serde_json::json!(voiced.clip));
+    fields.insert("recorded".to_owned(), serde_json::json!(recorded));
+    log_sink.record("narration", "info", "narration_cue", voiced.text, fields);
+}
+
 /// One tick every `tick` while the arena lives and is not paused.
+/// The models' timing as read for `level`, logged when it cannot be read.
+fn timing_of(level: &str, timing: Result<ModelTiming, String>) -> Option<Arc<ModelTiming>> {
+    timing
+        .inspect_err(|error| {
+            record(format!(
+                "BATTLE move hold timing_unreadable level={level} error={error}"
+            ));
+        })
+        .ok()
+        .map(Arc::new)
+}
+
+/// The music of `level`'s battle in `scene` from `table`, starting at `now_ms` of the arena's
+/// music clock; the composer is asked for the new music it wishes for.
+fn music_of(
+    level: &str,
+    scene: &str,
+    table: Option<MusicTable>,
+    now_ms: u64,
+) -> Option<BattleMusic> {
+    let music = table.and_then(|table| BattleMusic::new(level, scene, table, now_ms).ok());
+    if let (Some(composer), Some((profile, prompt, length_ms))) = (
+        compose::installed(),
+        music.as_ref().and_then(BattleMusic::compose_wish),
+    ) {
+        composer.request(level, &profile, &prompt, length_ms);
+    }
+    music
+}
+
 async fn paced_ticks(arena: Weak<Arena>, tick: Duration) {
     let mut pace = tokio::time::interval(tick);
     pace.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -584,7 +1161,13 @@ async fn paced_ticks(arena: Weak<Arena>, tick: Duration) {
         let Some(arena) = arena.upgrade() else {
             return;
         };
-        if arena.paused() || arena.holds_opening() || arena.holds_dice() {
+        // Every hold is polled every tick, so each logs its own end.
+        let (dice, moves, narration) = (
+            arena.holds_dice(),
+            arena.holds_moves(),
+            arena.holds_narration(),
+        );
+        if arena.paused() || arena.holds_opening() || dice || moves || narration {
             continue;
         }
         arena.advance().await;

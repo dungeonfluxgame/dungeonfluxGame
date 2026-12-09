@@ -1,5 +1,6 @@
-use df_protocol::{common as wire, contract_fixture as fixture};
 use prost::Message;
+
+use df_protocol::{common as wire, contract_fixture as fixture};
 
 #[test]
 fn generated_presence_distinguishes_absence_from_explicit_zero_and_empty() {

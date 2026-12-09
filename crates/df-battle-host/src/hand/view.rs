@@ -5,6 +5,8 @@
 //! here judges a rule; it only words and places what the scripts wrote.
 use std::collections::BTreeMap;
 
+use serde_json::Value;
+
 use df_battle_hand::wire::{
     DeathSaves, Economy, FeedEntry, HandOption, HandPhase, HandSide, HandView, HeroEntry,
     HeroSheet, MapFigure, MapStep, MoveMap, Offer, OfferKind, OptionGroup, OptionGroupKind,
@@ -13,7 +15,6 @@ use df_battle_hand::wire::{
 use df_battle_script::{BattleSnapshot, CombatantSnapshot};
 use df_battlefield::dice_roll::RollView;
 use df_battlefield::wire::{CombatantView, Side};
-use serde_json::Value;
 
 use crate::dice::explained_rolls;
 use crate::feed::{HIDDEN_EVENTS, describe, title_words};
@@ -174,6 +175,7 @@ pub fn hand_view(
         reviewing: context.reviewing,
         opening: context.opening,
         turn_order: turn_order(snapshot, &fighters),
+        next_wave: None,
     }
 }
 
@@ -243,7 +245,8 @@ fn sheet(
         hit_points: fighter.view.hit_points,
         maximum: fighter.view.maximum,
         temporary: fighter.view.temporary,
-        armor_class: count(stats.and_then(|stats| stats.get("ac"))),
+        // The Armor Class now, with Shield and conditions, as the rules publish it.
+        armor_class: count(crate::view::derived(fighter.raw, "ac")),
         speed_ft: count(stats.and_then(|stats| stats.get("speed"))),
         economy: Economy {
             action: small(resources.and_then(|res| res.get("action"))),
@@ -411,6 +414,16 @@ fn slots(stats: Option<&Value>, resources: Option<&Value>) -> Vec<SlotView> {
         .collect()
 }
 
+fn resource_title(id: &str) -> String {
+    match id {
+        "paladins_smite" => "Paladin's Smite".to_owned(),
+        "monks_focus" => "Monk's Focus".to_owned(),
+        "stone_endurance" => "Stone's Endurance".to_owned(),
+        "dark_ones_own_luck" => "Dark One's Own Luck".to_owned(),
+        other => title_words(other),
+    }
+}
+
 fn uses(resources: Option<&Value>) -> Vec<UseView> {
     let Some(Value::Object(uses)) = resources.and_then(|res| res.get("uses")) else {
         return Vec::new();
@@ -425,7 +438,7 @@ fn uses(resources: Option<&Value>) -> Vec<UseView> {
         .filter_map(|(id, pool)| {
             let maximum = whole(pool.get("max"));
             (maximum > 0).then(|| UseView {
-                name: title_words(id),
+                name: resource_title(id),
                 left: whole(pool.get("left")),
                 maximum,
             })

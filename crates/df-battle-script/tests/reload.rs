@@ -1,11 +1,13 @@
 //! The public runtime: a saved rules module changes the next action, a broken save keeps the last
 //! good code and reports its file and line, a reset replays the fight, and the game's heroes reach
 //! the scripts as `battle.party`.
-use df_battle_script::{BattleConfig, BattleRuntime, BattleSnapshot, FlatGrid};
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+use df_battle_script::{BattleConfig, BattleRuntime, BattleSnapshot, FlatGrid};
 
 /// A copy of the fixture scripts the test may edit, removed when dropped.
 struct ScratchAssets(PathBuf);
@@ -241,4 +243,260 @@ fn a_saved_module_reloads_once_from_a_fresh_chunk_and_forgets_its_old_locals() {
         .filter(|event| event.name == "damage_module_loaded")
         .count();
     assert_eq!(loads, 2);
+}
+
+#[test]
+fn a_file_no_module_came_from_is_no_reload_and_a_deleted_module_reloads_its_dependents() {
+    let assets = ScratchAssets::copy("deleted_and_unused");
+    std::fs::create_dir_all(assets.0.join("data")).unwrap();
+    assets.write("data/bonus.lua", "return { amount = 2 }\n");
+    assets.write(
+        "rules/damage.lua",
+        "local ok, bonus = pcall(require, \"data.bonus\")\n\
+         return { amount = function() return 3 + (ok and bonus.amount or 0) end }\n",
+    );
+    let battle = start(&assets);
+    battle.tick().unwrap();
+    assert_eq!(hit_points(&battle.snapshot().unwrap()), [30, 25]);
+
+    // Saved, never required: nothing that runs changed.
+    assets.write("rules/tests/new_test.lua", "return {}\n");
+    battle.tick().unwrap();
+    let unused = battle.snapshot().unwrap();
+    assert_eq!(unused.reload.count, 0);
+    assert_eq!(hit_points(&unused), [25, 25]);
+
+    // Deleted: the module is dropped and its dependent loads again without it.
+    std::fs::remove_file(assets.0.join("data/bonus.lua")).unwrap();
+    battle.tick().unwrap();
+    let deleted = battle.snapshot().unwrap();
+    assert_eq!(deleted.reload.count, 1);
+    assert_eq!(deleted.reload.error, None);
+    assert_eq!(hit_points(&deleted), [25, 22]);
+
+    // A deleted module that is still required keeps the last good code and says why.
+    std::fs::remove_file(assets.0.join("rules/damage.lua")).unwrap();
+    battle.tick().unwrap();
+    let refused = battle.snapshot().unwrap();
+    assert_eq!(refused.reload.count, 1);
+    let error = refused.reload.error.clone().unwrap();
+    assert!(error.contains("rules.damage"), "{error}");
+    assert_eq!(hit_points(&refused), [22, 22]);
+}
+
+/// A copy of the real battle scripts and data the test may edit, removed when dropped.
+fn real_assets(name: &str) -> ScratchAssets {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&root);
+    let battle = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/battle");
+    for folder in ["rules", "data", "scripts", "scenes"] {
+        copy_folder(&battle.join(folder), &root.join(folder));
+    }
+    ScratchAssets(root)
+}
+
+fn goblins(snapshot: &BattleSnapshot) -> Vec<&BTreeMap<String, serde_json::Value>> {
+    snapshot
+        .combatants
+        .iter()
+        .filter(|combatant| combatant.components["Combatant"]["kind"] == "goblin")
+        .map(|combatant| &combatant.components)
+        .collect()
+}
+
+#[test]
+fn a_saved_stat_block_reaches_the_battle_in_progress_and_keeps_the_damage_taken() {
+    let assets = real_assets("stat_refresh");
+    let battle = BattleRuntime::new(BattleConfig {
+        assets_root: assets.0.clone(),
+        seed: 7,
+        grid: Arc::new(FlatGrid::new(20, 20)),
+        level_id: "test_level".to_owned(),
+        scene_id: "test_scene".to_owned(),
+        preset: Some("default".to_owned()),
+        party: Vec::new(),
+    })
+    .unwrap();
+    for _ in 0..4 {
+        battle.step().unwrap();
+    }
+    let before = battle.snapshot().unwrap();
+    assert_eq!(before.script_error, None);
+    let hit_points_before: Vec<i64> = goblins(&before)
+        .iter()
+        .map(|goblin| goblin["Health"]["hp"].as_i64().unwrap())
+        .collect();
+    assert_eq!(hit_points_before.len(), 2);
+
+    let file = "data/monsters/cr_1_4.lua";
+    let source = std::fs::read_to_string(assets.0.join(file)).unwrap();
+    let edited = source.replacen(
+        "ac = 15, hp = 10, hit_dice = \"3d6\"",
+        "ac = 17, hp = 14, hit_dice = \"3d6\"",
+        1,
+    );
+    assert_ne!(edited, source, "the goblin's stat line is in the file");
+    assets.write(file, &edited);
+    // A query sees every save before it answers, as a tick does.
+    battle
+        .query("inspect", serde_json::json!({ "col": 0, "row": 0 }))
+        .unwrap();
+    let after = battle.snapshot().unwrap();
+    assert_eq!(after.reload.error, None);
+    assert_eq!(after.reload.count, before.reload.count + 1);
+    for (goblin, hp_before) in goblins(&after).iter().zip(hit_points_before) {
+        assert_eq!(goblin["Stats"]["ac"], 17);
+        assert_eq!(goblin["Health"]["max"], 14);
+        let expected = if hp_before > 0 { hp_before + 4 } else { 0 };
+        assert_eq!(goblin["Health"]["hp"], expected, "the damage taken stays");
+        assert_eq!(goblin["Derived"]["ac"], 17);
+    }
+}
+
+#[test]
+fn a_data_reload_mid_battle_with_downed_and_dead_combatants_refreshes_and_stands() {
+    let assets = real_assets("refresh_mid_battle");
+    let sheet = |name: &str| {
+        // A level 1 Fighter sheet as the game writes it (rules/sheet.lua).
+        serde_json::json!({
+            "id": name.to_lowercase(), "name": name, "class": "Fighter", "level": 1,
+            "size": "medium", "armor_class": { "value": 16 }, "hit_points": { "maximum": 12 },
+            "speed_feet": 30, "proficiency_bonus": 2,
+            "ability_scores": { "str": 16, "dex": 12, "con": 14, "int": 10, "wis": 10, "cha": 10 },
+            "ability_modifiers": { "str": 3, "dex": 1, "con": 2, "int": 0, "wis": 0, "cha": 0 },
+            "saving_throws": { "str": 5, "dex": 1, "con": 4, "int": 0, "wis": 0, "cha": 0 },
+            "initiative_modifier": { "value": 1 }, "skills": { "athletics": 5 },
+            "skill_proficiencies": { "athletics": "class" }, "expertise": {},
+            "attacks": [{
+                "id": "longsword", "name": "Longsword", "kind": "melee", "attack_bonus": 5,
+                "damage": "1d8+3", "damage_type": "slashing", "ability": "str"
+            }],
+            "class_features": {}, "species_traits": {}, "limited_uses": {}, "weapon_masteries": {},
+            "critical_range": [20],
+        })
+    };
+    let battle = BattleRuntime::new(BattleConfig {
+        assets_root: assets.0.clone(),
+        seed: 19,
+        grid: Arc::new(FlatGrid::new(20, 20)),
+        level_id: "test_level".to_owned(),
+        scene_id: "test_scene".to_owned(),
+        preset: Some("heroes_fall".to_owned()),
+        party: vec![sheet("Brin"), sheet("Tamsin")],
+    })
+    .unwrap();
+    let down = |snapshot: &BattleSnapshot| {
+        snapshot
+            .combatants
+            .iter()
+            .filter(|combatant| combatant.components["Health"]["hp"] == 0)
+            .count()
+    };
+    let mut before = battle.snapshot().unwrap();
+    for _ in 0..400 {
+        if down(&before) >= 2
+            || before
+                .state
+                .as_ref()
+                .is_some_and(|state| state["phase"] == "ended")
+        {
+            break;
+        }
+        battle.step().unwrap();
+        before = battle.snapshot().unwrap();
+    }
+    assert_eq!(before.script_error, None);
+    assert!(down(&before) >= 1, "someone is down before the reload");
+
+    let file = "data/monsters/cr_2.lua";
+    let source = std::fs::read_to_string(assets.0.join(file)).unwrap();
+    let edited = source.replacen("ac = 13, hp = 67,", "ac = 14, hp = 71,", 1);
+    assert_ne!(edited, source, "the berserker's stat line is in the file");
+    assets.write(file, &edited);
+    battle
+        .query("inspect", serde_json::json!({ "col": 0, "row": 0 }))
+        .unwrap();
+
+    let after = battle.snapshot().unwrap();
+    assert_eq!(after.reload.error, None, "the reload stands");
+    let skipped: Vec<_> = after
+        .feed
+        .iter()
+        .filter(|event| event.name == "stats_refresh_skipped")
+        .map(|event| event.payload.to_string())
+        .collect();
+    assert!(
+        skipped.is_empty(),
+        "every combatant is rebuilt: {skipped:?}"
+    );
+    assert_eq!(after.reload.count, before.reload.count + 1);
+    let pairs = before.combatants.iter().zip(&after.combatants);
+    for (was, now) in pairs {
+        let (was, now) = (&was.components, &now.components);
+        if now["Combatant"]["kind"] == "berserker" {
+            assert_eq!(now["Stats"]["ac"], 14);
+            assert_eq!(now["Health"]["max"], 71);
+            let hp_before = was["Health"]["hp"].as_i64().unwrap();
+            let expected = if hp_before > 0 { hp_before + 4 } else { 0 };
+            assert_eq!(now["Health"]["hp"], expected, "down stays down");
+        } else {
+            assert_eq!(
+                now["Health"], was["Health"],
+                "a hero's sheet did not change"
+            );
+            assert_eq!(now["Stats"], was["Stats"]);
+        }
+    }
+}
+
+#[test]
+fn a_failed_reload_hook_clears_on_the_next_good_reload_but_a_file_that_did_not_load_stays() {
+    let assets = ScratchAssets::copy("hook_failure_clears");
+    std::fs::create_dir_all(assets.0.join("data")).unwrap();
+    assets.write("data/a.lua", "return { n = 1 }\n");
+    assets.write("data/b.lua", "return { n = 1 }\n");
+    // The reload hook fails the first time it runs only.
+    let turns = std::fs::read_to_string(assets.0.join("scripts/turns.lua"))
+        .unwrap()
+        .replace(
+            "local turns = {}\n",
+            "local turns = {}\nrequire(\"data.a\")\nrequire(\"data.b\")\n\
+             function turns.reloaded()\n\
+                 local runs = (ecs.get_resource(\"test.hook_runs\") or 0) + 1\n\
+                 ecs.set_resource(\"test.hook_runs\", runs)\n\
+                 if runs == 1 then error(\"hook broke once\") end\n\
+             end\n",
+        );
+    assets.write("scripts/turns.lua", &turns);
+    let battle = start(&assets);
+    battle.tick().unwrap();
+
+    assets.write("data/a.lua", "return { n = 2 }\n");
+    battle.tick().unwrap();
+    let hook_failed = battle.snapshot().unwrap().reload.error.unwrap();
+    assert!(hook_failed.starts_with("data/a.lua:"), "{hook_failed}");
+    assert!(hook_failed.contains("hook broke once"), "{hook_failed}");
+
+    assets.write(
+        "rules/damage.lua",
+        "return { amount = function() return 3 end\n",
+    );
+    battle.tick().unwrap();
+    let oldest = battle.snapshot().unwrap().reload.error.unwrap();
+    assert_eq!(oldest, hook_failed, "the oldest unresolved error shows");
+
+    assets.write("data/b.lua", "return { n = 2 }\n");
+    battle.tick().unwrap();
+    let left = battle.snapshot().unwrap().reload.error.unwrap();
+    assert!(
+        left.starts_with("rules/damage.lua:"),
+        "the hook ran clean, so only the file that did not load is left: {left}"
+    );
+
+    assets.write(
+        "rules/damage.lua",
+        "return { amount = function() return 3 end }\n",
+    );
+    battle.tick().unwrap();
+    assert_eq!(battle.snapshot().unwrap().reload.error, None);
 }

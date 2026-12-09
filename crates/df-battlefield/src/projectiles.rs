@@ -11,7 +11,7 @@ use crate::vfx::Model;
 const LIGHT: [f32; 3] = [0.38, 0.84, 0.38];
 const AMBIENT: f32 = 0.45;
 const WOOD: [f32; 3] = [0.45, 0.3, 0.17];
-const STEEL: [f32; 3] = [0.72, 0.74, 0.78];
+const STEEL: [f32; 3] = [0.86, 0.87, 0.9];
 const FEATHER: [f32; 3] = [0.9, 0.86, 0.78];
 const FEATHER_DARK: [f32; 3] = [0.6, 0.15, 0.12];
 const LEATHER: [f32; 3] = [0.3, 0.18, 0.1];
@@ -24,7 +24,7 @@ const MISS_ASIDE_M: f32 = 0.55;
 
 /// A missile's path: an arc from `from` to `to` rising `arc_m` above the straight line at its
 /// middle.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Flight {
     pub from: [f32; 3],
     pub to: [f32; 3],
@@ -92,14 +92,16 @@ pub fn add_missile(
     let frame = Frame::new(at, direction, spin);
     // Boxes as (middle, half sizes) along (right, up, forward), the head forward.
     let boxes: &[([f32; 3], [f32; 3], [f32; 3])] = match model {
+        // Slim, but a shaft a little stouter than life and a pale fletching, so it reads from
+        // across the room.
         Model::Arrow => &[
-            ([0.0, 0.0, -0.3], [0.006, 0.006, 0.36], WOOD),
-            ([0.0, 0.0, 0.08], [0.016, 0.004, 0.035], STEEL),
-            ([0.0, 0.0, -0.6], [0.028, 0.002, 0.055], FEATHER),
-            ([0.0, 0.0, -0.6], [0.002, 0.028, 0.055], FEATHER_DARK),
+            ([0.0, 0.0, -0.3], [0.008, 0.008, 0.36], WOOD),
+            ([0.0, 0.0, 0.08], [0.02, 0.005, 0.04], STEEL),
+            ([0.0, 0.0, -0.6], [0.032, 0.002, 0.06], FEATHER),
+            ([0.0, 0.0, -0.6], [0.002, 0.032, 0.06], FEATHER_DARK),
         ],
         Model::Quarrel => &[
-            ([0.0, 0.0, -0.15], [0.009, 0.009, 0.19], WOOD),
+            ([0.0, 0.0, -0.15], [0.011, 0.011, 0.19], WOOD),
             ([0.0, 0.0, 0.06], [0.018, 0.006, 0.03], STEEL),
             ([0.0, 0.0, -0.3], [0.022, 0.002, 0.035], LEATHER),
         ],

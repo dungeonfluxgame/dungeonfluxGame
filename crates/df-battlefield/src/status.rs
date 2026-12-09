@@ -5,11 +5,68 @@
 //! `vfx.wgsl`), and what the look does to the figure's picture (a sickly tint, stone grey, an
 //! invisible shimmer, a frightened tremble). The look's colour is its family's, from the effect
 //! library's `conditions` table; this table only says its shape. Also the figures' dressing:
-//! the contact shadow under every figure and the active combatant's beacon.
+//! the soft contact shadow under every figure.
+use serde::Deserialize;
+
+use crate::sprites::FEET_LIFT_M;
 use crate::vfx_shapes::{Mask, Paint, VfxVertex, billboard, ring, upright};
 
+/// A look a modelled figure wears on its body, drawn by the model shader (`model.wgsl`) in body
+/// space in its condition's family colour. Closed: the shader has a pattern for each. Which
+/// condition wears which is data, the effect library's `body_looks` table, so a new condition
+/// with one of these looks is a data edit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BodyLook {
+    /// Drops and streaks running down.
+    Blood,
+    /// Sickly veins that pulse.
+    Veins,
+    /// Glowing embers rising off it.
+    Embers,
+    /// Frost crusting its upper faces and edges.
+    Frost,
+    /// A wavering shimmer at its edges.
+    Shimmer,
+}
+
+impl BodyLook {
+    pub const ALL: [Self; 5] = [
+        Self::Blood,
+        Self::Veins,
+        Self::Embers,
+        Self::Frost,
+        Self::Shimmer,
+    ];
+    /// How many there are: the model shader's `body` slots, in `ALL`'s order.
+    pub const COUNT: usize = Self::ALL.len();
+
+    /// Its slot in the model shader's `body` array.
+    pub fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// The model shader's `body` slots for a figure with `conditions`: each look the `looks` table
+/// gives one of them, in the colour `colour_of` gives that condition, at full strength; unused
+/// slots are zero.
+pub fn body_slots(
+    conditions: &[String],
+    looks: &std::collections::BTreeMap<String, BodyLook>,
+    colour_of: impl Fn(&str) -> [f32; 3],
+) -> [[f32; 4]; BodyLook::COUNT] {
+    let mut slots = [[0.0; 4]; BodyLook::COUNT];
+    for condition in conditions {
+        if let Some(look) = looks.get(condition) {
+            let [red, green, blue] = colour_of(condition);
+            slots[look.index()] = [red, green, blue, 1.0];
+        }
+    }
+    slots
+}
+
 /// A look on a figure. Closed: `vfx.wgsl` has the shapes each one draws.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Status {
     Bleeding,
     Poisoned,
@@ -98,8 +155,11 @@ impl Status {
 
     /// The pieces it draws round its figure.
     fn layers(self) -> &'static [Layer] {
-        use Mask::*;
-        use Spot::*;
+        use Mask::{
+            Blood, Chains, Drips, Flames, Frost, Halo, Heartbeat, Hearts, Hush, Motes, Runes,
+            Sigil, Stars, Streaks, Swirl, Veil, Ward, Wisps,
+        };
+        use Spot::{Body, Chest, Eyes, Floor, Head, Waist};
         let layers: &'static [Layer] = match self {
             Self::Bleeding => &const { [layer(Blood, Body, 0.6, 0.9)] },
             Self::Poisoned => &const { [layer(Wisps, Body, 0.85, 0.8)] },
@@ -175,7 +235,7 @@ impl Status {
 }
 
 /// What a figure's looks do to its picture, combined.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PictureLook {
     /// Multiplies its colour.
     pub tint: [f32; 3],
@@ -211,7 +271,7 @@ impl PictureLook {
 }
 
 /// Where on its figure a piece sits.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Spot {
     /// Standing over the whole figure, turned to the camera.
     Body,
@@ -229,7 +289,7 @@ enum Spot {
 
 /// One piece of a look: its shape, where it sits, its size (a share of the figure's height for
 /// pieces on the figure, of its base's radius on the floor and the waist) and its strength.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Layer {
     mask: Mask,
     spot: Spot,
@@ -247,7 +307,7 @@ const fn layer(mask: Mask, spot: Spot, size: f32, strength: f32) -> Layer {
 }
 
 /// A figure as its looks see it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bearer {
     /// The middle of its base on the floor.
     pub base: [f32; 3],
@@ -262,6 +322,10 @@ pub struct Bearer {
 const LYING_SHARE: f32 = 0.28;
 /// Floor pieces lie this far above the floor (over the base).
 const FLOOR_LIFT_M: f32 = 0.08;
+/// The contact shadow's radius as a share of its figure's, and its strength: the shader's pool
+/// is 0.6 dark in the middle, so at most about 0.35.
+const SHADOW_SHARE: f32 = 0.6;
+const SHADOW_STRENGTH: f32 = 0.58;
 /// Each further look on one figure turns its pieces' noise this much.
 const SEED_STEP: f32 = 0.37;
 
@@ -310,7 +374,8 @@ pub fn add_status(
     }
 }
 
-/// The contact shadow under `bearer`: a soft dark pool a little wider than its base.
+/// The contact shadow under `bearer`: a soft dark pool on the floor at its feet' lift, darkest
+/// in the middle and fading to nothing at its edge, so no ring or disc shows.
 pub fn add_shadow(out: &mut Vec<VfxVertex>, family: u32, bearer: &Bearer) {
     let [x, y, z] = bearer.base;
     let paint = Paint {
@@ -318,33 +383,12 @@ pub fn add_shadow(out: &mut Vec<VfxVertex>, family: u32, bearer: &Bearer) {
         mask: Mask::Shadow,
         life: 0.5,
         seed: 0.0,
-        strength: 1.0,
-    };
-    ring(out, [x, y + 0.015, z], bearer.radius_m * 1.45, &paint);
-}
-
-/// The active combatant's beacon round `bearer`, in its side's `family`: a lit ring on the floor
-/// beating gently and soft light rising from it, so whose turn it is reads across a room.
-pub fn add_beacon(out: &mut Vec<VfxVertex>, family: u32, bearer: &Bearer) {
-    let [x, y, z] = bearer.base;
-    let paint = |mask: Mask, strength: f32| Paint {
-        family,
-        mask,
-        life: 0.5,
-        seed: 0.0,
-        strength,
+        strength: SHADOW_STRENGTH,
     };
     ring(
         out,
-        [x, y + FLOOR_LIFT_M + 0.005, z],
-        bearer.radius_m * 1.32,
-        &paint(Mask::Beacon, 1.0),
-    );
-    upright(
-        out,
-        [x, y + 0.02, z],
-        bearer.radius_m * 1.15,
-        bearer.height_m * 0.9,
-        &paint(Mask::Uplight, 0.55),
+        [x, y + FEET_LIFT_M, z],
+        bearer.radius_m * SHADOW_SHARE,
+        &paint,
     );
 }

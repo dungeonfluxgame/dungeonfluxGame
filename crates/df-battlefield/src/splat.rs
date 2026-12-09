@@ -9,17 +9,19 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::rc::Rc;
 
+use wasm_bindgen_futures::spawn_local;
+
 use countersplat_assets::lod::LodMeta;
 use countersplat_assets::sog::{self, Bundle};
 use countersplat_render::camera::{self, Mat4};
 use countersplat_render::scene::{self, GsplatScene, Pipelines, View};
-use countersplat_render::sort::Cutout;
+use countersplat_render::sort::{self, Cutout};
 use countersplat_render::stream::{DrawRegion, LevelStream, StreamSettings};
 use countersplat_render::worker_decode::StagedChunk;
-use wasm_bindgen_futures::spawn_local;
 
 use crate::camera::CameraFrame;
 use crate::fetch;
+use crate::view_cut::{self, ViewCut};
 use crate::wire::{GridView, LevelEntry, LevelFormat, level_file_address};
 
 /// Chunks fetched and decoded at once.
@@ -61,7 +63,7 @@ const CUTAWAY_SPLAT_REACH_M: f32 = 0.3;
 /// A roof cutaway over the battle area: the splats higher than `ceiling_y_m` (world metres) that
 /// stand between the camera and the area within `radius_m` of `centre_m`, up to `depth_m` beyond
 /// it, are left out of the frame and out of the depth the grid and tokens are tested against.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Cutaway {
     pub centre_m: [f32; 3],
     pub radius_m: f32,
@@ -102,6 +104,23 @@ impl Cutaway {
     }
 }
 
+/// `cut` as the renderer takes it, for an eye at `eye` (its near clearing depends on the eye).
+fn renderer_view_cut(cut: &ViewCut, eye: [f32; 3]) -> sort::ViewCut {
+    sort::ViewCut {
+        from: cut.from,
+        from_radius: cut.from_radius_m,
+        to: cut.to,
+        to_radius: cut.to_radius_m,
+        near_clear: cut.near_clear_m(eye),
+        floor_y: cut.floor_y_m,
+        depth_margin: view_cut::DEPTH_MARGIN_M,
+        edge: view_cut::EDGE_M,
+        splat_reach: view_cut::SPLAT_REACH_M,
+        big_splat: view_cut::BIG_SPLAT_M,
+        strength: cut.strength,
+    }
+}
+
 /// A decoded chunk, or the chunk file that failed.
 type Decoded = Result<(usize, Bundle), usize>;
 
@@ -119,6 +138,8 @@ pub struct SplatLevel {
     chunk_metas: Rc<Vec<Option<Vec<u8>>>>,
     decoded: Rc<RefCell<VecDeque<Decoded>>>,
     in_flight: usize,
+    /// The view cutaway the next draws leave out (`set_view_cut`).
+    view_cut: Option<ViewCut>,
 }
 
 impl SplatLevel {
@@ -183,6 +204,7 @@ impl SplatLevel {
             chunk_metas: Rc::new(chunk_metas),
             decoded: Rc::new(RefCell::new(VecDeque::new())),
             in_flight: 0,
+            view_cut: None,
         })
     }
 
@@ -229,8 +251,14 @@ impl SplatLevel {
         }
     }
 
+    /// Sets the view cutaway the next draws leave out, softly (`view_cut`); `None` for none.
+    pub fn set_view_cut(&mut self, cut: Option<ViewCut>) {
+        self.view_cut = cut;
+    }
+
     /// Uploads this frame's streaming changes, sorts the splats for `frame` (leaving out the
-    /// `cutaway`'s) and draws them into `color`, then writes their alpha-clipped depth to `depth`.
+    /// `cutaway`'s and, softly, the view cutaway's) and draws them into `color`, then writes their
+    /// alpha-clipped depth to `depth`.
     pub fn draw(
         &mut self,
         queue: &wgpu::Queue,
@@ -251,8 +279,18 @@ impl SplatLevel {
             far: frame.far,
         };
         let cutout = cutaway.map(Cutaway::cutout);
-        self.pool
-            .prepare_with_cutout(queue, encoder, &view, &self.model, cutout.as_ref());
+        let view_cut = self
+            .view_cut
+            .as_ref()
+            .map(|cut| renderer_view_cut(cut, frame.eye));
+        self.pool.prepare_with_cuts(
+            queue,
+            encoder,
+            &view,
+            &self.model,
+            cutout.as_ref(),
+            view_cut.as_ref(),
+        );
         {
             let mut pass =
                 scene::color_pass(encoder, color, depth, true, true, "battlefield splats");

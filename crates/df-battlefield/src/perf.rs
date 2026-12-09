@@ -5,12 +5,13 @@
 //! skips, the CPU time to encode and submit a frame, its GPU time where the browser offers
 //! timestamp queries, and a line graph of the last five seconds of present intervals with the
 //! lock's interval as the reference (a flat line is even pacing). Intervals are gaps between the
-//! animation-frame timestamps of presented frames.
+//! animation-frame timestamps of presented frames. While modelled figures are drawn, the same
+//! numbers go to the effect log every `PERF_LOG_MS` (`perf:frame` entries, so the host's log has
+//! the frame time with the models on).
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use countersplat_render::gpu_timing::{GpuFrameTimer, GpuTiming};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use web_sys::{
@@ -18,8 +19,16 @@ use web_sys::{
     HtmlSelectElement,
 };
 
+use countersplat_render::gpu_timing::{GpuFrameTimer, GpuTiming};
+
 use crate::hud::{element, text_child};
 use crate::pacing::{Due, FrameLock};
+use crate::wire::{VfxLogEntry, VfxPhase};
+
+/// How often the frame's numbers go to the effect log while models are drawn, in milliseconds.
+const PERF_LOG_MS: f64 = 5000.0;
+/// The effect log recipe of the frame's numbers.
+const PERF_RECIPE: &str = "perf:frame";
 
 /// How much history the graph shows, in milliseconds.
 const HISTORY_MS: f64 = 5000.0;
@@ -85,10 +94,25 @@ impl Presents {
         }
     }
 
+    /// The presented rate over the recent window: its frames over the time their intervals
+    /// span, so a steady 30 fps reads 30 whichever frames the window's edge cuts.
+    fn rate(&self, now_ms: f64) -> f64 {
+        let (count, span_ms) = self
+            .recent(now_ms)
+            .fold((0.0, 0.0), |(count, span), frame| {
+                (count + 1.0, span + frame.interval_ms)
+            });
+        if span_ms > 0.0 {
+            count * 1000.0 / span_ms
+        } else {
+            0.0
+        }
+    }
+
     fn recent(&self, now_ms: f64) -> impl Iterator<Item = &Presented> {
         self.frames
             .iter()
-            .filter(move |frame| now_ms - frame.at_ms <= RECENT_MS)
+            .filter(move |frame| now_ms - frame.at_ms < RECENT_MS)
     }
 }
 
@@ -129,6 +153,8 @@ pub struct PerfPanel {
     /// A lock picked in the control and not yet applied.
     picked: Rc<Cell<Option<FrameLock>>>,
     shown: bool,
+    /// When the frame's numbers last went to the effect log.
+    logged_ms: f64,
     /// The control's change listener, kept for as long as the control is on the page.
     _picker_listener: Closure<dyn FnMut()>,
 }
@@ -203,6 +229,7 @@ impl PerfPanel {
             }),
             picked,
             shown: true,
+            logged_ms: f64::NEG_INFINITY,
             _picker_listener: listener,
         })
     }
@@ -297,7 +324,7 @@ impl PerfPanel {
             return;
         };
         let smoothed = self.presents.smoothed_ms.unwrap_or(latest);
-        let presented = self.presents.recent(now_ms).count();
+        let presented = self.presents.rate(now_ms).round();
         let worst = self
             .presents
             .recent(now_ms)
@@ -338,6 +365,58 @@ impl PerfPanel {
         )));
         self.gpu_timing.set_text_content(Some(&gpu));
         self.draw_graph(now_ms, lock.interval_ms().unwrap_or(UNLOCKED_REFERENCE_MS));
+    }
+
+    /// Every `PERF_LOG_MS` while `models` modelled figures are drawn, the frame's numbers at
+    /// `now_ms` (`cpu_ms` this frame's encode time) as `perf:frame` effect log entries, `seq` the
+    /// model count, each part (`presented-fps`, `interval-us`, `worst-us`, `cpu-us`, `gpu-us`,
+    /// `gpu-<span>-us`) its value in `duration_ms`: frames, or microseconds.
+    pub fn log_entries(&mut self, now_ms: f64, cpu_ms: f64, models: usize) -> Vec<VfxLogEntry> {
+        if models == 0 || now_ms - self.logged_ms < PERF_LOG_MS {
+            return Vec::new();
+        }
+        self.logged_ms = now_ms;
+        let recent: Vec<f64> = self
+            .presents
+            .recent(now_ms)
+            .map(|frame| frame.interval_ms)
+            .collect();
+        let mut parts = vec![
+            ("presented-fps".to_owned(), self.presents.rate(now_ms)),
+            (
+                "interval-us".to_owned(),
+                self.presents.smoothed_ms.unwrap_or(0.0) * 1000.0,
+            ),
+            (
+                "worst-us".to_owned(),
+                recent.iter().copied().fold(0.0, f64::max) * 1000.0,
+            ),
+            ("cpu-us".to_owned(), cpu_ms * 1000.0),
+        ];
+        if let Some(clock) = &self.gpu
+            && let Some(gpu_ms) = clock.latest_ms
+        {
+            parts.push(("gpu-us".to_owned(), gpu_ms * 1000.0));
+            parts.extend(
+                clock
+                    .latest_spans
+                    .iter()
+                    .map(|(label, span_ms)| (format!("gpu-{label}-us"), span_ms * 1000.0)),
+            );
+        }
+        parts
+            .into_iter()
+            .map(|(part, value)| VfxLogEntry {
+                seq: models as u64,
+                recipe: PERF_RECIPE.to_owned(),
+                part,
+                phase: VfxPhase::Start,
+                at_ms: now_ms,
+                duration_ms: value,
+                hit: None,
+                play_ms: None,
+            })
+            .collect()
     }
 
     fn draw_graph(&self, now_ms: f64, reference_ms: f64) {

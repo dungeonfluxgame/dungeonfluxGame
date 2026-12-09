@@ -3,8 +3,10 @@
 //! the initiative and the marks (next, reaction used, down, dead). Rows keep their element from
 //! read to read and glide to their new place; the one whose turn ended drops out of the top and
 //! fades back in at its new place. A turn change also sweeps a streak of its side's colour
-//! behind the banner, which names the new turn. Text is set as text, never as markup; the look
-//! is in `static/index.html`.
+//! behind the banner, which names the new turn. Between the name and the initiative each row
+//! shows its states as small glyphs (`turn_order::GlyphTable`), each popping in and fading out
+//! as it comes and goes. Text is set as text, never as markup; the look is in
+//! `static/index.html`.
 use std::collections::BTreeMap;
 
 use wasm_bindgen::JsCast;
@@ -12,7 +14,10 @@ use web_sys::{Document, HtmlElement};
 
 use crate::hud::{element, text_child};
 use crate::sprites::SpriteManifest;
-use crate::turn_order::{LadderRow, RowMark, ladder, shared_name};
+use crate::turn_order::{
+    GlyphChange, GlyphPicture, GlyphTable, LadderRow, RowGlyphs, RowMark, ShownGlyph, ladder,
+    shared_name,
+};
 use crate::wire::{BattleView, CreatureSize, vfx_file_address};
 
 /// Paints the art of combatant `id` of `kind` and `size` into `portrait` (its `--art`, marked
@@ -27,6 +32,9 @@ pub(crate) fn paint_portrait(
 ) -> bool {
     let Some(art) = sprites.and_then(|sprites| sprites.art.get(sprites.art_for(id, kind, size)?))
     else {
+        let initial: String = kind.chars().take(1).flat_map(char::to_uppercase).collect();
+        let _ = portrait.toggle_attribute_with_force("data-silhouette", true);
+        let _ = portrait.set_attribute("data-mark", &initial);
         return false;
     };
     let address = vfx_file_address(&art.file);
@@ -59,7 +67,18 @@ struct RowElement {
     note: HtmlElement,
     initiative: HtmlElement,
     mark: RowMark,
+    /// The glyphs' strip, the glyphs in it by state id (the "+N" by [`MORE_KEY`]), those fading
+    /// out (gone at the next read) and the states it showed last, most severe first.
+    glyph_strip: HtmlElement,
+    glyphs: Vec<(String, HtmlElement)>,
+    leaving: Vec<HtmlElement>,
+    states: Vec<String>,
 }
+
+/// The key of a row's "+N" among its glyphs.
+const MORE_KEY: &str = "+";
+/// The namespace of the glyphs' SVG.
+const SVG: &str = "http://www.w3.org/2000/svg";
 
 /// The ladder and the turn sweep.
 pub struct TurnOrderPanel {
@@ -74,6 +93,7 @@ pub struct TurnOrderPanel {
     sprites: Option<SpriteManifest>,
     /// The active combatant and round last shown, for the sweep.
     shown_turn: Option<(u32, String)>,
+    glyph_table: GlyphTable,
 }
 
 impl TurnOrderPanel {
@@ -87,6 +107,8 @@ impl TurnOrderPanel {
         let divider = text_child(document, &list, "div", "ladder-divider", "")?;
         root.append_child(&list).ok()?;
         let sweep = element(document, "div", "turn-sweep")?;
+        // The built-in manifest parses (`turn_order_tests`).
+        let glyph_table = GlyphTable::built_in().ok()?;
         document.body()?.append_child(&root).ok()?;
         document.body()?.append_child(&sweep).ok()?;
         Some(Self {
@@ -99,6 +121,7 @@ impl TurnOrderPanel {
             rows: BTreeMap::new(),
             sprites: None,
             shown_turn: None,
+            glyph_table,
         })
     }
 
@@ -130,8 +153,9 @@ impl TurnOrderPanel {
     }
 
     /// Shows `battle`'s turn order; a new turn sweeps a streak behind the banner unless `quiet`
-    /// (the opening announces the first turn itself).
-    pub fn show(&mut self, battle: &BattleView, quiet: bool) {
+    /// (the opening announces the first turn itself). Returns the rows whose glyphs changed, for
+    /// the logs (`turn_order::glyph_log`).
+    pub fn show(&mut self, battle: &BattleView, quiet: bool) -> Vec<GlyphChange> {
         let running = battle.phase == "running" && battle.winner.is_none();
         let _ = self
             .root
@@ -150,11 +174,18 @@ impl TurnOrderPanel {
             }
             kept
         });
+        let mut changes = Vec::new();
+        let document = self.document.clone();
+        let view_box = self.glyph_table.view_box;
         for (index, row) in rows.iter().enumerate() {
+            let glyphs = self.glyph_table.row(&row.states);
             let Some(element) = self.row(&row.ids[0]) else {
                 continue;
             };
             fill_row(element, row, index, battle);
+            if let Some(change) = show_glyphs(&document, element, &row.ids[0], &glyphs, view_box) {
+                changes.push(change);
+            }
         }
         match divider {
             Some(divider) => {
@@ -172,6 +203,7 @@ impl TurnOrderPanel {
         }
         self.paint_portraits(battle);
         self.sweep_turn(battle, quiet);
+        changes
     }
 
     /// Sweeps a streak of the new active combatant's side behind the banner when the turn changed.
@@ -213,6 +245,8 @@ impl TurnOrderPanel {
             let name = text_child(document, &text, "div", "ladder-name", "")?;
             let note = text_child(document, &text, "div", "ladder-note", "")?;
             root.append_child(&text).ok()?;
+            let glyph_strip = element(document, "div", "ladder-glyphs")?;
+            root.append_child(&glyph_strip).ok()?;
             let initiative = text_child(document, &root, "div", "ladder-initiative", "")?;
             self.list.append_child(&root).ok()?;
             self.rows.insert(
@@ -224,6 +258,10 @@ impl TurnOrderPanel {
                     note,
                     initiative,
                     mark: RowMark::Later,
+                    glyph_strip,
+                    glyphs: Vec::new(),
+                    leaving: Vec::new(),
+                    states: Vec::new(),
                 },
             );
         }
@@ -310,6 +348,118 @@ fn fill_row(element: &mut RowElement, row: &LadderRow, index: usize, battle: &Ba
         &row.initiative
             .map_or_else(String::new, |total| total.to_string()),
     ));
+}
+
+/// Shows `glyphs` in `row`'s strip: a glyph kept stays put, a new one pops in, one gone fades
+/// out where it stood; returns the change for the logs when the states shown changed (`actor` is
+/// the row's first combatant).
+fn show_glyphs(
+    document: &Document,
+    row: &mut RowElement,
+    actor: &str,
+    glyphs: &RowGlyphs,
+    view_box: u32,
+) -> Option<GlyphChange> {
+    let states: Vec<String> = glyphs
+        .shown
+        .iter()
+        .map(|glyph| glyph.id.clone())
+        .chain(glyphs.more.iter().cloned())
+        .collect();
+    for gone in row.leaving.drain(..) {
+        gone.remove();
+    }
+    let mut keys: Vec<&str> = glyphs.shown.iter().map(|glyph| glyph.id.as_str()).collect();
+    if !glyphs.more.is_empty() {
+        keys.push(MORE_KEY);
+    }
+    let shown: Vec<&str> = row.glyphs.iter().map(|(key, _)| key.as_str()).collect();
+    if shown != keys {
+        let (kept, gone): (Vec<_>, Vec<_>) = row
+            .glyphs
+            .drain(..)
+            .partition(|(key, _)| keys.contains(&key.as_str()));
+        for (_, glyph) in gone {
+            // It fades out where it stood, clear of the glyphs that close up.
+            let _ = glyph
+                .style()
+                .set_property("left", &format!("{}px", glyph.offset_left()));
+            add_class(&glyph, "leaving");
+            row.leaving.push(glyph);
+        }
+        for glyph in &glyphs.shown {
+            let made = match kept.iter().find(|(key, _)| key == &glyph.id) {
+                Some((_, kept)) => {
+                    // Moved, not remade: no class that would replay its arrival.
+                    kept.set_class_name(&format!("ladder-glyph {}", glyph.kind.key()));
+                    Some(kept.clone())
+                }
+                None => glyph_element(document, glyph, view_box),
+            };
+            // A refused element leaves the row a glyph short.
+            if let Some(made) = made {
+                let _ = row.glyph_strip.append_child(&made);
+                row.glyphs.push((glyph.id.clone(), made));
+            }
+        }
+        if !glyphs.more.is_empty() {
+            let more = match kept.iter().find(|(key, _)| key == MORE_KEY) {
+                Some((_, kept)) => {
+                    kept.set_class_name("ladder-glyph more");
+                    Some(kept.clone())
+                }
+                None => element(document, "span", "ladder-glyph more entering"),
+            };
+            if let Some(more) = more {
+                let _ = row.glyph_strip.append_child(&more);
+                row.glyphs.push((MORE_KEY.to_owned(), more));
+            }
+        }
+    }
+    if let Some((_, more)) = row.glyphs.iter().find(|(key, _)| key == MORE_KEY) {
+        let label = format!("{} more: {}", glyphs.more.len(), glyphs.more.join(", "));
+        more.set_text_content(Some(&format!("+{}", glyphs.more.len())));
+        let _ = more.set_attribute("title", &label);
+        let _ = more.set_attribute("aria-label", &label);
+    }
+    if states == row.states {
+        return None;
+    }
+    row.states.clone_from(&states);
+    Some(GlyphChange {
+        actor: actor.to_owned(),
+        states,
+    })
+}
+
+/// A new glyph badge for `glyph`, popping in: its path in a `view_box` square, or its initial
+/// by a dot; named by its label.
+fn glyph_element(document: &Document, glyph: &ShownGlyph, view_box: u32) -> Option<HtmlElement> {
+    let badge = element(
+        document,
+        "span",
+        &format!("ladder-glyph {} entering", glyph.kind.key()),
+    )?;
+    let _ = badge.set_attribute("role", "img");
+    let _ = badge.set_attribute("aria-label", &glyph.label);
+    let _ = badge.set_attribute("title", &glyph.label);
+    let _ = badge.set_attribute("data-state", &glyph.id);
+    match &glyph.picture {
+        GlyphPicture::Path(data) => {
+            let svg = document.create_element_ns(Some(SVG), "svg").ok()?;
+            let _ = svg.set_attribute("viewBox", &format!("0 0 {view_box} {view_box}"));
+            let _ = svg.set_attribute("aria-hidden", "true");
+            let path = document.create_element_ns(Some(SVG), "path").ok()?;
+            let _ = path.set_attribute("d", data);
+            svg.append_child(&path).ok()?;
+            badge.append_child(&svg).ok()?;
+        }
+        GlyphPicture::Initial(initial) => {
+            add_class(&badge, "initial");
+            badge.set_text_content(Some(&initial.to_string()));
+        }
+    }
+    Some(badge)
 }
 
 /// Adds `class` to `element`'s classes.

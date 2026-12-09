@@ -4,6 +4,7 @@
 //! pause, seek, resume and loading a replay). [`BattleHost`] is also what the table calls to
 //! start, read and stop a battle (planning/battle-integration.md).
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
 use std::path::{Path as FilePath, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,21 +15,25 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use serde::Deserialize;
+
 use df_battle_hand::wire::path as hand_path;
 use df_battle_script::{BattleConfig, BattleGrid, BattleSnapshot, FeedEvent};
 use df_battlefield::finisher::path as finisher_path;
 use df_battlefield::timeline::{self, SeekTarget};
 use df_battlefield::wire::{DevReply, SceneView, path};
-use serde::Deserialize;
 
 use crate::arena::{Arena, ArenaError};
 use crate::audio;
 use crate::catalog::{CatalogLevel, FileError, LevelCatalog};
 use crate::finisher::{self, FinisherDirector};
 use crate::floor::{FloorGrid, GridFit};
+use crate::gauntlet::GauntletBook;
 use crate::hand;
 use crate::hand::seats::HeroSeats;
 use crate::limits::MAXIMUM_LEVEL_FILE_BYTES;
+use crate::mcp::{LogSink, ToggleEntry, ToggleRegistry};
+use crate::models;
 use crate::party::read_party;
 use crate::replay::{ReplayError, ReplaySource, list_replays, read_replay};
 use crate::scene::{default_level, grid_fit_for, scene_for};
@@ -45,7 +50,7 @@ const VOXEL_METADATA_FILE: &str = "scene.voxel.json";
 const VOXEL_TREE_FILE: &str = "scene.voxel.bin";
 
 /// How the battles run: where their scripts are, their dice seed and their pace.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct BattleSettings {
     /// The battle assets folder (`assets/battle/`).
     pub assets_directory: PathBuf,
@@ -78,6 +83,18 @@ pub struct BattleHost {
     seats: Arc<dyn HeroSeats>,
     /// The finishing-move clips, when they are on (`finisher`).
     finisher: Option<Arc<FinisherDirector>>,
+    /// Active multi-wave gauntlets per level (`gauntlet`).
+    gauntlets: tokio::sync::Mutex<GauntletBook>,
+    /// Monotonic state-version notifier bumped on every battle, hand, or gauntlet mutation.
+    state_version: Arc<tokio::sync::watch::Sender<u64>>,
+    /// Admission handle for WebSocket upgrades to the gRPC BattleService tunnel.
+    grpc_admission: df_rpc_bridge::NativeAdmission,
+    /// Pending incoming tunnel stream handed once to the Tonic BattleService server task.
+    grpc_incoming: std::sync::Mutex<Option<df_rpc_bridge::NativeIncoming>>,
+    /// Bounded structured log ring buffer forwarding to `df-observe` and queryable via MCP.
+    log_sink: Arc<LogSink>,
+    /// Live battle and dynamic custom toggles managed via MCP.
+    toggles: Arc<ToggleRegistry>,
 }
 
 fn record(line: String) {
@@ -104,7 +121,7 @@ impl std::fmt::Display for BattleHostError {
 impl std::error::Error for BattleHostError {}
 
 /// How a battle ended (`battle.state` once its phase is `ended`).
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BattleOutcome {
     /// `heroes`, `enemies` or `none` (the rules' `rules/outcome.lua`).
     pub winner: String,
@@ -185,6 +202,10 @@ rows={rows}",
         }
         let default_level =
             default_level(&settings.assets_directory).filter(|level| floors.contains_key(level));
+        let (grpc_admission, grpc_incoming) = df_rpc_bridge::NativeIncoming::bounded(
+            NonZeroUsize::new(64).expect("non-zero gRPC tunnel capacity"),
+        )
+        .expect("64 is within Tokio semaphore capacity");
         Self {
             catalog,
             floors,
@@ -195,7 +216,74 @@ rows={rows}",
             party: std::sync::Mutex::new(party),
             seats,
             finisher: None,
+            gauntlets: tokio::sync::Mutex::new(GauntletBook::default()),
+            state_version: Arc::new(tokio::sync::watch::channel(1).0),
+            grpc_admission,
+            grpc_incoming: std::sync::Mutex::new(Some(grpc_incoming)),
+            log_sink: Arc::new(LogSink::new()),
+            toggles: Arc::new(ToggleRegistry::new()),
         }
+    }
+
+    /// Returns the bounded structured log sink shared by this host and its arenas.
+    pub fn log_sink(&self) -> &Arc<LogSink> {
+        &self.log_sink
+    }
+
+    /// Returns the live toggle registry for this host.
+    pub fn toggles(&self) -> &Arc<ToggleRegistry> {
+        &self.toggles
+    }
+
+    /// Records a structured battle event into [`LogSink`] and forwards it to `df_observe`.
+    pub fn log_structured(
+        &self,
+        subsystem: &str,
+        level: &str,
+        event: &str,
+        message: impl Into<String>,
+        fields: serde_json::Map<String, serde_json::Value>,
+    ) {
+        self.log_sink
+            .record(subsystem, level, event, message, fields);
+    }
+
+    /// Applies a live toggle mutation to running arenas when applicable, returning how many
+    /// arenas were updated.
+    pub(crate) async fn apply_live_toggle(&self, toggle: &ToggleEntry) -> usize {
+        if toggle.key == "paused" {
+            let arenas: Vec<Arc<Arena>> = self.arenas.lock().await.values().cloned().collect();
+            for arena in &arenas {
+                arena.set_paused(Some(toggle.enabled));
+            }
+            return arenas.len();
+        }
+        0
+    }
+
+    /// Bumps the monotonic state version, waking all active gRPC stream watchers.
+    pub(crate) fn notify_state_changed(&self) {
+        self.state_version.send_modify(|version| {
+            *version = version.wrapping_add(1);
+        });
+    }
+
+    /// Subscribes to monotonic battle state-version changes.
+    pub(crate) fn subscribe_state_version(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.state_version.subscribe()
+    }
+
+    /// Listener-side admission handle for `/battle/grpc` WebSocket upgrades.
+    pub(crate) fn grpc_admission(&self) -> &df_rpc_bridge::NativeAdmission {
+        &self.grpc_admission
+    }
+
+    /// Takes the one-time `NativeIncoming` stream to start the Tonic `BattleService` server.
+    pub(crate) fn take_grpc_incoming(&self) -> Option<df_rpc_bridge::NativeIncoming> {
+        self.grpc_incoming
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
     }
 
     /// The host with `finisher` making clips of its battles' finishing moves.
@@ -208,6 +296,25 @@ rows={rows}",
     /// The finisher, when it is on.
     pub(crate) fn finisher(&self) -> Option<&FinisherDirector> {
         self.finisher.as_deref()
+    }
+
+    /// Starts `level`'s battle now with an explicit `preset` override and `party`'s hero sheets.
+    pub async fn start_preset(
+        &self,
+        level: &str,
+        preset: String,
+        party: Vec<serde_json::Value>,
+    ) -> Result<(), BattleHostError> {
+        let mut arenas = self.arenas.lock().await;
+        let replaced = arenas.remove(level);
+        let arena = self.launch_with_preset(level, Some(preset), party).await?;
+        arenas.insert(level.to_owned(), arena);
+        drop(arenas);
+        if let Some(replaced) = replaced {
+            retire(replaced).await;
+        }
+        self.notify_state_changed();
+        Ok(())
     }
 
     /// Starts `level`'s battle now with `party`'s hero sheets (the schema the table host writes),
@@ -226,6 +333,7 @@ rows={rows}",
         if let Some(replaced) = replaced {
             retire(replaced).await;
         }
+        self.notify_state_changed();
         Ok(())
     }
 
@@ -263,7 +371,16 @@ rows={rows}",
         let was_running = stopped.is_some();
         if let Some(arena) = stopped {
             retire(arena).await;
-            record(format!("BATTLE battle stopped level={level}"));
+            self.notify_state_changed();
+            let mut fields = serde_json::Map::new();
+            fields.insert("level".to_owned(), serde_json::json!(level));
+            self.log_structured(
+                "arena",
+                "info",
+                "arena_stop",
+                format!("battle stopped on {level}"),
+                fields,
+            );
         }
         was_running
     }
@@ -271,6 +388,28 @@ rows={rows}",
     /// `level`'s battle when one is running; none is started.
     pub(crate) async fn running(&self, level: &str) -> Option<Arc<Arena>> {
         self.arenas.lock().await.get(level).cloned()
+    }
+
+    /// Next gauntlet wave offered to the Phone Hand when the heroes have won the current wave.
+    pub(crate) async fn next_wave_offer(
+        &self,
+        level: &str,
+        view: &df_battle_hand::wire::HandView,
+    ) -> Option<df_battle_hand::wire::NextWaveOffer> {
+        if view.phase != df_battle_hand::wire::HandPhase::Ended
+            || view.winner.as_deref() != Some("heroes")
+        {
+            return None;
+        }
+        let book = self.gauntlets.lock().await;
+        let session = book.get(level)?;
+        let next = session.waves.get(session.current_wave + 1)?;
+        Some(df_battle_hand::wire::NextWaveOffer {
+            wave_number: session.current_wave + 2,
+            total_waves: session.waves.len(),
+            wave_title: next.title.clone(),
+            boss_name: next.boss_name.clone(),
+        })
     }
 
     /// Which phone may play which hero.
@@ -370,6 +509,16 @@ rows={rows}",
         level: &str,
         party: Vec<serde_json::Value>,
     ) -> Result<Arc<Arena>, BattleHostError> {
+        self.launch_with_preset(level, self.settings.preset.clone(), party)
+            .await
+    }
+
+    async fn launch_with_preset(
+        &self,
+        level: &str,
+        preset: Option<String>,
+        party: Vec<serde_json::Value>,
+    ) -> Result<Arc<Arena>, BattleHostError> {
         let floor = self
             .floors
             .get(level)
@@ -384,18 +533,32 @@ rows={rows}",
             level: level.to_owned(),
             scene: scene_id,
             seed: self.settings.seed,
-            preset: self.settings.preset.clone(),
+            preset,
             party,
             directory: self.settings.replays_directory.clone(),
         };
-        let arena = Arena::start(self.config(&source, grid), source, self.settings.tick)
-            .await
-            .map_err(BattleHostError::Battle)?;
-        record(format!(
-            "BATTLE battle started level={level} seed={} tick_ms={}",
-            self.settings.seed,
-            arena.tick_ms()
-        ));
+        let arena = Arena::start_notifying(
+            self.config(&source, grid),
+            source,
+            self.settings.tick,
+            Arc::clone(&self.state_version),
+            Arc::clone(&self.log_sink),
+            Arc::clone(&self.toggles),
+        )
+        .await
+        .map_err(BattleHostError::Battle)?;
+        let mut fields = serde_json::Map::new();
+        fields.insert("level".to_owned(), serde_json::json!(level));
+        fields.insert("seed".to_owned(), serde_json::json!(self.settings.seed));
+        fields.insert("tick_ms".to_owned(), serde_json::json!(arena.tick_ms()));
+        fields.insert("paused".to_owned(), serde_json::json!(arena.paused()));
+        self.log_structured(
+            "arena",
+            "info",
+            "arena_start",
+            format!("battle started on {level}"),
+            fields,
+        );
         Ok(arena)
     }
 
@@ -443,15 +606,20 @@ rows={rows}",
         };
         let grid: Arc<dyn BattleGrid> = Arc::clone(floor) as Arc<dyn BattleGrid>;
         let mut arenas = self.arenas.lock().await;
-        let arena = Arena::load(
+        let arena = Arena::load_notifying(
             self.config(&source, grid),
             source,
             self.settings.tick,
             recording,
+            Arc::clone(&self.state_version),
+            Arc::clone(&self.log_sink),
+            Arc::clone(&self.toggles),
         )
         .await
         .map_err(BattleHostError::Battle)?;
         arenas.insert(level.to_owned(), Arc::clone(&arena));
+        drop(arenas);
+        self.notify_state_changed();
         Ok(arena)
     }
 
@@ -528,10 +696,12 @@ pub fn play_router(host: Arc<BattleHost>) -> Router {
         .route(path::STATE, get(battle_state))
         .route(path::INSPECT, get(inspect))
         .route(path::VFX_FILE, get(vfx::file))
+        .route(path::MODEL_FILE, get(models::file))
         .route(path::VFX_LOG, post(vfx::log))
         .route(path::AUDIO_FILE, get(audio::file))
         .route(path::AUDIO_LOG, post(audio::log))
         .route(path::MUSIC_FILE, get(crate::tempo::music_file))
+        .route(path::NARRATION_FILE, get(crate::narration::clip_file))
         .route(timeline::path::TIMELINE, get(timeline_view))
         .route(hand_path::PAGE, get(hand::routes::page))
         .route(hand_path::VIEW, get(hand::routes::view))
@@ -542,6 +712,10 @@ pub fn play_router(host: Arc<BattleHost>) -> Router {
         .route(finisher_path::LIST, get(finisher::routes::list))
         .route(finisher_path::CLIP, get(finisher::routes::clip))
         .route(finisher_path::LOG, post(finisher::routes::log))
+        .route("/battle/gauntlet/{level}", get(gauntlet_status))
+        .route(hand_path::NEXT_WAVE, post(gauntlet_play_next))
+        .route(crate::grpc::GRPC_PATH, get(crate::grpc::ws_upgrade))
+        .route(crate::mcp::MCP_PATH, post(crate::mcp::handle_mcp))
         .with_state(host)
 }
 
@@ -557,6 +731,8 @@ pub fn dev_router(host: Arc<BattleHost>) -> Router {
         .route(timeline::path::RESUME, post(timeline_resume))
         .route(timeline::path::REPLAYS, get(replays))
         .route(timeline::path::LOAD, post(replay_load))
+        .route("/dev/battle/gauntlet/{level}/start", post(gauntlet_start))
+        .route("/dev/battle/gauntlet/{level}/next", post(gauntlet_next))
         .route(
             finisher_path::DEV,
             get(finisher::routes::dev_view).post(finisher::routes::ask),
@@ -588,6 +764,7 @@ fn content_type(file: &str) -> &'static str {
         Some("wasm") => "application/wasm",
         Some("json") => "application/json",
         Some("webp") => "image/webp",
+        Some("glb") => "model/gltf-binary",
         Some("mp3") => "audio/mpeg",
         Some("ogg") => "audio/ogg",
         Some("wav") => "audio/wav",
@@ -684,49 +861,92 @@ fn refused(level: &str, refusal: BattleHostError) -> Response {
     }
 }
 
+impl BattleHost {
+    /// Builds the full `BattleView` for `level` (reused by both HTTP `GET /battle/state/{level}`
+    /// and gRPC `BattleService.WatchBattle`).
+    pub(crate) async fn build_battle_view(
+        &self,
+        level: &str,
+    ) -> Result<df_battlefield::wire::BattleView, BattleHostError> {
+        let arena = self.arena(level).await?;
+        let snapshot = arena.snapshot().await.map_err(BattleHostError::Battle)?;
+        let Some(floor) = self.floors.get(level) else {
+            return Err(BattleHostError::UnknownLevel);
+        };
+        let (scene, scene_problems) = self.scene(level).await;
+        let mut view = battle_view(
+            &snapshot,
+            ViewContext {
+                level,
+                grid: floor.view(),
+                floor: Some(floor),
+                paused: arena.paused(),
+                tick_ms: arena.tick_ms(),
+                scene,
+                scene_problems,
+                data_failures: arena.data_failures(&snapshot),
+            },
+        );
+        view.music = if self.toggles.is_enabled("audio_enabled") {
+            arena.music(&snapshot)
+        } else {
+            None
+        };
+        view.waiting_on = arena.waiting_on().await;
+        view.dice_rolls = arena.dice_rolls(&snapshot, &view).await;
+        view.opening = arena.opening(&view.dice_rolls);
+        view.narration = arena.narration();
+        {
+            let book = self.gauntlets.lock().await;
+            if let Some(session) = book.get(level) {
+                let wave = session.wave();
+                view.gauntlet = Some(df_battlefield::wire::GauntletHudView {
+                    wave_number: session.current_wave + 1,
+                    total_waves: session.waves.len(),
+                    wave_title: wave.title.clone(),
+                    boss_name: wave.boss_name.clone(),
+                    tension: session.story.steering.tension,
+                });
+            }
+        }
+        if let Some(finisher) = self.finisher() {
+            let place = self
+                .catalog
+                .level(level)
+                .map_or(level, |entry| entry.entry.name.as_str());
+            finisher.observe(
+                level,
+                &snapshot,
+                &view.combatants,
+                view.scene.as_ref(),
+                place,
+            );
+        }
+        Ok(view)
+    }
+
+    /// Builds the `HandView` for `level` and optional `hero` (reused by both HTTP
+    /// `GET /battle/hand/{level}` and gRPC `BattleService.WatchHand`).
+    pub(crate) async fn build_hand_view(
+        &self,
+        level: &str,
+        hero: Option<String>,
+    ) -> Result<df_battle_hand::wire::HandView, BattleHostError> {
+        let arena = self.arena(level).await?;
+        let mut answer = arena
+            .hand(hero, None)
+            .await
+            .map_err(BattleHostError::Battle)?;
+        answer.view.next_wave = self.next_wave_offer(level, &answer.view).await;
+        Ok(answer.view)
+    }
+}
+
 async fn battle_state(State(host): State<Arc<BattleHost>>, Path(level): Path<String>) -> Response {
-    let arena = match host.arena(&level).await {
-        Ok(arena) => arena,
+    let view = match host.build_battle_view(&level).await {
+        Ok(view) => view,
         Err(refusal) => return refused(&level, refusal),
     };
-    let snapshot = match arena.snapshot().await {
-        Ok(snapshot) => snapshot,
-        Err(error) => return refused(&level, BattleHostError::Battle(error)),
-    };
-    let Some(floor) = host.floors.get(&level) else {
-        return refused(&level, BattleHostError::UnknownLevel);
-    };
-    let (scene, scene_problems) = host.scene(&level).await;
-    let mut view = battle_view(
-        &snapshot,
-        ViewContext {
-            level: &level,
-            grid: floor.view(),
-            floor: Some(floor),
-            paused: arena.paused(),
-            tick_ms: arena.tick_ms(),
-            scene,
-            scene_problems,
-            data_failures: arena.data_failures(&snapshot),
-        },
-    );
-    view.music = arena.music(&snapshot);
-    view.waiting_on = arena.waiting_on().await;
-    view.dice_rolls = arena.dice_rolls(&snapshot, &view).await;
-    view.opening = arena.opening(&view.dice_rolls);
-    if let Some(finisher) = host.finisher() {
-        let place = host
-            .catalog
-            .level(&level)
-            .map_or(level.as_str(), |entry| entry.entry.name.as_str());
-        finisher.observe(
-            &level,
-            &snapshot,
-            &view.combatants,
-            view.scene.as_ref(),
-            place,
-        );
-    }
     record(format!(
         "BATTLE state served level={level} phase={} round={} active={} combatants={} feed={} \
 script_error={} reload_error={}",
@@ -840,7 +1060,10 @@ async fn dev_action(
             DevAction::Reset => host.restart(&arena).await,
             DevAction::Step => arena.step().await.map_err(|error| error.to_string()),
             DevAction::Pause => {
-                arena.set_paused(query.paused);
+                let now_paused = arena.set_paused(query.paused);
+                if level.is_none() {
+                    host.toggles.set_enabled_if_present("paused", now_paused);
+                }
                 Ok(())
             }
         };
@@ -1002,4 +1225,132 @@ async fn replay_load(
         Ok(view) => Json(view).into_response(),
         Err(error) => replay_refused("load", &query.level, BattleHostError::Battle(error)),
     }
+}
+
+async fn gauntlet_start(
+    State(host): State<Arc<BattleHost>>,
+    Path(level): Path<String>,
+) -> Response {
+    if !host.floors.contains_key(&level) {
+        return refused(&level, BattleHostError::UnknownLevel);
+    }
+    let session = crate::gauntlet::GauntletSession::start_ashen_crown();
+    let preset = session.wave().preset_id.clone();
+    if let Err(error) = host
+        .start_preset(&level, preset.clone(), host.party())
+        .await
+    {
+        return refused(&level, error);
+    }
+    host.gauntlets.lock().await.insert(&level, session);
+    host.notify_state_changed();
+    let mut fields = serde_json::Map::new();
+    fields.insert("level".to_owned(), serde_json::json!(level));
+    fields.insert("wave".to_owned(), serde_json::json!(1));
+    fields.insert("preset".to_owned(), serde_json::json!(preset));
+    host.log_structured(
+        "gauntlet",
+        "info",
+        "gauntlet_start",
+        format!("gauntlet started on {level} wave 1"),
+        fields,
+    );
+    gauntlet_status(State(host), Path(level)).await
+}
+
+async fn gauntlet_status(
+    State(host): State<Arc<BattleHost>>,
+    Path(level): Path<String>,
+) -> Response {
+    if !host.gauntlets.lock().await.contains(&level) {
+        return (StatusCode::NOT_FOUND, "no gauntlet active on this level").into_response();
+    }
+    let Some(arena) = host.running(&level).await else {
+        return (StatusCode::NOT_FOUND, "no battle running for this gauntlet").into_response();
+    };
+    let snapshot = match arena.snapshot().await {
+        Ok(snap) => snap,
+        Err(error) => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response();
+        }
+    };
+    let mut book = host.gauntlets.lock().await;
+    let Some(session) = book.get_mut(&level) else {
+        return (StatusCode::NOT_FOUND, "no gauntlet active on this level").into_response();
+    };
+    Json(session.observe(&snapshot)).into_response()
+}
+
+/// Player-facing wave advance: only allows advancing once the current wave has ended with a
+/// hero victory (`winner == "heroes"`), preventing mid-fight skips.
+async fn gauntlet_play_next(
+    State(host): State<Arc<BattleHost>>,
+    Path(level): Path<String>,
+) -> Response {
+    let Some(arena) = host.running(&level).await else {
+        return (StatusCode::NOT_FOUND, "no battle running for this gauntlet").into_response();
+    };
+    let snapshot = match arena.snapshot().await {
+        Ok(snap) => snap,
+        Err(error) => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response();
+        }
+    };
+    let won = BattleOutcome::of(&snapshot).is_some_and(|outcome| outcome.winner == "heroes");
+    if !won {
+        return (
+            StatusCode::CONFLICT,
+            "the current wave must be won before advancing",
+        )
+            .into_response();
+    }
+    gauntlet_next(State(host), Path(level)).await
+}
+
+async fn gauntlet_next(State(host): State<Arc<BattleHost>>, Path(level): Path<String>) -> Response {
+    let pre_snapshot = match host.running(&level).await {
+        Some(arena) => arena.snapshot().await.ok(),
+        None => None,
+    };
+    let next_preset = {
+        let mut book = host.gauntlets.lock().await;
+        let Some(session) = book.get_mut(&level) else {
+            return (StatusCode::NOT_FOUND, "no gauntlet active on this level").into_response();
+        };
+        if let Some(snapshot) = &pre_snapshot {
+            let _ = session.observe(snapshot);
+        }
+        session.next_preset()
+    };
+    let Some(preset) = next_preset else {
+        return (StatusCode::CONFLICT, "no further gauntlet waves remain").into_response();
+    };
+    if let Err(error) = host
+        .start_preset(&level, preset.clone(), host.party())
+        .await
+    {
+        return refused(&level, error);
+    }
+    let wave_number = {
+        let mut book = host.gauntlets.lock().await;
+        if let Some(session) = book.get_mut(&level) {
+            let _ = session.advance();
+            session.current_wave + 1
+        } else {
+            0
+        }
+    };
+    host.notify_state_changed();
+    let mut fields = serde_json::Map::new();
+    fields.insert("level".to_owned(), serde_json::json!(level));
+    fields.insert("wave".to_owned(), serde_json::json!(wave_number));
+    fields.insert("preset".to_owned(), serde_json::json!(preset));
+    host.log_structured(
+        "gauntlet",
+        "info",
+        "gauntlet_advance",
+        format!("gauntlet advanced on {level} to wave {wave_number}"),
+        fields,
+    );
+    gauntlet_status(State(host), Path(level)).await
 }

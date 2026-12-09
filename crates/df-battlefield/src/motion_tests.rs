@@ -1,5 +1,8 @@
-use crate::motion::{HOP_M, LUNGE_MS, Lunge, STEP_MS, Walk, heading_between, space_centre};
-use crate::wire::{CreatureSize, GridSource, GridView};
+use crate::motion::{
+    HOP_M, LUNGE_MS, Lunge, STEP_MS, Walk, around_occupied, heading_between, nearest_foe,
+    space_centre,
+};
+use crate::wire::{CombatantView, CreatureSize, GridSource, GridView, Side};
 
 fn grid() -> GridView {
     let mut heights = vec![Some(0.0); 16];
@@ -63,6 +66,15 @@ fn a_walk_goes_square_by_square_at_its_pace() {
 }
 
 #[test]
+fn a_paced_walk_takes_its_own_time_a_square_and_does_not_hop() {
+    let walk =
+        Walk::along([0.0, 0.0, 0.0], &[[1.0, 0.0, 0.0], [2.0, 0.0, 0.0]], 1000.0).paced(700.0);
+    assert_eq!(walk.at(1000.0 + 350.0), [0.5, 0.0, 0.0]);
+    assert!(walk.moving(1000.0 + 1399.0));
+    assert_eq!(walk.finished_ms(), 1000.0 + 1400.0);
+}
+
+#[test]
 fn a_lunge_reaches_out_and_comes_back() {
     let lunge = Lunge {
         heading: heading_between([0.0, 0.0, 0.0], [0.0, 0.0, 3.0]).expect("toward +Z"),
@@ -109,4 +121,65 @@ fn an_attack_before_a_move_in_the_same_read_is_acted_out_first() {
     assert!(!moves_after(&lines, 1, "wren"));
     assert!(moves_after(&lines, 0, "goblin"));
     assert!(!moves_after(&lines, 3, "goblin"));
+}
+
+fn fighter(id: &str, side: Side, (col, row): (u16, u16), hit_points: i64) -> CombatantView {
+    CombatantView {
+        id: id.to_owned(),
+        name: id.to_owned(),
+        side,
+        kind: "x".to_owned(),
+        size: CreatureSize::Medium,
+        col,
+        row,
+        hit_points,
+        maximum: 10,
+        temporary: 0,
+        conditions: Vec::new(),
+        death_saves: None,
+    }
+}
+
+#[test]
+fn a_figure_faces_its_nearest_standing_foe_on_the_grid() {
+    let hero = fighter("hero", Side::Heroes, (0, 0), 10);
+    let mut all = vec![
+        hero.clone(),
+        fighter("ally", Side::Heroes, (1, 0), 10),
+        // Three squares away on the diagonal: the grid counts it as three.
+        fighter("goblin-far", Side::Enemies, (3, 3), 10),
+        // Three squares straight along a row: as near on the grid, nearer in a line.
+        fighter("goblin-near", Side::Enemies, (3, 0), 10),
+        fighter("goblin-down", Side::Enemies, (1, 1), 0),
+    ];
+    let foe = |all: &[CombatantView]| nearest_foe(&hero, all).map(|foe| foe.id.clone());
+    assert_eq!(
+        foe(&all).as_deref(),
+        Some("goblin-near"),
+        "the downed one does not count"
+    );
+    all[3].conditions.push("dead".to_owned());
+    assert_eq!(foe(&all).as_deref(), Some("goblin-far"));
+    all[2].hit_points = 0;
+    assert_eq!(foe(&all), None, "no foe stands");
+}
+
+#[test]
+fn a_walk_steps_around_a_square_someone_stands_on_and_ends_where_it_should() {
+    // Along +X through three squares, the middle one taken.
+    let start = [0.0, 0.0, 0.0];
+    let mut points = vec![[1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [3.0, 0.0, 0.0]];
+    around_occupied(start, &mut points, &[false, true, true], 0.45);
+    assert_eq!(points[0], [1.0, 0.0, 0.0], "a free square keeps its centre");
+    assert_eq!(points[1][0], 2.0);
+    assert!(
+        (points[1][2].abs() - 0.45).abs() < 1e-6,
+        "the taken square is passed beside: {:?}",
+        points[1]
+    );
+    assert_eq!(
+        points[2],
+        [3.0, 0.0, 0.0],
+        "the walk still ends on its square"
+    );
 }

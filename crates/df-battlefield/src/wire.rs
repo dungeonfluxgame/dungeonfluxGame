@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::audio::Bus;
+
 /// The routes of the battle dev host. Route patterns use axum's syntax; the page builds addresses
 /// with [`level_file_address`] and [`state_address`].
 pub mod path {
@@ -36,6 +38,9 @@ pub mod path {
     /// GET: one music track by id ([`super::MusicCueView::track`], [`super::StingerView::track`]),
     /// from the battle music table or the composed pool.
     pub const MUSIC_FILE: &str = "/battle/music/{track}";
+    /// GET: one voiced clip of the DM's narration by file name ([`super::NarrationView::clip`]),
+    /// from the host's narration cache.
+    pub const NARRATION_FILE: &str = "/battle/narration/{clip}";
     /// GET: one file of the battle's sound library (`assets/battle/audio/`): the manifest
     /// ([`super::AUDIO_MANIFEST_FILE`]) and the files it lists, by `<source>/<file>`.
     pub const AUDIO_FILE: &str = "/battle/audio/{*file}";
@@ -45,6 +50,10 @@ pub mod path {
     /// POST (development): a level's sound mix, an [`super::AudioMix`], written into its scene
     /// manifest as `resources.battle.audio.mix`. Answers 204, or 400/404/409 with why as text.
     pub const AUDIO_MIX: &str = "/dev/battle/audio-mix/{level}";
+    /// GET: one file of the battle's rigged figures (`assets/battle/models/`), by its path there:
+    /// the manifest ([`super::MODELS_MANIFEST_FILE`]) and the convention table, models and clips
+    /// it lists.
+    pub const MODEL_FILE: &str = "/battle/models/{*file}";
 }
 
 /// The address of dev action `route` (one of [`path::RESET`], [`path::STEP`], [`path::PAUSE`])
@@ -72,6 +81,15 @@ pub fn inspect_address(level: &str, col: u16, row: u16) -> String {
 /// projectile and sprite is found through it by id.
 pub const VFX_MANIFEST_FILE: &str = "manifest.json";
 
+/// The rigged figures' manifest (`models::ModelManifest`), the one file of them the page asks for
+/// by name: every model, clip and the convention table are found through it.
+pub const MODELS_MANIFEST_FILE: &str = "manifest.json";
+
+/// The address of `file` (a path inside the models folder, such as `manifest.json`).
+pub fn model_file_address(file: &str) -> String {
+    format!("/battle/models/{file}")
+}
+
 /// The address of `file` (a path inside the effect library, such as `manifest.json`).
 pub fn vfx_file_address(file: &str) -> String {
     format!("/battle/vfx/{file}")
@@ -85,6 +103,11 @@ pub fn vfx_log_address(level: &str) -> String {
 /// The address of music track `track`.
 pub fn music_address(track: &str) -> String {
     format!("/battle/music/{track}")
+}
+
+/// Where the page fetches narration clip `clip` (`path::NARRATION_FILE`).
+pub fn narration_address(clip: &str) -> String {
+    format!("/battle/narration/{clip}")
 }
 
 /// The sound library's manifest, the one file of it the page asks for by name: every sound is
@@ -110,7 +133,7 @@ pub fn audio_mix_address(level: &str) -> String {
 /// A scene's sound mix (`resources.battle.audio.mix` in its manifest): each fader's level in
 /// decibels, 0 the files' own level. [`AudioMix::SILENT_DB`] or below is silent. A scene without
 /// one plays the [`Default`] mix.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AudioMix {
     pub master: f32,
@@ -176,7 +199,7 @@ impl Default for AudioMix {
 }
 
 /// How a level's splats are stored.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LevelFormat {
     /// One SOG bundle: `meta.json` and its WebP streams in the level folder.
@@ -210,14 +233,14 @@ impl LevelFormat {
 }
 
 /// The levels the host can show.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LevelList {
     pub levels: Vec<LevelEntry>,
 }
 
 /// One level of the catalog.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LevelEntry {
     /// Eight lowercase hexadecimal characters, the level's folder name.
@@ -238,7 +261,7 @@ pub struct LevelEntry {
 }
 
 /// Which side a combatant fights for.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Side {
     Heroes,
@@ -263,7 +286,7 @@ impl Side {
 
 /// A creature's size (SRD 5.2.1 "Creature Size"): how many squares a side its space covers and
 /// how tall its stand-in figure is drawn.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CreatureSize {
     Tiny,
@@ -313,7 +336,7 @@ impl CreatureSize {
 }
 
 /// Where the rules grid of a level came from.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GridSource {
     /// The largest open floor of the level's collision voxels.
@@ -343,7 +366,7 @@ impl GridSource {
 pub const DRAPE_POINTS: u16 = 4;
 
 /// The five-foot rules grid laid on the level's floor, in world space (metres, Y up).
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GridView {
     pub cols: u16,
@@ -410,7 +433,7 @@ impl GridView {
 }
 
 /// One combatant as the page draws it.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CombatantView {
     /// The rules' id (`hero_fighter`, `goblin_1`, ...).
@@ -435,7 +458,7 @@ pub struct CombatantView {
 }
 
 /// One battle feed event as a line of text, oldest first.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FeedLine {
     /// Counts from 1 after each reset.
@@ -461,7 +484,7 @@ pub struct FeedLine {
 
 /// The facts of an event the page shows an effect for. The host reads them from the rules'
 /// events; the page picks the look from its effect library by them and decides nothing else.
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CueView {
     pub kind: CueKind,
@@ -477,10 +500,21 @@ pub struct CueView {
     pub from: Option<[u16; 2]>,
     /// Where it lands, as (col, row): a teleport's destination, a summoned creature's square.
     pub to: Option<[u16; 2]>,
+    /// An attack roll made by throwing its weapon (the rules' weapon data, `attack_roll`'s
+    /// `thrown`).
+    #[serde(default)]
+    pub thrown: bool,
+    /// An attack roll with a heavy or two-handed weapon (`attack_roll`'s `heavy`).
+    #[serde(default)]
+    pub heavy: bool,
+    /// The class or species feature that made the event (`rage`, `sneak_attack`), by its event
+    /// name.
+    #[serde(default)]
+    pub feature: Option<String>,
 }
 
 /// How an event reaches the battlefield.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CueKind {
     /// A ranged attack roll: a missile or a spell attack flying at its target.
@@ -535,14 +569,14 @@ impl CueKind {
 }
 
 /// The effects the page played since its last report, for the host's `BATTLE vfx` lines.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VfxLogReport {
     pub entries: Vec<VfxLogEntry>,
 }
 
 /// One effect's start or end on the page's clock.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VfxLogEntry {
     /// The feed line it shows.
@@ -552,16 +586,39 @@ pub struct VfxLogEntry {
     /// What was drawn: `projectile`, `beam`, `area`, `impact`, `sprite_flash`, ...
     pub part: String,
     pub phase: VfxPhase,
-    /// Milliseconds on the page's clock.
+    /// Milliseconds on the page's clock (wall time, which runs on through a pause), the one clock
+    /// every `BATTLE` page line is timed on.
     pub at_ms: f64,
     /// How long the part lasts (`Start`) or lasted (`End`), in milliseconds.
     pub duration_ms: f64,
     /// Whether the attack it shows hit, when an attack roll decided it.
     pub hit: Option<bool>,
+    /// For a part timed by the battle's own clock, which stands still while paused (the play
+    /// clock, or the stage's that a hit-stop also slows): when it happened on that clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play_ms: Option<f64>,
+}
+
+impl VfxLogEntry {
+    /// The moment it happened on the clock that timed it: `play_ms` when the battle's clock did,
+    /// else `at_ms`.
+    pub fn timed_ms(&self) -> f64 {
+        self.play_ms.unwrap_or(self.at_ms)
+    }
+
+    /// Puts `entries`, timed on a battle clock reading `clock_ms` while the page's read
+    /// `page_ms`, on the page's clock, keeping their battle times as `play_ms`.
+    pub fn onto_page_clock(entries: &mut [Self], page_ms: f64, clock_ms: f64) {
+        for entry in entries {
+            let timed_ms = entry.timed_ms();
+            entry.play_ms = Some(timed_ms);
+            entry.at_ms = timed_ms + (page_ms - clock_ms);
+        }
+    }
 }
 
 /// The two moments of an effect the page reports.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VfxPhase {
     Start,
@@ -585,14 +642,14 @@ impl VfxPhase {
 
 /// The sounds the page started, stopped, ducked under or dropped since its last report, for the
 /// host's `BATTLE audio` lines.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AudioLogReport {
     pub entries: Vec<AudioLogEntry>,
 }
 
 /// One sound's start, stop, duck or drop on the page's clock.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AudioLogEntry {
     pub verb: AudioVerb,
@@ -611,10 +668,18 @@ pub struct AudioLogEntry {
     pub duration_ms: f64,
     /// Its stereo place, -1 (left) to 1 (right).
     pub pan: f32,
+    /// The bus it plays on (`Play`, `Stop`); `None` for a duck or a drop.
+    #[serde(default)]
+    pub bus: Option<Bus>,
+    /// Its gain from the file to the speakers as it starts, in decibels: its own (a music
+    /// track's with its loudness matched), its bus fader's and the master's; ducks are their
+    /// own lines. `None` when not played or silenced.
+    #[serde(default)]
+    pub gain_db: Option<f32>,
 }
 
 /// What happened to a sound.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AudioVerb {
     Play,
@@ -644,7 +709,7 @@ impl AudioVerb {
 }
 
 /// Cover between two squares, by the SRD's degrees (the rules' names).
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CoverView {
     None,
@@ -673,7 +738,7 @@ impl CoverView {
 }
 
 /// One line of fire: the combatant aimed at, the cover it had and whether the attack hit.
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ShotView {
     pub target: String,
@@ -686,7 +751,7 @@ pub struct ShotView {
 
 /// An area of effect as the rules' event gives it (`area = { shape, origin = {col, row, h},
 /// size_ft, squares }`).
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AreaView {
     /// The SRD shape: `cone`, `cube`, `cylinder`, `emanation`, `line` or `sphere`.
@@ -703,7 +768,7 @@ pub struct AreaView {
 }
 
 /// One square of a battle seen from its active combatant, for the page's inspect mode.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InspectView {
     pub col: u16,
@@ -721,7 +786,7 @@ pub struct InspectView {
 }
 
 /// Live reload of the battle scripts: files reloaded and the newest error still standing.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReloadView {
     pub count: u64,
@@ -729,7 +794,7 @@ pub struct ReloadView {
 }
 
 /// What a dev action did.
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DevReply {
     /// The levels whose battles it reached.
@@ -741,7 +806,7 @@ pub struct DevReply {
 }
 
 /// The fight the host holds on one level.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BattleView {
     pub level: String,
@@ -789,11 +854,48 @@ pub struct BattleView {
     /// The newest rolls with their thrown dice, for the dice tray (`crate::dice_roll`).
     #[serde(default)]
     pub dice_rolls: Vec<crate::dice_roll::RollView>,
+    /// The DM's newest narrated line while it plays (the host's `narration`); `None` when none.
+    #[serde(default)]
+    pub narration: Option<NarrationView>,
+    /// Active multi-wave gauntlet wave & boss summary for the TV HUD; `None` outside a gauntlet.
+    #[serde(default)]
+    pub gauntlet: Option<GauntletHudView>,
+}
+
+/// Active gauntlet wave context shown on the TV battlefield banner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GauntletHudView {
+    pub wave_number: usize,
+    pub total_waves: usize,
+    pub wave_title: String,
+    pub boss_name: String,
+    pub tension: u8,
+}
+
+/// One line the DM speaks over the battle: played once per `number` on the voice bus, the music
+/// and ambience ducked under it, its words captioned for `caption_ms`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NarrationView {
+    /// Counts the battle's narrated lines.
+    pub number: u64,
+    /// What it narrates (`battle_start`, `big_hit`, `critical`, `kill`, `down`, `battle_end`).
+    pub moment: String,
+    pub text: String,
+    /// The clip's file name and where the page fetches it ([`narration_address`]).
+    pub clip: String,
+    pub address: String,
+    /// How long the clip plays and how long its caption stays, in milliseconds.
+    pub duration_ms: u32,
+    pub caption_ms: u32,
+    /// Milliseconds since the host made it ready, when the view was built.
+    pub age_ms: u64,
 }
 
 /// A data file of the battle scripts that failed to load (the rules' `data_slice_failed` event):
 /// the battle runs without it.
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DataFailureView {
     /// The file, relative to the battle assets (`data/monsters/cr_1_2.lua`).
@@ -803,7 +905,7 @@ pub struct DataFailureView {
 
 /// The look of a scene (`assets/battle/scenes/<id>.json`, `resources.battle`): its roof cutaway
 /// and post-processing. Missing settings take the page's defaults.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SceneView {
     pub scene_id: String,
@@ -811,6 +913,9 @@ pub struct SceneView {
     pub tilt_shift: Option<TiltShiftSettings>,
     /// The colour grade (`post.grade`).
     pub grade: Option<GradeSettings>,
+    /// The picture's patina (`post.patina`).
+    #[serde(default)]
+    pub patina: Option<PatinaSettings>,
     /// The camera's follow (`camera.follow`).
     pub follow: Option<FollowSettings>,
     /// The scene's ambience set in the sound library (`audio.ambience`).
@@ -819,11 +924,28 @@ pub struct SceneView {
     /// The scene's sound mix (`audio.mix`).
     #[serde(default)]
     pub mix: Option<AudioMix>,
+    /// The dust the walkers kick up (`footsteps`).
+    #[serde(default)]
+    pub footsteps: Option<FootstepSettings>,
+}
+
+/// The dust figures kick up as they walk (`footsteps`): `strength` from 0 (none) to 1 (bare
+/// earth), about half on grass.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct FootstepSettings {
+    pub strength: f32,
+}
+
+impl Default for FootstepSettings {
+    fn default() -> Self {
+        Self { strength: 1.0 }
+    }
 }
 
 /// The camera following the fight: it glides to frame the active combatant with its target or
 /// destination, and a manual camera move suspends it for a while.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FollowSettings {
     pub enabled: bool,
@@ -847,11 +969,15 @@ impl Default for FollowSettings {
 }
 
 /// The roof cutaway: splats higher than `clip_height_m` above the grid's floor are cut over the
-/// grid and `margin_m` round it.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+/// grid and `margin_m` round it. A development option, off unless `on` (C toggles it with the
+/// tool panels): the view cutaway (`view_cut`) is how the camera sees the fight, and the ruins
+/// above it stay.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct CutawaySettings {
     pub clip_height_m: f32,
     pub margin_m: f32,
+    #[serde(default)]
+    pub on: bool,
 }
 
 impl Default for CutawaySettings {
@@ -859,13 +985,14 @@ impl Default for CutawaySettings {
         Self {
             clip_height_m: 2.0,
             margin_m: 1.5,
+            on: false,
         }
     }
 }
 
 /// The tilt-shift (miniature) look: a sharp band across the screen, blurred more with distance
 /// above and below it. Lengths are shares of the screen height.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TiltShiftSettings {
     pub enabled: bool,
@@ -900,7 +1027,7 @@ impl Default for TiltShiftSettings {
 /// The colour grade of the picture, worked in linear light before the screen's sRGB encoding
 /// (`post.grade` in a scene manifest). The default is the battlefield's own grade; the
 /// identity grade is `GradeSettings::NEUTRAL`.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GradeSettings {
     /// Exposure in stops; 0 leaves the brightness as it is.
@@ -976,8 +1103,50 @@ impl Default for GradeSettings {
     }
 }
 
+/// The picture's patina (`post.patina`), drawn in the post pass over the scene and under the
+/// page's words: dust motes drifting in the light, soft shafts from the sun's side, a fine film
+/// grain and a warm lens falloff at the edges. Each amount is 0 (none) to about 1; the motes,
+/// shafts and grain stay off the figures (`focus::clear_of_figures`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PatinaSettings {
+    pub enabled: bool,
+    /// How many motes drift and how brightly they catch the light.
+    pub dust: f32,
+    /// A near mote's size on a 1080-line screen, in pixels (far ones are smaller).
+    pub dust_px: f32,
+    /// The light shafts' strength.
+    pub rays: f32,
+    /// The direction the sunlight comes from, in the level's space (toward the sun).
+    pub sun: [f32; 3],
+    /// The film grain's strength, as a share of a mid-grey.
+    pub grain: f32,
+    /// The lens falloff toward the corners, and its tint there (linear RGB gains).
+    pub vignette: f32,
+    pub edge_tint: [f32; 3],
+    /// How much a pause deepens the falloff.
+    pub pause_vignette: f32,
+}
+
+impl Default for PatinaSettings {
+    /// A light patina: a few motes, no shafts, faint grain and a warm edge.
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            dust: 0.5,
+            dust_px: 5.0,
+            rays: 0.0,
+            sun: [-0.4, 0.8, -0.45],
+            grain: 0.03,
+            vignette: 0.2,
+            edge_tint: [1.0, 0.88, 0.74],
+            pause_vignette: 0.35,
+        }
+    }
+}
+
 /// The curve that brings the scene's light into the screen's range.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Tonemap {
     /// Clips at white.
@@ -1017,7 +1186,7 @@ impl Tonemap {
 
 /// The battle's music as the host's tempo engine directs it. The page plays it and decides
 /// nothing: the cue to hold, when it changed and the one-shots to fire once.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MusicView {
     /// The run of the tempo: a new battle, a restart, a seek or a loaded replay starts a new one;
@@ -1033,7 +1202,7 @@ pub struct MusicView {
 }
 
 /// The tempo engine's phase.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MusicPhase {
     Calm,
@@ -1069,7 +1238,7 @@ impl MusicPhase {
 }
 
 /// The music cue that plays now.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MusicCueView {
     /// Counts the cue changes of the epoch: the same `seq` keeps playing, never restarts.
@@ -1092,10 +1261,14 @@ pub struct MusicCueView {
     pub crossfade_ms: u32,
     /// The music bus gain, 0 to 1.
     pub gain: f32,
+    /// The newest feed event heard when the cue was chosen: the page starts it once the dice
+    /// that decide that event have landed, so the music never tells an outcome first.
+    #[serde(default)]
+    pub at_seq: u64,
 }
 
 /// A one-shot music sting: played once per `seq`, never replayed.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StingerView {
     /// Counts the stingers of the epoch.
@@ -1111,4 +1284,8 @@ pub struct StingerView {
     pub age_ms: u64,
     /// How long the music bus ducks under it, in milliseconds.
     pub duck_ms: u32,
+    /// The feed event it marks (a hero's fall, a kill, a critical hit, the battle's end): the page
+    /// plays it once the dice that decide that event have landed.
+    #[serde(default)]
+    pub at_seq: u64,
 }

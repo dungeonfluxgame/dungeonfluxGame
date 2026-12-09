@@ -3,6 +3,8 @@
 -- rules call and dropped when the call returns: it caches the combatant views read during the
 -- call and collects the events the call emits.
 
+local words = require("rules.words")
+
 local M = {}
 
 -- View field -> component name.
@@ -19,15 +21,45 @@ function M.new_ctx()
 end
 
 -- Add an event to the feed (host.event), the log (host.log) and this call's result. Every payload
--- carries `kind` = the event name, so the page can draw it without reading other fields.
+-- carries `kind` = the event name, so the page can draw it without reading other fields, and the
+-- feed's words (`text`, a roll's `detail`: rules/words.lua) when the event has a template.
+-- The events being held back by `M.after`, innermost call last; nil when none is.
+local held = nil
+
+-- Runs `body` with the events it emits held back, and returns them: the caller emits the event
+-- that decides them first (an attack roll, a save) and then `M.release(events)`. A feature that
+-- only acts on a hit or a result (Sneak Attack, a smite, Legendary Resistance) then follows the
+-- roll in the feed, as at the table. An error in `body` drops the held events and is raised.
+function M.after(body)
+    local outer = held
+    held = {}
+    local ok, result = pcall(body)
+    local events = held
+    held = outer
+    if not ok then error(result, 0) end
+    return events, result
+end
+
+-- Emits the events `M.after` held back, in order.
+function M.release(events)
+    for _, event in ipairs(events) do M.emit(event.ctx, event.name, event.payload) end
+end
+
 function M.emit(ctx, name, payload)
     payload = payload or {}
+    if held then
+        held[#held + 1] = { ctx = ctx, name = name, payload = payload }
+        return
+    end
     payload.kind = name
+    payload.text, payload.detail = words.of(name, payload)
     host.event(name, payload)
     local fields = {}
     for key, value in pairs(payload) do
         local kind = type(value)
-        if kind == "string" or kind == "number" or kind == "boolean" then fields[key] = value end
+        if key ~= "text" and key ~= "detail" and (kind == "string" or kind == "number" or kind == "boolean") then
+            fields[key] = value
+        end
     end
     host.log(name, fields)
     ctx.events[#ctx.events + 1] = { name = name, payload = payload }
@@ -91,8 +123,23 @@ function M.turn()
     return ecs.get_resource("battle.turn")
 end
 
+--- The combatant to act now: the first reactor of a paused move, else the active one.
+function M.acting(turn)
+    local pending = turn.pending
+    local offer = pending and pending.offers and pending.offers[1]
+    return offer and offer.reactor or turn.active
+end
+
+-- Every write of `battle.turn` publishes `acting` (M.acting) for the host and the turn loop.
 function M.set_turn(turn)
+    turn.acting = M.acting(turn)
     ecs.set_resource("battle.turn", turn)
+end
+
+--- Bloodied (SRD 5.2.1 Rules Glossary): Hit Points at or below half the maximum, and above 0.
+function M.bloodied(view)
+    local hp = view.health.hp or 0
+    return hp > 0 and hp * 2 <= (view.health.max or 0)
 end
 
 return M

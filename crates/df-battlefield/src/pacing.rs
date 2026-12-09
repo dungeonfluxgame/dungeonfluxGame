@@ -9,7 +9,7 @@
 pub const EARLY_TOLERANCE_MS: f64 = 4.0;
 
 /// The frame-rate lock.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FrameLock {
     /// 24 frames a second. On a 60 Hz display it cannot be even: frames alternate two and three
     /// vsyncs (3:2 cadence).
@@ -57,7 +57,7 @@ impl FrameLock {
 }
 
 /// A tick that renders.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Due {
     /// How long after its deadline the tick came, in milliseconds (zero when unlocked or early).
     pub late_ms: f64,
@@ -68,7 +68,7 @@ pub struct Due {
 }
 
 /// The lock and the next deadline.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Pacer {
     lock: FrameLock,
     deadline_ms: Option<f64>,

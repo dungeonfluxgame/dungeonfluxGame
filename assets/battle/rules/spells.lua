@@ -1144,11 +1144,16 @@ local function cast_inner(ctx, caster, action, how)
         state.put(caster, "res")
     end
     for _, commit in ipairs(mods.commit) do commit() end
-    local ids = {}
-    for _, target in ipairs(plan.targets) do ids[#ids + 1] = target.id end
+    -- Each target's cover against the caster (rules/grid.lua), for the page's lines of fire.
+    local ids, covers, everyone = {}, {}, state.all(ctx)
+    for _, target in ipairs(plan.targets) do
+        ids[#ids + 1] = target.id
+        if target.id ~= caster.id then covers[target.id] = grid.cover(ctx, caster, target, everyone) end
+    end
     local from_slot = slot > 0 and not pool and not how.no_slot
     state.emit(ctx, "spell_cast", { caster = caster.id, spell = spell_id, name = spell.name, level = slot,
-        cast = cost, targets = ids, point = plan.point, slots_left = from_slot and caster.res.slots[slot] or nil,
+        cast = cost, targets = ids, covers = next(covers) and covers or nil, point = plan.point,
+        slots_left = from_slot and caster.res.slots[slot] or nil,
         free_use = pool, uses_left = (pool and pool ~= "at_will") and features.left(caster, pool) or nil,
         command = plan.command, damage_type = plan.damage_type, skill = plan.skill,
         area = plan.area and area.event(plan.area) or nil, options = #mods.notes > 0 and mods.notes or nil,

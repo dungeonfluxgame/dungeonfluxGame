@@ -10,9 +10,13 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{Document, Element, Event, UrlSearchParams};
 
+use df_protocol::battle::WatchHandRequest;
+use df_protocol::battle::battle_service_client::BattleServiceClient;
+use df_rpc_bridge::BrowserConnection;
+
 use crate::draw::{
-    self, DO_ACT, DO_CLAIM, DO_HERO, DO_HEROES, DO_RELEASE, DO_ROLL, DO_SQUARE, body, header,
-    hero_list, patch,
+    self, DO_ACT, DO_CLAIM, DO_HERO, DO_HEROES, DO_NEXT_WAVE, DO_RELEASE, DO_ROLL, DO_SQUARE, body,
+    header, hero_list, patch,
 };
 use crate::fetch::{self, FetchError};
 use crate::wire::{
@@ -20,8 +24,12 @@ use crate::wire::{
     view_address,
 };
 
-/// How often the page asks for the battle, in milliseconds.
-const POLL_MS: i32 = 700;
+/// WebSocket upgrade path carrying `BattleService` gRPC-over-WebSocket streams.
+const GRPC_PATH: &str = "/battle/grpc";
+/// Maximum gRPC message size for `HandView` JSON snapshots (4 MiB).
+const BATTLE_RPC_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
+/// Delay before reconnecting the gRPC stream after a drop, in milliseconds.
+const RECONNECT_BACKOFF_MS: i32 = 1500;
 /// How long a refusal or a lost link stays up, in milliseconds.
 const NOTE_MS: i32 = 5000;
 /// How long a new roll's result waits on the phone, in milliseconds: the table's dice moment
@@ -106,8 +114,16 @@ pub fn start() -> Result<(), JsValue> {
     let click = Closure::<dyn FnMut(Event)>::new(move |event: Event| on_click(&listener, &event));
     root.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
     app.borrow_mut()._click = Some(click);
-    spawn_local(poll(app));
+    spawn_local(watch_hand(app));
     Ok(())
+}
+
+fn grpc_url() -> Option<String> {
+    let location = web_sys::window()?.location();
+    let protocol = location.protocol().ok()?;
+    let host = location.host().ok()?;
+    let scheme = if protocol == "https:" { "wss" } else { "ws" };
+    Some(format!("{scheme}://{host}{GRPC_PATH}"))
 }
 
 async fn sleep(ms: i32) {
@@ -122,10 +138,63 @@ async fn sleep(ms: i32) {
     let _ = JsFuture::from(promise).await;
 }
 
-async fn poll(app: Rc<RefCell<App>>) {
+/// Schedules a one-shot redraw after `ROLL_REVEAL_MS` when a new roll arrives so the result
+/// reveals on time even when no further server snapshots arrive.
+fn schedule_roll_reveal(app: &Rc<RefCell<App>>) {
+    let app = Rc::clone(app);
+    spawn_local(async move {
+        sleep(ROLL_REVEAL_MS as i32 + 50).await;
+        let mut state = app.borrow_mut();
+        if !state.drew_roll {
+            state.draw();
+        }
+    });
+}
+
+/// Streams `HandView` snapshots from `BattleService.WatchHand` over WebSocket, falling back to a
+/// one-shot HTTP refresh and reconnecting with backoff if the stream drops.
+async fn watch_hand(app: Rc<RefCell<App>>) {
     loop {
+        let Some(level_id) = level(&app).await else {
+            sleep(RECONNECT_BACKOFF_MS).await;
+            continue;
+        };
+        let hero = app.borrow().hero.clone().unwrap_or_default();
+        if let Some(url) = grpc_url()
+            && let Ok((_connection, channel)) = BrowserConnection::connect(&url).await
+        {
+            let mut client = BattleServiceClient::new(channel)
+                .max_decoding_message_size(BATTLE_RPC_MESSAGE_BYTES)
+                .max_encoding_message_size(BATTLE_RPC_MESSAGE_BYTES);
+            if let Ok(response) = client
+                .watch_hand(WatchHandRequest {
+                    level: level_id.clone(),
+                    actor_id: hero,
+                })
+                .await
+            {
+                let mut stream = response.into_inner();
+                while let Ok(Some(event)) = stream.message().await {
+                    if let Ok(view) = serde_json::from_slice::<HandView>(&event.hand_view_json) {
+                        let needs_reveal = {
+                            let mut state = app.borrow_mut();
+                            if state.busy {
+                                false
+                            } else {
+                                state.show(view);
+                                !state.drew_roll
+                            }
+                        };
+                        if needs_reveal {
+                            schedule_roll_reveal(&app);
+                        }
+                    }
+                }
+            }
+        }
+        // Graceful HTTP fallback when the WebSocket stream is unavailable or drops.
         refresh(&app).await;
-        sleep(POLL_MS).await;
+        sleep(RECONNECT_BACKOFF_MS).await;
     }
 }
 
@@ -195,6 +264,7 @@ fn show_note(app: &Rc<RefCell<App>>, words: &str) {
         sleep(NOTE_MS).await;
         let state = app.borrow();
         if state.note_serial == serial {
+            // An attribute the page set itself cannot fail to be set in a live document.
             let _ = state.note.set_attribute("hidden", "");
         }
     });
@@ -313,6 +383,7 @@ fn on_click(app: &Rc<RefCell<App>>, event: &Event) {
                 spawn_local(roll(Rc::clone(app), stamp));
             }
         }
+        DO_NEXT_WAVE => spawn_local(next_wave(Rc::clone(app))),
         _ => {}
     }
 }
@@ -368,6 +439,35 @@ async fn roll(app: Rc<RefCell<App>>, stamp: u64) {
     };
     let reply = fetch::post::<_, HandReply>(&address, &RollRequest { hero, stamp }).await;
     finish(&app, reply);
+}
+
+async fn next_wave(app: Rc<RefCell<App>>) {
+    let address = {
+        let mut state = app.borrow_mut();
+        let Some(level) = state.level.as_deref() else {
+            return;
+        };
+        let address = level_address(path::NEXT_WAVE, level);
+        state.busy = true;
+        state.draw();
+        address
+    };
+    let result = fetch::post::<_, serde_json::Value>(&address, &serde_json::json!({})).await;
+    {
+        let mut state = app.borrow_mut();
+        state.busy = false;
+        state.selected = None;
+    }
+    match result {
+        Ok(_) => {
+            app.borrow_mut().draw();
+            show_note(&app, "Next wave starting — watch the table.");
+        }
+        Err(error) => {
+            app.borrow_mut().draw();
+            show_note(&app, link_words(&error));
+        }
+    }
 }
 
 fn finish(app: &Rc<RefCell<App>>, reply: Result<HandReply, FetchError>) {

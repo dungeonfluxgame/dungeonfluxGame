@@ -45,10 +45,13 @@ end
 local function settle(ctx, view, result, opts, source)
     local multiplier = 1
     if result.success then multiplier = opts.half and 0.5 or 0 end
-    local after = features.run("save_result", ctx, { saver = view, ability = result.ability, dc = result.dc,
-        source = source, reason = opts.reason, spell = opts.spell, against = opts.against, natural = result.kept,
-        total = result.total, auto_fail = result.auto_fail,
-        success = result.success, half = opts.half or false, damage_multiplier = multiplier }, { view, source }, { view })
+    -- Its features' events follow the save's (`state.after`): they act on its result.
+    local on_result, after = state.after(function()
+        return features.run("save_result", ctx, { saver = view, ability = result.ability, dc = result.dc,
+            source = source, reason = opts.reason, spell = opts.spell, against = opts.against,
+            natural = result.kept, total = result.total, auto_fail = result.auto_fail, success = result.success,
+            half = opts.half or false, damage_multiplier = multiplier }, { view, source }, { view })
+    end)
     if after.success ~= result.success then result.changed_by = after.changed_by or "feature" end
     -- A feature that rerolled the save (Countercharm) or changed its total: the event shows the new numbers.
     if after.natural ~= result.kept or after.total ~= result.total then
@@ -66,6 +69,7 @@ local function settle(ctx, view, result, opts, source)
     result.success = after.success
     result.damage_multiplier = after.damage_multiplier
     state.emit(ctx, "saving_throw", result)
+    state.release(on_result)
     return result
 end
 
@@ -167,9 +171,12 @@ function M.check(ctx, view, ability, skill, dc, opts)
     if dc then result.success = result.total >= dc end
     -- Hook check_result: after the roll, a feature may add to the total (Bardic Inspiration, Tactical
     -- Mind) or treat the d20 as another face (Stroke of Luck: `natural = 20`); the success follows.
-    local after = features.run("check_result", ctx, { checker = view, ability = ability, skill = skill, dc = dc,
-        reason = opts.reason, natural = kept, total = result.total, success = result.success, notes = {} },
-        { view }, { view })
+    -- Its features' events follow the check's (`state.after`): they act on its result.
+    local on_result, after = state.after(function()
+        return features.run("check_result", ctx, { checker = view, ability = ability, skill = skill, dc = dc,
+            reason = opts.reason, natural = kept, total = result.total, success = result.success, notes = {} },
+            { view }, { view })
+    end)
     if after.natural ~= kept or after.total ~= result.total then
         result.total = after.total + (after.natural - kept)
         result.natural = after.natural ~= kept and after.natural or nil
@@ -177,6 +184,7 @@ function M.check(ctx, view, ability, skill, dc, opts)
         if dc then result.success = result.total >= dc end
     end
     state.emit(ctx, "ability_check", result)
+    state.release(on_result)
     return result
 end
 

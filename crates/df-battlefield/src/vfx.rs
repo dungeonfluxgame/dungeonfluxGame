@@ -1,10 +1,12 @@
 //! The battle's effect library: which look an event gets, read from the manifest
 //! (`assets/battle/vfx/manifest.json`, served at [`crate::wire::path::VFX_FILE`]). A look is a
-//! form (a bolt, a beam, a burst over an area, a glow round the caster, ...) shaded in a family
-//! (fire, frost, lightning, ...). The manifest names both for a spell or an attack by id, and
-//! otherwise a cue falls back to its damage type's family and to its kind's or area's form, so
-//! every event the rules can make has a look. This module only picks looks: the host's cue says
-//! what happened, and the timing and drawing are `vfx_play`'s and the page's.
+//! form (a bolt, a beam, a burst over an area, a glow round the caster, a swing trail, ...)
+//! shaded in a family (fire, frost, lightning, ...), with the strike it lands with (a flare, a
+//! cut, a puncture, a shock). The manifest names them for every spell, attack and class feature
+//! the rules have, by id (a coverage test keeps it whole), and otherwise a cue falls back to its
+//! damage type's family and to its kind's or area's form, so every event has a look. This module
+//! only picks looks: the host's cue says what happened, and the timing and drawing are
+//! `vfx_play`'s and the page's.
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
@@ -13,11 +15,11 @@ use crate::wire::{CueKind, CueView};
 
 /// The family of a cue nothing else names one for.
 pub const DEFAULT_FAMILY: &str = "arcane";
-/// The most families the page's shader table holds.
-pub const MAX_FAMILIES: usize = 16;
+/// The most families the page's shader table holds (`vfx.wgsl`'s `Stage::families`).
+pub const MAX_FAMILIES: usize = 32;
 
 /// How an effect is drawn: its geometry and motion. Closed: the page has code for each.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Form {
     /// A glowing missile flying from the actor to its target, with a trail.
@@ -30,7 +32,7 @@ pub enum Form {
     Spit,
     /// A physical missile model (arrow, quarrel, javelin, ...) on a flight arc.
     Missile,
-    /// A melee blow: an arc swept before the attacker.
+    /// A cutting blow: a swing trail swept along the weapon's arc into the target.
     Slash,
     /// A sphere's burst over its squares.
     Burst,
@@ -56,9 +58,60 @@ pub enum Form {
     Teleport,
     /// A creature or token appearing.
     Summon,
+    /// Lightning leaping from the actor to its first target and on from each to the next.
+    Chain,
+    /// A breath billowing out from the actor over its area (a dragon's, a hound's).
+    Breath,
+    /// A shaft of light striking down on the target, a sigil burning on the floor under it.
+    Smite,
+    /// Smoke billowing up round the target, darkening it.
+    Smoke,
+    /// A shell of light closing round the creature.
+    Ward,
+    /// A thrust: a straight streak driven from the attacker's hand into its target.
+    Thrust,
+    /// A crushing blow: an overhead arc coming down, a shock spreading on the floor.
+    Smash,
+    /// Three parallel rakes torn across the target.
+    Claw,
+    /// Jaws snapping shut on the target.
+    Bite,
 }
 
 impl Form {
+    /// Every form, in the manifest's order.
+    pub const ALL: [Self; 29] = [
+        Self::Bolt,
+        Self::Beam,
+        Self::Darts,
+        Self::Spit,
+        Self::Missile,
+        Self::Slash,
+        Self::Burst,
+        Self::Cone,
+        Self::Line,
+        Self::Column,
+        Self::Cube,
+        Self::Aura,
+        Self::Wall,
+        Self::Zone,
+        Self::Pillar,
+        Self::Glow,
+        Self::Rise,
+        Self::Mark,
+        Self::Teleport,
+        Self::Summon,
+        Self::Chain,
+        Self::Breath,
+        Self::Smite,
+        Self::Smoke,
+        Self::Ward,
+        Self::Thrust,
+        Self::Smash,
+        Self::Claw,
+        Self::Bite,
+    ];
+
     /// The stable key of this form, as the manifest names it.
     pub fn key(self) -> &'static str {
         match self {
@@ -82,6 +135,15 @@ impl Form {
             Self::Mark => "mark",
             Self::Teleport => "teleport",
             Self::Summon => "summon",
+            Self::Chain => "chain",
+            Self::Breath => "breath",
+            Self::Smite => "smite",
+            Self::Smoke => "smoke",
+            Self::Ward => "ward",
+            Self::Thrust => "thrust",
+            Self::Smash => "smash",
+            Self::Claw => "claw",
+            Self::Bite => "bite",
         }
     }
 
@@ -103,13 +165,48 @@ impl Form {
     pub fn travels(self) -> bool {
         matches!(
             self,
-            Self::Bolt | Self::Beam | Self::Darts | Self::Spit | Self::Missile
+            Self::Bolt | Self::Beam | Self::Darts | Self::Spit | Self::Missile | Self::Chain
+        )
+    }
+
+    /// Whether the form is a melee blow, swung from the attacker's weapon hand.
+    pub fn is_blow(self) -> bool {
+        matches!(
+            self,
+            Self::Slash | Self::Thrust | Self::Smash | Self::Claw | Self::Bite
         )
     }
 }
 
+/// How a hit strikes where it lands. Closed: `vfx.wgsl` has a mask for each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Impact {
+    /// A flare in the family's pattern (spells and the elements).
+    #[default]
+    Flare,
+    /// Crossed cuts (slashing).
+    Cut,
+    /// A sharp star of spikes (piercing).
+    Puncture,
+    /// A shock ring crumpling outward, with cracks (bludgeoning).
+    Shock,
+}
+
+impl Impact {
+    /// The stable key of this strike, as the manifest names it.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Flare => "flare",
+            Self::Cut => "cut",
+            Self::Puncture => "puncture",
+            Self::Shock => "shock",
+        }
+    }
+}
+
 /// How a family is shaded: the shader code it runs. Closed: `vfx.wgsl` has a pattern for each.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Shader {
     /// Noise-driven flame over smoke.
@@ -162,7 +259,7 @@ impl Shader {
 }
 
 /// A physical missile's model. Closed: `projectiles` builds each.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Model {
     Arrow,
@@ -178,7 +275,7 @@ pub enum Model {
 }
 
 /// One family's look (`families.<id>`).
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Family {
     pub shader: Shader,
@@ -192,7 +289,7 @@ pub struct Family {
 }
 
 /// One form's timing and size (`forms.<form>`); every field has a default.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Timing {
     /// From the cue to the launch (a draw, a gesture), in milliseconds.
@@ -233,8 +330,9 @@ impl Default for Timing {
     }
 }
 
-/// A spell's or attack's own look (`spells.<id>`, `attacks.<id>`); what it leaves out falls back.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+/// A spell's, attack's or class feature's own look (`spells.<id>`, `attacks.<id>`,
+/// `features.<id>`); what it leaves out falls back.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Entry {
     /// Its family, over its damage type's.
@@ -243,10 +341,15 @@ pub struct Entry {
     pub forms: BTreeMap<String, Form>,
     /// Its missile model, for a physical missile.
     pub model: Option<Model>,
+    /// The strike it lands with, over its damage type's.
+    pub impact: Option<Impact>,
+    /// The family of a second damage it deals on a hit (a hell hound's bite burns), flared over
+    /// its strike.
+    pub rider: Option<String>,
 }
 
 /// The effect library (`assets/battle/vfx/manifest.json`).
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VfxManifest {
     pub version: u32,
@@ -264,6 +367,12 @@ pub struct VfxManifest {
     pub spells: BTreeMap<String, Entry>,
     /// Weapons' and stat-block actions' own looks, by the rules' attack id.
     pub attacks: BTreeMap<String, Entry>,
+    /// Class and species features' own looks, by the rules' event name (`rage`, `sneak_attack`).
+    #[serde(default)]
+    pub features: BTreeMap<String, Entry>,
+    /// The strike of each damage type, by the rules' damage type id; another strikes as a flare.
+    #[serde(default)]
+    pub damage_impacts: BTreeMap<String, Impact>,
     /// The model of a physical missile whose attack names none.
     pub default_model: Model,
     /// The damage types a ranged attack that is no spell flies as a physical missile with (a
@@ -273,25 +382,34 @@ pub struct VfxManifest {
     /// The family each condition is marked in, by the rules' condition id; a condition not
     /// listed shows no mark.
     pub conditions: BTreeMap<String, String>,
+    /// The look a modelled figure wears on its body for each condition, by the rules' condition
+    /// id, in the condition's family colour (`conditions`); a condition not listed wears none.
+    #[serde(default)]
+    pub body_looks: BTreeMap<String, crate::status::BodyLook>,
     /// The figures' art.
     pub sprites: crate::sprites::SpriteManifest,
 }
 
 /// The look picked for a cue.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Look {
-    /// What it is for the logs: `spell:<id>`, `attack:<id>` (the cue's, named in the manifest or
-    /// not) or `kind:<kind>`, then the form and the family (`spell:fire_bolt/bolt/fire`).
+    /// What it is for the logs: `spell:<id>`, `attack:<id>`, `feature:<id>` (the cue's, named in
+    /// the manifest or not) or `kind:<kind>`, then the form and the family
+    /// (`spell:fire_bolt/bolt/fire`).
     pub recipe: String,
     pub form: Form,
     pub family: String,
     pub timing: Timing,
     /// The missile model, for `Form::Missile`.
     pub model: Option<Model>,
+    /// The strike it lands with.
+    pub impact: Impact,
+    /// The family of its rider's flare, when it has one.
+    pub rider: Option<String>,
 }
 
 /// Why a manifest cannot be used.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ManifestError {
     /// A family, damage type, kind, spell, attack or condition names a family it does not have.
     UnknownFamily { at: String, family: String },
@@ -346,7 +464,23 @@ impl VfxManifest {
                 }))
                 .chain(self.attacks.iter().filter_map(|(key, entry)| {
                     Some((format!("attack {key}"), entry.family.as_ref()?))
-                }));
+                }))
+                .chain(self.features.iter().filter_map(|(key, entry)| {
+                    Some((format!("feature {key}"), entry.family.as_ref()?))
+                }))
+                .chain(
+                    [
+                        ("spell", &self.spells),
+                        ("attack", &self.attacks),
+                        ("feature", &self.features),
+                    ]
+                    .into_iter()
+                    .flat_map(|(what, table)| {
+                        table.iter().filter_map(move |(key, entry)| {
+                            Some((format!("{what} {key}'s rider"), entry.rider.as_ref()?))
+                        })
+                    }),
+                );
         for (at, family) in named {
             if !self.families.contains_key(family) {
                 return Err(ManifestError::UnknownFamily {
@@ -366,29 +500,28 @@ impl VfxManifest {
     /// The look of `cue`, whose event covered an area of `area_shape` when it has one.
     pub fn look(&self, cue: &CueView, area_shape: Option<&str>) -> Look {
         let kind = cue.kind.key();
-        let spell = cue
-            .spell
-            .as_deref()
-            .and_then(|id| Some((id, self.spells.get(id)?)));
-        let attack = cue
-            .attack
-            .as_deref()
-            .and_then(|id| Some((id, self.attacks.get(id)?)));
-        let own_form = |entry: &Entry| entry.forms.get(kind).copied();
-        let (source, form) = match (spell, attack) {
-            (Some((id, entry)), _) if own_form(entry).is_some() => {
-                (format!("spell:{id}"), own_form(entry))
-            }
-            (_, Some((id, entry))) if own_form(entry).is_some() => {
-                (format!("attack:{id}"), own_form(entry))
-            }
-            _ => match (cue.spell.as_deref(), cue.attack.as_deref()) {
-                (Some(id), _) => (format!("spell:{id}"), None),
-                (None, Some(id)) => (format!("attack:{id}"), None),
-                (None, None) => (format!("kind:{kind}"), None),
-            },
-        };
-        let form = form
+        // What the cue names, in order: its spell, its attack, its feature, each with its entry
+        // when the manifest has one.
+        let named: Vec<(&str, &str, Option<&Entry>)> = [
+            ("spell", cue.spell.as_deref(), &self.spells),
+            ("attack", cue.attack.as_deref(), &self.attacks),
+            ("feature", cue.feature.as_deref(), &self.features),
+        ]
+        .into_iter()
+        .filter_map(|(what, id, table)| Some((what, id?, table.get(id?))))
+        .collect();
+        let entries = || named.iter().filter_map(|(_, _, entry)| *entry);
+        let own = named.iter().find_map(|(what, id, entry)| {
+            Some((format!("{what}:{id}"), (*entry)?.forms.get(kind).copied()?))
+        });
+        let source = own
+            .as_ref()
+            .map(|(source, _)| source.clone())
+            .or_else(|| named.first().map(|(what, id, _)| format!("{what}:{id}")))
+            .unwrap_or_else(|| format!("kind:{kind}"));
+        let attack = cue.attack.as_deref().and_then(|id| self.attacks.get(id));
+        let form = own
+            .map(|(_, form)| form)
             .or_else(|| {
                 matches!(cue.kind, CueKind::Area | CueKind::Zone)
                     .then(|| area_shape.and_then(Form::of_area))
@@ -397,9 +530,8 @@ impl VfxManifest {
             .or_else(|| self.physical_missile(cue))
             .or_else(|| self.kind_forms.get(kind).copied())
             .unwrap_or(Form::Glow);
-        let family = spell
-            .and_then(|(_, entry)| entry.family.clone())
-            .or_else(|| attack.and_then(|(_, entry)| entry.family.clone()))
+        let family = entries()
+            .find_map(|entry| entry.family.clone())
             .or_else(|| self.family_of_damage(cue.damage_type.as_deref()))
             .or_else(|| {
                 cue.condition
@@ -410,15 +542,48 @@ impl VfxManifest {
             .unwrap_or_else(|| DEFAULT_FAMILY.to_owned());
         let model = (form == Form::Missile).then(|| {
             attack
-                .and_then(|(_, entry)| entry.model)
+                .and_then(|entry| entry.model)
                 .unwrap_or(self.default_model)
         });
+        let impact = entries()
+            .find_map(|entry| entry.impact)
+            .or_else(|| {
+                cue.damage_type
+                    .as_deref()
+                    .and_then(|damage_type| self.damage_impacts.get(damage_type).copied())
+            })
+            .unwrap_or_default();
         Look {
             recipe: format!("{source}/{}/{family}", form.key()),
             form,
             timing: self.forms.get(form.key()).copied().unwrap_or_default(),
             family,
             model,
+            impact,
+            rider: entries().find_map(|entry| entry.rider.clone()),
+        }
+    }
+
+    /// A feature's `look` as delivered by an attack of kind `by`: a strike accent (a thrust,
+    /// slash, smash, claw or bite) rides a ranged attack as a glowing bolt to the target, landing
+    /// as the missile does; on a melee attack it stays the swing it is. Any other look (a smite's
+    /// shaft, a rise) stays as it is.
+    pub fn delivered(&self, look: Look, by: CueKind) -> Look {
+        let strike = matches!(
+            look.form,
+            Form::Slash | Form::Thrust | Form::Smash | Form::Claw | Form::Bite
+        );
+        if by != CueKind::Ranged || !strike {
+            return look;
+        }
+        let form = Form::Bolt;
+        let source = look.recipe.split('/').next().unwrap_or_default();
+        Look {
+            recipe: format!("{source}/{}/{}", form.key(), look.family),
+            form,
+            timing: self.forms.get(form.key()).copied().unwrap_or_default(),
+            model: None,
+            ..look
         }
     }
 

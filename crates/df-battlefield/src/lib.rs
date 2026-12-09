@@ -12,13 +12,18 @@
 //! its timing in [`vfx_play`] and pieces in [`vfx_shapes`], the missiles in [`projectiles`] and
 //! the figures' art in [`sprites`], the sound library in [`audio`], its cues in [`audio_cues`],
 //! the music it follows in [`audio_music`] and its meters in [`audio_levels`], the camera's feel
-//! in [`feel`], the beats that drive it in [`beats`] and the figures' condition looks in
-//! [`status`], so they are tested natively; the page itself is WebAssembly only.
+//! in [`feel`], the beats that drive it in [`beats`], the figures' condition looks in
+//! [`status`], the rigged figures' manifest in [`models`], their animation in [`animator`],
+//! their anti-aliasing's arithmetic in [`aa`] and the camera-side cut through the scan in
+//! [`view_cut`], so they are tested natively; the page itself is WebAssembly only.
 
+pub mod aa;
+pub mod animator;
 pub mod audio;
 pub mod audio_cues;
 pub mod audio_levels;
 pub mod audio_music;
+pub mod bases;
 pub mod beats;
 pub mod dice_mesh;
 pub mod dice_moment;
@@ -28,13 +33,19 @@ pub mod effects;
 pub mod feel;
 pub mod figures;
 pub mod finisher;
+pub mod focus;
 pub mod follow;
+pub mod footsteps;
+pub mod gallery;
 pub mod grade;
 pub mod grid_glow;
 pub mod intro;
 pub mod look;
+pub mod models;
 pub mod motion;
 pub mod pacing;
+pub mod patina;
+pub mod pause;
 pub mod pick;
 pub mod projectiles;
 pub mod shutter;
@@ -45,14 +56,21 @@ pub mod turn_order;
 pub mod vfx;
 pub mod vfx_play;
 pub mod vfx_shapes;
+pub mod view_cut;
 pub mod wire;
 
+#[cfg(test)]
+mod aa_tests;
+#[cfg(test)]
+mod animator_tests;
 #[cfg(test)]
 mod audio_cues_tests;
 #[cfg(test)]
 mod audio_levels_tests;
 #[cfg(test)]
 mod audio_music_tests;
+#[cfg(test)]
+mod bases_tests;
 #[cfg(test)]
 mod beats_tests;
 #[cfg(test)]
@@ -70,7 +88,13 @@ mod figures_tests;
 #[cfg(test)]
 mod finisher_tests;
 #[cfg(test)]
+mod focus_tests;
+#[cfg(test)]
 mod follow_tests;
+#[cfg(test)]
+mod footsteps_tests;
+#[cfg(test)]
+mod gallery_tests;
 #[cfg(test)]
 mod grid_glow_tests;
 #[cfg(test)]
@@ -78,13 +102,21 @@ mod intro_tests;
 #[cfg(test)]
 mod look_tests;
 #[cfg(test)]
+mod models_tests;
+#[cfg(test)]
 mod motion_tests;
 #[cfg(test)]
 mod pacing_tests;
 #[cfg(test)]
+mod patina_tests;
+#[cfg(test)]
+mod pause_tests;
+#[cfg(test)]
 mod pick_tests;
 #[cfg(test)]
 mod projectiles_tests;
+#[cfg(test)]
+mod shader_tests;
 #[cfg(test)]
 mod shutter_tests;
 #[cfg(test)]
@@ -95,6 +127,8 @@ mod status_tests;
 mod turn_order_tests;
 #[cfg(test)]
 mod vfx_play_tests;
+#[cfg(test)]
+mod view_cut_tests;
 
 #[cfg(target_arch = "wasm32")]
 mod app;
@@ -123,9 +157,13 @@ mod hud;
 #[cfg(target_arch = "wasm32")]
 mod intro_page;
 #[cfg(target_arch = "wasm32")]
+mod model_stage;
+#[cfg(target_arch = "wasm32")]
 mod motion_blur;
 #[cfg(target_arch = "wasm32")]
 mod overlay;
+#[cfg(target_arch = "wasm32")]
+mod pause_page;
 #[cfg(target_arch = "wasm32")]
 mod perf;
 #[cfg(target_arch = "wasm32")]

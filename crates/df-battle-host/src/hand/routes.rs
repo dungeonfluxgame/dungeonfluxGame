@@ -8,8 +8,9 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use df_battle_hand::wire::{ActRequest, HandError, HandReply, HeroRequest, RollRequest};
 use serde::Deserialize;
+
+use df_battle_hand::wire::{ActRequest, HandError, HandReply, HeroRequest, RollRequest};
 
 use crate::arena::HandAnswer;
 use crate::hand::HandInput;
@@ -17,10 +18,6 @@ use crate::routes::{BattleHost, send_file};
 
 /// The phone page's file in the package directory.
 const PAGE_FILE: &str = "hand.html";
-
-fn record(line: String) {
-    df_observe::record_audit_line("BATTLE", line);
-}
 
 pub async fn page(State(host): State<Arc<BattleHost>>) -> Response {
     send_file(host.package_path(PAGE_FILE), PAGE_FILE, true).await
@@ -42,18 +39,28 @@ pub async fn view(
     if let Some(hero) = &query.hero
         && let Err(error) = host.seats().check(&headers, &level, hero).await
     {
-        return rejected(&level, hero, None, error);
+        return rejected(&host, &level, hero, None, error);
     }
     let Some(arena) = host.hand_arena(&level).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
     match arena.hand(query.hero, None).await {
-        Ok(answer) => Json(answer.view).into_response(),
+        Ok(mut answer) => {
+            answer.view.next_wave = host.next_wave_offer(&level, &answer.view).await;
+            Json(answer.view).into_response()
+        }
         Err(error) => {
-            record(format!(
-                "BATTLE hand refused level={level} request=view error={:?}",
-                error.to_string()
-            ));
+            let mut fields = serde_json::Map::new();
+            fields.insert("level".to_owned(), serde_json::json!(level));
+            fields.insert("request".to_owned(), serde_json::json!("view"));
+            fields.insert("error".to_owned(), serde_json::json!(error.to_string()));
+            host.log_structured(
+                "hand",
+                "warn",
+                "hand_refused",
+                format!("hand view refused on {level}"),
+                fields,
+            );
             (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response()
         }
     }
@@ -117,10 +124,10 @@ async fn answer(
 ) -> Response {
     let started = Instant::now();
     if let Err(error) = host.seats().check(headers, level, &hero).await {
-        return rejected(level, &hero, Some(input), error);
+        return rejected(host, level, &hero, Some(input), error);
     }
     let Some(arena) = host.hand_arena(level).await else {
-        return rejected(level, &hero, Some(input), HandError::BattleFailed);
+        return rejected(host, level, &hero, Some(input), HandError::BattleFailed);
     };
     let waited_ms = match input {
         HandInput::Act(option) => arena
@@ -134,12 +141,21 @@ async fn answer(
             outcome: Ok(()),
             view,
         }) => {
-            record(format!(
-                "BATTLE hand {} level={level} hero={hero} option={option} waited_ms={waited_ms} \
-ms={}",
-                input.key(),
-                started.elapsed().as_millis()
-            ));
+            let elapsed_ms = started.elapsed().as_millis();
+            let event = format!("hand_{}", input.key());
+            let mut fields = serde_json::Map::new();
+            fields.insert("level".to_owned(), serde_json::json!(level));
+            fields.insert("hero".to_owned(), serde_json::json!(hero));
+            fields.insert("option".to_owned(), serde_json::json!(option));
+            fields.insert("waited_ms".to_owned(), serde_json::json!(waited_ms));
+            fields.insert("ms".to_owned(), serde_json::json!(elapsed_ms));
+            host.log_structured(
+                "hand",
+                "info",
+                &event,
+                format!("hand {} on {level} hero={hero}", input.key()),
+                fields,
+            );
             Json(HandReply::Done {
                 view: Box::new(view),
             })
@@ -148,27 +164,52 @@ ms={}",
         Ok(HandAnswer {
             outcome: Err(error),
             ..
-        }) => rejected(level, &hero, Some(input), error),
+        }) => rejected(host, level, &hero, Some(input), error),
         Err(error) => {
-            record(format!(
-                "BATTLE hand refused level={level} hero={hero} request={} error=battle_failed \
-cause={:?}",
-                input.key(),
-                error.to_string()
-            ));
+            let mut fields = serde_json::Map::new();
+            fields.insert("level".to_owned(), serde_json::json!(level));
+            fields.insert("hero".to_owned(), serde_json::json!(hero));
+            fields.insert("request".to_owned(), serde_json::json!(input.key()));
+            fields.insert("error".to_owned(), serde_json::json!("battle_failed"));
+            fields.insert("cause".to_owned(), serde_json::json!(error.to_string()));
+            host.log_structured(
+                "hand",
+                "warn",
+                "hand_refused",
+                format!("hand {} failed on {level} hero={hero}", input.key()),
+                fields,
+            );
             reply_rejected(HandError::BattleFailed)
         }
     }
 }
 
 /// Logs and answers a turned-down request: `input` is `None` for a view.
-fn rejected(level: &str, hero: &str, input: Option<HandInput>, error: HandError) -> Response {
+fn rejected(
+    host: &BattleHost,
+    level: &str,
+    hero: &str,
+    input: Option<HandInput>,
+    error: HandError,
+) -> Response {
     let option = input.map_or_else(|| "none".to_owned(), named_option);
-    record(format!(
-        "BATTLE hand refused level={level} hero={hero} request={} option={option} error={}",
-        input.map_or("view", HandInput::key),
-        error.key()
-    ));
+    let request = input.map_or("view", HandInput::key);
+    let mut fields = serde_json::Map::new();
+    fields.insert("level".to_owned(), serde_json::json!(level));
+    fields.insert("hero".to_owned(), serde_json::json!(hero));
+    fields.insert("request".to_owned(), serde_json::json!(request));
+    fields.insert("option".to_owned(), serde_json::json!(option));
+    fields.insert("error".to_owned(), serde_json::json!(error.key()));
+    host.log_structured(
+        "hand",
+        "warn",
+        "hand_refused",
+        format!(
+            "hand {request} refused on {level} hero={hero} error={}",
+            error.key()
+        ),
+        fields,
+    );
     reply_rejected(error)
 }
 

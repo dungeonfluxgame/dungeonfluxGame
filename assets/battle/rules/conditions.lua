@@ -116,7 +116,7 @@ function M.add(ctx, view, name, opts)
     state.put(view, "conditions")
     if not opts.quiet then
         state.emit(ctx, "condition_added", { who = view.id, condition = name, source = opts.source, ends = opts.ends,
-            level = entry.level })
+            level = entry.level, sides = opts.sides })
     end
     -- Unconscious: the creature also has the Prone condition, and stays Prone after (p. 190).
     if name == "unconscious" and not view.conditions.prone then

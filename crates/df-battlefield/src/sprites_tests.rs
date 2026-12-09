@@ -1,5 +1,7 @@
 use crate::figures::{Pose, height_m};
-use crate::sprites::{Facing, Sprite, SpriteVertex, add_sprite, screen_right};
+use crate::sprites::{
+    FEET_LIFT_M, Facing, LYING_LIFT_M, Sprite, SpriteVertex, add_sprite, screen_right,
+};
 use crate::status::PictureLook;
 use crate::wire::{CreatureSize, Side};
 
@@ -49,8 +51,8 @@ fn a_standing_sprite_stands_on_its_base_as_tall_as_its_size_facing_the_camera() 
     let low = vertices.iter().map(|v| v[1]).fold(f32::MAX, f32::min);
     let high = vertices.iter().map(|v| v[1]).fold(f32::MIN, f32::max);
     assert!(
-        (low - 1.07).abs() < 1e-3,
-        "its feet stand on the base's top, at {low}"
+        (low - 1.0 - FEET_LIFT_M).abs() < 1e-3,
+        "its feet stand on the floor, at {low}"
     );
     assert!((high - low - height_m(CreatureSize::Medium)).abs() < 1e-3);
     // Every vertex lies in the plane through the base square to the camera.
@@ -89,7 +91,10 @@ fn a_picture_is_flipped_to_face_the_way_its_figure_faces() {
 fn a_fallen_sprite_lies_flat_and_dimmed_and_a_hit_one_flashes() {
     let lying = drawn(&sprite(0.0, Facing::Front, Pose::Down));
     for vertex in &lying {
-        assert!((vertex[1] - 1.09).abs() < 1e-3, "it lies on the base");
+        assert!(
+            (vertex[1] - 1.0 - LYING_LIFT_M).abs() < 1e-3,
+            "it lies on the floor"
+        );
         assert!(vertex[6] < 1.0, "a downed figure is dimmed");
     }
     let mut hit = sprite(0.0, Facing::Front, Pose::Standing);
@@ -120,7 +125,7 @@ fn a_standing_sprite_bobs_a_little_and_a_silhouette_wears_its_sides_colour() {
 }
 
 #[test]
-fn a_small_creature_stands_a_little_shorter_than_a_medium_one_not_a_speck() {
+fn a_picture_stands_its_size_s_height_from_the_one_heights_table() {
     let tall = |size| {
         let mut figure = sprite(0.0, Facing::Front, Pose::Standing);
         figure.size = size;
@@ -128,10 +133,14 @@ fn a_small_creature_stands_a_little_shorter_than_a_medium_one_not_a_speck() {
         let low = vertices.iter().map(|v| v[1]).fold(f32::MAX, f32::min);
         vertices.iter().map(|v| v[1]).fold(f32::MIN, f32::max) - low
     };
-    let (small, medium) = (tall(CreatureSize::Small), tall(CreatureSize::Medium));
-    assert!(
-        small < medium && small >= medium * 0.75,
-        "small {small} m, medium {medium} m"
-    );
-    assert!(tall(CreatureSize::Tiny) >= medium * 0.5);
+    // On the scans' metric scale, as a model of that size stands (`figures::heights`): a Small
+    // creature about 1 m, a Medium one about 1.75 m, a Large one about 2.8 m.
+    for size in CreatureSize::ALL {
+        let picture = tall(size);
+        assert!(
+            (picture - height_m(size)).abs() < 0.03 * height_m(size),
+            "{size:?}: {picture} m"
+        );
+    }
+    assert!(tall(CreatureSize::Small) < tall(CreatureSize::Medium));
 }

@@ -10,14 +10,17 @@ use crate::beats::{BeatContext, beats};
 use crate::camera::CameraFrame;
 use crate::controls::{ControlPanel, Slider, Toggle};
 use crate::director::Director;
-use crate::feel::{CameraFeel, FeelSettings};
+use crate::feel::{CameraFeel, FeelSettings, Kick};
 use crate::figures::height_m;
 use crate::floaters::Floaters;
+use crate::follow::Spring;
 use crate::look::{FEEL_HIT_STOP_RANGE_MS, FEEL_INTENSITY_RANGE, feel_query};
 use crate::motion::space_centre;
-use crate::vfx_stage::VfxStage;
+use crate::vfx_stage::{LogClock, VfxStage};
 use crate::wire::{BattleView, CombatantView, FeedLine, GradeSettings};
 
+/// How long a two-shot holds after its blow lands, in milliseconds.
+const TWO_SHOT_AFTER_MS: f64 = 700.0;
 /// How long the camera settles on a fallen combatant, in seconds.
 const DEATH_BEAT_S: f32 = 1.8;
 /// A number with nothing landing to place it starts this high up its combatant, as a share of
@@ -25,6 +28,9 @@ const DEATH_BEAT_S: f32 = 1.8;
 const CHEST_SHARE: f32 = 0.6;
 /// How much a death beat darkens the picture at its height, in stops.
 const DEATH_DARKEN_EV: f32 = 0.25;
+/// How long a two-shot glides out of the way of a dice moment, an opening or a finisher (and
+/// back), in seconds: a layout change, never a cut.
+const SHOT_GATE_GLIDE_S: f32 = 0.6;
 
 /// The "Camera feel" section of the settings panel.
 struct FeelControls {
@@ -72,6 +78,18 @@ pub struct Cinema {
     floaters: Option<Floaters>,
     /// The page's clock on the last advance.
     page_ms: f64,
+    /// How much a two-shot may lean the camera now, 0 to 1: none while the screen is held.
+    shot_gate: Spring,
+    /// The page's clock when the gate last moved.
+    gate_ms: Option<f64>,
+}
+
+/// When a read's rolls land, on the stage's clock: its hits' stop and shake wait for the first,
+/// its falls and numbers for the last (the damage).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Landed {
+    pub first_ms: f64,
+    pub last_ms: f64,
 }
 
 impl Cinema {
@@ -81,6 +99,8 @@ impl Cinema {
             controls: FeelControls::new(panel, &settings),
             floaters: Floaters::new(document),
             page_ms: 0.0,
+            shot_gate: Spring::at(1.0),
+            gate_ms: None,
         }
     }
 
@@ -95,7 +115,8 @@ impl Cinema {
     }
 
     /// Takes a new read `after` of the battle (`before` the one shown until now, `fresh` its new
-    /// feed lines) read at `now_ms`: the beats its effects (`stage`) and numbers make.
+    /// feed lines) read at `now_ms`: the beats its effects (`stage`) and numbers make, none
+    /// before the rolls deciding them land (`landed`).
     pub fn observe(
         &mut self,
         before: Option<&BattleView>,
@@ -103,8 +124,9 @@ impl Cinema {
         fresh: &[&FeedLine],
         stage: &mut VfxStage,
         now_ms: f64,
+        landed: Landed,
     ) {
-        stage.set_battle(after.active.as_deref(), &after.grid);
+        stage.set_battle(&after.grid);
         let landings = stage.take_landings();
         let Some(before) = before else {
             return;
@@ -152,11 +174,16 @@ impl Cinema {
             &context,
         ) {
             if let Some(kick) = beat.kick {
-                self.feel.add(beat.at_ms, kick);
+                // A fall waits for the last roll leading to it (the damage); a hit for its own.
+                let after_ms = match kick {
+                    Kick::Death { .. } => landed.last_ms,
+                    _ => landed.first_ms,
+                };
+                self.feel.add(beat.at_ms.max(after_ms), kick);
             }
             if let (Some(number), Some(floaters)) = (beat.number, &mut self.floaters) {
                 let colour = number.family.and_then(|family| stage.family_colour(family));
-                floaters.add(beat.at_ms, number, colour);
+                floaters.add(beat.at_ms.max(landed.last_ms), number, colour);
             }
         }
     }
@@ -178,13 +205,49 @@ impl Cinema {
                 event.kick, event.part, event.at_ms, event.duration_ms, event.trauma
             )));
         }
-        stage.record_feel(events);
+        stage.record_feel(events, LogClock::Play);
         stage_ms
     }
 
-    /// `frame` moved by the camera's feel.
-    pub fn film(&self, frame: CameraFrame) -> CameraFrame {
-        frame.felt(&self.feel.feel(self.page_ms))
+    /// A blow or spell by or against a modelled figure, from chest point `from` to `to`: unless
+    /// the follow already `framed` the pair (`follow::Subject::TwoShot`), the camera eases in low
+    /// on the two from `start_ms` (the stage's clock) and holds until `blow_ms` and a beat after;
+    /// a `critical` one slows to a slow-motion beat as it lands.
+    pub fn two_shot(
+        &mut self,
+        (from, to): ([f32; 3], [f32; 3]),
+        (start_ms, blow_ms): (f64, f64),
+        critical: bool,
+        framed: bool,
+    ) {
+        if !framed {
+            let hold_ms = (blow_ms - start_ms).max(0.0) + TWO_SHOT_AFTER_MS;
+            self.feel.add(start_ms, Kick::TwoShot { from, to, hold_ms });
+        }
+        if critical {
+            self.feel.add(blow_ms, Kick::SlowMotion);
+        }
+    }
+
+    /// `frame` moved by the camera's feel; `clear` when nothing holds the screen (the opening or a
+    /// finisher; a dice moment's tray sits in a corner, clear of a two-shot), else a two-shot
+    /// glides out of their way.
+    pub fn film(&mut self, frame: CameraFrame, clear: bool) -> CameraFrame {
+        let elapsed_s = self
+            .gate_ms
+            .replace(self.page_ms)
+            .map_or(0.0, |last| ((self.page_ms - last) / 1000.0) as f32)
+            .clamp(0.0, 0.1);
+        let open = if clear { 1.0 } else { 0.0 };
+        let gate = self
+            .shot_gate
+            .step(open, SHOT_GATE_GLIDE_S, elapsed_s)
+            .clamp(0.0, 1.0);
+        let mut feel = self.feel.feel(self.page_ms);
+        if let Some(shot) = &mut feel.shot {
+            shot.weight *= gate;
+        }
+        frame.felt(&feel)
     }
 
     /// `grade` with the death beat's colour taken out.

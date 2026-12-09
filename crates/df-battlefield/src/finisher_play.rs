@@ -40,7 +40,7 @@ const MUTED_NOTE: &str = "Muted";
 const SILENT_NOTE: &str = "No sound";
 
 /// How a clip on screen ended.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ending {
     /// It played to its end.
     Played,

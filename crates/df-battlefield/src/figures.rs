@@ -1,12 +1,15 @@
-//! The miniatures' bases, and stand-in bodies for figures without art: one figure per combatant on
-//! its square. A figure is a round base in its side's colour (the active one's rim brighter); a
-//! figure without a picture (`sprites`) also gets a simple body (a cylinder with a head and a nose
-//! toward its heading), as tall as its size (Small 0.9 m, Medium 1.7 m, Large 2.6 m, ...) with a
-//! base covering its space. A prone
-//! figure lies down; an unconscious or dying one lies greyed; a dead one lies dark with a cross on
-//! its base. Shading is baked into the vertex colours from one light. Kept free of the GPU, so
-//! the shapes are tested natively.
+//! Stand-in bodies for figures without art: a figure without a picture (`sprites`) gets a simple
+//! body (a cylinder with a head and a nose toward its heading), as tall as its size
+//! (`FigureHeights`: Small 1 m, Medium 1.75 m, Large 2.8 m, ...). A prone figure lies down; an
+//! unconscious or dying one lies greyed; a dead one lies dark. The ground under every figure is
+//! its smoke (`bases`; owner request 2026-12-08 replaced the side-coloured discs). Shading is
+//! baked into the vertex colours from one light. Kept free of the GPU, so the shapes are tested
+//! natively.
+use std::collections::BTreeMap;
 use std::f32::consts::{FRAC_PI_2, TAU};
+use std::sync::OnceLock;
+
+use serde::Deserialize;
 
 use crate::wire::{CreatureSize, Side};
 
@@ -14,7 +17,7 @@ use crate::wire::{CreatureSize, Side};
 pub type Vertex = [f32; 7];
 
 /// How a figure stands.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pose {
     Standing,
     Prone,
@@ -24,7 +27,7 @@ pub enum Pose {
 }
 
 /// One figure to draw.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Figure {
     /// The middle of its base on the floor, in metres.
     pub base: [f32; 3],
@@ -32,7 +35,6 @@ pub struct Figure {
     pub heading: f32,
     pub size: CreatureSize,
     pub side: Side,
-    pub active: bool,
     pub pose: Pose,
     /// Whether it gets the stand-in body: false when its picture stands on the base instead.
     pub body: bool,
@@ -44,48 +46,123 @@ const AMBIENT: f32 = 0.42;
 /// Segments round a cylinder or sphere.
 const SEGMENTS: u32 = 18;
 const SPHERE_RINGS: u32 = 8;
-/// The base's height and its radius as a share of the space's half side.
-const BASE_HEIGHT_M: f32 = 0.07;
-const BASE_SHARE: f32 = 0.86;
-/// The rim's width as a share of the base radius.
-const RIM_SHARE: f32 = 0.12;
+/// A stand-in's feet stand this high over the floor, level with the pictures' and models'.
+const BASE_HEIGHT_M: f32 = crate::sprites::FEET_LIFT_M;
 const HERO_BODY: [f32; 3] = [0.33, 0.52, 0.92];
 const ENEMY_BODY: [f32; 3] = [0.86, 0.3, 0.24];
-const HERO_BASE: [f32; 3] = [0.16, 0.34, 0.78];
-const ENEMY_BASE: [f32; 3] = [0.7, 0.16, 0.12];
 const DOWN_BODY: [f32; 3] = [0.56, 0.56, 0.58];
 const DEAD_BODY: [f32; 3] = [0.17, 0.16, 0.16];
 const NOSE: [f32; 3] = [0.95, 0.9, 0.8];
-const CROSS: [f32; 3] = [0.92, 0.9, 0.86];
-/// How much brighter the active figure's rim is.
-const ACTIVE_RIM_GAIN: f32 = 1.9;
 
-/// How tall a figure of `size` stands, in metres: a miniature's scale, so a Small or Tiny
-/// creature stands a little shorter than a Medium one and still reads on its base.
-pub fn height_m(size: CreatureSize) -> f32 {
-    match size {
-        CreatureSize::Tiny => 1.0,
-        CreatureSize::Small => 1.35,
-        CreatureSize::Medium => 1.7,
-        CreatureSize::Large => 2.6,
-        CreatureSize::Huge => 3.6,
-        CreatureSize::Gargantuan => 4.8,
+/// The one table of how tall figures stand, in metres, on the scans' metric scale
+/// (`assets/battle/data/heights.json`, planning/battle-models.md "Scale"): every figure kind (a
+/// rigged model, a picture, a stand-in) stands at its species' height when it has one, else at
+/// its size's.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FigureHeights {
+    /// Where the heights come from.
+    pub source: String,
+    /// A creature of each size with no species of its own.
+    pub sizes: SizeHeights,
+    /// Each species' figure height by its size's key (`medium`, `small`), for the sizes the
+    /// species may be.
+    pub species: BTreeMap<String, BTreeMap<String, SpeciesHeight>>,
+}
+
+/// The height of a creature of each size, in metres (`FigureHeights::sizes`).
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SizeHeights {
+    pub tiny: f32,
+    pub small: f32,
+    pub medium: f32,
+    pub large: f32,
+    pub huge: f32,
+    pub gargantuan: f32,
+}
+
+/// One species at one size: the height its figures stand at and the rules' range it lies in.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpeciesHeight {
+    pub height_m: f32,
+    /// The species' height at this size in feet, lowest and highest (SRD 5.2.1 species' Size).
+    pub range_ft: [f32; 2],
+}
+
+/// The heights table, built into the page and the host so a figure never changes height while
+/// a file loads.
+const HEIGHTS_JSON: &str = include_str!("../../../assets/battle/data/heights.json");
+
+/// The figure heights (`assets/battle/data/heights.json`), read once. The file is built in, and a
+/// test reads it, so it always parses.
+pub fn heights() -> &'static FigureHeights {
+    static HEIGHTS: OnceLock<FigureHeights> = OnceLock::new();
+    HEIGHTS.get_or_init(|| {
+        serde_json::from_str(HEIGHTS_JSON).expect("the built-in heights table reads (a test)")
+    })
+}
+
+impl FigureHeights {
+    /// How tall a creature of `size` with no species of its own stands, in metres.
+    pub fn size_m(&self, size: CreatureSize) -> f32 {
+        let sizes = &self.sizes;
+        match size {
+            CreatureSize::Tiny => sizes.tiny,
+            CreatureSize::Small => sizes.small,
+            CreatureSize::Medium => sizes.medium,
+            CreatureSize::Large => sizes.large,
+            CreatureSize::Huge => sizes.huge,
+            CreatureSize::Gargantuan => sizes.gargantuan,
+        }
+    }
+
+    /// How tall a `species` creature of `size` stands, in metres; `None` when the table does not
+    /// give that species at that size.
+    pub fn species_m(&self, species: &str, size: CreatureSize) -> Option<f32> {
+        self.species
+            .get(species)?
+            .get(size.key())
+            .map(|entry| entry.height_m)
     }
 }
 
-/// The figure's triangles, appended to `out`, on squares `square_m` wide.
-pub fn add_figure(out: &mut Vec<Vertex>, figure: &Figure, square_m: f32) {
+/// How tall a figure of `size` with no species of its own stands, in metres (`heights`).
+pub fn height_m(size: CreatureSize) -> f32 {
+    heights().size_m(size)
+}
+
+/// A sprite's or stand-in's name plate points this far above its top, in metres.
+const LABEL_ABOVE_TOP_M: f32 = 0.15;
+/// A model's name plate points this far above its crown, in metres.
+const LABEL_ABOVE_CROWN_M: f32 = 0.1;
+
+/// Where the name plate of a figure drawn as its picture (a sprite or stand-in) standing at `base`
+/// points: just over its top, `size` tall standing, low when fallen. The plate's own gap above the
+/// point is in pixels (`hud`), never metres.
+pub fn label_over_top(base: [f32; 3], size: CreatureSize, pose: Pose) -> [f32; 3] {
+    let top = match pose {
+        Pose::Standing => height_m(size),
+        _ => height_m(size) * 0.3,
+    };
+    [base[0], base[1] + top + LABEL_ABOVE_TOP_M, base[2]]
+}
+
+/// Where the name plate of a figure drawn as its model points: just over its crown, which stands
+/// `crown_over_head_m` over its posed head bone `head` (`animator::Footing::crown`, scaled), so it
+/// follows the head as it crouches or falls and never depends on where its base is.
+pub fn label_over_head(head: [f32; 3], crown_over_head_m: f32) -> [f32; 3] {
+    [
+        head[0],
+        head[1] + crown_over_head_m + LABEL_ABOVE_CROWN_M,
+        head[2],
+    ]
+}
+
+/// The figure's stand-in body, appended to `out`; nothing for a figure with a picture.
+pub fn add_figure(out: &mut Vec<Vertex>, figure: &Figure) {
     let height = height_m(figure.size);
-    let base_radius = f32::from(figure.size.squares()) * square_m * 0.5 * BASE_SHARE;
-    let (base_colour, rim_colour) = match figure.side {
-        Side::Heroes => (HERO_BASE, HERO_BODY),
-        Side::Enemies => (ENEMY_BASE, ENEMY_BODY),
-    };
-    let rim_colour = if figure.active {
-        rim_colour.map(|channel| (channel * ACTIVE_RIM_GAIN).min(1.0))
-    } else {
-        base_colour
-    };
     let body_colour = match (figure.pose, figure.side) {
         (Pose::Dead, _) => DEAD_BODY,
         (Pose::Down, _) => DOWN_BODY,
@@ -96,38 +173,13 @@ pub fn add_figure(out: &mut Vec<Vertex>, figure: &Figure, square_m: f32) {
         origin: figure.base,
         heading: figure.heading,
     };
-    // The base: a short cylinder, its rim a ring round the top.
-    cylinder(
-        out,
-        &place,
-        [0.0, 0.0, 0.0],
-        base_radius,
-        BASE_HEIGHT_M,
-        base_colour,
-        false,
-    );
-    ring(
-        out,
-        &place,
-        BASE_HEIGHT_M + 0.002,
-        base_radius * (1.0 - RIM_SHARE),
-        base_radius,
-        rim_colour,
-    );
-    if figure.pose == Pose::Dead {
-        let arm = base_radius * 0.7;
-        let width = base_radius * 0.12;
-        for angle in [FRAC_PI_2 * 0.5, -FRAC_PI_2 * 0.5] {
-            flat_bar(out, &place, BASE_HEIGHT_M + 0.004, angle, arm, width, CROSS);
-        }
-    }
     if !figure.body {
         return;
     }
     let body_radius = height * 0.13;
     let head_radius = height * 0.12;
     let lying = figure.pose != Pose::Standing;
-    // A standing body rises from the base; a lying one lies along its heading on the base.
+    // A standing body rises from its feet; a lying one lies along its heading.
     let body = Body {
         lying,
         floor: BASE_HEIGHT_M + if lying { body_radius } else { 0.0 },
@@ -270,106 +322,6 @@ impl Body {
 fn around(step: u32) -> [f32; 2] {
     let angle = step as f32 / SEGMENTS as f32 * TAU;
     [angle.cos(), angle.sin()]
-}
-
-/// An upright cylinder at local `bottom`, with or without its bottom face.
-fn cylinder(
-    out: &mut Vec<Vertex>,
-    place: &Placement,
-    bottom: [f32; 3],
-    radius: f32,
-    height: f32,
-    colour: [f32; 3],
-    underside: bool,
-) {
-    let at = |angle: [f32; 2], up: f32| {
-        [
-            bottom[0] + angle[0] * radius,
-            bottom[1] + up,
-            bottom[2] + angle[1] * radius,
-        ]
-    };
-    let top_middle = place.vertex(
-        [bottom[0], bottom[1] + height, bottom[2]],
-        [0.0, 1.0, 0.0],
-        colour,
-    );
-    for step in 0..SEGMENTS {
-        let (a, b) = (around(step), around(step + 1));
-        let side = |angle: [f32; 2], up: f32| {
-            place.vertex(at(angle, up), [angle[0], 0.0, angle[1]], colour)
-        };
-        out.extend([side(a, 0.0), side(a, height), side(b, height)]);
-        out.extend([side(a, 0.0), side(b, height), side(b, 0.0)]);
-        let top = |angle: [f32; 2]| place.vertex(at(angle, height), [0.0, 1.0, 0.0], colour);
-        out.extend([top_middle, top(a), top(b)]);
-        if underside {
-            let bottom_point =
-                |angle: [f32; 2]| place.vertex(at(angle, 0.0), [0.0, -1.0, 0.0], colour);
-            out.extend([
-                place.vertex(bottom, [0.0, -1.0, 0.0], colour),
-                bottom_point(a),
-                bottom_point(b),
-            ]);
-        }
-    }
-}
-
-/// A flat ring at local height `y` from `inner` to `outer` metres.
-fn ring(
-    out: &mut Vec<Vertex>,
-    place: &Placement,
-    y: f32,
-    inner: f32,
-    outer: f32,
-    colour: [f32; 3],
-) {
-    for step in 0..SEGMENTS {
-        let (a, b) = (around(step), around(step + 1));
-        let point = |angle: [f32; 2], radius: f32| {
-            place.vertex(
-                [angle[0] * radius, y, angle[1] * radius],
-                [0.0, 1.0, 0.0],
-                colour,
-            )
-        };
-        out.extend([point(a, inner), point(a, outer), point(b, outer)]);
-        out.extend([point(a, inner), point(b, outer), point(b, inner)]);
-    }
-}
-
-/// A flat bar at local height `y` through the middle, at `angle` from the heading, `length` each
-/// way and `width` wide.
-fn flat_bar(
-    out: &mut Vec<Vertex>,
-    place: &Placement,
-    y: f32,
-    angle: f32,
-    length: f32,
-    width: f32,
-    colour: [f32; 3],
-) {
-    let (sin, cos) = angle.sin_cos();
-    let (along, across) = ([sin, cos], [cos, -sin]);
-    let corner = |a: f32, b: f32| {
-        place.vertex(
-            [
-                along[0] * a + across[0] * b,
-                y,
-                along[1] * a + across[1] * b,
-            ],
-            [0.0, 1.0, 0.0],
-            colour,
-        )
-    };
-    let half = width * 0.5;
-    let (p, q, r, s) = (
-        corner(-length, -half),
-        corner(length, -half),
-        corner(length, half),
-        corner(-length, half),
-    );
-    out.extend([p, q, r, p, r, s]);
 }
 
 /// A sphere at local `centre`.

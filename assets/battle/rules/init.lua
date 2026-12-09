@@ -25,6 +25,13 @@ local M = {}
 
 local LIGHTING = { bright = true, dim = true, darkness = true, sunlight = true }
 
+-- What each combatant's Stats were built from, by id: { side, entry (the spawn fields that choose
+-- the stat block), base (the Stats as built), base_hp }. M.refresh builds them again after a data
+-- reload.
+local STAT_SOURCES = "battle.stat_sources"
+-- The spawn entry's fields that choose the stat block.
+local SOURCE_FIELDS = { "id", "sheet", "class", "build", "level", "kind", "in_lair", "ac", "hp", "summoner" }
+
 local function running()
     local battle = ecs.get_resource("battle.state")
     return battle ~= nil and battle.phase == "running"
@@ -36,11 +43,8 @@ local function check_square(entry, label)
         label .. " " .. entry.id .. " needs integer col and row")
 end
 
---- Make one combatant entity (no initiative, no turn order). entry = { id, col, row, name, and for
---- heroes sheet | class, build, level; for monsters kind, in_lair, and the overrides hp, ac,
---- summoner, spell (a summoned creature: rules/summons.lua) }. side = "heroes" | "monsters" (or a
---- summoner's side). Returns the entity.
-function M.spawn(entry, side)
+-- The stat block `entry` names: its Stats, Hit Point maximum, kind, level and starting resources.
+local function build(entry, side)
     local combatant_stats, hp, kind, level, start
     if side == "heroes" and entry.sheet then
         local built, reason = sheet.combatant(entry.sheet)
@@ -65,6 +69,20 @@ function M.spawn(entry, side)
         hp = entry.hp or hp
         start = stats.starting_resources(combatant_stats, nil, nil, monsters[entry.kind])
     end
+    return combatant_stats, hp, kind, level, start
+end
+
+--- Make one combatant entity (no initiative, no turn order). entry = { id, col, row, name, and for
+--- heroes sheet | class, build, level; for monsters kind, in_lair, and the overrides hp, ac,
+--- summoner, spell (a summoned creature: rules/summons.lua) }. side = "heroes" | "monsters" (or a
+--- summoner's side). Returns the entity.
+function M.spawn(entry, side)
+    local combatant_stats, hp, kind, level, start = build(entry, side)
+    local source = { side = side, entry = {}, base = util.copy(combatant_stats), base_hp = hp }
+    for _, field in ipairs(SOURCE_FIELDS) do source.entry[field] = entry[field] end
+    local sources = ecs.get_resource(STAT_SOURCES) or {}
+    sources[entry.id] = source
+    ecs.set_resource(STAT_SOURCES, sources)
     local entity = ecs.spawn()
     ecs.set(entity, "Combatant", { id = entry.id, name = entry.name or combatant_stats.name or entry.id, side = side,
         kind = kind, level = level, size = combatant_stats.size, player = side == "heroes" and not entry.summoner,
@@ -90,6 +108,7 @@ function M.begin(encounter)
     local lighting = encounter.lighting or "bright"
     assert(LIGHTING[lighting], "unknown lighting " .. tostring(lighting))
     for _, entity in ipairs(ecs.query({ "Combatant" })) do ecs.despawn(entity) end
+    ecs.set_resource(STAT_SOURCES, {})
     local index, ids, seen = {}, {}, {}
     local function add(list, side, label)
         for _, given in ipairs(list or {}) do
@@ -129,7 +148,121 @@ function M.begin(encounter)
     turn.round_start(ctx)
     turn.begin(ctx, order[1])
     if state.get(ctx, order[1]).conditions.dead then turn.advance(ctx, order[1]) end
+    M.publish()
     return true, ctx.events
+end
+
+-- Rebuilds one combatant's Stats from `source` (see M.refresh); returns whether anything changed.
+local function refresh_one(ctx, id, source)
+    local view = state.get(ctx, id)
+    if not view then return false end
+    source.entry.id = id
+    local fresh, hp = build(source.entry, source.side)
+    local form = view.res.form
+    local own = form and form.stats or view.stats
+    local merged = util.copy(fresh)
+    for key, value in pairs(own) do
+        if not util.same(value, source.base[key]) then merged[key] = value end
+    end
+    for key in pairs(source.base) do
+        if own[key] == nil then merged[key] = nil end
+    end
+    local delta = hp - source.base_hp
+    local changed = not util.same(merged, own) or delta ~= 0
+    if changed then
+        if form then
+            form.stats, form.size = merged, merged.size
+            state.put(view, "res")
+        else
+            view.stats = merged
+            view.info.size = merged.size
+            state.put(view, "stats")
+            state.put(view, "info")
+        end
+        if delta ~= 0 then
+            view.health.max = math.max(1, view.health.max + delta)
+            if view.health.hp > 0 then
+                view.health.hp = math.max(1, math.min(view.health.max, view.health.hp + delta))
+            end
+            state.put(view, "health")
+        end
+        movement.sync(view)
+    end
+    source.base, source.base_hp = util.copy(fresh), hp
+    return changed
+end
+
+--- Build every combatant's Stats again from its kind or sheet with the data as it is now (after a
+--- live reload of data/ or the stat builders). What the fight changed stays: Hit Points taken,
+--- conditions, spent resources, and each Stats field changed since spawn (Dragon Wings' fly
+--- speed). A changed Hit Point maximum moves the current Hit Points by as much, never below 1 for
+--- a standing creature; a creature at 0 stays at 0. A creature in another shape (rules/forms.lua)
+--- gets its own Stats rebuilt for when it reverts. Summoned creatures keep the Stats they were
+--- made with. Returns how many combatants changed.
+function M.refresh()
+    local sources = ecs.get_resource(STAT_SOURCES)
+    if not sources then return 0 end
+    local ctx = state.new_ctx()
+    local changed = 0
+    for id, source in pairs(sources) do
+        -- A combatant whose block cannot be rebuilt keeps its Stats; the others are refreshed and
+        -- the reload stands.
+        local ok, result = pcall(refresh_one, ctx, id, source)
+        if not ok then
+            state.emit(ctx, "stats_refresh_skipped", { who = id, error = tostring(result) })
+        elseif result then
+            changed = changed + 1
+        end
+    end
+    ecs.set_resource(STAT_SOURCES, sources)
+    if changed > 0 then host.log("stats_refreshed", { combatants = changed }) end
+    M.publish()
+    return changed
+end
+
+--- Publish what the page shows of each combatant and only the rules decide, as its `Derived`
+--- component: { ac (Armor Class now, with Shield and conditions, without cover), bloodied
+--- (state.bloodied) }. Called after each tick, start and data refresh.
+function M.publish()
+    if not state.rules_resource() then return end
+    local ctx = state.new_ctx()
+    local attack = require("rules.attack")
+    for _, view in ipairs(state.all(ctx)) do
+        local shown = { ac = (attack.armor_class(view, "none")), bloodied = state.bloodied(view) }
+        if not util.same(ecs.get(view.entity, "Derived"), shown) then ecs.set(view.entity, "Derived", shown) end
+    end
+end
+
+-- Questions the host asks the rules between ticks (BattleRuntime::query); each reads the battle
+-- and changes nothing.
+local QUERIES = {}
+
+--- inspect { col, row }: the square seen from the active combatant, as a Medium creature standing
+--- there: { from, distance_ft (rules/grid.lua distance), cover (rules/grid.lua cover, only for an
+--- open square) }; {} without an active combatant.
+function QUERIES.inspect(args)
+    local current = state.turn()
+    local ctx = state.new_ctx()
+    local from = current and current.active and state.get(ctx, current.active)
+    if not from then return {} end
+    local grid = require("rules.grid")
+    local spot = { id = "", pos = { col = args.col, row = args.row }, info = { size = "medium" }, conditions = {} }
+    local answer = { from = from.id, distance_ft = grid.distance(from, spot) }
+    if grid.open(ctx, args.col, args.row) then answer.cover = grid.cover(ctx, from, spot, state.all(ctx)) end
+    return answer
+end
+
+--- words { name, payload }: the feed's words for an event (rules/words.lua): { text, detail }.
+function QUERIES.words(args)
+    local text, detail = require("rules.words").of(args.name, args.payload or {})
+    return { text = text, detail = detail }
+end
+
+--- The answer to host question `name` with `args` (QUERIES).
+function M.query(name, args)
+    local answer = QUERIES[name]
+    if not answer then error("unknown rules query " .. tostring(name), 2) end
+    return answer(args or {})
 end
 
 --- The actions `id` may take now: the reaction choices of a paused move, else the active

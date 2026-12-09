@@ -1,5 +1,6 @@
-use df_protocol::common as rpc;
 use prost::Message;
+
+use df_protocol::common as rpc;
 
 #[test]
 fn stabilisation_action_values_and_outcome_payload_round_trip() {

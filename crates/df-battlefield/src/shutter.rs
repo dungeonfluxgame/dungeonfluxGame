@@ -6,7 +6,7 @@
 pub const MAX_SAMPLES: u32 = 32;
 
 /// The motion blur: a film camera's rotary shutter, open `angle_deg` of each 360° frame.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ShutterSettings {
     pub enabled: bool,
     /// 0 to 360: 180 is the film look, smaller is crisper, larger smears.

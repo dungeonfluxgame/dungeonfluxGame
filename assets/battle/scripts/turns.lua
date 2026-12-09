@@ -48,9 +48,7 @@ local function end_turn(rules, state, id, why)
     state.turn_id = nil
 end
 
---- One tick: one action (or one end of turn) for the active combatant. Returns the battle phase,
---- or "waiting" while a hero played from a phone waits for its player (scripts/hand.lua).
-function M.tick()
+local function tick()
     local rules = require("rules")
     local tactics = require("tactics")
     local hand = require("hand")
@@ -76,11 +74,10 @@ function M.tick()
         return "ended"
     end
 
-    -- A paused move waits on the first reactor's answer (opportunity attack or decline).
-    local id = turn.active
-    local pending = turn.pending
-    local reacting = pending and pending.offers and pending.offers[1] and pending.offers[1].reactor
-    if reacting then id = reacting end
+    -- A paused move waits on the first reactor's answer (opportunity attack or decline): the rules
+    -- publish who acts as `battle.turn.acting` (rules/state.lua).
+    local id = turn.acting or turn.active
+    local reacting = turn.pending ~= nil and turn.pending.offers ~= nil and turn.pending.offers[1] ~= nil
     local legal = rules.legal_actions(id)
     if hand.hold(id, legal) then return "waiting" end
     if not reacting and state.turn_id ~= id then fresh_turn(state, id) end
@@ -141,6 +138,21 @@ function M.tick()
     end
     ecs.set_resource("battle.driver", state)
     return "running"
+end
+
+--- One tick: one action (or one end of turn) for the active combatant. Returns the battle phase,
+--- or "waiting" while a hero played from a phone waits for its player (scripts/hand.lua). The
+--- rules publish what the page shows of each combatant after it (rules.publish).
+function M.tick()
+    local phase = tick()
+    require("rules").publish()
+    return phase
+end
+
+--- Called by the runtime after a live reload of `modules` (their names): the combatants' Stats are
+--- built again from the data as it is now (rules.refresh), keeping what the fight changed.
+function M.reloaded(modules)
+    return require("rules").refresh(modules)
 end
 
 --- Run ticks until the battle ends (the dev server and tests); returns the final `battle.state`.

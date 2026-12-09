@@ -11,18 +11,15 @@ use web_sys::{
 };
 
 use crate::audio::Bus;
-use crate::audio_levels::{Levels, mean_square, peak, under};
+use crate::audio_levels::{
+    K_HIGH_PASS_HZ, K_HIGH_PASS_Q, K_SHELF_DB, K_SHELF_HZ, Levels, mean_square, peak, under,
+};
 use crate::controls::{Button, Choice, ControlPanel};
 use crate::hud::element;
 use crate::wire::AudioMix;
 
 /// The analysers' window, in samples.
 const WINDOW: u32 = 2048;
-/// The K-weighting's high shelf and high pass (BS.1770), as Web Audio biquads approximate them.
-const K_SHELF_HZ: f32 = 1_681.974;
-const K_SHELF_DB: f32 = 3.999_843_8;
-const K_HIGH_PASS_HZ: f32 = 38.135_47;
-const K_HIGH_PASS_Q: f32 = 0.500_327;
 /// How often the readouts' text changes, in milliseconds.
 const TEXT_EVERY_MS: f64 = 250.0;
 /// The fader step, in dB.

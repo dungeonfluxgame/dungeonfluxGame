@@ -1,5 +1,6 @@
-use df_protocol::common as rpc;
 use prost::Message;
+
+use df_protocol::common as rpc;
 
 #[test]
 fn reclaim_contract_round_trips_read_offer_and_typed_refusal_without_changing_join() {

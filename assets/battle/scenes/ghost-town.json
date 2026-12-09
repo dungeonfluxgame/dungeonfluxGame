@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "name": "Ghost town battle",
+  "resources": {
+    "assets": {
+      "level": {
+        "kind": "sog_level",
+        "catalog_id": "fb3b5ed5",
+        "load": "streamable"
+      }
+    },
+    "battle": {
+      "scene_id": "ghost_town",
+      "level_id": "fb3b5ed5",
+      "title": "Nelson Ghost Town",
+      "grid": {
+        "cols": 12,
+        "rows": 12,
+        "centre_m": [14.0, -20.0]
+      }
+    }
+  },
+  "entities": []
+}

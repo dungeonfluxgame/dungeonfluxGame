@@ -4,17 +4,15 @@
 //! (name, class, hit points and a bar, conditions, death saves), and a full-page message when the
 //! battlefield cannot be shown. Text is set as text, never as markup; the look is in
 //! `static/battle-theme.css` and `static/index.html`.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use web_sys::{Document, Element, HtmlElement, HtmlOptionElement, HtmlSelectElement};
 
 use crate::camera::CameraFrame;
-use crate::wire::{BattleView, CombatantView, LevelEntry, Side};
+use crate::wire::{BattleView, CombatantView, LevelEntry, NarrationView, Side};
 
-/// Labels float this far above a token's square, in metres.
-const LABEL_LIFT_M: f32 = 1.1;
 /// A plate's natural place: its bottom this far above its token's point, in CSS pixels (the
 /// plate's pointer fills the gap; `--plate-gap` in `static/index.html`).
 const PLATE_GAP_PX: f32 = 8.0;
@@ -23,9 +21,10 @@ const PLATE_GAP_PX: f32 = 8.0;
 const PLATE_POINT_PX: f32 = 10.0;
 /// The space kept between two plates, and between a plate and the page's top, in CSS pixels.
 const PLATE_PAD_PX: f32 = 3.0;
-/// How many steps of half a plate's height a plate may rise to find room; a downed token's plate
-/// rises less and never moves aside, and hides instead.
-const PLATE_MAX_LIFTS: u8 = 10;
+/// How many steps of half a plate's height a plate may rise to find room (two plates' height,
+/// so a tight group's plates never stack up into the banner); a downed token's plate rises less
+/// and never moves aside. A plate with no room within them hides, but the acting one's.
+const PLATE_MAX_LIFTS: u8 = 4;
 const PLATE_MAX_LIFTS_DOWN: u8 = 2;
 /// A sideways move costs this much more than the same rise.
 const PLATE_SIDE_COST: f32 = 1.4;
@@ -37,16 +36,16 @@ const PLATE_SETTLE_FRAMES: u16 = 20;
 /// A new place must be free by this much more than [`PLATE_PAD_PX`], in CSS pixels, so a plate
 /// that moves does not have to move again on the next frame.
 const PLATE_ROOM_PX: f32 = 10.0;
-/// The page's panels, which plates keep clear of, and how often their places are read again, in
-/// frames.
-const PANELS: &str = ".banner, .hud, .feed, .perf, .controls";
+/// The page's panels (and the dice tray while it is up), which plates keep clear of, and how
+/// often their places are read again, in frames.
+const PANELS: &str = ".banner, .hud, .feed, .perf, .controls, .ladder, .dice-stage.shown";
 const PANELS_READ_EVERY: u32 = 15;
 /// Plates are laid out nearest the bottom of the screen first; a token's screen height counts
 /// for that order only once it moved this far, in CSS pixels, so the order does not flick.
 const PLATE_ORDER_PX: f32 = 24.0;
 /// The page's keys and what each does, as the key list shows them. The roof cutaway's row is
 /// first: its text carries whether the cutaway is on.
-const KEYS: [(&str, &str); 18] = [
+const KEYS: [(&str, &str); 21] = [
     ("C", "Roof cutaway"),
     ("G", "Walls and climbs"),
     ("I", "Inspect a square"),
@@ -62,6 +61,9 @@ const KEYS: [(&str, &str); 18] = [
     ("P", "Pause"),
     ("N", "Next turn"),
     ("R", "Restart"),
+    ("` F2", "Tool panels on the TV"),
+    ("E", "Effect gallery (with the tool panels)"),
+    ("X", "View cutaway (with the tool panels)"),
     ("Drag", "Orbit (Shift keeps the follow)"),
     ("Right-drag", "Pan"),
     ("Wheel", "Zoom"),
@@ -112,8 +114,26 @@ pub(crate) fn key_row(
     Some(description)
 }
 
+/// The share of `maximum` that `hit_points` is (0 to 1) and its bar's class: `healthy`,
+/// `wounded` or `critical`.
+pub(crate) fn health_of(hit_points: i64, maximum: i64) -> (f64, &'static str) {
+    let share = if maximum > 0 {
+        (hit_points.max(0) as f64 / maximum as f64).min(1.0)
+    } else {
+        0.0
+    };
+    let health = if share <= CRITICAL_SHARE {
+        "critical"
+    } else if share <= WOUNDED_SHARE {
+        "wounded"
+    } else {
+        "healthy"
+    };
+    (share, health)
+}
+
 /// A rules key (`bardic_inspiration`, `enemies_defeated`) as words.
-fn words(key: &str) -> String {
+pub(crate) fn words(key: &str) -> String {
     key.replace('_', " ")
 }
 
@@ -152,6 +172,7 @@ pub fn show_message(document: &Document, text: &str) {
 /// The turn banner: the round, the main line (whose turn, or who won) and a note under it.
 struct Banner {
     root: HtmlElement,
+    wave: HtmlElement,
     round: HtmlElement,
     main: HtmlElement,
     note: HtmlElement,
@@ -160,6 +181,7 @@ struct Banner {
 impl Banner {
     fn new(document: &Document) -> Option<Self> {
         let root = element(document, "div", "banner")?;
+        let wave = text_child(document, &root, "div", "banner-wave", "")?;
         let round = text_child(document, &root, "div", "banner-round", "")?;
         let main = text_child(document, &root, "div", "banner-main", "")?;
         let rule = element(document, "div", "banner-rule")?;
@@ -169,6 +191,7 @@ impl Banner {
         document.body()?.append_child(&root).ok()?;
         Some(Self {
             root,
+            wave,
             round,
             main,
             note,
@@ -177,14 +200,26 @@ impl Banner {
 
     fn show(&self, battle: &BattleView, active: Option<&CombatantView>) {
         let (main, mut note, tone) = match (&battle.winner, battle.phase.as_str()) {
-            (Some(winner), _) => (
-                format!("{} win", capitalised(winner)),
-                battle
+            (Some(winner), _) => {
+                let mut victory_note = battle
                     .reason
                     .as_deref()
-                    .map_or_else(String::new, |reason| capitalised(&words(reason))),
-                "over",
-            ),
+                    .map_or_else(String::new, |reason| capitalised(&words(reason)));
+                if winner == "heroes"
+                    && let Some(gauntlet) = &battle.gauntlet
+                {
+                    if gauntlet.wave_number < gauntlet.total_waves {
+                        victory_note = format!(
+                            "Wave {} cleared · Ready for Wave {}",
+                            gauntlet.wave_number,
+                            gauntlet.wave_number + 1
+                        );
+                    } else {
+                        victory_note = "Gauntlet conquered!".to_owned();
+                    }
+                }
+                (format!("{} win", capitalised(winner)), victory_note, "over")
+            }
             (None, "ended") => ("The battle is over".to_owned(), String::new(), "over"),
             (None, "running") => match active {
                 Some(combatant) => (
@@ -204,6 +239,14 @@ impl Banner {
             note = "Paused".to_owned();
         }
         self.root.set_class_name(&format!("banner {tone}"));
+        let wave_text = match &battle.gauntlet {
+            Some(gauntlet) => format!(
+                "Wave {} of {} · {}",
+                gauntlet.wave_number, gauntlet.total_waves, gauntlet.boss_name
+            ),
+            None => String::new(),
+        };
+        self.wave.set_text_content(Some(&wave_text));
         self.round.set_text_content(Some(&if battle.round > 0 {
             format!("Round {}", battle.round)
         } else {
@@ -241,6 +284,9 @@ pub struct Hud {
     badge: HtmlElement,
     /// A name plate per combatant id.
     labels: BTreeMap<String, Plate>,
+    /// The DM's spoken line, captioned under the banner, and the number of the line it shows.
+    caption: HtmlElement,
+    caption_number: u64,
     /// The panels' places on the page (left, top, width, height in CSS pixels) and the frames
     /// since they were read.
     panels: Vec<[f32; 4]>,
@@ -273,6 +319,7 @@ impl Hud {
         let turn = text_child(document, &meta, "div", "hud-line", "")?;
         let status = text_child(document, &meta, "div", "hud-line", "")?;
         let feed = element(document, "div", "feed bt-panel")?;
+        let caption = element(document, "div", "narration-caption")?;
         let picker: HtmlSelectElement = element(document, "select", "bt-select hud-picker")?
             .dyn_into()
             .ok()?;
@@ -314,6 +361,7 @@ impl Hud {
         panel.append_child(&keys).ok()?;
         document.body()?.append_child(&panel).ok()?;
         document.body()?.append_child(&feed).ok()?;
+        document.body()?.append_child(&caption).ok()?;
         Some(Self {
             document: document.clone(),
             banner,
@@ -328,6 +376,8 @@ impl Hud {
             feed,
             badge,
             labels: BTreeMap::new(),
+            caption,
+            caption_number: 0,
             panels: Vec::new(),
             panels_age: PANELS_READ_EVERY,
             _picker_listener: listener,
@@ -459,6 +509,28 @@ impl Hud {
         }
     }
 
+    /// Captions the DM's newest line once, for what is left of its `caption_ms` (its clip and a
+    /// beat); the caption fades in and out by itself (`.narration-caption` in `static/index.html`).
+    pub fn set_narration(&mut self, narration: Option<&NarrationView>) {
+        let Some(line) = narration.filter(|line| line.number != self.caption_number) else {
+            return;
+        };
+        self.caption_number = line.number;
+        let left_ms = u64::from(line.caption_ms).saturating_sub(line.age_ms);
+        if left_ms == 0 {
+            return;
+        }
+        self.caption.set_text_content(Some(&line.text));
+        let style = self.caption.style();
+        // A refused property leaves the caption its default length.
+        let _ = style.set_property("--caption-ms", &format!("{left_ms}ms"));
+        // Restarting the fade: the class comes off, the layout is read, the class goes back on.
+        let list = self.caption.class_list();
+        let _ = list.remove_1("shown");
+        let _ = self.caption.offset_width();
+        let _ = list.add_1("shown");
+    }
+
     /// Shows a problem reading the battle (the host unreachable) until the next battle shown.
     pub fn show_connection_problem(&self, problem: &str) {
         self.problems.set_text_content(Some(problem));
@@ -472,6 +544,23 @@ impl Hud {
             self.labels.insert(id.to_owned(), Plate::new(element));
         }
         self.labels.get_mut(id)
+    }
+
+    /// Dims the plates of the figures `dimmed` names (they stand in the camera's way), and
+    /// shows every other whole (`data-in-the-way`).
+    pub fn dim_labels(&mut self, dimmed: &BTreeSet<&str>) {
+        for (id, plate) in &mut self.labels {
+            let dim = dimmed.contains(id.as_str());
+            if dim != plate.dimmed {
+                plate.dimmed = dim;
+                // A refused attribute leaves the plate as it was.
+                let _ = if dim {
+                    plate.element.set_attribute("data-in-the-way", "")
+                } else {
+                    plate.element.remove_attribute("data-in-the-way")
+                };
+            }
+        }
     }
 
     /// Moves each plate over its token, `anchors` giving each combatant's point in metres, for
@@ -502,7 +591,9 @@ impl Hud {
         let mut placed: Vec<(&String, PlateBox)> = Vec::new();
         for (id, plate) in &mut self.labels {
             let style = plate.element.style();
-            let anchor = anchors.get(id).map(|&[x, y, z]| [x, y + LABEL_LIFT_M, z]);
+            // The point already stands just over the head (`figures::label_over_head`,
+            // `label_over_top`); the plate keeps its gap above it in pixels.
+            let anchor = anchors.get(id).copied();
             // A style the element refuses leaves the plate where it was.
             match anchor.and_then(|anchor| frame.project(anchor, css_width, css_height)) {
                 Some([x, y]) => {
@@ -556,7 +647,7 @@ impl Hud {
 
 /// How much a plate's place matters: the active token's first, then standing tokens, then the
 /// downed, whose plates give way and hide when there is no room.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum PlateRank {
     Active,
     Standing,
@@ -579,6 +670,8 @@ struct Plate {
     written: Option<[f32; 2]>,
     crowded: bool,
     shown: bool,
+    /// Whether it is dimmed for standing in the camera's way (`dim_labels`).
+    dimmed: bool,
 }
 
 impl Plate {
@@ -593,6 +686,7 @@ impl Plate {
             written: None,
             crowded: false,
             shown: true,
+            dimmed: false,
         }
     }
 
@@ -631,7 +725,7 @@ impl Plate {
 
 /// One plate to lay out: its token's point and its size in CSS pixels, its rank, the screen
 /// height its order goes by and its move last frame.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 struct PlateBox {
     anchor: [f32; 2],
     size: [f32; 2],
@@ -645,7 +739,7 @@ struct PlateBox {
 
 /// Where [`lay_out`] put a plate: its move (`None`: hidden for want of room) and its frames
 /// waited to come back (see [`PLATE_SETTLE_FRAMES`]).
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 struct PlateSpot {
     offset: Option<[f32; 2]>,
     waited: u16,
@@ -675,10 +769,10 @@ fn panel_areas(document: &Document) -> Vec<[f32; 4]> {
 /// rank, then nearest the bottom of the screen first, each plate takes a free place among its
 /// natural one (centred above its token), rises of half its height and moves to either side. It
 /// keeps last frame's place while that is free (see [`PLATE_KEEP_PX`]); otherwise it takes the
-/// cheapest place with room to spare ([`PLATE_ROOM_PX`]), or else the cheapest free one. A downed
-/// token's plate that finds no room is hidden, and comes back once a place with room stayed free
-/// for [`PLATE_SETTLE_FRAMES`] frames; any other keeps its natural place. Answers each plate's
-/// spot, in `plates`' order.
+/// cheapest place with room to spare ([`PLATE_ROOM_PX`]), or else the cheapest free one. A plate
+/// that finds no room is hidden, and comes back once a place with room stayed free for
+/// [`PLATE_SETTLE_FRAMES`] frames; the acting token's keeps its natural place. Answers each
+/// plate's spot, in `plates`' order.
 fn lay_out(plates: &[PlateBox], panels: &[[f32; 4]]) -> Vec<PlateSpot> {
     let mut order: Vec<usize> = (0..plates.len()).collect();
     order.sort_by(|&a, &b| {
@@ -790,7 +884,7 @@ fn lay_out(plates: &[PlateBox], panels: &[[f32; 4]]) -> Vec<PlateSpot> {
         } else {
             let offset = match roomy.or_else(|| cheapest(PLATE_PAD_PX)) {
                 Some(offset) => Some(offset),
-                None if plate.rank == PlateRank::Down => None,
+                None if plate.rank != PlateRank::Active => None,
                 None => Some([0.0, 0.0]),
             };
             PlateSpot { offset, waited: 0 }
@@ -856,18 +950,7 @@ fn fill_label_parts(
     }
     text_child(document, &top, "span", "token-hp", &points)?;
     label.append_child(&top).ok()?;
-    let share = if combatant.maximum > 0 {
-        (combatant.hit_points.max(0) as f64 / combatant.maximum as f64).min(1.0)
-    } else {
-        0.0
-    };
-    let health = if share <= CRITICAL_SHARE {
-        "critical"
-    } else if share <= WOUNDED_SHARE {
-        "wounded"
-    } else {
-        "healthy"
-    };
+    let (share, health) = health_of(combatant.hit_points, combatant.maximum);
     let bar = element(document, "div", "token-bar")?;
     let fill = element(document, "div", &format!("token-fill {health}"))?;
     fill.style()

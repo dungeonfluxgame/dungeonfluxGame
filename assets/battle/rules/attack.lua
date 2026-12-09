@@ -177,7 +177,8 @@ end
 -- instance with `base_ac = { base, ability, unarmored }` is another way to calculate the base AC
 -- (Mage Armor: 13 + Dex while not wearing armor; a Shield still adds its +2); the creature uses the
 -- highest one it may (SRD 5.2.1 p. 177 "Armor Class"). `ac_floor = n` means the AC can't be less
--- than n (Barkskin). Both end with their status.
+-- than n (Barkskin). Both end with their status. Returns the AC and what cover and the Shield spell
+-- add to it: { cover_bonus, shield_bonus }.
 function M.armor_class(target, cover)
     local stats = target.stats
     local ac = stats.ac
@@ -193,10 +194,10 @@ function M.armor_class(target, cover)
     for _, instance in ipairs(conditions.instances_with(target, "ac_floor")) do
         if instance.ac_floor > ac then ac = instance.ac_floor end
     end
-    ac = ac + (grid.COVER_BONUS[cover] or 0)
+    local added = { cover_bonus = grid.COVER_BONUS[cover] or 0, shield_bonus = target.conditions.shielded and 5 or 0 }
+    ac = ac + added.cover_bonus + added.shield_bonus
     if target.conditions.shield_of_faith then ac = ac + 2 end
-    if target.conditions.shielded then ac = ac + 5 end
-    return ac
+    return ac, added
 end
 
 local function consume_marks(ctx, attacker, target, advantage)
@@ -228,6 +229,9 @@ local function shield_reaction(ctx, target, total, ac, natural_twenty)
     return spells.react_shield(ctx, target)
 end
 
+-- Whether weapon entry `entry` (nil for a spell attack) has property `flag`.
+local function weapon_flag(entry, flag) return entry ~= nil and entry[flag] == true end
+
 -- Roll an attack. spec: { to_hit, mode, range, heavy_ability, crit_range, name, attack, spell, entry,
 -- options (the weapon_attack opts) }. Returns the roll result (also emitted as "attack_roll") and the
 -- attack_hit hook's context, whose `after_damage` list the caller runs once the damage is dealt.
@@ -258,7 +262,7 @@ function M.roll(ctx, attacker, target, spec, info)
     local total = roll.kept + spec.to_hit + before.bonus + bless - bane - exhaustion - d20_penalty
     -- Sanctuary (p. 159) ends when the warded creature makes an attack roll.
     require("rules.spells").end_sanctuary(ctx, attacker, "attacked")
-    local ac = M.armor_class(target, info.cover)
+    local ac, ac_added = M.armor_class(target, info.cover)
     local crit_range = before.crit_range
     -- A 1 always misses; a 20 (or a Champion's 19) always hits (pp. 7, 16, 49).
     local hit = roll.kept ~= 1 and (roll.kept >= crit_range or total >= ac)
@@ -266,7 +270,7 @@ function M.roll(ctx, attacker, target, spec, info)
     if hit and roll.kept < crit_range and target.stats.spellcasting then
         shielded = shield_reaction(ctx, target, total, ac, false)
         if shielded then
-            ac = M.armor_class(target, info.cover)
+            ac, ac_added = M.armor_class(target, info.cover)
             hit = total >= ac
         end
     end
@@ -280,10 +284,14 @@ function M.roll(ctx, attacker, target, spec, info)
     end
     -- Hook attack_hit: extra damage dice, a miss made a hit, a changed Critical Hit or total.
     local before_hit = hit
-    local after = features.run("attack_hit", ctx, { attacker = attacker, target = target, mode = spec.mode,
-        spell = spec.spell, entry = spec.entry, options = spec.options, total = total, ac = ac, natural = roll.kept,
-        roll_mode = roll.mode, advantage = advantage, disadvantage = disadvantage, hit = hit, critical = critical,
-        extra_damage = {}, after_damage = {} }, { attacker, target }, { attacker, target })
+    -- Its features' events follow the attack roll's (`state.after`): they act on the hit.
+    local on_hit, after = state.after(function()
+        return features.run("attack_hit", ctx, { attacker = attacker, target = target, mode = spec.mode,
+            spell = spec.spell, entry = spec.entry, options = spec.options, total = total, ac = ac,
+            natural = roll.kept, roll_mode = roll.mode, advantage = advantage, disadvantage = disadvantage,
+            hit = hit, critical = critical, extra_damage = {}, after_damage = {} },
+            { attacker, target }, { attacker, target })
+    end)
     hit = after.hit
     -- A feature that changed the total (Boon of Fate's 2d4) without deciding the hit itself: the
     -- hit follows the new total (a natural 1 still misses, a Critical Hit still hits).
@@ -295,6 +303,7 @@ function M.roll(ctx, attacker, target, spec, info)
     local result = {
         attacker = attacker.id, target = target.id, attack = spec.attack, name = spec.name, mode = spec.mode,
         spell = spec.spell, distance = info.distance, cover = info.cover, ac = ac,
+        cover_bonus = ac_added.cover_bonus, shield_bonus = ac_added.shield_bonus,
         faces = roll.faces, kept = roll.kept, roll_mode = roll.mode, advantage = advantage, disadvantage = disadvantage,
         bonus = spec.to_hit, bless = bless, bane = bane, exhaustion_penalty = exhaustion,
         d20_penalty = d20_penalty > 0 and d20_penalty or nil, total = total,
@@ -302,8 +311,13 @@ function M.roll(ctx, attacker, target, spec, info)
         natural = roll.kept == 20 and "twenty" or (roll.kept == 1 and "one" or nil),
         bonus_features = before.bonus, crit_range = crit_range, notes = before.notes,
         extra_damage = hit and after.extra_damage or nil,
+        -- The weapon's kind from its data, for the battlefield's animation (never guessed from
+        -- its name): a ranged roll, a thrown weapon, a Heavy or Two-Handed one (p. 89).
+        ranged = spec.mode == "ranged", thrown = spec.mode == "ranged" and weapon_flag(spec.entry, "thrown"),
+        heavy = weapon_flag(spec.entry, "heavy") or weapon_flag(spec.entry, "two_handed"),
     }
     state.emit(ctx, "attack_roll", result)
+    state.release(on_hit)
     return result, after
 end
 
@@ -320,10 +334,10 @@ end
 local function weapon_parts(attacker, entry, opts, roll_mode, target)
     local source = entry.damage
     if opts.mode == "ranged" and entry.thrown_damage then source = entry.thrown_damage end
-    -- A stat block's damage against a Bloodied target (half its Hit Points or fewer: Blood Hawk).
-    if entry.bloodied_damage and target and target.health.hp <= target.health.max // 2 then source = entry.bloodied_damage end
+    -- A stat block's damage against a Bloodied target (state.bloodied: Blood Hawk).
+    if entry.bloodied_damage and target and state.bloodied(target) then source = entry.bloodied_damage end
     -- A stat block's damage while the attacker itself is Bloodied (Swarm of Bats: `bloodied = { damage }`).
-    if entry.bloodied and attacker.health.hp <= attacker.health.max // 2 then source = entry.bloodied.damage end
+    if entry.bloodied and state.bloodied(attacker) then source = entry.bloodied.damage end
     local parts = {}
     for index, part in ipairs(source) do
         if part.requires == nil or (part.requires == "advantage" and roll_mode == "advantage") then

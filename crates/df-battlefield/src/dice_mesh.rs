@@ -9,13 +9,38 @@ use df_battle_dice::wire::{DIE_RADIUS_MM, DieKind, TRAY_HALF_LENGTH_MM, TRAY_HAL
 pub type DiceVertex = [f32; 11];
 
 /// What a triangle is made of; the shader picks its look by it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Material {
     Die = 0,
     Numeral = 1,
     Felt = 2,
     Brass = 3,
     Shadow = 4,
+}
+
+/// The tray, its rim and its words stay inside this much of the page from its middle to each
+/// edge (-1 to 1): the TV-safe 5% margin.
+pub const TRAY_SAFE: f32 = 0.9;
+
+/// How far to move a tray whose rim spans `low` to `high` on the page (-1 to 1 across and up)
+/// so all of it is inside `TRAY_SAFE`, measured as it rests, `slide` (page units) under its
+/// place as it arrives or leaves: it slides in from under the screen, never sideways out of it.
+pub fn kept_on_screen(low: [f32; 2], high: [f32; 2], slide: f32) -> [f32; 2] {
+    let along = |low: f32, high: f32| {
+        if high - low >= 2.0 * TRAY_SAFE {
+            -(low + high) * 0.5
+        } else if low < -TRAY_SAFE {
+            -TRAY_SAFE - low
+        } else if high > TRAY_SAFE {
+            TRAY_SAFE - high
+        } else {
+            0.0
+        }
+    };
+    [
+        along(low[0], high[0]),
+        along(low[1] + slide, high[1] + slide),
+    ]
 }
 
 /// The tray's parts carry this die index: they never move.

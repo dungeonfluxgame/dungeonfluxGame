@@ -1,4 +1,4 @@
-use crate::figures::{Figure, Pose, add_figure, height_m};
+use crate::figures::{Figure, Pose, add_figure, height_m, heights};
 use crate::wire::{CreatureSize, Side};
 
 fn figure(size: CreatureSize, pose: Pose) -> Figure {
@@ -7,7 +7,6 @@ fn figure(size: CreatureSize, pose: Pose) -> Figure {
         heading: 0.7,
         size,
         side: Side::Heroes,
-        active: false,
         pose,
         body: true,
     }
@@ -16,7 +15,7 @@ fn figure(size: CreatureSize, pose: Pose) -> Figure {
 /// The highest point and the widest reach from the base's middle of a figure's triangles.
 fn extent(figure: &Figure) -> (f32, f32) {
     let mut triangles = Vec::new();
-    add_figure(&mut triangles, figure, 1.524);
+    add_figure(&mut triangles, figure);
     assert!(!triangles.is_empty() && triangles.len() % 3 == 0);
     triangles
         .iter()
@@ -27,24 +26,22 @@ fn extent(figure: &Figure) -> (f32, f32) {
 }
 
 #[test]
-fn a_standing_figure_is_as_tall_as_its_size_and_its_base_covers_its_space() {
+fn a_standing_figure_is_as_tall_as_its_size_and_stands_inside_its_space() {
     for size in [
         CreatureSize::Small,
         CreatureSize::Medium,
         CreatureSize::Large,
+        CreatureSize::Huge,
     ] {
-        let (top, _) = extent(&figure(size, Pose::Standing));
-        let expected = height_m(size) + 0.07;
+        let (top, reach) = extent(&figure(size, Pose::Standing));
+        let expected = height_m(size) + crate::sprites::FEET_LIFT_M;
         assert!(
             (top - expected).abs() < 0.05,
             "{size:?}: {top} vs {expected}"
         );
+        let half_space = f32::from(size.squares()) * 1.524 * 0.5;
+        assert!(reach < half_space, "{size:?}: {reach} vs {half_space}");
     }
-    let (_, huge_reach) = extent(&figure(CreatureSize::Huge, Pose::Standing));
-    assert!(
-        huge_reach > 1.524 * 1.2 && huge_reach < 1.524 * 1.5,
-        "a Huge base spans most of 3x3 squares: {huge_reach}"
-    );
 }
 
 #[test]
@@ -56,32 +53,80 @@ fn fallen_figures_lie_low() {
 }
 
 #[test]
-fn a_figure_with_a_picture_keeps_only_its_base_and_ring() {
-    let with_body = figure(CreatureSize::Medium, Pose::Standing);
-    let base_only = Figure {
+fn a_figure_with_a_picture_draws_no_disc_or_body_here() {
+    let pictured = Figure {
         body: false,
-        ..with_body
+        ..figure(CreatureSize::Medium, Pose::Dead)
     };
-    let (mut full, mut bare) = (Vec::new(), Vec::new());
-    add_figure(&mut full, &with_body, 1.524);
-    add_figure(&mut bare, &base_only, 1.524);
-    assert!(!bare.is_empty() && bare.len() < full.len());
-    let highest = bare.iter().map(|vertex| vertex[1]).fold(f32::MIN, f32::max);
+    let mut triangles = Vec::new();
+    add_figure(&mut triangles, &pictured);
+    assert!(triangles.is_empty(), "its ground is its smoke (`bases`)");
+}
+
+/// Where `point` shows on a 1920 by 1080 screen for an eye at `eye` looking along +X with a
+/// 40 degree vertical field of view: a pinhole camera, enough to compare two points' heights.
+fn screen_y(eye: [f32; 3], point: [f32; 3]) -> f32 {
+    let ahead = point[0] - eye[0];
+    let up = point[1] - eye[1];
+    let focal_px = 540.0 / (20.0_f32).to_radians().tan();
+    540.0 - up / ahead * focal_px
+}
+
+#[test]
+fn a_name_plate_points_just_over_its_own_head_not_metres_above_it() {
+    use crate::figures::{label_over_head, label_over_top};
+    // A side view from 8 m away at chest height, as the evaluator's camera saw Kaelen.
+    let eye = [0.0, 1.2, 0.0];
+    let base = [8.0, 0.0, 0.0];
+    // A model's head bone sits at the base of the skull, about 1.33 m up on a 1.8 m figure.
+    let head = [8.0, 1.33, 0.0];
+    let crown = [8.0, 1.8, 0.0];
+    let plate = label_over_head(head, crown[1] - head[1]);
+    let gap_px = screen_y(eye, crown) - screen_y(eye, plate);
     assert!(
-        highest - with_body.base[1] < 0.1,
-        "only the base: {highest}"
+        (0.0..=40.0).contains(&gap_px),
+        "the plate points {gap_px:.0} px over the crown"
     );
-    // The motion blur builds each figure twice, now and on the last frame: the same flags give
-    // the same count wherever it stands.
-    let mut moved = Vec::new();
-    add_figure(
-        &mut moved,
-        &Figure {
-            base: [0.0, 0.0, 0.0],
-            heading: -2.0,
-            ..base_only
-        },
-        1.524,
+    // A sprite's plate points just over its picture's top.
+    let top = [8.0, height_m(CreatureSize::Medium), 0.0];
+    let plate = label_over_top(base, CreatureSize::Medium, Pose::Standing);
+    let gap_px = screen_y(eye, top) - screen_y(eye, plate);
+    assert!(
+        (0.0..=40.0).contains(&gap_px),
+        "the plate points {gap_px:.0} px over the sprite (the old 1.25 m lift was about 230 px)"
     );
-    assert_eq!(moved.len(), bare.len());
+}
+
+#[test]
+fn every_species_stands_inside_its_rules_range_and_sizes_rise() {
+    let heights = heights();
+    let metres_per_foot = 0.3048;
+    for (species, sizes) in &heights.species {
+        for (size, entry) in sizes {
+            let size = CreatureSize::ALL
+                .into_iter()
+                .find(|known| known.key() == size)
+                .unwrap_or_else(|| panic!("{species}: unknown size {size}"));
+            let [low, high] = entry.range_ft.map(|feet| feet * metres_per_foot);
+            assert!(
+                (low..=high).contains(&entry.height_m),
+                "{species} {size:?}: {} m outside {low}-{high} m",
+                entry.height_m
+            );
+            assert_eq!(heights.species_m(species, size), Some(entry.height_m));
+        }
+    }
+    let by_size = CreatureSize::ALL.map(height_m);
+    assert!(
+        by_size.windows(2).all(|pair| pair[0] < pair[1]),
+        "{by_size:?}"
+    );
+    // A picture or stand-in of a size is as tall as a human of that size, so a human hero drawn
+    // as a picture matches one drawn as a model.
+    for size in [CreatureSize::Small, CreatureSize::Medium] {
+        assert_eq!(heights.species_m("human", size), Some(height_m(size)));
+    }
+    // A Large ogre about 2.7-3 m, a Small creature about 1 m.
+    assert!((2.7..=3.0).contains(&height_m(CreatureSize::Large)));
+    assert!((0.9..=1.2).contains(&height_m(CreatureSize::Small)));
 }

@@ -1,5 +1,6 @@
-use df_protocol::common as rpc;
 use prost::Message;
+
+use df_protocol::common as rpc;
 
 #[test]
 fn library_identity_round_trips_without_campaign_mechanics() {

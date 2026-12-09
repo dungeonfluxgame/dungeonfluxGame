@@ -68,7 +68,8 @@ end
 STYLES.flurry_of_blows = function(c) return (c.ctx.attacked and c.adjacent > 0) and 80 or 0 end
 STYLES.stunning_strike = function(c)
     local t = target_of(c)
-    if not t then return 0 end
+    if not t or (t.conditions and t.conditions.stunned) then return 0 end
+    if (t.conditions and t.conditions.concentrating) or t.max >= 60 then return 92 end
     return (caster(t) or t.max >= 30) and 75 or 0
 end
 STYLES["patient_defense:dodge"] = function(c) return c.surrounded and 90 or 0 end
@@ -78,10 +79,11 @@ STYLES["step_of_the_wind:dash_disengage"] = function(c) return (c.adjacent > 0 a
 STYLES.martial_arts = function(c) return (c.ctx.attacked and c.adjacent > 0 and not c.ctx.flurried) and 50 or 0 end
 STYLES.innate_sorcery = function(c) return (c.me.stats.spellcasting and foes_within(c, 60) > 0) and 70 or 0 end
 
--- Paladin: Smite after a critical hit or on a fresh big foe; Lay on Hands on the weakest ally.
+-- Paladin: Smite after a critical hit, on a stunned/paralyzed setup, or on a fresh big foe.
 STYLES.divine_smite = function(c)
     local t = target_of(c)
-    if c.ctx.last_critical then return 95 end
+    if c.ctx.last_critical then return 98 end
+    if t and t.conditions and (t.conditions.stunned or t.conditions.paralyzed) then return 96 end
     -- Slots are for dangerous foes (a big creature still standing well), not for trash.
     return (t and t.max >= 30 and t.hp >= t.max * 0.5 and c.ctx.attacked) and 70 or 0
 end

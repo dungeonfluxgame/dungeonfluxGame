@@ -1,5 +1,6 @@
-use df_protocol::common::PreviewHeroIdentityRequest;
 use prost::Message;
+
+use df_protocol::common::PreviewHeroIdentityRequest;
 
 #[test]
 fn hero_preview_preserves_the_joined_device_binding_at_field_seven() {

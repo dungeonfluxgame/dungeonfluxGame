@@ -44,9 +44,13 @@
           "voice": -1.0
         }
       },
+      "footsteps": {
+        "strength": 0.8
+      },
       "cutaway": {
         "clip_height_m": 2.0,
-        "margin_m": 1.5
+        "margin_m": 1.5,
+        "on": false
       },
       "post": {
         "tilt_shift": {
@@ -72,6 +76,17 @@
           "split_shadows": [0.97, 1.0, 1.04],
           "split_highlights": [1.03, 1.0, 0.97],
           "split_balance": 0.0
+        },
+        "patina": {
+          "enabled": true,
+          "dust": 0.3,
+          "dust_px": 4.0,
+          "rays": 0.0,
+          "sun": [0.3, 0.7, 0.6],
+          "grain": 0.05,
+          "vignette": 0.32,
+          "edge_tint": [0.96, 0.9, 0.82],
+          "pause_vignette": 0.35
         }
       },
       "camera": {
@@ -126,7 +141,7 @@
             0.0,
             0.0
           ],
-          "square_size_m": 1.5,
+          "square_size_m": 1.524,
           "floor_height": "level_floor",
           "hero_edge": "west",
           "enemy_edge": "east"

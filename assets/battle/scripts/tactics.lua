@@ -185,7 +185,14 @@ local function needs_ranged_roll(action, weapon)
     return action.mode == "ranged" or weapon.ranged and not weapon.melee
 end
 
-local HEAL_SPELLS = { healing_word = true, cure_wounds = true }
+local HEAL_SPELLS = {
+    healing_word = true,
+    cure_wounds = true,
+    mass_healing_word = true,
+    mass_cure_wounds = true,
+    heal = true,
+    mass_heal = true,
+}
 
 --- The creature a cast aims at (first of `targets` for darts and rays).
 local function cast_target(action)
@@ -447,6 +454,30 @@ local function score_attack(me, action, world, foes, ctx)
 
     -- A recharging or limited stat-block action that is ready is worth using over a plain attack.
     if action.kind == "monster_action" then score = score + 25 end
+
+    -- Tactical combos: capitalize on allies' setups (paralyzed/stunned/prone/grappled) and
+    -- disrupt enemy concentration spells.
+    local in_melee = not is_ranged(action, weapon) and distance_ft(me, target) <= (weapon.reach or SQUARE_FT)
+    if target.conditions.paralyzed then
+        score = score + (in_melee and 45 or 20)
+    elseif target.conditions.stunned then
+        score = score + 35
+    end
+    if target.conditions.prone and in_melee then
+        score = score + 22
+    end
+    if target.conditions.grappled then
+        local act_id = tostring(action.action or weapon_id(action) or "")
+        if act_id == "bite" or act_id == "swallow" or act_id == "constrict" then
+            score = score + 35
+        elseif in_melee then
+            score = score + 12
+        end
+    end
+    if target.conditions.concentrating and target.side ~= me.side then
+        score = score + 20
+    end
+
     if action.advantage then score = score + 10 end
     if action.disadvantage then score = score - 15 end
     if action.kind == "cast" then

@@ -3,20 +3,16 @@
 -- here; the others of the band (amphibious, tunneler, spider_climb, flyby, ...) stay data only.
 local features = require("rules.features")
 local conditions = require("rules.conditions")
-
--- Bloodied (SRD p. 177): Hit Points at or below half of the maximum.
-local function bloodied(view)
-    return view.health.hp * 2 <= view.health.max
-end
+local state = require("rules.state")
 
 -- Bloodied Frenzy (Berserker p. 263): Advantage on attack rolls and saving throws while Bloodied.
 features.define("bloodied_frenzy", {
     name = "Bloodied Frenzy", page = 263,
     attack_roll = function(ctx, me)
-        if ctx.attacker.id == me.id and bloodied(me) then ctx.advantage[#ctx.advantage + 1] = "bloodied_frenzy" end
+        if ctx.attacker.id == me.id and state.bloodied(me) then ctx.advantage[#ctx.advantage + 1] = "bloodied_frenzy" end
     end,
     save_roll = function(ctx, me)
-        if ctx.saver.id == me.id and bloodied(me) then ctx.advantage[#ctx.advantage + 1] = "bloodied_frenzy" end
+        if ctx.saver.id == me.id and state.bloodied(me) then ctx.advantage[#ctx.advantage + 1] = "bloodied_frenzy" end
     end,
 })
 

@@ -1,10 +1,13 @@
 //! What the page draws: the battle's state read from the ECS world, plus the reload status
 //! (`planning/battle-lua.md`, "The snapshot"). Component and resource values are the JSON the Lua
 //! scripts wrote; their fields are the contract's, owned by the rules and gameplay scripts.
-use crate::grid::{BattleGrid, GridSquare};
-use countersplat_ecs::{Value, World};
-use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
+
+use serde::{Deserialize, Serialize};
+
+use countersplat_ecs::{Value, World};
+
+use crate::grid::{BattleGrid, GridSquare};
 
 /// The ECS component that marks an entity as a combatant.
 const COMBATANT_COMPONENT: &str = "Combatant";
@@ -72,7 +75,7 @@ pub struct FeedEvent {
 }
 
 /// Live reload so far: files reloaded and the newest error still standing, with file and line.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ReloadStatus {
     pub count: u64,
     pub error: Option<String>,
@@ -100,7 +103,7 @@ pub(crate) fn combatants(world: &World) -> Vec<CombatantSnapshot> {
 }
 
 /// The runtime's bounded feed; `battle.feed` mirrors it for scripts that read the feed.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub(crate) struct Feed {
     events: VecDeque<FeedEvent>,
     last_seq: u64,

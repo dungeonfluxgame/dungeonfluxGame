@@ -35,9 +35,9 @@
       "title": "The Church",
       "default": true,
       "grid": {
-        "cols": 18,
-        "rows": 20,
-        "centre_m": [0.3, 17.5]
+        "cols": 16,
+        "rows": 16,
+        "centre_m": [5.0, 9.0]
       },
       "audio": {
         "ambience": "church",
@@ -50,9 +50,13 @@
           "voice": -1.0
         }
       },
+      "footsteps": {
+        "strength": 0.5
+      },
       "cutaway": {
         "clip_height_m": 2.0,
-        "margin_m": 1.5
+        "margin_m": 1.5,
+        "on": false
       },
       "post": {
         "tilt_shift": {
@@ -63,6 +67,17 @@
           "blur_px": 10,
           "angle_deg": 0,
           "saturation": 1.15
+        },
+        "patina": {
+          "enabled": true,
+          "dust": 1.0,
+          "dust_px": 6.0,
+          "rays": 0.55,
+          "sun": [-0.45, 0.8, -0.4],
+          "grain": 0.03,
+          "vignette": 0.22,
+          "edge_tint": [1.0, 0.86, 0.68],
+          "pause_vignette": 0.35
         }
       },
       "camera": {
@@ -117,7 +132,7 @@
             0.0,
             0.0
           ],
-          "square_size_m": 1.5,
+          "square_size_m": 1.524,
           "floor_height": "level_floor",
           "hero_edge": "west",
           "enemy_edge": "east"

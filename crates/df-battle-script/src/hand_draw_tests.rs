@@ -2,9 +2,11 @@
 //! plays a hero, a tick that draws that hero's dice before its phone rolled is undone whole (world,
 //! dice, draws and feed as before it; nothing traced) and the draw waits in
 //! `battle.hand.draw_waiting`; once the phone has rolled, the tick plays and the wait is cleared.
-use crate::{BattleCheckpoint, BattleConfig, BattleRuntime, FlatGrid};
-use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
+
+use serde_json::{Value, json};
+
+use crate::{BattleCheckpoint, BattleConfig, BattleRuntime, FlatGrid};
 
 const SEED: u64 = 7;
 const HAND: &str = "battle.hand";

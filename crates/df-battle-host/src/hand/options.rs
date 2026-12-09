@@ -1,13 +1,14 @@
 //! One offered action of the rules' legal list (`rules.legal_actions`, `rules/actions.lua`) in a
 //! player's words, and where the phone shows it. Fields are the rules'; an option whose kind has no
 //! words of its own is shown by its kind and stays playable.
-use df_battle_hand::wire::OptionGroupKind;
 use serde_json::Value;
+
+use df_battle_hand::wire::OptionGroupKind;
 
 use crate::feed::title_words;
 
 /// Where an option goes on the phone.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Placement {
     /// A move: a square on the map. `drag` is the variant dragging the hero's grapples.
     /// `climb_ft` adds up the rules' `climb_ft` of its path's steps; `fall_ft` is the fall that
@@ -174,21 +175,18 @@ fn cost_words(option: &Value) -> &'static str {
 
 fn weapon_words(option: &Value) -> String {
     text(option, "name")
-        .map(str::to_owned)
-        .or_else(|| {
-            text(option, "attack")
-                .or_else(|| text(option, "weapon"))
-                .map(title_words)
-        })
+        .or_else(|| text(option, "attack"))
+        .or_else(|| text(option, "weapon"))
+        .map(title_words)
         .unwrap_or_else(|| "a weapon".to_owned())
 }
 
 fn attack(option: &Value, name_of: &dyn Fn(&str) -> String) -> Placement {
     let target = text(option, "target").map(name_of).unwrap_or_default();
-    // A ranged attack with a melee weapon (one with a reach) is a throw.
+    // The rules say which ranged attacks are throws (`thrown`).
     let label = if flag(option, "cleave") {
         format!("Cleave into {target} with {}", weapon_words(option))
-    } else if flag(option, "ranged") && number(option, "reach").is_some() {
+    } else if flag(option, "thrown") {
         format!("Throw {} at {target}", weapon_words(option))
     } else {
         format!("{} at {target}", weapon_words(option))

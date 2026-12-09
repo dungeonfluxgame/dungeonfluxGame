@@ -1,15 +1,6 @@
 //! The battle runtime's handle. The Lua VM and the ECS world live on one owner thread (the VM is
 //! not `Send`); each method sends a call there and blocks until it is answered, so an async host
 //! calls them from a blocking task. Between calls the thread reloads saved files.
-use crate::{
-    battle::Battle,
-    checkpoint::BattleCheckpoint,
-    grid::BattleGrid,
-    limits::{COMMAND_QUEUE_CAPACITY, RELOAD_POLL},
-    snapshot::{BattleSnapshot, CONFIG_RESOURCE, PARTY_RESOURCE},
-    trace::{DiceRoll, TickTrace},
-};
-use serde_json::json;
 use std::{
     fmt,
     path::PathBuf,
@@ -17,6 +8,17 @@ use std::{
     sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError},
     thread::JoinHandle,
     time::Instant,
+};
+
+use serde_json::json;
+
+use crate::{
+    battle::Battle,
+    checkpoint::BattleCheckpoint,
+    grid::BattleGrid,
+    limits::{COMMAND_QUEUE_CAPACITY, RELOAD_POLL},
+    snapshot::{BattleSnapshot, CONFIG_RESOURCE, PARTY_RESOURCE},
+    trace::{DiceRoll, TickTrace},
 };
 
 /// What a battle runs on.
@@ -101,6 +103,11 @@ enum Command {
     Resource(String, Reply<Option<serde_json::Value>>),
     SetResource(String, serde_json::Value, Reply<()>),
     ScriptRevision(Reply<String>),
+    Query(
+        String,
+        serde_json::Value,
+        Reply<Result<serde_json::Value, BattleError>>,
+    ),
 }
 
 impl Command {
@@ -116,7 +123,8 @@ impl Command {
             | Command::TracedTick(..)
             | Command::Restore(..)
             | Command::SetResource(..)
-            | Command::ScriptRevision(_) => true,
+            | Command::ScriptRevision(_)
+            | Command::Query(..) => true,
             Command::Snapshot(_) | Command::Checkpoint(_) | Command::Resource(..) => false,
         }
     }
@@ -215,6 +223,18 @@ impl BattleRuntime {
         self.ask(Command::ScriptRevision)
     }
 
+    /// The rules' answer to a question about the battle as it stands (`rules.query(name, args)`
+    /// in `rules/init.lua`, for example `inspect` `{col, row}` or `words` `{name, payload}`).
+    /// It changes nothing; a script error is `BattleError::Script`.
+    pub fn query(
+        &self,
+        name: &str,
+        args: serde_json::Value,
+    ) -> Result<serde_json::Value, BattleError> {
+        let name = name.to_owned();
+        self.ask(|reply| Command::Query(name, args, reply))?
+    }
+
     fn ask<T>(&self, command: impl FnOnce(Reply<T>) -> Command) -> Result<T, BattleError> {
         let commands = self.commands.as_ref().ok_or(BattleError::Stopped)?;
         let (reply, answer) = mpsc::channel();
@@ -301,6 +321,7 @@ fn run_owner(
                 answer(&reply, ());
             }
             Command::ScriptRevision(reply) => answer(&reply, battle.script_revision()),
+            Command::Query(name, args, reply) => answer(&reply, battle.query(&name, &args)),
         }
     }
 }

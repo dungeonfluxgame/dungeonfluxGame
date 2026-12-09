@@ -12,7 +12,7 @@
      the banner, the feed and the name plates scale with the screen; the tool panels (level,
      performance, settings) keep a small px scale and stay at the edges. Every panel draws above
      the name plates. */
-  :root { --bf-edge: clamp(12px, 1.25vw, 26px); }
+  :root { --bf-edge: clamp(12px, 1.25vw, 26px); --tv-safe-x: 5vw; --tv-safe-y: 5vh; }
   html, body { margin: 0; height: 100%; overflow: hidden; }
   body {
     background: radial-gradient(ellipse at 50% 0%, #1c2b52 0%, transparent 60%), var(--ui-ink);
@@ -20,6 +20,22 @@
   }
   #battlefield { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; touch-action: none; }
   .hud, .feed, .perf, .controls, .banner { z-index: 3; }
+
+  /* The DM's spoken line under the banner, clear of the dice tray in the lower third: it fades
+     in, stays for its clip and a beat (--caption-ms, hud.rs set_narration), and fades out. */
+  .narration-caption {
+    position: fixed; z-index: 3; top: calc(var(--bf-edge) + 7.5vw); left: 0; right: 0; margin: 0 auto;
+    width: fit-content; max-width: min(60vw, 1180px); box-sizing: border-box; padding: .55vw 2vw .7vw;
+    text-align: center; pointer-events: none; opacity: 0;
+    font: italic 500 clamp(24px, 2.2vw, 46px)/1.3 var(--bt-text); color: var(--ui-text-strong);
+    text-shadow: 0 2px 6px #000e;
+    /* A solid backing under every word, so the line reads on the brightest scene: #fdfbf8 over
+       .78 of the dark blue over white is 10:1, over black 19:1 (42px at 1920 wide). */
+    background: rgba(6, 11, 22, .78); border-radius: 1.2vw;
+    box-shadow: 0 0 2.4vw 1vw rgba(6, 11, 22, .45);
+  }
+  .narration-caption.shown { animation: narration-caption var(--caption-ms, 4000ms) linear both; }
+  @keyframes narration-caption { 0% { opacity: 0; } 8% { opacity: 1; } 92% { opacity: 1; } 100% { opacity: 0; } }
 
   /* The turn banner: the round, whose turn it is (or who won) and a note, over a soft dark pool.
      Panels stay untransformed: name plates keep clear of them by their offsets (hud.rs). */
@@ -31,6 +47,12 @@
   }
   .banner.heroes { --bf-tone: var(--bt-hero); }
   .banner.enemies { --bf-tone: var(--bt-enemy); }
+  .banner-wave {
+    font: 700 clamp(11px, .82vw, 16px)/1.2 var(--ui-font-sans); color: var(--ui-brass-hi);
+    letter-spacing: .14em; text-transform: uppercase; text-shadow: 0 1px 4px #000e;
+    margin-bottom: .15vw;
+  }
+  .banner-wave:empty { display: none; }
   .banner-round {
     font: italic 400 clamp(14px, 1.05vw, 22px)/1.2 var(--bt-text); color: var(--ui-brass-hi);
     text-shadow: 0 1px 4px #000c;
@@ -125,6 +147,7 @@
     position: fixed; left: var(--bf-edge); bottom: var(--bf-edge); width: min(38vw, 760px); max-height: 38vh;
     overflow: hidden; padding: 12px 18px 14px; display: flex; flex-direction: column; justify-content: flex-end;
     font: clamp(14px, .95vw, 20px)/1.4 var(--bt-text); color: var(--ui-text);
+    -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
   }
   .feed:empty { display: none; }
   .feed-line { padding: 2px 0 2px 12px; position: relative; text-wrap: pretty; }
@@ -140,6 +163,7 @@
   .feed-line.damage { color: #ffaa9f; }
   .feed-line.healed { color: var(--ui-hp-high); }
   .feed-line.spell_cast { color: #cdb4f7; }
+  .feed-line.legendary_action, .feed-line.monster_action { color: #ffcf87; font-weight: 600; }
   .feed-line.death_save, .feed-line.died { color: var(--ui-tone-npc); font-style: italic; }
   .feed-line.opportunity_attack, .feed-line.reaction_offer, .feed-line.readied_attack { color: var(--ui-tone-narrator); }
   .feed-line.condition_added, .feed-line.condition_removed, .feed-line.move, .feed-line.stand,
@@ -205,6 +229,16 @@
   }
   .token-label.down { z-index: 0; min-width: 0; padding: .2em .55em; font-size: clamp(11px, .7vw, 15px); filter: saturate(.35); }
   .token-label.down:not([data-crowded]) { opacity: .7; }
+  /* A figure standing in the camera's way fades, and its plate with it. */
+  .token-label[data-in-the-way]:not([data-crowded]) { opacity: .25; }
+  /* The effect gallery's caption (a tool, shown with the tool panels): what plays now. */
+  .gallery-caption {
+    position: fixed; left: 50%; bottom: var(--tv-safe-y, 5vh); transform: translateX(-50%); z-index: 2;
+    max-width: 70vw; padding: .45em 1em; border-radius: 6px; pointer-events: none;
+    font: 600 clamp(14px, 1vw, 20px)/1.3 var(--bt-text); color: var(--ui-text-strong);
+    background: #0b1226e0; box-shadow: inset 0 0 0 1px #c6a36b66, 0 6px 18px #000b;
+  }
+  body:not(.dev-panels) .gallery-caption { display: none; }
   .token-state { font-style: italic; font-size: .9em; color: var(--ui-muted-warm); }
   .token-top { display: flex; align-items: baseline; gap: .4em; }
   .token-name { font-weight: 700; color: var(--ui-text-strong); }
@@ -287,9 +321,10 @@
   /* The turn order (turn_order_page.rs): a ladder on the right edge, read from the sofa. The
      active combatant leads it, tall and lit in gold; the next two carry a "Next" note; rows glide
      to their places (top, set by the code) and the one whose turn ended fades back in at its new
-     place. Downed rows grey out, dead ones show a skull. */
+     place. Downed rows grey out, dead ones show a skull. Between the name and the initiative a
+     row's states show as small glyph badges, tinted by kind. */
   .ladder {
-    position: fixed; z-index: 3; right: var(--bf-edge); top: 10vh; width: clamp(220px, 15vw, 330px);
+    position: fixed; z-index: 3; right: var(--bf-edge); top: 10vh; width: clamp(248px, 17vw, 350px);
     pointer-events: none; transition: opacity .35s ease-out, translate .35s ease-out;
     /* It shares the right column with the closed look settings below it (7 sections, each about
        1.3 lines and 13px of padding, plus the panel's own padding): it stops above them and the
@@ -297,6 +332,8 @@
     --controls-closed-h: calc(7 * (1.3 * var(--bt-t-tool-small) + 13px) + 12px);
     --ladder-room: calc(100vh - 10vh - var(--bf-edge) - var(--controls-closed-h) - 14px);
     max-height: var(--ladder-room); overflow: hidden;
+    /* Room inside the clip for the portraits' rings and the active glow, so they are never cut. */
+    padding: 12px 0 0 14px; box-sizing: border-box;
     mask-image: linear-gradient(180deg, #000 calc(100% - 4.5vh), transparent);
   }
   .ladder[data-off], .ladder.hidden { opacity: 0; translate: 2vw 0; }
@@ -316,7 +353,7 @@
   .ladder-row {
     --row-tone: var(--bt-hero); --row-fill: var(--bt-hero-fill);
     position: absolute; left: 0; right: 0; box-sizing: border-box; padding: .35vh .5vw .35vh 0;
-    display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: .55vw;
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: .55vw;
     transition: top .45s cubic-bezier(.3, .7, .2, 1), height .45s cubic-bezier(.3, .7, .2, 1), opacity .3s, filter .3s;
   }
   .ladder-row.enemies { --row-tone: var(--bt-enemy); --row-fill: var(--bt-enemy-fill); }
@@ -366,13 +403,51 @@
     color: var(--ui-brass-hi); background: #0b1226cc; box-shadow: inset 0 0 0 1px #c6a36b55;
   }
   .ladder-initiative:empty { display: none; }
+  /* A row's states (turn_order_page.rs show_glyphs): a strip of dark round badges, each a line
+     glyph in its kind's tint (harmful ember, helpful gold, neutral silver), most severe first,
+     then "+N". A glyph pops in and fades out over 200 ms; the strip never changes the row's
+     height. A state without a glyph shows its initial by a dot. */
+  .ladder-glyphs {
+    --glyph-size: clamp(18px, 1.2vw, 30px);
+    display: flex; align-items: center; gap: 2px; height: var(--glyph-size);
+  }
+  .ladder-glyphs:empty { display: none; }
+  .ladder-row.active .ladder-glyphs { --glyph-size: clamp(20px, 1.38vw, 34px); gap: 3px; }
+  .ladder-glyph {
+    --glyph-tone: var(--ui-open);
+    flex: none; position: relative; box-sizing: border-box; width: var(--glyph-size); height: var(--glyph-size);
+    display: grid; place-items: center; border-radius: 50%; color: var(--glyph-tone);
+    background: radial-gradient(circle at 50% 32%, #1d2a50, #070d1c 85%);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--glyph-tone) 50%, transparent), 0 1px 3px #000c;
+  }
+  .ladder-glyph.harmful { --glyph-tone: var(--ui-tone-danger); }
+  .ladder-glyph.helpful { --glyph-tone: var(--ui-tone-hero); }
+  .ladder-glyph svg {
+    width: 68%; height: 68%; overflow: visible; filter: drop-shadow(0 0 2px color-mix(in srgb, var(--glyph-tone) 45%, transparent));
+  }
+  .ladder-glyph path { fill: none; stroke: currentColor; stroke-width: 2.3; stroke-linecap: round; stroke-linejoin: round; }
+  .ladder-glyph.initial { font: 700 calc(var(--glyph-size) * .5)/1 var(--ui-display); }
+  .ladder-glyph.initial::after {
+    content: ""; position: absolute; top: 14%; right: 14%; width: 16%; height: 16%; border-radius: 50%; background: currentColor;
+  }
+  .ladder-glyph.more {
+    --glyph-tone: var(--ui-brass-hi); width: auto; min-width: var(--glyph-size); padding: 0 .3em; border-radius: calc(var(--glyph-size) / 2);
+    font: 700 calc(var(--glyph-size) * .5)/1 var(--ui-font-sans); font-variant-numeric: tabular-nums;
+  }
+  .ladder-glyph.entering { animation: ladder-glyph-in .2s cubic-bezier(.2, .9, .3, 1.3) both; }
+  .ladder-glyph.leaving { position: absolute; top: 0; animation: ladder-glyph-out .2s ease-in both; }
+  @keyframes ladder-glyph-in { from { opacity: 0; scale: .5; } to { opacity: 1; scale: 1; } }
+  @keyframes ladder-glyph-out { from { opacity: 1; scale: 1; } to { opacity: 0; scale: .6; } }
   .ladder-row.next .ladder-note { color: var(--ui-brass-hi); font-style: normal; font-weight: 600; }
   .ladder-row.active::before {
     inset: 0 0 0 1.6vw; box-shadow: inset 0 0 0 2px var(--ui-focus-ring), 0 0 22px rgba(255, 216, 119, .45), 0 4px 14px #000a;
     background: linear-gradient(90deg, color-mix(in srgb, var(--row-tone) 30%, #101a36), #0f1a34f2 70%);
   }
   .ladder-row.active .ladder-portrait { box-shadow: 0 0 0 3px var(--ui-focus-ring), 0 0 0 5px #0b1226, 0 0 20px rgba(255, 216, 119, .6); }
-  .ladder-row.active .ladder-name { font: 700 clamp(18px, 1.45vw, 31px)/1.1 var(--ui-display); }
+  .ladder-row.active .ladder-name {
+    font: 700 clamp(14px, 1.15vw, 24px)/1.12 var(--ui-display);
+    white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  }
   .ladder-row.active .ladder-note { font-size: clamp(13px, .9vw, 19px); color: var(--ui-brass-hi); font-style: normal; }
   .ladder-row.waiting .ladder-note { color: var(--ui-ready); font-weight: 600; animation: ladder-call 1.6s ease-in-out infinite; }
   @keyframes ladder-call { 50% { opacity: .55; } }
@@ -484,55 +559,85 @@
   @keyframes intro-from-left { from { opacity: 0; translate: -4vw 0; } }
   @keyframes intro-from-right { from { opacity: 0; translate: 4vw 0; } }
 
-  /* The initiative throw, until the dice moment throws it: a d20 chip per roll on the lower
-     third, tumbling, settling on its number, then flying into its row of the ladder. */
-  .intro-throw { position: absolute; left: 0; right: 0; bottom: 14vh; display: flex; flex-direction: column; align-items: center; gap: 1.4vw; }
-  .intro-throw-caption { font: 600 clamp(26px, 2.4vw, 52px)/1.1 var(--ui-display); color: var(--ui-brass-hi); text-shadow: 0 2px 8px #000d; animation: intro-rise-plain .5s ease-out both; }
-  @keyframes intro-rise-plain { from { opacity: 0; translate: 0 1vw; } }
-  .intro-tray { display: flex; flex-wrap: wrap; justify-content: center; gap: 1.6vw; max-width: 72vw; }
+  /* The initiative beat's card, in the pause screen's and the ladder's navy and gold, right of
+     the middle and left of the ladder (clear of the dice tray): "Roll for Initiative" over a row
+     per roll, its d20 tumbling until its die lands in the tray, the owner's name and the notes on
+     the roll, the bonus, and the total in gold, which pops as the die lands. The order beat
+     glides the rows into the turn order (`--row`), then each flies into its ladder row. */
+  .intro-board {
+    --row-h: min(6vh, calc(58vh / var(--rows, 8)));
+    position: absolute; top: 13vh; right: calc(var(--bf-edge) + clamp(248px, 17vw, 350px) + 2vw);
+    width: clamp(360px, 30vw, 640px); box-sizing: border-box; padding: 1.3vh 1.2vw 1.1vh; border-radius: .7vw;
+    background: linear-gradient(180deg, #1c2b52f2, #0b1226f7);
+    box-shadow: inset 0 0 0 1px #c6a36b88, inset 0 2px 0 #ffffff1a, 0 1.2vw 3vw #000b;
+    animation: intro-card-in .45s cubic-bezier(.2, .8, .3, 1) both;
+  }
+  @keyframes intro-card-in { from { opacity: 0; translate: 0 -1.5vh; scale: .97; } }
+  .intro-board-head { text-align: center; padding-bottom: 1vh; margin-bottom: .6vh; background: var(--bt-hairline) bottom / 100% 1px no-repeat; }
+  .intro-board-title { font: 600 clamp(22px, 3.8vh, 54px)/1.1 var(--ui-display); color: var(--ui-brass-hi); letter-spacing: .02em; text-shadow: 0 2px 6px #000c, 0 0 24px rgba(255, 200, 110, .3); }
+  .intro-board-head .intro-kicker { margin-top: .4vh; font-size: max(14px, 2vh); animation: intro-fade .4s ease-out both; }
+  @keyframes intro-fade { from { opacity: 0; } }
+  .intro-board-rows { position: relative; height: calc(var(--rows, 8) * var(--row-h)); }
   .intro-chip {
-    --chip-tone: var(--bt-hero); display: flex; flex-direction: column; align-items: center; gap: .4vw;
-    animation: intro-chip-in .45s cubic-bezier(.2, .8, .3, 1) both; animation-delay: calc(var(--chip-index) * 60ms);
-    transition: transform .55s cubic-bezier(.5, 0, .7, .4), opacity .55s ease-in;
+    --chip-tone: var(--bt-hero);
+    position: absolute; left: 0; right: 0; top: calc(var(--row) * var(--row-h)); height: var(--row-h); box-sizing: border-box;
+    display: grid; grid-template-columns: calc(var(--row-h) * .78) minmax(0, 1fr) auto 2.1em;
+    grid-template-areas: "die name bonus total" "die notes bonus total"; align-content: center; align-items: center; column-gap: .8vw;
+    padding-left: .5vw; border-bottom: 1px solid #c6a36b2e; box-shadow: inset 3px 0 0 var(--chip-tone);
+    transform-origin: calc(.5vw + var(--row-h) * .39) 50%;
+    animation: intro-chip-in .4s cubic-bezier(.2, .8, .3, 1) both; animation-delay: calc(var(--chip-index) * 50ms + .15s);
+    transition: top .6s cubic-bezier(.45, 0, .2, 1), transform .55s cubic-bezier(.5, 0, .7, .4), opacity .55s ease-in, background .3s;
   }
   .intro-chip.enemies { --chip-tone: var(--bt-enemy); }
+  @keyframes intro-chip-in { from { opacity: 0; translate: 2vw 0; } }
   .intro-die {
-    width: 6vw; height: 6.6vw; display: grid; place-items: center;
+    grid-area: die; width: calc(var(--row-h) * .78); height: calc(var(--row-h) * .78); display: grid; place-items: center;
     clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%);
-    font: 700 clamp(26px, 2.5vw, 54px)/1 var(--ui-display); font-variant-numeric: tabular-nums; color: var(--ui-text-strong);
+    font: 700 calc(var(--row-h) * .36)/1 var(--ui-display); font-variant-numeric: tabular-nums; color: var(--ui-text-strong);
     background: linear-gradient(160deg, color-mix(in srgb, var(--chip-tone) 70%, #fff) 0%, var(--chip-tone) 30%, color-mix(in srgb, var(--chip-tone) 45%, #070d1a) 100%);
     text-shadow: 0 2px 4px #000c; animation: intro-tumble .14s linear infinite;
   }
-  .intro-chip.settled .intro-die, .intro-chip.natural-20 .intro-die, .intro-chip.natural-1 .intro-die { animation: intro-settle .35s cubic-bezier(.3, 1.8, .5, 1); }
+  .intro-chip:is(.settled, .natural-20, .natural-1) .intro-die { animation: intro-settle .35s cubic-bezier(.3, 1.8, .5, 1); }
   .intro-chip.natural-20 .intro-die { background: var(--ui-gold-fill); color: var(--ui-gold-ink); text-shadow: none; }
+  .intro-chip.natural-20 { background: linear-gradient(90deg, #ebb55440, #ebb55410 70%, transparent); }
   .intro-chip.natural-1 .intro-die { filter: grayscale(.85) brightness(.8); }
   @keyframes intro-tumble { 50% { rotate: 14deg; scale: .94; } }
   @keyframes intro-settle { from { scale: 1.35; } to { scale: 1; } }
-  .intro-chip-name { font: 600 clamp(14px, 1.05vw, 23px)/1.1 var(--bt-text); color: var(--ui-text-strong); text-shadow: 0 1px 4px #000c; white-space: nowrap; }
+  .intro-chip-name {
+    grid-area: name; align-self: end; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    font: 700 max(15px, min(2.6vh, calc(var(--row-h) * .42)))/1.1 var(--ui-display); color: var(--ui-text-strong); text-shadow: 0 1px 4px #000c;
+  }
+  .intro-chip:not(:has(.intro-chip-notes)) .intro-chip-name { align-self: center; grid-row: 1 / 3; }
+  .intro-chip-notes {
+    grid-area: notes; align-self: start; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    font: italic 400 max(12px, min(1.7vh, calc(var(--row-h) * .28)))/1.2 var(--bt-text); color: var(--ui-muted-warm); opacity: 0; transition: opacity .3s;
+  }
+  .intro-chip.natural-20 .intro-chip-notes { color: var(--ui-brass-hi); font-style: normal; font-weight: 600; }
+  .intro-chip-bonus {
+    grid-area: bonus; font: 600 max(14px, min(2.4vh, calc(var(--row-h) * .4)))/1 var(--ui-font-sans); font-variant-numeric: tabular-nums;
+    color: var(--ui-muted-warm); white-space: nowrap; opacity: 0; transition: opacity .3s;
+  }
   .intro-chip-total {
-    font: 700 clamp(14px, 1.05vw, 23px)/1.1 var(--ui-font-sans); font-variant-numeric: tabular-nums; color: var(--ui-brass-hi);
-    opacity: 0; transition: opacity .3s;
+    grid-area: total; justify-self: end; font: 800 max(18px, min(3.4vh, calc(var(--row-h) * .58)))/1 var(--ui-display); font-variant-numeric: tabular-nums;
+    color: #ffd877; text-shadow: 0 2px 4px #000c, 0 0 14px rgba(255, 184, 76, .55); white-space: nowrap; opacity: 0;
   }
-  .intro-chip.totalled .intro-chip-total { opacity: 1; }
+  .intro-chip:is(.settled, .natural-20, .natural-1) :is(.intro-chip-bonus, .intro-chip-notes) { opacity: 1; }
+  .intro-chip:is(.settled, .natural-20, .natural-1) .intro-chip-total { opacity: 1; animation: intro-total-pop .5s cubic-bezier(.3, 1.6, .5, 1) both; }
+  @keyframes intro-total-pop { from { scale: 1.8; opacity: 0; text-shadow: 0 0 30px rgba(255, 210, 120, .95); } 40% { opacity: 1; } }
   .intro-chip.flown { transform: translate(var(--fly-x), var(--fly-y)) scale(.25); opacity: 0; }
-  /* A thrown die's total, flying from where the tray's die came to rest into its ladder row. */
-  .intro-token {
-    position: fixed; translate: -50% -50%; display: grid; place-items: center; width: 3.4vw; height: 3.4vw; border-radius: 50%;
-    font: 700 clamp(16px, 1.4vw, 30px)/1 var(--ui-display); font-variant-numeric: tabular-nums; color: var(--ui-text-strong);
-    background: radial-gradient(circle at 40% 35%, color-mix(in srgb, var(--chip-tone, var(--bt-hero)) 70%, #fff), color-mix(in srgb, var(--chip-tone, var(--bt-hero)) 45%, #070d1a));
-    box-shadow: 0 0 0 2px #e8c987, 0 .4vw 1vw #000b; transition: transform .7s cubic-bezier(.5, 0, .5, 1), opacity .7s ease-in;
-  }
-  .intro-token.enemies { --chip-tone: var(--bt-enemy); }
-  .intro-token.flown { transform: translate(var(--fly-x), var(--fly-y)) scale(.6); opacity: .15; }
-  @keyframes intro-chip-in { from { opacity: 0; translate: 0 3vw; rotate: -25deg; } }
+  /* The card goes as its rows fly into the ladder. */
+  .intro-board:has(.intro-chip.flown) { opacity: 0; transition: opacity .45s .25s; }
 
-  /* The one tap the browser needs before it plays sound (audio_mixer.rs), bottom centre, gone once
-     the sound runs. */
+  /* The one press the browser may need before it plays sound (audio_mixer.rs): a quiet note in
+     the bottom right corner of the TV-safe area, only while the browser holds the sound back, and
+     never again once it plays. Any key or tap starts it. */
   .sound-gate {
-    position: fixed; left: 50%; bottom: var(--bf-edge); translate: -50% 0; z-index: 4;
-    min-height: 2.6em; padding: 0 1.4em; font: 600 clamp(14px, 1vw, 20px)/1 var(--ui-display); letter-spacing: .04em;
+    position: fixed; right: var(--tv-safe-x); bottom: var(--tv-safe-y); z-index: 4;
+    min-height: 0; padding: .45em 1em; border-radius: 999px; opacity: .78;
+    font: italic 400 clamp(13px, .8vw, 17px)/1.2 var(--bt-text); letter-spacing: 0; color: var(--ui-muted-warm);
+    background: #070d1acc; box-shadow: inset 0 0 0 1px #c6a36b44;
   }
-  .sound-gate::before { content: "\266A"; margin-right: .5em; }
+  .sound-gate::before { content: "\266A"; margin-right: .5em; color: var(--ui-brass-hi); font-style: normal; }
   .sound-gate[hidden] { display: none; }
   /* The sound mixer (audio_meter.rs, the settings panel's "Sound" section): a strip a bus (name,
      fader, level, mute, solo) over its readout, then the meters, waveform and spectrum. */
@@ -550,6 +655,167 @@
   .message-title { font: 600 clamp(20px, 1.6vw, 32px)/1.2 var(--ui-display); color: var(--ui-brass-hi); }
   .message-title::after { content: ""; display: block; height: 1px; margin: 14px auto 0; width: 70%; background: var(--bt-hairline); }
   .message-text { margin: 14px 0 0; font: clamp(15px, 1.05vw, 21px)/1.5 var(--bt-text); color: var(--ui-text); }
+  /* The pause screen (pause_page.rs): the hourglass stopped over the table. One loud thing, the
+     gold-leaf "Paused"; the rest is quiet glass and brass. The party stands in arched portraits on
+     one plinth (the opening's arch, smaller), the foes still standing as the turn order's round
+     medallions, the keys as key caps. --pause-level (0 to 1) fades it; while a dice moment shows
+     the screen rises and leaves the tray clear, under the tray's own words (z-index 4). */
+  .pause-screen {
+    position: fixed; inset: 0; z-index: 3; pointer-events: none;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2.2vh;
+    padding: 6vh 6vw; box-sizing: border-box; opacity: var(--pause-level, 0);
+    background: radial-gradient(ellipse 70% 62% at 50% 46%, #09131d8c, #09131de0 100%);
+    font-family: var(--bt-text); color: var(--ui-text);
+  }
+  .pause-screen[hidden] { display: none; }
+  /* Paused, the screen dims everything but the dice tray: the panels sink under it (still
+     usable, the screen takes no clicks), and what floats over the table (the plates, banner,
+     caption, floating numbers and turn sweep) hides until the battle resumes. */
+  body.battle-paused :is(.hud, .feed, .perf, .controls, .ladder, .intro) { z-index: 2; }
+  body.battle-paused :is(.token-label, .banner, .narration-caption, .bf-floaters, .turn-sweep) { visibility: hidden; }
+  body.battle-paused *:not(.pause-screen, .pause-screen *) { animation-play-state: paused; }
+  .pause-head { display: flex; flex-direction: column; align-items: center; text-align: center; gap: .6vh; }
+  .pause-head::before {
+    content: "\29D7"; display: block; width: 22vw; margin-bottom: .4vh; font: 400 clamp(22px, 1.7vw, 38px)/1 var(--bt-text);
+    color: var(--ui-brass-hi); text-shadow: 0 0 1.2vw #e8b86699;
+    background: linear-gradient(90deg, transparent, #c6a36b 30%, transparent 46%, transparent 54%, #c6a36b 70%, transparent) center / 100% 1px no-repeat;
+  }
+  .pause-title {
+    margin: 0; font: 700 clamp(64px, 7vw, 150px)/.95 var(--ui-display); letter-spacing: .06em;
+    background: var(--ui-gold-fill); -webkit-background-clip: text; background-clip: text; color: transparent;
+    filter: drop-shadow(0 .3vw .9vw #000d) drop-shadow(0 0 2.4vw #e8b86655);
+  }
+  .pause-place { margin: 0; font: italic clamp(22px, 1.65vw, 36px)/1.25 var(--bt-text); color: var(--ui-muted-warm); text-shadow: 0 2px 6px #000c; }
+  .pause-turn { margin: 0; font: 600 clamp(22px, 1.55vw, 34px)/1.25 var(--bt-text); color: var(--ui-brass-hi); text-shadow: 0 2px 6px #000c; }
+  .pause-turn:empty { display: none; }
+  .pause-party {
+    display: flex; justify-content: center; gap: 1.6vw; max-width: 84vw; box-sizing: border-box; margin-top: 4.2vw;
+    padding: 0 2vw 1.4vw; border-radius: .7vw;
+    background: linear-gradient(180deg, #1c2b52e6, #0b1226f2);
+    box-shadow: inset 0 0 0 1px #c6a36b66, inset 0 2px 0 #ffffff1a, 0 1.2vw 3vw #000b;
+  }
+  /* Each hero takes an even share of the panel, at most 10.5vw, so a party of six fits it down
+     to an 800 px wide screen; its bar and chips never run past the panel's edge. */
+  .pause-hero {
+    display: flex; flex-direction: column; align-items: center; flex: 0 1 10.5vw; min-width: 0; text-align: center;
+    overflow-wrap: anywhere;
+  }
+  .pause-portrait {
+    width: 6.4vw; height: 8vw; margin-top: -4.2vw; margin-bottom: .7vw; border-radius: 3.2vw 3.2vw .4vw .4vw; position: relative; overflow: hidden;
+    background-image: var(--art, none), radial-gradient(ellipse at 50% 40%, color-mix(in srgb, var(--bt-hero) 35%, #16213f), #0a1022 75%);
+    background-size: 150% auto, cover; background-position: 50% 12%, center; background-repeat: no-repeat;
+    box-shadow: 0 0 0 .16vw #e8c987, 0 0 0 .36vw #0b1226, 0 .8vw 1.6vw #000b;
+  }
+  .pause-portrait[data-silhouette]::after {
+    content: attr(data-mark); position: absolute; inset: 0; display: grid; place-items: center;
+    font: 700 2.2vw/1 var(--ui-display); color: #e8c987; text-shadow: 0 0 .5em #000;
+  }
+  .pause-hero.down .pause-portrait { filter: saturate(.25) brightness(.75); }
+  .pause-hero.dead .pause-portrait { filter: grayscale(1) brightness(.5); }
+  .pause-hero.dead .pause-portrait::before {
+    content: "\2620"; position: absolute; inset: 0; z-index: 1; display: grid; place-items: center;
+    font-size: 3vw; color: var(--ui-ivory, #f2e8d5); background: #0008;
+  }
+  .pause-name { font: 700 clamp(20px, 1.45vw, 31px)/1.1 var(--ui-display); color: var(--ui-text-strong); }
+  .pause-kind { margin-top: .15vw; font: italic clamp(17px, 1.1vw, 24px)/1.2 var(--bt-text); color: var(--ui-muted-cool); }
+  .pause-health { display: flex; flex-direction: column; align-items: stretch; gap: .3vw; width: 100%; margin-top: .6vw; }
+  .pause-hp { font: 600 clamp(17px, 1.1vw, 24px)/1.1 var(--ui-font-sans); font-variant-numeric: tabular-nums; color: var(--ui-text); }
+  .pause-bar { height: .42vw; min-height: 6px; border-radius: 99px; background: #000a; box-shadow: inset 0 0 0 1px #c6a36b40; overflow: hidden; }
+  .pause-fill { height: 100%; border-radius: 99px; }
+  .pause-fill.healthy { background: var(--ui-hp-high); }
+  .pause-fill.wounded { background: var(--ui-warn); }
+  .pause-fill.critical { background: var(--ui-danger); }
+  .pause-chips { display: flex; flex-wrap: wrap; justify-content: center; gap: .35vw; margin-top: .6vw; }
+  /* A chip breaks only between its words, never inside one ("unconscious"). */
+  .pause-chip {
+    overflow-wrap: normal; word-break: keep-all; hyphens: none; max-width: 100%;
+    padding: .15em .6em; border-radius: 99px; font: 600 clamp(15px, .95vw, 21px)/1.2 var(--ui-font-sans);
+    color: var(--ui-text-strong); background: #0b1226d9; box-shadow: inset 0 0 0 1px #c6a36b80;
+  }
+  .pause-hero.dead .pause-chip:first-child, .pause-hero.down .pause-chip:first-child { color: var(--ui-danger); box-shadow: inset 0 0 0 1px #f05a5c99; }
+  .pause-foes { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: .8vw 1.6vw; max-width: 84vw; }
+  .pause-foes-lead { font: italic clamp(18px, 1.2vw, 26px)/1.2 var(--bt-text); color: var(--bt-enemy); text-shadow: 0 2px 6px #000c; }
+  .pause-foe { display: flex; align-items: center; gap: .6vw; }
+  .pause-medal {
+    width: 3.2vw; height: 3.2vw; min-width: 44px; min-height: 44px; border-radius: 50%;
+    background-image: var(--art, none), radial-gradient(circle at 50% 35%, #3a2230, #0b1226);
+    background-size: 210% auto, cover; background-position: 50% 6%, center; background-repeat: no-repeat;
+    box-shadow: 0 0 0 2px var(--bt-enemy), 0 0 0 4px #0b1226, 0 3px 8px #000a;
+  }
+  /* A figure with no art of its own stands in as the turn order shows it: the silhouette's shape
+     in a deep side-coloured shadow under a slow sheen, the kind's initial in brass. */
+  .pause-portrait[data-silhouette], .pause-medal[data-silhouette] {
+    --stand-tone: var(--bt-hero); --stand-deep: #0f1c3a; position: relative; overflow: hidden;
+    background-image: radial-gradient(ellipse at 50% 40%, color-mix(in srgb, var(--stand-tone) 28%, #121c38), #0a1022 78%);
+  }
+  .pause-medal[data-silhouette] { --stand-tone: var(--bt-enemy); --stand-deep: #2a0f0f; }
+  .pause-hero:not(.dead) .pause-portrait[data-silhouette]::before, .pause-medal[data-silhouette]::before {
+    content: ""; position: absolute; inset: 0;
+    -webkit-mask: var(--art) 50% 92% / auto 88% no-repeat; mask: var(--art) 50% 92% / auto 88% no-repeat;
+    background: linear-gradient(115deg, var(--stand-deep) 30%, color-mix(in srgb, var(--stand-tone) 70%, var(--stand-deep)) 50%, var(--stand-deep) 70%) 0 0 / 300% 100%;
+    animation: stand-in-sheen 5s linear infinite;
+  }
+  .pause-medal[data-silhouette]::after {
+    content: attr(data-mark); position: absolute; inset: 0; display: grid; place-items: center;
+    font: 700 clamp(15px, 1.2vw, 26px)/1 var(--ui-display); color: #e8c987; text-shadow: 0 0 .5em #000, 0 0 .3em var(--stand-tone);
+  }
+  .pause-portrait[data-silhouette]::after { z-index: 1; text-shadow: 0 0 .5em #000, 0 0 .3em var(--stand-tone); }
+  .pause-foe-text { display: flex; flex-direction: column; min-width: 7vw; }
+  .pause-foe-name { font: 600 clamp(17px, 1.1vw, 24px)/1.15 var(--ui-display); color: var(--ui-text-strong); text-shadow: 0 2px 6px #000c; }
+  .pause-foe .pause-health { margin-top: .2vw; }
+  .pause-foe .pause-hp { font-size: clamp(14px, .9vw, 20px); color: var(--ui-muted-warm); }
+  .pause-keys { display: flex; flex-wrap: wrap; justify-content: center; gap: .6vw 1.8vw; margin-top: 1vh; font-size: clamp(16px, 1vw, 22px); }
+  .pause-keys .key-row { display: flex; align-items: center; gap: .5em; }
+  .pause-keys .key-caps { display: flex; gap: 3px; }
+  .pause-keys .key-does { font: clamp(16px, 1vw, 22px)/1.2 var(--bt-text); color: var(--ui-muted-warm); }
+  @media (max-width: 1100px) {
+    .pause-party { gap: 1vw; padding: 0 1.4vw 1.4vw; }
+    .pause-name { font-size: clamp(14px, 1.9vw, 20px); }
+    .pause-kind, .pause-hp { font-size: clamp(12px, 1.5vw, 17px); }
+    .pause-chip { font-size: 12px; padding: .15em .45em; }
+  }
+  /* A dice moment keeps its tray and its outcome in sight: the screen rises, tightens and lets
+     the lower third through. */
+  body.dice-moment .pause-screen {
+    justify-content: flex-start; gap: 1.2vh; padding-top: 3vh;
+    -webkit-mask: linear-gradient(180deg, #000 52%, transparent 64%); mask: linear-gradient(180deg, #000 52%, transparent 64%);
+  }
+  body.dice-moment .pause-title { font-size: clamp(44px, 4.6vw, 100px); }
+  body.dice-moment .pause-party { margin-top: 3.6vw; }
+  body.dice-moment .pause-foes, body.dice-moment .pause-keys { display: none; }
+
+  /* The TV presentation (the default): the room watches the map and the figures, so the tool
+     panels (level and keys, feed, look settings, performance) stay off the screen until the dev
+     toggle (backquote or F2, or ?dev=1) puts body.dev-panels on. What stays keeps inside the
+     TV-safe margin: the banner and the DM's line top centre, the slim turn order on the right,
+     the dice in the lower left corner, the name plates small on their figures. */
+  body:not(.dev-panels) :is(.hud, .feed, .controls, .perf) { display: none; }
+  body:not(.dev-panels) .banner { top: var(--tv-safe-y); max-width: min(40vw, 720px); padding: .2vw 3vw .6vw; }
+  body:not(.dev-panels) .banner-round { font-size: clamp(12px, .78vw, 17px); }
+  body:not(.dev-panels) .banner-main { font-size: clamp(20px, 1.55vw, 34px); letter-spacing: .03em; }
+  body:not(.dev-panels) .banner-rule { width: min(14vw, 260px); margin: .35vw auto .1vw; }
+  body:not(.dev-panels) .banner-note { font-size: clamp(12px, .8vw, 17px); }
+  body:not(.dev-panels) .turn-sweep { top: var(--tv-safe-y); height: 4.4vw; width: min(40vw, 720px); }
+  body:not(.dev-panels) .narration-caption {
+    top: calc(var(--tv-safe-y) + 4.6vw); max-width: min(56vw, 1080px); font-size: clamp(22px, 1.85vw, 40px);
+  }
+  body:not(.dev-panels) .ladder {
+    right: var(--tv-safe-x); top: calc(var(--tv-safe-y) + 2vh); width: clamp(228px, 15vw, 290px);
+    --ladder-room: calc(100vh - 2 * var(--tv-safe-y) - 2vh);
+  }
+  body:not(.dev-panels) .ladder-row.active .ladder-portrait { height: 76%; }
+  /* The dice sit in the lower left, so the turn order keeps its full height through a moment. */
+  body.dice-moment:not(.dev-panels) .ladder:not([data-off]):not(.hidden) { max-height: var(--ladder-room); }
+  body:not(.dev-panels) .ladder-initiative { display: none; }
+  body:not(.dev-panels) .ladder-row { grid-template-columns: auto minmax(0, 1fr) auto; }
+  body:not(.dev-panels) .ladder-row::before { inset: .3vh 0 .3vh 1vw; }
+  body:not(.dev-panels) .ladder-row.active::before { inset: 0 0 0 1.2vw; }
+  body:not(.dev-panels) .ladder-name { font-size: clamp(12px, .82vw, 18px); }
+  body:not(.dev-panels) .ladder-row.active .ladder-name { font-size: clamp(13px, .98vw, 21px); }
+  body:not(.dev-panels) .token-label { min-width: 5.5em; max-width: 12em; font-size: clamp(11px, .7vw, 15px); padding: .24em .55em .32em; }
+  body:not(.dev-panels) .token-label.active { font-size: clamp(12px, .78vw, 17px); }
+  body:not(.dev-panels) :is(.token-kind, .token-hp) { display: none; }
+  body:not(.dev-panels) .token-bar { height: 3px; margin-top: .22em; }
 </style>
 </head>
 <body>

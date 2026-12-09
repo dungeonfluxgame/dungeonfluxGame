@@ -1,0 +1,28 @@
+{
+  "source": "Figure heights in metres. Species: SRD 5.2.1 Character Origins (each species' Size line gives its height range in feet); a figure stands at a typical height inside that range. Sizes: a creature of that size with no species of its own (a Medium humanoid, a Large ogre about 2.8 m, a Huge giant, a Small goblin about 1.1 m, as tall as a Small human). planning/battle-models.md, \"Scale\".",
+  "sizes": {
+    "tiny": 0.6,
+    "small": 1.1,
+    "medium": 1.75,
+    "large": 2.8,
+    "huge": 4.5,
+    "gargantuan": 6.0
+  },
+  "species": {
+    "dragonborn": { "medium": { "height_m": 1.85, "range_ft": [5, 7] } },
+    "dwarf": { "medium": { "height_m": 1.4, "range_ft": [4, 5] } },
+    "elf": { "medium": { "height_m": 1.7, "range_ft": [5, 6] } },
+    "gnome": { "small": { "height_m": 1.0, "range_ft": [3, 4] } },
+    "goliath": { "medium": { "height_m": 2.3, "range_ft": [7, 8] } },
+    "halfling": { "small": { "height_m": 0.9, "range_ft": [2, 3] } },
+    "human": {
+      "medium": { "height_m": 1.75, "range_ft": [4, 7] },
+      "small": { "height_m": 1.1, "range_ft": [2, 4] }
+    },
+    "orc": { "medium": { "height_m": 1.95, "range_ft": [6, 7] } },
+    "tiefling": {
+      "medium": { "height_m": 1.75, "range_ft": [4, 7] },
+      "small": { "height_m": 1.1, "range_ft": [3, 4] }
+    }
+  }
+}

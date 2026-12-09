@@ -1,4 +1,5 @@
-use crate::status::{Bearer, PictureLook, Status, add_beacon, add_shadow, add_status};
+use crate::sprites::FEET_LIFT_M;
+use crate::status::{Bearer, BodyLook, PictureLook, Status, add_shadow, add_status, body_slots};
 use crate::vfx_shapes::Mask;
 
 const BEARER: Bearer = Bearer {
@@ -84,21 +85,22 @@ fn looks_change_the_picture_and_combine() {
 }
 
 #[test]
-fn every_figure_has_a_shadow_and_the_active_one_a_beacon_with_light_rising() {
+fn every_figure_has_one_soft_shadow_on_the_floor_and_no_ring() {
     let mut out = Vec::new();
     add_shadow(&mut out, 0, &BEARER);
+    // One flat quad: a soft pool the shader fades to nothing at its edge, no ring or beacon.
     assert_eq!(masks(&out), vec![Mask::Shadow as u32]);
-    let mut beacon = Vec::new();
-    add_beacon(&mut beacon, 3, &BEARER);
-    assert_eq!(
-        masks(&beacon),
-        vec![Mask::Beacon as u32, Mask::Uplight as u32]
+    assert!(
+        out.iter()
+            .all(|vertex| (vertex[1] - BEARER.base[1] - FEET_LIFT_M).abs() < 1e-5),
+        "at the feet's lift"
     );
-    let widest = beacon
+    let widest = out
         .iter()
         .map(|vertex| (vertex[0] - BEARER.base[0]).abs())
         .fold(0.0, f32::max);
-    assert!(widest > BEARER.radius_m, "the beacon rings the base");
+    assert!(widest <= BEARER.radius_m * 0.6 + 1e-4, "{widest}");
+    assert!(widest >= BEARER.radius_m * 0.5, "{widest}");
 }
 
 #[test]
@@ -117,4 +119,42 @@ fn bloodied_and_bleeding_are_drawn_in_the_blood_family() {
             "{key}"
         );
     }
+}
+
+#[test]
+fn a_modelled_figure_wears_its_conditions_on_its_body_in_their_family_colour() {
+    let text = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/battle/vfx/manifest.json"),
+    )
+    .expect("vfx manifest");
+    let manifest: crate::vfx::VfxManifest =
+        serde_json::from_str(&text).expect("the vfx manifest parses");
+    for (condition, look) in [
+        ("bleeding", BodyLook::Blood),
+        ("bloodied", BodyLook::Blood),
+        ("poisoned", BodyLook::Veins),
+        ("burning", BodyLook::Embers),
+        ("frozen", BodyLook::Frost),
+        ("invisible", BodyLook::Shimmer),
+        ("blessed", BodyLook::Shimmer),
+    ] {
+        assert_eq!(
+            manifest.body_looks.get(condition),
+            Some(&look),
+            "{condition}"
+        );
+        assert!(
+            manifest.conditions.contains_key(condition),
+            "{condition} has a family colour"
+        );
+    }
+    let conditions = ["poisoned".to_owned(), "hunters_mark".to_owned()];
+    let slots = body_slots(&conditions, &manifest.body_looks, |condition| {
+        assert_eq!(condition, "poisoned");
+        [0.2, 0.9, 0.1]
+    });
+    assert_eq!(slots[BodyLook::Veins.index()], [0.2, 0.9, 0.1, 1.0]);
+    let worn = slots.iter().filter(|slot| slot[3] > 0.0).count();
+    assert_eq!(worn, 1, "a condition with no body look wears none");
 }

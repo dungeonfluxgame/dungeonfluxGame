@@ -39,6 +39,18 @@ function M.copy(value)
     return out
 end
 
+--- Whether two values are equal, tables compared field by field.
+function M.same(a, b)
+    if type(a) ~= "table" or type(b) ~= "table" then return a == b end
+    for key, item in pairs(a) do
+        if not M.same(item, b[key]) then return false end
+    end
+    for key in pairs(b) do
+        if a[key] == nil then return false end
+    end
+    return true
+end
+
 function M.contains(list, wanted)
     for _, item in ipairs(list or {}) do
         if item == wanted then return true end

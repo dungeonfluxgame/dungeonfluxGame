@@ -331,6 +331,28 @@ for _, id in ipairs({ "longbow", "heavy_crossbow" }) do
     end)
 end
 
+---------------------------------------------------------------- the attack's kind in the feed
+
+H.test("attack_roll names a ranged, thrown or heavy weapon from its data, for the battlefield", function()
+    start({ archer("archer", 1, 1) }, { { id = "foe", kind = "bandit", col = 3, row = 1 } })
+    H.patch("foe", "stats", { ac = 10 })
+    H.rig({ { 15 }, { 2 } })
+    local longbow = shoot("archer", "foe", "longbow")
+    t.eq({ longbow.ranged, longbow.thrown, longbow.heavy }, { true, false, true }, "longbow: Heavy, Two-Handed")
+    H.rig({ { 15 }, { 2 } })
+    local javelin = shoot("archer", "foe", "javelin")
+    t.eq({ javelin.ranged, javelin.thrown, javelin.heavy }, { true, true, false }, "javelin: Thrown")
+    start({ archer("archer", 2, 1) }, { { id = "foe", kind = "bandit", col = 3, row = 1 } })
+    H.patch("foe", "stats", { ac = 10 })
+    H.rig({ { 15 }, { 2 } })
+    local ctx = H.ctx()
+    local dagger = attack.weapon_attack(ctx, H.view("archer"), H.view("foe"),
+        stats.attack(H.view("archer").stats, "dagger"), { mode = "melee" })
+    t.eq({ dagger.ranged, dagger.thrown, dagger.heavy }, { false, false, false }, "a dagger in hand")
+    local emitted = H.named(ctx.events, "attack_roll")[1]
+    t.eq({ emitted.ranged, emitted.thrown, emitted.heavy }, { false, false, false }, "the event carries them")
+end)
+
 ---------------------------------------------------------------- thrown melee weapons
 
 H.test("a thrown finesse weapon (dart) uses DEX for attack and damage (p. 89)", function()

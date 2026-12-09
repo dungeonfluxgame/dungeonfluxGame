@@ -4,11 +4,14 @@
 //! ladder and the first turn announced. Space or Escape skips it, and the settings panel's
 //! "Play the opening" (`?intro=0`) turns it off; either way the host is told, so the battle goes
 //! on at once. Each beat is reported to the host's effect log as it starts, for its `BATTLE intro`
-//! lines. The dice tray (`dice_stage`) throws the initiative dice at the throw beat: the opening
-//! holds the tray's initiative moment until then, and a token flies from each kept die to its row
-//! of the ladder. When the battle sends no thrown initiative roll, each roll is a d20 chip that
-//! tumbles, settles on the server's number and flies into its row instead.
-use std::collections::BTreeMap;
+//! lines. The initiative beat shows a "Roll for Initiative" card, a row per roll with the d20, its
+//! owner's name and the notes on the roll, the bonus and the total in gold: the dice tray
+//! (`dice_stage`) throws the dice (the opening holds the tray's initiative moment until then) and
+//! each row settles as its die comes to rest; without a thrown roll each row's d20 tumbles and
+//! settles on the server's number. The order beat sorts the rows into the turn order, with the
+//! note on what changed it, and flies each into its row of the ladder, which fills then. Its
+//! moments are logged as `feel:initiative` (`card`, `throw`, `settle`, `sort`, `handoff`).
+use std::collections::{BTreeMap, BTreeSet};
 
 use wasm_bindgen_futures::spawn_local;
 use web_sys::{Document, HtmlElement};
@@ -19,30 +22,34 @@ use crate::director::{Director, Focus};
 use crate::fetch;
 use crate::hud::{element, text_child};
 use crate::intro::{
-    Beat, BeatAt, INTRO_END_PART, INTRO_RECIPE, INTRO_SKIP_PART, INTRO_START_PART, IntroCard,
-    OpeningView, beat_at, hold_ms, plan,
+    Beat, BeatAt, INTRO_END_PART, INTRO_RECIPE, INTRO_SKIP_PART, INTRO_START_PART, InitiativeThrow,
+    IntroCard, OpeningView, beat_at, hold_ms, plan,
 };
 use crate::sprites::SpriteManifest;
-use crate::turn_order_page::{
-    TurnOrderPanel, add_class, page_centre, paint_portrait, restart_class,
-};
+use crate::turn_order_page::{TurnOrderPanel, add_class, page_centre, paint_portrait};
 use crate::wire::{BattleView, Side, VfxLogEntry, VfxLogReport, VfxPhase, vfx_log_address};
 
-/// The throw's chips tumble for this share of the throw, then settle one after another, this far
-/// apart; the totals show at the next share, the ladder assembles at the one after and the chips
-/// fly into it at the last.
+/// The throw's dice tumble for this share of the throw, then settle one after another, this far
+/// apart, when the tray does not throw them; when it does, each settles as its die comes to rest
+/// in the tray, and by this share at the latest.
 const TUMBLE_SHARE: f64 = 0.42;
-const SETTLE_STAGGER_SHARE: f64 = 0.05;
-const TOTAL_SHARE: f64 = 0.62;
-const ASSEMBLE_SHARE: f64 = 0.74;
-const FLY_SHARE: f64 = 0.8;
-/// A tumbling chip shows a new face this often, in milliseconds.
+const SETTLE_STAGGER_SHARE: f64 = 0.04;
+const TRAY_SETTLE_SHARE: f64 = 0.85;
+/// The results sort into the turn order at the order beat's start and fly into the ladder at
+/// this share of it.
+const HANDOFF_SHARE: f64 = 0.5;
+/// A tumbling die shows a new face this often, in milliseconds.
 const TUMBLE_FACE_MS: f64 = 70.0;
+/// The effect log's recipe for the initiative beat's moments (`feel:initiative`).
+const INITIATIVE_FEEL: &str = "feel:initiative";
 
-/// One initiative chip of the throw.
+/// One result row of the initiative board: a roll, or the one roll of a group of alike foes.
 struct Chip {
     ids: Vec<String>,
     kept: u8,
+    total: i64,
+    /// Its row in the turn order, from 0.
+    place: usize,
     root: HtmlElement,
     face: HtmlElement,
     settled: bool,
@@ -57,15 +64,20 @@ struct Playing {
     /// The beat on screen, by index into `beats`.
     shown: Option<usize>,
     chips: Vec<Chip>,
-    totals_shown: bool,
-    assembled: bool,
-    flown: bool,
+    /// The board sorted into the turn order, and handed off to the ladder.
+    sorted: bool,
+    handed_off: bool,
     /// The thrown initiative roll's sequence number, when the tray throws it.
     tray_seq: Option<u64>,
     /// The tray's initiative moment is let go (at the throw, or when the opening ends).
     released: bool,
-    /// Where each roller's kept die came to rest in the tray, in CSS pixels.
-    landed: BTreeMap<String, [f32; 2]>,
+    /// The opening has called for initiative (its throw beat, or a later one for a page that
+    /// came in after it): the music's battle-start stinger sounds then (`before_call`).
+    called: bool,
+    /// The rollers whose kept die came to rest in the tray.
+    landed: BTreeSet<String>,
+    /// The `feel:initiative` lines not sent yet.
+    feel: Vec<VfxLogEntry>,
 }
 
 /// The opening's player.
@@ -123,6 +135,12 @@ impl IntroPlayer {
 
     pub fn is_playing(&self) -> bool {
         self.playing.is_some()
+    }
+
+    /// Whether an opening plays and has not called for initiative yet: the music's battle-start
+    /// stinger waits for the call (`BattleAudio::hold_battle_start`).
+    pub fn before_call(&self) -> bool {
+        self.playing.as_ref().is_some_and(|playing| !playing.called)
     }
 
     /// Takes `battle`'s opening, read at `now_ms`: a new one starts (where a page already playing
@@ -183,12 +201,13 @@ impl IntroPlayer {
             zero_ms: now_ms - f64::from(played_ms),
             shown: None,
             chips: Vec::new(),
-            totals_shown: false,
-            assembled: false,
-            flown: false,
+            sorted: false,
+            handed_off: false,
             tray_seq: thrown,
             released: false,
-            landed: BTreeMap::new(),
+            called: false,
+            landed: BTreeSet::new(),
+            feel: Vec::new(),
         });
         dice.hold_kind(RollKind::Initiative);
         if let Some(body) = self.document.body() {
@@ -198,7 +217,8 @@ impl IntroPlayer {
     }
 
     /// Plays the opening's frame at `now_ms`: a new beat replaces the last one and moves the
-    /// camera; the throw's dice settle and fly into the ladder.
+    /// camera; the throw's results settle as their dice land, sort into the turn order and fly
+    /// into the ladder.
     pub fn frame(
         &mut self,
         now_ms: f64,
@@ -221,7 +241,7 @@ impl IntroPlayer {
                 .iter()
                 .any(|roll| roll.id == roller && u32::from(roll.kept) == die.value);
             if Some(die.seq) == playing.tray_seq && kept {
-                playing.landed.insert(roller, die.at_css);
+                playing.landed.insert(roller);
             }
         }
         let elapsed_ms = now_ms - playing.zero_ms;
@@ -233,14 +253,17 @@ impl IntroPlayer {
         };
         let index = playing.beats.iter().position(|at| *at == beat);
         if index != playing.shown {
-            self.show_beat(beat, now_ms, director, ladder, dice);
+            self.show_beat(beat, now_ms, director, dice);
             if let Some(playing) = &mut self.playing {
                 playing.shown = index;
             }
         }
-        if beat.beat == Beat::Throw {
-            self.throw_frame(progress, elapsed_ms, ladder);
+        match beat.beat {
+            Beat::Throw => self.throw_frame(progress, elapsed_ms, now_ms),
+            Beat::Order => self.order_frame(progress, now_ms, ladder),
+            _ => {}
         }
+        self.send_feel();
     }
 
     /// Ends the opening now (Space, Escape or the setting) and tells the host.
@@ -268,15 +291,17 @@ impl IntroPlayer {
         ladder: &TurnOrderPanel,
         dice: &mut DiceStage,
     ) {
+        self.send_feel();
         if self.playing.take().is_some_and(|playing| !playing.released) {
-            dice.release_kind(RollKind::Initiative, now_ms);
+            // Ended before its throw: the throw's moment has passed with it.
+            dice.drop_kind(RollKind::Initiative, now_ms);
         }
         self.root.set_text_content(None);
         if let Some(body) = self.document.body() {
             let _ = body.toggle_attribute_with_force("data-intro", false);
         }
         ladder.set_assembling(false);
-        director.hold(Focus::Follow, now_ms);
+        director.hold(Focus::Follow, "intro", now_ms);
     }
 
     /// Puts `beat` on screen and points the camera.
@@ -285,7 +310,6 @@ impl IntroPlayer {
         beat: BeatAt,
         now_ms: f64,
         director: &mut Director,
-        ladder: &TurnOrderPanel,
         dice: &mut DiceStage,
     ) {
         let Some(playing) = &mut self.playing else {
@@ -293,6 +317,9 @@ impl IntroPlayer {
         };
         let opening = playing.opening.clone();
         let tray = playing.tray_seq.is_some();
+        let calls =
+            !playing.called && matches!(beat.beat, Beat::Throw | Beat::Order | Beat::Announce);
+        playing.called |= calls;
         if beat.beat == Beat::Throw && !playing.released {
             playing.released = true;
             dice.release_kind(RollKind::Initiative, now_ms);
@@ -303,7 +330,18 @@ impl IntroPlayer {
             now_ms,
             f64::from(beat.duration_ms),
         );
-        self.root.set_text_content(None);
+        if calls {
+            // The music's battle-start stinger sounds with the call (`before_call`).
+            self.feel(
+                &format!("call/stinger:battle_start/beat:{}", beat.beat.key()),
+                now_ms,
+                0.0,
+            );
+        }
+        // The order beat sorts the throw's board in place.
+        if beat.beat != Beat::Order {
+            self.root.set_text_content(None);
+        }
         let focus = match beat.beat {
             Beat::Card(index) => opening
                 .cards
@@ -314,7 +352,7 @@ impl IntroPlayer {
             Beat::Title | Beat::Versus | Beat::Throw | Beat::Order => Some(Focus::Battle),
         };
         if let Some(focus) = focus {
-            director.hold(focus, now_ms);
+            director.hold(focus, "intro", now_ms);
         }
         let shown = match beat.beat {
             Beat::Title => self.title(),
@@ -323,13 +361,27 @@ impl IntroPlayer {
                 .get(index)
                 .and_then(|card| self.card(card, beat.duration_ms)),
             Beat::Versus => self.versus(&opening.cards),
-            // The tray throws the dice and names the roll itself.
-            Beat::Throw if tray => Some(()),
-            Beat::Throw => self.throw(&opening),
-            Beat::Order => {
-                ladder.set_assembling(false);
-                Some(())
+            Beat::Throw => {
+                self.feel("card", now_ms, f64::from(beat.duration_ms));
+                let thrown = format!(
+                    "throw/rolls:{}/tray:{}",
+                    opening.rolls.len(),
+                    if tray { "yes" } else { "no" }
+                );
+                self.feel(&thrown, now_ms, f64::from(beat.duration_ms));
+                self.throw(&opening)
             }
+            // A page that came in after the throw still sorts the results (settled at once).
+            Beat::Order
+                if self
+                    .playing
+                    .as_ref()
+                    .is_some_and(|playing| playing.chips.is_empty()) =>
+            {
+                self.root.set_text_content(None);
+                self.throw(&opening)
+            }
+            Beat::Order => Some(()),
             Beat::Announce => self.announce(&opening),
         };
         if shown.is_none() {
@@ -440,25 +492,43 @@ impl IntroPlayer {
         Some(())
     }
 
+    /// The initiative beat's card: "Roll for Initiative" over a row per roll (one per group of
+    /// alike foes sharing theirs), in the order the cards came, each a tumbling d20, its owner's
+    /// name and the notes on the roll, the bonus and the total.
     fn throw(&mut self, opening: &OpeningView) -> Option<()> {
         let document = self.document.clone();
-        let root = element(&document, "div", "intro-throw")?;
+        let card = element(&document, "div", "intro-board")?;
+        let head = element(&document, "div", "intro-board-head")?;
         text_child(
             &document,
-            &root,
+            &head,
             "div",
-            "intro-throw-caption",
-            "Roll for initiative",
+            "intro-board-title",
+            "Roll for Initiative",
         )?;
-        let tray = element(&document, "div", "intro-tray")?;
+        card.append_child(&head).ok()?;
+        let board = element(&document, "div", "intro-board-rows")?;
         let names: BTreeMap<&str, &IntroCard> = opening
             .cards
             .iter()
             .flat_map(|card| card.members.iter().map(move |id| (id.as_str(), card)))
             .collect();
+        // The rows come in the order the cards were shown; the order beat sorts them.
+        let card_order: Vec<&str> = opening
+            .cards
+            .iter()
+            .flat_map(|card| card.members.iter().map(String::as_str))
+            .collect();
+        let mut thrown: Vec<&InitiativeThrow> = opening.rolls.iter().collect();
+        thrown.sort_by_key(|roll| {
+            card_order
+                .iter()
+                .position(|id| *id == roll.id)
+                .unwrap_or(usize::MAX)
+        });
         let mut chips: Vec<Chip> = Vec::new();
-        for roll in &opening.rolls {
-            // Alike foes share their group's roll: one chip for the group.
+        for roll in thrown {
+            // Alike foes share their group's roll: one row for the group.
             if let Some(chip) = chips.iter_mut().find(|chip| {
                 roll.shared && names.get(chip.ids[0].as_str()) == names.get(roll.id.as_str())
             }) {
@@ -467,78 +537,156 @@ impl IntroPlayer {
             }
             let card = names.get(roll.id.as_str());
             let side = card.map_or("neutral", |card| card.side.key());
-            let chip = element(&document, "div", &format!("intro-chip {side}"))?;
-            let _ = chip
+            let row = element(&document, "div", &format!("intro-chip {side}"))?;
+            let _ = row
                 .style()
                 .set_property("--chip-index", &chips.len().to_string());
-            let face = text_child(&document, &chip, "div", "intro-die", "")?;
+            let _ = row.style().set_property("--row", &chips.len().to_string());
+            let face = text_child(&document, &row, "div", "intro-die", "")?;
             let label = card.map_or_else(|| roll.id.clone(), |card| card.title.clone());
-            text_child(&document, &chip, "div", "intro-chip-name", &label)?;
+            text_child(&document, &row, "div", "intro-chip-name", &label)?;
             let sign = if roll.bonus < 0 { "\u{2212}" } else { "+" };
             text_child(
                 &document,
-                &chip,
+                &row,
+                "div",
+                "intro-chip-bonus",
+                &format!("{sign}{}", roll.bonus.abs()),
+            )?;
+            text_child(
+                &document,
+                &row,
                 "div",
                 "intro-chip-total",
-                &format!("{}{sign}{} = {}", roll.kept, roll.bonus.abs(), roll.total),
+                &roll.total.to_string(),
             )?;
-            tray.append_child(&chip).ok()?;
+            let mut notes = Vec::new();
+            match roll.kept {
+                20 => notes.push("Natural 20!".to_owned()),
+                1 => notes.push("Natural 1".to_owned()),
+                _ => {}
+            }
+            notes.extend(roll.notes.iter().cloned());
+            if !notes.is_empty() {
+                text_child(
+                    &document,
+                    &row,
+                    "div",
+                    "intro-chip-notes",
+                    &notes.join(". "),
+                )?;
+            }
+            board.append_child(&row).ok()?;
             chips.push(Chip {
                 ids: vec![roll.id.clone()],
                 kept: roll.kept,
-                root: chip,
+                total: roll.total,
+                place: 0,
+                root: row,
                 face,
                 settled: false,
             });
         }
-        root.append_child(&tray).ok()?;
-        self.root.append_child(&root).ok()?;
+        // Each row's place in the turn order: the rolls are in it.
+        let mut places: Vec<usize> = (0..chips.len()).collect();
+        places.sort_by_key(|index| {
+            opening
+                .rolls
+                .iter()
+                .position(|roll| roll.id == chips[*index].ids[0])
+                .unwrap_or(usize::MAX)
+        });
+        for (place, index) in places.into_iter().enumerate() {
+            chips[index].place = place;
+        }
+        for chip in &mut chips {
+            if chip.ids.len() > 1 {
+                let count = format!(" \u{00d7}{}", chip.ids.len());
+                if let Some(name) = chip.root.query_selector(".intro-chip-name").ok().flatten() {
+                    let _ = name.append_with_str_1(&count);
+                }
+            }
+        }
+        let _ = card
+            .style()
+            .set_property("--rows", &chips.len().max(1).to_string());
+        card.append_child(&board).ok()?;
+        self.root.append_child(&card).ok()?;
         if let Some(playing) = &mut self.playing {
             playing.chips = chips;
         }
         Some(())
     }
 
-    /// The throw `progress` of the way through, `elapsed_ms` into the opening.
-    fn throw_frame(&mut self, progress: f64, elapsed_ms: f64, ladder: &TurnOrderPanel) {
+    /// The throw `progress` of the way through, `elapsed_ms` into the opening, at `now_ms`: the
+    /// dice tumble, and each settles as its die comes to rest in the tray (or after the others,
+    /// one by one, when the tray does not throw them).
+    fn throw_frame(&mut self, progress: f64, elapsed_ms: f64, now_ms: f64) {
         let Some(playing) = &mut self.playing else {
             return;
         };
         let tick = (elapsed_ms / TUMBLE_FACE_MS).floor() as u64;
+        let tray = playing.tray_seq.is_some();
+        let mut settled_now = Vec::new();
         for (index, chip) in playing.chips.iter_mut().enumerate() {
             if chip.settled {
                 continue;
             }
-            if progress >= TUMBLE_SHARE + SETTLE_STAGGER_SHARE * index as f64 {
-                chip.settled = true;
-                chip.face.set_text_content(Some(&chip.kept.to_string()));
-                add_class(
-                    &chip.root,
-                    if chip.kept == 20 {
-                        "natural-20"
-                    } else if chip.kept == 1 {
-                        "natural-1"
-                    } else {
-                        "settled"
-                    },
-                );
+            let due = if tray {
+                chip.ids.iter().any(|id| playing.landed.contains(id))
+                    || progress >= TRAY_SETTLE_SHARE
+            } else {
+                progress >= TUMBLE_SHARE + SETTLE_STAGGER_SHARE * index as f64
+            };
+            if due {
+                settle(chip);
+                settled_now.push(format!(
+                    "settle/who:{}/kept:{}/total:{}",
+                    chip.ids[0], chip.kept, chip.total
+                ));
                 continue;
             }
             let face = tumble_face(&chip.ids[0], tick);
             chip.face.set_text_content(Some(&face.to_string()));
         }
-        if progress >= TOTAL_SHARE && !playing.totals_shown {
-            playing.totals_shown = true;
-            playing.chips.iter().for_each(|chip| {
-                add_class(&chip.root, "totalled");
-            });
+        for part in settled_now {
+            self.feel(&part, now_ms, 0.0);
         }
-        if progress >= ASSEMBLE_SHARE && !playing.assembled {
-            playing.assembled = true;
+    }
+
+    /// The order beat `progress` of the way through, at `now_ms`: the rows glide into the turn
+    /// order with the note on what changed it while the ladder fills in, then fly into it.
+    fn order_frame(&mut self, progress: f64, now_ms: f64, ladder: &TurnOrderPanel) {
+        let Some(playing) = &mut self.playing else {
+            return;
+        };
+        let mut lines: Vec<String> = Vec::new();
+        if !playing.sorted {
+            playing.sorted = true;
+            // The order is known: the ladder fills in while the rows sort.
             ladder.set_assembling(false);
+            for chip in &mut playing.chips {
+                settle(chip);
+                let _ = chip
+                    .root
+                    .style()
+                    .set_property("--row", &chip.place.to_string());
+            }
+            if let Some(note) = &playing.opening.order_note
+                && let Some(call) = self.root.query_selector(".intro-board-head").ok().flatten()
+            {
+                let _ = text_child(&self.document, &call, "div", "intro-kicker", note);
+            }
+            let order: Vec<&str> = playing
+                .opening
+                .rolls
+                .iter()
+                .map(|roll| roll.id.as_str())
+                .collect();
+            lines.push(format!("sort/order:{}", order.join(",")));
         }
-        if progress >= FLY_SHARE && !playing.flown {
-            playing.flown = true;
+        if progress >= HANDOFF_SHARE && !playing.handed_off {
+            playing.handed_off = true;
             for chip in &playing.chips {
                 let Some([to_x, to_y]) = ladder.slot_point(&chip.ids[0]) else {
                     continue;
@@ -549,38 +697,43 @@ impl IntroPlayer {
                 let _ = style.set_property("--fly-y", &format!("{:.0}px", to_y - from_y));
                 add_class(&chip.root, "flown");
             }
-            for roll in &playing.opening.rolls {
-                let (Some(&[from_x, from_y]), Some([to_x, to_y])) =
-                    (playing.landed.get(&roll.id), ladder.slot_point(&roll.id))
-                else {
-                    continue;
-                };
-                let side = playing
-                    .opening
-                    .cards
-                    .iter()
-                    .find(|card| card.members.contains(&roll.id))
-                    .map_or("neutral", |card| card.side.key());
-                let base = format!("intro-token {side}");
-                let Some(token) = text_child(
-                    &self.document,
-                    &self.root,
-                    "div",
-                    &base,
-                    &roll.total.to_string(),
-                ) else {
-                    continue;
-                };
-                let style = token.style();
-                let _ = style.set_property("left", &format!("{from_x:.0}px"));
-                let _ = style.set_property("top", &format!("{from_y:.0}px"));
-                let _ =
-                    style.set_property("--fly-x", &format!("{:.0}px", to_x - f64::from(from_x)));
-                let _ =
-                    style.set_property("--fly-y", &format!("{:.0}px", to_y - f64::from(from_y)));
-                restart_class(&token, &base, "flown");
-            }
+            lines.push(format!("handoff/rows:{}", playing.chips.len()));
         }
+        for part in lines {
+            self.feel(&part, now_ms, 0.0);
+        }
+    }
+
+    /// Notes a `feel:initiative` line, `part` at `at_ms` lasting `duration_ms`, sent with the
+    /// frame's others.
+    fn feel(&mut self, part: &str, at_ms: f64, duration_ms: f64) {
+        let Some(playing) = &mut self.playing else {
+            return;
+        };
+        playing.feel.push(VfxLogEntry {
+            seq: playing.opening.number,
+            recipe: INITIATIVE_FEEL.to_owned(),
+            part: part.to_owned(),
+            phase: VfxPhase::Start,
+            at_ms,
+            duration_ms,
+            hit: None,
+            play_ms: None,
+        });
+    }
+
+    /// Sends the `feel:initiative` lines noted to the host's effect log.
+    fn send_feel(&mut self) {
+        let Some(playing) = &mut self.playing else {
+            return;
+        };
+        if playing.feel.is_empty() {
+            return;
+        }
+        let report = VfxLogReport {
+            entries: std::mem::take(&mut playing.feel),
+        };
+        self.post(&report);
     }
 
     fn announce(&self, opening: &OpeningView) -> Option<()> {
@@ -619,9 +772,15 @@ impl IntroPlayer {
                 at_ms,
                 duration_ms,
                 hit: None,
+                play_ms: None,
             }],
         };
-        let Ok(body) = serde_json::to_string(&report) else {
+        self.post(&report);
+    }
+
+    /// Posts `report` to the host's effect log at once.
+    fn post(&self, report: &VfxLogReport) {
+        let Ok(body) = serde_json::to_string(report) else {
             return;
         };
         let address = vfx_log_address(&self.level);
@@ -630,6 +789,23 @@ impl IntroPlayer {
             let _ = fetch::post_text(&address, &body).await;
         });
     }
+}
+
+/// Shows `chip`'s die settled on its number, a natural 20 or 1 marked.
+fn settle(chip: &mut Chip) {
+    if chip.settled {
+        return;
+    }
+    chip.settled = true;
+    chip.face.set_text_content(Some(&chip.kept.to_string()));
+    add_class(
+        &chip.root,
+        match chip.kept {
+            20 => "natural-20",
+            1 => "natural-1",
+            _ => "settled",
+        },
+    );
 }
 
 /// A tumbling chip's face at `tick` (1 to 20), different for each chip.

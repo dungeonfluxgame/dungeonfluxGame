@@ -18,6 +18,8 @@ pub const DO_HEROES: &str = "heroes";
 pub const DO_SQUARE: &str = "square";
 /// Rolls the dice asked for; `data-stamp` is the ask's stamp.
 pub const DO_ROLL: &str = "roll";
+/// Advances an active gauntlet to its next wave after a hero victory.
+pub const DO_NEXT_WAVE: &str = "next-wave";
 
 /// How many feed lines show while another creature acts.
 const FEED_SHOWN: usize = 6;
@@ -63,7 +65,11 @@ fn patch_node(parent: &Node, current: &Node, next: &Node) -> Result<(), JsValue>
                 .filter_map(|name| name.as_string())
                 .collect()
         };
+        let is_details = old.tag_name().eq_ignore_ascii_case("details");
         for name in names(old) {
+            if is_details && name == "open" {
+                continue;
+            }
             if !new.has_attribute(&name) {
                 old.remove_attribute(&name)?;
             }
@@ -276,22 +282,64 @@ fn economy(document: &Document, economy: &Economy) -> Result<Element, JsValue> {
     Ok(row)
 }
 
-/// Spell slots as pips per level, and limited feature uses.
+/// Spell slots as pips per level, and limited feature uses. Full casters (5+ slot levels) fold
+/// their slots into a 1-line summary drawer so the sticky header stays compact.
 fn reserves(document: &Document, sheet: &HeroSheet) -> Result<Element, JsValue> {
     let list = element(document, "div", "bh-reserves")?;
-    for slot in &sheet.slots {
-        let entry = element(document, "div", "bh-reserve")?;
+    if sheet.slots.len() > 4 {
+        let drawer = element(document, "details", "bh-slots-drawer")?;
+        let summary = element(document, "summary", "bh-slots-summary")?;
         add(
-            &entry,
-            &text(
+            &summary,
+            &text(document, "span", "bh-slots-label", "Slots")?,
+        )?;
+        let chips = element(document, "span", "bh-slots-chips")?;
+        for slot in &sheet.slots {
+            let chip = text(
                 document,
                 "span",
-                "bh-reserve-name",
-                &format!("Level {} slots", slot.level),
-            )?,
-        )?;
-        add(&entry, &pips(document, slot.left, slot.maximum)?)?;
-        add(&list, &entry)?;
+                "bh-slot-chip",
+                &format!("L{}:{}", slot.level, slot.left),
+            )?;
+            if slot.left == 0 {
+                chip.set_attribute("data-empty", "true")?;
+            }
+            add(&chips, &chip)?;
+        }
+        add(&summary, &chips)?;
+        add(&drawer, &summary)?;
+        let expanded = element(document, "div", "bh-slots-expanded")?;
+        for slot in &sheet.slots {
+            let entry = element(document, "div", "bh-reserve")?;
+            add(
+                &entry,
+                &text(
+                    document,
+                    "span",
+                    "bh-reserve-name",
+                    &format!("Level {} slots", slot.level),
+                )?,
+            )?;
+            add(&entry, &pips(document, slot.left, slot.maximum)?)?;
+            add(&expanded, &entry)?;
+        }
+        add(&drawer, &expanded)?;
+        add(&list, &drawer)?;
+    } else {
+        for slot in &sheet.slots {
+            let entry = element(document, "div", "bh-reserve")?;
+            add(
+                &entry,
+                &text(
+                    document,
+                    "span",
+                    "bh-reserve-name",
+                    &format!("Level {} slots", slot.level),
+                )?,
+            )?;
+            add(&entry, &pips(document, slot.left, slot.maximum)?)?;
+            add(&list, &entry)?;
+        }
     }
     for feature in &sheet.uses {
         let entry = element(document, "div", "bh-reserve")?;
@@ -411,6 +459,35 @@ pub fn body(
             _ => "The battle is over.",
         };
         add(&body, &banner(document, words, "bh-banner bh-banner-end")?)?;
+        if let Some(next) = &view.next_wave {
+            let advance = button(
+                document,
+                "bh-btn bh-btn-primary bh-btn-big bh-btn-next-wave",
+                DO_NEXT_WAVE,
+            )?;
+            add(
+                &advance,
+                &text(
+                    document,
+                    "span",
+                    "bh-next-wave-title",
+                    &format!("Continue to {}", next.wave_title),
+                )?,
+            )?;
+            add(
+                &advance,
+                &text(
+                    document,
+                    "span",
+                    "bh-next-wave-sub",
+                    &format!(
+                        "Wave {} of {} · Boss: {}",
+                        next.wave_number, next.total_waves, next.boss_name
+                    ),
+                )?,
+            )?;
+            add(&body, &advance)?;
+        }
         if !sheet.controlled {
             // A claim made now holds for the next battle (a restart keeps claims).
             let claim = button(document, "bh-btn bh-btn-primary bh-btn-big", DO_CLAIM)?;
@@ -636,6 +713,9 @@ fn offer_section(
         add(&heading, &text(document, "p", "bh-banner-note", prompt)?)?;
     }
     add(&section, &heading)?;
+    if offer.kind == OfferKind::Turn {
+        add(&section, &jump_bar(document, offer)?)?;
+    }
     add(&section, &feed(document, view, FEED_SHOWN_ON_TURN)?)?;
     if let Some(map) = &offer.map {
         add(&section, &map_section(document, map, selected)?)?;
@@ -650,11 +730,63 @@ fn offer_section(
     }
     if let Some(option) = end_turn {
         let end = button(document, "bh-btn bh-btn-end bh-btn-big", DO_ACT)?;
+        end.set_id("bh-sec-end");
         end.set_attribute("data-option", &option.id.to_string())?;
         end.set_text_content(Some(&option.label));
         add(&section, &end)?;
     }
     Ok(section)
+}
+
+fn group_id(kind: OptionGroupKind) -> &'static str {
+    match kind {
+        OptionGroupKind::Reaction => "bh-sec-reaction",
+        OptionGroupKind::Attack => "bh-sec-attack",
+        OptionGroupKind::Cast => "bh-sec-cast",
+        OptionGroupKind::Action => "bh-sec-action",
+        OptionGroupKind::BonusAction => "bh-sec-bonus",
+        OptionGroupKind::Feature => "bh-sec-feature",
+        OptionGroupKind::Turn => "bh-sec-end",
+    }
+}
+
+fn jump_label(kind: OptionGroupKind) -> &'static str {
+    match kind {
+        OptionGroupKind::Reaction => "Answer",
+        OptionGroupKind::Attack => "Attack",
+        OptionGroupKind::Cast => "Spells",
+        OptionGroupKind::Action => "Actions",
+        OptionGroupKind::BonusAction => "Bonus",
+        OptionGroupKind::Feature => "Features",
+        OptionGroupKind::Turn => "End",
+    }
+}
+
+/// Quick-jump strip on the hero's turn so one tap reaches Map, Attack, Spells, Bonus, or End.
+fn jump_bar(document: &Document, offer: &Offer) -> Result<Element, JsValue> {
+    let nav = element(document, "nav", "bh-jump-bar")?;
+    nav.set_attribute("aria-label", "Jump to actions")?;
+    if offer.map.is_some() {
+        let link = text(document, "a", "bh-jump", "Move")?;
+        link.set_attribute("href", "#bh-sec-map")?;
+        add(&nav, &link)?;
+    }
+    let mut has_end = false;
+    for group in &offer.groups {
+        if group.kind == OptionGroupKind::Turn {
+            has_end = !group.options.is_empty();
+            continue;
+        }
+        let link = text(document, "a", "bh-jump", jump_label(group.kind))?;
+        link.set_attribute("href", &format!("#{}", group_id(group.kind)))?;
+        add(&nav, &link)?;
+    }
+    if has_end {
+        let link = text(document, "a", "bh-jump bh-jump-end", "End")?;
+        link.set_attribute("href", "#bh-sec-end")?;
+        add(&nav, &link)?;
+    }
+    Ok(nav)
 }
 
 fn group_title(kind: OptionGroupKind) -> &'static str {
@@ -669,18 +801,127 @@ fn group_title(kind: OptionGroupKind) -> &'static str {
     }
 }
 
+fn split_target(label: &str) -> Option<(&str, &str)> {
+    label
+        .rsplit_once(" on ")
+        .or_else(|| label.rsplit_once(" at "))
+        .filter(|(action, target)| !action.is_empty() && !target.is_empty())
+}
+
 fn option_group(document: &Document, group: &OptionGroup) -> Result<Element, JsValue> {
     let section = element(document, "section", "bh-group")?;
+    section.set_id(group_id(group.kind));
     add(
         &section,
         &text(document, "h2", "bh-group-name", group_title(group.kind))?,
     )?;
     let list = element(document, "div", "bh-options")?;
-    for option in &group.options {
-        add(&list, &option_button(document, option)?)?;
+    let mut index = 0;
+    while index < group.options.len() {
+        let current = &group.options[index];
+        if let Some((prefix, _)) = split_target(&current.label) {
+            let mut end = index + 1;
+            while end < group.options.len()
+                && split_target(&group.options[end].label).is_some_and(|(p, _)| p == prefix)
+            {
+                end += 1;
+            }
+            if end - index >= 2 {
+                add(
+                    &list,
+                    &option_bundle(document, prefix, &group.options[index..end])?,
+                )?;
+                index = end;
+                continue;
+            }
+        }
+        add(&list, &option_button(document, current)?)?;
+        index += 1;
     }
     add(&section, &list)?;
     Ok(section)
+}
+
+fn option_bundle(
+    document: &Document,
+    title: &str,
+    options: &[HandOption],
+) -> Result<Element, JsValue> {
+    let bundle = element(document, "details", "bh-bundle")?;
+    let summary = element(document, "summary", "bh-option bh-bundle-head")?;
+    let top = element(document, "span", "bh-bundle-top")?;
+    add(&top, &text(document, "span", "bh-option-label", title)?)?;
+    add(
+        &top,
+        &text(
+            document,
+            "span",
+            "bh-bundle-count",
+            &format!("{} targets", options.len()),
+        )?,
+    )?;
+    add(&summary, &top)?;
+    // Show shared cost tags (spell slot / Bonus Action / charge) on the summary card.
+    if let Some(detail) = options.first().and_then(|o| o.detail.as_deref()) {
+        let cost_parts: Vec<&str> = detail
+            .split(", ")
+            .map(str::trim)
+            .filter(|part| detail_tone(part) == "cost")
+            .collect();
+        if !cost_parts.is_empty() {
+            let tags = element(document, "span", "bh-option-tags")?;
+            for part in cost_parts {
+                let tag = text(document, "span", "bh-tag", part)?;
+                tag.set_attribute("data-tone", "cost")?;
+                add(&tags, &tag)?;
+            }
+            add(&summary, &tags)?;
+        }
+    }
+    add(&bundle, &summary)?;
+    let targets = element(document, "div", "bh-bundle-targets")?;
+    for option in options {
+        let target_name = split_target(&option.label)
+            .map(|(_, target)| target)
+            .unwrap_or(option.label.as_str());
+        let btn = button(document, "bh-target-btn", DO_ACT)?;
+        btn.set_attribute("data-option", &option.id.to_string())?;
+        add(
+            &btn,
+            &text(document, "span", "bh-target-name", target_name)?,
+        )?;
+        if let Some(detail) = &option.detail {
+            let parts: Vec<&str> = detail
+                .split(", ")
+                .map(str::trim)
+                .filter(|part| !part.is_empty() && detail_tone(part) != "cost")
+                .collect();
+            if !parts.is_empty() {
+                let tags = element(document, "span", "bh-option-tags")?;
+                for part in parts {
+                    let tag = text(document, "span", "bh-tag", part)?;
+                    tag.set_attribute("data-tone", detail_tone(part))?;
+                    add(&tags, &tag)?;
+                }
+                add(&btn, &tags)?;
+            }
+        }
+        add(&targets, &btn)?;
+    }
+    add(&bundle, &targets)?;
+    Ok(bundle)
+}
+
+fn detail_tone(part: &str) -> &'static str {
+    if part.eq_ignore_ascii_case("advantage") {
+        "good"
+    } else if part.eq_ignore_ascii_case("disadvantage") {
+        "bad"
+    } else if part.contains("slot") || part.contains("charge") || part.contains("Bonus Action") {
+        "cost"
+    } else {
+        "info"
+    }
 }
 
 fn option_button(document: &Document, option: &HandOption) -> Result<Element, JsValue> {
@@ -691,10 +932,17 @@ fn option_button(document: &Document, option: &HandOption) -> Result<Element, Js
         &text(document, "span", "bh-option-label", &option.label)?,
     )?;
     if let Some(detail) = &option.detail {
-        add(
-            &button,
-            &text(document, "span", "bh-option-detail", detail)?,
-        )?;
+        let tags = element(document, "span", "bh-option-tags")?;
+        for raw in detail.split(", ") {
+            let part = raw.trim();
+            if part.is_empty() {
+                continue;
+            }
+            let tag = text(document, "span", "bh-tag", part)?;
+            tag.set_attribute("data-tone", detail_tone(part))?;
+            add(&tags, &tag)?;
+        }
+        add(&button, &tags)?;
     }
     Ok(button)
 }
@@ -707,6 +955,7 @@ fn map_section(
     selected: Option<[u16; 2]>,
 ) -> Result<Element, JsValue> {
     let section = element(document, "section", "bh-map-wrap")?;
+    section.set_id("bh-sec-map");
     let square_px = MAXIMUM_SQUARE_PX;
     let grid = element(document, "div", "bh-map")?;
     grid.set_attribute(
@@ -730,6 +979,23 @@ fn map_section(
             .find(|step| step.col == col && step.row == row)
     });
     add(&section, &move_bar(document, map, chosen)?)?;
+    let legend = element(document, "div", "bh-map-legend")?;
+    legend.set_attribute("aria-hidden", "true")?;
+    for (cls, label) in [
+        ("bh-leg-self", "You"),
+        ("bh-leg-ally", "Ally"),
+        ("bh-leg-foe", "Foe"),
+        ("bh-leg-step", "Reachable"),
+    ] {
+        let item = element(document, "span", "bh-leg-item")?;
+        add(
+            &item,
+            &element(document, "span", &format!("bh-leg-dot {cls}"))?,
+        )?;
+        add(&item, &text(document, "span", "bh-leg-label", label)?)?;
+        add(&legend, &item)?;
+    }
+    add(&section, &legend)?;
     Ok(section)
 }
 

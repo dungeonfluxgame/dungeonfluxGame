@@ -63,27 +63,47 @@ local function affected_modules(file)
     return names
 end
 
--- Reloads a saved file. Returns true and the number of modules reloaded, or false and the error;
--- on failure every affected module keeps its last good version.
+-- Reloads a saved file, or a deleted one (`source` nil: its modules are dropped and the modules
+-- that required them load again without them). Returns true, the number of modules reloaded (0
+-- for a file no module came from) and, when `turns.reloaded(names)` failed after them, its error;
+-- or false and the error, every affected module keeping its last good version.
 function internals.reload(file, source)
-    local chunk, syntax_error = load(source, "@" .. file, "t")
-    if not chunk then return false, syntax_error end
+    if source ~= nil then
+        local chunk, syntax_error = load(source, "@" .. file, "t")
+        if not chunk then return false, syntax_error end
+    end
     local names = affected_modules(file)
-    local previous = {}
+    local previous, previous_files = {}, {}
     for _, name in ipairs(names) do
         previous[name] = loaded[name]
         loaded[name] = nil
+        if source == nil and files[name] == file then
+            previous_files[name] = file
+            files[name] = nil
+        end
     end
     for _, name in ipairs(names) do
-        if loaded[name] == nil then
+        if loaded[name] == nil and previous_files[name] == nil then
             local ok, load_error = pcall(require, name)
             if not ok then
                 for restored, value in pairs(previous) do loaded[restored] = value end
+                for restored, from in pairs(previous_files) do files[restored] = from end
                 return false, load_error
             end
         end
     end
+    if #names == 0 then return true, 0 end
+    local turns = loaded["turns"]
+    if type(turns) == "table" and type(turns.reloaded) == "function" then
+        local ok, hook_error = pcall(turns.reloaded, names)
+        if not ok then return true, #names, tostring(hook_error) end
+    end
     return true, #names
+end
+
+-- The rules' answer to a host question (`rules.query(name, args)`), which changes nothing.
+function internals.query(name, args)
+    return require("rules").query(name, args)
 end
 
 function internals.start()

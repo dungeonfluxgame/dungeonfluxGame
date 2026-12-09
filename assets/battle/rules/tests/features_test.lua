@@ -392,7 +392,7 @@ H.test("uses: 'turn' refills at the owner's turn; 'recharge_5_6' on a 5 or 6", f
     features.recharge(ctx, H.view("foe"))
     t.eq(features.left(H.view("foe"), "test_breath"), 1)
     t.eq(H.named(ctx.events, "recharge")[1], { kind = "recharge", who = "foe", use = "test_breath", faces = { 5 },
-        recharged = true })
+        recharged = true, text = "{who} rolls 5 and recharges Test Breath" })
 end)
 
 H.test("speed: a feature adds to Speed; Grappled still makes it 0", function()

@@ -55,7 +55,7 @@ pub const MAXIMUM_SHOW_MS: f64 = 30_000.0;
 
 /// How dramatic a killing blow on a foe is, least first; the host asks for a clip from its
 /// configured least drama up.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Drama {
     KillingBlow,
@@ -93,7 +93,7 @@ impl Drama {
 }
 
 /// Where a finisher's clip is.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FinisherState {
     /// Asked for (or waiting for the same clip asked for by another finisher).
@@ -104,7 +104,7 @@ pub enum FinisherState {
 }
 
 /// Why a finisher has no clip, or why the page did not play it.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FinisherReason {
     /// The battle already had its most finishers, or its last one is held for the last foe or
@@ -170,7 +170,7 @@ impl FinisherReason {
 }
 
 /// One finisher: the kill it follows, who struck whom with what, and its clip.
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FinisherEntry {
     /// The host's number for it, unique while the host runs.
@@ -194,7 +194,7 @@ pub struct FinisherEntry {
 
 /// A level's recent finishers, oldest first; `enabled` is false when the host makes none, and the
 /// page then stops asking.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FinisherList {
     pub enabled: bool,
@@ -206,7 +206,7 @@ pub struct FinisherList {
 }
 
 /// What the page did with a clip.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FinisherPhase {
     Play,
@@ -226,7 +226,7 @@ impl FinisherPhase {
 
 /// One thing the page did with finisher `id`: `waited_ms` from first seeing it to this, and for
 /// an end, how long the clip showed.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FinisherLogEntry {
     pub id: u64,
@@ -237,14 +237,14 @@ pub struct FinisherLogEntry {
 }
 
 /// The body of a finisher log report.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FinisherLogReport {
     pub entries: Vec<FinisherLogEntry>,
 }
 
 /// What the page does next with one finisher.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum FinisherCue {
     /// Play its clip now, `waited_ms` after the page first saw it; `recap` when it plays in the
     /// recap after the battle ended.

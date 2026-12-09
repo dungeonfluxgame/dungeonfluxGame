@@ -1,11 +1,12 @@
 //! Notices saved files in the watched folders by polling their size and modification time, which
 //! works the same on every platform and needs no watcher thread.
-use crate::modules::WATCHED_FOLDERS;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     time::SystemTime,
 };
+
+use crate::modules::WATCHED_FOLDERS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Stamp {
@@ -32,14 +33,22 @@ impl SourceWatch {
         watch
     }
 
-    /// Files added or changed since the last call, relative to the root with `/` separators.
+    /// Files added, changed or deleted since the last call, relative to the root with `/`
+    /// separators, in path order.
     pub(crate) fn changed_files(&mut self) -> Vec<String> {
         let current = self.scan();
-        let changed: Vec<String> = current
+        let mut changed: Vec<String> = current
             .iter()
             .filter(|(file, stamp)| self.seen.get(*file) != Some(stamp))
             .map(|(file, _)| file.clone())
             .collect();
+        changed.extend(
+            self.seen
+                .keys()
+                .filter(|file| !current.contains_key(*file))
+                .cloned(),
+        );
+        changed.sort();
         if !changed.is_empty() || current.len() != self.seen.len() {
             self.revision = None;
         }

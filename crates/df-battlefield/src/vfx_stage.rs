@@ -1,24 +1,27 @@
 //! The effects, missiles and figure sprites on the GPU. It loads the effect library (the manifest
 //! and its sprites, through `wire::path::VFX_FILE`), turns the host's cues into playing effects
-//! (`vfx_play`), stands each combatant's picture on its base (`sprites`), and draws them all in one
+//! (`vfx_play`), stands each combatant's picture on its base (`sprites`; a figure with a rigged
+//! model is drawn by `model_stage` instead, and only dressed here), and draws them all in one
 //! pass after the figures' bases and before the motion blur: sprites and missiles write depth and
 //! their own motion to the velocity picture, effects blend over them (premultiplied) and leave
 //! the velocity as it is, so the blur smears only what moves. It reports each effect's start and
 //! end to the host, which records them as `BATTLE vfx` lines.
 use std::collections::BTreeMap;
 
-use countersplat_render::camera::Mat4;
 use wasm_bindgen_futures::spawn_local;
 use wgpu::util::DeviceExt;
+
+use countersplat_render::camera::Mat4;
 
 use crate::camera::CameraFrame;
 use crate::feel::FeelEvent;
 use crate::fetch;
 use crate::figures::{Pose, Vertex};
+use crate::footsteps::{FOOTSTEP_FAMILY, Footsteps, Walker};
 use crate::motion_blur::VELOCITY_FORMAT;
 use crate::post::SCENE_FORMAT;
-use crate::sprites::{Sprite, SpriteArt, SpriteVertex, add_sprite};
-use crate::status::{Bearer, PictureLook, Status, add_beacon, add_shadow, add_status};
+use crate::sprites::{Sprite, SpriteArt, SpriteVertex, add_sprite, picture_tint, side_rim};
+use crate::status::{Bearer, BodyLook, PictureLook, Status, add_shadow, add_status, body_slots};
 use crate::vfx::{MAX_FAMILIES, Shader, VfxManifest};
 use crate::vfx_play::{Aim, Landing, Place, Staged, StagedArea, VfxPlay};
 use crate::vfx_shapes::{Mask, Paint, VfxVertex, billboard};
@@ -36,11 +39,8 @@ const MOST_SPRITES: usize = 64;
 const LOG_EVERY_MS: f64 = 1000.0;
 /// A figure's base radius for each square of the creature's space, in metres.
 const BASE_RADIUS_M: f32 = 0.62;
-/// The families (by id in the effect library) of the active combatant's beacon for each side, of
-/// a dying figure's heartbeat and of the floating dust; a family the library lacks falls back to
-/// its first.
-const HERO_BEACON_FAMILY: &str = "hero";
-const ENEMY_BEACON_FAMILY: &str = "blood";
+/// The families (by id in the effect library) of a dying figure's heartbeat and of the floating
+/// dust; a family the library lacks falls back to its first.
 const DYING_FAMILY: &str = "blood";
 const DUST_FAMILY: &str = "gold";
 /// The look of a condition the library's `conditions` table gives no family.
@@ -94,6 +94,26 @@ pub struct FigureState<'a> {
     pub side: Side,
     pub pose: Pose,
     pub conditions: &'a [String],
+    /// Whether its rigged model stands for it (`model_stage`): it is dressed, but its sprite is
+    /// not drawn.
+    pub modelled: bool,
+}
+
+/// How a modelled figure looks this frame: what its sprite would be tinted, flashed and faded by.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ModelLook {
+    pub tint: [f32; 3],
+    /// How strongly it flashes now, 0 to 1, and its blow's colour (linear RGB).
+    pub flash: f32,
+    pub flash_colour: [f32; 3],
+    pub fade: f32,
+    pub grey: f32,
+    /// Its rim light, its side's colour (`sprites::side_rim`).
+    pub rim: [f32; 3],
+    /// How strongly its edges waver (an invisible or blurred figure).
+    pub shimmer: f32,
+    /// The looks it wears on its body (`status::body_slots`), in `BodyLook::ALL`'s order.
+    pub body: [[f32; 4]; BodyLook::COUNT],
 }
 
 /// The pictures the stage draws into: the scene, its velocity and its depth.
@@ -118,7 +138,9 @@ struct SpriteFigure {
     sprite: Sprite,
     /// Its looks, each with its family's index.
     statuses: Vec<(Status, u32)>,
-    active: bool,
+    /// The looks it wears on its body when it is drawn as its model.
+    body: [[f32; 4]; BodyLook::COUNT],
+    modelled: bool,
 }
 
 pub struct VfxStage {
@@ -136,18 +158,35 @@ pub struct VfxStage {
     /// Each art id's layer in the sprite array.
     layers: BTreeMap<String, u32>,
     play: VfxPlay,
+    /// The dust the walkers kick up.
+    footsteps: Footsteps,
     figures: Vec<SpriteFigure>,
+    /// How far a standing picture's bob runs ahead of the stage's clock (`set_breath`).
+    breath_ms: f64,
     stood: BTreeMap<String, Stood>,
     last_frame_ms: Option<f64>,
     /// The camera's eye on this frame, from `set_camera`.
     eye: [f32; 3],
-    /// The combatant whose turn it is.
-    active: Option<String>,
     /// The battle area's level bounds (low, high), for the dust.
     area: Option<([f32; 3], [f32; 3])>,
     level: String,
     log: VfxLogReport,
     log_sent_ms: f64,
+    /// The page's and the play clock's readings this frame (`set_play_clock`).
+    play_clock: (f64, f64),
+    /// The page's and the stage clock's readings this frame (`set_stage_clock`).
+    stage_clock: (f64, f64),
+}
+
+/// The clock an entry for the effect log was timed on: the log keeps the page's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogClock {
+    /// The page's (wall time, running on through a pause).
+    Page,
+    /// The play clock (`pause::PauseClock::play_ms`): the page's less every pause.
+    Play,
+    /// The stage's, which figures and effects run on: the play clock slowed by a hit-stop.
+    Stage,
 }
 
 impl VfxStage {
@@ -225,16 +264,47 @@ impl VfxStage {
             family_table: vec![0; MAX_FAMILIES * 32],
             layers: BTreeMap::new(),
             play: VfxPlay::default(),
+            footsteps: Footsteps::default(),
             figures: Vec::new(),
+            breath_ms: 0.0,
             stood: BTreeMap::new(),
             last_frame_ms: None,
             eye: [0.0; 3],
-            active: None,
             area: None,
             level: level.to_owned(),
             log: VfxLogReport::default(),
             log_sent_ms: 0.0,
+            play_clock: (0.0, 0.0),
+            stage_clock: (0.0, 0.0),
         }
+    }
+
+    /// Takes the play clock's reading `play_ms` while the page's reads `page_ms`, for entries
+    /// timed on it.
+    pub fn set_play_clock(&mut self, page_ms: f64, play_ms: f64) {
+        self.play_clock = (page_ms, play_ms);
+    }
+
+    /// Takes the stage clock's reading `stage_ms` while the page's reads `page_ms`, for entries
+    /// timed on it.
+    pub fn set_stage_clock(&mut self, page_ms: f64, stage_ms: f64) {
+        self.stage_clock = (page_ms, stage_ms);
+    }
+
+    /// `entries` timed on `clock`, put on the page's clock.
+    fn on_page_clock(&self, mut entries: Vec<VfxLogEntry>, clock: LogClock) -> Vec<VfxLogEntry> {
+        let (page_ms, clock_ms) = match clock {
+            LogClock::Page => return entries,
+            LogClock::Play => self.play_clock,
+            LogClock::Stage => self.stage_clock,
+        };
+        VfxLogEntry::onto_page_clock(&mut entries, page_ms, clock_ms);
+        entries
+    }
+
+    /// The loaded effect library's manifest.
+    pub fn library(&self) -> Option<&VfxManifest> {
+        self.library.as_ref()
     }
 
     /// Takes the loaded effect library: its family table and its sprites, in one array.
@@ -278,6 +348,28 @@ impl VfxStage {
         self.art_layer(id, kind, size).is_some()
     }
 
+    /// The art id of combatant `id` of `kind` and `size` (`sprites::SpriteManifest::art_for`),
+    /// once the library is loaded.
+    pub fn art_id(&self, id: &str, kind: &str, size: CreatureSize) -> Option<&str> {
+        self.library.as_ref()?.sprites.art_for(id, kind, size)
+    }
+
+    /// How figure `id`'s model looks this frame (as its sprite would), once `set_figures` has it.
+    pub fn model_look(&self, id: &str) -> Option<ModelLook> {
+        let figure = self.figures.iter().find(|figure| figure.id == id)?;
+        let sprite = &figure.sprite;
+        Some(ModelLook {
+            tint: picture_tint(sprite.pose, false, sprite.side, &sprite.look),
+            flash: sprite.flash,
+            flash_colour: self.family_colour(sprite.flash_family).unwrap_or([1.0; 3]),
+            fade: sprite.look.fade,
+            grey: sprite.look.grey,
+            rim: side_rim(sprite.side),
+            shimmer: sprite.look.shimmer,
+            body: figure.body,
+        })
+    }
+
     fn art_layer(&self, id: &str, kind: &str, size: CreatureSize) -> Option<(u32, &SpriteArt)> {
         let sprites = &self.library.as_ref()?.sprites;
         let art = sprites.art_for(id, kind, size)?;
@@ -285,25 +377,35 @@ impl VfxStage {
     }
 
     /// Plays `line`'s cue on `grid`, its creatures where `place_of` says they stood and when they
-    /// were ready; nothing without a cue or before the library is loaded.
+    /// were ready; a feature as the attack of kind `delivery` that delivers it shows it
+    /// (`VfxManifest::delivered`). Nothing without a cue or before the library is loaded.
     pub fn stage(
         &mut self,
         line: &FeedLine,
         grid: &GridView,
         place_of: &dyn Fn(&str) -> Option<(Place, f64)>,
+        delivery: Option<CueKind>,
         now_ms: f64,
     ) {
         let (Some(manifest), Some(cue)) = (&self.library, &line.cue) else {
             return;
         };
         let look = manifest.look(cue, line.area.as_ref().map(|area| area.shape.as_str()));
+        let look = match delivery {
+            Some(by) if cue.feature.is_some() => manifest.delivered(look, by),
+            _ => look,
+        };
         let family = self.families.get(&look.family).copied().unwrap_or(0);
+        let rider = look
+            .rider
+            .as_ref()
+            .and_then(|rider| self.families.get(rider).copied());
         let actor = line
             .actor
             .as_deref()
             .and_then(|id| Some((id.to_owned(), place_of(id)?)));
         let ready_ms = actor.as_ref().map_or(now_ms, |(_, (_, ready))| *ready);
-        let aims = line
+        let mut aims: Vec<Aim> = line
             .shots
             .iter()
             .filter_map(|shot| {
@@ -315,6 +417,19 @@ impl VfxStage {
                 })
             })
             .collect();
+        // A feature draws no line of fire: it is aimed at its line's target.
+        if aims.is_empty()
+            && cue.feature.is_some()
+            && let Some(target) = &line.target
+            && let Some((place, _)) = place_of(target)
+        {
+            aims.push(Aim {
+                id: target.clone(),
+                place,
+                hit: None,
+                critical: false,
+            });
+        }
         let floor =
             |square: Option<[u16; 2]>| square.map(|[col, row]| grid.square_centre_m(col, row));
         let area = matches!(cue.kind, CueKind::Area | CueKind::Zone)
@@ -330,6 +445,7 @@ impl VfxStage {
             from: floor(cue.from),
             to: floor(cue.to),
             ready_ms,
+            rider,
         });
     }
 
@@ -366,9 +482,18 @@ impl VfxStage {
             .is_some_and(|family| matches!(family.shader, Shader::Thunder | Shader::Force))
     }
 
-    /// Whose turn it is, for the beacon, and the battle `grid`'s area, for the dust.
-    pub fn set_battle(&mut self, active: Option<&str>, grid: &GridView) {
-        self.active = active.map(str::to_owned);
+    /// The battle `grid`'s floor, where the walkers' footfalls kick up dust.
+    pub fn set_floor(&mut self, grid: &GridView) {
+        self.footsteps.set_grid(grid);
+    }
+
+    /// How strongly the walkers kick up dust (the scene's `footsteps.strength`), 0 to 1.
+    pub fn set_footsteps(&mut self, strength: f32) {
+        self.footsteps.set_strength(strength);
+    }
+
+    /// The battle `grid`'s area, for the dust.
+    pub fn set_battle(&mut self, grid: &GridView) {
         let floor = grid.origin_m[1];
         self.area = Some((
             [grid.origin_m[0], floor, grid.origin_m[2]],
@@ -380,11 +505,19 @@ impl VfxStage {
         ));
     }
 
-    /// Adds the camera feel's timings to the effect log, as `feel:<kick>` recipes.
-    pub fn record_feel(&mut self, events: Vec<FeelEvent>) {
-        self.log
-            .entries
-            .extend(events.into_iter().map(|event| VfxLogEntry {
+    /// Adds `entries` timed on `clock` (the figures' animation, `anim:` recipes, the captions,
+    /// the pause and the frame timings) to the effect log, on the page's clock.
+    pub fn record(&mut self, entries: Vec<VfxLogEntry>, clock: LogClock) {
+        let entries = self.on_page_clock(entries, clock);
+        self.log.entries.extend(entries);
+    }
+
+    /// Adds the camera feel's timings, timed on `clock`, to the effect log as `feel:<kick>`
+    /// recipes.
+    pub fn record_feel(&mut self, events: Vec<FeelEvent>, clock: LogClock) {
+        let entries = events
+            .into_iter()
+            .map(|event| VfxLogEntry {
                 seq: 0,
                 recipe: format!("feel:{}", event.kick),
                 part: event.part.to_owned(),
@@ -396,7 +529,10 @@ impl VfxStage {
                 at_ms: event.at_ms,
                 duration_ms: event.duration_ms,
                 hit: None,
-            }));
+                play_ms: None,
+            })
+            .collect();
+        self.record(entries, clock);
     }
 
     /// Family `index`'s hottest colour (linear RGB), once the library is loaded.
@@ -411,22 +547,41 @@ impl VfxStage {
         self.families.get(id).copied().unwrap_or(0)
     }
 
+    /// Runs the standing pictures' bob `breath_ms` ahead of the stage's clock: while the battle
+    /// is paused its clock stands still and they keep breathing (`pause::PauseClock::breath_ms`).
+    pub fn set_breath(&mut self, breath_ms: f64) {
+        self.breath_ms = breath_ms;
+    }
+
     /// The figures to stand pictures for this frame (those with art), with their conditions.
     pub fn set_figures(&mut self, figures: &[FigureState<'_>], now_ms: f64) {
+        let walkers: Vec<Walker<'_>> = figures
+            .iter()
+            .map(|figure| Walker {
+                id: figure.id,
+                base: figure.base,
+                size: figure.size,
+                pose: figure.pose,
+            })
+            .collect();
+        let stepped = self.footsteps.follow(&walkers, now_ms);
+        self.record(stepped, LogClock::Stage);
         let mut kept = Vec::with_capacity(figures.len());
         for figure in figures {
             let Some((layer, art)) = self.art_layer(figure.id, figure.kind, figure.size) else {
                 continue;
             };
             let statuses = self.statuses(figure);
+            let body = self.body(figure);
             let look = statuses
                 .iter()
                 .map(|(status, _)| status.picture())
                 .fold(PictureLook::PLAIN, PictureLook::with);
             kept.push(SpriteFigure {
                 id: figure.id.to_owned(),
-                active: self.active.as_deref() == Some(figure.id),
+                modelled: figure.modelled,
                 statuses,
+                body,
                 sprite: Sprite {
                     base: figure.base,
                     heading: figure.heading,
@@ -439,7 +594,7 @@ impl VfxStage {
                     flash: self.play.flash(figure.id, now_ms),
                     flash_family: self.play.flash_family(figure.id, now_ms).unwrap_or(0),
                     look,
-                    bob_ms: now_ms + bob_phase_ms(figure.id),
+                    bob_ms: now_ms + self.breath_ms + bob_phase_ms(figure.id),
                 },
             });
         }
@@ -469,6 +624,21 @@ impl VfxStage {
         looks.into_iter().collect()
     }
 
+    /// The looks `figure` wears on its body (`status::body_slots`), in its conditions' family
+    /// colours; none on the dead.
+    fn body(&self, figure: &FigureState<'_>) -> [[f32; 4]; BodyLook::COUNT] {
+        let Some(manifest) = self.library.as_ref().filter(|_| figure.pose != Pose::Dead) else {
+            return [[0.0; 4]; BodyLook::COUNT];
+        };
+        body_slots(figure.conditions, &manifest.body_looks, |condition| {
+            let family = manifest
+                .conditions
+                .get(condition)
+                .map_or(STATUS_FAMILY, String::as_str);
+            self.family_colour(self.family(family)).unwrap_or([1.0; 3])
+        })
+    }
+
     /// Draws the sprites, missiles and effects at `now_ms`, seen through the camera `set_camera`
     /// gave this frame, into `targets`.
     pub fn draw(
@@ -481,11 +651,15 @@ impl VfxStage {
         let before_ms = self.last_frame_ms.unwrap_or(now_ms);
         self.last_frame_ms = Some(now_ms);
         let frame = self.play.build(now_ms, before_ms);
-        self.log.entries.extend(self.play.take_log());
+        let played = self.play.take_log();
+        let played = self.on_page_clock(played, LogClock::Stage);
+        self.log.entries.extend(played);
         let (sprites, sprites_before) = self.sprite_vertices(self.eye);
         let mut quads = frame.quads;
         self.dress_figures(&mut quads);
         self.dust(&mut quads, now_ms);
+        self.footsteps
+            .draw(&mut quads, self.family(FOOTSTEP_FAMILY), now_ms);
         if sprites.is_empty() && frame.missiles.is_empty() && quads.is_empty() {
             return;
         }
@@ -554,7 +728,7 @@ impl VfxStage {
         let mut now = Vec::new();
         let mut before = Vec::new();
         let mut stood = BTreeMap::new();
-        for figure in &self.figures {
+        for figure in self.figures.iter().filter(|figure| !figure.modelled) {
             add_sprite(&mut now, &figure.sprite, eye, aspect);
             let here = Stood {
                 base: figure.sprite.base,
@@ -582,12 +756,8 @@ impl VfxStage {
         (now, before)
     }
 
-    /// Each figure's contact shadow, the active one's beacon and every figure's looks.
+    /// Each figure's contact shadow and every figure's looks.
     fn dress_figures(&self, quads: &mut Vec<VfxVertex>) {
-        let beacon = |side: Side| match side {
-            Side::Heroes => self.family(HERO_BEACON_FAMILY),
-            Side::Enemies => self.family(ENEMY_BEACON_FAMILY),
-        };
         for figure in &self.figures {
             let sprite = &figure.sprite;
             let bearer = Bearer {
@@ -597,9 +767,6 @@ impl VfxStage {
                 standing: sprite.pose == Pose::Standing,
             };
             add_shadow(quads, 0, &bearer);
-            if figure.active {
-                add_beacon(quads, beacon(sprite.side), &bearer);
-            }
             for (index, (status, family)) in figure.statuses.iter().enumerate() {
                 add_status(quads, *status, *family, &bearer, index);
             }
@@ -883,7 +1050,7 @@ fn bind(
 }
 
 /// How many mip levels a picture `size` gets, down to about 16 pixels on its shorter side.
-fn mip_levels(size: [u32; 2]) -> u32 {
+pub(crate) fn mip_levels(size: [u32; 2]) -> u32 {
     (size[0].min(size[1]) / 16).max(1).ilog2() + 1
 }
 

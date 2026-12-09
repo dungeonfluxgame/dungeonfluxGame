@@ -1,10 +1,13 @@
 //! What one tick did, for a replay: the dice it drew, the decisions `tactics.choose` made and the
 //! events it added. A re-simulated tick is given its recorded dice instead of new ones, so a
 //! replay plays the same faces even where they did not come from the seed.
-use crate::snapshot::FeedEvent;
-use countersplat_ecs::Value;
-use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+
+use serde::{Deserialize, Serialize};
+
+use countersplat_ecs::Value;
+
+use crate::snapshot::FeedEvent;
 
 /// One `host.roll` or `host.request_draw`: how many dice of how many sides, and their faces.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,7 +26,7 @@ pub struct Decision {
 }
 
 /// What one `turns.tick()` did, in order within each kind.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct TickTrace {
     /// False when the tick did nothing: the battle had already ended, or a draw waits for a
     /// phone (the tick was undone; see `battle.hand.draw_waiting`).

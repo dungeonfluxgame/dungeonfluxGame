@@ -3,184 +3,29 @@
 //! onto the screen in one full-screen composite: the tilt-shift (two half-resolution passes blur
 //! the picture across then down, each pixel by a radius that grows with its distance from the
 //! focus band, only while the tilt-shift is on; the composite blends sharp and blurred by that
-//! distance), then the colour grade (`grade`, `wire::GradeSettings`) in linear light: exposure,
-//! white balance in LMS cone space, contrast round 18% grey, the tonemap, lift/gamma/gain,
-//! saturation and vibrance, the split tone and the vignette, dithered in sRGB steps so gradients
-//! do not band. The screen's sRGB view encodes the result. Labels are HTML above the canvas, so
+//! distance, and keeps the figures' boxes sharp, `focus`), then the colour grade (`grade`,
+//! `wire::GradeSettings`) in linear light: exposure, white balance in LMS cone space, contrast
+//! round 18% grey, the tonemap, lift/gamma/gain,
+//! saturation and vibrance, the split tone and the vignette, then the patina (`patina`: motes,
+//! shafts, a warm falloff, and film grain in sRGB steps), dithered in sRGB steps so gradients do
+//! not band. The screen's sRGB view encodes the result. Labels are HTML above the canvas, so
 //! they stay sharp. The vendored renderer's post-processing is its game's own composition, so the
 //! page has its own pass.
+use crate::controls::{ControlPanel, Slider, Toggle};
+use crate::focus::{FIGURE_FEATHER, FigureBox, MAX_FIGURES};
 use crate::grade::white_balance;
-use crate::wire::{GradeSettings, TiltShiftSettings, Tonemap};
+use crate::wire::{GradeSettings, PatinaSettings, TiltShiftSettings, Tonemap};
 
 /// The scene pictures' format: linear light with room above white for the tonemap.
 pub const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
-const SHADER: &str = "
-struct Look {
-    // centre, half height, feather, blur pixels
-    tilt: vec4f,
-    // angle, on, width, height
-    tilt_more: vec4f,
-    // blur direction, exposure scale, contrast
-    direction: vec4f,
-    // white balance gains (LMS), saturation
-    balance: vec4f,
-    // lift, vibrance
-    lift: vec4f,
-    // 1 / gamma, vignette
-    gamma: vec4f,
-    // gain, tonemap (0 none, 1 ACES, 2 filmic)
-    gain: vec4f,
-    // split-tone shadows, split balance
-    shadows: vec4f,
-    // split-tone highlights, raw (1: no grade, for the velocity view)
-    highlights: vec4f,
-};
-@group(0) @binding(0) var source: texture_2d<f32>;
-@group(0) @binding(1) var blurred: texture_2d<f32>;
-@group(0) @binding(2) var smooth_sampler: sampler;
-@group(0) @binding(3) var<uniform> look: Look;
+const SHADER: &str = include_str!("post.wgsl");
 
-struct Out { @builtin(position) position: vec4f, @location(0) uv: vec2f };
-
-@vertex fn vs_main(@builtin(vertex_index) index: u32) -> Out {
-    let uv = vec2f(f32((index << 1u) & 2u), f32(index & 2u));
-    var out: Out;
-    out.position = vec4f(uv * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0), 0.0, 1.0);
-    out.uv = uv;
-    return out;
-}
-
-fn size() -> vec2f {
-    return look.tilt_more.zw;
-}
-
-// 0 inside the focus band, rising to 1 a feather past it.
-fn blur_amount(uv: vec2f) -> f32 {
-    let aspect = size().x / max(size().y, 1.0);
-    let offset = vec2f((uv.x - 0.5) * aspect, uv.y - look.tilt.x);
-    let angle = look.tilt_more.x;
-    let across = vec2f(-sin(angle), cos(angle));
-    let distance = abs(dot(offset, across));
-    return smoothstep(look.tilt.y, look.tilt.y + max(look.tilt.z, 0.0001), distance);
-}
-
-@fragment fn fs_blur(input: Out) -> @location(0) vec4f {
-    let radius_px = look.tilt.w * blur_amount(input.uv);
-    let step = look.direction.xy * (radius_px / 4.0) / size();
-    var sum = vec4f(0.0);
-    var total = 0.0;
-    for (var tap = -4; tap <= 4; tap++) {
-        let weight = exp(-f32(tap * tap) / 8.0);
-        sum += textureSampleLevel(source, smooth_sampler, input.uv + step * f32(tap), 0.0) * weight;
-        total += weight;
-    }
-    return sum / total;
-}
-
-// Linear sRGB to LMS cone space and back (CAT02-based, as Unity's post-processing).
-const LINEAR_TO_LMS = mat3x3f(
-    vec3f(3.90405e-1, 7.08416e-2, 2.31082e-2),
-    vec3f(5.49941e-1, 9.63172e-1, 1.28021e-1),
-    vec3f(8.92632e-3, 1.35775e-3, 9.36245e-1));
-const LMS_TO_LINEAR = mat3x3f(
-    vec3f(2.85847, -2.10182e-1, -4.18120e-2),
-    vec3f(-1.62879, 1.15820, -1.18169e-1),
-    vec3f(-2.48910e-2, 3.24281e-4, 1.06867));
-// Stephen Hill's fit of the ACES reference and output transforms, for linear sRGB.
-const ACES_IN = mat3x3f(
-    vec3f(0.59719, 0.07600, 0.02840),
-    vec3f(0.35458, 0.90834, 0.13383),
-    vec3f(0.04823, 0.01566, 0.83777));
-const ACES_OUT = mat3x3f(
-    vec3f(1.60475, -0.10208, -0.00327),
-    vec3f(-0.53108, 1.10813, -0.07276),
-    vec3f(-0.07367, -0.00605, 1.07602));
-const LUMA = vec3f(0.2126, 0.7152, 0.0722);
-const GREY = 0.18;
-// Each curve's input scale that keeps 18% grey near 18% grey, so a curve change keeps exposure.
-const ACES_SCALE = 1.45;
-const FILMIC_SCALE = 3.0;
-const FILMIC_WHITE = 11.2;
-
-fn aces(colour: vec3f) -> vec3f {
-    let v = ACES_IN * (colour * ACES_SCALE);
-    let a = v * (v + 0.0245786) - 0.000090537;
-    let b = v * (0.983729 * v + 0.4329510) + 0.238081;
-    return ACES_OUT * (a / b);
-}
-
-// John Hable's filmic curve (Uncharted 2).
-fn hable(x: vec3f) -> vec3f {
-    let a = 0.15; let b = 0.50; let c = 0.10; let d = 0.20; let e = 0.02; let f = 0.30;
-    return (x * (a * x + c * b) + d * e) / (x * (a * x + b) + d * f) - e / f;
-}
-
-fn filmic(colour: vec3f) -> vec3f {
-    return hable(colour * FILMIC_SCALE) / hable(vec3f(FILMIC_WHITE));
-}
-
-fn srgb_encode(c: vec3f) -> vec3f {
-    return select(1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3f(0.0031308));
-}
-
-fn srgb_decode(c: vec3f) -> vec3f {
-    return select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045));
-}
-
-// Jorge Jimenez's interleaved gradient noise, 0 to 1.
-fn noise(pixel: vec2f) -> f32 {
-    return fract(52.9829189 * fract(dot(pixel, vec2f(0.06711056, 0.00583715))));
-}
-
-fn grade(input: vec3f, uv: vec2f) -> vec3f {
-    var colour = max(input, vec3f(0.0)) * look.direction.z;
-    colour = LMS_TO_LINEAR * ((LINEAR_TO_LMS * colour) * look.balance.xyz);
-    colour = GREY * pow(max(colour, vec3f(0.0)) / GREY + 1e-6, vec3f(look.direction.w));
-    let curve = u32(look.gain.w + 0.5);
-    if curve == 1u {
-        colour = aces(colour);
-    } else if curve == 2u {
-        colour = filmic(colour);
-    }
-    colour = clamp(colour, vec3f(0.0), vec3f(1.0));
-    colour = look.gain.xyz * colour + look.lift.xyz * (1.0 - colour);
-    colour = pow(max(colour, vec3f(0.0)), look.gamma.xyz);
-    var luma = dot(colour, LUMA);
-    colour = mix(vec3f(luma), colour, look.balance.w);
-    let spread = max(colour.r, max(colour.g, colour.b)) - min(colour.r, min(colour.g, colour.b));
-    colour = mix(vec3f(luma), colour, 1.0 + look.lift.w * (1.0 - clamp(spread, 0.0, 1.0)));
-    luma = dot(max(colour, vec3f(0.0)), LUMA);
-    let toward_highlights = smoothstep(0.0, 1.0, clamp(sqrt(luma) + look.shadows.w, 0.0, 1.0));
-    colour *= mix(look.shadows.xyz, look.highlights.xyz, toward_highlights);
-    let aspect = size().x / max(size().y, 1.0);
-    let corner = length((uv - vec2f(0.5)) * vec2f(aspect, 1.0));
-    colour *= 1.0 - look.gamma.w * smoothstep(0.35, 1.0, corner);
-    return clamp(colour, vec3f(0.0), vec3f(1.0));
-}
-
-@fragment fn fs_composite(input: Out) -> @location(0) vec4f {
-    var colour = textureSampleLevel(source, smooth_sampler, input.uv, 0.0).rgb;
-    if look.tilt_more.y > 0.5 {
-        let soft = textureSampleLevel(blurred, smooth_sampler, input.uv, 0.0).rgb;
-        colour = mix(colour, soft, clamp(blur_amount(input.uv) * 3.0, 0.0, 1.0));
-    }
-    if look.highlights.w > 0.5 {
-        return vec4f(colour, 1.0);
-    }
-    colour = grade(colour, input.uv);
-    // Half an 8-bit sRGB step of noise, so the screen's encoding does not band.
-    let dither = (noise(input.position.xy) - 0.5) / 255.0;
-    colour = srgb_decode(clamp(srgb_encode(colour) + dither, vec3f(0.0), vec3f(1.0)));
-    return vec4f(colour, 1.0);
-}
-";
-
-/// The look uniform: nine `vec4f`s (144 bytes).
-const LOOK_BYTES: u64 = 144;
+/// The look uniform: fourteen `vec4f`s and the figures' sixteen boxes (480 bytes).
+const LOOK_BYTES: u64 = 480;
 
 /// Which scene picture the composite shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     /// The scene as drawn.
     Scene,
@@ -190,12 +35,65 @@ pub enum Source {
 
 /// What the composite does this frame.
 pub struct Finish<'a> {
-    /// The tilt-shift, its band centred at `centre` (a share of the screen height from the top).
+    /// The tilt-shift, its band centred at `centre` (a share of the screen height from the top),
+    /// with the boxes of the `figures` it keeps sharp (`focus`, at most `focus::MAX_FIGURES`).
     pub tilt: &'a TiltShiftSettings,
     pub centre: f32,
+    pub figures: &'a [FigureBox],
     pub grade: &'a GradeSettings,
     /// Shows the picture without the grade (the velocity view).
     pub raw: bool,
+    /// The patina's numbers (`patina::uniform`).
+    pub patina: [[f32; 4]; 4],
+}
+
+/// The patina section of the tool panel: its switch and amounts, starting from the scene's own
+/// (`post.patina` in its manifest). The sun and the edge's tint stay the scene's.
+pub struct PatinaControls {
+    enabled: Toggle,
+    dust: Slider,
+    dust_px: Slider,
+    rays: Slider,
+    grain: Slider,
+    vignette: Slider,
+    pause_vignette: Slider,
+    scene: PatinaSettings,
+}
+
+impl PatinaControls {
+    pub fn new(panel: &mut ControlPanel, settings: &PatinaSettings) -> Option<Self> {
+        let section = panel.section("Patina")?;
+        Some(Self {
+            enabled: panel.toggle(&section, "On", settings.enabled)?,
+            dust: panel.slider(&section, "Dust", (0.0, 1.5, 0.05), 2, settings.dust)?,
+            dust_px: panel.slider(&section, "Mote px", (1.0, 16.0, 0.5), 1, settings.dust_px)?,
+            rays: panel.slider(&section, "Light shafts", (0.0, 1.5, 0.05), 2, settings.rays)?,
+            grain: panel.slider(&section, "Grain", (0.0, 0.15, 0.005), 3, settings.grain)?,
+            vignette: panel.slider(&section, "Falloff", (0.0, 1.0, 0.02), 2, settings.vignette)?,
+            pause_vignette: panel.slider(
+                &section,
+                "Pause falloff",
+                (0.0, 1.0, 0.02),
+                2,
+                settings.pause_vignette,
+            )?,
+            scene: *settings,
+        })
+    }
+
+    /// The patina the controls show.
+    pub fn read(&self) -> PatinaSettings {
+        PatinaSettings {
+            enabled: self.enabled.on(),
+            dust: self.dust.value(),
+            dust_px: self.dust_px.value(),
+            rays: self.rays.value(),
+            grain: self.grain.value(),
+            vignette: self.vignette.value(),
+            pause_vignette: self.pause_vignette.value(),
+            ..self.scene
+        }
+    }
 }
 
 /// The scene pictures for this frame.
@@ -424,9 +322,12 @@ impl PostPass {
         let Finish {
             tilt,
             centre,
+            figures,
             grade,
             raw,
+            patina,
         } = *finish;
+        let figures = &figures[..figures.len().min(MAX_FIGURES)];
         let (width, height) = (targets.size.0 as f32, targets.size.1 as f32);
         let balance = white_balance(grade.temperature, grade.tint);
         let tonemap = match grade.tonemap {
@@ -477,8 +378,15 @@ impl PostPass {
                     grade.split_highlights[2],
                     flag(raw),
                 ],
+                [figures.len() as f32, FIGURE_FEATHER, 0.0, 0.0],
             ]
-            .iter()
+            .into_iter()
+            .chain(patina)
+            .chain((0..MAX_FIGURES).map(|index| {
+                figures.get(index).map_or([0.0; 4], |found| {
+                    [found.min[0], found.min[1], found.max[0], found.max[1]]
+                })
+            }))
             .flatten()
             .flat_map(|value| value.to_le_bytes())
             .collect()

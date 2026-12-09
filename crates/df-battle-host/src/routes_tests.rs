@@ -2,9 +2,10 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use df_battlefield::wire::{BattleView, DevReply, GridSource, LevelList};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+
+use df_battlefield::wire::{BattleView, DevReply, GridSource, LevelList};
 
 use crate::catalog::LevelCatalog;
 use crate::catalog_tests::catalog_directory;

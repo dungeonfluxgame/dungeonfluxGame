@@ -78,7 +78,7 @@
       "id": "victory",
       "when": { "recent": { "kinds": ["victory"], "within_ms": 3600000 } },
       "tracks": ["score-motif", "score-motif-b"],
-      "volume_percent": 30,
+      "volume_percent": 50,
       "crossfade_ms": 4000,
       "interrupts": true
     },
@@ -86,7 +86,7 @@
       "id": "defeat",
       "when": { "recent": { "kinds": ["defeat"], "within_ms": 3600000 } },
       "tracks": ["score-bed-b"],
-      "volume_percent": 25,
+      "volume_percent": 40,
       "crossfade_ms": 5000,
       "interrupts": true
     },
@@ -95,7 +95,7 @@
       "when": { "phases": ["peak"] },
       "tracks": ["b-score-combat", "score-combat"],
       "scenes": { "church": ["score-combat", "b-score-combat"] },
-      "volume_percent": 35,
+      "volume_percent": 56,
       "crossfade_ms": 1500,
       "compose": {
         "prompt": "Instrumental fantasy RPG battle score. Exactly 84 BPM in D minor, rock-steady constant tempo, 4/4, 16 bars. Starts immediately on beat one with no intro, holds the same energy and texture all the way through with no ending, no outro, no fade out, no final chord, written to loop seamlessly. Warm acoustic ensemble, no vocals, no electronic drums, no synth leads. Peak of a desperate fight at constant high intensity: pounding low taiko-like frame drums on every beat, driving staccato cellos and basses in an urgent ostinato on D, defiant brass horn calls answering in D minor, fast tremolo violins, heroic and relentless. Strict timing: strong beat-one transient at sample zero and steady 84 BPM throughout.",
@@ -107,7 +107,7 @@
       "when": { "phases": ["build", "anticipation"] },
       "tracks": ["b-score-tension", "score-tension"],
       "scenes": { "church": ["score-tension", "b-score-tension"] },
-      "volume_percent": 30,
+      "volume_percent": 56,
       "crossfade_ms": 3000,
       "compose": {
         "prompt": "Instrumental fantasy RPG battle score. Exactly 84 BPM in D minor, rock-steady constant tempo, 4/4, 16 bars. Starts immediately on beat one with no intro, holds the same energy and texture all the way through with no ending, no outro, no fade out, no final chord, written to loop seamlessly. Warm acoustic ensemble, no vocals, no electronic drums, no synth leads. Rising tension in the middle of a fight: a steady low frame drum heartbeat on beats one and three, pulsing low strings on D and A, tremolo violas, a quiet low horn swell every four bars, wary and suspenseful, no melody. Strict timing: strong beat-one transient at sample zero and steady 84 BPM throughout.",
@@ -118,23 +118,23 @@
       "id": "release",
       "when": { "phases": ["release"] },
       "tracks": ["score-motif-b", "b-score-motif"],
-      "volume_percent": 25,
+      "volume_percent": 40,
       "crossfade_ms": 4000
     },
     {
       "id": "calm",
       "tracks": ["b-score-bed", "score-bed"],
       "scenes": { "church": ["score-bed", "score-bed-b"], "barn": ["b-score-bed", "score-bed-b"] },
-      "volume_percent": 25,
+      "volume_percent": 40,
       "crossfade_ms": 4000
     }
   ],
   "stingers": [
-    { "kind": "battle_start", "tracks": ["sting-combat", "sting-combat-2", "sting-combat-3"], "volume_percent": 45, "duck_ms": 3500 },
-    { "kind": "hero_down", "tracks": ["sting-reveal", "sting-reveal-2", "sting-reveal-3"], "volume_percent": 40, "duck_ms": 3500 },
-    { "kind": "hero_dead", "tracks": ["sting-defeat-2", "sting-defeat-3"], "volume_percent": 40, "duck_ms": 4000 },
-    { "kind": "boss_down", "tracks": ["sting-combat-3", "sting-combat-2"], "volume_percent": 40, "duck_ms": 3000 },
-    { "kind": "victory", "tracks": ["sting-victory", "sting-victory-2", "sting-victory-3"], "volume_percent": 45, "duck_ms": 4500 },
-    { "kind": "defeat", "tracks": ["sting-defeat", "sting-defeat-2", "sting-defeat-3"], "volume_percent": 45, "duck_ms": 4500 }
+    { "kind": "battle_start", "tracks": ["sting-combat", "sting-combat-2", "sting-combat-3"], "volume_percent": 100, "duck_ms": 3500 },
+    { "kind": "hero_down", "tracks": ["sting-reveal", "sting-reveal-2", "sting-reveal-3"], "volume_percent": 100, "duck_ms": 3500 },
+    { "kind": "hero_dead", "tracks": ["sting-defeat-2", "sting-defeat-3"], "volume_percent": 100, "duck_ms": 4000 },
+    { "kind": "boss_down", "tracks": ["sting-combat-3", "sting-combat-2"], "volume_percent": 100, "duck_ms": 3000 },
+    { "kind": "victory", "tracks": ["sting-victory", "sting-victory-2", "sting-victory-3"], "volume_percent": 100, "duck_ms": 4500 },
+    { "kind": "defeat", "tracks": ["sting-defeat", "sting-defeat-2", "sting-defeat-3"], "volume_percent": 100, "duck_ms": 4500 }
   ]
 }

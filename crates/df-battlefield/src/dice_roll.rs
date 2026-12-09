@@ -1,11 +1,12 @@
 //! The rolls the dice tray shows, as the host sends them ([`crate::wire::BattleView::dice_rolls`]):
 //! who rolls what and why, what is needed, the modifiers, the outcome, and the server's thrown
 //! dice (`df_battle_dice`). The host words everything; the page only draws it.
-use df_battle_dice::wire::DiceThrowView;
 use serde::{Deserialize, Serialize};
 
+use df_battle_dice::wire::DiceThrowView;
+
 /// What a roll is for.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq, Hash, Ord, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RollKind {
     Attack,
@@ -44,7 +45,7 @@ impl RollKind {
 
 /// How a d20 test was rolled (SRD 5.2.1 p. 7): two dice keep the higher with Advantage, the
 /// lower with Disadvantage.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RollMode {
     #[default]
@@ -54,7 +55,7 @@ pub enum RollMode {
 }
 
 /// How a roll ended, as the tray stamps it.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RollOutcome {
     Hit,
@@ -104,7 +105,7 @@ impl RollOutcome {
 }
 
 /// A d20 that came up 20 or 1, which the rules treat apart (SRD 5.2.1 pp. 7, 16).
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NaturalRoll {
     Twenty,
@@ -112,7 +113,7 @@ pub enum NaturalRoll {
 }
 
 /// Whether a chip adds, takes away or only explains.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChipTone {
     Bonus,
@@ -122,7 +123,7 @@ pub enum ChipTone {
 
 /// One modifier or reason, as a chip beside the dice ("+5 Shortbow", "Bless +3", "Half cover:
 /// +2 AC").
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RollChip {
     pub text: String,
@@ -132,7 +133,7 @@ pub struct RollChip {
 }
 
 /// The number a roll must reach and why ("15 to hit: Goblin 2's AC").
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RollNeed {
     pub number: i64,
@@ -143,7 +144,7 @@ pub struct RollNeed {
 }
 
 /// One rolled die: the number it shows and, for an initiative throw, whose it is.
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RolledDie {
     pub sides: u32,
@@ -161,7 +162,7 @@ pub struct RolledDie {
 }
 
 /// A target's Hit Points before and after a roll's damage, for the tray's bar.
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HealthChange {
     pub name: String,
@@ -171,7 +172,7 @@ pub struct HealthChange {
 }
 
 /// One roll of the battle as the dice tray shows it.
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RollView {
     /// The feed event it is (the first one, for an initiative throw of several events).

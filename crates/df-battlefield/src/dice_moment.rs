@@ -4,11 +4,16 @@
 //! hurries when rolls pile up behind. Nothing here draws; [`crate::dice_stage`] does.
 use std::collections::{BTreeSet, VecDeque};
 
+use crate::animator::{ATTACK_EVENT, TURN_EVENT};
 use crate::dice_roll::{NaturalRoll, RollKind, RollView};
-use crate::wire::{VfxLogEntry, VfxPhase};
+use crate::wire::{BattleView, CombatantView, FeedLine, VfxLogEntry, VfxPhase};
+
+/// `BattleView::phase` while the battle runs, and once it is over.
+pub const RUNNING_PHASE: &str = "running";
+pub const ENDED_PHASE: &str = "ended";
 
 /// How fully a moment plays.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DicePace {
     /// The whole explained moment: headline, need, chips, slowed last tumble, reveal and stamp.
     Full,
@@ -30,7 +35,7 @@ pub fn pace_of(kind: RollKind) -> DicePace {
 }
 
 /// When the parts of a moment happen, in milliseconds from its start.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MomentTimes {
     /// The dice leave the hand.
     pub throw_ms: f32,
@@ -119,7 +124,7 @@ impl MomentTimes {
 
 /// A beat of a moment that a sound may follow (the audio's hook): the dice leave the hand, the
 /// held breath starts, the number slams in, and a natural 20 or 1 is shown.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiceCue {
     Throw,
     Breath,
@@ -129,7 +134,7 @@ pub enum DiceCue {
 }
 
 /// A die that has come to rest, for whoever animates results onward (the opening's turn order).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DiceSettled {
     pub seq: u64,
     pub roller: Option<String>,
@@ -141,7 +146,7 @@ pub struct DiceSettled {
 }
 
 /// The moment playing now.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Playing {
     pub roll: RollView,
     pub pace: DicePace,
@@ -215,6 +220,94 @@ impl DiceQueue {
         self.offered_seq = self.offered_seq.max(newest);
     }
 
+    /// Whether `rolls` count from lower than the rolls already taken: the battle began again or
+    /// was moved back (a replay seek).
+    pub fn is_behind(&self, rolls: &[RollView]) -> bool {
+        rolls.iter().map(|roll| roll.seq).max().unwrap_or(0) < self.offered_seq
+    }
+
+    /// Drops every moment waiting and the one playing, and forgets the rolls taken: the battle
+    /// began again or was moved, and no earlier roll plays again.
+    pub fn restart(&mut self, now_ms: f64) {
+        if let Some(playing) = self.playing.take() {
+            let elapsed_ms = playing.elapsed_ms(now_ms);
+            self.log.push(entry(
+                &playing.roll,
+                "skipped",
+                VfxPhase::End,
+                now_ms,
+                elapsed_ms,
+            ));
+        }
+        for (dropped, _) in self.waiting.drain(..) {
+            self.log
+                .push(entry(&dropped, "skipped", VfxPhase::End, now_ms, 0.0));
+        }
+        self.offered_seq = 0;
+    }
+
+    /// Drops the moments of rolls of `kind` before feed event `before_seq`, waiting or playing
+    /// (logged `skipped`): throws whose moment has passed, such as the opening's initiative once a
+    /// turn is under way. A kind held ([`Self::hold_kind`]) is kept: the opening holds its
+    /// initiative throw for its own beat, though the first turn starts in the same read.
+    pub fn skip_before(&mut self, kind: RollKind, before_seq: u64, now_ms: f64) {
+        if self.held.contains(&kind) {
+            return;
+        }
+        let passed = |roll: &RollView| roll.kind == kind && roll.seq < before_seq;
+        if let Some(playing) = self.playing.take_if(|playing| passed(&playing.roll)) {
+            let elapsed_ms = playing.elapsed_ms(now_ms);
+            self.log.push(entry(
+                &playing.roll,
+                "skipped",
+                VfxPhase::End,
+                now_ms,
+                elapsed_ms,
+            ));
+        }
+        let (dropped, kept): (Vec<_>, Vec<_>) =
+            self.waiting.drain(..).partition(|(roll, _)| passed(roll));
+        self.waiting = kept.into();
+        for (roll, _) in dropped {
+            self.log
+                .push(entry(&roll, "skipped", VfxPhase::End, now_ms, 0.0));
+        }
+    }
+
+    /// When each roll waiting or playing shows its result, by its feed sequence number, oldest
+    /// first, if nothing more is queued: the playing moment's own reveal, then each waiting one's
+    /// once the moments before it end, at the pace it will start at (`advance`). A moment already
+    /// revealed and a held kind are left out.
+    pub fn reveals(&self, now_ms: f64) -> Vec<(u64, f64)> {
+        let mut reveals = Vec::new();
+        let mut free_ms = now_ms;
+        if let Some(playing) = &self.playing {
+            if !playing.revealed {
+                reveals.push((
+                    playing.roll.seq,
+                    playing.started_ms + f64::from(playing.times.reveal_ms),
+                ));
+            }
+            free_ms = free_ms.max(playing.started_ms + f64::from(playing.times.end_ms));
+        }
+        let mut started = 0;
+        for (roll, pace) in &self.waiting {
+            if self.held.contains(&roll.kind) {
+                continue;
+            }
+            started += 1;
+            let behind = self.waiting.len() - started;
+            let pace = match pace {
+                DicePace::Full if behind >= HURRY_BACKLOG => DicePace::Quick,
+                pace => *pace,
+            };
+            let times = moment_times(pace, roll.settle_ms);
+            reveals.push((roll.seq, free_ms + f64::from(times.reveal_ms)));
+            free_ms += f64::from(times.end_ms);
+        }
+        reveals
+    }
+
     /// Keeps moments of `kind` waiting (the opening holds the initiative throw for its cards).
     pub fn hold_kind(&mut self, kind: RollKind) {
         self.held.insert(kind);
@@ -223,6 +316,26 @@ impl DiceQueue {
     /// Lets moments of `kind` play again.
     pub fn release_kind(&mut self, kind: RollKind, now_ms: f64) {
         self.held.remove(&kind);
+        self.advance(now_ms, &|_| None);
+    }
+
+    /// Drops the initiative throws from before the turn that began at feed event `turn_seq`:
+    /// they have had their moment (a replay stepped on from its start into a turn, a page opened
+    /// mid-fight; live, the host's dice hold keeps a turn back until the throws before it are
+    /// done). While the host holds the battle's `opening` its throw keeps its moment, held for
+    /// the throw beat or playing in it: the rules start the first turn in the read that rolls
+    /// initiative.
+    pub fn skip_stale_initiative(&mut self, turn_seq: u64, opening: bool, now_ms: f64) {
+        if !opening {
+            self.skip_before(RollKind::Initiative, turn_seq, now_ms);
+        }
+    }
+
+    /// Lets go of `kind` and drops its moments, waiting or playing (logged `skipped`): the opening
+    /// that held them ended before its throw (skipped, or the host let it go).
+    pub fn drop_kind(&mut self, kind: RollKind, now_ms: f64) {
+        self.held.remove(&kind);
+        self.skip_before(kind, u64::MAX, now_ms);
         self.advance(now_ms, &|_| None);
     }
 
@@ -367,6 +480,92 @@ impl DiceQueue {
     }
 }
 
+/// When the outcome of feed event `seq` may show, among `reveals` (`DiceQueue::reveals`): the
+/// reveal of the newest roll at or before it, the roll that decides it; `None` when no roll to
+/// come decides it.
+pub fn outcome_at(reveals: &[(u64, f64)], seq: u64) -> Option<f64> {
+    reveals
+        .iter()
+        .filter(|(roll, _)| *roll <= seq)
+        .max_by_key(|(roll, _)| *roll)
+        .map(|(_, at_ms)| *at_ms)
+}
+
+/// The attack roll that delivers feature line `index` of `lines` (a Sneak Attack, a Divine
+/// Smite): the nearest attack by its actor (at its target, when it names one) in the same turn,
+/// after it or before it; `None` for a feature no attack delivers (a Rage, a Second Wind). Its
+/// look and sound wait for that attack's die, as the hit does.
+pub fn delivering_attack(lines: &[&FeedLine], index: usize) -> Option<usize> {
+    let line = lines.get(index)?;
+    if line.kind == ATTACK_EVENT || line.cue.as_ref()?.feature.is_none() {
+        return None;
+    }
+    let delivers = |other: &FeedLine| {
+        other.kind == ATTACK_EVENT
+            && other.actor == line.actor
+            && (line.target.is_none() || other.target == line.target)
+    };
+    let after = lines[index + 1..]
+        .iter()
+        .take_while(|later| later.kind != TURN_EVENT)
+        .position(|later| delivers(later))
+        .map(|offset| index + 1 + offset);
+    after.or_else(|| {
+        lines[..index]
+            .iter()
+            .rev()
+            .take_while(|earlier| earlier.kind != TURN_EVENT)
+            .position(|earlier| delivers(earlier))
+            .map(|offset| index - 1 - offset)
+    })
+}
+
+/// When the first roll after feed event `seq`, and before event `before_seq` when given, reveals
+/// (`reveals`): what decides an action whose roll follows it, such as a spell's attack or save.
+pub fn decided_by(reveals: &[(u64, f64)], seq: u64, before_seq: Option<u64>) -> Option<f64> {
+    reveals
+        .iter()
+        .filter(|(roll, _)| *roll > seq && before_seq.is_none_or(|before| *roll < before))
+        .min_by_key(|(roll, _)| *roll)
+        .map(|(_, at_ms)| *at_ms)
+}
+
+/// What the panels may tell of `battle` at `now_ms` while its rolls (`reveals`) are still to
+/// land: a feed line shows once the roll deciding it lands, and a combatant's hit points and
+/// conditions (down, dead, prone) stay as `told` showed them until the last roll lands.
+pub fn told_by(
+    battle: &BattleView,
+    told: &[CombatantView],
+    reveals: &[(u64, f64)],
+    now_ms: f64,
+) -> BattleView {
+    let mut shown = battle.clone();
+    shown
+        .feed
+        .retain(|line| outcome_at(reveals, line.seq).is_none_or(|at_ms| at_ms <= now_ms));
+    if last_reveal(reveals).is_some_and(|at_ms| at_ms > now_ms) {
+        // Nor does the battle end before the die that ends it lands.
+        shown.winner = None;
+        if shown.phase == ENDED_PHASE {
+            shown.phase = RUNNING_PHASE.to_owned();
+        }
+        for combatant in &mut shown.combatants {
+            if let Some(before) = told.iter().find(|before| before.id == combatant.id) {
+                combatant.hit_points = before.hit_points;
+                combatant.temporary = before.temporary;
+                combatant.conditions.clone_from(&before.conditions);
+                combatant.death_saves = before.death_saves;
+            }
+        }
+    }
+    shown
+}
+
+/// When the last of `reveals` shows: everything those rolls decide is known by then.
+pub fn last_reveal(reveals: &[(u64, f64)]) -> Option<f64> {
+    reveals.iter().map(|(_, at_ms)| *at_ms).reduce(f64::max)
+}
+
 /// A tray log entry of `roll`: recipe `dice.<kind>`, `part` what it is about.
 fn entry(
     roll: &RollView,
@@ -386,5 +585,6 @@ fn entry(
             .outcome
             .filter(|_| roll.kind == RollKind::Attack)
             .map(|outcome| outcome.favours_roller()),
+        play_ms: None,
     }
 }

@@ -1,8 +1,9 @@
 //! Checkpoints and traced ticks on the real battle scripts (`assets/battle/`): a checkpoint
 //! survives JSON and restores the same fight, in the same runtime or a new one, and a traced tick
 //! hands out recorded dice.
-use crate::{BattleCheckpoint, BattleConfig, BattleRuntime, FlatGrid, TickTrace};
 use std::{path::PathBuf, sync::Arc};
+
+use crate::{BattleCheckpoint, BattleConfig, BattleRuntime, FlatGrid, TickTrace};
 
 const SEED: u64 = 7;
 const TICKS: usize = 40;

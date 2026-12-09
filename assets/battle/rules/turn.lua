@@ -48,6 +48,15 @@ end
 
 function M.begin(ctx, id)
     local view = state.get(ctx, id)
+    -- A dead creature takes no turn (p. 17): no turn line and nothing refreshes. Its turns still
+    -- count, so what lasts until the start of its turn ends on schedule.
+    if view.conditions.dead then
+        view.res.turn_count = (view.res.turn_count or 0) + 1
+        state.put(view, "res")
+        conditions.expire(ctx, "turn_start", id, view.res.turn_count)
+        concentration.sweep(ctx)
+        return false
+    end
     refresh(view)
     local turn = state.turn()
     state.emit(ctx, "turn_start", { who = id, round = turn.round, turn_count = view.res.turn_count })
@@ -122,7 +131,9 @@ function M.finish(ctx, id)
     conditions.expire(ctx, "turn_end", id, view.res.turn_count or 0)
     concentration.sweep(ctx)
     movement.clear_free_move(view)
-    state.emit(ctx, "turn_end", { who = id, turn_count = view.res.turn_count })
+    if not view.conditions.dead then
+        state.emit(ctx, "turn_end", { who = id, turn_count = view.res.turn_count })
+    end
 end
 
 -- Hook round_start for every living combatant's features.

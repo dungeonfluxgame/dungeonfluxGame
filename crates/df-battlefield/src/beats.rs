@@ -17,7 +17,7 @@ const FALL_AFTER_MS: f64 = 80.0;
 const UNTIMED_AFTER_MS: f64 = 150.0;
 
 /// What a floating number says.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NumberKind {
     Damage(i64),
     Heal(i64),
@@ -25,7 +25,7 @@ pub enum NumberKind {
 }
 
 /// A number floating up from a combatant.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Number {
     pub kind: NumberKind,
     pub critical: bool,
@@ -36,7 +36,7 @@ pub struct Number {
 }
 
 /// One beat: a kick for the camera, a number, or both, at a time on the stage's clock.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Beat {
     pub at_ms: f64,
     pub kick: Option<Kick>,

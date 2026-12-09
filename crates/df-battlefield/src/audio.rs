@@ -7,7 +7,7 @@
 //! module only picks sounds; when they play is `audio_cues`' and the playing the page's.
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::wire::Side;
 
@@ -17,7 +17,7 @@ pub const LOUDEST_GAIN_DB: f32 = 12.0;
 pub const WIDEST_PITCH_JITTER: f32 = 0.25;
 
 /// What a sound is for, which also picks its mixer bus. Closed: the page has a bus for each.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Category {
     Sfx,
@@ -68,7 +68,8 @@ impl Category {
 }
 
 /// A mixer bus: each has its own volume, all feed the master.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Bus {
     Music,
     Ambience,
@@ -96,6 +97,10 @@ impl Bus {
         }
     }
 
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|bus| bus.key() == key)
+    }
+
     /// Its name in the settings panel.
     pub fn label(self) -> &'static str {
         match self {
@@ -109,7 +114,7 @@ impl Bus {
 }
 
 /// One sound: its variant files, played one at a time without an immediate repeat.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Sound {
     pub category: Category,
@@ -126,7 +131,7 @@ pub struct Sound {
 }
 
 /// A melee class's sounds (`melee_classes.<class>`).
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MeleeSounds {
     pub swing: String,
@@ -135,7 +140,7 @@ pub struct MeleeSounds {
 }
 
 /// A missile class's sounds (`ranged_classes.<class>`).
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RangedSounds {
     pub launch: String,
@@ -144,7 +149,7 @@ pub struct RangedSounds {
 }
 
 /// An effect family's sounds (`families.<family>`, by the effect library's family id).
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FamilySounds {
     /// Casting, or launching a bolt or a beam.
@@ -155,10 +160,14 @@ pub struct FamilySounds {
     pub area: String,
     /// A form on a creature without a roll (a heal, a blessing, a save spell).
     pub on: String,
+    /// Whether a non-spell blow or shot of this family is a weapon's: it sounds the weapon's own
+    /// swing, hit and miss (`melee`, `ranged`) instead of these.
+    #[serde(default)]
+    pub weapon: bool,
 }
 
 /// A creature's three cries (`voices.sets.<set>`).
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VoiceSet {
     pub effort: String,
@@ -167,7 +176,7 @@ pub struct VoiceSet {
 }
 
 /// Which cries a combatant has: by its id, else its kind, else its side.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Voices {
     pub sets: BTreeMap<String, VoiceSet>,
@@ -180,7 +189,7 @@ pub struct Voices {
 }
 
 /// The sounds of feed events with no effect of their own.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EventSounds {
     pub turn_start: String,
@@ -194,7 +203,7 @@ pub struct EventSounds {
 
 /// The sounds of a dice moment's beats (`dice_moment::DiceCue`): the throw, the held breath,
 /// the number slamming in, and a natural 20 or 1.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DiceSounds {
     pub throw: String,
@@ -205,7 +214,7 @@ pub struct DiceSounds {
 }
 
 /// A loop under a scene.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Bed {
     pub sound: String,
@@ -214,7 +223,7 @@ pub struct Bed {
 }
 
 /// A sound of a scene's life, played now and then at a random gain and stereo place.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OneShotPool {
     pub sound: String,
@@ -225,7 +234,7 @@ pub struct OneShotPool {
 }
 
 /// A scene's lived-in sound (`ambience.<set>`, named by a scene's `audio.ambience`).
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AmbienceSet {
     pub beds: Vec<Bed>,
@@ -235,7 +244,7 @@ pub struct AmbienceSet {
 }
 
 /// The sound library (`assets/battle/audio/manifest.json`).
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AudioManifest {
     pub version: u32,
@@ -253,7 +262,12 @@ pub struct AudioManifest {
     pub ranged: BTreeMap<String, String>,
     pub ranged_classes: BTreeMap<String, RangedSounds>,
     pub ranged_default: String,
+    /// Each effect family's sounds, by the effect library's family id.
     pub families: BTreeMap<String, FamilySounds>,
+    /// The sound family of an effect family the manifest does not name, by its damage type.
+    pub damage_families: BTreeMap<String, String>,
+    /// The sound family of an effect named by neither: a plain hit and whoosh.
+    pub family_default: String,
     pub teleport: String,
     pub summon: String,
     /// The sound of a condition taking hold, by the rules' condition id.
@@ -269,7 +283,7 @@ pub struct AudioManifest {
 }
 
 /// Why a manifest cannot be used.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AudioManifestError {
     /// `at` names a sound, class, set, surface or source the manifest lacks.
     Unknown { at: String, missing: String },
@@ -327,6 +341,16 @@ impl AudioManifest {
         for (at, class) in melee {
             if !self.melee_classes.contains_key(class) {
                 return Err(unknown(at, class));
+            }
+        }
+        let families = self
+            .damage_families
+            .iter()
+            .map(|(key, family)| (format!("damage family {key}"), family))
+            .chain([("family_default".to_owned(), &self.family_default)]);
+        for (at, family) in families {
+            if !self.families.contains_key(family) {
+                return Err(unknown(at, family));
             }
         }
         let ranged = self
@@ -483,6 +507,18 @@ impl AudioManifest {
             .or_else(|| damage_type.and_then(|kind| self.melee_damage.get(kind)))
             .unwrap_or(&self.melee_default);
         self.melee_classes.get(class)
+    }
+
+    /// The sound family of an effect of effect family `family` dealing `damage_type`: the family
+    /// itself, else its damage type's, else the default, so a blow or a spell is never silent. A
+    /// manifest that passed `validate` always has it in `families`.
+    pub fn sound_family<'a>(&'a self, family: &'a str, damage_type: Option<&str>) -> &'a str {
+        if self.families.contains_key(family) {
+            return family;
+        }
+        damage_type
+            .and_then(|kind| self.damage_families.get(kind))
+            .unwrap_or(&self.family_default)
     }
 
     /// The sounds of ranged attack `attack`: its own class, else the default.

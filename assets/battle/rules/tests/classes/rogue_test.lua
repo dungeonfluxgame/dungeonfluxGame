@@ -499,3 +499,15 @@ H.test("second_story_work_needs_the_thief", function()
     start({ level = 3, subclass = "assassin", features = K.feature_ids("rogue", 3) })
     t.eq(H.view("hero").stats.climb, nil)
 end)
+
+H.test("sneak_attack_follows_the_attack_roll_that_hit_in_the_feed", function()
+    start({ level = 5 })
+    H.give("ogre", "restrained")
+    H.rig({ { 15, 3 }, { 4 }, { 6, 5, 4 } })
+    local _, events = strike()
+    local order = {}
+    for index, event in ipairs(events) do order[event.name] = order[event.name] or index end
+    t.ok(order.attack_roll and order.sneak_attack and order.damage, "an attack roll, Sneak Attack and damage")
+    t.ok(order.attack_roll < order.sneak_attack, "Sneak Attack acts on the hit, so it follows the roll")
+    t.ok(order.sneak_attack < order.damage, "and comes before the damage it adds to")
+end)

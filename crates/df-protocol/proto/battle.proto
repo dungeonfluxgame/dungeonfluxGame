@@ -1,0 +1,32 @@
+syntax = "proto3";
+package dungeonflux.battle.v1;
+
+// Real-time battle state and phone-hand streams served by df-battle-host over
+// the gRPC-over-WebSocket bridge.
+service BattleService {
+  // Streams serialized BattleView JSON snapshots for a level immediately on
+  // connect and whenever battle state changes.
+  rpc WatchBattle(WatchBattleRequest) returns (stream BattleSnapshotEvent);
+  // Streams serialized HandView JSON snapshots for a level (and optional actor)
+  // immediately on connect and whenever battle state changes.
+  rpc WatchHand(WatchHandRequest) returns (stream HandSnapshotEvent);
+}
+
+message WatchBattleRequest {
+  string level = 1;
+}
+
+message BattleSnapshotEvent {
+  uint64 version = 1;
+  bytes battle_view_json = 2;
+}
+
+message WatchHandRequest {
+  string level = 1;
+  string actor_id = 2;
+}
+
+message HandSnapshotEvent {
+  uint64 version = 1;
+  bytes hand_view_json = 2;
+}

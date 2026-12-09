@@ -31,21 +31,24 @@ function M.death_save(ctx, view)
     local death = view.death
     death.successes = death.successes or 0
     death.failures = death.failures or 0
-    local result
+    local result, failures_added
     if face >= before.revive_min then
         result = "revived"
     elseif face == 1 then
-        death.failures = math.min(3, death.failures + 2)
+        -- A 1 counts as two failures (p. 17).
+        failures_added = 2
+        death.failures = math.min(3, death.failures + failures_added)
         result = "critical_failure"
     elseif face < 10 then
-        death.failures = math.min(3, death.failures + 1)
+        failures_added = 1
+        death.failures = math.min(3, death.failures + failures_added)
         result = "failure"
     else
         death.successes = death.successes + 1
         result = "success"
     end
     local event = { who = view.id, faces = roll.faces, kept = face, dc = 10, result = result,
-        successes = death.successes, failures = death.failures, mode = roll.mode,
+        successes = death.successes, failures = death.failures, failures_added = failures_added, mode = roll.mode,
         advantage = before.advantage, disadvantage = before.disadvantage,
         revive_min = before.revive_min ~= 20 and before.revive_min or nil }
     if result == "revived" then

@@ -5,13 +5,18 @@
 //!
 //! The host sends each combatant's place ([`TurnSlot`], in initiative order); the page only lays
 //! it out. Alike foes in a row share a row when the order is long.
+//!
+//! Each row also shows its combatant's conditions and effects as small glyphs, most severe first
+//! (the pause chip's order), a few of them and "+N" for the rest. The glyphs are data, the
+//! manifest `assets/battle/ui/status-glyphs.json` ([`GlyphTable`]), built into the page; a state
+//! the manifest has no glyph for shows a dot and its initial.
 
 use serde::{Deserialize, Serialize};
 
-use crate::wire::{BattleView, CombatantView, Side};
+use crate::wire::{BattleView, CombatantView, Side, VfxLogEntry, VfxPhase};
 
 /// One combatant's place in the turn order, as the host sends it.
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TurnSlot {
     pub id: String,
@@ -34,9 +39,15 @@ pub const LADDER_VH: f32 = 70.0;
 pub const NEXT_MARKED: usize = 2;
 /// The condition key of a dead combatant.
 const DEAD: &str = "dead";
+/// How many status glyphs a row shows before "+N" counts the rest.
+pub const GLYPHS_SHOWN: usize = 4;
+/// The status glyphs' manifest, built into the page so the ladder needs no fetch to draw them.
+const STATUS_GLYPHS: &str = include_str!("../../../assets/battle/ui/status-glyphs.json");
+/// The log recipe of a row's glyph change.
+pub const GLYPH_RECIPE: &str = "feel:status_glyphs";
 
 /// Where a row stands in the order.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowMark {
     Active,
     Next,
@@ -44,7 +55,7 @@ pub enum RowMark {
 }
 
 /// One row of the ladder: a combatant, or alike foes acting one after another.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LadderRow {
     /// Its combatants, by id; the first names the row.
     pub ids: Vec<String>,
@@ -59,13 +70,16 @@ pub struct LadderRow {
     pub dead: bool,
     pub initiative: Option<i64>,
     pub reaction_used: bool,
+    /// Its combatants' conditions and effects by the rules' id, each once, in the order first
+    /// listed; none for a dead combatant (the row says it).
+    pub states: Vec<String>,
     /// Its top and height on the ladder, in `vh`.
     pub top_vh: f32,
     pub height_vh: f32,
 }
 
 /// The round divider: where the order wraps into the next round, in `vh` from the ladder's top.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Divider {
     pub round: u32,
     pub top_vh: f32,
@@ -125,6 +139,11 @@ pub fn ladder(battle: &BattleView) -> (Vec<LadderRow>, Option<Divider>) {
             dead,
             initiative: slot.and_then(|slot| slot.initiative),
             reaction_used: slot.is_some_and(|slot| slot.reaction_used),
+            states: if dead {
+                Vec::new()
+            } else {
+                combatant.conditions.clone()
+            },
             top_vh: 0.0,
             height_vh: 0.0,
         });
@@ -154,6 +173,11 @@ fn grouped(rows: Vec<LadderRow>) -> Vec<LadderRow> {
             last.down &= row.down;
             last.dead &= row.dead;
             last.reaction_used |= row.reaction_used;
+            for state in row.states {
+                if !last.states.contains(&state) {
+                    last.states.push(state);
+                }
+            }
             continue;
         }
         kept.push(row);
@@ -200,4 +224,168 @@ pub fn shared_name(name: &str) -> &str {
         }
         _ => name,
     }
+}
+
+/// How a state bears on its combatant, for its glyph's tint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GlyphKind {
+    Harmful,
+    Helpful,
+    Neutral,
+}
+
+impl GlyphKind {
+    /// Its class on the page.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Harmful => "harmful",
+            Self::Helpful => "helpful",
+            Self::Neutral => "neutral",
+        }
+    }
+}
+
+/// One state's glyph in the manifest.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatusGlyph {
+    /// The rules' condition or status id (`poisoned`, `hunters_mark`).
+    pub id: String,
+    /// Its plain name, as the feed words it (`Hunter's Mark`).
+    pub label: String,
+    pub kind: GlyphKind,
+    /// SVG path data in a `view_box` square, drawn as a round-capped line.
+    pub path: String,
+}
+
+/// The status glyphs' manifest: one glyph per state, most severe first.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GlyphTable {
+    pub version: u32,
+    /// The side of the square the paths are drawn in.
+    pub view_box: u32,
+    pub glyphs: Vec<StatusGlyph>,
+}
+
+/// What a glyph draws: its path, or for a state the manifest lacks, its initial by a dot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GlyphPicture {
+    Path(String),
+    Initial(char),
+}
+
+/// A glyph a row shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShownGlyph {
+    pub id: String,
+    /// Its plain name, never the raw id.
+    pub label: String,
+    pub kind: GlyphKind,
+    pub picture: GlyphPicture,
+}
+
+/// The glyphs a row shows, and the states past them that "+N" counts.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RowGlyphs {
+    pub shown: Vec<ShownGlyph>,
+    /// The plain names of the states not shown, most severe first.
+    pub more: Vec<String>,
+}
+
+impl GlyphTable {
+    /// The manifest built into the page.
+    pub fn built_in() -> Result<Self, serde_json::Error> {
+        serde_json::from_str(STATUS_GLYPHS)
+    }
+
+    /// The glyphs of a row with `states`: most severe first (the manifest's order, states it
+    /// lacks after the rest, by id), [`GLYPHS_SHOWN`] of them.
+    pub fn row(&self, states: &[String]) -> RowGlyphs {
+        let mut ordered: Vec<(usize, &String)> = states
+            .iter()
+            .map(|state| {
+                let rank = self
+                    .glyphs
+                    .iter()
+                    .position(|glyph| &glyph.id == state)
+                    .unwrap_or(self.glyphs.len());
+                (rank, state)
+            })
+            .collect();
+        ordered.sort();
+        ordered.dedup();
+        let mut glyphs = ordered.into_iter().map(|(_, state)| self.glyph(state));
+        let shown = glyphs.by_ref().take(GLYPHS_SHOWN).collect();
+        let more = glyphs.map(|glyph| glyph.label).collect();
+        RowGlyphs { shown, more }
+    }
+
+    /// The glyph of `state`: the manifest's, or its initial by a dot.
+    fn glyph(&self, state: &str) -> ShownGlyph {
+        match self.glyphs.iter().find(|glyph| glyph.id == state) {
+            Some(glyph) => ShownGlyph {
+                id: glyph.id.clone(),
+                label: glyph.label.clone(),
+                kind: glyph.kind,
+                picture: GlyphPicture::Path(glyph.path.clone()),
+            },
+            None => ShownGlyph {
+                id: state.to_owned(),
+                label: plain_name(state),
+                kind: GlyphKind::Neutral,
+                picture: GlyphPicture::Initial(
+                    state
+                        .chars()
+                        .find(char::is_ascii_alphanumeric)
+                        .map_or('?', |first| first.to_ascii_uppercase()),
+                ),
+            },
+        }
+    }
+}
+
+/// A rules id as plain words, first letter upper case (`pass_without_trace` is "Pass without
+/// trace").
+fn plain_name(id: &str) -> String {
+    let words = id.replace('_', " ");
+    let mut letters = words.trim().chars();
+    letters.next().map_or_else(
+        || "Unnamed state".to_owned(),
+        |first| first.to_uppercase().chain(letters).collect(),
+    )
+}
+
+/// A row whose glyphs changed: its first combatant and the states it shows now, most severe
+/// first (those past "+N" included).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GlyphChange {
+    pub actor: String,
+    pub states: Vec<String>,
+}
+
+/// The log lines of `changes` at `at_ms` (the page's clock), one `feel:status_glyphs` line each,
+/// part `<actor>:<state>,<state>` (`<actor>:none` once it has none).
+pub fn glyph_log(changes: &[GlyphChange], at_ms: f64) -> Vec<VfxLogEntry> {
+    changes
+        .iter()
+        .map(|change| {
+            let states = if change.states.is_empty() {
+                "none".to_owned()
+            } else {
+                change.states.join(",")
+            };
+            VfxLogEntry {
+                seq: 0,
+                recipe: GLYPH_RECIPE.to_owned(),
+                part: format!("{}:{states}", change.actor),
+                phase: VfxPhase::Start,
+                at_ms,
+                duration_ms: 0.0,
+                hit: None,
+                play_ms: None,
+            }
+        })
+        .collect()
 }

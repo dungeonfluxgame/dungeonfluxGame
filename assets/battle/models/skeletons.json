@@ -1,0 +1,38 @@
+{
+  "conventions": {
+    "mixamo": {
+      "source": "Mixamo's skeleton, as Meshy's rigging writes it for skeleton_template mixamo (mixamorig: names; hands without fingers end in a HandMiddle4 tip)",
+      "bones": {
+        "hips": ["mixamorig:Hips"],
+        "spine": ["mixamorig:Spine"],
+        "chest": ["mixamorig:Spine1"],
+        "upper_chest": ["mixamorig:Spine2"],
+        "neck": ["mixamorig:Neck"],
+        "head": ["mixamorig:Head"],
+        "left_shoulder": ["mixamorig:LeftShoulder"],
+        "left_upper_arm": ["mixamorig:LeftArm"],
+        "left_lower_arm": ["mixamorig:LeftForeArm"],
+        "left_hand": ["mixamorig:LeftHand"],
+        "right_shoulder": ["mixamorig:RightShoulder"],
+        "right_upper_arm": ["mixamorig:RightArm"],
+        "right_lower_arm": ["mixamorig:RightForeArm"],
+        "right_hand": ["mixamorig:RightHand"],
+        "left_upper_leg": ["mixamorig:LeftUpLeg"],
+        "left_lower_leg": ["mixamorig:LeftLeg"],
+        "left_foot": ["mixamorig:LeftFoot"],
+        "left_toes": ["mixamorig:LeftToeBase"],
+        "right_upper_leg": ["mixamorig:RightUpLeg"],
+        "right_lower_leg": ["mixamorig:RightLeg"],
+        "right_foot": ["mixamorig:RightFoot"],
+        "right_toes": ["mixamorig:RightToeBase"]
+      },
+      "tips": {
+        "head": ["mixamorig:HeadTop_End"],
+        "left_hand": ["mixamorig:LeftHandMiddle1", "mixamorig:LeftHandMiddle4"],
+        "right_hand": ["mixamorig:RightHandMiddle1", "mixamorig:RightHandMiddle4"],
+        "left_toes": ["mixamorig:LeftToe_End"],
+        "right_toes": ["mixamorig:RightToe_End"]
+      }
+    }
+  }
+}

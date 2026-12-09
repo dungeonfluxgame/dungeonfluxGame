@@ -55,11 +55,6 @@ local function minute_ends(caster)
     return ends
 end
 
--- Bloodied (p. 16): at or below half of the Hit Point maximum.
-local function bloodied(view)
-    return view.health.hp * 2 <= view.health.max
-end
-
 local function wisdom_modifier(view)
     return util.modifier(view.stats.abilities.wis)
 end
@@ -341,7 +336,7 @@ features.define("preserve_life", {
             if not target then return false, "no_target" end
             if target.conditions.dead then return false, "target_dead" end
             if grid.distance(view, target) > 30 then return false, "out_of_range" end
-            if not bloodied(target) then return false, "not_bloodied" end
+            if not state.bloodied(target) then return false, "not_bloodied" end
             local cap = target.health.max // 2 - target.health.hp
             if cap <= 0 then return false, "not_bloodied" end
             shares[#shares + 1] = { target = target, cap = cap }
