@@ -11,8 +11,8 @@
 //! `limits` the tick and the show window.
 //!
 //! Where the plan and the code differ: the Director is in `df-table` and not in `df-presentation`
-//! (the pure crate is where C6 and H0 are, and `df-presentation` is not a dependency of either); the
-//! stand-in view is what `director view` edits, because no machine reports positions, speakers or
+//! (the pure crate is where C6 and H0 are, and `df-presentation` is not a dependency of either);
+//! the stand-in view is what `director view` edits, because no machine reports positions, speakers
 //! visibility yet (G2); a seat's `requested` reason and the engine's reasons are the same
 //! `Request`, driven today only by `camera focus reason=`. `scene state`, `camera frame` and
 //! `camera follow`, and the slide and cue classes of `director auto`, are not built (see the plan's

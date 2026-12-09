@@ -1,5 +1,11 @@
 //! Fixture-only composition from registered real connections and real capability producer.
 //! No runtime/process/database is created, and no production scope issuer is claimed.
+use tokio::time::Instant;
+use tokio_postgres::Row;
+
+use df_auth::membership::{MembershipError, MembershipRequest, authorize_membership};
+use df_session::submission::RepositoryError;
+
 use crate::checkpoint_codec::CodecLimits;
 use crate::decision_adapter::{DecisionAdapter, RecoverySource};
 use crate::native_bridge::PostgresRepository;
@@ -9,10 +15,6 @@ use crate::owned_pg_membership_fixture::{
     FixtureCampaign, FixtureMembershipAuthority, FixturePrincipal, FixtureRole, FixtureTenant,
 };
 use crate::owned_pg_scope_fixture::{FixtureBoundInput, fixture_scope, fixture_verifier};
-use df_auth::membership::{MembershipError, MembershipRequest, authorize_membership};
-use df_session::submission::RepositoryError;
-use tokio::time::Instant;
-use tokio_postgres::Row;
 
 pub(crate) fn bind_registered_scope(
     authority: &mut FixtureMembershipAuthority,

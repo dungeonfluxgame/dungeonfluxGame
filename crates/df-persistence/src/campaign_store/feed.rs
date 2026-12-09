@@ -24,13 +24,15 @@ use super::{
 /// by a single statement, so one MVCC snapshot: an event cannot commit between them and be
 /// skipped by a consumer that starts from the snapshot's `event_seq`. An account that is not
 /// `active` (closing, closed or missing) is not authorized, whatever the member row says.
-pub(super) const SNAPSHOT_SQL: &str = "SELECT m.member_id, m.account_id, c.campaign_id, c.tenant_id, \
-    m.role, m.holds_seat, m.delegations, m.status, m.revision, c.status, c.feed_epoch, \
-    c.seat_count, c.event_seq, a.status \
-    FROM campaigns.campaign_member m \
-    JOIN campaigns.campaign c ON c.campaign_id = m.campaign_id \
-    LEFT JOIN accounts.account_status a ON a.account_id = m.account_id \
-    WHERE m.campaign_id = $1 AND m.account_id = $2";
+pub(super) const SNAPSHOT_SQL: &str = concat!(
+    "SELECT m.member_id, m.account_id, c.campaign_id, c.tenant_id, ",
+    "m.role, m.holds_seat, m.delegations, m.status, m.revision, c.status, c.feed_epoch, ",
+    "c.seat_count, c.event_seq, a.status ",
+    "FROM campaigns.campaign_member m ",
+    "JOIN campaigns.campaign c ON c.campaign_id = m.campaign_id ",
+    "LEFT JOIN accounts.account_status a ON a.account_id = m.account_id ",
+    "WHERE m.campaign_id = $1 AND m.account_id = $2",
+);
 
 pub(super) async fn member_snapshot(
     pool: &Pool,

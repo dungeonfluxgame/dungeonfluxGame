@@ -7,8 +7,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
-use crate::text::{TextBackend, TextEvent, TextEventKind, TextObserver, TextService};
 use df_observe::{AnyValue, DiagnosticRecord, DiagnosticSink, LogInput, Severity};
+
+use crate::text::{TextBackend, TextEvent, TextEventKind, TextObserver, TextService};
 
 const SCHEMA: &str = "df.generation/1";
 const EVENT_VERSION: i64 = 1;

@@ -1,8 +1,9 @@
 //! Handlers for campaigns and their members: creation, the caller's own membership, archive and
 //! delete, leaving, removal, co-hosts, seats, roles and transfers.
 
-use df_campaign_wire as wire;
 use http::StatusCode;
+
+use df_campaign_wire as wire;
 
 use super::{
     guard::Guard,

@@ -11,8 +11,9 @@ mod tests;
 use std::{future::Future, sync::Arc, time::Duration};
 
 use axum::{extract::Request, response::Response};
-use df_types::{CampaignId, MemberId, SessionId};
 use tokio::sync::Mutex;
+
+use df_types::{CampaignId, MemberId, SessionId};
 
 use crate::{
     audit::AuditLine,
@@ -27,7 +28,7 @@ pub use routes::{App, router};
 pub const MAXIMUM_DEMO_SEATS: usize = 2;
 
 /// The exact authorized campaign roster frozen by the Start attempt.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct Placement {
     pub campaign: CampaignId,
     pub session: SessionId,
@@ -35,19 +36,19 @@ pub struct Placement {
 }
 
 /// An allocated gameplay room and its process generation, never a browser credential.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Room {
     pub code: String,
     pub run_identity: String,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Audience {
     Player(MemberId),
     Display,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Surface {
     Play,
     Display,
@@ -55,7 +56,7 @@ pub enum Surface {
 }
 
 /// Closed failure reasons suitable for audit output; private upstream details stay upstream.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuntimeError {
     Unavailable,
     Occupied,

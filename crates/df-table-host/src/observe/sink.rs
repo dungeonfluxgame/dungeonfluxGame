@@ -27,12 +27,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
+
 use df_table::event::TableEvent;
 use df_table::ports::{Clock, EventSink};
 use df_types::saturating_millis;
-use serde::{Deserialize, Serialize};
-
-use crate::event_log::EventLog;
 
 use super::limits::{MAXIMUM_LINE_AREA_CHARS, MAXIMUM_RETAINED_BYTES, UNQUERIED_HISTORY_RECORDS};
 use super::memory::{HistoryFilter, HistoryPage, MemoryOutlet};
@@ -40,6 +39,7 @@ use super::outlet::{DegradedNotice, LossCause, OutletStatus, RecordOutlet};
 use super::record::{ObservedRecord, RecordClass, RecordDraft, RecordSeverity};
 use super::shared_path::{SHARED_PATH_OUTLET, SharedPathHealth};
 use super::spool::{FileSpool, SpoolError};
+use crate::event_log::EventLog;
 
 /// Which events are recorded: class A only, or both classes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,7 +68,7 @@ impl EventLevel {
 
 /// Milliseconds since the Unix epoch, from the system clock: the sink's default clock, read only
 /// here at the edge. A clock set before 1970 reads as zero.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct WallClock;
 
 impl Clock for WallClock {

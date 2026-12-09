@@ -1,4 +1,10 @@
 //! Separately admitted inspection and alpha stages over retained candidate bytes.
+
+use sha2::Digest;
+
+use super::inspection_policy::{
+    InspectionAssessment, InspectionVerdict, PhotoCheckCause, UnjudgedReason,
+};
 use super::{
     analysis, dispatch, inspection_policy, ports::*, qualification, worker::NativeImageRuntime,
 };
@@ -7,7 +13,6 @@ use crate::cost::{ImageCostProjection, UsageEvidence, UsageRevision};
 use crate::execution::*;
 use crate::intent_codec::DecodedIntent;
 use crate::{ImageConfig, ImageJob, ImageJournal, ServiceClock};
-use inspection_policy::{InspectionAssessment, InspectionVerdict, PhotoCheckCause, UnjudgedReason};
 
 struct AuxiliaryAdmission<'a> {
     job: ImageJob,
@@ -861,7 +866,6 @@ where
         decision: &DecisionObservation,
     ) -> Result<(), RuntimeError> {
         let mut hash = sha2::Sha256::new();
-        use sha2::Digest;
         hash.update(b"df-imagery/correction-input-v1");
         hash.update(candidate.descriptor.sha256);
         hash.update(decision.payload());

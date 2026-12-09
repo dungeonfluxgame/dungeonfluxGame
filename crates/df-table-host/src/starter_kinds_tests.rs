@@ -2,9 +2,10 @@
 
 use std::path::PathBuf;
 
+use serde_json::json;
+
 use df_table::canvas::Canvas;
 use df_table::testkit::RecordingSink;
-use serde_json::json;
 
 use crate::kind_files::load_kind_files;
 use crate::view::CanvasView;

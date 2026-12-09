@@ -34,8 +34,9 @@ use std::future::Future;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use df_rules::roll::{Natural, RollMode, RollOutcome, RollResult};
 use serde_json::{Value, json};
+
+use df_rules::roll::{Natural, RollMode, RollOutcome, RollResult};
 
 use super::limits::{
     ASKS_PER_LINE, CALL_READ_TARGET_S, CLEAR_MARGIN, FLOURISHES_TOLD_WHOLE, NARROW_MARGIN,

@@ -16,8 +16,9 @@
 
 use std::time::Instant;
 
-use df_content::persona::{PersonaBrief, PersonaSecret};
 use serde_json::{Value, json};
+
+use df_content::persona::{PersonaBrief, PersonaSecret};
 
 use super::generate::{operation_key, text_request};
 use super::request::{LineError, PersonaError};

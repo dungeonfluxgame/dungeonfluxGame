@@ -1,13 +1,15 @@
 //! A prepared Ready candidate confers no authority; the fresh writer transaction reproves it.
-use super::{
-    Candidate, PostgresImagePublication, Prepared, Projection, PublicationSourceAuthority, Target,
-    commit_publication, inspection, load_candidate, prepare, project, prove, rows,
-};
+use tokio_postgres::Transaction;
+
 use df_assets::{AssetId, AttemptId};
 use df_imagery::execution::LocalInspectionCheckpoint;
 use df_imagery::publication::{FinalDecisionRef, PublicationError, ReadyArtifact};
 use df_imagery::{CampaignArtifactRecipe, ImageJob};
-use tokio_postgres::Transaction;
+
+use super::{
+    Candidate, PostgresImagePublication, Prepared, Projection, PublicationSourceAuthority, Target,
+    commit_publication, inspection, load_candidate, prepare, project, prove, rows,
+};
 
 /// The actual waiting job and elected target, never a forged producer request.
 pub(in crate::imagery_publication) struct ArtifactJobTarget<'a> {
@@ -131,7 +133,8 @@ fn prepare_projection(
     })
 }
 
-/// Caller holds no imagery locks; true still requires its real unsent-stage CAS and reference write.
+/// Caller holds no imagery locks; true still requires its real unsent-stage CAS and reference
+/// write.
 pub(in crate::imagery_publication) async fn prove_prepared_artifact_in(
     tx: &Transaction<'_>,
     target: &ArtifactJobTarget<'_>,

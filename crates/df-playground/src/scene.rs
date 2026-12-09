@@ -28,7 +28,7 @@ use crate::lobby::model::{LoadingScreen, LobbyScreen, RoleplayScene, TopBar};
 use crate::overlay::{
     Edit, Glyph, NarrationBox, NarrationPlacement, Progress, SeatStrip, StoryMark,
 };
-use crate::roll::ShownRoll;
+use crate::roll::{RollWaiting, ShownRoll};
 
 /// Which screens a sound is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,7 +117,7 @@ pub struct Cue {
 /// The changes drawn on top of a fixture: one `Edit` per slot, where `Keep` leaves the fixture's
 /// own. A kept slot is left out of the JSON, and a key this type does not know is refused, so a
 /// reader of another version fails loudly instead of dropping a change.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SceneOverlay {
     #[serde(skip_serializing_if = "Edit::is_keep")]
@@ -184,6 +184,10 @@ pub struct SceneOverlay {
     /// The roll card on the shared screen: set by the host, which stamps it, or cleared.
     #[serde(skip_serializing_if = "Edit::is_keep")]
     pub roll: Edit<ShownRoll>,
+    /// The roll the table waits for a player to make, on the shared screen: set by the host,
+    /// which stamps it, or cleared.
+    #[serde(skip_serializing_if = "Edit::is_keep")]
+    pub roll_wait: Edit<RollWaiting>,
     /// The clue a player shows the whole table, by its id on the clue board; a new plate clears it.
     #[serde(skip_serializing_if = "Edit::is_keep")]
     pub shown_clue: Edit<String>,
@@ -303,6 +307,13 @@ pub enum SceneChange {
     },
     /// Takes the roll card away at once.
     ClearRoll {},
+    /// Puts up the roll the table waits for a player to make (the call, who is waited for and the
+    /// time left), replacing the one shown.
+    RollWait {
+        wait: RollWaiting,
+    },
+    /// Takes the roll waited for away: it was made, given up or passed.
+    ClearRollWait {},
     /// Shows the clue `clue` of the clue board shown now to the whole table, full screen, in
     /// place of the one shown. A new plate (a backdrop picture) takes it away.
     ShowClue {
@@ -510,14 +521,16 @@ impl fmt::Display for SceneError {
             Self::InvalidMaximum => formatter.write_str("maximum hit points must be at least 1"),
             Self::InvalidSlide => write!(
                 formatter,
-                "a slide goes from and to a share of the screen from 0 to 100 percent and takes 1 to {MAXIMUM_SLIDE_MS} ms"
+                "a slide goes from and to a share of the screen \
+                        from 0 to 100 percent and takes 1 to {MAXIMUM_SLIDE_MS} ms"
             ),
             Self::SlideNeedsTheCard => {
                 formatter.write_str("only the card on the shared screen can slide")
             }
             Self::InvalidZoom(percent) => write!(
                 formatter,
-                "a zoom is from {MINIMUM_ZOOM_PERCENT} to {MAXIMUM_ZOOM_PERCENT} percent, not {percent}"
+                "a zoom is from {MINIMUM_ZOOM_PERCENT} to \
+                        {MAXIMUM_ZOOM_PERCENT} percent, not {percent}"
             ),
             Self::InvalidCameraTime(ms) => write!(
                 formatter,
@@ -612,6 +625,7 @@ impl SceneOverlay {
             story,
             inventory,
             roll,
+            roll_wait,
             shown_clue,
             title_card,
             cue_count: _,
@@ -644,6 +658,7 @@ impl SceneOverlay {
             ("story", story.is_keep()),
             ("inventory", inventory.is_keep()),
             ("roll", roll.is_keep()),
+            ("roll_wait", roll_wait.is_keep()),
             ("shown_clue", shown_clue.is_keep()),
             ("title_card", title_card.is_keep()),
         ]
@@ -672,6 +687,9 @@ impl SceneOverlay {
         }
         if let Edit::Set(roll) = &mut stamped.roll {
             roll.elapsed_ms = now_ms.saturating_sub(roll.began_ms);
+        }
+        if let Edit::Set(wait) = &mut stamped.roll_wait {
+            wait.elapsed_ms = now_ms.saturating_sub(wait.began_ms);
         }
         stamped
     }
@@ -708,6 +726,7 @@ impl SceneOverlay {
             story,
             inventory,
             roll,
+            roll_wait,
             shown_clue,
             title_card,
             cue_count: _,
@@ -741,6 +760,7 @@ impl SceneOverlay {
         story.apply_to(&mut fixture.tv.story);
         inventory.apply_to(&mut fixture.tv.inventory);
         roll.apply_to(&mut fixture.tv.roll);
+        roll_wait.apply_to(&mut fixture.tv.roll_wait);
         shown_clue.apply_to(&mut fixture.tv.shown_clue);
         title_card.apply_to(&mut fixture.tv.title_card);
     }

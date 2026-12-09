@@ -18,13 +18,12 @@
 //! against the table as it is (H.2). A port that fails is recorded once and the input is declined
 //! `not_supported_yet`, never guessed at. It never reads the text of a line.
 
+use super::turn::Turn;
 use crate::identity::SeatId;
 use crate::outcome::{Decline, DeclineCode};
 use crate::ports::{
     ActionId, ConfirmationReason, DrawRequest, PlanSoFar, Preparation, RulingRequest,
 };
-
-use super::turn::Turn;
 
 /// What CHECK made of one action.
 pub(super) enum Checked {

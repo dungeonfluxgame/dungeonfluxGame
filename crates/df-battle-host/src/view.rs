@@ -4,13 +4,14 @@
 //! script errors. Field names are the contract's (planning/battle-lua.md, "State in the ECS").
 use std::collections::BTreeMap;
 
+use serde_json::Value;
+
 use df_battle_script::{BattleGrid, BattleSnapshot, CombatantSnapshot, Cover, FeedEvent};
 use df_battlefield::figures::height_m;
 use df_battlefield::wire::{
     BattleView, CombatantView, CoverView, CreatureSize, DataFailureView, FeedLine, GridView,
     InspectView, ReloadView, SceneView, ShotView, Side,
 };
-use serde_json::Value;
 
 use crate::feed::{
     ATTACK_EVENT, CAST_ENDS, HIDDEN_EVENTS, actor_of, area_of, cue_of, describe, path_of, shots_of,
@@ -19,15 +20,16 @@ use crate::feed::{
 use crate::floor::FloorGrid;
 use crate::limits::{EYE_SHARE, FEED_LINES};
 
-/// The condition key the host lists on a Bloodied combatant (SRD 5.2.1 rules glossary).
+/// The condition key the host lists on a combatant the rules publish as Bloodied
+/// (`Derived.bloodied`, `rules/init.lua` `publish`).
 const BLOODIED: &str = "bloodied";
 
 /// What the view adds to a snapshot: where it is, how it is paced and how it looks.
 pub struct ViewContext<'a> {
     pub level: &'a str,
     pub grid: GridView,
-    /// The level's floor, for the terrain cover of lines of fire whose events give none; without
-    /// it they count as clear.
+    /// The level's floor. Not read: the rules give every line of fire its cover. Kept until
+    /// `routes.rs` stops passing it.
     pub floor: Option<&'a FloorGrid>,
     pub paused: bool,
     pub tick_ms: u32,
@@ -54,12 +56,9 @@ pub fn battle_view(snapshot: &BattleSnapshot, context: ViewContext<'_>) -> Battl
         .map(|combatant| (combatant.id.clone(), combatant.name.clone()))
         .collect();
     let name_of = |id: &str| names.get(id).cloned().unwrap_or_else(|| id.to_owned());
-    let by_id: BTreeMap<&str, &CombatantView> = combatants
-        .iter()
-        .map(|combatant| (combatant.id.as_str(), combatant))
-        .collect();
-    // A spell attack's own attack roll draws its line, with the rules' cover; the cast draws
-    // only the targets no roll of its caster follows up before its next cast or turn.
+    // A spell attack's own attack roll draws its line; the cast draws only the targets no roll of
+    // its caster follows up before its next cast or turn. Every line has the rules' cover (an
+    // event recorded before the rules gave one counts as clear).
     let shots = |name: &str, payload: &Value, later: &[&FeedEvent]| -> Vec<ShotView> {
         let actor = actor_of(payload);
         let rolled: Vec<String> = later
@@ -70,24 +69,12 @@ pub fn battle_view(snapshot: &BattleSnapshot, context: ViewContext<'_>) -> Battl
             .collect();
         shots_of(name, payload)
             .into_iter()
-            .filter(|shot| shot.cover.is_some() || !rolled.contains(&shot.target))
-            .map(|shot| {
-                let cover = shot.cover.unwrap_or_else(|| {
-                    let ends = actor
-                        .as_deref()
-                        .and_then(|actor| by_id.get(actor))
-                        .zip(by_id.get(shot.target.as_str()));
-                    match (context.floor, ends) {
-                        (Some(floor), Some((from, to))) => terrain_cover(floor, from, to),
-                        _ => CoverView::None,
-                    }
-                });
-                ShotView {
-                    target: shot.target,
-                    cover,
-                    hit: shot.hit,
-                    critical: shot.critical,
-                }
+            .filter(|shot| name == ATTACK_EVENT || !rolled.contains(&shot.target))
+            .map(|shot| ShotView {
+                target: shot.target,
+                cover: shot.cover.unwrap_or(CoverView::None),
+                hit: shot.hit,
+                critical: shot.critical,
             })
             .collect()
     };
@@ -162,9 +149,14 @@ pub fn battle_view(snapshot: &BattleSnapshot, context: ViewContext<'_>) -> Battl
         waiting_on: None,
         // The arena throws the rolls' dice (`Arena::dice_rolls`).
         dice_rolls: Vec::new(),
+        // The arena fills in the DM's line while it plays (`Arena::narration`).
+        narration: None,
+        gauntlet: None,
     }
 }
 
+/// Superseded by [`inspected`] (`Arena::inspect`, the rules' answer); `routes.rs` still calls it.
+///
 /// Square (`col`, `row`) of `snapshot`'s battle on `floor`, seen from its active combatant: the
 /// terrain cover a Medium creature there has from it, eye to eye, and the grid distance from its
 /// space as the rules count it in `rules/grid.lua`: 5 ft a square, diagonals included, or the
@@ -224,11 +216,28 @@ pub fn inspect_view(
     }
 }
 
-/// The terrain cover `to` has from `from`, eye to eye (`EYE_SHARE` of each figure's height above
-/// its square's floor), between their first squares.
-pub fn terrain_cover(floor: &FloorGrid, from: &CombatantView, to: &CombatantView) -> CoverView {
-    let eye = |combatant: &CombatantView| height_m(combatant.size) * EYE_SHARE;
-    cover_view(floor.cover3d((from.col, from.row), eye(from), (to.col, to.row), eye(to)))
+/// Square (`col`, `row`) on `floor` as the rules answer `rules.query("inspect")` (`answer`:
+/// the active combatant it is seen from, the grid distance from its space and the cover a Medium
+/// creature standing there has from it), with the square's floor height and whether it is open.
+pub fn inspected(answer: &Value, floor: &FloorGrid, col: u16, row: u16) -> InspectView {
+    InspectView {
+        col,
+        row,
+        height_m: floor.floor_height(col, row),
+        open: floor.is_open(col, row),
+        from: answer
+            .get("from")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        cover: answer
+            .get("cover")
+            .and_then(Value::as_str)
+            .and_then(CoverView::from_key),
+        distance_ft: answer
+            .get("distance_ft")
+            .and_then(Value::as_u64)
+            .and_then(|feet| u32::try_from(feet).ok()),
+    }
 }
 
 /// The wire's name of `cover`.
@@ -281,9 +290,8 @@ pub(crate) fn combatant_view(combatant: &CombatantSnapshot) -> Result<CombatantV
         .unwrap_or_default();
     let hit_points = number(health, "hp")?;
     let maximum = number(health, "max")?;
-    // SRD 5.2.1 rules glossary: a creature is Bloodied while it has half its Hit Points or fewer
-    // left (and is not at 0). The server lists it; the page only draws what is listed.
-    if hit_points > 0 && hit_points <= maximum / 2 {
+    // The rules decide Bloodied and publish it; the page only draws what is listed.
+    if derived(combatant, "bloodied").and_then(Value::as_bool) == Some(true) {
         conditions.push(BLOODIED.to_owned());
     }
     conditions.sort();
@@ -316,6 +324,12 @@ pub(crate) fn combatant_view(combatant: &CombatantSnapshot) -> Result<CombatantV
         conditions,
         death_saves,
     })
+}
+
+/// Field `key` of what the rules publish of `combatant` (its `Derived` component: `ac`,
+/// `bloodied`).
+pub(crate) fn derived<'a>(combatant: &'a CombatantSnapshot, key: &str) -> Option<&'a Value> {
+    combatant.components.get("Derived")?.get(key)
 }
 
 /// Numbers names that several combatants share (`Goblin 1`, `Goblin 2`) in snapshot order.

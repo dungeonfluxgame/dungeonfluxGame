@@ -1,3 +1,6 @@
+use std::cell::Cell;
+use std::time::Duration;
+
 use df_ai::expression::*;
 use df_interaction::conversation::*;
 use df_interaction::speech::*;
@@ -10,8 +13,6 @@ use df_types::{
     BuildIdentity, LocaleTag, MemberId, OperationId, RecoveryEpoch, RevisionLabel, RunId,
     SessionId, SessionRevision, Usage, UsageUnit,
 };
-use std::cell::Cell;
-use std::time::Duration;
 fn label(value: &str) -> RevisionLabel {
     RevisionLabel::new(Some(value)).unwrap()
 }

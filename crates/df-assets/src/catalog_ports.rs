@@ -3,11 +3,12 @@
 //! money, O1's dispatcher fetches provider output, and the validator is this crate's own decode
 //! and re-encode step.
 
+use std::future::Future;
+
 use crate::asset_lifecycle::RejectReason;
 use crate::catalog_record::AssetKind;
 use crate::media_ids::{AssetId, AttemptId};
 use crate::object_store::Deadline;
-use std::future::Future;
 
 /// Wall-clock milliseconds since the Unix epoch, read at the edge and injected everywhere else.
 pub trait Clock: Send + Sync {
@@ -16,7 +17,7 @@ pub trait Clock: Send + Sync {
 
 /// Where F's `ProviderAttempt` stands, as far as the catalog needs to know (plan 6.2, 6.3).
 /// TODO(O2-01): align with F's `ProviderAttempt` states in `planning/finance-ledger-research.md`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderAttemptState {
     /// Admitted and reserved; the dispatcher has not claimed it.
     Reserved,
@@ -36,7 +37,7 @@ pub enum ProviderAttemptState {
     Cancelled,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CancelOutcome {
     Cancelled,
     /// The dispatcher claimed the effect first; it may already be sent.
@@ -44,12 +45,13 @@ pub enum CancelOutcome {
 }
 
 /// F could not answer; the caller changes nothing and retries at its next pass.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FinanceUnavailable;
 
 /// What the sweeper reads from and asks of F.
-/// TODO(O2-02): the real cancel runs inside the same PostgreSQL transaction as the catalog rejection
-/// (F rows first, D25); this port is the contract until F's transaction-taking API lands.
+/// TODO(O2-02): the real cancel runs inside the same PostgreSQL transaction as the catalog
+/// rejection (F rows first, D25); this port is the contract until F's transaction-taking API
+/// lands.
 pub trait FinanceAttempts: Send + Sync {
     fn attempt_state(
         &self,
@@ -64,7 +66,7 @@ pub trait FinanceAttempts: Send + Sync {
 }
 
 /// The dispatcher's answer to a re-fetch request (D18, D23).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefetchAnswer {
     /// The dispatcher will stage the output through the staging endpoint.
     Requested,
@@ -86,7 +88,7 @@ pub trait Dispatcher: Send + Sync {
 }
 
 /// The variants a validated upload or output becomes.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidatedMedia {
     pub master: Vec<u8>,
     pub display: Option<Vec<u8>>,
@@ -106,7 +108,7 @@ pub trait MediaValidator: Send + Sync {
 }
 
 /// Why the provider output stream gave no next chunk.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StreamError {
     /// The stream broke before its end.
     Failed,

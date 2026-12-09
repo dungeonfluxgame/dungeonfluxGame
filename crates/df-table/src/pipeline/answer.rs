@@ -36,6 +36,14 @@
 use std::borrow::Cow;
 use std::num::NonZeroU16;
 
+use super::action::{self, PlanState, StepMode};
+use super::admit::Reading;
+use super::apply::{self, Staged, StagedRelease};
+use super::decide::{self, Entry};
+use super::events::PipelineEvent;
+use super::narrate;
+use super::table_access::PipelineTable;
+use super::turn::Turn;
 use crate::envelope::{CancelCause, PendingId};
 use crate::event::{FailureCause, TableEvent};
 use crate::identity::SeatId;
@@ -47,15 +55,6 @@ use crate::ports::{
     ActionId, Awaiting, AwaitingKind, Draw, DrawRequest, Offer, PortName, Resolution, Resolved,
     RulingOption, RulingRequest, WindowAnswer,
 };
-
-use super::action::{self, PlanState, StepMode};
-use super::admit::Reading;
-use super::apply::{self, Staged, StagedRelease};
-use super::decide::{self, Entry};
-use super::events::PipelineEvent;
-use super::narrate;
-use super::table_access::PipelineTable;
-use super::turn::Turn;
 
 pub(super) fn answer(
     turn: &mut Turn<'_, '_>,
@@ -466,7 +465,7 @@ fn resume(
 /// is committed with the machine's effects, and the pending closes.
 #[allow(
     clippy::too_many_arguments,
-    reason = "the turn, the table, the machine, its state, the pending, who acts and answers, the action and what was resolved"
+    reason = "turn, table, machine, plan state, pending, actors, action, and resolved outcome"
 )]
 fn finish_resolution(
     turn: &mut Turn<'_, '_>,

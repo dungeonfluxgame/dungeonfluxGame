@@ -22,14 +22,13 @@ use df_table::machine::StateName;
 use df_table::outcome::OutcomeKind;
 use df_table::ports::{Audience, PurposeName};
 
-use crate::broker::{BrokerAudit, BrokerEvent};
-use crate::event_log::EventLog;
-
 use super::commit::{CheckpointError, CorruptCause, StoreCause};
 use super::labels::sender_label;
 use super::projection_adapter::audience_label;
 use super::report::FaultClass;
 use super::request::{InspectName, inspect_audience_word};
+use crate::broker::{BrokerAudit, BrokerEvent};
+use crate::event_log::EventLog;
 
 /// Appends every broker event to the host's log.
 pub struct LogBrokerAudit {

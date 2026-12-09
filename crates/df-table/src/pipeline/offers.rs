@@ -27,6 +27,8 @@
 
 use std::sync::Arc;
 
+use super::record::separated_words;
+use super::table_access::{PipelineTable, Running};
 use crate::identity::SeatId;
 use crate::machine::{Machine, MachineFailureCause, StandingOffers};
 use crate::ports::ActionId;
@@ -34,9 +36,6 @@ use crate::projection::NonEmptyText;
 use crate::projection::{AttachmentError, OfferEntry, OfferId};
 use crate::registry::Registry;
 use crate::table_state::TableSnapshot;
-
-use super::record::separated_words;
-use super::table_access::{PipelineTable, Running};
 
 /// Why what the running machine says for itself (its standing buttons, its line) could not be
 /// read.

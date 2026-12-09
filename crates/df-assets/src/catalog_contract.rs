@@ -3,6 +3,8 @@
 //! crate; the PostgreSQL adapter runs the same functions against a scratch database, so the two
 //! can never drift apart.
 
+use df_types::{CampaignId, MemberId};
+
 use crate::asset_lifecycle::{AssetState, FinalizeOutcome, RejectReason};
 use crate::audience::Audience;
 use crate::catalog_record::{
@@ -19,7 +21,6 @@ use crate::media_ids::{AssetId, AttemptId, ClaimToken, WriteId};
 use crate::media_request_key::MediaRequestKey;
 use crate::object_store::{AssetVariant, KeyLayout, ObjectEnvironment, ObjectKey, ObjectVersion};
 use crate::{AssetManifest, QuotaScope};
-use df_types::{CampaignId, MemberId};
 
 pub const LIMIT_BYTES: u64 = 1_000;
 pub const RESERVE_BYTES: u64 = 100;

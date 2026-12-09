@@ -5,11 +5,12 @@
 //! boundaries").
 #![forbid(unsafe_code)]
 
-use df_campaign_wire::QrModules;
 use qrcode::{Color, QrCode, types::QrError as EncodeError};
 
+use df_campaign_wire::QrModules;
+
 /// Why a QR code could not be made.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QrError {
     /// The text does not fit the widest QR code.
     TooLong,

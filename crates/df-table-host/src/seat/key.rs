@@ -3,11 +3,12 @@
 //! a log or put in an address.
 
 use axum::http::HeaderMap;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
 use df_playground::path::SEAT_KEY_HEADER;
 use df_playground::seat::wire::{hex_digits, is_seat_key};
 use df_table::ports::Clock;
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use super::book::SeatRecord;
 use super::request::SeatError;
@@ -15,7 +16,7 @@ use crate::observe::WallClock;
 use crate::state::AppState;
 
 /// The SHA-256 hash of a seat key, as lowercase hexadecimal digits.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub(crate) struct KeyHash(String);
 

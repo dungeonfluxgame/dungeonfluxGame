@@ -2,7 +2,8 @@
 //! friend's phone made, sample heroes, the character a seat plays, and what the table asks a seat
 //! and the lines it says back (for a runner). They call the seat dev routes (`routes::path`).
 
-use df_playground::seat::wire::{AskKind, FriendCard, SayKind, SuggestedLine};
+use df_playground::seat::wire::{AskKind, FriendCard, SayKind, SeatAction, SuggestedLine};
+use df_table::ports::Clock;
 
 use super::key::DEV_SEAT_HEADER;
 use super::request::{
@@ -16,8 +17,6 @@ use crate::dev::DevError;
 use crate::dev_client::{self, get_json, post_json};
 use crate::observe::WallClock;
 use crate::persona::options::take_options;
-use df_playground::seat::wire::SeatAction;
-use df_table::ports::Clock;
 
 /// Every `players` verb, for the usage refusal and the help.
 pub const PLAYERS_USAGE: &str = concat!(
@@ -68,6 +67,15 @@ pub enum PlayersCommand {
     },
     /// The next line one of the seats says, waiting up to the milliseconds given.
     Inbox(InboxWait),
+    /// Checkpoints the running story adventure from a runner resume JSON file.
+    Save(std::path::PathBuf),
+    /// Lists saved adventures and their available dev rewind points.
+    Saves,
+    /// Rewinds a saved adventure back by `steps` turns or to an exact `step` (dev only).
+    Rewind {
+        id: String,
+        target: super::saves::RewindTarget,
+    },
 }
 
 /// `<seats>`: `party`, a seat number, or seat numbers joined by commas (`1,2`).
@@ -196,6 +204,26 @@ pub fn parse(words: &[String]) -> Result<PlayersCommand, CommandError> {
             from: seats_named(seats)?,
             wait_ms: wait_ms(wait)?,
         })),
+        ["save", file] => Ok(PlayersCommand::Save(std::path::PathBuf::from(*file))),
+        ["saves"] => Ok(PlayersCommand::Saves),
+        ["rewind", id] => Ok(PlayersCommand::Rewind {
+            id: (*id).to_owned(),
+            target: super::saves::RewindTarget::StepsBack(1),
+        }),
+        ["rewind", id, option] => {
+            let target = if let Some(steps) = option.strip_prefix("steps=") {
+                let count = usize::try_from(number("steps", steps)?).unwrap_or(1);
+                super::saves::RewindTarget::StepsBack(count)
+            } else if let Some(step) = option.strip_prefix("step=") {
+                super::saves::RewindTarget::Step(number("step", step)?)
+            } else {
+                return Err(bad_choice("rewind", option, "steps=<n> or step=<n>"));
+            };
+            Ok(PlayersCommand::Rewind {
+                id: (*id).to_owned(),
+                target,
+            })
+        }
         _ => Err(CommandError::Usage(PLAYERS_USAGE)),
     }
 }
@@ -426,6 +454,78 @@ pub async fn run(port: u16, command: PlayersCommand) -> Result<String, DevError>
                 Inbox::Left { seat, at_ms } => format!("left at_ms={at_ms} seat={seat}"),
                 Inbox::Empty => "none".to_owned(),
             })
+        }
+        PlayersCommand::Save(file) => {
+            let bytes = std::fs::read(&file).map_err(|_| {
+                DevError::Command(bad_choice(
+                    "file",
+                    &file.display().to_string(),
+                    "a readable runner checkpoint JSON file",
+                ))
+            })?;
+            let state: super::saves::RunnerResumeState =
+                serde_json::from_slice(&bytes).map_err(|_| {
+                    DevError::Command(bad_choice(
+                        "file",
+                        &file.display().to_string(),
+                        "a valid runner checkpoint JSON file",
+                    ))
+                })?;
+            let summary: df_playground::seat::wire::SavedAdventureSummary =
+                post_as_run(port, path::SAVE, &state).await?;
+            Ok(format!(
+                "saved id={} scene={}/{} clues={}",
+                summary.id, summary.scene_index, summary.scene_count, summary.clues_found
+            ))
+        }
+        PlayersCommand::Saves => {
+            let reply: crate::dev_http::DevReply<
+                Vec<serde_json::Value>,
+                super::request::SeatError,
+            > = dev_client::get_json(port, path::SAVES).await?;
+            let entries = dev_client::reply_value(reply)?;
+            if entries.is_empty() {
+                return Ok("saved adventures: 0".to_owned());
+            }
+            let mut lines = vec![format!("saved adventures: {}", entries.len())];
+            for entry in entries {
+                let summary = &entry["summary"];
+                let points = entry["rewind_points"]
+                    .as_array()
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|p| p["step"].as_u64().map(|s| s.to_string()))
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    })
+                    .unwrap_or_default();
+                lines.push(format!(
+                    "  {}  {}  scene={}/{}  clues={}  rewind_steps=[{}]",
+                    summary["id"].as_str().unwrap_or("-"),
+                    summary["title"].as_str().unwrap_or("-"),
+                    summary["scene_index"].as_u64().unwrap_or(0),
+                    summary["scene_count"].as_u64().unwrap_or(0),
+                    summary["clues_found"].as_u64().unwrap_or(0),
+                    points
+                ));
+            }
+            Ok(lines.join("\n"))
+        }
+        PlayersCommand::Rewind { id, target } => {
+            let body = serde_json::json!({ "id": id, "target": target });
+            let reply: crate::dev_http::DevReply<
+                df_playground::seat::wire::SavedAdventureSummary,
+                super::request::SeatError,
+            > = dev_client::post_json(port, path::REWIND, &body).await?;
+            let summary = dev_client::reply_value(reply)?;
+            Ok(format!(
+                "rewound id={} title={} scene={}/{} clues={}",
+                summary.id,
+                summary.title,
+                summary.scene_index,
+                summary.scene_count,
+                summary.clues_found
+            ))
         }
     }
 }

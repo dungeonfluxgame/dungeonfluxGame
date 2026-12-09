@@ -1,9 +1,9 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 //! The property scenario (planning/finance-ledger-research.md 17, 21): seeded random operations
-//! (purchases, trial grants, allocations, admissions, sends, settlements, releases, credits), with
-//! every invariant re-derived from the tables after each step (balance, non-negativity, balance rows
-//! reconciling to the journal, lot conservation, the hash chain, the held totals), then the whole
+//! (purchases, trial grants, allocations, admissions, sends, settlements, releases, credits),
+//! with every invariant re-derived from the tables after each step (balance, non-negativity,
+//! balance rows reconciling to the journal, lot conservation, the hash chain, the held totals),
 //! attack catalog put in front of the boundary. The mutant tests of `tests/mutants.rs` run this
 //! same scenario against a database with one guard removed.
 

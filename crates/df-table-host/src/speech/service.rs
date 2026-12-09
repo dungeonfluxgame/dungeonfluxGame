@@ -26,13 +26,12 @@ use std::time::Instant;
 
 use df_content::persona::{BriefScope, PublicPersona};
 use df_playground::controls::ControlsChange;
+use df_playground::limits::{MAXIMUM_CAPTURE_MS, MAXIMUM_QUESTION_CHARACTERS, MINIMUM_CAPTURE_MS};
 use df_playground::scene::{SceneChange, Target};
 use df_types::saturating_millis;
 
 use super::cast::{ask_cast, cast_facts};
 use super::clips::{Clip, clips, store_clip};
-use df_playground::limits::{MAXIMUM_CAPTURE_MS, MAXIMUM_QUESTION_CHARACTERS, MINIMUM_CAPTURE_MS};
-
 use super::limits::{MAXIMUM_KEY_TERM_CHARACTERS, MAXIMUM_KEY_TERM_WORDS, MAXIMUM_KEY_TERMS};
 use super::provider::{
     PortStatus, SpeechPort, SynthesisCall, TranscriptionCall, VoiceListing, port_from_environment,
@@ -212,6 +211,11 @@ impl Speech {
             tts_model: port.tts_model.to_owned(),
             generation: *self.tts_stop.borrow(),
         }
+    }
+
+    /// Today's persistent TTS and music spend summary (including daily TTS cap and remaining).
+    pub fn spend(&self) -> crate::audio_cost::AudioSpendReport {
+        self.app.audio_cost().today_report()
     }
 
     /// Starts the single TTS engine so narration and character lines are voiced via the configured
@@ -443,6 +447,24 @@ impl Speech {
                 feature: SpeechFeature::Tts,
             });
         }
+        let characters = u64::try_from(text.chars().count()).unwrap_or(u64::MAX);
+        let reservation = match self.app.audio_cost().reserve_tts(characters) {
+            Ok(reservation) => reservation,
+            Err(exceeded) => {
+                self.app.record_line_and_echo(format!(
+                    "SPEECH budget_capped chars={characters} requested_micro_dollars={} \
+                     today_tts_micro_dollars={} budget_micro_dollars={}",
+                    exceeded.requested_micro_dollars,
+                    exceeded.spent_micro_dollars,
+                    exceeded.budget_micro_dollars
+                ));
+                return Err(SpeechError::BudgetExceeded {
+                    spent_micro_dollars: exceeded.spent_micro_dollars,
+                    budget_micro_dollars: exceeded.budget_micro_dollars,
+                    requested_micro_dollars: exceeded.requested_micro_dollars,
+                });
+            }
+        };
         let profile = resolved.profile(self.port.status().tts_model);
         let started = Instant::now();
         let made = tokio::select! {
@@ -461,6 +483,7 @@ impl Speech {
         let synthesis_ms = saturating_millis(started.elapsed());
         let made =
             made.inspect_err(|error| self.record_failure(SpeechVerb::Speak, error, synthesis_ms))?;
+        let recorded = reservation.commit();
         if !self.tts_running() || *self.tts_stop.borrow() != start_generation {
             self.app
                 .record_line("SPEECH cancelled verb=speak reason=tts_stopped".to_owned());
@@ -470,8 +493,14 @@ impl Speech {
         }
         let clip = store_clip(&self.app, &made.audio, made.format).await?;
         self.app.record_line(format!(
-            "SPEECH synthesized clip={} bytes={} duration_ms={synthesis_ms} profile={profile}",
-            clip.name, clip.bytes
+            "SPEECH synthesized clip={} bytes={} duration_ms={synthesis_ms} profile={profile} \
+             chars={} cost_micro_dollars={} today_tts_micro_dollars={} budget_micro_dollars={}",
+            clip.name,
+            clip.bytes,
+            recorded.characters,
+            recorded.cost_micro_dollars,
+            recorded.today_tts_micro_dollars,
+            recorded.budget_micro_dollars
         ));
         Ok(Synthesized {
             clip,

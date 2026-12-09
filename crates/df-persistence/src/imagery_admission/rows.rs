@@ -2,13 +2,14 @@
 //! caller's transaction and performs one step. Every query is parameterized;
 //! failures keep the SQLSTATE and never owner bytes, ids or digests.
 
+use tokio_postgres::Transaction;
+
 use df_assets::{Admission, MediaRequestKey};
 use df_commerce::snapshot::ReceiptRow;
 use df_finance::{
     ImageStageBinding, ImageStageHookOutcome, PublicationAttemptId, service::FinanceError,
 };
 use df_imagery::{ImageJobId as JournalJobId, VersionedSnapshot};
-use tokio_postgres::Transaction;
 
 /// Owned unique constraints of migration 0039: a violation here is a
 /// deterministic conflict, never an outage. Any other database error stays
@@ -468,10 +469,10 @@ pub(super) async fn insert_binding(
     now_ms: i64,
 ) -> Result<(), FinanceError> {
     tx.execute(
-        "INSERT INTO imagery.image_finance_admission_binding (finance_attempt, publication_attempt, \
-         job_id, stage_id, asset_id, owner_scope, tenant_id, campaign_id, session_id, \
-         operation_id, effect_id, receipt_namespace, receipt_fingerprint, reservation_id, \
-         created_at_ms) \
+        "INSERT INTO imagery.image_finance_admission_binding \
+         (finance_attempt, publication_attempt, job_id, stage_id, asset_id, owner_scope, \
+         tenant_id, campaign_id, session_id, operation_id, effect_id, receipt_namespace, \
+         receipt_fingerprint, reservation_id, created_at_ms) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'admission', $12, $13, $14)",
         &[
             &binding.attempt.as_bytes().as_slice(),
@@ -516,7 +517,8 @@ pub(super) async fn verify_stored_linkage(
              b.stage_id AS stage_id, b.asset_id AS asset_id, b.owner_scope AS owner_scope, \
              b.tenant_id AS tenant_id, b.campaign_id AS campaign_id, b.session_id AS session_id, \
              b.operation_id AS operation_id, b.effect_id AS effect_id, \
-             b.receipt_namespace AS receipt_namespace, b.receipt_fingerprint AS receipt_fingerprint, \
+             b.receipt_namespace AS receipt_namespace, \
+             b.receipt_fingerprint AS receipt_fingerprint, \
              b.reservation_id AS reservation_id, a.original_recipe_key AS original_recipe_key, \
              a.original_recipe_revision AS original_recipe_revision, \
              a.original_recipe_bytes AS original_recipe_bytes, \

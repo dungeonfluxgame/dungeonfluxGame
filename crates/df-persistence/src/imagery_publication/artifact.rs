@@ -1,9 +1,7 @@
 //! Read-only campaign artifact projection; catalog/source authority precedes semantic comparison.
 //! Producer job identities stay private, and owned references never become synthetic job results.
-use super::{
-    PostgresImagePublication, PublicationSourceAuthority, commit_publication, inspection, reusable,
-    rows, selection, sources,
-};
+use tokio_postgres::{Row, Transaction};
+
 use df_assets::{
     AssetId, AssetKind, AssetState, Audience, DedupeScope, MediaRequestKey, Provenance,
     RetentionClass,
@@ -16,15 +14,23 @@ use df_imagery::{
     CampaignArtifactRecipe, ImageJob, ImageJobId, ImageOwner, ImageRequest, VersionedSnapshot,
     owner_of_bytes, owner_scope_bytes,
 };
-use tokio_postgres::{Row, Transaction};
 
-const CANDIDATE_COLUMNS: &str = "SELECT r.owner_scope,r.job_id,r.stage_id,r.dispatch_id,r.asset_id, \
-    r.publication_attempt,p.semantic_recipe_revision,p.semantic_recipe_bytes,p.original_recipe_key \
-    FROM media.asset a JOIN imagery.image_job_result r ON r.asset_id=a.asset_id AND r.publication_attempt=a.attempt \
-    JOIN imagery.image_publication_allocation p ON p.asset_id=r.asset_id AND p.publication_attempt=r.publication_attempt \
-    AND p.job_id=r.job_id AND p.stage_id=r.allocation_stage_id AND p.owner_scope=r.owner_scope \
-    WHERE a.state='ready' AND NOT r.private_reconciliation AND p.semantic_recipe_revision IS NOT NULL \
-    AND p.semantic_recipe_bytes IS NOT NULL";
+use super::{
+    PostgresImagePublication, PublicationSourceAuthority, commit_publication, inspection, reusable,
+    rows, selection, sources,
+};
+
+const CANDIDATE_COLUMNS: &str = concat!(
+    "SELECT r.owner_scope,r.job_id,r.stage_id,r.dispatch_id,r.asset_id, ",
+    "r.publication_attempt,p.semantic_recipe_revision,p.semantic_recipe_bytes,",
+    "p.original_recipe_key FROM media.asset a ",
+    "JOIN imagery.image_job_result r ON r.asset_id=a.asset_id AND r.publication_attempt=a.attempt ",
+    "JOIN imagery.image_publication_allocation p ON p.asset_id=r.asset_id ",
+    "AND p.publication_attempt=r.publication_attempt AND p.job_id=r.job_id ",
+    "AND p.stage_id=r.allocation_stage_id AND p.owner_scope=r.owner_scope ",
+    "WHERE a.state='ready' AND NOT r.private_reconciliation ",
+    "AND p.semantic_recipe_revision IS NOT NULL AND p.semantic_recipe_bytes IS NOT NULL",
+);
 
 enum Target<'a> {
     Request(&'a ImageRequest, &'a CampaignArtifactRecipe),
@@ -252,7 +258,11 @@ async fn load_candidate(
 }
 
 fn same_campaign(first: &ImageOwner, second: &ImageOwner) -> bool {
-    matches!((first, second), (ImageOwner::Run { campaign:first, .. }, ImageOwner::Run { campaign:second, .. }) if first==second)
+    matches!(
+        (first, second),
+        (ImageOwner::Run { campaign: first, .. }, ImageOwner::Run { campaign: second, .. })
+            if first == second
+    )
 }
 fn key(row: &Row, column: &str) -> Result<MediaRequestKey, PublicationError> {
     let bytes: [u8; 32] = row
@@ -488,8 +498,20 @@ async fn check_result(
             return Err(PublicationError::InvalidRecord);
         }
     }
-    let row=tx.query_one("SELECT semantic_recipe_revision,semantic_recipe_bytes,original_recipe_key FROM imagery.image_publication_allocation WHERE asset_id=$1 AND publication_attempt=$2",
-        &[&candidate.asset.as_bytes().as_slice(),&candidate.attempt.as_bytes().as_slice()]).await.map_err(rows::database_error)?;
+    let row = tx
+        .query_one(
+            concat!(
+                "SELECT semantic_recipe_revision,semantic_recipe_bytes,original_recipe_key ",
+                "FROM imagery.image_publication_allocation ",
+                "WHERE asset_id=$1 AND publication_attempt=$2",
+            ),
+            &[
+                &candidate.asset.as_bytes().as_slice(),
+                &candidate.attempt.as_bytes().as_slice(),
+            ],
+        )
+        .await
+        .map_err(rows::database_error)?;
     if rows::snapshot(&row, "semantic_recipe_revision", "semantic_recipe_bytes")?
         != candidate.semantic
         || key(&row, "original_recipe_key")? != candidate.key
@@ -503,8 +525,19 @@ async fn load_reference(
     owner: &ImageOwner,
     job: &ImageJobId,
 ) -> Result<Option<Reference>, PublicationError> {
-    let Some(row)=tx.query_opt("SELECT * FROM imagery.image_artifact_dependency WHERE owner_scope=$1 AND job_id=$2 AND reference_state='resolved'",
-        &[&owner_scope_bytes(owner),&job.as_bytes().as_slice()]).await.map_err(rows::database_error)? else {return Ok(None)};
+    let Some(row) = tx
+        .query_opt(
+            concat!(
+                "SELECT * FROM imagery.image_artifact_dependency ",
+                "WHERE owner_scope=$1 AND job_id=$2 AND reference_state='resolved'",
+            ),
+            &[&owner_scope_bytes(owner), &job.as_bytes().as_slice()],
+        )
+        .await
+        .map_err(rows::database_error)?
+    else {
+        return Ok(None);
+    };
     let actual = crate::read_in(tx, owner, *job)
         .await
         .map_err(|_| PublicationError::Unavailable)?
@@ -546,24 +579,50 @@ async fn check_reference(
     {
         return Err(PublicationError::BindingConflict);
     }
-    let row=tx.query_one(concat!(
-        "SELECT j.intent_bytes,j.config_bytes, j.revision>=d.resolved_job_revision AND j.state<>'retired' ",
-        "AND d.reference_state='resolved' AND d.stage_id=$3 AND d.claim_generation=$4 ",
-        "AND d.resolved_at_ms=$5 AND d.resolved_job_revision=$6 AND d.asset_id=$7 AND d.publication_attempt=$8 ",
-        "AND d.semantic_recipe_revision=$9 AND d.semantic_recipe_bytes=$10 AND d.semantic_key=$11 ",
-        "AND s.claim_generation=d.claim_generation AND s.stage_state='released' AND NOT s.capacity_reserved ",
-        "AND imagery.stage_has_finance(j.owner_scope,j.job_id,s.stage_id) IS FALSE ",
-        "AND EXISTS(SELECT 1 FROM imagery.image_interest i WHERE i.owner_scope=j.owner_scope AND i.job_id=j.job_id AND i.state='attached') ",
-        "AND NOT EXISTS(SELECT 1 FROM imagery.image_dispatch_attempt a WHERE a.job_id=j.job_id) ",
-        "AND NOT EXISTS(SELECT 1 FROM imagery.image_publication_allocation a WHERE a.owner_scope=j.owner_scope AND a.job_id=j.job_id) ",
-        "AND NOT EXISTS(SELECT 1 FROM imagery.image_job_result r WHERE r.owner_scope=j.owner_scope AND r.job_id=j.job_id) ",
-        "AND NOT EXISTS(SELECT 1 FROM imagery.image_no_delivery n WHERE n.owner_scope=j.owner_scope AND n.job_id=j.job_id) AS valid ",
-        "FROM imagery.image_job j JOIN imagery.image_artifact_dependency d ON d.owner_scope=j.owner_scope AND d.job_id=j.job_id ",
-        "JOIN imagery.image_execution_stage s ON s.job_id=j.job_id AND s.stage_id=d.stage_id AND s.owner_scope=j.owner_scope ",
-        "WHERE j.owner_scope=$1 AND j.job_id=$2"),
-        &[&owner_scope_bytes(&reference.job.owner),&reference.job.job.as_bytes().as_slice(),&reference.stage.as_bytes().as_slice(),&reference.generation,
-        &reference.resolved_at_ms,&reference.resolved_revision,&reference.asset.as_bytes().as_slice(),&reference.attempt.as_bytes().as_slice(),
-        &i64::from(reference.semantic.revision()),&reference.semantic.bytes(),&reference.key.as_bytes().as_slice()]).await.map_err(rows::database_error)?;
+    let row = tx
+        .query_one(
+            concat!(
+                "SELECT j.intent_bytes,j.config_bytes, ",
+                "j.revision>=d.resolved_job_revision AND j.state<>'retired' ",
+                "AND d.reference_state='resolved' AND d.stage_id=$3 AND d.claim_generation=$4 ",
+                "AND d.resolved_at_ms=$5 AND d.resolved_job_revision=$6 ",
+                "AND d.asset_id=$7 AND d.publication_attempt=$8 ",
+                "AND d.semantic_recipe_revision=$9 AND d.semantic_recipe_bytes=$10 ",
+                "AND d.semantic_key=$11 AND s.claim_generation=d.claim_generation ",
+                "AND s.stage_state='released' AND NOT s.capacity_reserved ",
+                "AND imagery.stage_has_finance(j.owner_scope,j.job_id,s.stage_id) IS FALSE ",
+                "AND EXISTS(SELECT 1 FROM imagery.image_interest i ",
+                "WHERE i.owner_scope=j.owner_scope AND i.job_id=j.job_id AND i.state='attached') ",
+                "AND NOT EXISTS(SELECT 1 FROM imagery.image_dispatch_attempt a ",
+                "WHERE a.job_id=j.job_id) ",
+                "AND NOT EXISTS(SELECT 1 FROM imagery.image_publication_allocation a ",
+                "WHERE a.owner_scope=j.owner_scope AND a.job_id=j.job_id) ",
+                "AND NOT EXISTS(SELECT 1 FROM imagery.image_job_result r ",
+                "WHERE r.owner_scope=j.owner_scope AND r.job_id=j.job_id) ",
+                "AND NOT EXISTS(SELECT 1 FROM imagery.image_no_delivery n ",
+                "WHERE n.owner_scope=j.owner_scope AND n.job_id=j.job_id) AS valid ",
+                "FROM imagery.image_job j JOIN imagery.image_artifact_dependency d ",
+                "ON d.owner_scope=j.owner_scope AND d.job_id=j.job_id ",
+                "JOIN imagery.image_execution_stage s ON s.job_id=j.job_id ",
+                "AND s.stage_id=d.stage_id AND s.owner_scope=j.owner_scope ",
+                "WHERE j.owner_scope=$1 AND j.job_id=$2",
+            ),
+            &[
+                &owner_scope_bytes(&reference.job.owner),
+                &reference.job.job.as_bytes().as_slice(),
+                &reference.stage.as_bytes().as_slice(),
+                &reference.generation,
+                &reference.resolved_at_ms,
+                &reference.resolved_revision,
+                &reference.asset.as_bytes().as_slice(),
+                &reference.attempt.as_bytes().as_slice(),
+                &i64::from(reference.semantic.revision()),
+                &reference.semantic.bytes(),
+                &reference.key.as_bytes().as_slice(),
+            ],
+        )
+        .await
+        .map_err(rows::database_error)?;
     if !row.get::<_, bool>("valid")
         || row.get::<_, Vec<u8>>("intent_bytes") != reference.job.intent.bytes()
         || row.get::<_, Vec<u8>>("config_bytes") != reference.job.config.bytes()

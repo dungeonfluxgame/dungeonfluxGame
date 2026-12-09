@@ -1,8 +1,9 @@
-use df_ai::lookup::{LookupError, PreparedRead, ReadEntry, lookup_prepared, lookup_replay};
 use std::cell::Cell;
 
+use df_ai::lookup::{LookupError, PreparedRead, ReadEntry, lookup_prepared, lookup_replay};
+
 // Fixture-owned opaque identity dimensions, not a production cache-key definition.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Key {
     contract: u32,
     context_revision: u64,
@@ -11,16 +12,16 @@ struct Key {
     output_parameter: u32,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Basis {
     source_revision: u64,
     access_generation: u64,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 struct Artifact(Vec<u8>);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StorageFailure {
     Offline,
 }

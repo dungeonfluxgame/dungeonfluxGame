@@ -187,7 +187,8 @@ fn whole_number(
 fn read_rotation(number: &serde_json::Number) -> Result<Degrees, RequestError> {
     let degrees = whole_number("a rotation", number, || {
         format!(
-            "a whole number of degrees from 0 to {MAXIMUM_ROTATION_DEGREES} clockwise (180 is upside down)"
+            "a whole number of degrees from 0 to {MAXIMUM_ROTATION_DEGREES} clockwise \
+             (180 is upside down)"
         )
     })?;
     Degrees::new(degrees).map_err(RequestError::Rotation)

@@ -19,10 +19,11 @@ use axum::{
     response::{Html, IntoResponse, Response},
     routing::get,
 };
-use df_portal::app_api::fakes::{Advance, FakePorts, PlacementScenario};
-use df_types::SessionId;
 use serde::Deserialize;
 use serde_json::json;
+
+use df_portal::app_api::fakes::{Advance, FakePorts, PlacementScenario};
+use df_types::SessionId;
 
 /// The control is always off unless the preview was started with `DF_PREVIEW_PLACEMENT`.
 #[derive(Clone)]

@@ -6,7 +6,7 @@ use df_rules::{DispatchError, DispatchRegistry, HandlerRegistration, RegistryErr
 use df_types::{BuildIdentity, RevisionLabel};
 
 // Synthetic compiled values exercise selection, without claiming any D&D mechanic.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 enum FixtureHandler {
     First,
     Second,

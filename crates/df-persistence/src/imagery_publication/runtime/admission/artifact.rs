@@ -1,10 +1,18 @@
 //! Eligible initial artwork stages elect one producer or retain an actual owned unsent dependency.
-use super::*;
+use tokio_postgres::IsolationLevel;
+
+use df_assets::{Clock, ObjectStore};
+use df_imagery::execution::{DispatchMode, StageKind};
+use df_imagery::runtime::{
+    ArtifactAdmission, DispatchAdmission, RuntimeError, RuntimeIds, retained_config,
+};
+
+use super::super::{NativeImagePublisher, catalog_error, publication_error};
 use crate::imagery_publication::{
     artifact::{self as reader, ArtifactJobTarget},
     artifact_admission::{self as writer, Election, ElectionContext},
+    rows,
 };
-use df_imagery::runtime::ArtifactAdmission;
 
 impl<S: ObjectStore + 'static, I: RuntimeIds, C: Clock> NativeImagePublisher<S, I, C> {
     pub(in crate::imagery_publication::runtime) async fn admit_artifact(

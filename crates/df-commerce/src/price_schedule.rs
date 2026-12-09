@@ -11,7 +11,7 @@ use crate::ledger::CurrencyTag;
 use crate::rounding::{Ratio, RoundingError};
 
 /// One tariff row of a version. A context tier of zero is unbounded.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TariffLine {
     pub provider: String,
     pub model: String,
@@ -22,7 +22,7 @@ pub struct TariffLine {
 }
 
 /// An immutable published version (9.1).
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PriceVersion {
     pub id: PriceVersionId,
     /// An opaque short code, never a rate or a date range (18.9).
@@ -36,7 +36,7 @@ pub struct PriceVersion {
 }
 
 /// Why units could not be priced.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnitsRefusal {
     /// The pinned version has no row for this category (or the quantity exceeds every stored tier).
     CategoryUnpriced(String),
@@ -57,7 +57,7 @@ impl From<RoundingError> for UnitsRefusal {
 pub type Units = [(String, u64)];
 
 /// Which of the tiers that cover a quantity prices it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tier {
     /// A reservation covers any actual use: the highest rate among the covering tiers.
     Highest,
@@ -198,7 +198,8 @@ impl PriceVersion {
             .min(maximum))
     }
 
-    /// Rule 4.3: the supplier cost of the actual units at the tier they fall in, rounded half up once.
+    /// Rule 4.3: the supplier cost of the actual units at the tier they fall in, rounded half up
+    /// once.
     pub fn supplier_cost(
         &self,
         provider: &str,

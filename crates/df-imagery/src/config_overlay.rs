@@ -54,7 +54,7 @@ use crate::request::Purpose;
 
 /// Where one effective field won its value. All payloads are nonsecret
 /// names; values never appear in provenance.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OverlaySource {
     Default,
     FileImagery,
@@ -66,7 +66,7 @@ pub enum OverlaySource {
 }
 
 /// One canonical field and the layer that decided it.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldProvenance {
     pub field: String,
     pub source: OverlaySource,
@@ -74,7 +74,7 @@ pub struct FieldProvenance {
 
 /// Nonsecret resolution record: winning source per field, acknowledged
 /// no-counterpart inputs, and the caller-supplied revision.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Provenance {
     pub revision: u64,
     pub fields: Vec<FieldProvenance>,
@@ -92,7 +92,7 @@ impl Provenance {
 }
 
 /// A validated configuration plus its nonsecret provenance.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedConfig {
     pub config: ImageConfig,
     pub provenance: Provenance,
@@ -100,7 +100,7 @@ pub struct ResolvedConfig {
 
 /// Why supplied configuration was refused. Field names are echoed; values
 /// never are, so errors stay redacted even for mistyped secrets.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OverlayError {
     UnknownField {
         field: String,
@@ -157,7 +157,7 @@ impl std::error::Error for OverlayError {}
 /// body: `output_profile_edits` names `none` for a generated dimension to
 /// drop the provider side, for `quality` to select lossless WebP, and for
 /// `matte` to clear the flatten color.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RuntimePatch {
     pub mode: Option<GlobalMode>,
     pub analysis_classification: Option<AnalysisRoutePatch>,

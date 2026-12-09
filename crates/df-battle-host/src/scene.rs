@@ -7,10 +7,12 @@
 //! pages show when they ask for none.
 use std::path::{Path, PathBuf};
 
-use df_battlefield::wire::{
-    AudioMix, CutawaySettings, FollowSettings, GradeSettings, SceneView, TiltShiftSettings,
-};
 use serde_json::Value;
+
+use df_battlefield::wire::{
+    AudioMix, CutawaySettings, FollowSettings, FootstepSettings, GradeSettings, PatinaSettings,
+    SceneView, TiltShiftSettings,
+};
 
 use crate::floor::GridFit;
 
@@ -139,6 +141,10 @@ fn scene_view(battle: &Value) -> Result<SceneView, String> {
         .map(serde_json::from_value::<GradeSettings>)
         .transpose()
         .map_err(|error| format!("post.grade: {error}"))?;
+    let patina = read("/post/patina")?
+        .map(serde_json::from_value::<PatinaSettings>)
+        .transpose()
+        .map_err(|error| format!("post.patina: {error}"))?;
     let follow = read("/camera/follow")?
         .map(serde_json::from_value::<FollowSettings>)
         .transpose()
@@ -151,13 +157,19 @@ fn scene_view(battle: &Value) -> Result<SceneView, String> {
         .map(serde_json::from_value::<AudioMix>)
         .transpose()
         .map_err(|error| format!("audio.mix: {error}"))?;
+    let footsteps = read("/footsteps")?
+        .map(serde_json::from_value::<FootstepSettings>)
+        .transpose()
+        .map_err(|error| format!("footsteps: {error}"))?;
     Ok(SceneView {
         scene_id,
         cutaway,
         tilt_shift,
         grade,
+        patina,
         follow,
         ambience,
         mix,
+        footsteps,
     })
 }

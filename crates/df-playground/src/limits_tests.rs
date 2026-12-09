@@ -8,9 +8,10 @@ use crate::media::is_plain_file_name;
 use crate::scene::{ImageSlot, SceneChange, SceneError, SceneOverlay, Target};
 
 fn base() -> Fixture {
-    Fixture::parse(
-        r#"{"name":"B","tv":{"place":"P","status":{"kind":"ok"},"elements":[]},"phone":{"hero":"H","status":{"kind":"ok"}}}"#,
-    )
+    Fixture::parse(concat!(
+        r#"{"name":"B","tv":{"place":"P","status":{"kind":"ok"},"elements":[]},"#,
+        r#""phone":{"hero":"H","status":{"kind":"ok"}}}"#,
+    ))
     .expect("reads")
 }
 

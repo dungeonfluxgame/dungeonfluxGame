@@ -55,7 +55,7 @@ const NOT_READY_WORD: &str = "Not ready";
 
 /// The lobby's look, taken when it opens: the adventure's title and picture, which the clean
 /// fixture does not carry.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct LobbyLook {
     pub(crate) title: Option<String>,
     pub(crate) subtitle: Option<String>,
@@ -63,7 +63,7 @@ pub(crate) struct LobbyLook {
 }
 
 /// Typed summary of the lobby's state used to drive context-relevant tempo music impulses.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct LobbyMood {
     seated: usize,
     creating: usize,

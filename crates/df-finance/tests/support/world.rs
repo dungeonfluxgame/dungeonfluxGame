@@ -9,6 +9,8 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use tokio_postgres::Client;
+
 use df_commerce::admission::{Route, WorkClass};
 use df_commerce::digest::business_key;
 use df_commerce::finance_ids::{
@@ -24,7 +26,6 @@ use df_finance::fakes::{FakeFence, FakeMedia, FakeMembers, SeededIds, SystemCloc
 use df_finance::held::CreditCommand;
 use df_finance::ports::{FenceRequest, FenceVerdict, MediaVerdict};
 use df_finance::service::{FinanceConfig, FinanceService, PurchaseCommand, SessionOpening};
-use tokio_postgres::Client;
 
 use super::Scratch;
 
@@ -220,7 +221,10 @@ impl World {
     /// frozen lot): written by the superuser with the triggers off.
     pub async fn seed(&self, sql: &str) {
         self.admin
-            .batch_execute(&format!("SET session_replication_role = replica; {sql}; SET session_replication_role = origin"))
+            .batch_execute(&format!(
+                "SET session_replication_role = replica; {sql}; \
+                 SET session_replication_role = origin"
+            ))
             .await
             .unwrap_or_else(|error| panic!("seed: {error:?}: {sql}"));
     }
@@ -311,10 +315,12 @@ impl World {
         let allocation = allocation.map(|id| id.as_bytes().to_vec());
         self.admin
             .query_one(
-                "SELECT coalesce(sum(b.natural_micro_dollars), 0)::bigint FROM finance.account_balance b \
+                "SELECT coalesce(sum(b.natural_micro_dollars), 0)::bigint \
+                 FROM finance.account_balance b \
                  JOIN finance.account_key k ON k.key_id = b.key_id \
                  WHERE k.code = $1 AND ($2::bytea IS NULL OR k.payer_account_id = $2) \
-                   AND ($3::bytea IS NULL OR k.lot_id = $3) AND ($4::bytea IS NULL OR k.allocation_id = $4)",
+                   AND ($3::bytea IS NULL OR k.lot_id = $3) \
+                   AND ($4::bytea IS NULL OR k.allocation_id = $4)",
                 &[&code, &payer, &lot, &allocation],
             )
             .await
@@ -322,12 +328,14 @@ impl World {
             .get(0)
     }
 
-    /// The signed sum of every line on accounts of `code` (for the accounts that keep no balance row).
+    /// The signed sum of every line on accounts of `code` (for the accounts that keep no balance
+    /// row).
     pub async fn line_sum(&self, code: i32) -> i64 {
         let code = i16::try_from(code).expect("code");
         self.admin
             .query_one(
-                "SELECT coalesce(sum(l.amount_micro_dollars), 0)::bigint FROM finance.journal_line l \
+                "SELECT coalesce(sum(l.amount_micro_dollars), 0)::bigint \
+                 FROM finance.journal_line l \
                  JOIN finance.account_key k ON k.key_id = l.key_id WHERE k.code = $1",
                 &[&code],
             )
@@ -348,7 +356,8 @@ impl World {
     pub async fn lots_of(&self, payer: PayerId) -> Vec<LotId> {
         self.admin
             .query(
-                "SELECT lot_id FROM finance.funding_lot WHERE payer_account_id = $1 ORDER BY created_at_ms, lot_id",
+                "SELECT lot_id FROM finance.funding_lot \
+                 WHERE payer_account_id = $1 ORDER BY created_at_ms, lot_id",
                 &[&payer.as_bytes().to_vec()],
             )
             .await
@@ -362,8 +371,12 @@ impl World {
     pub async fn allocation_of(&self, payer: PayerId) -> Option<AllocationId> {
         self.admin
             .query_opt(
-                "SELECT allocation_id FROM finance.allocation WHERE session_id = $1 AND payer_account_id = $2",
-                &[&self.session.as_bytes().to_vec(), &payer.as_bytes().to_vec()],
+                "SELECT allocation_id FROM finance.allocation \
+                 WHERE session_id = $1 AND payer_account_id = $2",
+                &[
+                    &self.session.as_bytes().to_vec(),
+                    &payer.as_bytes().to_vec(),
+                ],
             )
             .await
             .expect("allocation")

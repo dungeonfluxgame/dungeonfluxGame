@@ -3,12 +3,13 @@
 //! commit, and the real projection served as the wire's `MachineView` and answered as a
 //! `MachineReceipt`. No browser: the TV and the phone are read as the messages they are served.
 
+use prost::Message;
+
 use df_api::machine::MachineIntentError;
 use df_protocol::common as wire;
 use df_protocol::common::machine_view::Audience;
 use df_table::outcome::{DeclineCode, OutcomeKind};
 use df_table::owner_queue::NotDeclinedCause;
-use prost::Message;
 
 use super::commit::{CommitOutcome, FsOp, IoKind, ScriptControl, ScriptedCommit, StoreCause};
 use super::fence::{FenceUpdate, HoldKey, WithholdReason};

@@ -5,11 +5,12 @@
 //! list) and trusts nothing else of the answer. An answer that fails a check is refused with the
 //! reason, and the call asks once more with it (`routes`).
 
+use serde::Deserialize;
+use serde_json::{Value, json};
+
 use df_content::persona::EmotionConfig;
 use df_content::persona::privacy::{LEAK_REPORT_INSTRUCTION, split_leak_report, with_leak_report};
 use df_content::world_bible::{Thing, is_valid_id};
-use serde::Deserialize;
-use serde_json::{Value, json};
 
 use super::facts::Offered;
 use super::request::{Attended, Feeling, PerceiveCause, Seen, Subject};

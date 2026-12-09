@@ -17,9 +17,10 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
+
 use df_playground::controls::Controls;
 use df_playground::sound_plan::AudioPrefs;
-use serde::{Deserialize, Serialize};
 
 use super::audit::playground_line;
 use super::files::FileError;
@@ -34,7 +35,7 @@ const SETTINGS_FILE: &str = "settings.json";
 static SETTINGS_WRITE: WriteLock = WriteLock::new();
 
 /// The controls that outlive a run of the host. A key the file lacks stays at its default.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct StoredSettings {
     show_unavailable: bool,

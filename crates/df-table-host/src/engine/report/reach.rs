@@ -8,12 +8,11 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::super::request::InspectName;
+use super::TableDump;
 use crate::broker::purpose::QueueClass;
 use crate::broker::report::QueuesReport;
 use crate::observe::EventLevel;
-
-use super::super::request::InspectName;
-use super::TableDump;
 
 /// `inspect <report>`: one module's report, as the audience it was built for may see it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

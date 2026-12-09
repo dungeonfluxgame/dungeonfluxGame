@@ -177,8 +177,7 @@ async fn set_local_does_not_shorten_a_timer_already_running_on_the_connection() 
 }
 
 #[tokio::test]
-async fn a_role_default_of_one_second_ends_a_longer_transaction_and_the_pool_discards_the_connection()
- {
+async fn role_default_of_one_second_ends_longer_transaction_and_discards_conn() {
     let mut db = TestDb::create("terminate").await;
     let store = open_as(&mut db, Some("1s"), TimeoutPolicy::Enforced, 1)
         .await

@@ -1,9 +1,9 @@
 /// A stable display-text identifier independent of locale and mechanical identity.
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct TextKey(String);
 
 /// Input-free facts about a rejected display-text identifier.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextKeyError {
     /// The input is not a lowercase ASCII dotted identifier.
     InvalidSyntax,

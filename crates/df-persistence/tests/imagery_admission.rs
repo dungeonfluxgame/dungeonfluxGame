@@ -20,6 +20,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use tokio_postgres::{Client, Config, IsolationLevel, NoTls};
+
 use df_assets::{
     Admission, AssetKind, AttemptId as CatalogAttemptId, Audience, CatalogStore, DedupeScope,
     MediaRequestKey, MemberSet, Provenance, QuotaScope, RetentionClass,
@@ -46,15 +48,13 @@ use df_imagery::{
     ImageJobId as JournalJobId, ImageJournal, ImageOwner, OperationIdentity, SharingIdentity,
     VersionedSnapshot, owner_scope_bytes,
 };
-use df_persistence::PostgresImageJournal;
 use df_persistence::media_catalog::PostgresMediaCatalog;
 use df_persistence::postgres_tls::PostgresTransport;
 use df_persistence::{
-    ImageryAdmissionConfig, ImageryAdmissionPort, PortConfigError, RunSessionAuthority,
-    RunSessionError,
+    ImageryAdmissionConfig, ImageryAdmissionPort, PortConfigError, PostgresImageJournal,
+    RunSessionAuthority, RunSessionError,
 };
 use df_types::{AccountId, CampaignId, MemberId, OperationId, RunId};
-use tokio_postgres::{Client, Config, IsolationLevel, NoTls};
 
 const CURRENCY: CurrencyTag = CurrencyTag::USD;
 // Imagery journal/port keep a fixed deterministic time; finance uses the wall

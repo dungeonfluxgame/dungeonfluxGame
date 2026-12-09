@@ -1,11 +1,12 @@
 //! Native binding data is never permission. A configured database verifier rechecks actual
 //! df-auth capability identities/revision in the active transaction; absent configuration refuses.
+use tokio_postgres::{Statement, Transaction};
+
 use df_auth::membership::{MembershipAuthority, MembershipCapability};
 use df_model::checkpoint::{CheckpointPins, DurableIntent, EffectKind, ExecutionMode, GameInput};
 use df_session::inbox::ActorInput;
 use df_session::submission::{OperationScope, RepositoryError};
 use df_types::{OperationId, RecoveryEpoch, SessionId};
-use tokio_postgres::{Statement, Transaction};
 
 /// Native producer-specific mappings preserve the actual df-auth associated domain identities.
 /// These callbacks belong to trusted runtime configuration, never the request or OperationScope.
@@ -165,7 +166,8 @@ impl DatabaseBindingVerifier {
 
 /// This scope owns the actual checked df-auth capability. It has no public raw-data constructor.
 /// Root-owned native producer builds it from authenticated membership, immutable input binding,
-/// current issuer proof and native owner lease. It is independently verified on every repository call.
+/// current issuer proof and native owner lease. It is independently verified on every repository
+/// call.
 pub struct NativeScope<A: MembershipAuthority> {
     pub(crate) capability: MembershipCapability<A>,
     pub(crate) mapping: AuthKeyMapping<A>,
@@ -297,7 +299,7 @@ where
 /// Owned exact identity of the first unresolved operation. Equality includes its canonical
 /// input binding; refreshing access/owner/issuer proof never changes this identity.
 /// Private fields and no public constructor ensure this is data, never an authority grant.
-#[derive(Eq, PartialEq)]
+#[derive(PartialEq, Eq)]
 pub struct NativeUncertaintyKey {
     tenant: [u8; 16],
     session: SessionId,

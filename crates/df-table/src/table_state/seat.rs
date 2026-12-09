@@ -6,9 +6,8 @@
 //! the machines use (`contains`, `len`, `iter`). It never decides what a presence means for a rule:
 //! a voluntary-AFK character never acting alone in risk (D.4) is the machines' concern.
 
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 use std::collections::btree_map::Keys;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 

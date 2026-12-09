@@ -1,10 +1,12 @@
 //! Immutable checkpoint ownership and structural validation. No rules execution or I/O.
 //! Catalog correctness, standard-2024 coverage, restore authority and codecs are separate gates.
-use df_types::{
-    BuildIdentity, IdentityError, MemberId, OperationId, RevisionLabel, RunId, SessionId,
-    SessionRevision,
-};
 use std::collections::BTreeSet;
+use std::mem::size_of;
+
+use df_types::{
+    BuildIdentity, BuildRevision, ClientBindingId, IdentityError, LocaleTag, MemberId, OperationId,
+    RecoveryEpoch, RevisionLabel, RunId, SessionId, SessionRevision,
+};
 
 /// Current domain schema. The persistence owner separately versions its codec.
 pub const CHECKPOINT_SCHEMA: u16 = 2;
@@ -700,7 +702,8 @@ pub struct PresentationDemand {
 }
 
 /// Owned concrete state, passed by value into a checkpoint and borrowed immutably afterwards.
-/// Legal mechanics and current access remain caller-owned; this type preserves their supplied records.
+/// Legal mechanics and current access remain caller-owned; this type preserves their supplied
+/// records.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GameState {
     pub mode: ExecutionMode,
@@ -1692,8 +1695,6 @@ fn ordered<T: Ord>(
 
 // Capacity traversal uses the canonical primitive allocation accessors.
 // Private traversal counts live allocation capacities, including nested vectors and label strings.
-use df_types::BuildRevision;
-use std::mem::size_of;
 trait RetainedHeap {
     fn retained_heap(&self) -> Option<usize>;
 }
@@ -1841,15 +1842,25 @@ record_heap!(ConversationState; participants, topic, accepted_facts);
 record_heap!(ObligationAgreement; source, source_policy);
 record_heap!(ObligationTransition; source, source_policy);
 record_heap!(Obligation; definition, terms, agreement, transition);
-record_heap!(NarrativeState; definition, active_beats, completed_beats, open_threads, accepted_facts);
+record_heap!(
+    NarrativeState;
+    definition, active_beats, completed_beats, open_threads, accepted_facts
+);
 record_heap!(TacticalSnapshot; source_revision, scene, layout, actors, state);
-record_heap!(EncounterState; definition, participants, turn_order, objectives, combat_policy, tactical);
+record_heap!(
+    EncounterState;
+    definition, participants, turn_order, objectives, combat_policy, tactical
+);
 record_heap!(ActivityWindow; observed_facts);
 record_heap!(TempoState; policy, fatigue);
 record_heap!(PresentationDemand; definition, audience, causal_facts);
-record_heap!(GameState; members, entities, characters, resources, inventory, facts, draws, decisions,
-    pending, intents, timers, active_effects, knowledge, beliefs, memories, schedules, threats,
-    relationships, conversations, obligations, narrative, encounters, activity, tempo, presentation, continuity);
+record_heap!(
+    GameState;
+    members, entities, characters, resources, inventory, facts, draws, decisions, pending,
+    intents, timers, active_effects, knowledge, beliefs, memories, schedules, threats,
+    relationships, conversations, obligations, narrative, encounters, activity, tempo,
+    presentation, continuity
+);
 record_heap!(Checkpoint; pins, state);
 impl RetainedHeap for AudienceScope {
     fn retained_heap(&self) -> Option<usize> {
@@ -1905,8 +1916,6 @@ impl Checkpoint {
         self.retained_heap()
     }
 }
-
-use df_types::{ClientBindingId, LocaleTag, RecoveryEpoch};
 
 /// Source-defined character creation is pending until its legal offers are accepted.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2957,8 +2966,10 @@ fn validate_continuity(
                         all.presence.iter().any(|presence| {
                             presence.member == id && presence.bindings.contains(&binding)
                         }) && output.device_unlocked
-                            && matches!(&output.audience, AudienceScope::Members(ids) if ids.contains(&id)
-                            && ids.len() == 1),
+                            && matches!(
+                                &output.audience,
+                                AudienceScope::Members(ids) if ids.contains(&id) && ids.len() == 1
+                            ),
                         CheckpointError::InvalidReference,
                     )?;
                 }
@@ -3372,13 +3383,22 @@ record_heap!(AudioTopology; policy, outputs, captures);
 record_heap!(ContextualPrivateOffer; facts, policy);
 record_heap!(KnowledgeCue; source_facts, audience, definition);
 record_heap!(AssetReference; key);
-record_heap!(AssetRequestKey; identity, style, voice, provider, model, format, references, audience, parameters);
-record_heap!(NarrativeMoment; characters, facts, attributed_claims, audience, semantic_focus, identity_revision);
+record_heap!(
+    AssetRequestKey;
+    identity, style, voice, provider, model, format, references, audience, parameters
+);
+record_heap!(
+    NarrativeMoment;
+    characters, facts, attributed_claims, audience, semantic_focus, identity_revision
+);
 record_heap!(AssetDemand; key, budget_reservation, policy);
 record_heap!(AssetJobState; published);
 record_heap!(AssetDependency; asset, prerequisites);
 record_heap!(CharacterAppearance; features, outfit, outfit_revision);
-record_heap!(EntityIdentityRevision; revision, character_appearance, source_facts, appearances, voice, sound);
+record_heap!(
+    EntityIdentityRevision;
+    revision, character_appearance, source_facts, appearances, voice, sound
+);
 record_heap!(VisualBible; revision, definition, palette, style, references);
 record_heap!(CanonicalPack; revision, bible, identities);
 record_heap!(PerformanceHint; definition, voice, emphasis_facts);
@@ -3391,14 +3411,20 @@ record_heap!(FactSelection; facts, attributed_claims, audience);
 record_heap!(BookendPlan; spec, selection, shots, captions, fallback);
 record_heap!(ExportGrant; recipients, selection, assets, rights);
 record_heap!(CriticalCueEligibility; audience, ready_assets, policy);
-record_heap!(ContentCandidate; generator, model, policy, template, source, audience, bounded_parameters);
+record_heap!(
+    ContentCandidate;
+    generator, model, policy, template, source, audience, bounded_parameters
+);
 record_heap!(ContentAdmission; definition, source, handler, ruleset, disclosed_to);
 record_heap!(RecoveryState; retired_epochs, lost_ranges, redacted_records, unavailable_sources);
-record_heap!(ContinuityState; creation, simulation, catch_up, environment, travel, witnesses, rumors,
-    journal, summaries, retrieval, retrieved, consolidation, npcs, hooks, arcs, remote, presence,
-    audio, private_offers, knowledge_cues, moments, demands, asset_jobs, asset_dependencies,
+record_heap!(
+    ContinuityState;
+    creation, simulation, catch_up, environment, travel, witnesses, rumors, journal, summaries,
+    retrieval, retrieved, consolidation, npcs, hooks, arcs, remote, presence, audio,
+    private_offers, knowledge_cues, moments, demands, asset_jobs, asset_dependencies,
     canonical_packs, shots, prefetch, scenes, item_origins, bookends, exports, critical_cues,
-    content_candidates, content_admissions, recovery);
+    content_candidates, content_admissions, recovery
+);
 
 /// Source-labelled commands contain input data only; the session authenticates the sender,
 /// and rules validate mechanics before engine candidates can be committed.

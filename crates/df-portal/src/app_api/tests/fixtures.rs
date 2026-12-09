@@ -19,6 +19,10 @@ use axum::{
     extract::ConnectInfo,
     http::{HeaderMap, Method, Request, StatusCode, header},
 };
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
 use df_customer::{
     BuiltInCommonPasswords, CustomerConfig, CustomerService, FakeClock, HashingParameters,
     HostConfig, IdentitySource, LinkStyle, MailIdentity, MailPurpose, PublicOrigin, ServiceTasks,
@@ -26,9 +30,6 @@ use df_customer::{
     contract::START_MS,
     fakes::{MemoryAccountStore, RecordingMail},
 };
-use http_body_util::BodyExt;
-use serde_json::{Value, json};
-use tower::ServiceExt;
 
 use crate::{
     PortalOrigin,

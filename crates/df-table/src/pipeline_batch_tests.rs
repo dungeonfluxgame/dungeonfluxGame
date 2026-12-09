@@ -18,10 +18,9 @@ use crate::pipeline::{PENDING_NUDGE_TIMER, PipelineLimits, PipelineTable, TurnRe
 use crate::pipeline_fixtures_tests::{
     action, allows, d20, narrated, ruling_request, seat, world_of,
 };
-use crate::ports::Clock;
 use crate::ports::{
-    Awaiting, AwaitingKind, ConfirmationReason, Interpretation, Offer, Preparation, Resolution,
-    RulingScope, RulingTier,
+    Awaiting, AwaitingKind, Clock, ConfirmationReason, Interpretation, Offer, Preparation,
+    Resolution, RulingScope, RulingTier,
 };
 use crate::table_state::Presence;
 use crate::testkit::{ScriptedInterpreter, ScriptedRulesOwner, correlation};

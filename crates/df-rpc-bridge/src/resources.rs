@@ -1,12 +1,13 @@
 //! Passive wire accounting; h2 alone parses HTTP/2/HPACK and controls stream semantics.
-use crate::{CONCURRENT_STREAMS, FRAME_BYTES, MESSAGE_BYTES, RECEIVE_BYTES, RPC_MESSAGE_BYTES};
+#[cfg(any(test, target_arch = "wasm32"))]
+use std::sync::{Arc, MutexGuard};
 use std::{collections::VecDeque, io, sync::Mutex, time::Duration};
-use web_time::Instant;
 
 #[cfg(any(test, target_arch = "wasm32"))]
 use bytes::Bytes;
-#[cfg(any(test, target_arch = "wasm32"))]
-use std::sync::{Arc, MutexGuard};
+use web_time::Instant;
+
+use crate::{CONCURRENT_STREAMS, FRAME_BYTES, MESSAGE_BYTES, RECEIVE_BYTES, RPC_MESSAGE_BYTES};
 
 /// The original callback Vec stays owned across every Bytes split or clone.
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -208,7 +209,7 @@ impl ReceiveCredit {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct BufferSnapshot {
     pub current: usize,
     pub peak: usize,
@@ -230,7 +231,7 @@ impl BufferSnapshot {
 }
 /// Real observed credit: DATA bytes decrease available credit; opposite-direction
 /// connection WINDOW_UPDATE increases it. Initial credit is mandated by HTTP/2.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct CreditSnapshot {
     pub available: usize,
     pub peak_grant: usize,
@@ -277,7 +278,7 @@ impl CreditSnapshot {
     }
 }
 /// Snapshot excludes allocator metadata and browser-engine pre-callback allocations.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct ConnectionSnapshot {
     pub pipe_owners: usize,
     pub driver_failed: bool,
@@ -316,7 +317,7 @@ impl ConnectionSnapshot {
         self.receive_reservation_bytes <= 8 * 1024 * 1024
     }
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct ControlFrameObservation {
     pub incoming: bool,
     pub kind: u8,

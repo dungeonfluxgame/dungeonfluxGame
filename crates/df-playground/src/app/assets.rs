@@ -1,6 +1,8 @@
 //! The files the page reads from the host that are not the controls or the canvas: the theme, the
 //! list of scenarios and the scenario chosen. A frame says when they changed.
 
+use wasm_bindgen::JsValue;
+
 use super::sound::sync_audio;
 use super::state::{
     FixtureLoadError, PageError, THEME_ID, log_error, set_problem, with_app, with_app_mut,
@@ -14,7 +16,6 @@ use crate::media::HostCapabilities;
 use crate::net::fetch_text;
 use crate::path;
 use crate::timeline::ErrorSource;
-use wasm_bindgen::JsValue;
 
 fn set_theme(css: &str) -> Result<(), JsValue> {
     let document = document()?;

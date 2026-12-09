@@ -1,7 +1,7 @@
 //! Read-only admission of exact caller-owned encounter participant identities.
 
 /// Current world and disclosure status supplied by the owning authority.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParticipantStatus {
     Available,
     Unknown,
@@ -33,14 +33,14 @@ pub trait ParticipantOwner {
 }
 
 /// Caller-admitted bounds; neither field has an unlimited default.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ParticipantLimits {
     pub max_participants: usize,
     pub max_identity_comparisons: usize,
 }
 
 /// Rejection contains positions and safe status classes, never actor identities.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum ParticipantError<OwnerError> {
     ParticipantCapacity {
         required: usize,

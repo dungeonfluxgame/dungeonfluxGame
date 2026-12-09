@@ -1,8 +1,12 @@
 //! Funded runtime stages reuse the existing finance admission, send and settlement ports.
 //! Funding descriptors come from host-owned stored consent; this adapter never creates consent.
 
-use crate::imagery_draft_admission::StagePayer;
-use crate::imagery_runtime::PostgresImageUsage;
+use std::future::Future;
+use std::sync::Arc;
+
+use tokio::sync::Mutex;
+use tokio_postgres::Transaction;
+
 use df_assets::CatalogConfig;
 use df_commerce::draft_image::{ConsentId, JobScope, StageCall, StageRoute};
 use df_finance::ProviderStageAdmission;
@@ -11,10 +15,9 @@ use df_finance::service::FinanceService;
 use df_imagery::ImageOwner;
 use df_imagery::runtime::{DispatchAdmission, ImageDispatchAdmission, RuntimeError, SourceReceipt};
 use df_types::AccountId;
-use std::future::Future;
-use std::sync::Arc;
-use tokio::sync::Mutex;
-use tokio_postgres::Transaction;
+
+use crate::imagery_draft_admission::StagePayer;
+use crate::imagery_runtime::PostgresImageUsage;
 
 mod cancellation;
 mod context;
@@ -32,14 +35,14 @@ pub async fn runtime_stage_call(
 }
 
 /// Actual stored creator job consent or campaign admission; no descriptor is an egress permit.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub enum RuntimeFunding {
     Draft(Box<DraftFunding>),
     Campaign(Box<ProviderStageAdmission>),
 }
 
 /// The host's persisted creator job grant and selected approved route.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct DraftFunding {
     pub account: AccountId,
     pub consent: ConsentId,

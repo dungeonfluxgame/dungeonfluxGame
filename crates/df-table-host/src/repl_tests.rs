@@ -34,24 +34,23 @@ async fn a_line_is_an_ordinary_command_with_its_answer() {
 #[tokio::test]
 async fn a_failing_line_is_reported_and_the_session_goes_on() {
     let running = start(&STARTER_FILES).await;
-    assert!(
-        matches!(run_line(running.port, "dance").await, LineResult::Failed(text) if text.contains("unknown command"))
-    );
+    let unknown = run_line(running.port, "dance").await;
+    assert!(matches!(unknown, LineResult::Failed(text) if text.contains("unknown command")));
     assert!(matches!(
         run_line(running.port, "spawn dragon smaug").await,
         LineResult::Failed(_)
     ));
-    assert!(
-        matches!(run_line(running.port, "spawn marker \"unclosed").await, LineResult::Failed(text) if text.contains("quote"))
-    );
+    let unclosed = run_line(running.port, "spawn marker \"unclosed").await;
+    assert!(matches!(unclosed, LineResult::Failed(text) if text.contains("quote")));
 }
 
 #[tokio::test]
 async fn script_and_repl_cannot_be_started_from_inside_a_session() {
     let running = start(&STARTER_FILES).await;
     for line in ["script a.txt", "repl"] {
+        let result = run_line(running.port, line).await;
         assert!(
-            matches!(run_line(running.port, line).await, LineResult::Failed(text) if text.contains("cannot be used")),
+            matches!(result, LineResult::Failed(text) if text.contains("cannot be used")),
             "{line}"
         );
     }
@@ -60,9 +59,8 @@ async fn script_and_repl_cannot_be_started_from_inside_a_session() {
 #[tokio::test]
 async fn with_nothing_serving_each_line_says_how_to_start_it() {
     let port = closed_port().await;
-    assert!(
-        matches!(run_line(port, "canvas").await, LineResult::Failed(text) if text.contains("df-table serve"))
-    );
+    let result = run_line(port, "canvas").await;
+    assert!(matches!(result, LineResult::Failed(text) if text.contains("df-table serve")));
 }
 
 #[tokio::test]

@@ -5,13 +5,17 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use df_commerce::finance_ids::{CampaignKey, PayerId};
-use df_finance::{
-    ports::*,
-    service::{FinanceConfig, FinanceService},
-};
 use sha2::{Digest, Sha256};
 use tokio_postgres::{Client, Transaction};
+
+use df_commerce::finance_ids::{CampaignKey, PayerId};
+use df_finance::{
+    ports::{
+        Clock, FencePort, FenceRequest, FenceVerdict, IdSource, MediaPort, MediaRequest,
+        MediaVerdict, MemberPort, PortUnavailable,
+    },
+    service::{FinanceConfig, FinanceService},
+};
 
 pub(super) struct Unavailable;
 

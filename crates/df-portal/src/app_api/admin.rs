@@ -4,6 +4,8 @@
 //! audit entry keyed by its operation id. A customer never reaches the operator types.
 
 use axum::extract::{Path, Query, State, rejection::QueryRejection};
+use serde::Deserialize;
+
 use df_account_app::{
     api::ProviderSwitch,
     wire::{
@@ -30,7 +32,6 @@ use df_customer::{
     StaffLink, StaffResend, SuspendOutcome, UnsuspendOutcome,
 };
 use df_types::{AccountId, OperationId};
-use serde::Deserialize;
 
 use super::{
     guard::{ApiBody, ApiFailure, ApiResult, SessionPost, SignedIn, reply},

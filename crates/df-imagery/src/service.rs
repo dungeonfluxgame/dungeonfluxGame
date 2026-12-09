@@ -21,8 +21,9 @@ pub mod ports;
 pub mod types;
 pub use consumer::{ImageServiceApi, ImageServiceFuture};
 
-use sha2::{Digest, Sha256};
 use std::sync::Arc;
+
+use sha2::{Digest, Sha256};
 
 use crate::config::{ConfigError, ImageConfig, SchedulerBounds};
 use crate::intent_codec::{

@@ -6,11 +6,12 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use serde_json::{Value, json};
+
 use df_ai::text::{TextOutcome, TextRequest};
 use df_ai::text_fixture::ScriptedBackend;
 use df_content::persona::Persona;
 use df_rules::roll::{Ability, AttackKind, DiceExpression, DieSize, ModifierLabel, Skill};
-use serde_json::{Value, json};
 
 use super::flow::Pacer;
 use super::request::{

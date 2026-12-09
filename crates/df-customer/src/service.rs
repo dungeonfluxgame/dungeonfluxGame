@@ -13,9 +13,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use tokio::{sync::mpsc, task::JoinSet};
+
 use df_auth::throttle::ThrottleDecision;
 use df_types::{AccountId, TenantId};
-use tokio::{sync::mpsc, task::JoinSet};
 
 use crate::{
     clock::Clock,
@@ -68,14 +69,14 @@ pub struct CustomerConfig {
 }
 
 /// Who is asking, as far as the service needs to know.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Client {
     pub ip: Option<IpAddr>,
     pub device: DeviceLabel,
 }
 
 /// A failure the person sees as "try again". Never a domain refusal.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServiceError {
     /// The store failed and made no change.
     Unavailable,
@@ -194,7 +195,7 @@ impl ServiceTasks {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartError {
     RandomUnavailable,
     Hashing(HashError),
@@ -456,7 +457,7 @@ pub(crate) async fn provider_call<T>(
 /// What deleting a provider user came to, as far as it is known. There is no "refused" outcome:
 /// no provider answer proves the user is still there (a 503 can follow a committed delete), so
 /// anything but a confirmation leaves the subject fenced until a later attempt confirms it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProviderDeletion {
     /// The provider confirmed the user is gone.
     Done,

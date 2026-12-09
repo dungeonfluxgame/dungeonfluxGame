@@ -18,18 +18,17 @@
 //! or the load would pass the buyer's carrying capacity (`over_capacity`, SRD p.178); a count or
 //! weight past u64 is `overflow`, never zero. Each purchase or refusal is one `INVENTORY` line.
 
+use serde::Serialize;
+
 use df_rules::coins::{CoinError, Coins, Denomination, Price};
 use df_rules::srd_equipment_prices::{
     COIN_WEIGHT, Capacity, EquipmentItem, Weight, carrying_capacity, equipment, item_id,
 };
-use serde::Serialize;
 
-use super::operations;
 use super::routes::record_changed;
-use super::store;
 use super::{
     Inventory, InventoryApplied, InventoryChange, InventoryError, InventoryItem, ItemCount,
-    ItemUse, OwnerKind, Stowed, apply_changes, exchange, logged_id,
+    ItemUse, OwnerKind, Stowed, apply_changes, exchange, logged_id, operations, store,
 };
 use crate::blocking::run_blocking;
 use crate::engine::fence::FenceClaim;

@@ -15,7 +15,7 @@ pub const LEVEL_FIVE_BUILDS: [&str; 3] = [
 /// B "Studded Leather Armor, Scimitar, Shortsword, Longbow, 20 Arrows, Quiver, Dungeoneer's Pack,
 /// and 11 GP"; C "155 GP". P. 83 Soldier: "Athletics and Intimidation"; equipment A "Spear,
 /// Shortbow, 20 Arrows, Gaming Set, Healer's Kit, Quiver, Traveler's Clothes, 14 GP" or B "50 GP".
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArcherBuild {
     character: LegalCharacter,
     species: HeroSpecies,

@@ -12,7 +12,7 @@ pub const MAXIMUM_PASSWORD_CHARACTERS: usize = 128;
 pub const MAXIMUM_PASSWORD_BYTES: usize = 512;
 
 /// Why a new password was refused. Each variant is a field message the person can act on.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PasswordRefusal {
     TooShort,
     TooLong,

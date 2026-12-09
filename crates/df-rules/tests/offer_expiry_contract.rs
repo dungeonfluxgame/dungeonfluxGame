@@ -15,7 +15,7 @@ use df_rules::{
 };
 use std::cell::Cell;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Refusal {
     InvalidInput,
     InvalidCandidate,

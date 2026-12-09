@@ -1,9 +1,11 @@
 //! Private bounded protocol observations; rejection never asserts zero supplier liability.
-use super::{ApiError, NativeHttpCause};
-use df_providers::{NativeHttpResponse, ProviderRequestId, TextSchemaLimits, parse_unique_json};
 use serde_json::Value;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+use df_providers::{NativeHttpResponse, ProviderRequestId, TextSchemaLimits, parse_unique_json};
+
+use super::{ApiError, NativeHttpCause};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ApiExchange {
     Submit,
     Poll,
@@ -20,20 +22,20 @@ impl ApiExchange {
         }
     }
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DeclineContract {
     OpenAiImages429V1,
     FalQueue429V1,
     BflImages429V1,
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SubmissionEvidence {
     BeforeTransport,
     RejectedSubmit(DeclineContract),
     AcceptedJob,
     Unknown,
 }
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct ApiResponseReceipt {
     pub(crate) status: u16,
     pub(crate) body: Vec<u8>,
@@ -54,7 +56,7 @@ impl std::fmt::Debug for ApiResponseReceipt {
     }
 }
 /// One failed supplier call: why, at which exchange, and what the submission evidence proves.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ApiCallError {
     pub(crate) error: ApiError,
     pub(crate) exchange: ApiExchange,
@@ -238,8 +240,15 @@ mod tests {
             429,
             br#"{"error":{"code":"rate_limit_exceeded"}}"#
         ));
-        assert!(validate_submit_decline(DeclineContract::OpenAiImages429V1,429,
-            br#"{"error":{"code":"slow_down","type":"rate_limit_error","message":"diagnostic","param":null}}"#));
+        assert!(validate_submit_decline(
+            DeclineContract::OpenAiImages429V1,
+            429,
+            concat!(
+                r#"{"error":{"code":"slow_down","type":"rate_limit_error","#,
+                r#""message":"diagnostic","param":null}}"#,
+            )
+            .as_bytes()
+        ));
         assert!(validate_submit_decline(
             DeclineContract::FalQueue429V1,
             429,
@@ -250,7 +259,9 @@ mod tests {
             DeclineContract::FalQueue429V1,
             DeclineContract::BflImages429V1,
         ] {
-            for body in [br#"{"error":{}}"#.as_slice(),br#"{"detail":{}}"#,
+            for body in [
+                br#"{"error":{}}"#.as_slice(),
+                br#"{"detail":{}}"#,
                 br#"{"detail":"too many requests"}"#,
                 br#"{"error":{"code":"insufficient_quota"}}"#,
                 br#"{"error":{"code":"rate_limit_exceeded","accepted":{"job_id":"paid"}}}"#,
@@ -260,13 +271,23 @@ mod tests {
                 br#"{"error":{"code":"unknown"}}"#,
                 br#"{"error":{"code":"slow_down"}}"#,
                 br#"{"error":{"code":"slow_down","type":"insufficient_quota"}}"#,
-                br#"{"error":{"code":"rate_limit_exceeded"},"error":{"code":"rate_limit_exceeded"}}"#,
+                concat!(
+                    r#"{"error":{"code":"rate_limit_exceeded"},"#,
+                    r#""error":{"code":"rate_limit_exceeded"}}"#,
+                )
+                .as_bytes(),
                 br#"{"error":"429","request_id":"paid"}"#,
                 br#"{"error":"429","request_id":null,"data":{"request_id":"paid"}}"#,
                 br#"{"error":{"job_id":"paid"},"request_id":null}"#,
                 br#"{"error":"","request_id":null}"#,
-                br#"{"error":"429"}"#,b"not json",b"{}"] {
-                assert!(!validate_submit_decline(contract,429,body),"{contract:?}: {body:?}");
+                br#"{"error":"429"}"#,
+                b"not json",
+                b"{}",
+            ] {
+                assert!(
+                    !validate_submit_decline(contract, 429, body),
+                    "{contract:?}: {body:?}"
+                );
             }
             assert!(!validate_submit_decline(
                 contract,
@@ -279,8 +300,15 @@ mod tests {
             429,
             br#"{"error":{"code":"rate_limit_exceeded"}}"#
         ));
-        assert!(!validate_submit_decline(DeclineContract::FalQueue429V1,429,
-            br#"{"type":"concurrent_requests_limit","detail":"limit","data":{"limit":2,"notify":true}}"#));
+        assert!(!validate_submit_decline(
+            DeclineContract::FalQueue429V1,
+            429,
+            concat!(
+                r#"{"type":"concurrent_requests_limit","detail":"limit","#,
+                r#""data":{"limit":2,"notify":true}}"#,
+            )
+            .as_bytes()
+        ));
     }
     #[test]
     fn transport_unknown_deadline_and_accepted_poll_have_no_fresh_submit_authority() {

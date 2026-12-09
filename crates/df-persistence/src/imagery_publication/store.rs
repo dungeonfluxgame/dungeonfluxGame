@@ -1,15 +1,18 @@
 //! Bounded PostgreSQL implementation of the owner-scoped result port.
 
+use std::sync::Arc;
+
+use tokio_postgres::{Config, IsolationLevel};
+
+use df_imagery::publication::{ImageResults, PublicationError, PublishedImage};
+use df_imagery::{ImageJobId, ImageOwner};
+
 use super::{
     PublicationCommand, PublicationOutcome, commit_publication, finalize_image_in, read_result_in,
     rows,
 };
 use crate::media_pool::Pool;
 use crate::postgres_tls::{PostgresTransport, TransportRefusal, check_transport};
-use df_imagery::publication::{ImageResults, PublicationError, PublishedImage};
-use df_imagery::{ImageJobId, ImageOwner};
-use std::sync::Arc;
-use tokio_postgres::{Config, IsolationLevel};
 
 /// Opening the already migrated publication store failed without changing any schema.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -27,7 +30,8 @@ pub struct PostgresImagePublication {
 }
 
 impl PostgresImagePublication {
-    /// Output-only cleanup and its terminal seal commit together; failed acknowledgement is Unknown.
+    /// Output-only cleanup and its terminal seal commit together; failed acknowledgement is
+    /// Unknown.
     pub async fn no_delivery(
         &self,
         request: &df_imagery::publication::NoDeliveryRequest<'_>,
@@ -82,7 +86,20 @@ impl PostgresImagePublication {
                 .client
                 .as_mut()
                 .ok_or(PublicationOpenError::Unavailable)?;
-            let present: bool = client.query_one("SELECT to_regclass('imagery.image_job_result') IS NOT NULL AND to_regclass('imagery.image_result_variant') IS NOT NULL", &[]).await.map_err(|error| { rows::record_failure(&error); PublicationOpenError::Unavailable })?.get(0);
+            let present: bool = client
+                .query_one(
+                    concat!(
+                        "SELECT to_regclass('imagery.image_job_result') IS NOT NULL AND ",
+                        "to_regclass('imagery.image_result_variant') IS NOT NULL",
+                    ),
+                    &[],
+                )
+                .await
+                .map_err(|error| {
+                    rows::record_failure(&error);
+                    PublicationOpenError::Unavailable
+                })?
+                .get(0);
             if !present {
                 return Err(PublicationOpenError::MissingSchema);
             }

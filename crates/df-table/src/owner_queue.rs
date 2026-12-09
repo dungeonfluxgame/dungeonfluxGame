@@ -1,18 +1,18 @@
 //! The owner's input queue: four lanes, one total order (RES22, H.2, C.1, K.6).
 //!
 //! It owns admission and serving. `admit` decides whether an `InputEnvelope` may wait; `serve_next`
-//! hands the owner the next one and assigns its `turn_seq` at that moment, so the serve order is the
-//! single total order that H.2 records. The lanes are served in this strict order: seat controls
-//! (the pause card and the answer to a pending), the engine lane (proposals and hand-offs), the
-//! timers and results lane, then the player lane. Controls and player input are round-robin by
-//! seat (K.6), so a seat that floods can delay a quiet seat by at most one pass over the seats
-//! that have input waiting; the engine lanes are first-in first-out. Nothing here reads a clock or
-//! draws a die: time arrives as `now_ms`.
+//! hands the owner the next one and assigns its `turn_seq` at that moment, so the serve order is
+//! the single total order that H.2 records. The lanes are served in this strict order: seat
+//! controls (the pause card and the answer to a pending), the engine lane (proposals and
+//! hand-offs), the timers and results lane, then the player lane. Controls and player input are
+//! round-robin by seat (K.6), so a seat that floods can delay a quiet seat by at most one pass
+//! over the seats that have input waiting; the engine lanes are first-in first-out. Nothing here
+//! reads a clock or draws a die: time arrives as `now_ms`.
 //!
 //! The player lane holds what costs a model call or a turn. A seat holds at most
-//! `seat_pending_limit` of them admitted and not yet finished, counting the one in INTERPRET (RES22);
-//! over it the input is refused `table_busy` for that seat only (K.6). Each seat also has a token
-//! bucket (`seat_rate_burst` tokens, refilled at `seat_rate_sustained_per_s`); an empty bucket
+//! `seat_pending_limit` of them admitted and not yet finished, counting the one in INTERPRET
+//! (RES22); over it the input is refused `table_busy` for that seat only (K.6). Each seat also has
+//! a token bucket (`seat_rate_burst` tokens, refilled at `seat_rate_sustained_per_s`); an empty
 //! refuses `rate_limited` and says when to retry. C.1 also limits a seat to one free-text line in
 //! INTERPRET at a time, and the queue owns that: while a `SubmitText` or `Say` of a seat is in
 //! progress, the seat's next input waits at the head of its own line (its order is kept) and the
@@ -38,17 +38,17 @@
 //! that an old id is new again.
 //!
 //! A served input is in progress until the caller ends it with `finish`. If the caller never does
-//! (an early return in the pipeline, a lost job), `in_progress` lists what is stuck and for how long
-//! and `reap_expired` abandons whatever has run longer than the lease, which frees its seat. The
-//! watchdog is the caller's: it calls these with the time. An abandoned operation stays remembered
-//! as `Abandoned`; if its `finish` arrives after all, the outcome is recorded once as its result
-//! (a `finished_late` event), so a retry of the same id learns it and nothing runs twice. The commit
-//! step checks the status before it applies (C3): an input that is `Abandoned` must not commit.
-//! `position` answers K.6.
+//! (an early return in the pipeline, a lost job), `in_progress` lists what is stuck and for how
+//! long and `reap_expired` abandons whatever has run longer than the lease, which frees its seat.
+//! The watchdog is the caller's: it calls these with the time. An abandoned operation stays
+//! remembered as `Abandoned`; if its `finish` arrives after all, the outcome is recorded once as
+//! its result (a `finished_late` event), so a retry of the same id learns it and nothing runs
+//! twice. The commit step checks the status before it applies (C3): an input that is `Abandoned`
+//! must not commit. `position` answers K.6.
 //!
 //! It never decides what an input means and never runs the pipeline. `received`, `declined`,
-//! `refused`, `served` and `abandoned` events go to the `EventSink` as they happen. `turn_seq` of an
-//! event before service is `NOT_YET_SERVED`.
+//! `refused`, `served` and `abandoned` events go to the `EventSink` as they happen. `turn_seq` of
+//! an event before service is `NOT_YET_SERVED`.
 
 use std::num::NonZeroU32;
 use std::sync::Arc;

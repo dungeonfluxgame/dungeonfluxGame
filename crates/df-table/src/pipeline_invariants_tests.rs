@@ -13,10 +13,9 @@ use crate::pipeline::{PipelineLimits, PipelineTable, SPLIT_ACTION};
 use crate::pipeline_fixtures_tests::{
     action, allows, changes, failures_of, lines, phase_of, ran, seat, world_of,
 };
-use crate::ports::Clock;
 use crate::ports::{
-    Awaiting, AwaitingKind, ConfirmationReason, Interpretation, Offer, PortName, Preparation,
-    Readiness, Resolution, Resolved, ResourceHandle,
+    Awaiting, AwaitingKind, Clock, ConfirmationReason, Interpretation, Offer, PortName,
+    Preparation, Readiness, Resolution, Resolved, ResourceHandle,
 };
 use crate::projection::{AudienceProjection, Viewer};
 use crate::table_state::Presence;

@@ -3,13 +3,14 @@
 
 use std::{fmt, future::Future, net::SocketAddr, time::Duration};
 
+use serde_json::{Value, json};
+
 use df_model::checkpoint::{AssetKind, AssetReference, ExecutionMode};
 use df_provider_api::{
     CheckedModalityRequest, RequestBasis, RequestError, RequestOwnerState, SoundRequest,
     SoundSemantics, VideoRequest, VideoSemantics,
 };
 use df_types::{Usage, UsageUnit};
-use serde_json::{Value, json};
 
 use crate::media_container::{
     EncodedMediaFacts, MediaContainerCause, MediaTimebase, Mp4Audio, inspect_mp4,
@@ -28,7 +29,7 @@ use crate::{
     ProviderFailureClass, ProviderRequestId, classify_fal_status_response,
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FalMediaFamily {
     Video,
     Sound,
@@ -49,7 +50,7 @@ impl FalMediaFamily {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FalVideoProfile {
     pub model: String,
     pub duration_seconds: u32,
@@ -63,7 +64,7 @@ pub struct FalVideoProfile {
     pub prompt_expansion: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FalSoundProfile {
     pub model: String,
     pub duration_seconds: u32,
@@ -77,7 +78,7 @@ pub struct FalSoundProfile {
     pub accepted_duration_max: Duration,
 }
 
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct FalReferenceFrame {
     pub asset: AssetReference,
     pub locator: String,
@@ -90,7 +91,7 @@ impl fmt::Debug for FalReferenceFrame {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FalLoopFrames {
     pub first: u64,
     pub end_exclusive: u64,
@@ -131,7 +132,7 @@ pub const SEEDANCE_2_FAST_REFERENCE_TO_VIDEO: &str =
     "bytedance/seedance-2.0/fast/reference-to-video";
 
 /// How a Seedance 2 endpoint takes its pictures.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SeedanceInput {
     /// `image_url`, and `end_image_url` for a second frame.
     FirstFrame,
@@ -140,7 +141,7 @@ enum SeedanceInput {
 }
 
 /// A Seedance 2 endpoint's tier: the fast tier makes no 1080p.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SeedanceTier {
     Standard,
     Fast,
@@ -235,7 +236,7 @@ impl FalMediaConfig {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FalMediaCause {
     Profile,
     Payload,
@@ -299,7 +300,7 @@ impl std::error::Error for FalMediaError {}
 /// The supplier's HTTP answer to a failed call: the status and a bounded excerpt of the body with
 /// the credential, long opaque tokens (an echoed image) and control characters removed. It is safe
 /// to log.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FalHttpFacts {
     pub status: u16,
     pub body: String,
@@ -750,7 +751,7 @@ impl<Semantic> fmt::Debug for FalMediaJob<'_, Semantic> {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FalCancellationObservation {
     Requested,
     AlreadyCompleted,

@@ -77,7 +77,9 @@ pub(crate) async fn run_login_events<S: AccountStore, M: EmailSender>(
                     });
                 }
             },
-            Some(finished) = workers.join_next(), if !workers.is_empty() => report_login_event(Some(finished)),
+            Some(finished) = workers.join_next(), if !workers.is_empty() => {
+                report_login_event(Some(finished));
+            }
         }
     }
     workers.shutdown().await;
@@ -287,10 +289,13 @@ async fn provider_reset_token<S: AccountStore, M>(
 mod tests {
     use std::time::{Duration, Instant};
 
-    use crate::{AccountEvent, EventKind, fakes::MemoryAccountStore, records::DeviceLabel};
-
     use super::{MAXIMUM_CONCURRENT_LOGIN_EVENTS, record_login_refusal};
-    use crate::service::{LOGIN_EVENT_QUEUE_CAPACITY, LoginRefusalJob};
+    use crate::{
+        AccountEvent, EventKind,
+        fakes::MemoryAccountStore,
+        records::DeviceLabel,
+        service::{LOGIN_EVENT_QUEUE_CAPACITY, LoginRefusalJob},
+    };
 
     fn refusal_event() -> AccountEvent {
         AccountEvent {

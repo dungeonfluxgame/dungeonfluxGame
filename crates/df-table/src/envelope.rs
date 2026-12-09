@@ -1,9 +1,9 @@
 //! The shape of one input as the owner receives it (C.1, RES21).
 //!
-//! It owns `InputEnvelope`: an operation id (the identity of the input, H.2), the `ViewStamp` it was
-//! drawn from, who it came from (`InputOrigin`: a seat with a `PlayerInput`, or the engine with an
-//! `EngineInput`) and the optional evidence reference of its text (RES36). `InputKind` is the closed
-//! list of the nine kinds the plan names. A player input always names its seat and an engine input
+//! It owns `InputEnvelope`: an operation id (the identity of the input, H.2), the `ViewStamp` it
+//! was drawn from, who it came from (`InputOrigin`: a seat with a `PlayerInput`, or the engine with
+//! an `EngineInput`) and the optional evidence reference of its text (RES36). `InputKind` is the
+//! closed list of the nine kinds the plan names. A player input always names its seat and an engine
 //! never does, so a seat-less tap and a seated timer cannot be built. Typed text is a `PlayerText`,
 //! which has no `Display` and shows only a length class in `Debug`, so an envelope is safe to print
 //! in a failure message.

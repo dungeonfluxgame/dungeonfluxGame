@@ -1,6 +1,7 @@
 //! Historical Prepared discovery is metadata, never send or financial release authority.
-use super::{DispatchView, ExecutionScope, StageClaim};
 use std::fmt;
+
+use super::{DispatchView, ExecutionScope, StageClaim};
 #[derive(Clone, PartialEq)]
 pub struct UnsentPrepared {
     pub scope: ExecutionScope,

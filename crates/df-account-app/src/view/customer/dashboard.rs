@@ -25,7 +25,8 @@ pub(in crate::view) fn dashboard(screen: &DashboardScreen, model: &Model, lang: 
         .child(play_panel(screen, model, lang))
         .child(invitation_section(screen, model.offset_east_minutes, lang))
         .child(adventures_section(screen, model, lang))
-        // Your campaigns and your credit side by side on a wide screen, one after the other on a phone.
+        // Your campaigns and your credit side by side on a wide screen,
+        // one after the other on a phone.
         .child(
             el("div")
                 .class("cols cols-main dashboard-columns")
@@ -206,7 +207,10 @@ fn is_price_approved(screen: &DashboardScreen) -> bool {
     matches!(
         &screen.resume_lobby,
         Remote::Ready(lobby)
-            if matches!(lobby.funding_note, FundingNote::HostCredit(quote) if quote.consented_at_ms.is_some())
+            if matches!(
+                lobby.funding_note,
+                FundingNote::HostCredit(quote) if quote.consented_at_ms.is_some()
+            )
     )
 }
 

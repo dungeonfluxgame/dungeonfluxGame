@@ -5,7 +5,7 @@ use crate::config::{
 };
 
 /// Partial segmentation route settings; absent fields inherit the trusted lower route.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SegmentationRouteFields {
     pub provider: Option<SegmentationProvider>,
     pub account: Option<AccountHandle>,
@@ -13,7 +13,7 @@ pub struct SegmentationRouteFields {
     pub endpoint: Option<ApiEndpoint>,
 }
 /// Clears the entire segmentation route or atomically applies its supplied fields.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SegmentationRoutePatch {
     Clear,
     Fields(SegmentationRouteFields),

@@ -1,12 +1,13 @@
 //! Infrastructure edges of the native worker; none permits raw consumer execution.
 
-use crate::execution::{ClaimToken, DispatchId, DispatchMode, OutputCheckpoint, StageView};
-use crate::publication::PublishedImage;
-use crate::{ImageConfig, ImageJob, ImageOwner, SourceRef};
 use std::future::Future;
 
+use crate::execution::{ClaimToken, DispatchId, DispatchMode, OutputCheckpoint, StageView};
+use crate::publication::{NoDeliveryReceipt, PublishedImage};
+use crate::{ImageConfig, ImageJob, ImageOwner, SourceRef};
+
 /// Closed worker failures preserve uncertain dispatch and publication identities.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuntimeError {
     Journal(crate::JournalError),
     Execution(crate::execution::ExecutionError),
@@ -97,7 +98,7 @@ impl RuntimeError {
 }
 
 /// Exact catalog winner consumed by one execution; versions never imply current authority.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SourceReceipt {
     pub pin: SourceRef,
     pub attempt: df_assets::AttemptId,
@@ -140,7 +141,7 @@ pub trait ImageSources: Send + Sync {
 }
 
 /// The exact claim and dispatch carried through output storage and atomic publication.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct PublicationContext {
     pub job: ImageJob,
     pub stage: StageView,
@@ -158,7 +159,7 @@ pub struct PreparedImageOutput {
 }
 
 /// Exact customer disposition read from immutable Ready or no-delivery evidence.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImageEconomicDisposition {
     pub usage_revision: u32,
     pub usable: bool,
@@ -177,8 +178,7 @@ pub trait ImagePublisher: Send + Sync {
         &self,
         _owner: &ImageOwner,
         _job: &crate::ImageJobId,
-    ) -> impl Future<Output = Result<Option<crate::publication::NoDeliveryReceipt>, RuntimeError>> + Send
-    {
+    ) -> impl Future<Output = Result<Option<NoDeliveryReceipt>, RuntimeError>> + Send {
         async { Ok(None) }
     }
     fn no_delivery(
@@ -215,7 +215,7 @@ pub trait ImagePublisher: Send + Sync {
 }
 
 /// Only a newly committed finance send transition may authorize fresh provider egress.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SendAuthorization {
     New,
     AlreadySent,
@@ -253,7 +253,7 @@ pub struct DispatchNoOutputSettlement<'a> {
 }
 
 /// An authoritative campaign election can finish without creating a supplier dispatch.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArtifactAdmission {
     Admitted(DispatchMode),
     ArtifactPending,
@@ -356,7 +356,7 @@ pub trait ImageCredentials: Send + Sync {
 }
 
 /// Structured lifecycle observations forwarded through the host shared telemetry path.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuntimePhase {
     Claimed,
     Admitted,
@@ -410,7 +410,7 @@ pub trait ImageRuntimeCostPolicy: Send + Sync {
 }
 
 /// One durable raw supplier observation; money and tariffs remain with finance and the cost book.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct RuntimeUsage {
     pub owner: ImageOwner,
     pub job: crate::ImageJobId,
@@ -490,7 +490,7 @@ impl std::fmt::Debug for RuntimeUsage {
 }
 
 /// Bounded non-content facts used by the host's existing tariff/maxima policy.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeCostBasis {
     pub purpose: crate::PurposedUse,
     pub kind: crate::execution::StageKind,

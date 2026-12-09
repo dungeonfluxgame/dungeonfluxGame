@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use prost::Message;
 use prost_types::{FileDescriptorSet, MethodDescriptorProto};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RpcMode {
     Unary,
     ServerStreaming,
@@ -25,7 +25,7 @@ impl RpcMode {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AccessClass {
     PublicIdentityBootstrap,
     PublicTrustedAccountTenant,
@@ -41,14 +41,14 @@ enum AccessClass {
     RestrictedTelemetry,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Namespace {
     Public,
     Admin,
     Telemetry,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ServiceOwner {
     service: &'static str,
     namespace: Namespace,
@@ -58,7 +58,7 @@ struct ServiceOwner {
     stream_owner: Option<&'static str>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PlannedMethod {
     service: &'static str,
     method: &'static str,
@@ -68,7 +68,7 @@ struct PlannedMethod {
     production_handler: ProductionHandlerEvidence,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct MethodOwnerConstraint {
     service: &'static str,
     method: &'static str,
@@ -79,7 +79,7 @@ struct MethodOwnerConstraint {
     source_ref: &'static str,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ProductionHandlerEvidence {
     NotEstablishedByInventory,
     ClaimedImplemented,
@@ -100,9 +100,11 @@ const SERVICE_OWNERS: [ServiceOwner; 13] = [
         access: AccessClass::PublicTrustedAccountTenant,
         request_owner: "df-commerce / native df-api",
         result_owner: "df-commerce / native df-api",
-        stream_owner: Some(
-            "native df-api streams only a current ExportGrant and DataLifecycle scope within chunk, byte and item bounds; the durable export adapter is not fixed here",
-        ),
+        stream_owner: Some(concat!(
+            "native df-api streams only a current ExportGrant and ",
+            "DataLifecycle scope within chunk, byte and item bounds; the ",
+            "durable export adapter is not fixed here",
+        )),
     },
     ServiceOwner {
         service: "SessionService",
@@ -128,9 +130,12 @@ const SERVICE_OWNERS: [ServiceOwner; 13] = [
         access: AccessClass::PublicLiveMedia,
         request_owner: "native df-api admission; df-media owns live route",
         result_owner: "df-media / native df-api",
-        stream_owner: Some(
-            "native df-api owns bidi half-close and cancellation; df-media owns live capture/transcription; df-session owns accepted effects through durable session/run lifetime independent of RPC cancellation",
-        ),
+        stream_owner: Some(concat!(
+            "native df-api owns bidi half-close and cancellation; df-media ",
+            "owns live capture/transcription; df-session owns accepted ",
+            "effects through durable session/run lifetime independent of ",
+            "RPC cancellation",
+        )),
     },
     ServiceOwner {
         service: "AudioService",
@@ -138,9 +143,12 @@ const SERVICE_OWNERS: [ServiceOwner; 13] = [
         access: AccessClass::PublicAudienceAudio,
         request_owner: "native df-api authorizes audience; df-media owns routing",
         result_owner: "df-media / native df-api",
-        stream_owner: Some(
-            "native df-api authorizes the current binding lease/audience; df-media owns stream epoch, order and current timeline recovery; df-audio cancels old-epoch buffers and ignores late frames",
-        ),
+        stream_owner: Some(concat!(
+            "native df-api authorizes the current binding lease/audience; ",
+            "df-media owns stream epoch, order and current timeline ",
+            "recovery; df-audio cancels old-epoch buffers and ignores late ",
+            "frames",
+        )),
     },
     ServiceOwner {
         service: "AssetService",
@@ -166,9 +174,12 @@ const SERVICE_OWNERS: [ServiceOwner; 13] = [
         access: AccessClass::PublicBoundClient,
         request_owner: "native df-api / df-client binding contract",
         result_owner: "native df-api with df-client / df-observe ports",
-        stream_owner: Some(
-            "native df-api owns control and bounded upload streams; UploadDiagnostics requires an expiring scoped CaptureTicket and approved target/binding, purpose, MIME, size, hash and chunk sequence",
-        ),
+        stream_owner: Some(concat!(
+            "native df-api owns control and bounded upload streams; ",
+            "UploadDiagnostics requires an expiring scoped CaptureTicket ",
+            "and approved target/binding, purpose, MIME, size, hash and ",
+            "chunk sequence",
+        )),
     },
     ServiceOwner {
         service: "HostService",
@@ -190,7 +201,11 @@ const SERVICE_OWNERS: [ServiceOwner; 13] = [
         service: "TelemetryService",
         namespace: Namespace::Telemetry,
         access: AccessClass::RestrictedTelemetry,
-        request_owner: "df-auth independently authorizes telemetry operators; trusted-source authorization applies to ingestion, not operator query/pin/export",
+        request_owner: concat!(
+            "df-auth independently authorizes telemetry operators; ",
+            "trusted-source authorization applies to ingestion, not operator ",
+            "query/pin/export",
+        ),
         result_owner: "df-telemetry",
         stream_owner: Some("df-telemetry owns bounded evidence export and stream lifecycle"),
     },
@@ -536,62 +551,121 @@ const METHOD_OWNER_CONSTRAINTS: [MethodOwnerConstraint; 10] = [
     MethodOwnerConstraint {
         service: "CustomerService",
         method: "Export",
-        access_requirement: "current explicit ExportGrant and DataLifecycle scope; bounded chunks/bytes/items; payer status alone never grants player-secret export",
-        request_owner: "native df-api binds trusted account/tenant; df-commerce owns customer export authorization policy; this contract does not assign the DataLifecycle adapter",
-        result_owner: "native df-api shapes CustomerExportPart; durable export data adapter ownership is not fixed by this contract",
-        stream_owner: Some(
-            "native df-api owns the bounded server stream under the explicit grant and lifecycle scope",
+        access_requirement: concat!(
+            "current explicit ExportGrant and DataLifecycle scope; bounded ",
+            "chunks/bytes/items; payer status alone never grants player-secret ",
+            "export",
         ),
+        request_owner: concat!(
+            "native df-api binds trusted account/tenant; df-commerce owns ",
+            "customer export authorization policy; this contract does not ",
+            "assign the DataLifecycle adapter",
+        ),
+        result_owner: concat!(
+            "native df-api shapes CustomerExportPart; durable export data ",
+            "adapter ownership is not fixed by this contract",
+        ),
+        stream_owner: Some(concat!(
+            "native df-api owns the bounded server stream under the ",
+            "explicit grant and lifecycle scope",
+        )),
         source_ref: "planning/rpc-api.md:652-666",
     },
     MethodOwnerConstraint {
         service: "VoiceService",
         method: "Talk",
-        access_requirement: "current authorized capture lease and bounded admitted capture; stream half-close is independent of durable accepted work",
-        request_owner: "native df-api admits the capture lease; df-media owns live capture/transcription routing",
-        result_owner: "df-media owns stream transcript/terminal outcome; df-session owns any durably accepted action/job",
-        stream_owner: Some(
-            "df-session owns accepted effect deadlines/cancellation by session and run after durable acceptance, independent of Talk disconnect; native df-api owns bidi half-close/cancel",
+        access_requirement: concat!(
+            "current authorized capture lease and bounded admitted capture; ",
+            "stream half-close is independent of durable accepted work",
         ),
+        request_owner: concat!(
+            "native df-api admits the capture lease; df-media owns live ",
+            "capture/transcription routing",
+        ),
+        result_owner: concat!(
+            "df-media owns stream transcript/terminal outcome; df-session owns ",
+            "any durably accepted action/job",
+        ),
+        stream_owner: Some(concat!(
+            "df-session owns accepted effect deadlines/cancellation by ",
+            "session and run after durable acceptance, independent of Talk ",
+            "disconnect; native df-api owns bidi half-close/cancel",
+        )),
         source_ref: "planning/rpc-api.md:169-174,512-524",
     },
     MethodOwnerConstraint {
         service: "AudioService",
         method: "Listen",
-        access_requirement: "binding's current audio lease and authorized audience; no per-frame audience wildcard",
-        request_owner: "native df-api validates the current binding lease and audience",
-        result_owner: "df-media owns ordered messages with epoch, cue/track identity and timeline; df-audio owns playback buffers",
-        stream_owner: Some(
-            "df-media recovers lost/slow streams from a new epoch and current timeline; df-audio stops old-epoch buffers and ignores late frames",
+        access_requirement: concat!(
+            "binding's current audio lease and authorized audience; no ",
+            "per-frame audience wildcard",
         ),
+        request_owner: "native df-api validates the current binding lease and audience",
+        result_owner: concat!(
+            "df-media owns ordered messages with epoch, cue/track identity and ",
+            "timeline; df-audio owns playback buffers",
+        ),
+        stream_owner: Some(concat!(
+            "df-media recovers lost/slow streams from a new epoch and ",
+            "current timeline; df-audio stops old-epoch buffers and ignores ",
+            "late frames",
+        )),
         source_ref: "planning/rpc-api.md:455-460,526-539; planning/subsystem-interfaces.md:389-403",
     },
     MethodOwnerConstraint {
         service: "ClientService",
         method: "UploadDiagnostics",
-        access_requirement: "expiring CaptureTicket bound to purpose and target/binding, with approved MIME/size/hash and chunk sequence",
-        request_owner: "native df-api verifies the scoped ticket and bounded upload; DebugService capture authorization remains independently restricted",
-        result_owner: "native df-api returns a retained evidence reference; durable diagnostic evidence adapter owner is unresolved in this API contract",
-        stream_owner: Some(
-            "native df-api owns bounded client-stream chunks and terminal receipt under ticket expiry; diagnostic bytes are not ordinary always-on logs",
+        access_requirement: concat!(
+            "expiring CaptureTicket bound to purpose and target/binding, with ",
+            "approved MIME/size/hash and chunk sequence",
         ),
+        request_owner: concat!(
+            "native df-api verifies the scoped ticket and bounded upload; ",
+            "DebugService capture authorization remains independently ",
+            "restricted",
+        ),
+        result_owner: concat!(
+            "native df-api returns a retained evidence reference; durable ",
+            "diagnostic evidence adapter owner is unresolved in this API ",
+            "contract",
+        ),
+        stream_owner: Some(concat!(
+            "native df-api owns bounded client-stream chunks and terminal ",
+            "receipt under ticket expiry; diagnostic bytes are not ordinary ",
+            "always-on logs",
+        )),
         source_ref: "planning/rpc-api.md:552-571,598-614",
     },
     MethodOwnerConstraint {
         service: "ClientService",
         method: "UploadTelemetry",
-        access_requirement: "current trusted client source identity for ingestion; this upload authorization is separate from telemetry operator query/pin/export authorization",
-        request_owner: "native df-api validates/enriches trusted identity and calls the consumer-owned TelemetryIngress port in df-observe",
-        result_owner: "df-telemetry implements TelemetryIngress and owns typed durability-stage and gap receipt facts",
-        stream_owner: Some(
-            "native df-api owns bounded client-stream half-close and terminal receipt; accepted durable batches survive cancellation",
+        access_requirement: concat!(
+            "current trusted client source identity for ingestion; this upload ",
+            "authorization is separate from telemetry operator query/pin/export ",
+            "authorization",
         ),
+        request_owner: concat!(
+            "native df-api validates/enriches trusted identity and calls the ",
+            "consumer-owned TelemetryIngress port in df-observe",
+        ),
+        result_owner: concat!(
+            "df-telemetry implements TelemetryIngress and owns typed ",
+            "durability-stage and gap receipt facts",
+        ),
+        stream_owner: Some(concat!(
+            "native df-api owns bounded client-stream half-close and ",
+            "terminal receipt; accepted durable batches survive ",
+            "cancellation",
+        )),
         source_ref: "planning/rpc-api.md:557-567; planning/subsystem-interfaces.md:357-360,412-422",
     },
     MethodOwnerConstraint {
         service: "TelemetryService",
         method: "Query",
-        access_requirement: "telemetry operator namespace with independent trusted operator authorization; trusted-source auth is ingestion-only",
+        access_requirement: concat!(
+            "telemetry operator namespace with independent trusted operator ",
+            "authorization; trusted-source auth is ingestion-only",
+        ),
         request_owner: "df-auth authorizes operator access; df-telemetry owns read-only filtering",
         result_owner: "df-telemetry owns bounded paginated telemetry results",
         stream_owner: None,
@@ -600,8 +674,14 @@ const METHOD_OWNER_CONSTRAINTS: [MethodOwnerConstraint; 10] = [
     MethodOwnerConstraint {
         service: "TelemetryService",
         method: "Timeline",
-        access_requirement: "telemetry operator namespace with independent trusted operator authorization; trusted-source auth is ingestion-only",
-        request_owner: "df-auth authorizes operator access; df-telemetry owns read-only timeline filtering",
+        access_requirement: concat!(
+            "telemetry operator namespace with independent trusted operator ",
+            "authorization; trusted-source auth is ingestion-only",
+        ),
+        request_owner: concat!(
+            "df-auth authorizes operator access; df-telemetry owns read-only ",
+            "timeline filtering",
+        ),
         result_owner: "df-telemetry owns bounded paginated timeline results",
         stream_owner: None,
         source_ref: "planning/rpc-api.md:105-118,598-619; planning/subsystem-interfaces.md:412-422",
@@ -609,7 +689,10 @@ const METHOD_OWNER_CONSTRAINTS: [MethodOwnerConstraint; 10] = [
     MethodOwnerConstraint {
         service: "TelemetryService",
         method: "Health",
-        access_requirement: "telemetry operator namespace with independent trusted operator authorization; trusted-source auth is ingestion-only",
+        access_requirement: concat!(
+            "telemetry operator namespace with independent trusted operator ",
+            "authorization; trusted-source auth is ingestion-only",
+        ),
         request_owner: "df-auth authorizes operator access; df-telemetry owns ingestion health",
         result_owner: "df-telemetry owns ingestion health facts",
         stream_owner: None,
@@ -618,8 +701,14 @@ const METHOD_OWNER_CONSTRAINTS: [MethodOwnerConstraint; 10] = [
     MethodOwnerConstraint {
         service: "TelemetryService",
         method: "PinEvidence",
-        access_requirement: "telemetry operator namespace with independent trusted operator authorization and retention policy",
-        request_owner: "df-auth authorizes operator access; df-telemetry enforces evidence retention policy",
+        access_requirement: concat!(
+            "telemetry operator namespace with independent trusted operator ",
+            "authorization and retention policy",
+        ),
+        request_owner: concat!(
+            "df-auth authorizes operator access; df-telemetry enforces evidence ",
+            "retention policy",
+        ),
         result_owner: "df-telemetry owns the pinned evidence reference",
         stream_owner: None,
         source_ref: "planning/rpc-api.md:105-118,598-619; planning/subsystem-interfaces.md:412-422",
@@ -627,17 +716,24 @@ const METHOD_OWNER_CONSTRAINTS: [MethodOwnerConstraint; 10] = [
     MethodOwnerConstraint {
         service: "TelemetryService",
         method: "ExportEvidence",
-        access_requirement: "telemetry operator namespace with independent trusted operator authorization and retention policy",
-        request_owner: "df-auth authorizes operator access; df-telemetry selects retained cited evidence",
-        result_owner: "df-telemetry owns bounded evidence chunks",
-        stream_owner: Some(
-            "df-telemetry owns bounded export lifecycle under operator authorization and retention policy",
+        access_requirement: concat!(
+            "telemetry operator namespace with independent trusted operator ",
+            "authorization and retention policy",
         ),
+        request_owner: concat!(
+            "df-auth authorizes operator access; df-telemetry selects retained ",
+            "cited evidence",
+        ),
+        result_owner: "df-telemetry owns bounded evidence chunks",
+        stream_owner: Some(concat!(
+            "df-telemetry owns bounded export lifecycle under operator ",
+            "authorization and retention policy",
+        )),
         source_ref: "planning/rpc-api.md:105-118,598-619; planning/subsystem-interfaces.md:412-422",
     },
 ];
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct DescriptorMethod {
     service: String,
     method: String,
@@ -646,7 +742,7 @@ struct DescriptorMethod {
     mode: RpcMode,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InventoryError {
     WrongServiceCount,
     WrongMethodCount,

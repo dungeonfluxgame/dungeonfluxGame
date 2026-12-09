@@ -47,7 +47,8 @@ pub(super) async fn begin_pairing(
     lifetime_ms: u64,
     now_ms: u64,
 ) -> Outcome<PairingRow> {
-    // The caps are checked with bounded counts, so a flood of challenges cannot make this scan grow.
+    // The caps are checked with bounded counts, so a flood of challenges cannot make this scan
+    // grow.
     let tight_cap = tunables.display_pending_per_ip_maximum;
     let loose_cap = tight_cap.saturating_mul(tunables.throttle_loose_multiplier);
     let hard_cap = tunables.display_pending_hard_limit;
@@ -266,8 +267,8 @@ pub(super) async fn redeem_pairing(
         Err(refusal) => return pairing_refusal(refusal),
     };
     let cap = pairing.renewable_until_ms.unwrap_or(u64::MAX);
-    // The approver's authority is checked at the first redemption and again at a reissue: a ticket is
-    // never issued on authority the approver no longer has.
+    // The approver's authority is checked at the first redemption and again at a reissue: a ticket
+    // is never issued on authority the approver no longer has.
     let may_pair = member_may_pair(tx, campaign, approver).await?;
     let (expires_at_ms, reissued) = match action {
         RedeemAction::IssueFirst => {

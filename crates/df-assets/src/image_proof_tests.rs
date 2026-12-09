@@ -1,7 +1,9 @@
-use crate::*;
+use std::io::Cursor;
+
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use sha2::{Digest, Sha256};
-use std::io::Cursor;
+
+use crate::*;
 
 fn fixture(alpha: u8) -> (VariantRecord, Vec<u8>, ImageIntent) {
     let mut buffer = Cursor::new(Vec::new());

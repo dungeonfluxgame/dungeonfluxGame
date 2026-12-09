@@ -1,10 +1,11 @@
 // Canonical session port draft09 and complete model source are consumed directly.
 // NativeScope is the remaining root-owned authenticated, database-verifiable binding.
+use tokio::time::{Instant, timeout_at};
+use tokio_postgres::Transaction;
+
 use df_model::checkpoint::{Basis, Checkpoint, DurableStatus};
 use df_observe::OperationContext;
 use df_session::submission::{CommitOutcome, DecisionReceipt, OperationLookup, RepositoryError};
-use tokio::time::{Instant, timeout_at};
-use tokio_postgres::Transaction;
 
 use crate::checkpoint_codec::{encode_checkpoint, encode_fact, encode_intent, encode_receipt};
 use crate::decision_rows::{
@@ -346,7 +347,8 @@ impl DecisionAdapter {
                     // A failed join leaves the driver handle owned and the connection poisoned.
                     match self.discard_observed(context).await {
                         Ok(()) => {}
-                        Err(_) => { /* The poisoned driver remains owned for native shutdown join. */
+                        Err(_) => {
+                            // The poisoned driver remains owned for native shutdown join.
                         }
                     }
                 }
@@ -358,7 +360,9 @@ impl DecisionAdapter {
                     // Reading the retained receipt already proved its prior commit.
                     match self.discard_observed(context).await {
                         Ok(()) => {}
-                        Err(_) => { /* Its classified span records the owned pending join; native shutdown retries close. */
+                        Err(_) => {
+                            // Its classified span records the owned pending join; native shutdown
+                            // retries close.
                         }
                     }
                 }
@@ -370,7 +374,9 @@ impl DecisionAdapter {
                     // Lookup-only submission remains unresolved regardless of cleanup.
                     match self.discard_observed(context).await {
                         Ok(()) => {}
-                        Err(_) => { /* Its classified span records the owned pending join; native shutdown retries close. */
+                        Err(_) => {
+                            // Its classified span records the owned pending join; native shutdown
+                            // retries close.
                         }
                     }
                 }
@@ -436,7 +442,8 @@ impl DecisionAdapter {
         let maximum_receipt_bytes = self.maximum_receipt_bytes;
         let verifier = &self.verifier;
         configure_deadline(transaction, deadline).await?;
-        // Database role/capability verification and revocation are independent of data-trait assertions.
+        // Database role/capability verification and revocation are independent of data-trait
+        // assertions.
         verifier.verify(transaction, scope).await?;
         let current = lock_session(transaction, scope).await?;
         // Access/issuer verification is independent of current owner/run/epoch checks.
@@ -471,7 +478,8 @@ impl DecisionAdapter {
         checkpoint
             .validate_resume(basis, scope.admitted_pins())
             .map_err(|_| RepositoryError::InvalidCandidate)?;
-        // Every state field is retained in the complete codec; new row projections are exact references.
+        // Every state field is retained in the complete codec; new row projections are exact
+        // references.
         let decision = checkpoint
             .state()
             .decisions
@@ -567,7 +575,16 @@ impl RecoverySource {
         codec_limits: crate::checkpoint_codec::CodecLimits,
     ) -> Result<Vec<u8>, RepositoryError> {
         let document = encode_checkpoint(checkpoint, codec_limits).map_err(|error| {
-            df_observe::record_audit_line("persistence.checkpoint_encode", format!("CHECKPOINT encode_refused cause={error:?} limit_bytes={} limit_items={} limit_text_bytes={}", codec_limits.maximum_document_bytes, codec_limits.maximum_collection_items, codec_limits.maximum_text_bytes));
+            df_observe::record_audit_line(
+                "persistence.checkpoint_encode",
+                format!(
+                    "CHECKPOINT encode_refused cause={error:?} limit_bytes={} limit_items={} \
+                     limit_text_bytes={}",
+                    codec_limits.maximum_document_bytes,
+                    codec_limits.maximum_collection_items,
+                    codec_limits.maximum_text_bytes
+                ),
+            );
             df_session::submission::note_refusal_diagnostic(
                 "candidate-encode",
                 format!("{error:?}"),
@@ -769,11 +786,26 @@ async fn configure_deadline(
         .max(1)
         .to_string();
     // These GUCs only limit work. They never supply tenant or principal authority.
-    transaction.query_one("SELECT set_config('statement_timeout', $1, true), set_config('lock_timeout', $1, true), set_config('synchronous_commit', 'on', true)",
-        &[&milliseconds]).await.map_err(|_| RepositoryError::Unavailable)?;
-    let durable: bool = transaction.query_one(
-        "SELECT current_setting('fsync') = 'on' AND current_setting('full_page_writes') = 'on' AND current_setting('synchronous_commit') = 'on'",
-        &[]).await.map_err(|_| RepositoryError::Unavailable)?.try_get(0).map_err(|_| RepositoryError::Unavailable)?;
+    transaction
+        .query_one(
+            "SELECT set_config('statement_timeout', $1, true), \
+             set_config('lock_timeout', $1, true), \
+             set_config('synchronous_commit', 'on', true)",
+            &[&milliseconds],
+        )
+        .await
+        .map_err(|_| RepositoryError::Unavailable)?;
+    let durable: bool = transaction
+        .query_one(
+            "SELECT current_setting('fsync') = 'on' \
+             AND current_setting('full_page_writes') = 'on' \
+             AND current_setting('synchronous_commit') = 'on'",
+            &[],
+        )
+        .await
+        .map_err(|_| RepositoryError::Unavailable)?
+        .try_get(0)
+        .map_err(|_| RepositoryError::Unavailable)?;
     if !durable {
         return Err(RepositoryError::Unavailable);
     }

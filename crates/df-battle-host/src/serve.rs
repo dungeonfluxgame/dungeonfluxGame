@@ -10,6 +10,7 @@ use std::time::Duration;
 use crate::catalog::{CatalogError, LevelCatalog};
 use crate::finisher::{self, settings::FinisherSetup};
 use crate::hand::seats::OpenSeats;
+use crate::narration::{self, DEFAULT_CACHE_DIRECTORY, Narration};
 use crate::options::ServeOptions;
 use crate::party::{PartyError, hero_names, read_party};
 use crate::routes::{BattleHost, BattleSettings, dev_router, play_router};
@@ -80,6 +81,14 @@ pub async fn run_serve(options: ServeOptions) -> Result<(), ServeError> {
     compose::install(Arc::new(MusicComposer::from_environment(PathBuf::from(
         DEFAULT_COMPOSED_DIRECTORY,
     ))));
+    // The DM narrates aloud (`narration`); on with DF_BATTLE_NARRATION=on.
+    if let Some(narrator) =
+        Narration::from_environment(&assets_directory, PathBuf::from(DEFAULT_CACHE_DIRECTORY))
+    {
+        narration::install(Arc::new(narrator));
+    }
+    // The feature events the effect library has a look for, read again when it is saved.
+    crate::vfx::install(&assets_directory);
     let settings = BattleSettings {
         assets_directory,
         seed,

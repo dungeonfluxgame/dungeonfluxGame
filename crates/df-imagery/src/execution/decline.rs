@@ -1,4 +1,8 @@
 //! Protected submit-rejection evidence permits a new admission without releasing old liability.
+use std::fmt;
+
+use sha2::{Digest, Sha256};
+
 use super::{
     DispatchId, DispatchState, DispatchView, ExecutionError, ExecutionScope, FinanceTuple,
     ObservationReceipt, StageBasis, StageClaim, StageKind,
@@ -7,8 +11,6 @@ use crate::ImageJob;
 use crate::backends::api::{ApiCallError, DeclineContract};
 use crate::listed::listed_enum;
 use crate::runtime::RuntimeUsage;
-use sha2::{Digest, Sha256};
-use std::fmt;
 
 listed_enum! {
     keyed

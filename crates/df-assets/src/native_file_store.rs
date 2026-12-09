@@ -1,13 +1,16 @@
-use crate::{
-    AssetManifest, AssetReadStore, AssetStore, DurableObject, PublicationError, PublishedBinding,
-    StoreError,
-};
-use df_types::OperationId;
-use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+use sha2::{Digest, Sha256};
+
+use df_types::OperationId;
+
+use crate::{
+    AssetManifest, AssetReadStore, AssetStore, DurableObject, PublicationError, PublishedBinding,
+    StoreError,
+};
 
 const MAXIMUM_PROMOTION_SLOTS: u32 = 1024;
 
@@ -492,9 +495,10 @@ impl NativeFileStore {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::io::{self, Cursor};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
 
     static NEXT_ROOT: AtomicUsize = AtomicUsize::new(0);
 

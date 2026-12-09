@@ -5,12 +5,13 @@
 
 use std::time::Duration;
 
+use sha2::{Digest, Sha256};
+use tokio_postgres::Config;
+
 use df_account_app::wire_campaign::{PlacementCause, StartReasonKey};
 use df_campaign::table_link::PlacementId;
 use df_persistence::postgres_tls::PostgresTransport;
 use df_types::{MemberId, OperationId, SessionId};
-use sha2::{Digest, Sha256};
-use tokio_postgres::Config;
 
 use super::*;
 
@@ -175,7 +176,10 @@ impl World {
         let account = id(tag, kind).to_vec();
         let email = format!("d0-{tag}-{kind}@example.test");
         self.sql(
-            "INSERT INTO accounts.account (account_id,email_normalized,email_display,email_verified_at_ms,status,credential_generation,created_at_ms) VALUES ($1,$2,$2,1,'active',1,1)",
+            "INSERT INTO accounts.account \
+             (account_id,email_normalized,email_display,email_verified_at_ms,status,\
+              credential_generation,created_at_ms) \
+             VALUES ($1,$2,$2,1,'active',1,1)",
             &[&account, &email],
         )
         .await;
@@ -185,7 +189,9 @@ impl World {
     async fn member(&self, campaign: &[u8], account: &[u8], tag: u8, role: &str) -> MemberId {
         let member = id(tag, 0x30).to_vec();
         self.sql(
-            "INSERT INTO campaigns.campaign_member (member_id,campaign_id,account_id,role,holds_seat,status,joined_at_ms) VALUES ($1,$2,$3,$4,true,'active',1)",
+            "INSERT INTO campaigns.campaign_member \
+             (member_id,campaign_id,account_id,role,holds_seat,status,joined_at_ms) \
+             VALUES ($1,$2,$3,$4,true,'active',1)",
             &[&member, &campaign, &account, &role],
         )
         .await;
@@ -202,7 +208,8 @@ impl World {
                     .admin
                     .client
                     .query_one(
-                        "INSERT INTO accounts.tenant (owner_account_id) VALUES ($1) RETURNING tenant_id",
+                        "INSERT INTO accounts.tenant (owner_account_id) \
+                         VALUES ($1) RETURNING tenant_id",
                         &[&account],
                     )
                     .await
@@ -213,14 +220,19 @@ impl World {
         };
         let campaign = id(tag, 0x20).to_vec();
         self.sql(
-            "INSERT INTO campaigns.campaign (campaign_id,tenant_id,owner_account_id,name,seat_count,status,created_at_ms,last_event_at_ms,feed_epoch) VALUES ($1,$3,$2,'D0',6,'active',1,1,$1)",
+            "INSERT INTO campaigns.campaign \
+             (campaign_id,tenant_id,owner_account_id,name,seat_count,status,created_at_ms,\
+              last_event_at_ms,feed_epoch) \
+             VALUES ($1,$3,$2,'D0',6,'active',1,1,$1)",
             &[&campaign, &host_account, &tenant],
         )
         .await;
         let host_member = self.member(&campaign, &host_account, tag, "host").await;
         let session = id(tag, 0x40).to_vec();
         self.sql(
-            "INSERT INTO df_runtime.table_sessions (tenant_id,campaign_id,session_id,phase,created_at) VALUES ($1,$2,$3,'lobby',clock_timestamp())",
+            "INSERT INTO df_runtime.table_sessions \
+             (tenant_id,campaign_id,session_id,phase,created_at) \
+             VALUES ($1,$2,$3,'lobby',clock_timestamp())",
             &[&tenant, &campaign, &session],
         )
         .await;
@@ -239,8 +251,14 @@ impl World {
         let account = self.account(tag, 0x11).await;
         let member = self.member(&table.campaign, &account, tag, "player").await;
         self.sql(
-            "INSERT INTO campaigns.lobby_member (session_id,member_id,campaign_id,updated_at_ms) VALUES ($1,$2,$3,1)",
-            &[&table.session.as_bytes().as_slice(), &member.as_bytes().as_slice(), &table.campaign],
+            "INSERT INTO campaigns.lobby_member \
+             (session_id,member_id,campaign_id,updated_at_ms) \
+             VALUES ($1,$2,$3,1)",
+            &[
+                &table.session.as_bytes().as_slice(),
+                &member.as_bytes().as_slice(),
+                &table.campaign,
+            ],
         )
         .await;
         member
@@ -364,7 +382,8 @@ async fn directory_cutover(admin: &Connection) -> i32 {
     admin
         .client
         .query_one(
-            "SELECT df_runtime.table_cutover_record('m1', 'test: the legacy runner is not installed')",
+            "SELECT df_runtime.table_cutover_record('m1', \
+             'test: the legacy runner is not installed')",
             &[],
         )
         .await
@@ -395,7 +414,8 @@ async fn the_placer_role_holds_only_the_table_functions_and_no_table() {
             .admin
             .client
             .query_one(
-                "SELECT has_function_privilege('df_table_placer', $1::text::regprocedure, 'EXECUTE')",
+                "SELECT has_function_privilege('df_table_placer', \
+                 $1::text::regprocedure, 'EXECUTE')",
                 &[&format!("df_runtime.{function}")],
             )
             .await
@@ -422,7 +442,8 @@ async fn the_placer_role_holds_only_the_table_functions_and_no_table() {
         world
             .count(
                 "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
-                  WHERE n.nspname = 'df_runtime' AND (p.proname LIKE 'table\\_%' OR p.proname = 'place_table') \
+                  WHERE n.nspname = 'df_runtime' \
+                    AND (p.proname LIKE 'table\\_%' OR p.proname = 'place_table') \
                     AND pg_get_userbyid(p.proowner) <> 'df_runtime_definer'",
                 &[],
             )
@@ -469,7 +490,11 @@ async fn the_placer_role_holds_only_the_table_functions_and_no_table() {
     assert_eq!(error.code().map(|code| code.code()), Some("42501"));
     let error = placer
         .client
-        .query("SELECT df_runtime.release_after_exit('\\x00'::bytea, '\\x00'::bytea, 1, 1, '\\x00'::bytea)", &[])
+        .query(
+            "SELECT df_runtime.release_after_exit(\
+             '\\x00'::bytea, '\\x00'::bytea, 1, 1, '\\x00'::bytea)",
+            &[],
+        )
         .await
         .unwrap_err();
     assert_eq!(error.code().map(|code| code.code()), Some("42501"));
@@ -536,7 +561,8 @@ async fn directory_exclusion_and_cutover_keep_the_legacy_runner_and_the_hosted_p
         .client
         .batch_execute(&format!(
             "BEGIN; SELECT set_config('df.placement_token', '{token}', true); \
-             SELECT df_runtime.claim('\\x{}'::bytea, '\\x{}'::bytea, '\\x{}'::bytea, NULL, 300, '\\x{}'::bytea); COMMIT",
+             SELECT df_runtime.claim('\\x{}'::bytea, '\\x{}'::bytea, '\\x{}'::bytea, NULL, 300, \
+             '\\x{}'::bytea); COMMIT",
             hex(&legacy.tenant),
             hex(&legacy.campaign),
             hex(&placement),
@@ -555,7 +581,8 @@ async fn directory_exclusion_and_cutover_keep_the_legacy_runner_and_the_hosted_p
     // campaign until its lease has been expired for `legacy_grace`.
     world
         .sql(
-            "UPDATE df_runtime.campaign_owners SET lease_until = clock_timestamp() - interval '30 seconds' WHERE campaign_id = $1",
+            "UPDATE df_runtime.campaign_owners \
+             SET lease_until = clock_timestamp() - interval '30 seconds' WHERE campaign_id = $1",
             &[&legacy.campaign],
         )
         .await;
@@ -572,7 +599,8 @@ async fn directory_exclusion_and_cutover_keep_the_legacy_runner_and_the_hosted_p
     );
     world
         .sql(
-            "UPDATE df_runtime.campaign_owners SET lease_until = clock_timestamp() - interval '1 hour' WHERE campaign_id = $1",
+            "UPDATE df_runtime.campaign_owners \
+             SET lease_until = clock_timestamp() - interval '1 hour' WHERE campaign_id = $1",
             &[&legacy.campaign],
         )
         .await;
@@ -743,7 +771,8 @@ async fn the_queue_orders_promotes_settles_stale_entries_and_replays_operations(
     );
     world
         .back_date(
-            "UPDATE df_runtime.table_placement_queue SET entered_at = entered_at - interval '1 hour' WHERE session_id = $1",
+            "UPDATE df_runtime.table_placement_queue \
+             SET entered_at = entered_at - interval '1 hour' WHERE session_id = $1",
             &tables[1].session,
         )
         .await;
@@ -781,7 +810,8 @@ async fn the_queue_orders_promotes_settles_stale_entries_and_replays_operations(
     ] {
         let definition = world
             .text(
-                "SELECT indexdef FROM pg_indexes WHERE schemaname = 'df_runtime' AND indexname = $1",
+                "SELECT indexdef FROM pg_indexes \
+                 WHERE schemaname = 'df_runtime' AND indexname = $1",
                 &[&name],
             )
             .await;
@@ -796,7 +826,9 @@ async fn the_queue_orders_promotes_settles_stale_entries_and_replays_operations(
     let (tenant, campaign) = (&tables[5].tenant, &tables[5].campaign);
     world
         .sql(
-            "INSERT INTO df_runtime.placements (placement_id, tenant_id, campaign_id, worker_id, created_at) VALUES ($1, $2, $3, df_runtime.table_worker_id('m1'), clock_timestamp())",
+            "INSERT INTO df_runtime.placements \
+             (placement_id, tenant_id, campaign_id, worker_id, created_at) \
+             VALUES ($1, $2, $3, df_runtime.table_worker_id('m1'), clock_timestamp())",
             &[&id(0xd0, 1).to_vec(), tenant, campaign],
         )
         .await;
@@ -804,7 +836,11 @@ async fn the_queue_orders_promotes_settles_stale_entries_and_replays_operations(
         .admin
         .client
         .execute(
-            "INSERT INTO df_runtime.table_host_placements (placement_id, tenant_id, campaign_id, session_id, account_id, worker_id, slot, port, control_port, generation, placer_epoch, revision, root_id, requested_at)              VALUES ($1, $2, $3, $4, $5, df_runtime.table_worker_id('m1'), 0, 20000, 21000, 1, 1, 'r1', 'root-1', clock_timestamp())",
+            "INSERT INTO df_runtime.table_host_placements \
+             (placement_id, tenant_id, campaign_id, session_id, account_id, worker_id, slot, \
+              port, control_port, generation, placer_epoch, revision, root_id, requested_at) \
+             VALUES ($1, $2, $3, $4, $5, df_runtime.table_worker_id('m1'), 0, 20000, 21000, 1, \
+                     1, 'r1', 'root-1', clock_timestamp())",
             &[
                 &id(0xd0, 1).to_vec(),
                 tenant,
@@ -846,7 +882,8 @@ async fn the_queue_orders_promotes_settles_stale_entries_and_replays_operations(
     world.fund(tables[4].session).await;
     world
         .sql(
-            "UPDATE df_runtime.table_sessions SET phase = 'ended', ended_at = clock_timestamp() WHERE session_id = $1",
+            "UPDATE df_runtime.table_sessions SET phase = 'ended', ended_at = clock_timestamp() \
+             WHERE session_id = $1",
             &[&tables[4].session.as_bytes().as_slice()],
         )
         .await;
@@ -1008,7 +1045,9 @@ async fn a_claim_repeats_to_the_stored_fence_and_a_lapsed_lease_leaves_no_fence(
     // Once the owner lease lapsed there is no fence to hand back, and no renewal.
     world
         .sql(
-            "UPDATE df_runtime.campaign_owners SET lease_until = clock_timestamp() - interval '1 second' WHERE campaign_id = $1",
+            "UPDATE df_runtime.campaign_owners \
+             SET lease_until = clock_timestamp() - interval '1 second' \
+             WHERE campaign_id = $1",
             &[&table.campaign],
         )
         .await;
@@ -1050,7 +1089,9 @@ async fn an_expired_lease_is_stopped_released_and_replaced_within_the_restart_bu
     world.ready(&first, 1).await;
     world
         .sql(
-            "UPDATE df_runtime.campaign_owners SET lease_until = clock_timestamp() - interval '1 second' WHERE campaign_id = $1",
+            "UPDATE df_runtime.campaign_owners \
+             SET lease_until = clock_timestamp() - interval '1 second' \
+             WHERE campaign_id = $1",
             &[&table.campaign],
         )
         .await;
@@ -1288,7 +1329,8 @@ async fn a_takeover_restamps_the_rows_and_fences_the_old_placer() {
     // A lapsed lease passes to the other holder, who re-stamps the live row again.
     world
         .sql(
-            "UPDATE df_runtime.table_placer_lease SET lease_until = clock_timestamp() - interval '1 second'",
+            "UPDATE df_runtime.table_placer_lease \
+             SET lease_until = clock_timestamp() - interval '1 second'",
             &[],
         )
         .await;
@@ -1390,7 +1432,8 @@ async fn a_refused_lobby_reservation_ends_the_queue_entry_and_a_lost_reply_repea
     // An expired reservation is issued again when the table is re-placed.
     world
         .sql(
-            "UPDATE df_runtime.table_session_funding SET reservation_expires_at = clock_timestamp() - interval '1 second'",
+            "UPDATE df_runtime.table_session_funding \
+             SET reservation_expires_at = clock_timestamp() - interval '1 second'",
             &[],
         )
         .await;
@@ -1492,7 +1535,11 @@ async fn start_funding_refusals_aborts_and_late_replies_keep_the_command_order()
     );
     assert_eq!(
         world
-            .count("SELECT count(*) FROM campaigns.lobby_member WHERE session_id = $1 AND frozen_at_ms IS NOT NULL", &[&session.as_bytes().as_slice()])
+            .count(
+                "SELECT count(*) FROM campaigns.lobby_member \
+                 WHERE session_id = $1 AND frozen_at_ms IS NOT NULL",
+                &[&session.as_bytes().as_slice()],
+            )
             .await,
         0
     );
@@ -1557,7 +1604,8 @@ async fn start_funding_refusals_aborts_and_late_replies_keep_the_command_order()
         let open = world.next(session).await;
         let revert_seq: i64 = world
             .count(
-                "SELECT seq FROM df_runtime.table_funding_commands WHERE session_id = $1 AND state = 'pending' AND op = 'revert_run_funding'",
+                "SELECT seq FROM df_runtime.table_funding_commands \
+                 WHERE session_id = $1 AND state = 'pending' AND op = 'revert_run_funding'",
                 &[&session.as_bytes().as_slice()],
             )
             .await;
@@ -1665,7 +1713,11 @@ async fn ending_a_session_queues_its_close_behind_pending_funding_and_a_crash_lo
     assert_eq!(world.view(session).await.session_phase, "preparing");
     assert_eq!(
         world
-            .count("SELECT count(*) FROM df_runtime.table_funding_commands WHERE op = 'close_session_funding'", &[])
+            .count(
+                "SELECT count(*) FROM df_runtime.table_funding_commands \
+                 WHERE op = 'close_session_funding'",
+                &[],
+            )
             .await,
         0
     );
@@ -1763,7 +1815,9 @@ async fn ending_a_session_queues_its_close_behind_pending_funding_and_a_crash_lo
     world.ready(&placed, 2).await;
     world
         .sql(
-            "UPDATE df_runtime.table_sessions SET phase = 'ended', ended_at = clock_timestamp() WHERE session_id = $1",
+            "UPDATE df_runtime.table_sessions \
+             SET phase = 'ended', ended_at = clock_timestamp() \
+             WHERE session_id = $1",
             &[&other.session.as_bytes().as_slice()],
         )
         .await;
@@ -1801,12 +1855,17 @@ async fn a_start_decision_replays_by_outbox_and_the_party_freeze_binds_only_the_
     assert_eq!(world.view(session).await.session_phase, "preparing");
     assert_eq!(
         world
-            .count("SELECT cardinality(players)::bigint FROM hosted.session_start WHERE session_id = $1", &[&session.as_bytes().as_slice()])
+            .count(
+                "SELECT cardinality(players)::bigint FROM hosted.session_start \
+                 WHERE session_id = $1",
+                &[&session.as_bytes().as_slice()]
+            )
             .await,
         2,
         "the durable start record names the present players"
     );
-    // Replay: the same outbox and digest is the same decision; another digest or another outbox is refused.
+    // Replay: the same outbox and digest is the same decision; another digest or another outbox is
+    // refused.
     assert_eq!(
         world.start(&request).await,
         StartAnswer::Pending { grant, attempt }
@@ -2032,7 +2091,8 @@ async fn a_member_change_cannot_slip_between_the_grant_and_activation() {
     );
     world
         .sql(
-            "UPDATE df_runtime.campaign_owners SET lease_until = clock_timestamp() - interval '1 second' WHERE campaign_id = $1",
+            "UPDATE df_runtime.campaign_owners \
+             SET lease_until = clock_timestamp() - interval '1 second' WHERE campaign_id = $1",
             &[&table.campaign],
         )
         .await;
@@ -2310,7 +2370,8 @@ async fn the_idle_and_abandon_clocks_and_a_committed_end_race_on_the_database_cl
     // is coalesced to a minute.
     world
         .back_date(
-            "UPDATE df_runtime.table_host_placements SET ready_at = ready_at - interval '20 minutes' WHERE session_id = $1",
+            "UPDATE df_runtime.table_host_placements \
+             SET ready_at = ready_at - interval '20 minutes' WHERE session_id = $1",
             &session,
         )
         .await;
@@ -2350,7 +2411,9 @@ async fn the_idle_and_abandon_clocks_and_a_committed_end_race_on_the_database_cl
     );
     world
         .back_date(
-            "UPDATE df_runtime.table_session_presence SET last_phone_seen_at = clock_timestamp() - interval '20 minutes' WHERE session_id = $1",
+            "UPDATE df_runtime.table_session_presence \
+             SET last_phone_seen_at = clock_timestamp() - interval '20 minutes' \
+             WHERE session_id = $1",
             &session,
         )
         .await;
@@ -2358,7 +2421,8 @@ async fn the_idle_and_abandon_clocks_and_a_committed_end_race_on_the_database_cl
     // A table that became ready two minutes ago is inside the wake grace whatever the phones did.
     world
         .back_date(
-            "UPDATE df_runtime.table_host_placements SET ready_at = clock_timestamp() - interval '2 minutes' WHERE session_id = $1",
+            "UPDATE df_runtime.table_host_placements \
+             SET ready_at = clock_timestamp() - interval '2 minutes' WHERE session_id = $1",
             &session,
         )
         .await;
@@ -2366,7 +2430,8 @@ async fn the_idle_and_abandon_clocks_and_a_committed_end_race_on_the_database_cl
     // An intent in flight is not due again.
     world
         .back_date(
-            "UPDATE df_runtime.table_host_placements SET ready_at = clock_timestamp() - interval '1 hour' WHERE session_id = $1",
+            "UPDATE df_runtime.table_host_placements \
+             SET ready_at = clock_timestamp() - interval '1 hour' WHERE session_id = $1",
             &session,
         )
         .await;
@@ -2394,7 +2459,9 @@ async fn the_idle_and_abandon_clocks_and_a_committed_end_race_on_the_database_cl
         .unwrap();
     world
         .back_date(
-            "UPDATE df_runtime.table_session_presence SET opened_at = clock_timestamp() - interval '13 hours', last_phone_seen_at = NULL WHERE session_id = $1",
+            "UPDATE df_runtime.table_session_presence \
+             SET opened_at = clock_timestamp() - interval '13 hours', last_phone_seen_at = NULL \
+             WHERE session_id = $1",
             &session,
         )
         .await;
@@ -2464,7 +2531,8 @@ async fn the_idle_and_abandon_clocks_and_a_committed_end_race_on_the_database_cl
     let (second, second_placed, _) = world.lobby(2).await;
     world
         .back_date(
-            "UPDATE df_runtime.table_session_presence SET opened_at = clock_timestamp() - interval '13 hours' WHERE session_id = $1",
+            "UPDATE df_runtime.table_session_presence \
+             SET opened_at = clock_timestamp() - interval '13 hours' WHERE session_id = $1",
             &second.session,
         )
         .await;
@@ -2538,7 +2606,8 @@ async fn an_idle_placed_table_charges_nothing_over_an_idle_hour_on_the_real_fina
         .await;
     world
         .sql(
-            "INSERT INTO df_runtime.meter_segments (tenant_id, session_id, opened_at) VALUES ($1, $2, clock_timestamp() - interval '2 hours')",
+            "INSERT INTO df_runtime.meter_segments (tenant_id, session_id, opened_at) \
+             VALUES ($1, $2, clock_timestamp() - interval '2 hours')",
             &[&table.tenant, &table.session.as_bytes().as_slice()],
         )
         .await;
@@ -2546,8 +2615,10 @@ async fn an_idle_placed_table_charges_nothing_over_an_idle_hour_on_the_real_fina
         .admin
         .client
         .batch_execute(
-            "CREATE OR REPLACE FUNCTION df_runtime.meter_funded_until(p_tenant_id bytea, p_campaign_id bytea, p_session_id bytea) RETURNS timestamptz \
-             LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, df_runtime, pg_temp \
+            "CREATE OR REPLACE FUNCTION df_runtime.meter_funded_until(\
+             p_tenant_id bytea, p_campaign_id bytea, p_session_id bytea) RETURNS timestamptz \
+             LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, df_runtime, \
+             pg_temp \
              AS $$ SELECT clock_timestamp() + interval '1 hour' $$",
         )
         .await
@@ -2626,7 +2697,8 @@ async fn an_idle_placed_table_charges_nothing_over_an_idle_hour_on_the_real_fina
         .admin
         .client
         .query_one(
-            "SELECT recovery_epoch, claim_seq FROM df_runtime.campaign_owners WHERE campaign_id = $1",
+            "SELECT recovery_epoch, claim_seq FROM df_runtime.campaign_owners \
+             WHERE campaign_id = $1",
             &[&table.campaign],
         )
         .await
@@ -2637,7 +2709,8 @@ async fn an_idle_placed_table_charges_nothing_over_an_idle_hour_on_the_real_fina
         .client
         .batch_execute(&format!(
             "BEGIN; SELECT set_config('df.placement_token', '{}', true); \
-             SELECT * FROM df_runtime.renew('\\x{}'::bytea, '\\x{}'::bytea, {epoch}, {seq}, '\\x{}'::bytea, 300, true, true, 300); COMMIT",
+             SELECT * FROM df_runtime.renew('\\x{}'::bytea, '\\x{}'::bytea, {epoch}, {seq}, \
+             '\\x{}'::bytea, 300, true, true, 300); COMMIT",
             token_of(1),
             hex(&table.tenant),
             hex(&table.campaign),
@@ -2723,8 +2796,12 @@ async fn every_typed_cause_and_key_the_wire_names_is_one_the_database_accepts() 
 impl World {
     async fn frozen(&self, session: SessionId, member: MemberId) -> i64 {
         self.count(
-            "SELECT count(*) FROM campaigns.lobby_member WHERE session_id = $1 AND member_id = $2 AND frozen_at_ms IS NOT NULL",
-            &[&session.as_bytes().as_slice(), &member.as_bytes().as_slice()],
+            "SELECT count(*) FROM campaigns.lobby_member \
+             WHERE session_id = $1 AND member_id = $2 AND frozen_at_ms IS NOT NULL",
+            &[
+                &session.as_bytes().as_slice(),
+                &member.as_bytes().as_slice(),
+            ],
         )
         .await
     }
@@ -2750,7 +2827,7 @@ impl World {
     }
 }
 
-// ---- Round 2 (the Sol round-1 verdict, `artifacts/tmp/prod/D0/code1-verdict.md`) ----
+// Round 2 (the Sol round-1 verdict, `artifacts/tmp/prod/D0/code1-verdict.md`).
 
 impl World {
     /// Waits until `count` sessions of this database are blocked on a lock.
@@ -2758,7 +2835,8 @@ impl World {
         for _ in 0..200 {
             let waiting = self
                 .count(
-                    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
+                    "SELECT count(*) FROM pg_stat_activity \
+                     WHERE datname = current_database() AND wait_event_type = 'Lock'",
                     &[],
                 )
                 .await;
@@ -2825,7 +2903,8 @@ async fn a_stale_placer_cannot_commit_behind_a_takeover() {
     assert_eq!(
         world
             .count(
-                "SELECT count(*) FROM df_runtime.table_host_placements WHERE state <> 'released' AND placer_epoch <> $1",
+                "SELECT count(*) FROM df_runtime.table_host_placements \
+                 WHERE state <> 'released' AND placer_epoch <> $1",
                 &[&epoch.get()]
             )
             .await,
@@ -2931,7 +3010,8 @@ async fn an_end_needs_this_sessions_placement_and_its_committed_outcome() {
     assert_eq!(
         world
             .count(
-                "SELECT count(*) FROM df_runtime.table_funding_commands WHERE session_id = $1 AND op = 'close_session_funding'",
+                "SELECT count(*) FROM df_runtime.table_funding_commands \
+                 WHERE session_id = $1 AND op = 'close_session_funding'",
                 &[&second.session.as_bytes().as_slice()]
             )
             .await,
@@ -2949,14 +3029,18 @@ async fn the_funding_cap_never_blocks_a_close_and_a_refused_entry_leaves_no_comm
     // Fill the list to its limit for ordinary commands.
     world
         .sql(
-            "INSERT INTO df_runtime.table_funding_commands (session_id, seq, op, state, created_at, resolved_at) \
-             SELECT $1, n, 'open_lobby_reservation', 'applied', clock_timestamp(), clock_timestamp() FROM generate_series(100, 290) AS n",
+            "INSERT INTO df_runtime.table_funding_commands \
+             (session_id, seq, op, state, created_at, resolved_at) \
+             SELECT $1, n, 'open_lobby_reservation', 'applied', clock_timestamp(), \
+                    clock_timestamp() \
+               FROM generate_series(100, 290) AS n",
             &[&table.session.as_bytes().as_slice()],
         )
         .await;
     world
         .sql(
-            "UPDATE df_runtime.table_session_funding SET reservation_expires_at = clock_timestamp() - interval '1 second'",
+            "UPDATE df_runtime.table_session_funding \
+             SET reservation_expires_at = clock_timestamp() - interval '1 second'",
             &[],
         )
         .await;
@@ -2981,7 +3065,8 @@ async fn the_funding_cap_never_blocks_a_close_and_a_refused_entry_leaves_no_comm
         .unwrap();
     world
         .back_date(
-            "UPDATE df_runtime.table_session_presence SET opened_at = clock_timestamp() - interval '13 hours' WHERE session_id = $1",
+            "UPDATE df_runtime.table_session_presence \
+             SET opened_at = clock_timestamp() - interval '13 hours' WHERE session_id = $1",
             &table.session,
         )
         .await;
@@ -3041,7 +3126,8 @@ async fn two_sweepers_append_one_close() {
     let (table, _, _) = world.lobby(1).await;
     world
         .sql(
-            "UPDATE df_runtime.table_sessions SET phase = 'ended', ended_at = clock_timestamp() WHERE session_id = $1",
+            "UPDATE df_runtime.table_sessions SET phase = 'ended', ended_at = clock_timestamp() \
+             WHERE session_id = $1",
             &[&table.session.as_bytes().as_slice()],
         )
         .await;
@@ -3053,7 +3139,8 @@ async fn two_sweepers_append_one_close() {
     assert_eq!(
         world
             .count(
-                "SELECT count(*) FROM df_runtime.table_funding_commands WHERE op = 'close_session_funding'",
+                "SELECT count(*) FROM df_runtime.table_funding_commands \
+                 WHERE op = 'close_session_funding'",
                 &[]
             )
             .await,
@@ -3075,7 +3162,8 @@ async fn promotion_uses_the_host_the_campaign_has_now() {
     // A host transfer: the old host stays a co-host with the start delegation.
     world
         .sql(
-            "UPDATE campaigns.campaign_member SET role = 'co_host', delegations = 2 WHERE member_id = $1",
+            "UPDATE campaigns.campaign_member SET role = 'co_host', delegations = 2 \
+             WHERE member_id = $1",
             &[&table.host_member.as_bytes().as_slice()],
         )
         .await;
@@ -3233,7 +3321,8 @@ async fn an_abandon_rechecks_presence_and_a_queued_wake_under_the_lock() {
         .unwrap();
     world
         .back_date(
-            "UPDATE df_runtime.table_session_presence SET opened_at = clock_timestamp() - interval '13 hours' WHERE session_id = $1",
+            "UPDATE df_runtime.table_session_presence \
+             SET opened_at = clock_timestamp() - interval '13 hours' WHERE session_id = $1",
             &table.session,
         )
         .await;
@@ -3274,7 +3363,8 @@ async fn an_abandon_rechecks_presence_and_a_queued_wake_under_the_lock() {
     // Quiet again, but a wake was accepted meanwhile.
     world
         .back_date(
-            "UPDATE df_runtime.table_session_presence SET last_phone_seen_at = NULL WHERE session_id = $1",
+            "UPDATE df_runtime.table_session_presence \
+             SET last_phone_seen_at = NULL WHERE session_id = $1",
             &table.session,
         )
         .await;
@@ -3300,7 +3390,8 @@ async fn the_placer_role_may_execute_exactly_the_listed_functions() {
         .client
         .query(
             "SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
-              WHERE n.nspname = 'df_runtime' AND has_function_privilege('df_table_placer', p.oid, 'EXECUTE') \
+              WHERE n.nspname = 'df_runtime' \
+                AND has_function_privilege('df_table_placer', p.oid, 'EXECUTE') \
               ORDER BY 1",
             &[],
         )
@@ -3358,7 +3449,7 @@ async fn the_placer_role_may_execute_exactly_the_listed_functions() {
     world.finish().await;
 }
 
-// ---- Round 3 (Sol round 2, `artifacts/tmp/prod/D0/code2-verdict.md`) ----
+// Round 3 (Sol round 2, `artifacts/tmp/prod/D0/code2-verdict.md`).
 
 #[tokio::test]
 async fn the_legacy_placement_waits_for_a_first_hosted_entry_even_with_no_owner_row() {
@@ -3466,8 +3557,11 @@ async fn upgrading_from_0084_maps_legacy_abort_reasons_before_the_check() {
         let tag = u8::try_from(attempt).unwrap();
         world
             .sql(
-                "INSERT INTO df_runtime.table_start_decisions (session_id, attempt, bound_placement, outbox_id, prepared_digest, grant_id, roster, party_digest, state, reason, created_at) \
-                 VALUES ($1, $2, $3, $3, decode(repeat('ab', 32), 'hex'), $4, ARRAY[$3::bytea], decode(repeat('cd', 32), 'hex'), 'aborted', $5, clock_timestamp())",
+                "INSERT INTO df_runtime.table_start_decisions \
+                 (session_id, attempt, bound_placement, outbox_id, prepared_digest, grant_id, \
+                  roster, party_digest, state, reason, created_at) \
+                 VALUES ($1, $2, $3, $3, decode(repeat('ab', 32), 'hex'), $4, ARRAY[$3::bytea], \
+                         decode(repeat('cd', 32), 'hex'), 'aborted', $5, clock_timestamp())",
                 &[
                     &id(1, 0x40).to_vec(),
                     &attempt,
@@ -3498,7 +3592,8 @@ async fn upgrading_from_0084_maps_legacy_abort_reasons_before_the_check() {
             .admin
             .client
             .query_one(
-                "SELECT convalidated FROM pg_constraint WHERE conname = 'table_start_decisions_reason_closed'",
+                "SELECT convalidated FROM pg_constraint \
+                 WHERE conname = 'table_start_decisions_reason_closed'",
                 &[]
             )
             .await
@@ -3518,14 +3613,19 @@ async fn a_lobby_with_a_full_command_list_is_skipped_and_marked_not_blocking_the
     world.fund(other.session).await;
     world
         .sql(
-            "INSERT INTO df_runtime.table_funding_commands (session_id, seq, op, state, created_at, resolved_at) \
-             SELECT $1, n, 'open_lobby_reservation', 'applied', clock_timestamp(), clock_timestamp() FROM generate_series(100, 290) AS n",
+            "INSERT INTO df_runtime.table_funding_commands \
+             (session_id, seq, op, state, created_at, resolved_at) \
+             SELECT $1, n, 'open_lobby_reservation', 'applied', clock_timestamp(), \
+                    clock_timestamp() \
+               FROM generate_series(100, 290) AS n",
             &[&stuck.session.as_bytes().as_slice()],
         )
         .await;
     world
         .sql(
-            "UPDATE df_runtime.table_session_funding SET reservation_expires_at = clock_timestamp() - interval '1 second' WHERE session_id = $1",
+            "UPDATE df_runtime.table_session_funding \
+             SET reservation_expires_at = clock_timestamp() - interval '1 second' \
+             WHERE session_id = $1",
             &[&stuck.session.as_bytes().as_slice()],
         )
         .await;
@@ -3555,7 +3655,8 @@ async fn a_heartbeat_in_flight_wins_over_an_abandon_and_the_window_must_be_posit
         .unwrap();
     world
         .back_date(
-            "UPDATE df_runtime.table_session_presence SET opened_at = clock_timestamp() - interval '13 hours' WHERE session_id = $1",
+            "UPDATE df_runtime.table_session_presence \
+             SET opened_at = clock_timestamp() - interval '13 hours' WHERE session_id = $1",
             &table.session,
         )
         .await;
@@ -3623,7 +3724,8 @@ async fn a_reservation_with_half_its_life_left_is_renewed_by_a_phone_or_by_ready
             .unwrap()
             .is_none()
     );
-    let soon = "UPDATE df_runtime.table_session_funding SET reservation_expires_at = clock_timestamp() + interval '1 hour' WHERE session_id = $1";
+    let soon = "UPDATE df_runtime.table_session_funding \
+        SET reservation_expires_at = clock_timestamp() + interval '1 hour' WHERE session_id = $1";
     world.back_date(soon, &session).await;
     world
         .directory
@@ -3656,7 +3758,8 @@ async fn a_reservation_with_half_its_life_left_is_renewed_by_a_phone_or_by_ready
     assert_eq!(
         world
             .count(
-                "SELECT count(*) FROM df_runtime.table_funding_commands WHERE session_id = $1 AND state = 'pending'",
+                "SELECT count(*) FROM df_runtime.table_funding_commands \
+                 WHERE session_id = $1 AND state = 'pending'",
                 &[&session.as_bytes().as_slice()]
             )
             .await,
@@ -3667,7 +3770,8 @@ async fn a_reservation_with_half_its_life_left_is_renewed_by_a_phone_or_by_ready
     assert_eq!(
         world
             .count(
-                "SELECT (reservation_expires_at < clock_timestamp() + interval '2 hours')::int::bigint FROM df_runtime.table_session_funding WHERE session_id = $1",
+                "SELECT (reservation_expires_at < clock_timestamp() + interval '2 hours')\
+                 ::int::bigint FROM df_runtime.table_session_funding WHERE session_id = $1",
                 &[&session.as_bytes().as_slice()]
             )
             .await,
@@ -3677,7 +3781,8 @@ async fn a_reservation_with_half_its_life_left_is_renewed_by_a_phone_or_by_ready
     assert_eq!(
         world
             .count(
-                "SELECT (reservation_expires_at > clock_timestamp() + interval '23 hours')::int::bigint FROM df_runtime.table_session_funding WHERE session_id = $1",
+                "SELECT (reservation_expires_at > clock_timestamp() + interval '23 hours')\
+                 ::int::bigint FROM df_runtime.table_session_funding WHERE session_id = $1",
                 &[&session.as_bytes().as_slice()]
             )
             .await,
@@ -3734,7 +3839,8 @@ async fn a_takeover_keeps_the_id_of_an_in_flight_drain_and_a_lapsed_placer_canno
     // A lease that has lapsed is no authority, and is not renewed.
     world
         .sql(
-            "UPDATE df_runtime.table_placer_lease SET lease_until = clock_timestamp() - interval '1 second'",
+            "UPDATE df_runtime.table_placer_lease \
+             SET lease_until = clock_timestamp() - interval '1 second'",
             &[],
         )
         .await;
@@ -3772,7 +3878,7 @@ fn a_directory_target_never_prints_its_connection_string() {
     assert!(!format!("{target:#?}").contains("portal"));
 }
 
-// ---- Live tables D1 (`planning/live-tables.md` 2.1-2.5, migration 0091) ----
+// Live tables D1 (`planning/live-tables.md` 2.1-2.5, migration 0091).
 
 #[tokio::test]
 async fn the_operator_reads_list_live_queued_and_crashed_tables_and_find_any_session() {

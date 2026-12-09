@@ -24,7 +24,7 @@ fn floor_cent(amount_micro_dollars: u64) -> u64 {
 }
 
 /// Why a refund flow refused.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RefundRefusal {
     NothingToRefund,
     BlockedByDispute,
@@ -46,7 +46,7 @@ impl From<PlanRefusal> for RefundRefusal {
 }
 
 /// One purchased lot as the refund request flow reads it.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct RefundLotState {
     pub lot: LotId,
     pub currency: CurrencyTag,
@@ -62,7 +62,7 @@ pub struct RefundLotState {
 }
 
 /// What the refund request flow read under its locks.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct RefundRequestSnapshot {
     pub payer: PayerId,
     pub currency: CurrencyTag,
@@ -71,7 +71,7 @@ pub struct RefundRequestSnapshot {
 }
 
 /// A refund to request: `refund_lot_ids` is a pool the planner draws from, newest lot first.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct RefundRequest {
     pub event_id: EventId,
     pub entry_id: EntryId,
@@ -219,7 +219,7 @@ pub fn plan_refund_request(
 }
 
 /// One refund lot as the payment/observation flows read it.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct RefundLotSnapshot {
     pub payer: PayerId,
     pub currency: CurrencyTag,
@@ -247,7 +247,7 @@ pub struct RefundLotSnapshot {
     pub outbox_revision: i64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct RefundPaidRequest {
     pub event_id: EventId,
     pub entry_id: EntryId,

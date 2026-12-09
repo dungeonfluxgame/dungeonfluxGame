@@ -3,6 +3,10 @@
 //! typed outcome. PostgreSQL is the authority (`df-persistence::media_catalog`); the in-memory fake
 //! exists only in tests. No operation calls an object store or any other owner.
 
+use std::future::Future;
+
+use df_types::{AccountId, CampaignId};
+
 use crate::asset_lifecycle::{AssetState, FinalizeOutcome, RejectReason};
 use crate::audience::Audience;
 use crate::catalog_record::{
@@ -14,11 +18,9 @@ use crate::media_request_key::MediaRequestKey;
 use crate::object_store::{AssetVariant, ObjectKey, ObjectVersion, StorageOwner};
 use crate::upload_ticket::{UploadTicket, UploadTicketClaim};
 use crate::{AssetManifest, QuotaRefusal, QuotaScope};
-use df_types::{AccountId, CampaignId};
-use std::future::Future;
 
 /// A catalog operation did not complete; callers branch on the variant.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CatalogError {
     /// Nothing was changed: the database was unreachable or the transaction failed before commit.
     Unavailable,
@@ -32,7 +34,7 @@ pub enum CatalogError {
 
 /// What a generation or upload asks the catalog to admit (6.2). The audience is already the meet of
 /// the requested audience and every reference input's; `Withheld` is refused before this call.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct Admission {
     pub asset: AssetId,
     pub attempt: AttemptId,
@@ -54,7 +56,7 @@ pub struct Admission {
 }
 
 /// Why an admission added nothing. No reservation is held for any of them.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotAdmitted {
     /// The audience meet is empty: nothing nobody may see is bought.
     AudienceEmpty,
@@ -73,7 +75,7 @@ pub enum NotAdmitted {
     OwnerUnsupported,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdmitOutcome {
     Admitted,
     NotAdmitted(NotAdmitted),
@@ -161,7 +163,7 @@ pub fn record_owner(record: &AssetRecord) -> Option<StorageOwner> {
 }
 
 /// What the hub learns for a request key (6.3).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CatalogLookup {
     Ready {
         asset: AssetId,
@@ -180,7 +182,7 @@ pub enum CatalogLookup {
 
 /// An attempt to take a step lease (6.1): compare-and-set on the row's current state, attempt and
 /// an absent or expired lease.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct StepClaim {
     pub asset: AssetId,
     pub attempt: AttemptId,
@@ -191,7 +193,7 @@ pub struct StepClaim {
     pub lease_until_ms: i64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClaimOutcome {
     Claimed,
     /// Another claim is still within its lease.
@@ -203,7 +205,7 @@ pub enum ClaimOutcome {
 }
 
 /// The result of recording a staged object (6.2 output path).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StageOutcome {
     Staged,
     /// A staged object is already recorded for this attempt; validated bytes are never replaced.
@@ -217,7 +219,7 @@ pub enum StageOutcome {
 }
 
 /// The result of an operation that must still hold its lease.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LeaseOutcome {
     Done,
     /// A newer claim replaced this one, or it expired and was replaced; stop, delete nothing.
@@ -227,7 +229,7 @@ pub enum LeaseOutcome {
 }
 
 /// The intent to write one variant object, recorded before the object exists (6.2).
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct VariantIntent {
     pub variant: AssetVariant,
     pub write: WriteId,
@@ -235,7 +237,7 @@ pub struct VariantIntent {
 }
 
 /// What a completed variant write stored.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct VariantWritten {
     pub variant: AssetVariant,
     pub write: WriteId,
@@ -244,13 +246,13 @@ pub struct VariantWritten {
 }
 
 /// One winning write named by `Ready`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Winner {
     pub variant: AssetVariant,
     pub write: WriteId,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct FinalizeRequest {
     pub winners: Vec<Winner>,
     pub mime: String,
@@ -260,7 +262,7 @@ pub struct FinalizeRequest {
     pub byte_limit: u64,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FinalizeResult {
     /// The row is `Ready` and the quota moved from reserved to committed.
     Ready {
@@ -279,7 +281,7 @@ pub enum FinalizeResult {
 
 /// What a rejection requires of the row at the moment it commits, checked under the row lock in
 /// the same transaction, so a decision made from an older read never ends newer work.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RejectGuard {
     /// The current attempt, whatever the state: a lease holder's own verdict (validation failed).
     Current,
@@ -289,7 +291,7 @@ pub enum RejectGuard {
     WhileUnleased,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RejectResult {
     /// The terminal transition committed; the outbox row was written.
     Rejected(FinalizeOutcome),
@@ -301,7 +303,7 @@ pub enum RejectResult {
     NotCurrent,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SupersedeResult {
     /// The row moved to the new attempt and the old attempt's `Superseded` report was written.
     Superseded,
@@ -310,7 +312,7 @@ pub enum SupersedeResult {
 }
 
 /// A row whose work is not owned by a live lease (6.2 sweeper input).
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DueRow {
     pub asset: AssetId,
     pub attempt: AttemptId,
@@ -320,7 +322,7 @@ pub struct DueRow {
     pub created_at_ms: i64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TombstoneResult {
     /// The row is `Deleted`, access is denied from this commit and the committed bytes are freed.
     Deleted {
@@ -336,7 +338,7 @@ pub enum TombstoneResult {
 }
 
 /// A variant write that the orphan rule may allow to be deleted (6.2).
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OrphanVariant {
     pub asset: AssetId,
     pub attempt: AttemptId,
@@ -346,7 +348,7 @@ pub struct OrphanVariant {
     pub version: Option<ObjectVersion>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeletionMark {
     /// The variant is now `deleting`: delete its object, then forget the row.
     Marked,
@@ -356,7 +358,7 @@ pub enum DeletionMark {
 }
 
 /// A staged object nothing needs any more.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OrphanStaged {
     pub asset: AssetId,
     pub attempt: AttemptId,

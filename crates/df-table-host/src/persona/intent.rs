@@ -30,6 +30,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
+use df_content::world_bible::is_valid_id;
+
 use super::generate::persona_route;
 use super::line::millis;
 use super::line_judges::{JudgeCall, JudgeMiss, judge_until_valid};
@@ -43,7 +45,6 @@ use crate::dev_http::{parse_body, reply};
 use crate::movement::types::{Direction, Distance, Pace, TargetDistance, distance_of};
 use crate::state::AppState;
 use crate::text::TextRoute;
-use df_content::world_bible::is_valid_id;
 
 /// Reads a line into an intent: POST an [`IntentRequest`].
 pub(super) const PERSONA_INTENT: &str = "/dev/persona/intent";
@@ -304,7 +305,7 @@ pub struct ScenePerson {
 }
 
 /// The scene a line is read against, from the host's own state.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct IntentScene {
     #[serde(default)]
     pub place: Option<String>,
@@ -538,10 +539,14 @@ const INSTRUCTION: &str = concat!(
     "left out of then. ",
     "intent is move when the character goes somewhere: a move is read by where they go, never by ",
     "where they face (walking backwards with their eyes on the road ahead is a move with ",
-    "direction behind). A line that goes to something and does something there (I approach the ",
-    "nearest sign and read it, I walk up to the mile marker and read it, I go over to the well ",
-    "and drink) is a move toward it first, and what is done there is the next step of then (a ",
-    "look, an act): never an act or a look alone in place. ",
+    "direction behind). A line that crosses a distance to reach something and do something there ",
+    "(I approach the nearest sign down the road and read it, I walk up to the mile marker and ",
+    "read it, I go over to the far well and drink) is a move toward it first, and what is done ",
+    "there is the next step of then (a look, an act): never an act or a look alone in place. ",
+    "Stepping beside, leaning over or moving up to an object or person already right here at ",
+    "hand in the current room or square in order to inspect, examine or read it (I step beside ",
+    "the notice board and examine the map case, I lean over the well to look at the water) is a ",
+    "look in place, not a move, so the character does not leave the place. ",
     "A look into or through something (I peek in at the cottage window, I look through the ",
     "window of the nearest shop) is a look with into true: what is inside is told, never the ",
     "outside. What is looked into is the building or thing, never its window or door, which is ",
@@ -589,7 +594,11 @@ const INSTRUCTION: &str = concat!(
     "does the sign say), false otherwise; into is false for every look that is not into ",
     "something. ",
     "talk when the line is said to someone there or asks to speak with them: target is their id ",
-    "from context.people, or null when it is said to whoever is there. trade when the character ",
+    "from context.people, or null when it is said to whoever is there. When a spoken line also ",
+    "points out, shows or closely inspects a visible thing right here in the scene (look at that ",
+    "watch cloak on your rack — its hem is stiff with river mud, did anyone patrol last night?), ",
+    "make the first intent a look at that thing (target or toward) and put the speech as a talk ",
+    "step in then, so both the close look and the words are played. trade when the character ",
     "buys, sells, haggles or asks someone who sells for their wares (seeing what is for sale ",
     "where someone sells is trade with them, never a look at a thing): target is the id of a ",
     "person ",
@@ -634,7 +643,8 @@ const INSTRUCTION: &str = concat!(
     "them (I wave and shout Hello, anyone home: Hello, anyone home), the whole line for a line ",
     "that is all speech, and null when the line is only a deed (I crouch and strike a pose), or ",
     "when the line only reports speech without its words (I ask her where the inn is). spoken is ",
-    "never a deed's words: what a move, a look or an act does is its words, never spoken. sets, ",
+    "never a deed's words: what a move, a look or an act does is its words, never spoken. Words ",
+    "are spoken once: a step of then speaks only words no earlier step already speaks. sets, ",
     "for ",
     "an act on a thing of context.things (target), is the state ",
     "the deed leaves it in when it changes one: open, closed, locked or broken (I open the door: ",
@@ -1060,7 +1070,24 @@ pub(super) fn intent_of(
                     .to_owned(),
             ));
         }
-        let step = step_of(step, scene, bounds)?;
+        let mut step = step_of(step, scene, bounds)?;
+        // Words an earlier step already says are said once (live run 7: a deed with the whole
+        // speech, then a talk for each of its sentences, said the speech three times): a talk or
+        // a trade of them is that earlier speech and is left out, and another step keeps its
+        // deed without them.
+        if step.spoken.as_deref().is_some_and(|said| {
+            std::iter::once(&intent)
+                .chain(&intent.then)
+                .filter_map(|earlier| earlier.spoken.as_deref())
+                .any(|earlier| earlier.contains(said))
+        }) {
+            if speaks(step.kind) {
+                intent.dropped.push("spoken".to_owned());
+                continue;
+            }
+            step.spoken = None;
+            step.dropped.push("spoken".to_owned());
+        }
         // A step that does again what the step before it does, to the same one (thank her, wave
         // goodbye: two talks to the seller), is that step: one line said, one answer. A talk and a
         // trade to the same person are one turn with them too, a trade when either is one, so the

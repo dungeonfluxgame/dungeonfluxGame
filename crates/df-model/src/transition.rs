@@ -1,6 +1,8 @@
 //! Pure staged transition classification. Durable acknowledgement belongs to the session.
-use crate::checkpoint::{Checkpoint, PendingInput, ResolutionId, WindowId};
+
 use df_types::OperationId;
+
+use crate::checkpoint::{Checkpoint, PendingInput, ResolutionId, WindowId};
 
 /// A pending continuation is an accepted suspension, not completed mechanics or a receipt.
 /// Rejection retains no candidate. The source-qualified engine supplies the candidate; this

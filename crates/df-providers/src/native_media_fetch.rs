@@ -23,7 +23,7 @@ const MAXIMUM_PINNED: usize = 16;
 /// The one content type a BFL delivery is asked for: either still format it may answer with.
 const BFL_IMAGE_TYPES: &str = "image/png,image/jpeg";
 
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct FalCdnPin {
     host: String,
     addresses: Vec<IpAddr>,
@@ -36,7 +36,7 @@ impl std::fmt::Debug for FalCdnPin {
 }
 
 /// Why a fal CDN pin was refused.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FalCdnPinError {
     /// The host is neither a fal media host nor fal's output bucket host.
     InvalidHost,
@@ -492,7 +492,7 @@ impl NativeMediaFetch {
 }
 
 /// Why a BFL delivery failed. Closed and payload-free apart from the transport's own cause.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BflDeliveryCause {
     /// The fixture socket is not a loopback address.
     FixtureInvalid,
@@ -600,7 +600,7 @@ impl std::fmt::Display for BflDeliveryCause {
 
 /// Credential-free delivery failure: its closed cause and the observed supplier status.
 /// Carries no locator, credential, or body bytes.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BflDeliveryError {
     pub cause: BflDeliveryCause,
     pub http_status: Option<u16>,

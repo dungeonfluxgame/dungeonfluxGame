@@ -15,8 +15,9 @@
 
 use std::future::Future;
 
-use df_types::{AccountId, OperationId};
 use sha2::{Digest, Sha256};
+
+use df_types::{AccountId, OperationId};
 
 use crate::asset_lifecycle::AssetState;
 use crate::catalog_record::{AssetKind, Provenance};
@@ -28,7 +29,7 @@ pub const MAX_PENDING_REVIEWS: usize = 100;
 pub const MAX_REASON_CHARS: usize = 500;
 
 /// The operator's verdict on one pending item.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ReviewDecision {
     Approved,
     Rejected,
@@ -53,7 +54,7 @@ impl ReviewDecision {
 
 /// Server-resolved operator context. The caller (AF19 composition) fills this from its
 /// authenticated operator session and fresh-MFA check; this facade never trusts a raw header.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OperatorContext {
     pub operator: AccountId,
     /// The operator grant/session revision the composition resolved; carried into the audit row.
@@ -62,7 +63,7 @@ pub struct OperatorContext {
 
 /// One decision request. `expected_revision` is the `revision` of the pending item the operator
 /// saw; `operation` makes a retry with the same payload return the first receipt.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewRequest {
     pub asset: AssetId,
     pub attempt: AttemptId,
@@ -102,7 +103,7 @@ impl ReviewRequest {
 
 /// Safe pending metadata: digests and sizes only. It deliberately has no object key, staged
 /// key, version string or URL field, so it can cross to an operator client unchanged.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingReview {
     pub asset: AssetId,
     pub attempt: AttemptId,
@@ -120,7 +121,7 @@ pub struct PendingReview {
 }
 
 /// The retained decision. One row is both the receipt and the durable audit record.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewReceipt {
     pub asset: AssetId,
     pub attempt: AttemptId,
@@ -134,7 +135,7 @@ pub struct ReviewReceipt {
 
 /// An authorized handle to staged bytes. It names only ids and the expected digest; the byte
 /// store resolves any private locator internally and never returns it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReviewByteHandle {
     pub asset: AssetId,
     pub attempt: AttemptId,
@@ -144,7 +145,7 @@ pub struct ReviewByteHandle {
 
 /// Why a review operation refused or failed. Denied and absent bytes are indistinguishable
 /// to callers outside the owning adapter.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReviewError {
     InvalidReason,
     /// The item is not pending (wrong state, already decided, expired, or gone).

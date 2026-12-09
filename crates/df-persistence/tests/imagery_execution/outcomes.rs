@@ -416,8 +416,12 @@ async fn queued_notice(tx: &tokio_postgres::Transaction<'_>) -> Option<String> {
 #[test]
 fn actual47_upgrades_installed_legacy42_actor_checks_and_narrow_output_close() {
     runtime().block_on(async {
-        use df_imagery::execution::{TerminalActor, TerminalAuthority, TerminalCommand, UnsentTerminal};
-        use df_persistence::imagery_execution::{scan_unsent_terminal_in, validate_terminal_tail_in, close_terminal_in};
+        use df_imagery::execution::{
+            TerminalActor, TerminalAuthority, TerminalCommand, UnsentTerminal,
+        };
+        use df_persistence::imagery_execution::{
+            close_terminal_in, scan_unsent_terminal_in, validate_terminal_tail_in,
+        };
         let scratch = Scratch::open().await;
         let mut client = connect(&scratch.config()).await;
         setup_world(&mut client).await;
@@ -426,41 +430,73 @@ fn actual47_upgrades_installed_legacy42_actor_checks_and_narrow_output_close() {
         client.batch_execute(concat!(
             "DO $$ DECLARE item record; BEGIN FOR item IN SELECT conname FROM pg_constraint ",
             "WHERE conrelid='imagery.image_no_delivery'::regclass AND contype='c' ",
-            "AND (pg_get_constraintdef(oid) LIKE '%actor_kind%' OR pg_get_constraintdef(oid) LIKE '%tail_kind%') ",
-            "LOOP EXECUTE format('ALTER TABLE imagery.image_no_delivery DROP CONSTRAINT %I',item.conname); ",
+            "AND (pg_get_constraintdef(oid) LIKE '%actor_kind%' ",
+            "OR pg_get_constraintdef(oid) LIKE '%tail_kind%') ",
+            "LOOP EXECUTE format(",
+            "'ALTER TABLE imagery.image_no_delivery DROP CONSTRAINT %I',item.conname); ",
             "END LOOP; END $$; ALTER TABLE imagery.image_no_delivery ",
-            "ADD CONSTRAINT previous42_actor_kind CHECK(actor_kind IN ('dispatch','unsent_stage')),",
+            "ADD CONSTRAINT previous42_actor_kind ",
+            "CHECK(actor_kind IN ('dispatch','unsent_stage')),",
             "ADD CONSTRAINT previous42_tail_kind CHECK(tail_kind IN ('dispatch','unsent_stage')),",
             "ADD CONSTRAINT previous42_actor_dispatch CHECK((actor_kind='dispatch' ",
             "AND actor_dispatch_id IS NOT NULL AND actor_usage_revision IS NOT NULL) OR ",
-            "(actor_kind='unsent_stage' AND actor_dispatch_id IS NULL AND actor_usage_revision IS NULL)),",
+            "(actor_kind='unsent_stage' AND actor_dispatch_id IS NULL ",
+            "AND actor_usage_revision IS NULL)),",
             "ADD CONSTRAINT previous42_tail_dispatch CHECK((tail_kind='dispatch' ",
             "AND tail_dispatch_id IS NOT NULL AND tail_usage_revision IS NOT NULL) OR ",
-            "(tail_kind='unsent_stage' AND tail_dispatch_id IS NULL AND tail_usage_revision IS NULL))",
+            "(tail_kind='unsent_stage' AND tail_dispatch_id IS NULL ",
+            "AND tail_usage_revision IS NULL))",
         )).await.unwrap();
         let upgrade = include_str!("../../migrations/0047_imagery_execution_outcomes.sql");
-        client.batch_execute(upgrade).await.expect("actual upgrade over previous42 checks");
-        client.batch_execute(upgrade).await.expect("exact upgrade replay");
+        client
+            .batch_execute(upgrade)
+            .await
+            .expect("actual upgrade over previous42 checks");
+        client
+            .batch_execute(upgrade)
+            .await
+            .expect("exact upgrade replay");
         let tx = client.transaction().await.unwrap();
-        df_persistence::withdraw_in(&tx, &owner(), ImageInterestId::from_bytes(&id(0x12)).unwrap(), at(2)).await.unwrap();
+        df_persistence::withdraw_in(
+            &tx,
+            &owner(),
+            ImageInterestId::from_bytes(&id(0x12)).unwrap(),
+            at(2),
+        )
+        .await
+        .unwrap();
         tx.commit().await.unwrap();
         let tx = client.transaction().await.unwrap();
-        let rows = scan_unsent_terminal_in(&tx, "live/generation", None, 1, at(3)).await.unwrap();
+        let rows = scan_unsent_terminal_in(&tx, "live/generation", None, 1, at(3))
+            .await
+            .unwrap();
         let proof = match &rows[0] {
             UnsentTerminal::Unclaimed(proof) => proof.clone(),
             _ => panic!("never-claimed actual stage required"),
         };
         let actor = TerminalActor::UnclaimedStage(proof.scope.clone());
         let command = TerminalCommand {
-            actor: actor.clone(), tail: actor, authority: TerminalAuthority::Unclaimed(proof.clone()),
-            expected_job_revision: proof.job_revision, candidate_dispatch: None, now_ms: at(3),
+            actor: actor.clone(),
+            tail: actor,
+            authority: TerminalAuthority::Unclaimed(proof.clone()),
+            expected_job_revision: proof.job_revision,
+            candidate_dispatch: None,
+            now_ms: at(3),
         };
-        tx.batch_execute("SET LOCAL ROLE df_imagery_output").await.unwrap();
-        validate_terminal_tail_in(&tx, &command).await.expect("actual scoped role proof after47");
+        tx.batch_execute("SET LOCAL ROLE df_imagery_output")
+            .await
+            .unwrap();
+        validate_terminal_tail_in(&tx, &command)
+            .await
+            .expect("actual scoped role proof after47");
         tx.batch_execute("RESET ROLE").await.unwrap();
         super::terminal_regressions::fixture_seal(&tx, &command).await;
-        tx.batch_execute("SET LOCAL ROLE df_imagery_output").await.unwrap();
-        close_terminal_in(&tx, &command).await.expect("upgraded narrow close");
+        tx.batch_execute("SET LOCAL ROLE df_imagery_output")
+            .await
+            .unwrap();
+        close_terminal_in(&tx, &command)
+            .await
+            .expect("upgraded narrow close");
         tx.commit().await.unwrap();
         assert_eq!(capacity_counts(&client, "live/generation").await, (0, 0, 0));
         assert_eq!(dispatch_count(&client, 0x11, 0x21).await, 0);

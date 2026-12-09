@@ -14,10 +14,10 @@
 //!
 //! | Projection | The wire |
 //! |---|---|
-//! | shared screen `elements` (id, kind, position, shape, `fields.hidden`, `portrait`) | dropped: the wire has no stage yet |
+//! | shared screen `elements` (id, kind, pos, shape, `fields.hidden`, `portrait`) | no stage |
 //! | hero and element `color`, hero `portrait` | not on the wire |
-//! | seat `groups` and `unavailable` | carried by the offers (`MachineOffer.group`, `unavailable_reason`), which are the one list |
-//! | `attachment_version`, `truncation` | not on the wire (the revision orders frames; truncation is typed data a client may later show) |
+//! | seat `groups` and `unavailable` | on offers (`MachineOffer.group`, `unavailable_reason`) |
+//! | `attachment_version`, `truncation` | not on the wire (revision orders; truncation later) |
 //! | `goal`, backdrop, card, image | the projection has none yet |
 //!
 //! It never decides what an audience may see (the projection did) and never reads the clock.

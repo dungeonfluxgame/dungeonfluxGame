@@ -11,6 +11,8 @@ use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
+
+use df_playground::limits::MAXIMUM_REPORT_BYTES;
 use df_playground::media::ClientReportPost;
 use df_playground::path::CLIENT_HEADER;
 use df_playground::timeline::{ClientTimeline, TimelineQuery};
@@ -22,7 +24,6 @@ use super::{check_client_name, checked_client};
 use crate::blocking::run_blocking;
 use crate::dev_http::{BodyCause, BodyError, read_body, read_query, reply};
 use crate::state::AppState;
-use df_playground::limits::MAXIMUM_REPORT_BYTES;
 
 /// Why a report was refused, as its audit line says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

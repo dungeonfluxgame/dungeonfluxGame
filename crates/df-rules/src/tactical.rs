@@ -48,7 +48,7 @@ pub const DEPARTURES: &[&str] = &[
 ];
 
 /// Why a tactical construction, decode or action was refused.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuleError {
     Capacity,
     MapData,

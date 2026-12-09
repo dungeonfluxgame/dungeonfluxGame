@@ -5,7 +5,7 @@
 use crate::media_ids::{AttemptId, ClaimToken};
 
 /// Stored lifecycle state of one asset row.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AssetState {
     Uploading,
     Quarantined,
@@ -19,7 +19,7 @@ pub enum AssetState {
 }
 
 /// One requested change of state.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Transition {
     /// The first complete staging write was recorded.
     Stage,
@@ -35,7 +35,7 @@ pub enum Transition {
 }
 
 /// The pair is not in the 6.1 table.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IllegalTransition {
     pub from: AssetState,
     pub transition: Transition,
@@ -116,7 +116,7 @@ impl AssetState {
 }
 
 /// Why an attempt ended without a deliverable asset. Closed, so audit lines carry no free text.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RejectReason {
     /// Decoding, bounds or format validation failed.
     ValidationFailed,
@@ -144,7 +144,8 @@ pub enum RejectReason {
     DemandEnded,
     /// Current canonical source access ended; supplier and financial outcomes remain independent.
     SourceDenied,
-    /// Actual preparation refused before supplier execution; existing liability remains independent.
+    /// Actual preparation refused before supplier execution; existing liability remains
+    /// independent.
     PreflightRejected,
     /// A retained submit decline ended delivery; existing billing uncertainty is not resolved.
     SupplierDeclined,
@@ -204,7 +205,7 @@ impl RejectReason {
 }
 
 /// The one terminal report per attempt, written to the settlement outbox F consumes (D22, D27).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FinalizeOutcome {
     Ready,
     Superseded,
@@ -239,7 +240,7 @@ impl FinalizeOutcome {
 }
 
 /// What the orphan sweep knows about an asset row, read under its `FOR SHARE` lock.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct SweepRow {
     pub state: AssetState,
     pub current_attempt: AttemptId,
@@ -247,7 +248,7 @@ pub struct SweepRow {
 }
 
 /// What the orphan sweep knows about one variant write.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct SweepWrite {
     pub attempt: AttemptId,
     pub owner: ClaimToken,

@@ -28,12 +28,13 @@ use std::sync::Arc;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::response::Response;
+use serde::{Deserialize, Serialize};
+use tokio::time::Instant;
+
 use df_playground::kit::title_card::{CardScale, TitleCard};
 use df_playground::lobby::change::{RoleplayEdit, ScreenEdit};
 use df_playground::overlay::{Edit, Progress, StoryMark};
 use df_playground::scene::SceneChange;
-use serde::{Deserialize, Serialize};
-use tokio::time::Instant;
 
 use super::story::{Story, StoryRouteError, StoryRoutes, malformed, refused, stored_story};
 use super::story_way::PlayPhase;
@@ -82,7 +83,7 @@ pub(super) fn story_mark(story: &Story) -> StoryMark {
 
 /// Puts the mark of `story` on the shared screen. A screen that refuses it loses nothing the
 /// story keeps: the next phase shows it again.
-pub(super) async fn show_story_mark(app: &AppState, story: &Story) {
+pub(crate) async fn show_story_mark(app: &AppState, story: &Story) {
     let mark = story_mark(story);
     let at = mark.progress.as_ref().map_or(0, |progress| progress.index);
     let line = format!(

@@ -22,12 +22,12 @@ use df_table::identity::{
 use df_table::ports::Clock;
 use df_table::scene_plan::brief::{LocatePhrase, PhraseError, SceneBrief, SetPiece, SetPieceError};
 use df_table::scene_plan::locate::{Instance, Region, RegionError};
-
-use super::fakes::StageScript;
 use df_table::table_state::{
     CastChange, CastEntry, CastKind, Controller, DisplayName, DisplayNameError, MediaName,
     MediaNameError, Placement, PlacementError, SceneGeneration, TableSnapshot, Vitals, VitalsError,
 };
+
+use super::fakes::StageScript;
 
 /// The id of the one table the workbench runs.
 const DEV_TABLE: u64 = 1;

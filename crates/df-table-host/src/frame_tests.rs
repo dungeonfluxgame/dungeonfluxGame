@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use df_playground::frame::Frame;
 use df_table::canvas::{Canvas, CanvasEffect};
 use df_table::element::{ElementId, FieldValue, KindName, Position};
 use df_table::kind::KindRegistry;
@@ -15,7 +16,6 @@ use crate::command::split_words;
 use crate::dev::run_dev;
 use crate::test_support::{Running, STARTER_FILES, start};
 use crate::view::{CanvasView, ViewError, frame_canvas, value_json};
-use df_playground::frame::Frame;
 
 async fn run(running: &Running, line: &str) {
     run_dev(running.port, &split_words(line).expect("the line splits"))

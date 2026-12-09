@@ -16,6 +16,8 @@ use axum::http::{HeaderMap, HeaderValue};
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Extension, Router};
+use serde::Deserialize;
+
 use df_playground::home::change::HomeEdit;
 use df_playground::look::wire::PackStatus;
 use df_playground::overlay::Edit;
@@ -35,7 +37,6 @@ use df_playground::seat::wire::{
 use df_rules::local_journey::valid_character_name;
 use df_table::lobby::LobbyAction;
 use df_table::ports::Clock;
-use serde::Deserialize;
 
 use super::HostTake;
 use super::book::{Book, Books, Holder, SeatRecord};
@@ -85,6 +86,12 @@ pub mod path {
     pub const INBOX: &str = "/dev/players/inbox";
     /// POST a `SeatRemove`: the seat leaves the table and the book.
     pub const SEAT_REMOVE: &str = "/dev/players/seats/remove";
+    /// POST a `RunnerResumeState`: checkpoints the running story adventure on disk.
+    pub const SAVE: &str = "/dev/players/save";
+    /// GET: lists saved adventures and their available dev rewind points.
+    pub const SAVES: &str = "/dev/players/saves";
+    /// POST a `RewindRequest`: rewinds a saved adventure to an earlier turn snapshot (dev only).
+    pub const REWIND: &str = "/dev/players/rewind";
 }
 
 /// The body of `PLAY_HELLO`: nothing but the key in its header.
@@ -550,6 +557,18 @@ async fn seat_view(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Re
                 None => None,
             };
             let ask = state.seats().talk().ask_of(seat).cloned();
+            let asked_seat = state.seats().talk().single_asked_seat();
+            let active_hero = if ask.is_none() {
+                match asked_seat {
+                    Some(other) if other != seat => {
+                        let mut open = state.seats().open().await?;
+                        Some(seat_hero_name(open.books(), other))
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
             // Each read of the seat's talk is its own statement: the talk is locked while one runs.
             let talk_waiting = state.seats().talk().talk_waiting(seat);
             let notice = state.seats().talk().notice_of(seat);
@@ -582,7 +601,8 @@ async fn seat_view(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Re
                 }
                 None => None,
             };
-            let (host_step, story_offers, story_state) = super::adventure::view_of(&state, is_host);
+            let (host_step, story_offers, story_state, story_draft) =
+                super::adventure::view_of(&state, is_host);
             Ok::<_, SeatError>(SeatView {
                 revision: view
                     .revision
@@ -603,6 +623,7 @@ async fn seat_view(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Re
                     && super::adventure::story_stands(&state),
                 players,
                 ask,
+                active_hero,
                 story,
                 day_end: state
                     .seats()
@@ -625,6 +646,18 @@ async fn seat_view(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Re
                 host_step,
                 story_offers,
                 story_state,
+                story_draft,
+                saved_adventures: if is_host {
+                    let dir = super::saves::saves_directory(&state);
+                    crate::blocking::run_blocking(
+                        move || Ok::<_, ()>(super::saves::list_summaries(&dir)),
+                        (),
+                    )
+                    .await
+                    .unwrap_or_default()
+                } else {
+                    Vec::new()
+                },
             })
         }
         .await;
@@ -971,21 +1004,25 @@ async fn say_line(
 }
 
 /// Shows or clears the on-screen player action indicator on `/tv` (reusing the existing gold
-/// `Roleplay` header banner), without overwriting an active `"Updating the scene..."` spinner.
+/// `Roleplay` header banner). Showing a player turn or action cue always takes precedence so a
+/// background `"Updating the scene..."` frame spinner never swallows whose turn it is; clearing
+/// leaves an active `"Updating the scene..."` spinner untouched.
 pub(crate) async fn show_player_action_indicator(
     state: &AppState,
     indicator: Option<(String, df_playground::overlay::Glyph)>,
 ) {
-    let scene_updating = matches!(
-        state.playground().snapshot().scene.roleplay,
-        Edit::Set(ref card)
-            if card
-                .title
-                .as_ref()
-                .is_some_and(|t| t.text == "Updating the scene...")
-    );
-    if scene_updating {
-        return;
+    if indicator.is_none() {
+        let scene_updating = matches!(
+            state.playground().snapshot().scene.roleplay,
+            Edit::Set(ref card)
+                if card
+                    .title
+                    .as_ref()
+                    .is_some_and(|t| t.text == "Updating the scene...")
+        );
+        if scene_updating {
+            return;
+        }
     }
     let roleplay = match indicator {
         Some((title, glyph)) => df_playground::lobby::change::RoleplayEdit {
@@ -1876,19 +1913,22 @@ async fn start_scenario(
     }
     // A Start is a new adventure: the party's Story pages start clean before the opening is
     // heard (live run 4b: the last story's closing word stood on the phone into the next one).
-    // TODO(DEV-12): a Start test that the seat's view has no line or notice of the day before.
-    let seats: Vec<u64> = launches.iter().map(|launch| launch.seat).collect();
-    let forgotten = state.seats().talk().start_story_clean(&seats);
-    state.record_line(format!(
-        "SEAT story_log_cleared seats={} lines={forgotten}",
-        scenario::seats_text(seats.iter().copied())
-    ));
-    // Play the opening stinger + DM intro (with TV-only ElevenLabs TTS) of the
-    // story written in the lobby FIRST, then programmatically launch the opening scene runner.
-    state
-        .narrative()
-        .kickoff_story_and_intro(state, story_adventure)
-        .await;
+    let resuming = super::adventure::is_resume(state);
+    if !resuming {
+        // TODO(DEV-12): a Start test that the seat's view has no line or notice of the day before.
+        let seats: Vec<u64> = launches.iter().map(|launch| launch.seat).collect();
+        let forgotten = state.seats().talk().start_story_clean(&seats);
+        state.record_line(format!(
+            "SEAT story_log_cleared seats={} lines={forgotten}",
+            scenario::seats_text(seats.iter().copied())
+        ));
+        // Play the opening stinger + DM intro (with TV-only ElevenLabs TTS) of the
+        // story written in the lobby FIRST, then programmatically launch the opening scene runner.
+        state
+            .narrative()
+            .kickoff_story_and_intro(state, story_adventure)
+            .await;
+    }
     // A day that did not start is not an answered Start: the claim stays, to be launched again.
     let adventure = super::adventure::mode(state);
     if scenario::launch(state, scenario, launches, adventure).await {
@@ -1964,10 +2004,42 @@ async fn host_choice(
     let mut tv = String::new();
     match choice {
         HostChoice::Continue => {
+            if !gathering {
+                return Err(refuse(SeatError::GameStarted));
+            }
             if on_home {
                 focus_home(state, "nav:1").await;
             }
-            return Err(refuse(SeatError::NothingToContinue));
+            super::adventure::open_continue(state)
+                .await
+                .map_err(refuse)?;
+        }
+        HostChoice::ResumeSave => {
+            if !gathering {
+                return Err(refuse(SeatError::GameStarted));
+            }
+            super::adventure::choose_resume(state, seat, text, on_home)
+                .await
+                .map_err(refuse)?;
+        }
+        HostChoice::DeleteSave => {
+            if !gathering {
+                return Err(refuse(SeatError::GameStarted));
+            }
+            super::adventure::delete_saved(state, seat, text)
+                .await
+                .map_err(refuse)?;
+        }
+        HostChoice::PauseSave => {
+            let Some(scenario) = state.seats().scenario() else {
+                return Err(refuse(SeatError::NothingToContinue));
+            };
+            if gathering && scenario.party().await.is_empty() {
+                return Err(refuse(SeatError::NothingToContinue));
+            }
+            scenario::pause_save(state, scenario)
+                .await
+                .map_err(refuse)?;
         }
         HostChoice::NewAdventure => {
             if !gathering {
@@ -1995,6 +2067,8 @@ async fn host_choice(
         | HostChoice::RollA
         | HostChoice::RollB
         | HostChoice::Custom
+        | HostChoice::AcceptStory
+        | HostChoice::RewriteStory
         | HostChoice::Reroll
         | HostChoice::Back => {
             if !gathering {

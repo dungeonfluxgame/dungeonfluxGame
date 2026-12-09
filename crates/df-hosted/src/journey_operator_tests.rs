@@ -37,10 +37,12 @@ async fn grant_operator(connection: &Connection, account: &[u8], capabilities: &
     connection
         .client
         .execute(
-            "INSERT INTO accounts.operator_mfa (account_id, generation, credential_generation, state, \
-                    seal_key_id, sealed_secret, created_at_ms, confirmed_at_ms, last_used_step) \
-             SELECT account_id, 1, credential_generation, 'active', 'test-key', '\\x01', $2::bigint - 1000, \
-                    $2::bigint - 1000, 0 FROM accounts.account WHERE account_id = $1",
+            "INSERT INTO accounts.operator_mfa (account_id, generation, credential_generation, \
+                    state, seal_key_id, sealed_secret, created_at_ms, confirmed_at_ms, \
+                    last_used_step) \
+             SELECT account_id, 1, credential_generation, 'active', 'test-key', '\\x01', \
+                    $2::bigint - 1000, $2::bigint - 1000, 0 \
+               FROM accounts.account WHERE account_id = $1",
             &[&account, &now],
         )
         .await
@@ -50,8 +52,8 @@ async fn grant_operator(connection: &Connection, account: &[u8], capabilities: &
         .execute(
             "INSERT INTO accounts.operator_grant (grant_id, account_id, capabilities, scope_kind, \
                     scope_id, version, issued_at_ms, expires_at_ms, enrolment_generation, reason) \
-             VALUES (decode(replace(gen_random_uuid()::text, '-', ''), 'hex'), $1, $2, 0, NULL, 1, $3::bigint - 1000, $3::bigint + 86400000, 1, \
-                    'support rota')",
+             VALUES (decode(replace(gen_random_uuid()::text, '-', ''), 'hex'), $1, $2, 0, NULL, \
+                    1, $3::bigint - 1000, $3::bigint + 86400000, 1, 'support rota')",
             &[&account, &capabilities, &now],
         )
         .await
@@ -96,7 +98,8 @@ async fn grant_operator_capability(connection: &Connection, account: &[u8], capa
     connection
         .client
         .execute(
-            "UPDATE accounts.operator_grant SET capabilities = capabilities || $2::smallint WHERE account_id = $1",
+            "UPDATE accounts.operator_grant SET capabilities = capabilities || $2::smallint \
+             WHERE account_id = $1",
             &[&account, &capability],
         )
         .await

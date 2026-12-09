@@ -36,7 +36,8 @@ fn book_line(entry: &BookReport) -> String {
 
 fn counts_line(counts: &LookaheadCounts) -> String {
     format!(
-        "started {}, built {}, hit {}, redressed {}, stale {}, late {}, miss {}, failed {}, cancelled {}, expired {}, refused results {}",
+        "started {}, built {}, hit {}, redressed {}, stale {}, late {}, miss {}, failed {}, \
+         cancelled {}, expired {}, refused results {}",
         counts.started,
         counts.built,
         counts.hit,
@@ -59,7 +60,8 @@ pub fn format_report(now_ms: u64, report: &LookaheadReport) -> String {
         (true, false) => "on",
     };
     let mut text = format!(
-        "look-ahead at {}: {state}, depth {}, a likely scene starts {} s after the scene is ready, a build is cancelled after {} s, a built scene is kept {} s",
+        "look-ahead at {}: {state}, depth {}, a likely scene starts {} s after the scene is \
+         ready, a build is cancelled after {} s, a built scene is kept {} s",
         seconds(now_ms),
         report.depth,
         report.start_s,

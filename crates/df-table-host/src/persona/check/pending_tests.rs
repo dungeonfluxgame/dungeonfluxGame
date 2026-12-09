@@ -11,6 +11,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use df_table::lobby::LobbyAction;
+use df_table::ports::Clock;
+
 use super::fixtures::{
     Table, VirtualClock, WARRIOR, athletics_answer, dice_showing, judge_request, line_answer,
     routes_over, table,
@@ -22,8 +25,6 @@ use super::routes::CheckRoutes;
 use crate::seat::book::Holder;
 use crate::seat::key::KeyHash;
 use crate::seat::{presence, table};
-use df_table::lobby::LobbyAction;
-use df_table::ports::Clock;
 
 fn answers() -> Vec<serde_json::Value> {
     let line = line_answer("The rock is cold.", "The ledge holds.");

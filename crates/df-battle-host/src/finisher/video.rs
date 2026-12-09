@@ -55,7 +55,7 @@ pub struct FinisherPicture {
 }
 
 /// A reference picture's encoding, read from its first bytes.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PictureFormat {
     Webp,
     Png,
@@ -97,7 +97,7 @@ impl PictureFormat {
 }
 
 /// Why a provider call failed, as its adapter classed it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderCause {
     /// The provider refused the request (a field, the key, the content).
     Refused,
@@ -150,7 +150,7 @@ pub const FINISHER_DIRECTORY: &str = "finisher";
 pub const FINISHER_MANIFEST_FILE: &str = "manifest.json";
 
 /// `assets/battle/finisher/manifest.json`: the fake's fixture clip, by its path in that folder.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FinisherManifest {
     pub version: u32,
@@ -179,7 +179,7 @@ pub fn fixture_clip(assets_directory: &Path) -> Result<PathBuf, String> {
 }
 
 /// The fake: it waits `delay` (a provider's time to answer), then answers the fixture clip.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct FakeFinisherVideo {
     clip: PathBuf,
     delay: Duration,

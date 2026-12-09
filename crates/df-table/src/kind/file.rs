@@ -168,7 +168,8 @@ impl fmt::Display for FieldProblem {
             ),
             Self::NumberLimits { minimum, maximum } => write!(
                 formatter,
-                "minimum {minimum} must not exceed maximum {maximum} (a limit left out is {DEFAULT_NUMBER_LIMIT})"
+                "minimum {minimum} must not exceed maximum {maximum} (a limit left out is \
+                 {DEFAULT_NUMBER_LIMIT})"
             ),
             Self::UnusedOption(option) => {
                 write!(formatter, "'{option}' does not apply to this type")

@@ -48,7 +48,7 @@ use crate::testkit::{QueuedDice, ScriptedBroker, ScriptedRulesOwner};
 
 listed_enum! {
     /// One rule a machine must keep. The tests need a broken machine for each.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum ConformanceCheck {
         /// The spec registers: declared hand-off targets exist, scopes agree, and every port the
         /// machine requires is one the fixture wires.
@@ -102,7 +102,7 @@ pub struct Finding {
 }
 
 /// What a run found, every event it produced, and the checks it could not run.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ConformanceReport {
     findings: Vec<Finding>,
     events: Vec<TableEvent>,

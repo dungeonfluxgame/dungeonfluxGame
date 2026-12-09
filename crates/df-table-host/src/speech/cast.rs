@@ -9,9 +9,10 @@
 //! and age is the judge's reading. A refused answer is asked once more with why, as the
 //! storyteller's questions are.
 
+use serde_json::{Value, json};
+
 use df_content::persona::PublicPersona;
 use df_providers::SupplierVoice;
-use serde_json::{Value, json};
 
 use super::request::{CastAnswerCause, VoiceCastError};
 use crate::persona::generate::text_request;

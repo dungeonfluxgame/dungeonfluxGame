@@ -10,8 +10,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use df_content::persona::PersonaId;
 use serde::{Deserialize, Serialize};
+
+use df_content::persona::PersonaId;
 
 use super::limits::{MAXIMUM_VOICE_ID_BYTES, MAXIMUM_VOICES, MAXIMUM_VOICES_FILE_BYTES};
 use super::request::{SpeechError, VoiceCause, VoiceChanged, VoiceRow, VoicesCause};
@@ -62,7 +63,7 @@ impl ResolvedVoice {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct VoicesFile {
     #[serde(default)]

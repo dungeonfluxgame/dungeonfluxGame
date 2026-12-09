@@ -52,8 +52,9 @@ pub fn figure_style(item: &ElementView, turn_degrees: i64) -> String {
     let pivot_x = item.pivot.x_percent.min(MAXIMUM_PIVOT_PERCENT);
     let pivot_y = item.pivot.y_percent.min(MAXIMUM_PIVOT_PERCENT);
     format!(
-        "left:{left:.2}%;top:{top:.2}%;width:{width:.2}%;height:{height:.2}%;z-index:{layer};{color}\
-         transform:translate(-50%,-50%) rotate({turn_degrees}deg);transform-origin:{pivot_x}% {pivot_y}%;"
+        "left:{left:.2}%;top:{top:.2}%;width:{width:.2}%;height:{height:.2}%;\
+                        z-index:{layer};{color}transform:translate(-50%,-50%) rotate({turn_degrees}deg);\
+                        transform-origin:{pivot_x}% {pivot_y}%;"
     )
 }
 

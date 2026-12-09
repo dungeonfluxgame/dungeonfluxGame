@@ -1,6 +1,7 @@
-use super::*;
 use df_model::checkpoint::{ActualDraw, ResolutionId, RuleReference, WindowId};
 use df_types::{OperationId, RevisionLabel};
+
+use super::*;
 
 fn source() -> RuleReference {
     RuleReference {
@@ -74,7 +75,12 @@ fn map(name: &str) -> BattleMap {
 }
 fn corner_map() -> BattleMap {
     BattleMap::from_json(
-        br#"{"schema":2,"grid":{"cols":4,"rows":4,"blocked":[[1,2],[2,1]]},"layouts":[{"id":"corner-test","obstacles":[],"difficult":[],"spawns":{"heroes":[[1,1],[3,3]],"enemies":[[0,2]]}}]}"#,
+        concat!(
+            r#"{"schema":2,"grid":{"cols":4,"rows":4,"blocked":[[1,2],[2,1]]},"#,
+            r#""layouts":[{"id":"corner-test","obstacles":[],"difficult":[],"#,
+            r#""spawns":{"heroes":[[1,1],[3,3]],"enemies":[[0,2]]}}]}"#,
+        )
+        .as_bytes(),
         "corner-test",
     )
     .unwrap()
@@ -244,7 +250,12 @@ fn map_v2_validates_every_layout_and_explicitly_ignores_rendering_fields() {
         BattleMap::from_json(&serde_json::to_vec(&data).unwrap(), "broken-yard"),
         Err(RuleError::DuplicateId)
     );
-    let isolated=br#"{"schema":2,"grid":{"cols":3,"rows":3,"blocked":[[1,0],[1,1],[1,2]]},"layouts":[{"id":"closed","obstacles":[],"difficult":[],"spawns":{"heroes":[[0,1]],"enemies":[[2,1]]}}]}"#;
+    let isolated = concat!(
+        r#"{"schema":2,"grid":{"cols":3,"rows":3,"blocked":[[1,0],[1,1],[1,2]]},"#,
+        r#""layouts":[{"id":"closed","obstacles":[],"difficult":[],"#,
+        r#""spawns":{"heroes":[[0,1]],"enemies":[[2,1]]}}]}"#,
+    )
+    .as_bytes();
     assert_eq!(
         BattleMap::from_json(isolated, "closed"),
         Err(RuleError::UnreachableSpawn)
@@ -384,7 +395,12 @@ fn standing_crawling_dash_and_disengage_use_source_budgets() {
 #[test]
 fn srd_521_p15_opportunity_attack_is_not_offered_through_a_blocked_corner() {
     let map = BattleMap::from_json(
-        br#"{"schema":2,"grid":{"cols":4,"rows":4,"blocked":[[2,1],[1,2]]},"layouts":[{"id":"blocked-corner","obstacles":[],"difficult":[],"spawns":{"heroes":[[1,1]],"enemies":[[2,2]]}}]}"#,
+        concat!(
+            r#"{"schema":2,"grid":{"cols":4,"rows":4,"blocked":[[2,1],[1,2]]},"#,
+            r#""layouts":[{"id":"blocked-corner","obstacles":[],"difficult":[],"#,
+            r#""spawns":{"heroes":[[1,1]],"enemies":[[2,2]]}}]}"#,
+        )
+        .as_bytes(),
         "blocked-corner",
     )
     .unwrap();
@@ -666,7 +682,13 @@ fn melee_reach_across_a_low_scan_barrier_remains_refused_srd_p15() {
         CombatantSpec::creature(3, "wolf", Cell(2, 1), 0).unwrap(),
     ]);
     state.map = BattleMap::from_json(
-        br#"{"schema":2,"grid":{"cols":4,"rows":4,"blocked":[],"blocked_steps":[[[1,1],[2,1]]],"step_heights_dm":[4]},"layouts":[{"id":"scan","obstacles":[],"difficult":[],"spawns":{"heroes":[[0,0]],"enemies":[[3,3]]}}]}"#,
+        concat!(
+            r#"{"schema":2,"grid":{"cols":4,"rows":4,"blocked":[],"#,
+            r#""blocked_steps":[[[1,1],[2,1]]],"step_heights_dm":[4]},"#,
+            r#""layouts":[{"id":"scan","obstacles":[],"difficult":[],"#,
+            r#""spawns":{"heroes":[[0,0]],"enemies":[[3,3]]}}]}"#,
+        )
+        .as_bytes(),
         "scan",
     )
     .unwrap();
@@ -1879,8 +1901,7 @@ fn a_death_saving_throw_reports_the_roll_the_running_counts_and_the_result() {
 }
 
 #[test]
-fn a_move_reports_the_squares_entered_and_their_cost_and_a_paused_move_reports_only_what_it_entered()
- {
+fn move_reports_entered_squares_and_cost_and_paused_move_reports_only_entered_squares() {
     let state = battle(vec![
         melee(1, Cell(1, 1)),
         CombatantSpec::creature(3, "wolf", Cell(10, 1), 0).unwrap(),
@@ -2194,7 +2215,12 @@ fn darkness_uses_observer_darkvision_for_unseen_attack_reasons() {
     assert!(!disadvantage.contains(&AttackReason::UnseenTarget));
 
     let long_map = BattleMap::from_json(
-        br#"{"schema":2,"grid":{"cols":26,"rows":1,"blocked":[]},"layouts":[{"id":"long-dark","obstacles":[],"difficult":[],"spawns":{"heroes":[[0,0]],"enemies":[[25,0]]}}]}"#,
+        concat!(
+            r#"{"schema":2,"grid":{"cols":26,"rows":1,"blocked":[]},"#,
+            r#""layouts":[{"id":"long-dark","obstacles":[],"difficult":[],"#,
+            r#""spawns":{"heroes":[[0,0]],"enemies":[[25,0]]}}]}"#,
+        )
+        .as_bytes(),
         "long-dark",
     )
     .unwrap()
@@ -2256,7 +2282,8 @@ fn a_kobold_throws_its_dagger_at_normal_range_and_carries_three() {
 #[test]
 fn a_scan_fence_refuses_movement_reach_and_attacks_without_spending_a_turn() {
     let mut data = serde_json::json!({"schema":2,"grid":{"cols":4,"rows":4,"blocked":[]},
-        "layouts":[{"id":"fence","obstacles":[],"difficult":[],"spawns":{"heroes":[[1,1]],"enemies":[[1,3]]}}]});
+        "layouts":[{"id":"fence","obstacles":[],"difficult":[],
+            "spawns":{"heroes":[[1,1]],"enemies":[[1,3]]}}]});
     let mut barriers = Vec::new();
     for row in 0..4 {
         for next_row in (row - 1).max(0)..=(row + 1).min(3) {
@@ -3007,7 +3034,16 @@ fn r2_large_and_huge_space_reject_overlap_edges_and_swept_walls() {
         ),
         Err(RuleError::Spawn)
     );
-    let walled=BattleMap::from_json(br#"{"schema":2,"grid":{"cols":8,"rows":6,"blocked":[[4,3]]},"layouts":[{"id":"large-wall","obstacles":[],"difficult":[],"spawns":{"heroes":[[0,0]],"enemies":[[2,2]]}}]}"#,"large-wall").unwrap();
+    let walled = BattleMap::from_json(
+        concat!(
+            r#"{"schema":2,"grid":{"cols":8,"rows":6,"blocked":[[4,3]]},"#,
+            r#""layouts":[{"id":"large-wall","obstacles":[],"difficult":[],"#,
+            r#""spawns":{"heroes":[[0,0]],"enemies":[[2,2]]}}]}"#,
+        )
+        .as_bytes(),
+        "large-wall",
+    )
+    .unwrap();
     let state = battle_with_map(
         walled,
         vec![
@@ -3822,7 +3858,10 @@ fn srd_521_dodge_retains_dexterity_save_advantage_when_breath_source_is_unseen()
 fn srd_521_breath_total_cover_uses_small_and_large_target_heights() {
     for (creature, height, expected) in [("goblin-warrior", 1.2, 0), ("ogre", 1.8, 1)] {
         let data = serde_json::json!({"schema":2,"grid":{"cols":10,"rows":5,"blocked":[]},
-            "layouts":[{"id":"breath-height","obstacles":[{"id":"barrier","kind":"wall","cells":[[2,1]],"blocks_movement":false,"cover":"total","height_m":height}],
+            "layouts":[{"id":"breath-height","obstacles":[{
+                "id":"barrier","kind":"wall","cells":[[2,1]],
+                "blocks_movement":false,"cover":"total","height_m":height
+            }],
             "difficult":[],"spawns":{"heroes":[[1,1]],"enemies":[[3,1]]}}]});
         let map = BattleMap::from_json(data.to_string().as_bytes(), "breath-height").unwrap();
         let state = battle_with_map(
@@ -3988,7 +4027,17 @@ fn srd_521_resumed_damage_uses_wide_zombie_save_arithmetic_at_the_snapshot_bound
     );
     let mut snapshot: serde_json::Value =
         serde_json::from_slice(&hit.battle.snapshot().unwrap()).unwrap();
-    snapshot["species_damage"].as_array_mut().unwrap().push(serde_json::json!({"source":3,"target":4,"amount":u16::MAX,"critical":false,"knockout":false,"applied":false}));
+    snapshot["species_damage"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "source": 3,
+            "target": 4,
+            "amount": u16::MAX,
+            "critical": false,
+            "knockout": false,
+            "applied": false,
+        }));
     let restored =
         Battle::from_snapshot(map("open-court"), &serde_json::to_vec(&snapshot).unwrap()).unwrap();
     let result = species_step(

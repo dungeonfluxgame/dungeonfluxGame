@@ -342,13 +342,15 @@ async fn a_failed_or_late_composition_stores_nothing_and_keeps_the_music_playing
     .await
     .expect("plays the first scene's music");
 
+    let mut crypt = request("crypt");
+    crypt.prompt = "deep crypt drones".to_owned();
     let failing = FakeComposer::new(Answer::Fail(MusicProviderCause::Capacity));
     assert_eq!(
         play(
             &running.state,
             &failing,
             &TrackLocks::default(),
-            request("crypt"),
+            crypt.clone(),
             DEADLINE
         )
         .await,
@@ -362,7 +364,7 @@ async fn a_failed_or_late_composition_stores_nothing_and_keeps_the_music_playing
             &running.state,
             &hanging,
             &TrackLocks::default(),
-            request("crypt"),
+            crypt,
             Duration::from_millis(20)
         )
         .await,
@@ -428,15 +430,10 @@ async fn nothing_is_composed_while_the_music_is_off_but_a_track_already_held_sti
     .await
     .expect("the held track plays with the music off");
     assert_eq!(again.source, MusicSource::Library);
+    let mut hall = request("hall");
+    hall.prompt = "echoing stone hall".to_owned();
     assert_eq!(
-        play(
-            &running.state,
-            &composer,
-            &tracks,
-            request("hall"),
-            DEADLINE
-        )
-        .await,
+        play(&running.state, &composer, &tracks, hall, DEADLINE).await,
         Err(MusicError::Disabled)
     );
     assert_eq!(composer.calls(), 1, "no second composition");
@@ -520,4 +517,62 @@ fn the_source_and_cause_keys_are_their_serde_names() {
     };
     let written = serde_json::to_value(&error).expect("writes");
     assert_eq!(written["error"], error.key());
+}
+
+#[tokio::test]
+async fn prompt_cache_reuses_composed_music_across_track_names_and_records_cost() {
+    let running = start(&STARTER_FILES).await;
+    with_fixture(&running).await;
+    running.switch_music_on();
+    let composer = std::sync::Arc::new(FakeComposer::new(Answer::Music));
+    let service = MusicService::with_composer(composer.clone());
+
+    let first = service
+        .ensure(&running.state, &request("tavern_first"))
+        .await
+        .expect("composes first track");
+    assert_eq!(first.source, MusicSource::Composed);
+    assert_eq!(composer.calls(), 1);
+
+    // Different track name, same prompt (extra whitespace) and length -> prompt cache hit!
+    let mut second_req = request("tavern_second");
+    second_req.prompt = "  slow   dungeon  strings  ".to_owned();
+    let second = service
+        .ensure(&running.state, &second_req)
+        .await
+        .expect("reuses cached track");
+    assert_eq!(second.source, MusicSource::Library);
+    assert_eq!(second.file, "tavern_second.mp3");
+    assert_eq!(composer.calls(), 1, "cache hit must not call paid composer");
+
+    // Calling the same name again hits the library directly.
+    let third = service
+        .ensure(&running.state, &second_req)
+        .await
+        .expect("reuses library track");
+    assert_eq!(third.source, MusicSource::Library);
+    assert_eq!(composer.calls(), 1);
+
+    let spend = running.state.audio_cost().today_report();
+    assert_eq!(spend.music_generations, 1);
+    assert_eq!(spend.music_seconds_generated, 120);
+    assert_eq!(
+        spend.music_spent_micro_dollars,
+        120 * crate::audio_cost::DEFAULT_MUSIC_MICRO_DOLLARS_PER_SECOND
+    );
+    assert_eq!(spend.music_cache_hits, 2);
+
+    let audit = lines(&running);
+    assert!(
+        audit
+            .iter()
+            .any(|line| line.starts_with("MUSIC cache_hit ")),
+        "{audit:?}"
+    );
+    assert!(
+        audit
+            .iter()
+            .any(|line| line.contains("MUSIC reused ") && line.contains("cache=library")),
+        "{audit:?}"
+    );
 }

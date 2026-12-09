@@ -1,9 +1,9 @@
 //! Character identification: which region of a stored layout is which character, asked of the
 //! text service with a question the imagery API prepares and checks.
 
-use df_playground::seat::wire::hex_digits;
 use std::path::Path;
 
+use df_playground::seat::wire::hex_digits;
 use df_scene_layout::{RegionRef, SceneLayout, SceneRegion};
 
 use super::request::{

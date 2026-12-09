@@ -49,7 +49,8 @@ impl fmt::Display for AdapterError {
         match self {
             Self::AbilityScoreOutOfRange { ability, score } => write!(
                 formatter,
-                "the {} score {score} is outside {MINIMUM_ABILITY_SCORE} to {MAXIMUM_ABILITY_SCORE}",
+                "the {} score {score} is outside \
+                 {MINIMUM_ABILITY_SCORE} to {MAXIMUM_ABILITY_SCORE}",
                 ability.key()
             ),
             Self::ProficiencyBonusOutOfRange { bonus } => write!(
@@ -69,7 +70,8 @@ impl fmt::Display for AdapterError {
             }
             Self::UnknownRulesBackend { text } => write!(
                 formatter,
-                "'{text}' is not a rules backend; use scripted or df-rules ({RULES_BACKEND_VARIABLE})"
+                "'{text}' is not a rules backend; \
+                 use scripted or df-rules ({RULES_BACKEND_VARIABLE})"
             ),
             Self::RulesBackendNotText => {
                 write!(formatter, "{RULES_BACKEND_VARIABLE} is not valid text")

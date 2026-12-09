@@ -6,11 +6,12 @@
 //! and never reads or writes JSON: the wire form belongs to the host.
 
 use std::collections::BTreeMap;
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
 
 use crate::limits::MAXIMUM_NAME_LENGTH;
 use crate::motion::Motion;
-use serde::{Deserialize, Serialize};
-use std::fmt;
 
 /// Width of the canvas in canvas units.
 pub const CANVAS_WIDTH_UNITS: f32 = 100.0;
@@ -153,7 +154,7 @@ pub const MAXIMUM_PERCENT: u8 = 100;
 
 /// A clockwise turn in whole degrees, 0 to 359 (180 is upside down). It is the value of an
 /// element's rotation component and is checked once, where it is made.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(try_from = "i64", into = "u16")]
 pub struct Degrees(u16);
 
@@ -286,7 +287,7 @@ impl Default for Pivot {
 
 /// How an element is drawn, which no rule reads (O.13): a snapshot of its appearance components.
 /// An element with none set has the default, which draws it unturned.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Appearance {
     pub rotation: Degrees,
     pub pivot: Pivot,

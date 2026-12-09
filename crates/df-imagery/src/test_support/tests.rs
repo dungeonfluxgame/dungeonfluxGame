@@ -1,9 +1,12 @@
 //! Boundary proof: original fixture pixels travel through actual service and native transform work.
+use std::io::Cursor;
+
+use image::{ImageFormat, Rgba, RgbaImage};
+
+use df_types::{AccountId, OperationId};
+
 use super::*;
 use crate::*;
-use df_types::{AccountId, OperationId};
-use image::{ImageFormat, Rgba, RgbaImage};
-use std::io::Cursor;
 
 struct Authority(ImageOwner);
 impl ImageAuthorizer for Authority {

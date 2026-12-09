@@ -3,11 +3,12 @@
 use axum::http::StatusCode;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use serde_json::json;
+use tempfile::TempDir;
+
 use df_playground::fixture::PlateKind;
 use df_playground::media::{AudioState, ClientReport};
 use df_playground::scene::{ImageSlot, SceneChange, Target};
-use serde_json::json;
-use tempfile::TempDir;
 
 use crate::client::{get, post_json};
 use crate::command::{Command, CommandError, DEFAULT_VOLUME, parse, split_words, usage_text};

@@ -1,12 +1,16 @@
 //! Quota and asset row locking in the D25 order, reservation release, the settlement outbox
 //! insert and the terminal rejection that every quota-changing transition shares.
 
-use super::rows::*;
+use tokio_postgres::Transaction;
+
 use df_assets::{
     AssetId, AssetRecord, AttemptId, CatalogError, FinalizeOutcome, HeldStep, LeaseOutcome,
     QuotaScope, QuotaUsage, RejectReason,
 };
-use tokio_postgres::Transaction;
+
+use super::rows::{
+    ASSET_COLUMNS, record_of, scope_columns, scope_of, to_u64, unavailable, usage_of,
+};
 
 /// Creates the scope's usage row if absent, then locks it `FOR UPDATE` (10).
 pub(crate) async fn lock_quota(
@@ -198,8 +202,8 @@ pub(super) async fn reject_locked(
     Ok(outcome)
 }
 
-/// Why a held step no longer applies: another attempt or an ended row is `Superseded`, a newer claim
-/// on the same attempt is `LeaseLost`.
+/// Why a held step no longer applies: another attempt or an ended row is `Superseded`, a newer
+/// claim on the same attempt is `LeaseLost`.
 pub(super) async fn loss_of(
     tx: &Transaction<'_>,
     held: HeldStep,

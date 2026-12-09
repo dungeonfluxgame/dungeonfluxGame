@@ -75,7 +75,7 @@ fn settled_entitlement() -> SubscriptionState {
     transition.next
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ItemKind {
     Fact,
     Media,

@@ -1,6 +1,10 @@
 //! Canonical paid stage binding for both account and campaign finance transactions.
 
-use super::Config;
+use std::future::Future;
+use std::pin::Pin;
+
+use tokio_postgres::Transaction;
+
 use df_assets::{AdmitOutcome, StorageOwner};
 use df_commerce::draft_image::{PaidStageKind, StageCall};
 use df_commerce::snapshot::ReceiptRow;
@@ -9,9 +13,8 @@ use df_finance::service::FinanceError;
 use df_finance::{ImageStageHookOutcome, ImageStagePhase, ProviderStageBinding, ProviderStagePort};
 use df_imagery::execution::{DispatchId, DispatchMode, FinanceTuple, PrepareCommand, StageClaim};
 use df_imagery::{ImageOwner, owner_scope_bytes};
-use std::future::Future;
-use std::pin::Pin;
-use tokio_postgres::Transaction;
+
+use super::Config;
 
 mod linkage;
 mod sending;
@@ -197,12 +200,18 @@ impl<A: StageAuthority> CanonicalStagePort<A> {
                 }
                 let asset = call.planned_publication.map(|p| p.asset.0.to_vec());
                 let publication = call.planned_publication.map(|p| p.publication.0.to_vec());
-                let row=tx.query_opt("SELECT 1 FROM imagery.image_job j WHERE j.job_id=$1 AND j.owner_scope=$2 \
-                    AND j.state='planning' AND j.planned_publication_asset IS NOT DISTINCT FROM $3 AND j.planned_publication_attempt IS NOT DISTINCT FROM $4 \
-                    AND j.absolute_deadline_ms>$5 AND EXISTS(SELECT 1 FROM imagery.image_interest i \
+                let row = tx
+                    .query_opt(
+                        "SELECT 1 FROM imagery.image_job j WHERE j.job_id=$1 AND j.owner_scope=$2 \
+                    AND j.state='planning' AND j.planned_publication_asset IS NOT DISTINCT FROM $3 \
+                    AND j.planned_publication_attempt IS NOT DISTINCT FROM $4 \
+                    AND j.absolute_deadline_ms>$5 \
+                    AND EXISTS(SELECT 1 FROM imagery.image_interest i \
                     WHERE i.job_id=j.job_id AND i.state='attached') FOR UPDATE",
-                    &[&call.job.0.as_slice(),&scope,&asset,&publication,&at_ms])
-                    .await.map_err(database_error)?;
+                        &[&call.job.0.as_slice(), &scope, &asset, &publication, &at_ms],
+                    )
+                    .await
+                    .map_err(database_error)?;
                 if row.is_none() {
                     return Err(Error::LinkConflict);
                 }

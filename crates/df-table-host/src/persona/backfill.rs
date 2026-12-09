@@ -22,6 +22,9 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use serde_json::{Value, json};
+use tokio::time::Instant;
+
 use df_content::persona::backfill::{
     BACKFILL_INSTRUCTION, BACKFILL_OUTPUT_NAME, COVERAGE_INSTRUCTION, COVERAGE_OUTPUT_NAME,
     Coverage, FILLABLE, Gap, Latitude, NarrativeGuidance, backfill_facts, backfill_schema,
@@ -32,8 +35,6 @@ use df_content::persona::privacy::{
     private_side, public_additions,
 };
 use df_content::persona::{Persona, PersonaEdit, PersonaField};
-use serde_json::{Value, json};
-use tokio::time::Instant;
 
 use super::generate::{
     PUBLIC_NOTE, ShownScene, compact, load_persona, operation_key, other_personas, text_request,

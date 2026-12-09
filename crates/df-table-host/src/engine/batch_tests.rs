@@ -544,10 +544,11 @@ fn dev_dice_serve_what_a_refused_batch_gave_back_before_they_roll_again() {
 /// operation that the table does, never the rejected one answered again.
 #[tokio::test]
 async fn a_lobby_tap_the_store_rejected_for_good_is_not_applied_and_the_next_tap_is_done() {
+    use df_table::lobby::LobbyAction;
+
     use crate::seat::key::KeyHash;
     use crate::seat::request::SeatError;
     use crate::seat::table::{self, ActionResult};
-    use df_table::lobby::LobbyAction;
 
     let rig = rig_with(RigOptions {
         script: vec![ScriptedCommit::Outcome(CommitOutcome::Rejected {

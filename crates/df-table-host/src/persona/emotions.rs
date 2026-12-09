@@ -10,8 +10,9 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use axum::http::StatusCode;
-use df_content::persona::{EmotionConfig, EmotionConfigError};
 use serde::{Deserialize, Serialize};
+
+use df_content::persona::{EmotionConfig, EmotionConfigError};
 
 use super::request::PersonaError;
 use crate::dev_http::{BodyError, RouteError};

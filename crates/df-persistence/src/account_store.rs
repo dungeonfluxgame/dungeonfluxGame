@@ -555,7 +555,8 @@ impl AccountStore for PostgresAccountStore {
     async fn tenant_for(&self, account: AccountId) -> StoreResult<Option<TenantId>> {
         with_client!(self, client => {
             let row = client.query_opt(
-                "SELECT t.tenant_id FROM tenant t JOIN account a ON a.account_id = t.owner_account_id \
+                "SELECT t.tenant_id FROM tenant t \
+                 JOIN account a ON a.account_id = t.owner_account_id \
                  WHERE a.account_id = $1 AND a.email_verified_at_ms IS NOT NULL \
                  AND a.status = 'active' AND t.standing = 'active'",
                 &[&&account.as_bytes()[..]],
@@ -1440,7 +1441,8 @@ impl AccountStore for PostgresAccountStore {
                          e.kind, e.at_ms, e.device_label \
                          FROM account a LEFT JOIN password_credential p USING (account_id) \
                          LEFT JOIN LATERAL (SELECT kind, at_ms, device_label FROM account_event \
-                          WHERE account_id = a.account_id ORDER BY event_id DESC LIMIT 1) e ON true \
+                          WHERE account_id = a.account_id \
+                          ORDER BY event_id DESC LIMIT 1) e ON true \
                          ORDER BY a.created_at_ms DESC, a.account_id LIMIT $1"
                     ),
                     &[&i64::from(recent)],
@@ -1625,19 +1627,23 @@ async fn issue_tenant(
     transaction: &tokio_postgres::Transaction<'_>,
     account: AccountId,
 ) -> StoreResult<()> {
-    transaction.execute(
-        "INSERT INTO tenant (owner_account_id) VALUES ($1) ON CONFLICT (owner_account_id) DO NOTHING",
-        &[&&account.as_bytes()[..]],
-    ).await.map_err(|error| {
-        df_observe::record_audit_line(
-            "account.tenant_issuance_failed",
-            format!(
-                "ACCOUNT tenant_issuance_failed account={} sqlstate={}",
-                df_customer::HexId::of(account.as_bytes()).as_str(),
-                error.code().map_or("connection", |code| code.code()),
-            ),
-        );
-        unavailable(error)
-    })?;
+    transaction
+        .execute(
+            "INSERT INTO tenant (owner_account_id) VALUES ($1) \
+         ON CONFLICT (owner_account_id) DO NOTHING",
+            &[&&account.as_bytes()[..]],
+        )
+        .await
+        .map_err(|error| {
+            df_observe::record_audit_line(
+                "account.tenant_issuance_failed",
+                format!(
+                    "ACCOUNT tenant_issuance_failed account={} sqlstate={}",
+                    df_customer::HexId::of(account.as_bytes()).as_str(),
+                    error.code().map_or("connection", |code| code.code()),
+                ),
+            );
+            unavailable(error)
+        })?;
     Ok(())
 }

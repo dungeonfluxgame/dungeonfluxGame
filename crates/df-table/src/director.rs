@@ -4,9 +4,9 @@
 //! a hit, a seat's "look at me"), and each host tick calls `tick` with the time and the shared
 //! screen as it stands (`StageView`); the answer is a list of `StageDirection`s, each a move with
 //! a serial and a reason. The host applies a direction with the same checked numbers the dev camera
-//! verbs use (a zoom of 100 to 10,000 percent held to the plate's ceiling, a time of 0 to a day), so
-//! a verb and the engine take one code path. It reads no clock: every call carries `now_ms`, so a
-//! test moves time by passing a number and never sleeps. It makes no sound, draws nothing and
+//! verbs use (a zoom of 100 to 10,000 percent held to the plate's ceiling, a time of 0 to a day),
+//! so a verb and the engine take one code path. It reads no clock: every call carries `now_ms`, so
+//! a test moves time by passing a number and never sleeps. It makes no sound, draws nothing and
 //! never gates input: a direction is data.
 //!
 //! The rules it keeps are O.14's camera rules:

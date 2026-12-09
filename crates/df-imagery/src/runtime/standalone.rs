@@ -1,5 +1,9 @@
 //! Owned standalone analysis execution. Decisions retain sources and raw usage without publishing
 //! media.
+use std::time::Duration;
+
+use sha2::{Digest, Sha256};
+
 use super::{
     DecisionValidity, PublicationDecisionEvidence, analysis, inspection_policy, ports::*,
     retained_config, worker::NativeImageRuntime,
@@ -10,8 +14,6 @@ use crate::execution::*;
 use crate::service::analysis_codec::{self, DecodedAnalysis};
 use crate::service::analysis_types::*;
 use crate::{ImageConfig, ImageJob, ImageJournal, ServiceClock};
-use sha2::{Digest, Sha256};
-use std::time::Duration;
 
 pub(crate) fn kind(operation: &ImageAnalysisOperation) -> StageKind {
     match operation {
@@ -123,7 +125,7 @@ fn chat_route<'a>(
     }
     .ok_or(RuntimeError::InvalidConfiguration)
 }
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct Dependencies {
     segmentation: Option<ImageAnalysisResult>,
     locations: Option<ImageAnalysisResult>,
@@ -236,7 +238,7 @@ struct AnalysisFinish<'a> {
     maximum: usize,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum PreparationMode {
     Fresh,
     Resume,

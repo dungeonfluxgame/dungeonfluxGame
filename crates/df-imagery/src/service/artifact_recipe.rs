@@ -3,16 +3,15 @@
 
 use df_assets::{MediaRecipeRequest, MediaRequestKey};
 
+use super::{PROTOCOL_LIMITS, PROTOCOL_MAX_SNAPSHOT_BYTES, snapshot_version_matches};
 use crate::config::{BackendId, ImageConfig};
 use crate::intent_codec::{decode_config, decode_intent, encode_artifact_semantics, encode_intent};
 use crate::{
     Freshness, ImageContentRating, ImageOperation, ImageRequest, JournalError, VersionedSnapshot,
 };
 
-use super::{PROTOCOL_LIMITS, PROTOCOL_MAX_SNAPSHOT_BYTES, snapshot_version_matches};
-
 /// Complete admission semantics are retained and compared, not replaced by their catalog key.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CampaignArtifactRecipe {
     pub key: MediaRequestKey,
     pub semantic: VersionedSnapshot,

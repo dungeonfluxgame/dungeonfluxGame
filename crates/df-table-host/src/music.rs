@@ -20,6 +20,11 @@
     allow(dead_code, unused_imports, reason = "dev-only")
 )]
 mod backend;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
+pub(crate) mod cache;
 #[cfg(feature = "dev-surfaces")]
 pub mod cli;
 #[cfg(not(feature = "dev-surfaces"))]

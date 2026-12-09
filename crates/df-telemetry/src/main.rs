@@ -2,6 +2,14 @@
 //! It prints one JSON object per line on stdout and never touches a non-fixture root.
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
+    use std::{
+        collections::VecDeque,
+        io::{self, Write},
+        path::Path,
+        sync::mpsc,
+        time::{Duration, Instant, SystemTime},
+    };
+
     use df_observe::{
         AnyValue, Durability, IngestReceipt, LogInput, NativeProducer, PendingReceipt, ProducerId,
         RecordId, Severity, SourceSequence, TelemetryError, TelemetryLimits,
@@ -11,13 +19,6 @@ mod native {
         QueryFilter, Store,
     };
     use df_types::BuildIdentity;
-    use std::{
-        collections::VecDeque,
-        io::{self, Write},
-        path::Path,
-        sync::mpsc,
-        time::{Duration, Instant, SystemTime},
-    };
     const SOURCE: &str = match option_env!("DF_FIXTURE_BUILD") {
         Some(source) => source,
         None => "unknown-build",

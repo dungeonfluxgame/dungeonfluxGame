@@ -1,8 +1,10 @@
-use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use df_imagery::cost::*;
 use df_imagery::runtime::usage_projection::ImageUsageAmount;
 use df_types::AccountId;
-use std::sync::atomic::{AtomicUsize, Ordering};
+
+use super::*;
 
 fn limits() -> UsageProjectionLimits {
     UsageProjectionLimits {

@@ -16,7 +16,7 @@ use df_rules::{
 use std::cell::{Cell, RefCell};
 include!("fixtures.rs");
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Rejection {
     UnsupportedMechanic,
 }

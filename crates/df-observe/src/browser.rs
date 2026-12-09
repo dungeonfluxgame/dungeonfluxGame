@@ -1,3 +1,16 @@
+use std::{rc::Rc, time::Duration};
+
+use opentelemetry::trace::SpanContext;
+use opentelemetry_proto::tonic::{
+    collector::logs::v1::ExportLogsServiceRequest,
+    common::v1::{AnyValue, InstrumentationScope, KeyValue, any_value::Value},
+    logs::v1::{LogRecord, ResourceLogs, ScopeLogs, SeverityNumber},
+    resource::v1::Resource,
+};
+use prost::Message;
+
+use df_types::{BuildIdentity, BuildRevision, OperationId, SessionId};
+
 use crate::{
     CaptureKey,
     capture::{
@@ -9,16 +22,6 @@ use crate::{
         MAXIMUM_BROWSER_TEXT_BYTES, MAXIMUM_UPLOAD_BYTES, MAXIMUM_UPLOAD_RECORDS, UPLOAD_DEADLINE,
     },
 };
-use df_types::{BuildIdentity, BuildRevision, OperationId, SessionId};
-use opentelemetry::trace::SpanContext;
-use opentelemetry_proto::tonic::{
-    collector::logs::v1::ExportLogsServiceRequest,
-    common::v1::{AnyValue, InstrumentationScope, KeyValue, any_value::Value},
-    logs::v1::{LogRecord, ResourceLogs, ScopeLogs, SeverityNumber},
-    resource::v1::Resource,
-};
-use prost::Message;
-use std::{rc::Rc, time::Duration};
 
 /// Browser capture selects only approved typed fields before standard OTLP encoding.
 /// Names/statuses come from static instrumentation, never runtime error or player text.
@@ -36,7 +39,7 @@ pub struct BrowserLog {
 }
 
 /// Why the browser buffer refused a capture or upload step.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BufferError {
     Empty,
     Oversized,
@@ -68,7 +71,7 @@ impl std::fmt::Display for BufferError {
 impl std::error::Error for BufferError {}
 
 /// Classified upload termination; none asserts that server-owned work was cancelled.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UploadCause {
     Transport,
     Cancelled,
@@ -76,7 +79,7 @@ pub enum UploadCause {
 }
 
 /// Payload-free diagnostic state. A saturated refusal count means at least this many.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BufferSnapshot {
     pub retained_records: usize,
     pub retained_bytes: usize,
@@ -84,7 +87,7 @@ pub struct BufferSnapshot {
     pub upload_active: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct LeaseIdentity {
     generation: u64,
     attempt: u64,

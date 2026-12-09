@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use df_types::MemberId;
 
 /// Typed refusal when the supplied capacity or current readiness facts conflict.
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadinessError {
     ZeroCapacity,
     CapacityExceeded,
@@ -24,7 +24,7 @@ pub enum ReadinessError {
 ///
 /// The current roster remains owned by the caller. This aggregate stores counts
 /// only, so it cannot become another membership registry or authorization grant.
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReadinessAggregate {
     capacity: usize,
     occupied: usize,

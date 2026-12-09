@@ -1,8 +1,10 @@
-use super::*;
+use std::fmt::Debug;
+
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::fmt::Debug;
+
+use super::*;
 
 fn check(test: D20Test, target: Option<Target>) -> D20Request {
     D20Request {

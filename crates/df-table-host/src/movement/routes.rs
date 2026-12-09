@@ -25,9 +25,10 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::post;
+use serde::{Deserialize, Serialize};
+
 use df_ai::text_attempts::OperationKey;
 use df_content::world_bible::is_valid_id;
-use serde::{Deserialize, Serialize};
 
 use super::design::{
     DESIGN_INSTRUCTION, DesignError, MoverInventories, WalkNeeds, check_approach, check_coins,

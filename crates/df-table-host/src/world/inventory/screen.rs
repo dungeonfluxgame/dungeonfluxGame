@@ -18,9 +18,10 @@
 //! `WORLD inventory_followed owner=.. rows=.. moves=..` and, when the screen refuses a push,
 //! `WORLD inventory_screen_refused owner=.. status=..`: ids and counts only.
 
+use serde::{Deserialize, Serialize};
+
 use df_playground::inventory::{FLASH_MS, InventoryPanel, InventoryRow, MoveKind, RowMove, RowUse};
 use df_playground::scene::SceneChange;
-use serde::{Deserialize, Serialize};
 
 use super::operations::get;
 use super::request::InventoryError;

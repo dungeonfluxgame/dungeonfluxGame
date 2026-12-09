@@ -8,11 +8,12 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 use df_playground::fixture::RollView;
 use df_rules::roll::{
     Ability, AttackKind, AttackStyle, DiceExpression, ModifierLabel, RollError, RollMode, Skill,
 };
-use serde::{Deserialize, Serialize};
 
 use crate::adapters::RulesCheckError;
 use crate::creation::request::CreationRouteError;

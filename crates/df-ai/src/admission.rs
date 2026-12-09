@@ -4,8 +4,9 @@
 
 use std::fmt;
 
-use df_types::OperationId;
 use sha2::{Digest, Sha256};
+
+use df_types::OperationId;
 
 /// Exact caller-owned recording identity. Operation IDs correlate work, not access.
 ///
@@ -18,7 +19,7 @@ pub struct RecordIdentity<Key, Basis> {
 }
 
 /// Caller-selected positive byte and chunk bounds for one admitted stream.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecordLimits {
     maximum_record_bytes: usize,
     maximum_chunk_bytes: usize,
@@ -26,7 +27,7 @@ pub struct RecordLimits {
 }
 
 /// A zero bound, or a chunk bound larger than the record bound.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecordLimitsError;
 
 impl fmt::Display for RecordLimitsError {
@@ -60,7 +61,7 @@ impl RecordLimits {
 }
 
 /// Classified input termination; errors carry no raw provider payload.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecordInputError {
     Cancelled,
     Failed,
@@ -88,7 +89,7 @@ pub enum RecordEvent<Key, Basis> {
 }
 
 /// The first identity field that differs from the expected identity.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecordIdentityField {
     Key,
     Basis,
@@ -96,7 +97,7 @@ pub enum RecordIdentityField {
 }
 
 /// The stream bound that was exceeded.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecordLimit {
     ChunkBytes,
     RecordBytes,
@@ -104,7 +105,7 @@ pub enum RecordLimit {
 }
 
 /// Refusal never exposes a partial record or invokes the publisher.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum RecordAdmissionError<PublicationError> {
     Input(RecordInputError),
     MissingCompletion,

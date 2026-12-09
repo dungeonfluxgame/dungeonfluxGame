@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use df_types::{CampaignId, MemberId, OperationId, TenantId};
 
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SavePointId([u8; 16]);
 impl SavePointId {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, SaveError> {
@@ -26,7 +26,7 @@ impl SavePointId {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BranchId([u8; 16]);
 impl BranchId {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, SaveError> {
@@ -41,7 +41,7 @@ impl BranchId {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SaveError {
     InvalidId,
     OperationConflict,
@@ -52,7 +52,7 @@ pub enum SaveError {
     Unavailable,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckpointEnvelope {
     pub bytes: Vec<u8>,
     pub codec_version: u32,
@@ -60,7 +60,7 @@ pub struct CheckpointEnvelope {
     pub content_version: u32,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SaveLinkKind {
     FinanceAdmission,
     PaidGeneration,
@@ -74,13 +74,13 @@ impl SaveLinkKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SaveLink {
     pub kind: SaveLinkKind,
     pub linked_id: [u8; 16],
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavePoint {
     pub save_point_id: SavePointId,
     pub tenant_id: TenantId,
@@ -91,7 +91,7 @@ pub struct SavePoint {
     pub links: Vec<SaveLink>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreateSavePoint {
     pub save_point_id: SavePointId,
     pub tenant_id: TenantId,
@@ -107,7 +107,7 @@ pub struct CreateSavePoint {
     pub result_bytes: Vec<u8>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredResult {
     pub save_point_id: SavePointId,
     pub result_bytes: Vec<u8>,
@@ -115,7 +115,7 @@ pub struct StoredResult {
     pub committed_now: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OwnerFence {
     pub recovery_epoch: u64,
     pub claim_seq: u64,
@@ -147,7 +147,7 @@ pub trait SaveClock {
     fn now_seconds(&self) -> u64;
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct ManualClock {
     pub now_seconds: u64,
 }
@@ -162,7 +162,7 @@ impl SaveClock for ManualClock {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BranchRequest {
     pub tenant_id: TenantId,
     pub campaign_id: CampaignId,
@@ -359,13 +359,13 @@ impl FenceClaimer for MemoryFenceClaimer {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResumeGrant {
     pub fence: OwnerFence,
     pub save_point: SavePoint,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResumeRequest {
     pub tenant_id: TenantId,
     pub campaign_id: CampaignId,

@@ -1,9 +1,10 @@
 //! Actual selected decision and claimed no-dispatch inspection prerequisites for terminal tests.
-use super::*;
+
 use df_imagery::execution::*;
 use df_imagery::publication::{FinalDecisionRef, FinalOutputSelection};
 use df_imagery::runtime::{PublicationContext, PublicationDecisionEvidence, PublicationEvidence};
 
+use super::*;
 pub(super) struct InspectionCase {
     pub selected: FinalOutputSelection,
     pub job: df_imagery::ImageJob,
@@ -93,7 +94,7 @@ pub(super) struct FailedSupplier {
     pub command: TerminalCommand,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum SupplierFailure {
     NoOutput,
     UnknownBilling,
@@ -113,8 +114,37 @@ pub(super) async fn fail_supplier(
         dispatch: original.dispatch,
     };
     let tx = client.transaction().await.unwrap();
-    tx.batch_execute("DELETE FROM imagery.image_dispatch_checkpoint; UPDATE imagery.image_dispatch_attempt SET dispatch_state='sent',usage_revision=0").await.unwrap();
-    tx.execute("INSERT INTO imagery.image_dispatch_usage(dispatch_id,owner_scope,job_id,stage_id,revision,provider,model,cause,detail,maxima,evidence,units,usable,observed_at_ms,raw_output) VALUES($1,$2,$3,$4,1,'fixture','fixture','image','generation','[{\"category\":\"output\",\"quantity\":1}]',$5,'[]',false,$6,$7)",&[&scope.dispatch.as_bytes().as_slice(),&owner_scope_bytes(&scope.owner),&scope.job.as_bytes().as_slice(),&scope.stage.as_bytes().as_slice(),&if outcome==SupplierFailure::UnknownBilling {"unknown"} else {"reported"},&(NOW+1),&b"supplier returned no image".as_slice()]).await.unwrap();
+    tx.batch_execute(concat!(
+        "DELETE FROM imagery.image_dispatch_checkpoint; UPDATE ",
+        "imagery.image_dispatch_attempt SET dispatch_state='sent',",
+        "usage_revision=0",
+    ))
+    .await
+    .unwrap();
+    tx.execute(
+        concat!(
+            "INSERT INTO imagery.image_dispatch_usage(dispatch_id,owner_scope,",
+            "job_id,stage_id,revision,provider,model,cause,detail,maxima,",
+            "evidence,units,usable,observed_at_ms,raw_output) VALUES($1,$2,$3,",
+            "$4,1,'fixture','fixture','image','generation',",
+            "'[{\"category\":\"output\",\"quantity\":1}]',$5,'[]',false,$6,$7)",
+        ),
+        &[
+            &scope.dispatch.as_bytes().as_slice(),
+            &owner_scope_bytes(&scope.owner),
+            &scope.job.as_bytes().as_slice(),
+            &scope.stage.as_bytes().as_slice(),
+            &if outcome == SupplierFailure::UnknownBilling {
+                "unknown"
+            } else {
+                "reported"
+            },
+            &(NOW + 1),
+            &b"supplier returned no image".as_slice(),
+        ],
+    )
+    .await
+    .unwrap();
     let claim = StageClaim {
         scope: StageScope {
             owner: scope.owner.clone(),
@@ -199,10 +229,40 @@ pub(super) async fn claim_inspection(
         generation: 1,
     };
     let tx = client.transaction().await.unwrap();
-    tx.execute("INSERT INTO imagery.image_execution_stage(job_id,stage_id,owner_scope,stage_kind,stage_state,claim_token,claim_generation,lease_until_ms,input_revision,input_digest,config_revision,config_digest,capacity_scope,capacity_reserved,local_accounting,parent_stage_id,parent_dispatch,created_at_ms,updated_at_ms) SELECT job_id,$1,owner_scope,'inspection','admitted',$2,1,$3,1,$4,config_revision,config_digest,capacity_scope,true,true,stage_id,$5,$6,$6 FROM imagery.image_execution_stage WHERE job_id=$7 AND stage_id=$8", &[
-        &claim.scope.stage.as_bytes().as_slice(),&claim.token.as_bytes().as_slice(),&(NOW+1000),&candidate.descriptor.sha256.as_slice(),&candidate.scope.dispatch.as_bytes().as_slice(),&(NOW+3),&context.job.job.as_bytes().as_slice(),&candidate.scope.stage.as_bytes().as_slice(),
-    ]).await.unwrap();
-    tx.execute("UPDATE imagery.image_execution_capacity SET in_flight=in_flight+1 WHERE capacity_scope='test'",&[]).await.unwrap();
+    tx.execute(
+        concat!(
+            "INSERT INTO imagery.image_execution_stage(job_id,stage_id,",
+            "owner_scope,stage_kind,stage_state,claim_token,claim_generation,",
+            "lease_until_ms,input_revision,input_digest,config_revision,",
+            "config_digest,capacity_scope,capacity_reserved,local_accounting,",
+            "parent_stage_id,parent_dispatch,created_at_ms,updated_at_ms) ",
+            "SELECT job_id,$1,owner_scope,'inspection','admitted',$2,1,$3,1,$4,",
+            "config_revision,config_digest,capacity_scope,true,true,stage_id,",
+            "$5,$6,$6 FROM imagery.image_execution_stage WHERE job_id=$7 AND ",
+            "stage_id=$8",
+        ),
+        &[
+            &claim.scope.stage.as_bytes().as_slice(),
+            &claim.token.as_bytes().as_slice(),
+            &(NOW + 1000),
+            &candidate.descriptor.sha256.as_slice(),
+            &candidate.scope.dispatch.as_bytes().as_slice(),
+            &(NOW + 3),
+            &context.job.job.as_bytes().as_slice(),
+            &candidate.scope.stage.as_bytes().as_slice(),
+        ],
+    )
+    .await
+    .unwrap();
+    tx.execute(
+        concat!(
+            "UPDATE imagery.image_execution_capacity SET in_flight=in_flight+1 ",
+            "WHERE capacity_scope='test'",
+        ),
+        &[],
+    )
+    .await
+    .unwrap();
     tx.execute(
         "UPDATE imagery.image_job SET revision=revision+1,updated_at_ms=$1 WHERE job_id=$2",
         &[&(NOW + 3), &context.job.job.as_bytes().as_slice()],

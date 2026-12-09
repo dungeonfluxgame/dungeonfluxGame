@@ -2,7 +2,12 @@ use super::*;
 
 #[test]
 fn scan_barriers_refuse_steps_reach_and_line_of_effect_in_both_directions() {
-    let bytes = br#"{"schema":2,"grid":{"cols":4,"rows":4,"blocked":[],"blocked_steps":[[[1,1],[2,1]]]},"layouts":[{"id":"scan","obstacles":[],"difficult":[],"spawns":{"heroes":[[0,0]],"enemies":[[0,3]]}}]}"#;
+    let bytes = concat!(
+        r#"{"schema":2,"grid":{"cols":4,"rows":4,"blocked":[],"#,
+        r#""blocked_steps":[[[1,1],[2,1]]]},"layouts":[{"id":"scan","#,
+        r#""obstacles":[],"difficult":[],"spawns":{"heroes":[[0,0]],"enemies":[[0,3]]}}]}"#,
+    )
+    .as_bytes();
     let map = BattleMap::from_json(bytes, "scan").unwrap();
     assert!(!map.step_clear(Cell(1, 1), Cell(2, 1)));
     assert!(!map.step_clear(Cell(2, 1), Cell(1, 1)));
@@ -24,9 +29,11 @@ fn scan_barriers_refuse_steps_reach_and_line_of_effect_in_both_directions() {
     );
 }
 fn scan(steps: &str) -> BattleMap {
-    let bytes = format!(
-        r#"{{"schema":2,"grid":{{"cols":6,"rows":6,"blocked":[],"blocked_steps":{steps}}},"layouts":[{{"id":"scan","obstacles":[],"difficult":[],"spawns":{{"heroes":[[0,0]],"enemies":[[5,5]]}}}}]}}"#
-    );
+    let bytes = format!(concat!(
+        r#"{{"schema":2,"grid":{{"cols":6,"rows":6,"blocked":[],"#,
+        r#""blocked_steps":{steps}}},"layouts":[{{"id":"scan","obstacles":[],"#,
+        r#""difficult":[],"spawns":{{"heroes":[[0,0]],"enemies":[[5,5]]}}}}]}}"#,
+    ));
     BattleMap::from_json(bytes.as_bytes(), "scan").unwrap()
 }
 

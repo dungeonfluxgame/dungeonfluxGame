@@ -1,11 +1,4 @@
 //! Fixture-only bounded in-memory span export; never durable telemetry storage.
-use crate::limits::MAXIMUM_FIXTURE_SPANS;
-use opentelemetry::global;
-use opentelemetry::trace::TracerProvider;
-use opentelemetry_sdk::{
-    error::{OTelSdkError, OTelSdkResult},
-    trace::{SdkTracerProvider, SpanData, SpanExporter},
-};
 use std::{
     collections::VecDeque,
     sync::{
@@ -13,7 +6,16 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
-#[derive(Clone, Debug, Default)]
+
+use opentelemetry::global;
+use opentelemetry::trace::TracerProvider;
+use opentelemetry_sdk::{
+    error::{OTelSdkError, OTelSdkResult},
+    trace::{SdkTracerProvider, SpanData, SpanExporter},
+};
+
+use crate::limits::MAXIMUM_FIXTURE_SPANS;
+#[derive(Debug, Clone, Default)]
 struct BoundedExporter {
     spans: Arc<Mutex<VecDeque<SpanData>>>,
     dropped: Arc<AtomicUsize>,

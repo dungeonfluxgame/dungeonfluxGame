@@ -1,6 +1,6 @@
-use df_battlefield::wire::GridSource;
-
 use std::sync::Arc;
+
+use df_battlefield::wire::GridSource;
 
 use crate::floor::{FloorError, FloorGrid, GridFit};
 use crate::limits::SQUARE_M;
@@ -328,23 +328,23 @@ fn the_church_battlefield_is_its_ruin_draped_over_the_ground() {
     let grid = FloorGrid::from_voxels(&json, &bin, &fit).expect("the church's floor");
     let (cols, rows) = grid.dimensions();
     assert!(
-        (12..=24).contains(&cols) && (12..=24).contains(&rows),
+        (8..=24).contains(&cols) && (8..=24).contains(&rows),
         "{cols} x {rows}"
     );
-    // The ruin's sunken floor between its walls (world x -14 to 14 m, z 2 to 33 m), not the
-    // meadow round it, which lies 2 to 3 m higher.
+    // The ruin's walled rooms round the tree (world x -2 to 13 m, z 0 to 16 m), where the scan
+    // is sharpest, not the soft sunken floor south of them nor the meadow round them.
     let origin = grid.view().origin_m;
     let centre = [
         origin[0] + f32::from(cols) * SQUARE_M * 0.5,
         origin[2] + f32::from(rows) * SQUARE_M * 0.5,
     ];
     assert!(
-        (-14.0..14.0).contains(&centre[0]) && (2.0..33.0).contains(&centre[1]),
+        (-2.0..13.0).contains(&centre[0]) && (0.0..16.0).contains(&centre[1]),
         "on the ruin: {centre:?}"
     );
     let (lowest, highest) = grid.height_range().expect("floors");
     assert!(highest - lowest < 2.5, "{lowest} to {highest}");
-    assert!(grid.open_count() >= 100, "{} open", grid.open_count());
+    assert!(grid.open_count() >= 60, "{} open", grid.open_count());
     assert!(
         grid.level_count() >= 2,
         "rubble and steps make more than one level"
@@ -355,4 +355,197 @@ fn the_church_battlefield_is_its_ruin_draped_over_the_ground() {
         uneven * 20 >= grid.open_count() * 16,
         "a twentieth of the drape points lie 10 cm or more off their floor: {uneven}"
     );
+}
+
+#[test]
+fn the_rise_that_joins_squares_is_the_rules_highest_climb() {
+    let movement = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/battle/data/movement.lua"),
+    )
+    .expect("the movement data");
+    let climb_max_m: f32 = movement
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("climb_max_m = "))
+        .and_then(|rest| rest.split(',').next())
+        .and_then(|number| number.trim().parse().ok())
+        .expect("data/movement.lua names climb_max_m");
+    assert_eq!(
+        crate::limits::LINKED_RISE_M,
+        climb_max_m,
+        "the battlefield's extent joins the squares a creature climbs between"
+    );
+}
+
+/// A level's opaque splats (at least a quarter opaque) in world space, as their centre and their
+/// largest axis in metres: the finest level of detail of a streamed level. World space is the
+/// scan turned half a turn about Z (the catalog's `rotate_z_180`, true for every level here).
+fn level_splats(level: &std::path::Path) -> Vec<([f32; 3], f32)> {
+    let bundles: Vec<std::path::PathBuf> = if level.join("meta.json").exists() {
+        vec![level.to_path_buf()]
+    } else {
+        std::fs::read_dir(level)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("0_"))
+            .map(|entry| entry.path())
+            .collect()
+    };
+    let mut splats = Vec::new();
+    for folder in bundles {
+        let bundle = countersplat_assets::sog::load_dir(&folder).expect("the level's splats");
+        let (scales, sh0) = (
+            &bundle.textures["scales"].rgba,
+            &bundle.textures["sh0"].rgba,
+        );
+        let codebook = &bundle.meta.scales_codebook;
+        for (index, centre) in countersplat_assets::sog::centres(&bundle)
+            .into_iter()
+            .enumerate()
+        {
+            if sh0[index * 4 + 3] < 64 {
+                continue;
+            }
+            let largest = (0..3)
+                .map(|axis| codebook[usize::from(scales[index * 4 + axis])].exp())
+                .fold(0.0_f32, f32::max);
+            splats.push(([-centre[0], -centre[1], centre[2]], largest));
+        }
+    }
+    splats
+}
+
+/// A splat is small, so its square reads sharp, when its largest axis is under this, in metres.
+const SHARP_SPLAT_M: f32 = 0.03;
+
+/// The sharpness of each open square of `grid`: its small opaque splats (`SHARP_SPLAT_M`) per
+/// square metre from 0.5 m under its floor to 3 m over it, where the camera looks.
+fn square_sharpness(grid: &FloorGrid, splats: &[([f32; 3], f32)]) -> Vec<((u16, u16), f32)> {
+    let view = grid.view();
+    let (cols, rows) = grid.dimensions();
+    let mut counts = vec![0_u32; usize::from(cols) * usize::from(rows)];
+    for (centre, largest) in splats {
+        if *largest >= SHARP_SPLAT_M {
+            continue;
+        }
+        let col = ((centre[0] - view.origin_m[0]) / SQUARE_M).floor();
+        let row = ((centre[2] - view.origin_m[2]) / SQUARE_M).floor();
+        if !(0.0..f32::from(cols)).contains(&col) || !(0.0..f32::from(rows)).contains(&row) {
+            continue;
+        }
+        let (col, row) = (col as u16, row as u16);
+        let Some(floor) = grid.floor_height(col, row) else {
+            continue;
+        };
+        if (floor - 0.5..floor + 3.0).contains(&centre[1]) {
+            counts[usize::from(row) * usize::from(cols) + usize::from(col)] += 1;
+        }
+    }
+    grid.open_squares()
+        .into_iter()
+        .map(|(col, row)| {
+            let count = counts[usize::from(row) * usize::from(cols) + usize::from(col)];
+            ((col, row), count as f32 / (SQUARE_M * SQUARE_M))
+        })
+        .collect()
+}
+
+/// The clear height in metres over the floor at world column (`x`, `z`) of `octree`: from the
+/// top of the highest solid run ending at or under `floor_under_m` to the next solid above it.
+fn clear_height_m(
+    octree: &countersplat_assets::svo::Octree,
+    [x, z]: [f32; 2],
+    floor_under_m: f32,
+) -> Option<f32> {
+    let meta = &octree.meta;
+    let cell_m = meta.resolution;
+    let cell = |value: f32, axis: usize| ((value - meta.grid_min[axis]) / cell_m).floor() as i32;
+    let (column, row) = (cell(x, 0), cell(z, 2));
+    let top = countersplat_assets::svo::grid_cells(meta)[1] as i32;
+    let height = |y: i32| meta.grid_min[1] + y as f32 * cell_m;
+    let solid = |y: i32| octree.is_solid([column, y, row]);
+    let floor = (0..top)
+        .filter(|&y| solid(y) && !solid(y + 1) && height(y + 1) <= floor_under_m)
+        .map(|y| height(y + 1))
+        .reduce(f32::max)?;
+    let lintel = (cell(floor, 1)..top).find(|&y| solid(y) && height(y) > floor + 0.3)?;
+    Some(height(lintel) - floor)
+}
+
+/// The scans are metric: a doorway measured in each level's collision voxels is a door's
+/// height (planning/battle-models.md, "Scale"). The church ruin and the ghost town keep no
+/// standing doorway in their scans. Skipped without the levels folder.
+#[test]
+fn every_scanned_doorway_is_a_door_s_height() {
+    let Some(levels) = std::env::var_os("DF_BATTLE_LEVELS_DIR") else {
+        eprintln!("skipped: DF_BATTLE_LEVELS_DIR is not set");
+        return;
+    };
+    for (level, at, floor_under_m, door) in [
+        // The barn's partition door, its header over the floor.
+        ("58d333ae", [0.2, -1.0], 0.3, 1.9..=2.4),
+        // A door between two rooms of El Romeral.
+        ("b0ff3cb9", [11.7, 0.0], 0.3, 1.9..=2.4),
+        // The office lobby's entrance, a commercial door a little taller.
+        ("942c5f7e", [-13.05, 13.2], 4.0, 2.3..=2.8),
+    ] {
+        let folder = std::path::Path::new(&levels).join(level);
+        let Ok(octree) = countersplat_assets::svo::Octree::load(&folder) else {
+            eprintln!("skipped: the levels folder has no voxels for {level}");
+            continue;
+        };
+        let clear = clear_height_m(&octree, at, floor_under_m).expect("a floor and a lintel");
+        assert!(door.contains(&clear), "{level} at {at:?}: {clear} m clear");
+    }
+}
+
+/// A square reads sharp with at least this many small opaque splats a square metre (the soft
+/// edge of a scan has tens; its well-covered middle has thousands).
+const SHARP_SQUARE_PER_M2: f32 = 200.0;
+/// A battlefield stands where its scan is sharp when this share of its open squares, in
+/// percent, are.
+const SHARP_FIELD_PERCENT: usize = 90;
+
+/// Every level's battlefield, as its scene manifest fits it, stands where its scan is sharp, so
+/// the fight is not filmed among smeared splats. Skipped without the levels folder.
+#[test]
+fn every_level_s_battlefield_stands_where_its_scan_is_sharp() {
+    let Some(levels) = std::env::var_os("DF_BATTLE_LEVELS_DIR") else {
+        eprintln!("skipped: DF_BATTLE_LEVELS_DIR is not set");
+        return;
+    };
+    let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/battle");
+    let mut folders: Vec<std::path::PathBuf> = std::fs::read_dir(&levels)
+        .expect("the levels folder")
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|folder| folder.join("scene.voxel.json").is_file())
+        .collect();
+    folders.sort();
+    for folder in folders {
+        let level = folder
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let (fit, problems) = grid_fit_for(&assets, &level);
+        assert!(problems.is_empty(), "{problems:?}");
+        let (Ok(json), Ok(bin)) = (
+            std::fs::read(folder.join("scene.voxel.json")),
+            std::fs::read(folder.join("scene.voxel.bin")),
+        ) else {
+            continue;
+        };
+        let grid = FloorGrid::from_voxels(&json, &bin, &fit).expect("the level's floor");
+        let squares = square_sharpness(&grid, &level_splats(&folder));
+        let sharp = squares
+            .iter()
+            .filter(|(_, score)| *score >= SHARP_SQUARE_PER_M2)
+            .count();
+        assert!(
+            sharp * 100 >= squares.len() * SHARP_FIELD_PERCENT,
+            "{level}: {sharp} of {} open squares are sharp",
+            squares.len()
+        );
+    }
 }

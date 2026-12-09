@@ -19,6 +19,8 @@ use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, State};
 use axum::response::Response;
 use axum::routing::{get, post};
+use tokio::time::Instant;
+
 use df_content::persona::emotion_generation::{
     TEMPERAMENT_INSTRUCTION, TEMPERAMENT_OUTPUT_NAME, read_temperament, temperament_facts,
     temperament_schema,
@@ -27,7 +29,6 @@ use df_content::persona::{
     EmotionConfig, Persona, PersonaEdit, PersonaState, Temperament, set_emotion, set_known_name,
     set_rapport,
 };
-use tokio::time::Instant;
 
 use super::emotions::{EmotionError, emotions_path, load_emotions, read_emotions};
 use super::generate::{load_persona, operation_key, persona_route, text_request};

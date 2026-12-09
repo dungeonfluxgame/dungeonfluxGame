@@ -52,7 +52,7 @@ wire_identity!(
 );
 
 /// The portal placement row's identity. Opaque and nonzero; it grants nothing.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PlacementId([u8; 16]);
 
 impl PlacementId {
@@ -82,7 +82,7 @@ impl WireIdentity for PlacementId {
 }
 
 /// An identity as it appears on the wire: 32 lowercase hexadecimal digits.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WireId<T>(
     /// The identity.
     pub T,

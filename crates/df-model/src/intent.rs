@@ -1,6 +1,8 @@
 //! Ephemeral dialogue input identities and dispositions; these are not commit receipts.
-use crate::checkpoint::{Basis, CheckpointPins};
+
 use df_types::{MemberId, OperationId};
+
+use crate::checkpoint::{Basis, CheckpointPins};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum IntentDisposition {

@@ -65,11 +65,11 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::response::Response;
 use axum::routing::{get, post};
-use df_playground::controls::PlateFrame;
-pub use df_playground::controls::{FrameMoment, FrameReason};
-use df_playground::media::is_plain_file_name;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+
+use df_playground::controls::PlateFrame;
+use df_playground::media::is_plain_file_name;
 
 use super::converse::Speaker;
 use super::generate::{load_persona, text_request};
@@ -80,6 +80,8 @@ use crate::io_cause::IoCause;
 use crate::state::AppState;
 use crate::text::TextRuntime;
 use crate::world::{InventoryItem, PlaceItem};
+
+pub use df_playground::controls::{FrameMoment, FrameReason};
 
 /// The address of the route (POST a [`FrameRequest`]). A dev tool; it asks the text service.
 pub(super) const PERSONA_FRAME: &str = "/dev/persona/frame";

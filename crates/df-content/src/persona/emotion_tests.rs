@@ -195,7 +195,11 @@ fn grief_lingers_while_surprise_passes_and_a_volatile_character_cools_faster() {
     assert_eq!(ordinary.level("sadness"), 38, "40 - ceil(40 * 5%)");
     assert_eq!(ordinary.level("surprise"), 16, "40 - ceil(40 * 60%)");
     let volatile = at(40);
-    assert_eq!(volatile.level("sadness"), 36, "twice the ordinary rate: 40 - ceil(40 * 10%)");
+    assert_eq!(
+        volatile.level("sadness"),
+        36,
+        "twice the ordinary rate: 40 - ceil(40 * 10%)"
+    );
 }
 
 #[test]
@@ -214,7 +218,11 @@ fn an_emotion_still_being_provoked_does_not_fade_that_turn() {
     });
     let provoked = appraise(vec![delta("irritation", 10)]);
     let after = apply_appraisal(&config, &temperament, &state, &provoked).0;
-    assert_eq!(after.level("irritation"), 60, "50 + 10, with no fade while provoked");
+    assert_eq!(
+        after.level("irritation"),
+        60,
+        "50 + 10, with no fade while provoked"
+    );
     assert_eq!(after.level("joy"), 40, "an emotion not pushed still fades");
 }
 
@@ -237,7 +245,11 @@ fn feelings_fade_toward_the_baseline_a_share_each_turn_and_always_arrive() {
     let nothing = Appraisal::default();
     let after = apply_appraisal(&config, &temperament, &state, &nothing).0;
     assert_eq!(after.level("joy"), 64);
-    assert_eq!(after.level("trust"), 14, "10 + ceil(40 * 10%): trust fades at its own rate");
+    assert_eq!(
+        after.level("trust"),
+        14,
+        "10 + ceil(40 * 10%): trust fades at its own rate"
+    );
     assert_eq!(after.turn, 1);
     let mut settling = after;
     for _ in 0..60 {
@@ -286,7 +298,11 @@ fn a_rise_lands_whole_up_to_half_way_and_with_less_force_above_it() {
     let mut high = at_rest();
     assert!(set_emotion(&config, &calm(), &mut high, "joy", 80));
     let (high, _) = apply_appraisal(&config, &calm(), &high, &push);
-    assert_eq!(high.level("joy"), 88, "80 + 20 * 20 / 50: the room left above it");
+    assert_eq!(
+        high.level("joy"),
+        88,
+        "80 + 20 * 20 / 50: the room left above it"
+    );
     let fall = Appraisal {
         emotions: vec![EmotionDelta {
             emotion: "joy".to_owned(),

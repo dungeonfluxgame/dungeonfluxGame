@@ -1,15 +1,20 @@
+use std::{cell::Cell, rc::Rc};
+
 use df_auth::membership::{
     MembershipAuthority, MembershipError, MembershipRecord, MembershipRequest, authorize_membership,
 };
-use df_auth::permissions::*;
+use df_auth::permissions::{
+    AccessBasis, CurrentAccess, CurrentExport, CurrentOperator, ExportGrant, ExportItem,
+    ExportRequest, OperatorGrant, OperatorPermission, OperatorRequest, PermissionAuthority,
+    PermissionError, PermissionRefusal, PermissionScope, invoke_operator, publish_export,
+};
 use df_auth::rotation::CredentialFence;
 use df_types::SessionId;
-use std::{cell::Cell, rc::Rc};
 
 type Scope = PermissionScope<u64, u64>;
 type RefusalCase = (fn(&mut Authority), PermissionRefusal);
 
-#[derive(Eq, PartialEq)]
+#[derive(PartialEq, Eq)]
 enum CampaignRole {
     Host,
 }
@@ -61,7 +66,7 @@ fn scope() -> Scope {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SourceError {
     Offline,
 }
@@ -591,8 +596,7 @@ fn every_export_scope_selection_consent_rights_version_and_access_refusal_emits_
 }
 
 #[test]
-fn revocation_after_preparation_and_between_chunks_fences_future_bytes_without_recalling_prior_bytes()
- {
+fn revocation_after_prep_and_between_chunks_fences_future_bytes_without_recalling_prior() {
     let scope = scope();
     let request = export(&scope);
     let mut owner = Authority::default();

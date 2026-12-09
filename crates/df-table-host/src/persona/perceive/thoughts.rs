@@ -8,9 +8,10 @@
 //! Keeping a thought never stops a perception: a memory that cannot be put is one `PERSONA
 //! thought_unkept who=.. error=<key>` line and the answer goes out without a memory id.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use df_playground::seat::wire::SeatThought;
 use df_table::ports::Clock;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::request::{Perceived, Thought};
 use crate::observe::WallClock;

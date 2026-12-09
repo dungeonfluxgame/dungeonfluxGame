@@ -1,5 +1,7 @@
 //! Bounded metadata-only journal snapshot. No supplier bytes, prompts, pricing or money reads.
 
+use tokio_postgres::{Row, Transaction};
+
 use df_imagery::cost::{ImageCostProjection, UsageEvidence, UsageRevision, pinned_call_id};
 use df_imagery::execution::{
     DispatchId, DispatchMode, ExecutionScope, ExecutionStageId, FinanceTuple, StageKind,
@@ -10,7 +12,6 @@ use df_imagery::runtime::usage_projection::{
     UsageProjectionInput, UsageProjectionLimits, project_book_usage, project_usage,
 };
 use df_imagery::{ImageJobId, ImageOwner, JournalError, owner_scope_bytes};
-use tokio_postgres::{Row, Transaction};
 
 /// Owned snapshot; the caller releases the database transaction/connection before Book awaits.
 pub struct UsageProjectionRows {
@@ -30,7 +31,8 @@ impl std::fmt::Debug for UsageProjectionRows {
 }
 
 const ATTEMPTS: &str = concat!(
-    "SELECT d.stage_id,d.dispatch_id,d.book_call_id,s.stage_kind,d.local_accounting,d.finance_attempt,d.finance_operation,d.finance_effect ",
+    "SELECT d.stage_id,d.dispatch_id,d.book_call_id,s.stage_kind,d.local_accounting,",
+    "d.finance_attempt,d.finance_operation,d.finance_effect ",
     "FROM imagery.image_dispatch_attempt d JOIN imagery.image_execution_stage s ",
     "ON s.job_id=d.job_id AND s.stage_id=d.stage_id AND s.owner_scope=j.owner_scope ",
     "WHERE d.job_id=j.job_id ORDER BY d.stage_id,d.dispatch_id LIMIT $3"
@@ -46,7 +48,9 @@ const METADATA_VALID: &str = concat!(
 fn query() -> String {
     format!(
         concat!(
-            "SELECT j.revision AS job_revision,a.stage_id,a.dispatch_id,a.book_call_id,a.stage_kind,a.local_accounting,a.finance_attempt,a.finance_operation,a.finance_effect, ",
+            "SELECT j.revision AS job_revision,a.stage_id,a.dispatch_id,a.book_call_id,",
+            "a.stage_kind,a.local_accounting,a.finance_attempt,a.finance_operation,",
+            "a.finance_effect, ",
             "u.revision AS usage_revision,CASE WHEN {valid} THEN u.provider END AS provider, ",
             "CASE WHEN {valid} THEN u.model END AS model, ",
             "CASE WHEN {valid} THEN u.cause END AS cause, ",
@@ -55,9 +59,12 @@ fn query() -> String {
             "CASE WHEN {valid} THEN u.maxima::text END AS maxima_text, ",
             "CASE WHEN {valid} THEN u.units::text END AS units_text ",
             "FROM imagery.image_job j LEFT JOIN LATERAL ({attempts}) a ON true ",
-            "LEFT JOIN LATERAL (SELECT revision,provider,model,cause,detail,maxima,evidence,units,usable,observed_at_ms ",
-            "FROM imagery.image_dispatch_usage WHERE owner_scope=j.owner_scope AND job_id=j.job_id ",
-            "AND stage_id=a.stage_id AND dispatch_id=a.dispatch_id ORDER BY revision DESC LIMIT 1) u ON true ",
+            "LEFT JOIN LATERAL (SELECT revision,provider,model,cause,detail,maxima,evidence,",
+            "units,usable,observed_at_ms ",
+            "FROM imagery.image_dispatch_usage ",
+            "WHERE owner_scope=j.owner_scope AND job_id=j.job_id ",
+            "AND stage_id=a.stage_id AND dispatch_id=a.dispatch_id ",
+            "ORDER BY revision DESC LIMIT 1) u ON true ",
             "WHERE j.job_id=$1 AND j.owner_scope=$2 ORDER BY a.stage_id,a.dispatch_id"
         ),
         valid = METADATA_VALID,

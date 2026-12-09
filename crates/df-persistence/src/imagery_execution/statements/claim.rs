@@ -4,10 +4,11 @@
 //! the pending reserve to active concurrency on first claim. Lock order:
 //! job first; gate verification stays locked through commit.
 
+use tokio_postgres::Transaction;
+
 use df_imagery::execution::{
     ClaimCommand, ExecutionError, QueuedStage, ReleaseCommand, StageView, claim_owns, lease_is_live,
 };
-use tokio_postgres::Transaction;
 
 use super::common::{
     attached_interest_count, bump_job_revision, bytes16, check_owner, invalid, locked_job, map_db,
@@ -32,12 +33,15 @@ pub(crate) async fn claim_stage_in(
         locked_job(tx, &command.owner, &command.job).await?;
     let row = tx
         .query_opt(
-            "SELECT job_id, stage_id, owner_scope, stage_kind, stage_state, \
-             claim_token, claim_generation, claim_config_revision, claim_lease_ms, lease_until_ms, queued_not_before_ms, retry_dispatch_id, input_revision, input_digest, \
-             config_revision, config_digest, capacity_scope, capacity_reserved, \
-             local_accounting \
-             FROM imagery.image_execution_stage \
-             WHERE job_id = $1 AND stage_id = $2 FOR UPDATE",
+            concat!(
+                "SELECT job_id, stage_id, owner_scope, stage_kind, stage_state, ",
+                "claim_token, claim_generation, claim_config_revision, ",
+                "claim_lease_ms, lease_until_ms, queued_not_before_ms, ",
+                "retry_dispatch_id, input_revision, input_digest, config_revision, ",
+                "config_digest, capacity_scope, capacity_reserved, ",
+                "local_accounting FROM imagery.image_execution_stage WHERE job_id ",
+                "= $1 AND stage_id = $2 FOR UPDATE",
+            ),
             &[
                 &command.job.as_bytes().as_slice(),
                 &command.stage.as_bytes().as_slice(),
@@ -92,17 +96,47 @@ pub(crate) async fn claim_stage_in(
     if lease_is_live(stored_lease, command.now_ms) {
         return Err(ExecutionError::LostClaim);
     }
-    let recovering = tx.query_opt(
-        "SELECT 1 FROM imagery.image_dispatch_recovery r \
-         JOIN imagery.image_stage_cursor c ON c.current_dispatch=r.dispatch_id \
-         WHERE c.job_id=$1 AND c.stage_id=$2 AND r.recovery_state='claimed' AND r.lease_until_ms>$3",
-        &[&command.job.as_bytes().as_slice(),&command.stage.as_bytes().as_slice(),&command.now_ms],
-    ).await.map_err(map_db)?.is_some();
+    let recovering = tx
+        .query_opt(
+            concat!(
+                "SELECT 1 FROM imagery.image_dispatch_recovery r JOIN ",
+                "imagery.image_stage_cursor c ON c.current_dispatch=r.dispatch_id ",
+                "WHERE c.job_id=$1 AND c.stage_id=$2 AND ",
+                "r.recovery_state='claimed' AND r.lease_until_ms>$3",
+            ),
+            &[
+                &command.job.as_bytes().as_slice(),
+                &command.stage.as_bytes().as_slice(),
+                &command.now_ms,
+            ],
+        )
+        .await
+        .map_err(map_db)?
+        .is_some();
     if recovering {
         return Err(ExecutionError::LostClaim);
     }
     let retry: Option<Vec<u8>> = row.get("retry_dispatch_id");
-    if retry.is_none() && tx.query_opt("SELECT 1 FROM imagery.image_stage_cursor c JOIN imagery.image_dispatch_attempt d ON d.dispatch_id=c.current_dispatch WHERE c.job_id=$1 AND c.stage_id=$2 AND d.dispatch_state='declined'",&[&command.job.as_bytes().as_slice(),&command.stage.as_bytes().as_slice()]).await.map_err(map_db)?.is_some(){return Err(ExecutionError::Superseded)}
+    if retry.is_none()
+        && tx
+            .query_opt(
+                concat!(
+                    "SELECT 1 FROM imagery.image_stage_cursor c JOIN ",
+                    "imagery.image_dispatch_attempt d ON ",
+                    "d.dispatch_id=c.current_dispatch WHERE c.job_id=$1 AND ",
+                    "c.stage_id=$2 AND d.dispatch_state='declined'",
+                ),
+                &[
+                    &command.job.as_bytes().as_slice(),
+                    &command.stage.as_bytes().as_slice(),
+                ],
+            )
+            .await
+            .map_err(map_db)?
+            .is_some()
+    {
+        return Err(ExecutionError::Superseded);
+    }
     if let Some(retry) = &retry {
         super::decline::require_retry_in(
             tx,
@@ -121,8 +155,10 @@ pub(crate) async fn claim_stage_in(
     if !reserved {
         let prior_dispatches: i64 = tx
             .query_one(
-                "SELECT COUNT(*) FROM imagery.image_dispatch_attempt \
-                 WHERE job_id = $1 AND stage_id = $2",
+                concat!(
+                    "SELECT COUNT(*) FROM imagery.image_dispatch_attempt WHERE job_id ",
+                    "= $1 AND stage_id = $2",
+                ),
                 &[
                     &command.job.as_bytes().as_slice(),
                     &command.stage.as_bytes().as_slice(),
@@ -139,9 +175,13 @@ pub(crate) async fn claim_stage_in(
     }
     let next_generation = invalid(i64::try_from(stored_generation.saturating_add(1)))?;
     tx.execute(
-        "UPDATE imagery.image_execution_stage SET claim_token = $3, claim_generation = $4, \
-         lease_until_ms = $5, stage_state = 'admitted', capacity_reserved = true, queued_notice=NULL, \
-         updated_at_ms = $6, claim_config_revision = $7, claim_lease_ms = $8 WHERE job_id = $1 AND stage_id = $2",
+        concat!(
+            "UPDATE imagery.image_execution_stage SET claim_token = $3, ",
+            "claim_generation = $4, lease_until_ms = $5, stage_state = ",
+            "'admitted', capacity_reserved = true, queued_notice=NULL, ",
+            "updated_at_ms = $6, claim_config_revision = $7, claim_lease_ms = ",
+            "$8 WHERE job_id = $1 AND stage_id = $2",
+        ),
         &[
             &command.job.as_bytes().as_slice(),
             &command.stage.as_bytes().as_slice(),
@@ -159,10 +199,13 @@ pub(crate) async fn claim_stage_in(
     let revision = bump_job_revision(tx, &command.job, command.now_ms).await?;
     let row = tx
         .query_one(
-            "SELECT job_id, stage_id, owner_scope, stage_kind, stage_state, \
-             claim_generation, lease_until_ms, input_revision, input_digest, \
-             config_revision, config_digest, capacity_scope, local_accounting \
-             FROM imagery.image_execution_stage WHERE job_id = $1 AND stage_id = $2",
+            concat!(
+                "SELECT job_id, stage_id, owner_scope, stage_kind, stage_state, ",
+                "claim_generation, lease_until_ms, input_revision, input_digest, ",
+                "config_revision, config_digest, capacity_scope, local_accounting ",
+                "FROM imagery.image_execution_stage WHERE job_id = $1 AND stage_id ",
+                "= $2",
+            ),
             &[
                 &command.job.as_bytes().as_slice(),
                 &command.stage.as_bytes().as_slice(),
@@ -203,11 +246,14 @@ pub(crate) async fn release_stage_in(
     let planned = optional_planned_pair(planned_asset, planned_attempt)?;
     let row = tx
         .query_opt(
-            "SELECT job_id, stage_id, owner_scope, stage_kind, stage_state, \
-             claim_token, claim_generation, lease_until_ms, input_revision, input_digest, \
-             config_revision, config_digest, capacity_scope, capacity_reserved,retry_dispatch_id, \
-             local_accounting FROM imagery.image_execution_stage \
-             WHERE job_id = $1 AND stage_id = $2 FOR UPDATE",
+            concat!(
+                "SELECT job_id, stage_id, owner_scope, stage_kind, stage_state, ",
+                "claim_token, claim_generation, lease_until_ms, input_revision, ",
+                "input_digest, config_revision, config_digest, capacity_scope, ",
+                "capacity_reserved,retry_dispatch_id, local_accounting FROM ",
+                "imagery.image_execution_stage WHERE job_id = $1 AND stage_id = $2 ",
+                "FOR UPDATE",
+            ),
             &[
                 &command.job.as_bytes().as_slice(),
                 &command.stage.as_bytes().as_slice(),
@@ -239,9 +285,15 @@ pub(crate) async fn release_stage_in(
         && retry.is_some();
     let outstanding: i64 = tx
         .query_one(
-            "SELECT COUNT(*) FROM imagery.image_dispatch_attempt \
-             WHERE job_id = $1 AND stage_id = $2 \
-             AND dispatch_state NOT IN ('succeeded', 'failed', 'released') AND NOT ($3::boolean AND dispatch_state='declined' AND EXISTS(SELECT 1 FROM imagery.image_decline_checkpoint p WHERE p.dispatch_id=image_dispatch_attempt.dispatch_id AND p.usage_revision=image_dispatch_attempt.usage_revision))",
+            concat!(
+                "SELECT COUNT(*) FROM imagery.image_dispatch_attempt WHERE job_id ",
+                "= $1 AND stage_id = $2 AND dispatch_state NOT IN ('succeeded', ",
+                "'failed', 'released') AND NOT ($3::boolean AND ",
+                "dispatch_state='declined' AND EXISTS(SELECT 1 FROM ",
+                "imagery.image_decline_checkpoint p WHERE ",
+                "p.dispatch_id=image_dispatch_attempt.dispatch_id AND ",
+                "p.usage_revision=image_dispatch_attempt.usage_revision))",
+            ),
             &[
                 &command.job.as_bytes().as_slice(),
                 &command.stage.as_bytes().as_slice(),
@@ -264,9 +316,12 @@ pub(crate) async fn release_stage_in(
         super::common::release_pending_in(tx, &scope, job_bytes, command.now_ms).await?;
     }
     tx.execute(
-        "UPDATE imagery.image_execution_stage SET stage_state = 'released', \
-         capacity_reserved = false, claim_generation = claim_generation + 1, lease_until_ms=0,retry_dispatch_id=NULL, \
-         updated_at_ms = $3 WHERE job_id = $1 AND stage_id = $2",
+        concat!(
+            "UPDATE imagery.image_execution_stage SET stage_state = 'released',",
+            " capacity_reserved = false, claim_generation = claim_generation + ",
+            "1, lease_until_ms=0,retry_dispatch_id=NULL, updated_at_ms = $3 ",
+            "WHERE job_id = $1 AND stage_id = $2",
+        ),
         &[
             &command.job.as_bytes().as_slice(),
             &command.stage.as_bytes().as_slice(),
@@ -278,10 +333,13 @@ pub(crate) async fn release_stage_in(
     let revision = bump_job_revision(tx, &command.job, command.now_ms).await?;
     let row = tx
         .query_one(
-            "SELECT job_id, stage_id, owner_scope, stage_kind, stage_state, \
-             claim_generation, lease_until_ms, input_revision, input_digest, \
-             config_revision, config_digest, capacity_scope, local_accounting \
-             FROM imagery.image_execution_stage WHERE job_id = $1 AND stage_id = $2",
+            concat!(
+                "SELECT job_id, stage_id, owner_scope, stage_kind, stage_state, ",
+                "claim_generation, lease_until_ms, input_revision, input_digest, ",
+                "config_revision, config_digest, capacity_scope, local_accounting ",
+                "FROM imagery.image_execution_stage WHERE job_id = $1 AND stage_id ",
+                "= $2",
+            ),
             &[
                 &command.job.as_bytes().as_slice(),
                 &command.stage.as_bytes().as_slice(),

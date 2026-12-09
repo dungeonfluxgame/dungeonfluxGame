@@ -1,14 +1,16 @@
-use super::*;
-use crate::{account_closure::TimeoutPolicy, account_store::PostgresAccountStore};
-use df_customer::{
-    AccountStore, Clock, CreateOutcome, EmailAddress, FakeClock, IdentityProviderKind,
-    NewIdentityAccount, OperatorService,
-};
 use std::{
     future::Future,
     pin::Pin,
     sync::atomic::{AtomicU64, Ordering},
 };
+
+use df_customer::{
+    AccountStore, Clock, CreateOutcome, EmailAddress, FakeClock, IdentityProviderKind,
+    NewIdentityAccount, OperatorService,
+};
+
+use super::*;
+use crate::{account_closure::TimeoutPolicy, account_store::PostgresAccountStore};
 
 const NOW_MS: u64 = 1_790_000_000_000;
 
@@ -128,13 +130,29 @@ impl Fixture {
 
     // AF01 has no code verifier: only this local fixture supplies confirmed MFA authority.
     async fn mfa(&self, account: AccountId, state: &str) {
-        self.owner.client.execute("INSERT INTO accounts.operator_mfa \
-            (account_id,generation,credential_generation,state,seal_key_id,sealed_secret,created_at_ms,confirmed_at_ms,last_used_step) \
-            VALUES ($1,1,1,$2,'fixture',decode('01','hex'),$3,$4,$5) \
-            ON CONFLICT (account_id) DO UPDATE SET state=$2,confirmed_at_ms=$4,last_used_step=$5",
-            &[&&account.as_bytes()[..], &state, &signed(NOW_MS).unwrap(),
-                &if state == "active" { Some(signed(NOW_MS).unwrap()) } else { None },
-                &if state == "active" { Some(1_i64) } else { None }]).await.unwrap();
+        self.owner
+            .client
+            .execute(
+                "INSERT INTO accounts.operator_mfa \
+                 (account_id,generation,credential_generation,state,seal_key_id,sealed_secret,\
+                 created_at_ms,confirmed_at_ms,last_used_step) \
+                 VALUES ($1,1,1,$2,'fixture',decode('01','hex'),$3,$4,$5) \
+                 ON CONFLICT (account_id) DO UPDATE \
+                 SET state=$2,confirmed_at_ms=$4,last_used_step=$5",
+                &[
+                    &&account.as_bytes()[..],
+                    &state,
+                    &signed(NOW_MS).unwrap(),
+                    &if state == "active" {
+                        Some(signed(NOW_MS).unwrap())
+                    } else {
+                        None
+                    },
+                    &if state == "active" { Some(1_i64) } else { None },
+                ],
+            )
+            .await
+            .unwrap();
     }
 
     async fn count(&self, table: &str) -> i64 {
@@ -530,10 +548,18 @@ fn operator_grant_and_audit_commit_together() {
             let account = fixture.account(1, true).await;
             fixture.mfa(account, "active").await;
             let service = fixture.service();
-            fixture.owner.client.batch_execute("CREATE FUNCTION accounts.af01_fail_audit() RETURNS trigger LANGUAGE plpgsql AS $$ \
-            BEGIN RAISE EXCEPTION 'synthetic audit failure'; END $$; CREATE TRIGGER af01_fail_audit \
-            BEFORE INSERT ON accounts.operator_audit FOR EACH STATEMENT EXECUTE FUNCTION accounts.af01_fail_audit()")
-            .await.unwrap();
+            fixture
+                .owner
+                .client
+                .batch_execute(
+                    "CREATE FUNCTION accounts.af01_fail_audit() RETURNS trigger \
+                     LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic audit failure'; \
+                     END $$; CREATE TRIGGER af01_fail_audit BEFORE INSERT ON \
+                     accounts.operator_audit FOR EACH STATEMENT EXECUTE FUNCTION \
+                     accounts.af01_fail_audit()",
+                )
+                .await
+                .unwrap();
             let command = grant(account, 10);
             assert_eq!(
                 service.execute_host(command.clone()).await,
@@ -756,12 +782,19 @@ fn operator_storage_failure_and_commit_uncertainty_are_typed() {
                     .await,
                 Err(OperatorError::Unavailable)
             );
-            fixture.owner.client.batch_execute("GRANT SELECT ON accounts.operator_audit TO df_accounts; \
-            CREATE FUNCTION accounts.af01_fail_commit() RETURNS trigger LANGUAGE plpgsql AS $$ \
-            BEGIN RAISE EXCEPTION 'synthetic commit rejection'; END $$; \
-            CREATE CONSTRAINT TRIGGER af01_fail_commit AFTER INSERT ON accounts.operator_receipt \
-            DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION accounts.af01_fail_commit()")
-            .await.unwrap();
+            fixture
+                .owner
+                .client
+                .batch_execute(
+                    "GRANT SELECT ON accounts.operator_audit TO df_accounts; \
+                     CREATE FUNCTION accounts.af01_fail_commit() RETURNS trigger \
+                     LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic commit rejection'; \
+                     END $$; CREATE CONSTRAINT TRIGGER af01_fail_commit AFTER INSERT ON \
+                     accounts.operator_receipt DEFERRABLE INITIALLY DEFERRED FOR EACH ROW \
+                     EXECUTE FUNCTION accounts.af01_fail_commit()",
+                )
+                .await
+                .unwrap();
             let command = grant(account, 10);
             assert_eq!(
                 service.execute_host(command.clone()).await,

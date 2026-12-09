@@ -1,10 +1,11 @@
 //! Validates retained execution context and its current publication source authority.
-use super::{NativeImagePublisher, catalog_error, conflict, proof_error, publication_error, scope};
-use crate::imagery_publication::{commit_publication, rows, selection, sources};
 use df_assets::{AssetVariant, Clock, ImageProofLimits, ObjectStore};
 use df_imagery::owner_scope_bytes;
 use df_imagery::publication::{FrozenOutput, PublicationError, recipe_digest};
 use df_imagery::runtime::{PublicationContext, RuntimeError, RuntimeIds, retained_config};
+
+use super::{NativeImagePublisher, catalog_error, conflict, proof_error, publication_error, scope};
+use crate::imagery_publication::{commit_publication, rows, selection, sources};
 
 impl<S: ObjectStore + 'static, I: RuntimeIds, C: Clock> NativeImagePublisher<S, I, C> {
     pub(super) async fn read_image_economic_use(
@@ -26,7 +27,19 @@ impl<S: ObjectStore + 'static, I: RuntimeIds, C: Clock> NativeImagePublisher<S, 
             .transaction()
             .await
             .map_err(|error| publication_error(rows::database_error(error)))?;
-        let owned=tx.query_opt("SELECT job_id FROM imagery.image_job WHERE owner_scope=$1 AND job_id=$2 FOR UPDATE", &[&owner_scope_bytes(&scope.owner),&scope.job.as_bytes().as_slice()]).await.map_err(|error|publication_error(rows::database_error(error)))?;
+        let owned = tx
+            .query_opt(
+                concat!(
+                    "SELECT job_id FROM imagery.image_job WHERE owner_scope=$1 AND job_id=$2 FOR ",
+                    "UPDATE",
+                ),
+                &[
+                    &owner_scope_bytes(&scope.owner),
+                    &scope.job.as_bytes().as_slice(),
+                ],
+            )
+            .await
+            .map_err(|error| publication_error(rows::database_error(error)))?;
         if owned.is_none() {
             return Err(RuntimeError::InvalidRecord);
         }
@@ -137,7 +150,27 @@ impl<S: ObjectStore + 'static, I: RuntimeIds, C: Clock> NativeImagePublisher<S, 
             .client
             .as_mut()
             .ok_or(RuntimeError::StorageUnavailable)?;
-        let row=client.query_opt("SELECT s.claim_token,s.claim_generation,c.current_dispatch,d.claim_token AS dispatch_claim,d.claim_generation AS dispatch_generation FROM imagery.image_execution_stage s JOIN imagery.image_dispatch_attempt d USING(job_id,stage_id) JOIN imagery.image_stage_cursor c USING(job_id,stage_id) WHERE s.job_id=$1 AND s.stage_id=$2 AND d.dispatch_id=$3 AND s.owner_scope=$4", &[&context.job.job.as_bytes().as_slice(),&context.stage.stage.as_bytes().as_slice(),&context.dispatch.as_bytes().as_slice(),&owner_scope_bytes(&context.job.owner)]).await.map_err(|error|publication_error(rows::database_error(error)))?.ok_or(RuntimeError::InvalidRecord)?;
+        let row = client
+            .query_opt(
+                concat!(
+                    "SELECT s.claim_token,s.claim_generation,c.current_dispatch,",
+                    "d.claim_token AS dispatch_claim,d.claim_generation AS ",
+                    "dispatch_generation FROM imagery.image_execution_stage s JOIN ",
+                    "imagery.image_dispatch_attempt d USING(job_id,stage_id) JOIN ",
+                    "imagery.image_stage_cursor c USING(job_id,stage_id) WHERE ",
+                    "s.job_id=$1 AND s.stage_id=$2 AND d.dispatch_id=$3 AND ",
+                    "s.owner_scope=$4",
+                ),
+                &[
+                    &context.job.job.as_bytes().as_slice(),
+                    &context.stage.stage.as_bytes().as_slice(),
+                    &context.dispatch.as_bytes().as_slice(),
+                    &owner_scope_bytes(&context.job.owner),
+                ],
+            )
+            .await
+            .map_err(|error| publication_error(rows::database_error(error)))?
+            .ok_or(RuntimeError::InvalidRecord)?;
         let generation = i64::try_from(context.stage.claim_generation)
             .map_err(|_| RuntimeError::InvalidRecord)?;
         if (context.recovery.is_none()

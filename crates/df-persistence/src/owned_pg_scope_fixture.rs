@@ -1,12 +1,14 @@
 //! Fixture-only scope construction from actual checked DB membership and root-owned proof row.
 //! The fixture admin issues only its registered canonical input; runtime callers cannot seed rows.
-use crate::native_scope::{DatabaseBindingVerifier, NativeScope};
-use crate::owned_pg_membership_fixture::{FixtureMembershipAuthority, fixture_key_mapping};
+use tokio_postgres::Row;
+
 use df_auth::membership::MembershipCapability;
 use df_model::checkpoint::{CheckpointPins, ExecutionMode, GameInput};
 use df_session::submission::RepositoryError;
 use df_types::{OperationId, RecoveryEpoch, SessionId};
-use tokio_postgres::Row;
+
+use crate::native_scope::{DatabaseBindingVerifier, NativeScope};
+use crate::owned_pg_membership_fixture::{FixtureMembershipAuthority, fixture_key_mapping};
 
 pub(crate) struct FixtureBoundInput {
     pub(crate) input: GameInput,

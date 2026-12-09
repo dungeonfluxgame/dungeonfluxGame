@@ -34,7 +34,7 @@ use crate::species::SpeciesOptions;
 use crate::spells::{SpellFacts, spell};
 
 /// How the background raises the ability scores (SRD p. 21).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Increase {
     /// No increase: the background's source is not admitted.
     None,
@@ -46,14 +46,14 @@ pub(super) enum Increase {
 }
 
 /// A skill proficiency and where it comes from, in the words of the sheet.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct GrantedSkill {
     pub(super) skill: Skill,
     pub(super) source: String,
 }
 
 /// The spells one Magic Initiate feat gives (SRD p. 87).
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct OriginSpells {
     /// Where the feat comes from: `background` or `Human Versatile`.
     pub(super) source: &'static str,
@@ -63,7 +63,7 @@ pub(super) struct OriginSpells {
 }
 
 /// A checked build as typed values.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Build {
     pub(super) species: CoreSpecies,
     /// The SRD species' options; `None` for a species with no admitted source.

@@ -21,6 +21,8 @@ use df_table::owner_queue::{ServeError, ServedInput};
 use df_table::pipeline::{PipelineTable, TurnResult};
 use df_table::private_data::LengthClass;
 
+use super::Owner;
+use super::save::WriteEnd;
 use crate::engine::audit::EngineAudit;
 use crate::engine::commit::CheckpointError;
 use crate::engine::fence::FenceClaim;
@@ -30,9 +32,6 @@ use crate::engine::projection_adapter::sender_view;
 use crate::engine::report::{CommitDisposition, EngineError, ServedReply, TurnReport};
 use crate::engine::request::QueueControl;
 use crate::engine::turn::{machine_state, run_turn};
-
-use super::Owner;
-use super::save::WriteEnd;
 
 /// What a turn that could not be saved reads as to the seat (H.4).
 const NOT_SAVED_READOUT: &str = "Could not save that. Try again.";

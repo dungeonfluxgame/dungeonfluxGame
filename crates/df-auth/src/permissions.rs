@@ -3,10 +3,11 @@
 //! Authority adapters verify identity, MFA, tickets, rights and durable current
 //! facts. Requests and cached grants cannot establish those facts. Admission and
 //! synchronous use share the adapter's fence; repeat it for each export chunk.
-use crate::rotation::CredentialFence;
 use df_types::SessionId;
 
-#[derive(Eq, PartialEq)]
+use crate::rotation::CredentialFence;
+
+#[derive(PartialEq, Eq)]
 pub struct PermissionScope<T, C> {
     pub tenant: T,
     pub campaign: C,
@@ -15,7 +16,7 @@ pub struct PermissionScope<T, C> {
 
 /// Host controls are membership powers, never an operator permission.
 /// Support inspection permits redacted diagnostics, not a private audience.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OperatorPermission {
     SupportInspect,
     TelemetryQuery,
@@ -162,7 +163,7 @@ pub trait PermissionAuthority: Sized {
     ) -> Result<R, Self::Error>;
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PermissionRefusal {
     MissingGrant,
     WrongPrincipal,
@@ -197,7 +198,7 @@ pub enum PermissionRefusal {
     RightsRequired,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum PermissionError<A, H> {
     Authority(A),
     Refused(PermissionRefusal),

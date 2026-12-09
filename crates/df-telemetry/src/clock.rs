@@ -1,11 +1,13 @@
 //! Cloneable monotonic clock injection without owning the Store or its disk worker.
 
-use crate::Counters;
-use df_observe::TelemetryError;
 use std::{
     sync::{Arc, atomic::Ordering},
     time::Duration,
 };
+
+use df_observe::TelemetryError;
+
+use crate::Counters;
 
 /// Advances the existing ingestion clock; this handle has no admission or I/O authority.
 #[derive(Clone)]

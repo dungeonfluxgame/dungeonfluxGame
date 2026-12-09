@@ -1,13 +1,15 @@
 //! Scoped coherent projection of durable execution state for authenticated service reads.
+use std::sync::Arc;
+
+use tokio_postgres::Config;
+
+use df_imagery::{
+    CreatorAssessment, CreatorCategory, CreatorRoute, ImageExecutionState, ImageJobId,
+    ImageObservations, ImageOwner, ImageProgress, JournalError, owner_scope_bytes,
+};
+
 use crate::media_pool::Pool;
 use crate::postgres_tls::PostgresTransport;
-use df_imagery::{CreatorAssessment, CreatorCategory, CreatorRoute};
-use df_imagery::{
-    ImageExecutionState, ImageJobId, ImageObservations, ImageOwner, ImageProgress, JournalError,
-    owner_scope_bytes,
-};
-use std::sync::Arc;
-use tokio_postgres::Config;
 
 /// Opens the already-migrated journal read path; it performs no DDL or dispatch.
 #[derive(Clone)]
@@ -75,18 +77,39 @@ impl ImageObservations for PostgresImageObservations {
                 .start()
                 .await
                 .map_err(|_| JournalError::Unavailable)?;
-            tx.query_opt("SELECT revision FROM imagery.image_job WHERE owner_scope=$1 AND job_id=$2 FOR SHARE",
-                &[&owner_scope_bytes(owner),&job.as_bytes().as_slice()]).await.map_err(|_|JournalError::Unavailable)?;
+            tx.query_opt(
+                concat!(
+                    "SELECT revision FROM imagery.image_job ",
+                    "WHERE owner_scope=$1 AND job_id=$2 FOR SHARE",
+                ),
+                &[&owner_scope_bytes(owner), &job.as_bytes().as_slice()],
+            )
+            .await
+            .map_err(|_| JournalError::Unavailable)?;
             let record = crate::imagery_store::read_in(&tx, owner, job).await?;
             let checkpoint =
                 crate::imagery_execution::read_analysis_checkpoint_in(&tx, owner, &job)
                     .await
                     .map_err(|_| JournalError::Unavailable)?;
             let checkpoint = if let Some(checkpoint) = checkpoint {
-                let selected_at_ms: i64 = tx.query_one(
-                    "SELECT selected_at_ms FROM imagery.image_analysis_checkpoint WHERE owner_scope=$1 AND job_id=$2 AND stage_id=$3 AND checkpoint_version=$4 AND result_sha256=$5",
-                    &[&owner_scope_bytes(owner), &job.as_bytes().as_slice(), &checkpoint.scope.stage.as_bytes().as_slice(), &i64::from(checkpoint.checkpoint_version), &checkpoint.result_sha256.as_slice()],
-                ).await.map_err(|_|JournalError::Unavailable)?.get(0);
+                let selected_at_ms: i64 = tx
+                    .query_one(
+                        concat!(
+                            "SELECT selected_at_ms FROM imagery.image_analysis_checkpoint ",
+                            "WHERE owner_scope=$1 AND job_id=$2 AND stage_id=$3 ",
+                            "AND checkpoint_version=$4 AND result_sha256=$5",
+                        ),
+                        &[
+                            &owner_scope_bytes(owner),
+                            &job.as_bytes().as_slice(),
+                            &checkpoint.scope.stage.as_bytes().as_slice(),
+                            &i64::from(checkpoint.checkpoint_version),
+                            &checkpoint.result_sha256.as_slice(),
+                        ],
+                    )
+                    .await
+                    .map_err(|_| JournalError::Unavailable)?
+                    .get(0);
                 if selected_at_ms <= 0 {
                     return Err(JournalError::InvalidRecord);
                 }
@@ -229,26 +252,50 @@ impl ImageObservations for PostgresImageObservations {
             .await
             .map_err(|_| JournalError::Unavailable)?;
         let client = slot.client.as_mut().ok_or(JournalError::Unavailable)?;
-        let row = client.query_opt(concat!(
-            "WITH RECURSIVE lineage AS (SELECT s.*,0 AS depth FROM imagery.image_execution_stage s ",
-            "WHERE s.job_id=$1 AND s.parent_stage_id IS NULL UNION ALL SELECT s.*,p.depth+1 ",
-            "FROM imagery.image_execution_stage s JOIN lineage p ON s.parent_stage_id=p.stage_id ",
-            "AND s.job_id=p.job_id) SELECT j.revision,j.state,j.absolute_deadline_ms, ",
-            "s.stage_state,s.stage_kind,s.queued_notice,s.queued_not_before_ms,s.retry_dispatch_id,d.dispatch_state,d.failure_cause,classification.payload AS classification_payload,n.reason AS no_delivery_reason, ",
-            "EXISTS(SELECT 1 FROM imagery.image_job_result r JOIN media.asset a ON a.asset_id=r.asset_id ",
-            "AND a.attempt=r.publication_attempt WHERE r.job_id=j.job_id AND NOT r.private_reconciliation ",
-            "AND a.state='ready') AS ready FROM imagery.image_job j LEFT JOIN imagery.image_no_delivery n ",
-            "ON n.job_id=j.job_id AND n.owner_scope=j.owner_scope LEFT JOIN LATERAL ",
-            "(SELECT * FROM lineage ORDER BY depth DESC,(stage_kind='local_transform') DESC, ",
-            "created_at_ms DESC,stage_id DESC LIMIT 1) s ON true LEFT JOIN imagery.image_stage_cursor c ",
-            "ON c.job_id=s.job_id AND c.stage_id=s.stage_id LEFT JOIN imagery.image_dispatch_attempt d ",
-            "ON d.dispatch_id=c.current_dispatch LEFT JOIN LATERAL (SELECT o.payload FROM ",
-            "imagery.image_decision_observation o JOIN imagery.image_decision_checkpoint p ",
-            "ON p.dispatch_id=o.dispatch_id AND p.observation_version=o.observation_version ",
-            "WHERE o.job_id=j.job_id AND o.owner_scope=j.owner_scope AND o.decision_kind='classification' ",
-            "ORDER BY o.observed_at_ms DESC,o.dispatch_id DESC LIMIT 1) classification ON true ",
-            "WHERE j.job_id=$1 AND j.owner_scope=$2"),
-            &[&job.as_bytes().as_slice(), &owner_scope_bytes(owner)]).await
+        let row = client
+            .query_opt(
+                concat!(
+                    "WITH RECURSIVE lineage AS (SELECT s.*,0 AS depth ",
+                    "FROM imagery.image_execution_stage s ",
+                    "WHERE s.job_id=$1 AND s.parent_stage_id IS NULL ",
+                    "UNION ALL SELECT s.*,p.depth+1 ",
+                    "FROM imagery.image_execution_stage s ",
+                    "JOIN lineage p ON s.parent_stage_id=p.stage_id ",
+                    "AND s.job_id=p.job_id) ",
+                    "SELECT j.revision,j.state,j.absolute_deadline_ms,",
+                    "s.stage_state,s.stage_kind,s.queued_notice,",
+                    "s.queued_not_before_ms,s.retry_dispatch_id,",
+                    "d.dispatch_state,d.failure_cause,",
+                    "classification.payload AS classification_payload,",
+                    "n.reason AS no_delivery_reason,",
+                    "EXISTS(SELECT 1 FROM imagery.image_job_result r ",
+                    "JOIN media.asset a ON a.asset_id=r.asset_id ",
+                    "AND a.attempt=r.publication_attempt ",
+                    "WHERE r.job_id=j.job_id AND NOT r.private_reconciliation ",
+                    "AND a.state='ready') AS ready ",
+                    "FROM imagery.image_job j LEFT JOIN imagery.image_no_delivery n ",
+                    "ON n.job_id=j.job_id AND n.owner_scope=j.owner_scope ",
+                    "LEFT JOIN LATERAL (SELECT * FROM lineage ORDER BY depth DESC,",
+                    "(stage_kind='local_transform') DESC,created_at_ms DESC,",
+                    "stage_id DESC LIMIT 1) s ON true ",
+                    "LEFT JOIN imagery.image_stage_cursor c ",
+                    "ON c.job_id=s.job_id AND c.stage_id=s.stage_id ",
+                    "LEFT JOIN imagery.image_dispatch_attempt d ",
+                    "ON d.dispatch_id=c.current_dispatch ",
+                    "LEFT JOIN LATERAL (SELECT o.payload ",
+                    "FROM imagery.image_decision_observation o ",
+                    "JOIN imagery.image_decision_checkpoint p ",
+                    "ON p.dispatch_id=o.dispatch_id ",
+                    "AND p.observation_version=o.observation_version ",
+                    "WHERE o.job_id=j.job_id AND o.owner_scope=j.owner_scope ",
+                    "AND o.decision_kind='classification' ",
+                    "ORDER BY o.observed_at_ms DESC,o.dispatch_id DESC LIMIT 1) ",
+                    "classification ON true ",
+                    "WHERE j.job_id=$1 AND j.owner_scope=$2",
+                ),
+                &[&job.as_bytes().as_slice(), &owner_scope_bytes(owner)],
+            )
+            .await
             .map_err(|_| JournalError::Unavailable)?;
         let Some(row) = row else { return Ok(None) };
         let revision = u64::try_from(row.get::<_, i64>("revision"))

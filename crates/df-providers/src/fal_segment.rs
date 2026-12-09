@@ -9,7 +9,7 @@ use crate::output_fetch::MAXIMUM_IMAGE_SIDE_PX;
 pub const MAXIMUM_MASKS: u8 = 32;
 
 /// The hosted segmentation models the adapter knows. Each is one fal endpoint with one price.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SegmentModel {
     /// `fal-ai/sam-3-1/image-rle`: the owner's choice.
     Sam31,
@@ -36,7 +36,7 @@ impl SegmentModel {
 }
 
 /// A box in whole pixels: `left` and `top` inclusive, `right` and `bottom` exclusive.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PixelBox {
     pub left: u32,
     pub top: u32,
@@ -45,14 +45,14 @@ pub struct PixelBox {
 }
 
 /// One run of a mask: `length` set pixels from the flat row-major index `start`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MaskRun {
     pub start: u32,
     pub length: u32,
 }
 
 /// Why a mask was refused.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MaskError {
     /// The picture size is zero or beyond the adapter's bound.
     Size,
@@ -83,7 +83,7 @@ impl std::error::Error for MaskError {}
 /// `y * width + x`, a run's first pixel is `start - 1`. Measured on fal's 2560 by 1440 answers
 /// (2026-10-17): read 0-based, 510 runs of one person end one pixel into the next row; read
 /// 1-based, none does and each run ends at its row's edge. [`MaskRows::runs`] holds 0-based starts.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MaskRows {
     width: u32,
     height: u32,
@@ -247,7 +247,7 @@ impl MaskRows {
 }
 
 /// One instance fal found.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SegmentInstance {
     /// fal's own index of the instance (answers come in score order).
     pub index: u32,
@@ -256,7 +256,7 @@ pub struct SegmentInstance {
 }
 
 /// Why no answer came back. Safe to log: never carries the picture, prompt or credential.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FalSegmentError {
     /// Failed local validation; nothing was sent and nothing is charged.
     InvalidRequest,

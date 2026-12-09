@@ -4,11 +4,13 @@
 //! observed supplier outcomes settle a permit: cache hits and checkpoint recovery do not.
 //! Open/probing accounts are never evicted. Closed unused entries leave in access order.
 
-use crate::ServiceClock;
-use crate::config::QuotaSettings;
-use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
+
+use sha2::{Digest, Sha256};
+
+use crate::ServiceClock;
+use crate::config::QuotaSettings;
 
 /// Host-owned shared quota state. Contains no credentials or persisted account identifiers.
 pub struct QuotaRegistry {
@@ -17,7 +19,7 @@ pub struct QuotaRegistry {
 }
 
 /// Private fingerprint; deliberately lacks Debug/Display and is never persisted or observed.
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct QuotaAccount([u8; 32]);
 impl QuotaAccount {
     pub(crate) fn from_credential(
@@ -47,7 +49,7 @@ impl QuotaAccount {
 }
 
 /// Closed quota admission and diagnostic failures; no private account facts are carried.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuotaError {
     Cooldown { retry_at_ms: i64 },
     Probing,
@@ -80,7 +82,7 @@ impl std::fmt::Display for QuotaError {
 impl std::error::Error for QuotaError {}
 
 /// Bounded account-state counters for existing developer diagnostics; never an admission decision.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct QuotaSummary {
     pub closed_accounts: u32,
     pub open_accounts: u32,
@@ -89,18 +91,18 @@ pub struct QuotaSummary {
 
 /// Only actual new supplier responses yield these answers; transport/output failures are
 /// inconclusive.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum QuotaAnswer {
     Succeeded,
     Exhausted,
     Inconclusive,
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum QuotaTransition {
     Opened,
     Recovered,
 }
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Condition {
     Closed,
     Open { until_ms: i64 },

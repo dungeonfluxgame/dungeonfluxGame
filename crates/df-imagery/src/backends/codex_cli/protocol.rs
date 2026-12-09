@@ -58,7 +58,7 @@ pub(crate) const MAXIMUM_RESPONSE_LINES: u64 = 1_048_576;
 pub(crate) const IMAGE_GENERATION_ITEM_TYPE: &str = "imageGeneration";
 
 /// Why a wire message was refused before any artifact work.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ProtocolError {
     MessageTooLong { len_bytes: usize },
     InvalidJson,
@@ -183,7 +183,7 @@ fn params_shape(params: &Value) -> &'static str {
 
 /// One reported counter snapshot; every field has the same last-turn or
 /// thread-cumulative basis. Missing data never becomes a zero observation.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct UsageCounts {
     pub(crate) input_tokens: Option<u64>,
     pub(crate) output_tokens: Option<u64>,
@@ -215,7 +215,7 @@ impl UsageCounts {
 /// Correlated turn usage and thread-cumulative diagnostics remain separate.
 /// Only turn counters are eligible for per-attempt units; cumulative-only
 /// observations keep turn usage unknown and never stand in for a delta.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct ObservedUsage {
     last: UsageCounts,
     cumulative: UsageCounts,
@@ -274,20 +274,20 @@ impl ObservedUsage {
 }
 
 /// Request ids are strings or integers in the schema export.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RpcId {
     Number(i64),
     Text(String),
 }
 
 /// Only the machine-readable code is kept; the message may quote the prompt.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ResponseErrorView {
     pub code: String,
 }
 
 /// One parsed `imageGeneration` thread item.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ImageItem {
     pub id: String,
     pub status: String,
@@ -302,21 +302,21 @@ pub(crate) struct ImageItem {
 }
 
 /// Only `usageLimitExceeded` is evidenced; anything else stays `Reported`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ItemFailure {
     UsageLimited { limit_id: Option<String> },
     Reported { kind: String },
 }
 
 /// An input the CLI reports reading for this exact generation.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ObservedInput {
     pub path: String,
     pub sha256_hex: String,
 }
 
 /// Terminal turn payload with its image items and opportunistic usage.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct TurnCompletedView {
     pub thread_id: String,
     pub turn_id: String,
@@ -465,7 +465,7 @@ pub(crate) fn extract_turn_started(params: &Value) -> Result<(String, String), P
 }
 
 /// One correlated token-usage notification for a single thread turn.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TokenUsageUpdate {
     pub thread_id: String,
     pub turn_id: String,

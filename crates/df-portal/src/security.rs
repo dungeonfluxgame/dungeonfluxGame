@@ -7,15 +7,16 @@
 
 use std::net::SocketAddr;
 
-use crate::client_ip::{ClientIpRefusal, TrustedProxies, client_ip};
-
 use axum::{
     extract::{ConnectInfo, FromRequestParts, MatchedPath, Request},
     http::{HeaderMap, HeaderValue, header, request::Parts},
     middleware::Next,
     response::{IntoResponse, Response},
 };
+
 use df_customer::{Client, CsrfSecret, DeviceLabel};
+
+use crate::client_ip::{ClientIpRefusal, TrustedProxies, client_ip};
 
 pub const SESSION_COOKIE: &str = "__Host-df_session";
 pub const PRESESSION_COOKIE: &str = "__Host-df_presession";

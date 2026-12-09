@@ -1,8 +1,9 @@
 //! The reveal judge's answer: one verdict per secret asked about, and the ones let out too early;
 //! and the line route lets out a secret the story's play made revealable, and only that one.
 
-use df_content::persona::Persona;
 use serde_json::{Value, json};
+
+use df_content::persona::Persona;
 
 use super::fixtures::{CHARACTER, ScriptedHost, line_answer, scripted_host};
 use super::request::{PersonaReply, Spoken};

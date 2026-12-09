@@ -10,9 +10,9 @@
 //! Locate's policy, the card, the scheduler, the buffer and the cost view (`scene_plan*`,
 //! `plate_*`); this module is where they meet the broker and the audit.
 //!
-//! Reading order: `purposes` (what each stage asks for), `inputs` and `answers` (what a request is
-//! for and the schema of a Locate answer), `events` (what is recorded), `job_run` and `builder` (the
-//! pipeline), `playout` and `pacer` (the clock and the screen), `report` (the read-only views),
+//! Reading order: `purposes` (what each stage asks for), `inputs` and `answers` (what a request
+//! is for and the schema of a Locate answer), `events` (what is recorded), `job_run` and `builder`
+//! (the pipeline), `playout` and `pacer` (the clock and the screen), `report` (read-only views),
 //! `fakes` (the scripted provider worker), `limits` (the bounds), and for the developer surface
 //! `workbench`, `request` (the wire: the shared dev envelope with `SceneBuilderError`), `format`,
 //! `cli` and `routes`.

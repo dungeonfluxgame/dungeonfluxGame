@@ -1,5 +1,6 @@
 //! Consumer checks complement the native current-grant/catalog proof without adopting old demand.
-use df_assets::{AssetVariant, ImageAlphaRequirement, ImageIntent};
+
+use df_assets::{AssetVariant, Audience, ImageAlphaRequirement, ImageIntent};
 
 use super::{
     ImageAuthorizer, ImageJournal, ImageObservations, ImageService, ImageServiceError,
@@ -7,7 +8,6 @@ use super::{
 };
 use crate::publication::{ImageResults, PublicationError, ReadyArtifact};
 use crate::{AlphaHandling, ImageOperation, ImageRequest, OutputProfile, VersionedSnapshot};
-use df_assets::Audience;
 
 impl<J, C, I, A, R, O> ImageService<J, C, I, A, R, O>
 where

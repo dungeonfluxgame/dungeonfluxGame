@@ -332,7 +332,9 @@ fn actual_sdk_typed_log_unsampled_correlation_and_span_causality_roundtrip() {
         .unwrap();
     assert_eq!(filtered.records.len(), 1);
     println!(
-        "typed_sdk_roundtrip root={} log_source={} log_observed={} resource_schema={} scope_schema={} records=2 unsampled_log=true span_parent=0404040404040404 link=0202020202020202",
+        "typed_sdk_roundtrip root={} log_source={} log_observed={} resource_schema={} \
+         scope_schema={} records=2 unsampled_log=true span_parent=0404040404040404 \
+         link=0202020202020202",
         path.display(),
         view.source_time_unix_nanos,
         view.observed_time_unix_nanos.unwrap(),
@@ -569,7 +571,8 @@ fn malformed_oversized_and_adversarial_nested_wire_are_refused_before_admission(
     assert_eq!(store.health().rejected, 6);
     store.shutdown(WAIT).unwrap();
     println!(
-        "wire_boundary root={} admitted=0 rejected=6 maximum_supplied_bytes=65537 malicious_declared_length=4294967295 deep_value_levels=16",
+        "wire_boundary root={} admitted=0 rejected=6 maximum_supplied_bytes=65537 \
+         malicious_declared_length=4294967295 deep_value_levels=16",
         path.display()
     );
 }
@@ -821,7 +824,8 @@ fn every_enabled_sdk_log_level_is_captured_with_an_unsampled_trace() {
         assert_eq!(record.flags & 1, 0);
     }
     println!(
-        "enabled_levels root={} trace_sampled=false logs=6 levels=trace,debug,info,warn,error,fatal",
+        "enabled_levels root={} trace_sampled=false logs=6 \
+         levels=trace,debug,info,warn,error,fatal",
         path.display()
     );
     producer.shutdown(WAIT).unwrap();

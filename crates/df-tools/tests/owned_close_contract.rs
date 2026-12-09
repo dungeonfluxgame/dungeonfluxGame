@@ -1,8 +1,5 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-use axum::{Router, extract::WebSocketUpgrade, response::IntoResponse, routing::get};
-use df_rpc_bridge::{ConnectionMetrics, ConnectionSnapshot, NativeIncoming, TunnelStream};
-use futures::StreamExt;
 use std::{
     future::Future,
     io,
@@ -15,12 +12,17 @@ use std::{
     task::{Context, Poll, Wake, Waker},
     time::Duration,
 };
+
+use axum::{Router, extract::WebSocketUpgrade, response::IntoResponse, routing::get};
+use futures::StreamExt;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::mpsc,
     task::JoinHandle,
 };
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+
+use df_rpc_bridge::{ConnectionMetrics, ConnectionSnapshot, NativeIncoming, TunnelStream};
 
 struct Listener(JoinHandle<()>);
 impl Drop for Listener {
@@ -99,7 +101,12 @@ fn pending<F: Future>(future: Pin<&mut F>, wakes: &Arc<WakeCount>) -> bool {
 }
 fn witness(case: &str, blocked: bool, woke: bool, snapshot: &ConnectionSnapshot) -> String {
     format!(
-        r#"    {{"case":"{case}","reader_pending":{blocked},"reader_woken":{woke},"pump":"Ok","closed":{},"rejected":{},"pipe_owners":{},"pipe_to_grpc_current":{},"pipe_to_websocket_current":{},"websocket_receive_current":{}}}"#,
+        concat!(
+            r#"    {{"case":"{case}","reader_pending":{blocked},"reader_woken":{woke},"#,
+            r#""pump":"Ok","closed":{},"rejected":{},"pipe_owners":{},"#,
+            r#""pipe_to_grpc_current":{},"pipe_to_websocket_current":{},"#,
+            r#""websocket_receive_current":{}}}"#,
+        ),
         snapshot.closed,
         snapshot.rejected,
         snapshot.pipe_owners,
@@ -126,12 +133,17 @@ async fn actual_native_owner_drop_and_shutdown_have_observed_terminal_cleanup() 
                 assert!(blocked, "actual native read must block before shutdown");
                 writer.shutdown().await.unwrap();
                 tokio::time::timeout(Duration::from_secs(2), owner.result.recv())
-                    .await.unwrap().unwrap().unwrap();
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
                 woke = wakes.0.load(Ordering::SeqCst) > 0;
                 assert!(woke, "shutdown must wake retained read half");
                 assert_eq!(
                     tokio::time::timeout(Duration::from_secs(2), read.as_mut())
-                        .await.unwrap().unwrap(),
+                        .await
+                        .unwrap()
+                        .unwrap(),
                     0,
                 );
                 drop(read);
@@ -140,7 +152,10 @@ async fn actual_native_owner_drop_and_shutdown_have_observed_terminal_cleanup() 
             } else {
                 drop(stream);
                 tokio::time::timeout(Duration::from_secs(2), owner.result.recv())
-                    .await.unwrap().unwrap().unwrap();
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
             }
             drop(owner.socket);
             owner.listener.stop().await;
@@ -153,15 +168,27 @@ async fn actual_native_owner_drop_and_shutdown_have_observed_terminal_cleanup() 
             assert_eq!(snapshot.websocket_receive.current, 0);
             assert!(snapshot.envelope_within_limit());
             witnesses.push(witness(
-                if shutdown { "local_shutdown" } else { "local_drop" },
-                blocked, woke, &snapshot,
+                if shutdown {
+                    "local_shutdown"
+                } else {
+                    "local_drop"
+                },
+                blocked,
+                woke,
+                &snapshot,
             ));
         }
         let actual = format!(
-            "{{\n  \"contract_version\": 1,\n  \"browser_qualification\": \"UNPERFORMED_BY_NATIVE_FIXTURE\",\n  \"native_cases\": [\n{}\n  ]\n}}\n",
+            concat!(
+                "{{\n  \"contract_version\": 1,\n",
+                "  \"browser_qualification\": \"UNPERFORMED_BY_NATIVE_FIXTURE\",\n",
+                "  \"native_cases\": [\n{}\n  ]\n}}\n",
+            ),
             witnesses.join(",\n"),
         );
         println!("RESULT_DERIVED_OWNED_CLOSE_JSON={actual}");
         assert_eq!(actual, include_str!("owned_close_contract.json"));
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
 }

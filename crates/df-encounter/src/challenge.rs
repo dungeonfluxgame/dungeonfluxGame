@@ -1,16 +1,18 @@
 //! Bounded, source-addressed staged challenge proposals.
 
-use crate::participants::{
-    ParticipantError, ParticipantLimits, ParticipantOwner, validate_participants,
-};
+use std::mem::size_of;
+
 use df_model::checkpoint::{
     AssetReference, Basis, Checkpoint, CheckpointError, CheckpointPins, ContentReference, EntityId,
     ReferenceInventory, ResourceConstraint, RuleReference,
 };
-use std::mem::size_of;
+
+use crate::participants::{
+    ParticipantError, ParticipantLimits, ParticipantOwner, validate_participants,
+};
 
 /// Shared challenge intent; modes do not imply distinct mechanics.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChallengeMode {
     Combat,
     Social,
@@ -21,14 +23,14 @@ pub enum ChallengeMode {
 }
 
 /// One exact authored content and rules source pair.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthoredChallengeReference {
     pub definition: ContentReference,
     pub source: RuleReference,
 }
 
 /// The source owner decides what the authored reference means.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChallengeReferenceKind {
     Definition,
     Objective,
@@ -37,7 +39,7 @@ pub enum ChallengeReferenceKind {
 }
 
 /// Results from current source admission. Non-admitted sources are explicit gaps.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceAdmission {
     Admitted,
     Denied,
@@ -46,7 +48,7 @@ pub enum SourceAdmission {
 }
 
 /// Identifies a rejected source slot without retaining source text or private data.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChallengeSourceGap {
     pub purpose: ChallengeReferenceKind,
     pub index: usize,
@@ -54,25 +56,25 @@ pub struct ChallengeSourceGap {
 }
 
 /// A source-addressed objective in caller order.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EncounterObjective {
     pub authored: AuthoredChallengeReference,
 }
 
 /// An optional source-addressed escape condition; no local clock or predicate.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EscapeCondition {
     pub authored: AuthoredChallengeReference,
 }
 
 /// A source-addressed consequence, not an executable effect or reward.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChallengeConsequence {
     pub authored: AuthoredChallengeReference,
 }
 
 /// Caller-owned limits. Every field is explicit and checked before source callbacks.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChallengeBudget {
     pub max_participants: usize,
     pub max_objectives: usize,
@@ -110,7 +112,7 @@ pub trait EncounterSourceOwner: ParticipantOwner<Actor = EntityId, Basis = Basis
 }
 
 /// Safe refusal classes; a source gap is a refusal, never a successful partial plan.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum EncounterError<OwnerError> {
     Checkpoint(CheckpointError),
     Capacity,
@@ -123,7 +125,7 @@ pub enum EncounterError<OwnerError> {
 }
 
 /// Owned candidate only. It cannot commit state or execute its source references.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EncounterPlan {
     pub basis: Basis,
     pub pins: CheckpointPins,

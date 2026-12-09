@@ -2,8 +2,9 @@
 //! rows, their order, the grouping of a numbered family, the rows kept at zero, the moves), and the
 //! host's routes and the judged path that keep it up to date.
 
-use df_playground::inventory::{InventoryPanel, MoveKind, RowUse};
 use serde_json::{Value, json};
+
+use df_playground::inventory::{InventoryPanel, MoveKind, RowUse};
 
 use super::request::{Changed, InventoryReply};
 use super::routes::path;

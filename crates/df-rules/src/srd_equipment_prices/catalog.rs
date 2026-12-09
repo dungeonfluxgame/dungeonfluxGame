@@ -3,13 +3,12 @@
 //! symbol tables (pp.96-97). Container capacities and pack contents are from each item's
 //! description, cited where they are set. Coin values: 1 GP = 10 SP = 100 CP (SRD p.89).
 
-use super::{Capacity, EquipmentCategory, EquipmentItem, Weight};
-use crate::coins::Price;
-
-use EquipmentCategory::{
+use super::EquipmentCategory::{
     AdventuringGear, Ammunition, ClassGear, HeavyArmor, LightArmor, MartialWeapon, MediumArmor,
     Pack, Shield, SimpleWeapon, Tool,
 };
+use super::{Capacity, EquipmentCategory, EquipmentItem, Weight};
+use crate::coins::Price;
 
 const fn gp(count: u64) -> Price {
     Price::from_copper(count * 100)

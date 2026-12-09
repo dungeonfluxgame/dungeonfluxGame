@@ -1,13 +1,16 @@
 //! Frozen output requirements and owner-scoped publication reads; no SQL or transport.
 
-use crate::execution::{DispatchId, ExecutionStageId};
-use crate::{ImageJobId, ImageOwner, VersionedSnapshot};
+use std::future::Future;
+
+use sha2::{Digest, Sha256};
+
 use df_assets::{
     AssetId, AssetVariant, AttemptId, Audience, ImageAlpha, ImageAlphaRequirement, ImageIntent,
     ImageProofError, MediaRequestKey, ObjectVersion, WriteId,
 };
-use sha2::{Digest, Sha256};
-use std::future::Future;
+
+use crate::execution::{DispatchId, ExecutionStageId};
+use crate::{ImageJobId, ImageOwner, VersionedSnapshot};
 
 const MAGIC: &[u8; 8] = b"DFIMGP01";
 /// The only frozen-output envelope revision this build writes and reads.
@@ -22,7 +25,7 @@ const MIME_TAGS: [&str; 3] = ["image/png", "image/jpeg", "image/webp"];
 pub const MAXIMUM_RECIPE_BYTES: usize = 1_048_576;
 
 /// Claimed final execution selection, verified against the durable allocation and candidate.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FinalOutputSelection {
     pub allocation_stage: ExecutionStageId,
     pub candidate: Option<crate::execution::CandidateReceipt>,
@@ -49,7 +52,7 @@ pub struct NoDeliveryRequest<'a> {
 }
 
 /// Durable terminal metadata names no fabricated dispatch or usage for unsent stages.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NoDeliveryStage {
     Dispatch {
         scope: crate::execution::ExecutionScope,
@@ -62,7 +65,7 @@ pub enum NoDeliveryStage {
 }
 
 /// Whether the sealed job had already allocated a catalog asset and attempt.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NoDeliveryAllocation {
     NoAllocation,
     Existing {
@@ -73,7 +76,7 @@ pub enum NoDeliveryAllocation {
 }
 
 /// Immutable no-delivery acknowledgement; it neither settles nor releases supplier liability.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoDeliveryReceipt {
     pub owner: ImageOwner,
     pub job: ImageJobId,
@@ -88,7 +91,7 @@ pub struct NoDeliveryReceipt {
 }
 
 /// Actual current source refusal; infrastructure and structural binding errors remain separate.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceDenial {
     GrantRefused,
     Missing,
@@ -100,7 +103,7 @@ pub enum SourceDenial {
 }
 
 /// A native recheck closes only an actual current source refusal and revives no provider work.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 // Public cross-crate enum built by df-persistence; boxing a variant would break that API.
 #[allow(clippy::large_enum_variant, reason = "df-persistence builds it")]
 pub enum SourceClosure {
@@ -109,7 +112,7 @@ pub enum SourceClosure {
 }
 
 /// Exact observed decision lineage; checkpoint existence alone never implies semantic approval.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct FinalDecisionRef {
     pub scope: crate::execution::ExecutionScope,
     pub kind: crate::execution::DecisionKind,
@@ -145,7 +148,7 @@ impl FinalDecisionRef {
 }
 
 /// Canonical output requirements plus the complete opaque canonical execution plan.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct FrozenOutput {
     master: ImageIntent,
     display: Option<ImageIntent>,
@@ -307,7 +310,7 @@ pub fn recipe_digest(snapshot: &VersionedSnapshot) -> [u8; 32] {
 }
 
 /// Byte properties of one winning, version-pinned catalog representation.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublishedVariant {
     pub variant: AssetVariant,
     pub write: WriteId,
@@ -319,7 +322,7 @@ pub struct PublishedVariant {
 }
 
 /// A durable result is read only within its owner scope and while its catalog asset is Ready.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublishedImage {
     pub job: ImageJobId,
     pub stage: ExecutionStageId,
@@ -334,7 +337,7 @@ pub struct PublishedImage {
 }
 
 /// A shared actual artifact conveys no foreign execution handle, interest or fabricated usage.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadyArtifact {
     pub asset: AssetId,
     pub attempt: AttemptId,
@@ -347,7 +350,7 @@ pub struct ReadyArtifact {
 }
 
 /// Publication refusals do not authorize new generation; Unknown requires rereading the same job.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PublicationError {
     Unavailable,
     Unknown,

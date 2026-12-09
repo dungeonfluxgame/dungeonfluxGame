@@ -7,8 +7,9 @@
 
 use std::fmt;
 
-use df_content::persona::PersonaId;
 use serde::{Deserialize, Serialize};
+
+use df_content::persona::PersonaId;
 
 use super::super::judge_route::JudgeRouteError;
 use super::super::request::PersonaError;
@@ -23,7 +24,7 @@ pub type PerceiveRouteError = JudgeRouteError<PerceiveCause>;
 pub type PerceiveReply<T> = DevReply<T, PerceiveRouteError>;
 
 /// How closely a character looks.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
     /// What catches the eye first: a few things, the most striking.
@@ -129,7 +130,7 @@ pub enum Viewpoint {
 
 /// What a sight is of. Only the place and the others in it are sights; the character's own body and
 /// clothes and what they carry are known from their own facts, so they never draw attention.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Subject {
     /// The place or a thing in it.

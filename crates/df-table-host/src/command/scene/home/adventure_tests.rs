@@ -8,9 +8,8 @@ use df_playground::overlay::{Edit, Glyph};
 use df_playground::scene::SceneChange;
 
 use super::adventure::ADVENTURE_USAGE;
-use crate::command::{Command, CommandError, split_words};
-
 use super::adventure::parse;
+use crate::command::{Command, CommandError, split_words};
 
 fn edit(line: &str) -> Result<AdventureEdit, CommandError> {
     let words = split_words(line).expect("the line splits");

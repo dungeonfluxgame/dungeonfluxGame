@@ -75,7 +75,10 @@ fn a_transform_line_names_the_element_the_kind_the_degrees_and_the_revision() {
     };
     assert_eq!(
         line(&turned),
-        "CANVAS transform element=pip kind=rotate degrees=90 pivot_x_percent=0 pivot_y_percent=50 revision=7"
+        concat!(
+            "CANVAS transform element=pip kind=rotate degrees=90 ",
+            "pivot_x_percent=0 pivot_y_percent=50 revision=7",
+        )
     );
     assert_eq!(turned.class(), EventClass::Always);
     assert_eq!(turned.area(), "CANVAS");

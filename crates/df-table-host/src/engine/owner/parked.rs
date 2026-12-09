@@ -10,14 +10,13 @@
 //! re-parked there keeps its place at the front). A `Restamp` is a rebuild: the work is rebuilt
 //! (at most twice) against the new safety profile. The owner owns each box until `finish`.
 
+use super::Owner;
+use super::save::WriteEnd;
 use crate::engine::audit::EngineAudit;
 use crate::engine::fence::{
     FenceClaim, FenceKey, FenceReport, FenceUpdate, FenceVerdict, HeldWork, HoldKey, WorkEnd,
 };
 use crate::engine::limits::{MAXIMUM_PARKED, MAXIMUM_PARKED_BYTES};
-
-use super::Owner;
-use super::save::WriteEnd;
 use crate::engine::report::EngineError;
 
 /// How many times work is rebuilt against a moving safety profile before it is given up.

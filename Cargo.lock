@@ -716,20 +716,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "df-audio"
-version = "0.1.0"
-dependencies = [
- "df-assets",
- "df-client",
- "df-media",
- "df-model",
- "df-types",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
-]
-
-[[package]]
 name = "df-auth"
 version = "0.1.0"
 dependencies = [
@@ -748,6 +734,8 @@ dependencies = [
 name = "df-battle-hand"
 version = "0.1.0"
 dependencies = [
+ "df-protocol",
+ "df-rpc-bridge",
  "js-sys",
  "serde",
  "serde_json",
@@ -763,21 +751,29 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "countersplat-assets",
+ "df-ai",
  "df-battle-dice",
  "df-battle-hand",
  "df-battle-script",
  "df-battlefield",
  "df-model",
+ "df-narrative",
  "df-observe",
+ "df-protocol",
  "df-provider-api",
  "df-providers",
+ "df-rig",
+ "df-rpc-bridge",
+ "df-table-host",
  "df-tempo",
  "df-types",
+ "futures",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "tokio",
+ "tonic",
 ]
 
 [[package]]
@@ -799,7 +795,11 @@ dependencies = [
  "countersplat-assets",
  "countersplat-render",
  "df-battle-dice",
+ "df-protocol",
+ "df-rig",
+ "df-rpc-bridge",
  "js-sys",
+ "naga",
  "serde",
  "serde_json",
  "wasm-bindgen",
@@ -864,18 +864,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "df-combat"
-version = "0.1.0"
-dependencies = [
- "df-content",
- "df-engine",
- "df-model",
- "df-rules",
- "df-types",
- "serde_json",
-]
-
-[[package]]
 name = "df-commerce"
 version = "0.1.0"
 dependencies = [
@@ -916,46 +904,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "df-display"
-version = "0.1.0"
-dependencies = [
- "df-auth",
- "df-client",
- "df-model",
- "df-protocol",
- "df-types",
- "df-ui",
- "wasm-bindgen",
- "web-sys",
-]
-
-[[package]]
 name = "df-encounter"
 version = "0.1.0"
 dependencies = [
  "df-model",
  "df-types",
-]
-
-[[package]]
-name = "df-engine"
-version = "0.1.0"
-dependencies = [
- "df-combat",
- "df-content",
- "df-encounter",
- "df-intent",
- "df-interaction",
- "df-knowledge",
- "df-model",
- "df-narrative",
- "df-observe",
- "df-rules",
- "df-session",
- "df-tempo",
- "df-testkit",
- "df-types",
- "df-world",
 ]
 
 [[package]]
@@ -1051,16 +1004,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "df-intent"
-version = "0.1.0"
-dependencies = [
- "df-content",
- "df-model",
- "df-rules",
- "df-types",
-]
-
-[[package]]
 name = "df-interaction"
 version = "0.1.0"
 dependencies = [
@@ -1085,14 +1028,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "df-media"
-version = "0.1.0"
-dependencies = [
- "df-model",
- "df-types",
-]
-
-[[package]]
 name = "df-model"
 version = "0.1.0"
 dependencies = [
@@ -1104,7 +1039,6 @@ name = "df-narrative"
 version = "0.1.0"
 dependencies = [
  "df-content",
- "df-engine",
  "df-knowledge",
  "df-model",
  "df-observe",
@@ -1112,6 +1046,7 @@ dependencies = [
  "df-session",
  "df-types",
  "df-world",
+ "serde",
 ]
 
 [[package]]
@@ -1154,20 +1089,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "df-player"
-version = "0.1.0"
-dependencies = [
- "df-assets",
- "df-client",
- "df-display",
- "df-protocol",
- "df-types",
- "df-ui",
- "wasm-bindgen",
- "web-sys",
-]
-
-[[package]]
 name = "df-playground"
 version = "0.1.0"
 dependencies = [
@@ -1206,18 +1127,6 @@ dependencies = [
  "subtle",
  "tokio",
  "tower",
-]
-
-[[package]]
-name = "df-presentation"
-version = "0.1.0"
-dependencies = [
- "df-assets",
- "df-media",
- "df-model",
- "df-observe",
- "df-types",
- "sha2 0.10.9",
 ]
 
 [[package]]
@@ -1269,22 +1178,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "df-render"
+name = "df-rig"
 version = "0.1.0"
 dependencies = [
- "df-assets",
- "df-client",
- "df-model",
- "df-observe",
- "df-types",
- "df-ui",
- "js-sys",
  "serde",
  "serde_json",
- "sha2 0.10.9",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
 ]
 
 [[package]]
@@ -1365,7 +1263,6 @@ version = "0.1.0"
 dependencies = [
  "df-auth",
  "df-content",
- "df-engine",
  "df-model",
  "df-observe",
  "df-rules",
@@ -1400,10 +1297,13 @@ dependencies = [
  "base64 0.22.1",
  "df-ai",
  "df-api",
+ "df-battle-script",
  "df-campaign",
  "df-content",
+ "df-experience",
  "df-imagery",
  "df-model",
+ "df-narrative",
  "df-observe",
  "df-playground",
  "df-protocol",
@@ -1416,6 +1316,7 @@ dependencies = [
  "df-telemetry",
  "df-tempo",
  "df-types",
+ "df-world",
  "futures-util",
  "hyper",
  "hyper-util",
@@ -1449,24 +1350,9 @@ dependencies = [
 name = "df-tempo"
 version = "0.1.0"
 dependencies = [
- "df-engine",
  "df-model",
  "df-types",
  "df-world",
-]
-
-[[package]]
-name = "df-testkit"
-version = "0.1.0"
-dependencies = [
- "df-ai",
- "df-content",
- "df-experience",
- "df-interaction",
- "df-model",
- "df-provider-api",
- "df-types",
- "serde_json",
 ]
 
 [[package]]
@@ -1482,13 +1368,10 @@ dependencies = [
  "df-auth",
  "df-campaign",
  "df-client",
- "df-combat",
  "df-commerce",
  "df-content",
  "df-encounter",
- "df-engine",
  "df-imagery",
- "df-intent",
  "df-interaction",
  "df-knowledge",
  "df-model",
@@ -1498,14 +1381,12 @@ dependencies = [
  "df-protocol",
  "df-provider-api",
  "df-providers",
- "df-render",
  "df-rpc-bridge",
  "df-rules",
  "df-session",
  "df-telemetry",
  "df-tempo",
  "df-types",
- "df-ui",
  "df-world",
  "futures",
  "getrandom 0.2.17",
@@ -1539,31 +1420,15 @@ name = "df-types"
 version = "0.1.0"
 
 [[package]]
-name = "df-ui"
+name = "df-workflow"
 version = "0.1.0"
 dependencies = [
- "df-assets",
- "df-client",
- "df-locale",
- "df-render",
+ "df-observe",
  "df-types",
- "js-sys",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
-]
-
-[[package]]
-name = "df-web"
-version = "0.1.0"
-dependencies = [
- "df-client",
- "df-display",
- "df-player",
- "df-types",
- "df-ui",
- "wasm-bindgen",
- "web-sys",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

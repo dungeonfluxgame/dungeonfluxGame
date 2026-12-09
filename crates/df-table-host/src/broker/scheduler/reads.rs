@@ -6,10 +6,9 @@
 
 use df_table::ports::{PurposeName, Readiness, ResourceHandle};
 
+use super::BrokerCore;
 use crate::broker::purpose::QueueClass;
 use crate::broker::request::{AttemptId, Completion, RequestStatus, ResourceResult, ResultError};
-
-use super::BrokerCore;
 
 /// One attempt that holds a lease, as the reports read it.
 #[derive(Debug, Clone, Copy)]

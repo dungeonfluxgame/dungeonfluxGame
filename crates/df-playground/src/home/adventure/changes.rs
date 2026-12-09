@@ -39,7 +39,8 @@ impl fmt::Display for AdventureError {
             }
             Self::InvalidPicture(name) => write!(
                 formatter,
-                "'{name}' is not the plain name of a picture (png, jpg, jpeg, webp or gif) of the media library"
+                "'{name}' is not the plain name of a picture \
+                        (png, jpg, jpeg, webp or gif) of the media library"
             ),
             Self::TooManyFacts => write!(
                 formatter,
@@ -49,9 +50,10 @@ impl fmt::Display for AdventureError {
                 formatter,
                 "there is no fact row {number}: the card has {count} (rows are numbered from 1)"
             ),
-            Self::NothingToChange => formatter.write_str(
-                "name at least one field to change: heading=, picture=, title=, blurb=, launch=, enabled=",
-            ),
+            Self::NothingToChange => formatter.write_str(concat!(
+                "name at least one field to change: ",
+                "heading=, picture=, title=, blurb=, launch=, enabled=",
+            )),
         }
     }
 }

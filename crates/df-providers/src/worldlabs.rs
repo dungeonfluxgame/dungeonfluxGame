@@ -53,7 +53,7 @@ const EXPORT_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const DOWNLOAD_HOSTS: &[&str] = &["cdn.marble.worldlabs.ai", "wlt-ai-cdn.art"];
 
 /// The Marble models this client can ask for.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MarbleModel {
     Draft,
     Marble11,
@@ -85,7 +85,7 @@ impl fmt::Display for MarbleModel {
 }
 
 /// PLY export resolutions (`resolution` in the export request).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlyResolution {
     K100,
     K500,
@@ -104,7 +104,7 @@ impl PlyResolution {
 }
 
 /// A World Labs operation identifier returned by [`NativeWorldLabs::submit`].
-#[derive(Clone, Eq, Hash, PartialEq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct OperationId(String);
 
 impl OperationId {
@@ -162,7 +162,7 @@ impl fmt::Debug for WorldRequest<'_> {
 }
 
 /// A completed world, parsed from the operation's `response`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct WorldResult {
     pub world_id: String,
     pub collider_url: Option<String>,
@@ -174,7 +174,7 @@ pub struct WorldResult {
 }
 
 /// One poll of an operation.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum WorldPoll {
     Pending,
     Done(WorldResult),
@@ -183,7 +183,7 @@ pub enum WorldPoll {
 
 /// Why a World Labs call produced no result. Never carries the key, image,
 /// prompt, or a signed URL.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorldLabsError {
     InvalidRequest,
     Unauthorized,

@@ -1,7 +1,8 @@
+use prost::Message;
+
 use df_api::{RequestError, RequestField};
 use df_protocol::common as wire;
 use df_types::{BuildRevision, IdentityError, RevisionError, RevisionLabelError};
-use prost::Message;
 
 #[test]
 fn generated_identity_presence_and_invalid_values_refuse_without_defaults() {

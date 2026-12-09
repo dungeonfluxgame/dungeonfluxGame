@@ -2,10 +2,11 @@
 //! that cannot be taken never turns a paid switch on.
 
 use axum::http::StatusCode;
+use tempfile::TempDir;
+
 use df_playground::controls::{Controls, ControlsChange};
 use df_playground::copy::ReadingPace;
 use df_playground::path::CONTROLS_CHANGE;
-use tempfile::TempDir;
 
 use super::{Restore, SETTINGS_FILE, SettingsError, StoredSettings, restore};
 use crate::io_cause::IoCause;

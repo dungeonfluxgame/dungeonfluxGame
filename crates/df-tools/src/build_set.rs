@@ -3,8 +3,6 @@ mod filesystem;
 #[cfg(test)]
 mod tests;
 
-use crate::file_identity;
-use df_types::{BuildIdentity, BuildIdentityError, BuildRevision, RevisionLabel};
 use std::{
     collections::{BTreeMap, BTreeSet},
     error::Error as StdError,
@@ -13,6 +11,10 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::Arc,
 };
+
+use df_types::{BuildIdentity, BuildIdentityError, BuildRevision, RevisionLabel};
+
+use crate::file_identity;
 
 const MANIFEST_LIMIT: usize = 64 * 1024;
 const IDENTITY_LIMIT: usize = 1024;
@@ -114,7 +116,7 @@ impl From<io::Error> for BuildSetError {
 
 type Result<T> = std::result::Result<T, BuildSetError>;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Part {
     role: String,
     path: String,
@@ -122,7 +124,7 @@ struct Part {
     digest: [u8; 32],
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 struct Manifest {
     identity: BuildIdentity,
     parts: Vec<Part>,

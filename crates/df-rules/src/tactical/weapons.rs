@@ -1,9 +1,10 @@
-use crate::listed::listed_enum;
 use serde::{Deserialize, Serialize};
+
+use crate::listed::listed_enum;
 listed_enum! {
     keyed
     /// SRD Weapons table (p91); only carried weapons and the admitted stat block actions.
-    #[derive(Deserialize, Serialize, Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum Weapon {
         Greatsword,
@@ -31,7 +32,7 @@ listed_enum! {
 listed_enum! {
     keyed
     /// A weapon mastery property (SRD p. 90).
-    #[derive(Deserialize, Serialize, Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum Mastery {
         Graze,
@@ -56,7 +57,7 @@ impl Mastery {
 listed_enum! {
     keyed
     /// A damage type (SRD p. 16).
-    #[derive(Deserialize, Serialize, Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum DamageType {
         Slashing,

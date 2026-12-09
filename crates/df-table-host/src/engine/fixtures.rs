@@ -11,8 +11,6 @@ use df_table::config::Settings;
 use df_table::ports::{ActionId, Clock, Interpretation};
 use df_table::testkit::{ManualClock, ScriptedInterpreter};
 
-use crate::event_log::EventLog;
-
 use super::adapters::{Adapters, BrokerSide, DevDice, DevNarrator, DevRulesOwner};
 use super::audit::LogBrokerAudit;
 use super::commit::{
@@ -23,6 +21,7 @@ use super::committer::{ManualStorageClock, OpenedStore};
 use super::handle::EngineHandle;
 use super::request::{InputBody, InputRequest, ProposalSource};
 use super::setup::{EngineConfig, dev_machines};
+use crate::event_log::EventLog;
 
 /// A clock that moves a fixed number of milliseconds every time it is read, so a time slice can
 /// run out without a sleep.

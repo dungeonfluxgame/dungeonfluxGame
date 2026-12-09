@@ -8,7 +8,7 @@ use df_types::{OperationId, RunId};
 
 /// Knowledge retained for one recorded attempt. Dispatching is possibly sent even
 /// if its actor or dispatcher loses ownership before observing a socket send.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DispatchKnowledge {
     Dispatching,
     Unknown,
@@ -18,7 +18,7 @@ pub enum DispatchKnowledge {
 
 /// The stable attempt and provider key survive owner loss and recovery. The key
 /// supports same-attempt supplier lookup, never automatic paid retransmission.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DispatchRecord<AttemptId, ReservationId, ProviderKey> {
     pub attempt_id: AttemptId,
     pub reservation_id: ReservationId,
@@ -26,7 +26,7 @@ pub struct DispatchRecord<AttemptId, ReservationId, ProviderKey> {
     pub knowledge: DispatchKnowledge,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DispatchLookup<AttemptId, ReservationId, ProviderKey> {
     Missing,
     Pending,
@@ -35,7 +35,7 @@ pub enum DispatchLookup<AttemptId, ReservationId, ProviderKey> {
 
 /// Only Acquired supplies the one newly recorded claim token. AlreadyRecorded
 /// provides lookup evidence but never another token capable of deliberate egress.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DispatchClaim<ClaimToken, AttemptId, ReservationId, ProviderKey> {
     Acquired(ClaimToken),
     AlreadyRecorded(DispatchRecord<AttemptId, ReservationId, ProviderKey>),
@@ -48,7 +48,7 @@ pub type LookupResult<AttemptId, ReservationId, ProviderKey> =
 
 /// The current actor's exact accepted job identity. A recovered worker may bind
 /// a new generation explicitly while keeping the original durable job identity.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EffectCompletion {
     pub run: RunId,
     pub operation: OperationId,
@@ -56,7 +56,7 @@ pub struct EffectCompletion {
     pub generation: u64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompletionDisposition {
     Recorded,
     Stale,
@@ -64,7 +64,7 @@ pub enum CompletionDisposition {
 
 /// UnresolvedClaim means the write may have committed: inspect the same effect
 /// and attempt before any other action. Unavailable does not imply an unsent effect.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EffectRepositoryError {
     Unauthorized,
     StaleOwner,

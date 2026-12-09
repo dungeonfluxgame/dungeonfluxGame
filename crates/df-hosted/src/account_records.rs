@@ -5,6 +5,8 @@
 
 use std::sync::Arc;
 
+use tokio::sync::Mutex;
+
 use df_account_app::wire::{
     ActionOutcome, AssetHoldState, AssetKind, AssetRow, AssetsView, EmailPreferences, ExportStatus,
 };
@@ -12,9 +14,12 @@ use df_customer::{
     DataQuota, ExportCampaignExcerpt, ExportCharacter, ExportExcerptEntry, ExportPage,
     ExportPageRequest, ExportUpload,
 };
-use df_portal::app_api::ports::*;
+use df_portal::app_api::ports::{
+    AccountExtrasPort, AssetsPort, DownloadAdmission, EXPORT_BUILD_DEADLINE_MS, EXPORT_PAGE_LIMIT,
+    ExportAdmission, ExportJob, ExportReservation, FinancePort, MAXIMUM_DOWNLOAD_REPLAYS,
+    OperatorAct, PortError, PortResult,
+};
 use df_types::{AccountId, CampaignId, OperationId};
-use tokio::sync::Mutex;
 
 use crate::database::Connection;
 
@@ -780,7 +785,8 @@ impl AccountExtrasPort for Extras {
                 "SELECT u.upload_id, u.purpose, a.created_at_ms, \
                         coalesce(a.byte_length, u.declared_bytes) \
                    FROM media.upload u JOIN media.asset a ON a.asset_id = u.asset_id \
-                  WHERE u.account_id = $1 AND a.provenance = 'uploaded' \n                    AND a.state IN ('ready', 'archived') \
+                  WHERE u.account_id = $1 AND a.provenance = 'uploaded' \n\
+                    AND a.state IN ('ready', 'archived') \
                   ORDER BY a.created_at_ms, u.upload_id LIMIT $2 OFFSET $3",
                 &[&account.as_bytes().as_slice(), &fetch, &offset],
             )
@@ -835,7 +841,8 @@ impl Extras {
             .client
             .query_opt(
                 "SELECT 1 FROM hosted.data_export_request WHERE account_id = $1 \
-                    AND next_prepare_at_ms <= (extract(epoch FROM clock_timestamp()) * 1000)::bigint",
+                    AND next_prepare_at_ms \
+                        <= (extract(epoch FROM clock_timestamp()) * 1000)::bigint",
                 &[&account.as_bytes().as_slice()],
             )
             .await
@@ -859,7 +866,8 @@ impl Extras {
             "UPDATE hosted.data_export_request \
                 SET prepare_failures = prepare_failures + 1, \
                     next_prepare_at_ms = (extract(epoch FROM clock_timestamp()) * 1000)::bigint \
-                        + least(30000::bigint * (1::bigint << least(prepare_failures, 7)), 3600000) \
+                        + least(30000::bigint * (1::bigint << least(prepare_failures, 7)), \
+                            3600000) \
               WHERE account_id = $1 AND prepared_at_ms IS NULL"
         };
         let connection = self.0.lock().await;
@@ -987,7 +995,8 @@ impl Extras {
             .query(
                 "SELECT account_id FROM hosted.data_export_request \
                   WHERE prepared_at_ms IS NULL \
-                    AND next_prepare_at_ms <= (extract(epoch FROM clock_timestamp()) * 1000)::bigint \
+                    AND next_prepare_at_ms \
+                        <= (extract(epoch FROM clock_timestamp()) * 1000)::bigint \
                   ORDER BY next_prepare_at_ms, requested_at_ms LIMIT 50",
                 &[],
             )
@@ -1123,7 +1132,9 @@ async fn spent_in_window(
     let spent: i64 = client
         .query_one(
             "SELECT count(*) FROM hosted.data_action WHERE account_id = $1 \
-                AND at_ms > (extract(epoch FROM clock_timestamp()) * 1000)::bigint - $2                 AND NOT (kind = 'download' AND confirmed_at_ms IS NULL                          AND at_ms < (extract(epoch FROM clock_timestamp()) * 1000)::bigint - $3)",
+                AND at_ms > (extract(epoch FROM clock_timestamp()) * 1000)::bigint - $2 \
+                AND NOT (kind = 'download' AND confirmed_at_ms IS NULL \
+                AND at_ms < (extract(epoch FROM clock_timestamp()) * 1000)::bigint - $3)",
             &[
                 &account.as_bytes().as_slice(),
                 &window,

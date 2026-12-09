@@ -2,9 +2,10 @@
 
 use std::time::Duration;
 
-use df_persistence::postgres_tls::{PostgresTransport, connect};
 use tokio::{sync::Mutex, task::JoinHandle};
 use tokio_postgres::{Client, Config};
+
+use df_persistence::postgres_tls::{PostgresTransport, connect};
 
 pub(crate) struct Connection {
     pub(crate) client: Client,
@@ -154,11 +155,16 @@ pub(crate) async fn apply(
         .transaction()
         .await
         .map_err(DatabaseError::Query)?;
-    transaction.batch_execute(
-        "SELECT pg_advisory_xact_lock(7000021); \
-         CREATE SCHEMA IF NOT EXISTS hosted; \
-         CREATE TABLE IF NOT EXISTS hosted.migration (number integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT clock_timestamp())",
-    ).await.map_err(DatabaseError::Query)?;
+    transaction
+        .batch_execute(
+            "SELECT pg_advisory_xact_lock(7000021); \
+             CREATE SCHEMA IF NOT EXISTS hosted; \
+             CREATE TABLE IF NOT EXISTS hosted.migration \
+             (number integer PRIMARY KEY, \
+              applied_at timestamptz NOT NULL DEFAULT clock_timestamp())",
+        )
+        .await
+        .map_err(DatabaseError::Query)?;
     for (number, sql) in migrations {
         if (10..=14).contains(number) {
             df_persistence::media_catalog::migrate_in(&transaction)
@@ -191,9 +197,13 @@ pub(crate) async fn apply(
         }
         // AccountStore owns its migration ledger; applying accounts here would create two ledgers.
         let payload = if *number == 1 {
-            sql.strip_prefix("-- UNAPPLIED SOURCE DRAFT: consumer contracts, limits, driver and scope binding pending.\n-- No runtime policy grants access until the approved database scope resolver exists.\nBEGIN;\n")
-                .and_then(|body| body.trim_end().strip_suffix("COMMIT;"))
-                .ok_or(DatabaseError::Connect)?
+            sql.strip_prefix(concat!(
+                "-- UNAPPLIED SOURCE DRAFT: consumer contracts, limits, driver and scope binding ",
+                "pending.\n-- No runtime policy grants access until the approved database scope ",
+                "resolver exists.\nBEGIN;\n",
+            ))
+            .and_then(|body| body.trim_end().strip_suffix("COMMIT;"))
+            .ok_or(DatabaseError::Connect)?
         } else {
             sql
         };

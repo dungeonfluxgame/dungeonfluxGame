@@ -27,7 +27,7 @@ use crate::app_api::ports::{
 };
 
 /// Who may read one entry of a campaign's record.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryAudience {
     /// Everyone at the table.
     Everyone,
@@ -40,7 +40,7 @@ pub enum EntryAudience {
 }
 
 /// One entry of a seeded campaign record.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct SeededEntry {
     pub entry_id: String,
     pub at_ms: u64,
@@ -49,7 +49,7 @@ pub struct SeededEntry {
 }
 
 /// A seeded campaign: who belongs to it (and as what) and its record.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct SeededCampaign {
     pub campaign_id: String,
     pub name: String,
@@ -58,7 +58,7 @@ pub struct SeededCampaign {
 }
 
 /// One data action spent: when, and the reservation that took it (a request has none to release).
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 struct Spend {
     at_ms: u64,
     reservation: Option<u64>,

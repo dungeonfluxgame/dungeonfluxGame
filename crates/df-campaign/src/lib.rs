@@ -9,9 +9,9 @@
 
 // TEMPORARY (round 1): the pure policy files live in `df-auth` and `df-session`, whose module
 // lists are held by B. They are compiled here by path until B declares them there; then these
-// become `pub use df_auth::{roles, short_code, keyed_throttle}` and
-// `pub use df_session::{join_invitation, display_pairing, lobby}` and nothing else changes. The files
-// reach `crate::throttle`, which this crate provides below.
+// become `pub use df_auth::{roles, short_code, keyed_throttle}` and `pub use
+// df_session::{join_invitation, display_pairing, lobby}` and nothing else changes. The files reach
+// `crate::throttle`, which this crate provides below.
 mod throttle {
     pub use df_auth::throttle::*;
 }

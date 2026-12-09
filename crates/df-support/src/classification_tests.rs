@@ -39,16 +39,40 @@ fn transport() -> Transport {
     }
     Transport {
         judgement: json!({"answers":answers}),
-        draft: json!({"category":"bug","urgency":"normal","confidence":0.95,
-            "suggested_action":{"kind":"bug_issue_draft","title":"Save fails","summary":"Save fails","redacted_repro":"Save","expected":"Saved","observed":"Refused","build_ref":null}}),
+        draft: json!({
+            "category": "bug",
+            "urgency": "normal",
+            "confidence": 0.95,
+            "suggested_action": {
+                "kind": "bug_issue_draft",
+                "title": "Save fails",
+                "summary": "Save fails",
+                "redacted_repro": "Save",
+                "expected": "Saved",
+                "observed": "Refused",
+                "build_ref": null
+            }
+        }),
         requests: Mutex::new(Vec::new()),
     }
 }
 
 #[test]
 fn a_draft_cannot_supply_unknown_action_fields() {
-    assert!(ClassificationDraft::parse(r#"{"category":"bug","urgency":"normal","confidence":0.95,"suggested_action":{"kind":"manual_review","summary":"Review","execute":true}}"#).is_err());
-    assert!(ClassificationDraft::parse(r#"{"category":"bug","urgency":"normal","confidence":0.95,"suggested_action":{"kind":"bug_issue_draft","title":"Missing summary"}}"#).is_err());
+    assert!(
+        ClassificationDraft::parse(concat!(
+            r#"{"category":"bug","urgency":"normal","confidence":0.95,"#,
+            r#""suggested_action":{"kind":"manual_review","summary":"Review","execute":true}}"#
+        ))
+        .is_err()
+    );
+    assert!(
+        ClassificationDraft::parse(concat!(
+            r#"{"category":"bug","urgency":"normal","confidence":0.95,"#,
+            r#""suggested_action":{"kind":"bug_issue_draft","title":"Missing summary"}}"#
+        ))
+        .is_err()
+    );
 }
 
 // A synchronous executor keeps these port tests portable to the crate's WASM target.

@@ -360,7 +360,7 @@ fn every_screen() -> Vec<AdminScreen> {
     ]
 }
 
-// ---------------------------------------------------------------- the pure helpers
+// the pure helpers
 
 #[test]
 fn a_deadline_that_has_passed_or_is_now_is_overdue() {
@@ -456,7 +456,7 @@ fn the_console_source_never_uses_a_float() {
     }
 }
 
-// ---------------------------------------------------------------- shell, navigation, gating
+// shell, navigation, gating
 
 #[test]
 fn the_header_says_who_is_signed_in_and_names_every_capability() {
@@ -622,7 +622,7 @@ fn every_failed_list_state_keeps_one_h1_and_offers_a_retry() {
     }
 }
 
-// ---------------------------------------------------------------- summary
+// summary
 
 #[test]
 fn the_summary_shows_totals_liability_in_dollars_and_links_with_counts() {
@@ -658,7 +658,7 @@ fn the_summary_lists_only_the_areas_the_operator_may_open() {
     assert!(text.contains("degraded provider"));
 }
 
-// ---------------------------------------------------------------- accounts
+// accounts
 
 fn search_model(results: Option<Remote<Vec<AdminAccountRow>>>, submit: Submit) -> Model {
     full_model(AdminScreen::Accounts(SearchScreen {
@@ -1037,7 +1037,7 @@ fn a_form_whose_operation_key_failed_says_so() {
     assert!(has_button(&page, "Try again"));
 }
 
-// ---------------------------------------------------------------- disputes
+// disputes
 
 fn disputes_model(rows: Remote<Vec<DisputeRow>>) -> Model {
     full_model(AdminScreen::Disputes(rows_screen(rows)))
@@ -1128,7 +1128,7 @@ fn the_dispute_evidence_form_requires_a_reason_and_can_be_cancelled() {
     assert!(click_intents(&page).contains(&Intent::CancelEdit));
 }
 
-// ---------------------------------------------------------------- reconciliation
+// reconciliation
 
 fn reconciliation_model(view_state: Remote<ReconciliationView>) -> Model {
     full_model(AdminScreen::Reconciliation(view_state))
@@ -1174,7 +1174,7 @@ fn reconciliation_differences_show_kind_reference_amount_and_found_time() {
     assert!(text.contains(&money::date_time(NOW_MS - HOUR_MS, 0)));
 }
 
-// ---------------------------------------------------------------- providers
+// providers
 
 fn providers_model(rows: Remote<Vec<ProviderRow>>, capabilities: &[OperatorCapability]) -> Model {
     operator_model(capabilities, AdminScreen::Providers(rows_screen(rows)))
@@ -1295,7 +1295,7 @@ fn a_reason_form_in_flight_shows_busy() {
     assert!(has_button(&page, "Pausing provider"));
 }
 
-// ---------------------------------------------------------------- review queue
+// review queue
 
 fn review_model(items: Vec<ReviewItem>) -> Model {
     full_model(AdminScreen::Review(rows_screen(Remote::Ready(items))))
@@ -1459,7 +1459,7 @@ fn deadlines_follow_the_viewers_time_zone() {
     )));
 }
 
-// ---------------------------------------------------------------- audit log
+// audit log
 
 #[test]
 fn the_audit_log_shows_when_who_what_target_and_reason() {

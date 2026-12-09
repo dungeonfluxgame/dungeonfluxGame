@@ -5,13 +5,14 @@
 
 use std::{fmt, future::Future, net::SocketAddr};
 
+use serde_json::Value;
+
 use df_model::checkpoint::ExecutionMode;
 use df_provider_api::{
     ProviderEvent, ProviderRequestId as EventRequestId, RequestBasis, RequestError,
     RequestIdentity, RequestOwnerState, TextEvent, TextEventKind, TextRequest, TextSemantics,
 };
 use df_types::{Usage, UsageUnit};
-use serde_json::Value;
 
 use crate::http_contract::lowercase_hex;
 use crate::native_http::{
@@ -32,7 +33,7 @@ const MAXIMUM_RESPONSE_ID_BYTES: usize = 256;
 /// Explicit caller-selected model and checked schema; there is no default model.
 /// The native owner must qualify the model's availability, exact returned model
 /// identifier, rights and spend before dispatch. This value supplies none of them.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct TextProviderConfig {
     model: String,
     schema: TextOutputSchema,
@@ -43,7 +44,7 @@ pub struct TextProviderConfig {
 /// How much hidden reasoning the model may spend before it writes. Reasoning tokens count
 /// against `max_output_tokens`, so a short creative answer should ask for little of it.
 /// The request carries the setting only when the caller chose one.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReasoningEffort {
     /// No hidden reasoning. GPT-6 models accept `none` and reject `minimal`; suited to short
     /// judgement or rewriting tasks, not to anything that computes.
@@ -107,7 +108,7 @@ impl fmt::Debug for TextProviderConfig {
 }
 
 /// Safe failure facts. Retained usage is supplier-reported, not verified billing.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TextResponseError {
     UnregisteredRoute,
     InvalidConfiguration,
@@ -159,7 +160,7 @@ impl fmt::Display for TextResponseError {
 impl std::error::Error for TextResponseError {}
 
 /// Why a supplier answer broke the text response contract.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextContractCause {
     Json,
     Usage,
@@ -223,7 +224,7 @@ impl TextResponseError {
 
 /// Exact final supplier counters. Absence of cache-write metadata remains None.
 /// These counters retain overruns and reasoning/cache categories without settling money.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextTokenUsage {
     pub input_tokens: u128,
     pub output_tokens: u128,
@@ -754,8 +755,9 @@ fn classify_supplier_status(status: u16, json: &Value) -> ProviderFailureClass {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use serde_json::json;
+
+    use super::*;
 
     #[test]
     fn an_account_out_of_credit_is_denied_not_retried_as_capacity() {

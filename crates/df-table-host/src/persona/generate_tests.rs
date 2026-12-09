@@ -1,7 +1,8 @@
-use df_content::persona::{Persona, PersonaEdit, PersonaField, PersonaId};
+use std::sync::Arc;
+
 use serde_json::{Value, json};
 
-use std::sync::Arc;
+use df_content::persona::{Persona, PersonaEdit, PersonaField, PersonaId};
 
 use super::fixtures::{
     CHARACTER, ScriptedHost, innkeeper, leaking_line_answer, line_answer, scripted_host,

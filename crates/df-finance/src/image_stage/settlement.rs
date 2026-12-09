@@ -1,21 +1,24 @@
 //! Campaign stage settlement on the existing held snapshot and exact planners.
-use super::{ImageStagePhase, ProviderStageBinding};
-use crate::draft_image::{StageUsageEvidence, Usability};
-use crate::ports::{FencePort, MediaPort, MemberPort};
-use crate::service::{Committed, FinanceError, FinanceService};
+use std::future::Future;
+use std::time::Duration;
+
+use serde_json::json;
+use tokio_postgres::Transaction;
+
 use df_commerce::finance_ids::{EntryId, EventId, UsageEventId};
 use df_commerce::settlement::{
     SettleRequest, UnusableOutcome, UnusableRequest, UsageSource, plan_settlement,
     plan_unusable_settlement,
 };
 use df_commerce::snapshot::DispatchState;
-use serde_json::json;
-use std::future::Future;
-use std::time::Duration;
-use tokio_postgres::Transaction;
+
+use super::{ImageStagePhase, ProviderStageBinding};
+use crate::draft_image::{StageUsageEvidence, Usability};
+use crate::ports::{FencePort, MediaPort, MemberPort};
+use crate::service::{Committed, FinanceError, FinanceService};
 
 /// A selected durable raw usage revision for one admitted campaign call.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct ProviderStageSettlement {
     pub binding: ProviderStageBinding,
     pub usage_revision: u32,
@@ -24,7 +27,7 @@ pub struct ProviderStageSettlement {
     pub usability: Usability,
 }
 /// A released customer hold with open supplier liability is a typed stale refusal, not success.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub enum ProviderSettlementOutcome {
     Applied(Committed),
     Replay,
@@ -70,8 +73,13 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
             .map_err(|_| FinanceError::PortUnavailable)??;
         let held = crate::wire::parse_held_snapshot(&snapshot)?;
         if command.evidence == StageUsageEvidence::Unknown {
-            let row=tx.query_one("SELECT dispatch_state,supplier_state FROM finance.provider_attempt WHERE attempt_id=$1",
-                &[&command.binding.attempt.as_bytes().as_slice()]).await?;
+            let row = tx
+                .query_one(
+                    "SELECT dispatch_state,supplier_state FROM finance.provider_attempt \
+                     WHERE attempt_id=$1",
+                    &[&command.binding.attempt.as_bytes().as_slice()],
+                )
+                .await?;
             let state: String = row.get(0);
             let supplier: String = row.get(1);
             if !matches!(
@@ -93,8 +101,13 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
             StageUsageEvidence::Unknown => return Err(FinanceError::Stale),
         };
         let Some(held) = held else {
-            let row=tx.query_one("SELECT supplier_state,usability FROM finance.provider_attempt WHERE attempt_id=$1",
-                &[&command.binding.attempt.as_bytes().as_slice()]).await?;
+            let row = tx
+                .query_one(
+                    "SELECT supplier_state,usability FROM finance.provider_attempt \
+                     WHERE attempt_id=$1",
+                    &[&command.binding.attempt.as_bytes().as_slice()],
+                )
+                .await?;
             let supplier: String = row.get(0);
             let usability: Option<String> = row.get(1);
             let expected = if command.usability == Usability::Usable {

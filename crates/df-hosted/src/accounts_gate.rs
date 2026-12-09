@@ -10,7 +10,15 @@ use axum::{
 };
 use serde::Serialize;
 
-const COMING_SOON_PAGE: &str = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>DungeonFlux account access</title><main><h1>Sign-in is coming soon</h1><p>Sign-up is coming soon.</p><p>Sign-in and sign-up are coming soon. When sign-up opens, new accounts will get $10 of promotional credit, subject to the final terms.</p><p>Follow <a href=\"https://x.com/DungeonFluxGame\">@DungeonFluxGame on X</a> for launch updates.</p></main></html>";
+const COMING_SOON_PAGE: &str = concat!(
+    "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">",
+    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">",
+    "<title>DungeonFlux account access</title><main><h1>Sign-in is coming soon</h1>",
+    "<p>Sign-up is coming soon.</p><p>Sign-in and sign-up are coming soon. ",
+    "When sign-up opens, new accounts will get $10 of promotional credit, ",
+    "subject to the final terms.</p><p>Follow <a href=\"https://x.com/DungeonFluxGame\">",
+    "@DungeonFluxGame on X</a> for launch updates.</p></main></html>",
+);
 
 #[derive(Serialize)]
 struct ClosedError {
@@ -79,7 +87,10 @@ async fn gate(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
 
     use axum::{
         Router,
@@ -88,7 +99,6 @@ mod tests {
         http::{HeaderMap, Request, StatusCode},
         routing::{get, post},
     };
-    use std::sync::Arc;
     use tower::ServiceExt;
 
     use super::apply;

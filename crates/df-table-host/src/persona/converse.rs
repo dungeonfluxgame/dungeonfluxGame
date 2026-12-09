@@ -20,8 +20,9 @@
 
 use std::time::Duration;
 
-use df_playground::copy::{ReadingPace, caption_dwell_ms, word_count};
 use serde::{Deserialize, Serialize};
+
+use df_playground::copy::{ReadingPace, caption_dwell_ms, word_count};
 
 use super::address::{AddressReply, AddressRequest, PERSONA_ADDRESSED};
 use super::frame_watch::{FrameOptions, FrameWatch, ask_judge};

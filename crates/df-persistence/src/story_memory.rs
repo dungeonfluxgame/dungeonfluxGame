@@ -32,7 +32,7 @@ const VECTOR_MIGRATION: &str = include_str!("../migrations/0004_story_memory_vec
 pub const ERASED_TEXT: &str = "[erased]";
 
 /// What kind of happening an event records.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum EventKind {
     HeroSpeech,
     NpcSpeech,
@@ -85,7 +85,7 @@ impl EventKind {
 }
 
 /// Who may be told an event.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Visibility {
     /// Said or done at the table; any line may repeat it.
     Public,
@@ -114,7 +114,7 @@ impl Visibility {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Status {
     Active,
     Superseded,
@@ -130,7 +130,7 @@ impl Status {
 }
 
 /// The audience a recall serves. It is part of every query.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Audience {
     /// A line the whole table sees: public events only.
     Public,
@@ -190,7 +190,7 @@ impl Audience {
 
 /// The entity ids an event involves, by kind. The ids are the game's own stable ids (the NPC id,
 /// the hero's name, the place key, the item id); there is no frozen EntityId binding yet.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Entities {
     pub npc: Vec<String>,
     pub hero: Vec<String>,
@@ -237,7 +237,7 @@ impl Entities {
 }
 
 /// One event to append.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct NewEvent {
     pub run_id: String,
     /// The source event's identity. A second write with the same key (a replay, a restart) is
@@ -264,7 +264,7 @@ pub struct NewEvent {
 }
 
 /// What an insert found.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Inserted {
     pub event_id: i64,
     /// False when the natural key was already stored.
@@ -272,7 +272,7 @@ pub struct Inserted {
 }
 
 /// One stored event as read back.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredEvent {
     pub event_id: i64,
     pub run_id: String,
@@ -302,7 +302,7 @@ impl StoredEvent {
 }
 
 /// What a read may see.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct Scope {
     pub run_id: String,
     pub audience: Audience,
@@ -323,7 +323,7 @@ impl Scope {
 }
 
 /// Narrows a selection to what bears on the named things. An empty relevance selects everything.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Relevance {
     pub entities: Vec<String>,
     pub scene: Option<String>,
@@ -331,19 +331,19 @@ pub struct Relevance {
     pub unattached: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Scored {
     pub event_id: i64,
     pub score: f64,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingEmbedding {
     pub event_id: i64,
     pub text: String,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Counts {
     /// `(kind label, active, superseded)`.
     pub by_kind: Vec<(String, i64, i64)>,
@@ -359,7 +359,7 @@ pub struct Counts {
 }
 
 /// One recall, as recorded for replay.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RecallRecord {
     pub run_id: String,
     pub purpose: String,
@@ -377,7 +377,7 @@ pub struct RecallRecord {
     pub pack_text: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DossierRow {
     pub entity_id: String,
     pub audience: String,
@@ -387,7 +387,7 @@ pub struct DossierRow {
     pub writer: String,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Removed {
     pub events: u64,
     pub recalls: u64,
@@ -426,7 +426,7 @@ fn database(error: tokio_postgres::Error) -> StoryMemoryError {
 }
 
 /// Whether the semantic half of the schema exists.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VectorState {
     Ready,
     /// pgvector is not usable here; the reason is the database's own message.
@@ -585,7 +585,8 @@ fn scope_clause(scope: &Scope, params: &mut Params) -> String {
     let member_id_parameter = params.add(member);
     let include_superseded_parameter = params.add(scope.include_superseded);
     let mut clause = format!(
-        "run_id = {run_id_parameter} AND (visibility = 'public' OR (visibility = 'party' AND {party_visible_parameter}::boolean) \
+        "run_id = {run_id_parameter} AND (visibility = 'public' \
+         OR (visibility = 'party' AND {party_visible_parameter}::boolean) \
          OR (visibility = 'private' AND private_to = {member_id_parameter}::text)) \
          AND ({include_superseded_parameter}::boolean OR status = 'active')"
     );
@@ -875,7 +876,8 @@ impl StoryMemoryDb {
                 .prepare(
                     "UPDATE df_story.story_memory SET embedding = $3::text::vector, \
                      embedding_model = $4, embedded_at = clock_timestamp() \
-                     WHERE run_id = $1 AND event_id = $2 AND retired_reason IS DISTINCT FROM 'erased'",
+                     WHERE run_id = $1 AND event_id = $2 \
+                     AND retired_reason IS DISTINCT FROM 'erased'",
                 )
                 .await
                 .map_err(database)?;
@@ -971,21 +973,22 @@ impl StoryMemoryDb {
         }
         self.bounded(async {
             let slot = self.lock().await?;
-            let client = slot.client.as_ref().ok_or(StoryMemoryError::Invalid("no client"))?;
+            let client = slot
+                .client
+                .as_ref()
+                .ok_or(StoryMemoryError::Invalid("no client"))?;
             let mut params = Params::default();
             let clause = scope_clause(scope, &mut params);
             let words = params.add(words);
             let sql = format!(
                 "SELECT event_id, ts_rank_cd(body_tsv, q.query)::float8 AS score \
-                 FROM df_story.story_memory, (SELECT websearch_to_tsquery('english', {words}::text) AS query) q \
+                 FROM df_story.story_memory, \
+                 (SELECT websearch_to_tsquery('english', {words}::text) AS query) q \
                  WHERE {clause} AND body_tsv @@ q.query \
                  ORDER BY score DESC, event_id DESC LIMIT {limit}",
                 limit = limit_of(limit)
             );
-            let rows = client
-                .query(&sql, &params.refs())
-                .await
-                .map_err(database)?;
+            let rows = client.query(&sql, &params.refs()).await.map_err(database)?;
             scored(&rows)
         })
         .await
@@ -1033,18 +1036,19 @@ impl StoryMemoryDb {
         let ids: Vec<i64> = ids.iter().copied().take(MAXIMUM_QUERY_EVENTS).collect();
         self.bounded(async {
             let slot = self.lock().await?;
-            let client = slot.client.as_ref().ok_or(StoryMemoryError::Invalid("no client"))?;
+            let client = slot
+                .client
+                .as_ref()
+                .ok_or(StoryMemoryError::Invalid("no client"))?;
             let mut params = Params::default();
             let clause = scope_clause(scope, &mut params);
             let wanted = params.add(ids.clone());
             let sql = format!(
-                "SELECT {} FROM df_story.story_memory WHERE {clause} AND event_id = ANY({wanted}::bigint[])",
+                "SELECT {} FROM df_story.story_memory \
+                 WHERE {clause} AND event_id = ANY({wanted}::bigint[])",
                 event_columns(self.vector)
             );
-            let rows = client
-                .query(&sql, &params.refs())
-                .await
-                .map_err(database)?;
+            let rows = client.query(&sql, &params.refs()).await.map_err(database)?;
             let mut found: Vec<StoredEvent> =
                 rows.iter().map(event_from_row).collect::<Result<_, _>>()?;
             found.sort_by_key(|event| ids.iter().position(|id| *id == event.event_id));
@@ -1132,22 +1136,23 @@ impl StoryMemoryDb {
     ) -> Result<Vec<StoredEvent>, StoryMemoryError> {
         self.bounded(async {
             let slot = self.lock().await?;
-            let client = slot.client.as_ref().ok_or(StoryMemoryError::Invalid("no client"))?;
+            let client = slot
+                .client
+                .as_ref()
+                .ok_or(StoryMemoryError::Invalid("no client"))?;
             let mut params = Params::default();
             let clause = scope_clause(scope, &mut params);
             let entity = params.add(entity.to_owned());
             let after = params.add(after_id);
             let sql = format!(
                 "SELECT {} FROM df_story.story_memory \
-                 WHERE {clause} AND {entity}::text = ANY(entity_ids) AND event_id > {after}::bigint \
+                 WHERE {clause} AND {entity}::text = ANY(entity_ids) \
+                 AND event_id > {after}::bigint \
                  ORDER BY event_id LIMIT {}",
                 event_columns(self.vector),
                 limit_of(limit)
             );
-            let rows = client
-                .query(&sql, &params.refs())
-                .await
-                .map_err(database)?;
+            let rows = client.query(&sql, &params.refs()).await.map_err(database)?;
             rows.iter().map(event_from_row).collect()
         })
         .await
@@ -1265,7 +1270,10 @@ impl StoryMemoryDb {
     pub async fn counts(&self, run_id: &str, model: &str) -> Result<Counts, StoryMemoryError> {
         self.bounded(async {
             let slot = self.lock().await?;
-            let client = slot.client.as_ref().ok_or(StoryMemoryError::Invalid("no client"))?;
+            let client = slot
+                .client
+                .as_ref()
+                .ok_or(StoryMemoryError::Invalid("no client"))?;
             let mut counts = Counts::default();
             let rows = client
                 .query(
@@ -1277,8 +1285,10 @@ impl StoryMemoryDb {
                 .await
                 .map_err(database)?;
             for row in &rows {
-                let (active, superseded): (i64, i64) =
-                    (row.try_get(1).map_err(database)?, row.try_get(2).map_err(database)?);
+                let (active, superseded): (i64, i64) = (
+                    row.try_get(1).map_err(database)?,
+                    row.try_get(2).map_err(database)?,
+                );
                 counts.total += active + superseded;
                 counts
                     .by_kind
@@ -1298,7 +1308,8 @@ impl StoryMemoryDb {
                     .query_one(
                         "SELECT count(*) FILTER (WHERE embedding IS NOT NULL), \
                                 count(*) FILTER (WHERE retired_reason IS DISTINCT FROM 'erased' \
-                                    AND (embedding IS NULL OR embedding_model IS DISTINCT FROM $2)) \
+                                    AND (embedding IS NULL \
+                                    OR embedding_model IS DISTINCT FROM $2)) \
                          FROM df_story.story_memory WHERE run_id = $1",
                         &[&run_id, &model],
                     )
@@ -1315,19 +1326,26 @@ impl StoryMemoryDb {
                     .await
                     .map_err(database)?;
                 for row in &rows {
-                    counts
-                        .models
-                        .push((row.try_get(0).map_err(database)?, row.try_get(1).map_err(database)?));
+                    counts.models.push((
+                        row.try_get(0).map_err(database)?,
+                        row.try_get(1).map_err(database)?,
+                    ));
                 }
             }
             counts.recalls = client
-                .query_one("SELECT count(*) FROM df_story.memory_recalls WHERE run_id = $1", &[&run_id])
+                .query_one(
+                    "SELECT count(*) FROM df_story.memory_recalls WHERE run_id = $1",
+                    &[&run_id],
+                )
                 .await
                 .map_err(database)?
                 .try_get(0)
                 .map_err(database)?;
             counts.dossiers = client
-                .query_one("SELECT count(*) FROM df_story.entity_dossiers WHERE run_id = $1", &[&run_id])
+                .query_one(
+                    "SELECT count(*) FROM df_story.entity_dossiers WHERE run_id = $1",
+                    &[&run_id],
+                )
                 .await
                 .map_err(database)?
                 .try_get(0)
@@ -1357,12 +1375,18 @@ impl StoryMemoryDb {
                 .await
                 .map_err(database)?;
             let dossiers = transaction
-                .execute("DELETE FROM df_story.entity_dossiers WHERE run_id = $1", &[&run_id])
+                .execute(
+                    "DELETE FROM df_story.entity_dossiers WHERE run_id = $1",
+                    &[&run_id],
+                )
                 .await
                 .map_err(database)?;
             let recalls = if !rebuildable_only {
                 transaction
-                    .execute("DELETE FROM df_story.memory_recalls WHERE run_id = $1", &[&run_id])
+                    .execute(
+                        "DELETE FROM df_story.memory_recalls WHERE run_id = $1",
+                        &[&run_id],
+                    )
                     .await
                     .map_err(database)?
             } else {
@@ -1370,7 +1394,8 @@ impl StoryMemoryDb {
             };
             let events = transaction
                 .execute(
-                    "DELETE FROM df_story.story_memory WHERE run_id = $1 AND (NOT $2 OR rebuildable)",
+                    "DELETE FROM df_story.story_memory \
+                     WHERE run_id = $1 AND (NOT $2 OR rebuildable)",
                     &[&run_id, &rebuildable_only],
                 )
                 .await
@@ -1427,7 +1452,8 @@ impl StoryMemoryDb {
             };
             removed.dossiers = transaction
                 .execute(
-                    "DELETE FROM df_story.entity_dossiers WHERE run_id = $1 AND covered_ids && $2::bigint[]",
+                    "DELETE FROM df_story.entity_dossiers \
+                     WHERE run_id = $1 AND covered_ids && $2::bigint[]",
                     &[&run_id, &ids],
                 )
                 .await
@@ -1436,7 +1462,8 @@ impl StoryMemoryDb {
                 .execute(
                     "DELETE FROM df_story.memory_recalls WHERE run_id = $1 AND \
                      (pinned_ids && $2::bigint[] OR related_ids && $2::bigint[] \
-                      OR speaker = $3::text OR addressee = $3::text OR audience = 'member:' || $3::text)",
+                      OR speaker = $3::text OR addressee = $3::text \
+                      OR audience = 'member:' || $3::text)",
                     &[&run_id, &ids, &hero],
                 )
                 .await
@@ -1451,13 +1478,17 @@ impl StoryMemoryDb {
     pub async fn log_recall(&self, record: &RecallRecord) -> Result<i64, StoryMemoryError> {
         self.bounded(async {
             let slot = self.lock().await?;
-            let client = slot.client.as_ref().ok_or(StoryMemoryError::Invalid("no client"))?;
+            let client = slot
+                .client
+                .as_ref()
+                .ok_or(StoryMemoryError::Invalid("no client"))?;
             let query: String = record.query_text.chars().take(600).collect();
             let row = client
                 .query_one(
                     "INSERT INTO df_story.memory_recalls \
                      (run_id, purpose, scene, speaker, addressee, audience, query_text, mode, \
-                      embedding_model, query_vector_digest, pinned_ids, related_ids, scores, pack_text) \
+                      embedding_model, query_vector_digest, pinned_ids, related_ids, scores, \
+                      pack_text) \
                      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) \
                      RETURNING recall_id",
                     &[
@@ -1492,11 +1523,15 @@ impl StoryMemoryDb {
     ) -> Result<Option<RecallRecord>, StoryMemoryError> {
         self.bounded(async {
             let slot = self.lock().await?;
-            let client = slot.client.as_ref().ok_or(StoryMemoryError::Invalid("no client"))?;
+            let client = slot
+                .client
+                .as_ref()
+                .ok_or(StoryMemoryError::Invalid("no client"))?;
             let row = client
                 .query_opt(
                     "SELECT purpose, scene, speaker, addressee, audience, query_text, mode, \
-                            embedding_model, query_vector_digest, pinned_ids, related_ids, scores, pack_text \
+                            embedding_model, query_vector_digest, pinned_ids, related_ids, scores, \
+                            pack_text \
                      FROM df_story.memory_recalls WHERE run_id = $1 AND recall_id = $2",
                     &[&run_id, &recall_id],
                 )
@@ -1533,10 +1568,14 @@ impl StoryMemoryDb {
     ) -> Result<Option<DossierRow>, StoryMemoryError> {
         self.bounded(async {
             let slot = self.lock().await?;
-            let client = slot.client.as_ref().ok_or(StoryMemoryError::Invalid("no client"))?;
+            let client = slot
+                .client
+                .as_ref()
+                .ok_or(StoryMemoryError::Invalid("no client"))?;
             let row = client
                 .query_opt(
-                    "SELECT event_set_hash, covered_ids, summary, writer FROM df_story.entity_dossiers \
+                    "SELECT event_set_hash, covered_ids, summary, writer \
+                     FROM df_story.entity_dossiers \
                      WHERE run_id = $1 AND entity_id = $2 AND audience = $3",
                     &[&run_id, &entity, &audience],
                 )
@@ -1564,7 +1603,10 @@ impl StoryMemoryDb {
     ) -> Result<(), StoryMemoryError> {
         self.bounded(async {
             let slot = self.lock().await?;
-            let client = slot.client.as_ref().ok_or(StoryMemoryError::Invalid("no client"))?;
+            let client = slot
+                .client
+                .as_ref()
+                .ok_or(StoryMemoryError::Invalid("no client"))?;
             client
                 .execute(
                     "INSERT INTO df_story.entity_dossiers \
@@ -1572,7 +1614,8 @@ impl StoryMemoryDb {
                      VALUES ($1, $2, $3, $4, $5, $6, $7) \
                      ON CONFLICT (run_id, entity_id, audience) DO UPDATE SET \
                      event_set_hash = EXCLUDED.event_set_hash, covered_ids = EXCLUDED.covered_ids, \
-                     summary = EXCLUDED.summary, writer = EXCLUDED.writer, created_at = clock_timestamp()",
+                     summary = EXCLUDED.summary, writer = EXCLUDED.writer, \
+                     created_at = clock_timestamp()",
                     &[
                         &run_id,
                         &dossier.entity_id,

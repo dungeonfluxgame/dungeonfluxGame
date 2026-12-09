@@ -32,11 +32,12 @@
 use std::fmt;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use serde_json::{Value, json};
+
 use df_customer::{
     Authentication, CallerContext, CreateUser, EmailAddress, HostConfig, IdentityFailure,
     IdentityProvider, IdentityProviderKind, ProviderUser, ResetFinish, ResetStart, SetPassword,
 };
-use serde_json::{Value, json};
 
 use crate::transport::{HttpRequest, HttpResponse, HttpTransport, Method, TransportError};
 
@@ -56,14 +57,14 @@ impl fmt::Debug for ApiKey {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigRefusal {
     ClientId,
     ApiKey,
 }
 
 /// Everything the adapter needs from deployment configuration.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct WorkOsConfig {
     client_id: String,
     api_key: ApiKey,

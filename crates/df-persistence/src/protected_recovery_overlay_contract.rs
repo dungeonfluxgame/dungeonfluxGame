@@ -11,21 +11,21 @@ use df_types::{Currency, Money, OperationId, RecoveryEpoch, SessionRevision};
 const MAX_ENTRIES: usize = 16;
 const MAX_ID_BYTES: usize = 32;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Suppression {
     Deletion,
     Revocation,
     Rights,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SendKnowledge {
     VerifiedUnsent,
     Unknown,
     MayHaveBeenSent,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum IrreversibleKind<'a> {
     Suppress {
         identity: &'a str,
@@ -45,7 +45,7 @@ enum IrreversibleKind<'a> {
     },
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct JournalEntry<'a> {
     sequence: u64,
     kind: IrreversibleKind<'a>,
@@ -77,7 +77,7 @@ struct OlderSnapshot {
     latest_acknowledged_revision: SessionRevision,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Closed {
     MissingJournal,
     MissingHead,
@@ -94,7 +94,7 @@ enum Closed {
     EpochExhausted,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OverlayAction<'a> {
     Suppress {
         identity: &'a str,
@@ -116,7 +116,7 @@ enum OverlayAction<'a> {
     },
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 struct OverlayPlan<'a> {
     /// A candidate only; real issuance needs an authenticated protected-head CAS.
     candidate_epoch: RecoveryEpoch,
@@ -252,7 +252,10 @@ fn assess_restore<'a>(
     for entry in fixture.entries {
         if let IrreversibleKind::Suppress { identity, kind } = entry.kind
             && !actions.iter().any(|action| {
-                matches!(action, OverlayAction::Suppress { identity: prior, .. } if *prior == identity)
+                matches!(
+                    action,
+                    OverlayAction::Suppress { identity: prior, .. } if *prior == identity
+                )
             })
         {
             push_action(&mut actions, OverlayAction::Suppress { identity, kind })?;
@@ -322,7 +325,7 @@ fn assess_restore<'a>(
     })
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RetryDisposition {
     CurrentNamespaceCandidate,
     RetainedLookupOnly,
@@ -790,19 +793,28 @@ mod tests {
             ("OriginalAcceptance1", "game loss disclosed".to_owned()),
             (
                 "OriginalAcceptance2",
-                "The named outcome has actual source/build-bound evidence; unsupported, pending, failed and unperformed checks remain explicit.".to_owned(),
+                "The named outcome has actual source/build-bound evidence; unsupported, pending, \
+                 failed and unperformed checks remain explicit."
+                    .to_owned(),
             ),
             (
                 "decision",
-                "qualified restore uses a strictly newer recovery epoch, exact lost game-revision range, retired old namespaces and lookup-only retained receipts".to_owned(),
+                "qualified restore uses a strictly newer recovery epoch, exact lost \
+                 game-revision range, retired old namespaces and lookup-only retained receipts"
+                    .to_owned(),
             ),
             (
                 "rejected_alternatives",
-                "sequence-only ordering, old-Pg absence as unsent proof, guessed no-loss and retrying Unknown are rejected".to_owned(),
+                "sequence-only ordering, old-Pg absence as unsent proof, guessed no-loss and \
+                 retrying Unknown are rejected"
+                    .to_owned(),
             ),
             (
                 "unresolved",
-                "protected backing authentication, atomic epoch CAS, mounted restore projection and measured RPO300seconds/RTO3600seconds remain unperformed; fixtures issue no epoch or public snapshot".to_owned(),
+                "protected backing authentication, atomic epoch CAS, mounted restore projection \
+                 and measured RPO300seconds/RTO3600seconds remain unperformed; fixtures issue no \
+                 epoch or public snapshot"
+                    .to_owned(),
             ),
             ("exact_lost_acknowledged_range", disclosed(&restored)),
         ];
@@ -1144,15 +1156,18 @@ mod tests {
             ("OriginalAcceptance1", "game RPO honest"),
             (
                 "OriginalAcceptance2",
-                "The named outcome has actual source/build-bound evidence; unsupported, pending, failed and unperformed checks remain explicit.",
+                "The named outcome has actual source/build-bound evidence; unsupported, pending, \
+                 failed and unperformed checks remain explicit.",
             ),
             (
                 "decision",
-                "disclose exact lost acknowledged game revisions under qualified fixture; recovery epoch remains a candidate",
+                "disclose exact lost acknowledged game revisions under qualified fixture; \
+                 recovery epoch remains a candidate",
             ),
             (
                 "rejected_alternatives",
-                "revision count as elapsed RPO, guessed no-loss, old backup as unsent proof, reused old command namespace and fixture as epoch issuance",
+                "revision count as elapsed RPO, guessed no-loss, old backup as unsent proof, \
+                 reused old command namespace and fixture as epoch issuance",
             ),
             ("exact_loss_view", "loss:7:11..7:12;candidate:8:0"),
             (
@@ -1165,7 +1180,8 @@ mod tests {
             ),
             (
                 "missing_conflicting_or_invalid_history",
-                "closed:MissingJournal,MissingHead,MissingKey,Unqualified,Incomplete,HeadConflict,InvalidRange",
+                "closed:MissingJournal,MissingHead,MissingKey,Unqualified,Incomplete,\
+                 HeadConflict,InvalidRange",
             ),
             (
                 "suppression_and_unknown_survive_game_rollback",
@@ -1173,16 +1189,20 @@ mod tests {
             ),
             (
                 "old_and_future_namespace",
-                "old_retained:lookup_only;old_missing:expired_or_indeterminate;future:expired_or_indeterminate",
+                "old_retained:lookup_only;old_missing:expired_or_indeterminate;\
+                 future:expired_or_indeterminate",
             ),
             ("exhausted_epoch", "closed:EpochExhausted"),
             (
                 "elapsed_RPO_and_RTO",
-                "proposed_RPO300seconds_RTO3600seconds;unmeasured;revision_range_is_not_elapsed_time",
+                "proposed_RPO300seconds_RTO3600seconds;unmeasured;\
+                 revision_range_is_not_elapsed_time",
             ),
             (
                 "unresolved",
-                "authenticated_latest_head,protected_backing,key_custody,epoch_CAS,mounted_restored_view,backup_PITR_and_restore_drill:unperformed;no_issued_epoch_or_served_PG",
+                "authenticated_latest_head,protected_backing,key_custody,epoch_CAS,\
+                 mounted_restored_view,backup_PITR_and_restore_drill:unperformed;\
+                 no_issued_epoch_or_served_PG",
             ),
         ];
         let actual = format!(

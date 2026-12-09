@@ -3,11 +3,12 @@
 //! lock; unsuspend ends the named open row. Sign-in and every authenticated request read the open
 //! row through `ACCOUNT_COLUMNS`.
 
+use tokio_postgres::Transaction;
+
 use df_customer::{
     RevokeReason, RevokeScope, StoreResult, SuspendOutcome, Suspension, UnsuspendOutcome,
 };
 use df_types::{AccountId, OperationId};
-use tokio_postgres::Transaction;
 
 use super::rows::{account_id, revoke, to_i64, to_u64, unavailable};
 

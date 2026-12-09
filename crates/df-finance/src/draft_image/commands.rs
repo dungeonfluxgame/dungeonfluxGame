@@ -1,7 +1,7 @@
 use df_commerce::draft_image::{Binding, ConsentId};
 use df_commerce::finance_ids::{AttemptId, QuoteId};
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct AdmissionCommand {
     pub consent: ConsentId,
     pub consent_revision: u64,
@@ -9,13 +9,13 @@ pub struct AdmissionCommand {
     pub binding: Binding,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct QuoteCommand {
     pub admission: AdmissionCommand,
     pub expires_at_ms: i64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Usability {
     Usable,
     NoUsableOutput,
@@ -30,14 +30,14 @@ impl Usability {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct SettlementCommand {
     pub attempt: AttemptId,
     pub actual_units: Vec<(String, u64)>,
     pub usability: Usability,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settlement {
     pub charged_micro_dollars: u64,
     pub released_micro_dollars: u64,

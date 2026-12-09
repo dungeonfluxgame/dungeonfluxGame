@@ -1,11 +1,12 @@
 //! Concrete native output writer. Raster execution supplies every required variant; this adapter
 //! validates and stores their exact bytes, then calls the atomic publication transaction.
 
-use super::{
-    PostgresImagePublication, PublicationCommand, PublicationOutcome, PublicationSourceAuthority,
-    rows, selection, sources,
-};
-use crate::media_catalog::PostgresMediaCatalog;
+use std::sync::{Arc, RwLock};
+
+use sha2::{Digest, Sha256};
+use tokio::sync::Semaphore;
+use tokio_postgres::Row;
+
 use df_assets::{
     AssetId, AssetManifest, AssetRecord, AssetState, AssetVariant, AttemptId, CatalogConfig,
     CatalogError, CatalogStore, ClaimOutcome, ClaimToken, Clock, Deadline, FinalizeRequest,
@@ -21,10 +22,12 @@ use df_imagery::publication::{
 use df_imagery::runtime::{
     ImagePublisher, PreparedImageOutput, PublicationContext, RuntimeError, RuntimeIds,
 };
-use sha2::{Digest, Sha256};
-use std::sync::{Arc, RwLock};
-use tokio::sync::Semaphore;
-use tokio_postgres::Row;
+
+use super::{
+    PostgresImagePublication, PublicationCommand, PublicationOutcome, PublicationSourceAuthority,
+    rows, selection, sources,
+};
+use crate::media_catalog::PostgresMediaCatalog;
 
 mod admission;
 mod context;
@@ -367,7 +370,22 @@ impl<S: ObjectStore + 'static, I: RuntimeIds, C: Clock> NativeImagePublisher<S, 
             .client
             .as_mut()
             .ok_or(RuntimeError::StorageUnavailable)?;
-        let row=client.query_opt("SELECT * FROM media.asset_variant WHERE asset_id=$1 AND attempt=$2 AND owner=$3 AND variant=$4 AND state='written' ORDER BY created_at_ms,write_id LIMIT 1", &[&held.asset.as_bytes().as_slice(),&held.attempt.as_bytes().as_slice(),&held.owner.as_bytes().as_slice(),&variant.label()]).await.map_err(|error|publication_error(rows::database_error(error)))?;
+        let row = client
+            .query_opt(
+                concat!(
+                    "SELECT * FROM media.asset_variant WHERE asset_id=$1 AND ",
+                    "attempt=$2 AND owner=$3 AND variant=$4 AND state='written' ORDER ",
+                    "BY created_at_ms,write_id LIMIT 1",
+                ),
+                &[
+                    &held.asset.as_bytes().as_slice(),
+                    &held.attempt.as_bytes().as_slice(),
+                    &held.owner.as_bytes().as_slice(),
+                    &variant.label(),
+                ],
+            )
+            .await
+            .map_err(|error| publication_error(rows::database_error(error)))?;
         row.as_ref().map(parse_variant).transpose()
     }
 

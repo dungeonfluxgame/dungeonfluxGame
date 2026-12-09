@@ -5,8 +5,9 @@
 
 mod runtime_support;
 
-use runtime_support::*;
 use tokio_postgres::Client;
+
+use runtime_support::*;
 
 #[test]
 fn the_runtime_reaches_the_directory_only_through_its_functions() {
@@ -128,7 +129,8 @@ fn a_runtime_cannot_write_a_game_row_for_another_campaigns_session() {
         let foreign = as_runtime(
             &client,
             &first.token,
-            "INSERT INTO df_game.checkpoints (tenant_id, session_id, recovery_epoch, in_epoch_sequence, run_id, \
+            "INSERT INTO df_game.checkpoints \
+             (tenant_id, session_id, recovery_epoch, in_epoch_sequence, run_id, \
              schema_version, codec_version, complete_envelope) \
              VALUES ($1::bytea, $2::bytea, 1, 1, $3::bytea, 1, 1, '\\x00')",
             &[&first_table.tenant, &vec![0x62_u8; 16], &vec![0x01_u8; 16]],
@@ -141,7 +143,8 @@ fn a_runtime_cannot_write_a_game_row_for_another_campaigns_session() {
         let own = as_runtime(
             &client,
             &first.token,
-            "INSERT INTO df_game.checkpoints (tenant_id, session_id, recovery_epoch, in_epoch_sequence, run_id, \
+            "INSERT INTO df_game.checkpoints \
+             (tenant_id, session_id, recovery_epoch, in_epoch_sequence, run_id, \
              schema_version, codec_version, complete_envelope) \
              VALUES ($1::bytea, $2::bytea, 1, 1, $3::bytea, 1, 1, '\\x00')",
             &[&first_table.tenant, &vec![0x61_u8; 16], &vec![0x01_u8; 16]],
@@ -194,10 +197,11 @@ fn a_runtime_cannot_read_or_write_another_campaigns_checkpoint_operation_fact_or
         let refused = as_runtime(
             &client,
             &first.token,
-            "INSERT INTO df_game.operations (tenant_id, session_id, principal_id, command_namespace, \
-             recovery_epoch, operation_id, fingerprint_version, canonical_fingerprint, committed_epoch, \
-             committed_sequence, receipt_version, receipt) VALUES ($1::bytea, $2::bytea, $3::bytea, \
-             $4::bytea, 1, $5::bytea, 1, $6, 1, 1, 1, NULL)",
+            "INSERT INTO df_game.operations (tenant_id, session_id, principal_id, \
+             command_namespace, recovery_epoch, operation_id, fingerprint_version, \
+             canonical_fingerprint, committed_epoch, committed_sequence, receipt_version, \
+             receipt) VALUES ($1::bytea, $2::bytea, $3::bytea, $4::bytea, 1, $5::bytea, 1, $6, \
+             1, 1, 1, NULL)",
             &[
                 &second_table.tenant,
                 &session,
@@ -215,8 +219,9 @@ fn a_runtime_cannot_read_or_write_another_campaigns_checkpoint_operation_fact_or
         let refused = as_runtime(
             &client,
             &first.token,
-            "INSERT INTO df_game.facts (tenant_id, session_id, committed_epoch, committed_sequence, \
-             ordinal, fact_version, fact) VALUES ($1::bytea, $2::bytea, 1, 1, 1, 1, '\\x02')",
+            "INSERT INTO df_game.facts (tenant_id, session_id, committed_epoch, \
+             committed_sequence, ordinal, fact_version, fact) \
+             VALUES ($1::bytea, $2::bytea, 1, 1, 1, 1, '\\x02')",
             &[&second_table.tenant, &session],
         )
         .await;
@@ -227,9 +232,10 @@ fn a_runtime_cannot_read_or_write_another_campaigns_checkpoint_operation_fact_or
         let refused = as_runtime(
             &client,
             &first.token,
-            "INSERT INTO df_game.intents (tenant_id, session_id, principal_id, command_namespace, \
-             recovery_epoch, operation_id, slot, effect_id, run_id, committed_epoch, committed_sequence, \
-             process_generation, execution_mode, intent_kind, intent_version, intent) \
+            "INSERT INTO df_game.intents (tenant_id, session_id, principal_id, \
+             command_namespace, recovery_epoch, operation_id, slot, effect_id, run_id, \
+             committed_epoch, committed_sequence, process_generation, execution_mode, \
+             intent_kind, intent_version, intent) \
              VALUES ($1::bytea, $2::bytea, $3::bytea, $4::bytea, 1, $5::bytea, 1, $6::bytea, \
              $7::bytea, 1, 1, 1, 1, 1, 1, '\\x02')",
             &[
@@ -308,7 +314,8 @@ fn a_runtime_cannot_rewrite_its_own_fence_or_lease_but_can_advance_the_sequence(
         let updated = as_runtime(
             &client,
             &first.token,
-            "WITH moved AS (UPDATE df_game.sessions SET in_epoch_sequence = in_epoch_sequence + 1 RETURNING 1) \
+            "WITH moved AS (UPDATE df_game.sessions \
+             SET in_epoch_sequence = in_epoch_sequence + 1 RETURNING 1) \
              SELECT count(*) FROM moved",
             &[],
         )
@@ -331,7 +338,8 @@ fn a_runtime_reads_only_the_table_sessions_and_segments_of_its_own_campaign() {
             let session = vec![0x70 + index as u8; 16];
             client
                 .execute(
-                    "INSERT INTO df_runtime.table_sessions (tenant_id, campaign_id, session_id, phase, created_at) \
+                    "INSERT INTO df_runtime.table_sessions \
+                     (tenant_id, campaign_id, session_id, phase, created_at) \
                      VALUES ($1, $2, $3, 'active', clock_timestamp())",
                     &[&table.tenant, &table.campaign, &session],
                 )
@@ -402,8 +410,10 @@ async fn add_story_event(
     as_runtime(
         client,
         token,
-        "INSERT INTO df_story.story_memory (run_id, natural_key, source, kind, visibility, body, body_digest, \
-         tenant_id, campaign_id) VALUES ('run', $3, 'test', 'narration', 'public', 'a body', $4::bytea, $1::bytea, $2::bytea)",
+        "INSERT INTO df_story.story_memory \
+         (run_id, natural_key, source, kind, visibility, body, body_digest, \
+         tenant_id, campaign_id) VALUES \
+         ('run', $3, 'test', 'narration', 'public', 'a body', $4::bytea, $1::bytea, $2::bytea)",
         &[&table.tenant, &table.campaign, &key, &vec![0x33_u8; 32]],
     )
     .await
@@ -563,7 +573,11 @@ fn a_dispatcher_instance_is_current_only_with_its_token_and_a_fresh_heartbeat() 
         );
         assert_eq!(current_dispatcher(&client, "").await, None);
         client
-            .execute("UPDATE df_runtime.dispatcher_instances SET last_seen_at = clock_timestamp() - interval '31 seconds'", &[])
+            .execute(
+                "UPDATE df_runtime.dispatcher_instances \
+                 SET last_seen_at = clock_timestamp() - interval '31 seconds'",
+                &[],
+            )
             .await
             .expect("age");
         assert_eq!(
@@ -599,7 +613,11 @@ fn a_heartbeat_keeps_an_instance_current_and_ending_it_removes_it() {
         let token = dispatcher_token(DISPATCHER_A);
         register_dispatcher(&client, &worker, &[0xd1; 16], &token).await;
         client
-            .execute("UPDATE df_runtime.dispatcher_instances SET last_seen_at = clock_timestamp() - interval '20 seconds'", &[])
+            .execute(
+                "UPDATE df_runtime.dispatcher_instances \
+                 SET last_seen_at = clock_timestamp() - interval '20 seconds'",
+                &[],
+            )
             .await
             .expect("age");
         let beat = as_dispatcher(
@@ -612,7 +630,11 @@ fn a_heartbeat_keeps_an_instance_current_and_ending_it_removes_it() {
         .expect("heartbeat");
         assert!(beat[0].get::<_, bool>(0));
         client
-            .execute("UPDATE df_runtime.dispatcher_instances SET last_seen_at = last_seen_at - interval '20 seconds'", &[])
+            .execute(
+                "UPDATE df_runtime.dispatcher_instances \
+                 SET last_seen_at = last_seen_at - interval '20 seconds'",
+                &[],
+            )
             .await
             .expect("age again");
         assert!(
@@ -629,18 +651,21 @@ fn a_heartbeat_keeps_an_instance_current_and_ending_it_removes_it() {
 }
 
 const REQUEST_REFETCH: &str = "INSERT INTO df_runtime.refetch_requests AS r \
-    (attempt_id, requested_at, request_count, attempts, claimed_by_instance, claimed_until, outcome, finished_at) \
+    (attempt_id, requested_at, request_count, attempts, claimed_by_instance, \
+     claimed_until, outcome, finished_at) \
     VALUES ($1, clock_timestamp(), 1, 0, NULL, NULL, NULL, NULL) \
     ON CONFLICT (attempt_id) DO UPDATE SET requested_at = clock_timestamp(), \
-    request_count = r.request_count + 1, attempts = 0, claimed_by_instance = NULL, claimed_until = NULL, \
-    outcome = NULL, finished_at = NULL WHERE r.outcome IS NOT NULL";
+    request_count = r.request_count + 1, attempts = 0, claimed_by_instance = NULL, \
+    claimed_until = NULL, outcome = NULL, finished_at = NULL WHERE r.outcome IS NOT NULL";
 
 const CLAIM_REFETCH: &str = "UPDATE df_runtime.refetch_requests SET \
-    claimed_by_instance = df_runtime.current_dispatcher(), claimed_until = clock_timestamp() + interval '60 seconds', \
+    claimed_by_instance = df_runtime.current_dispatcher(), \
+    claimed_until = clock_timestamp() + interval '60 seconds', \
     attempts = attempts + 1 WHERE attempt_id = $1 AND outcome IS NULL AND attempts < 5 \
     AND (claimed_until IS NULL OR claimed_until < clock_timestamp()) RETURNING attempt_id";
 
-const FINISH_REFETCH: &str = "UPDATE df_runtime.refetch_requests SET outcome = 'staged', finished_at = clock_timestamp() \
+const FINISH_REFETCH: &str = "UPDATE df_runtime.refetch_requests \
+    SET outcome = 'staged', finished_at = clock_timestamp() \
     WHERE attempt_id = $1 RETURNING attempt_id";
 
 async fn two_dispatchers(client: &Client) -> (String, String) {
@@ -703,7 +728,11 @@ fn an_expired_claim_can_be_taken_by_another_instance() {
             .await
             .expect("claim a");
         client
-            .execute("UPDATE df_runtime.refetch_requests SET claimed_until = clock_timestamp() - interval '1 second'", &[])
+            .execute(
+                "UPDATE df_runtime.refetch_requests \
+                 SET claimed_until = clock_timestamp() - interval '1 second'",
+                &[],
+            )
             .await
             .expect("expire");
         let taken = as_dispatcher(&client, &b, CLAIM_REFETCH, &[&attempt])
@@ -740,7 +769,11 @@ fn a_finished_refetch_request_is_never_claimed_again_and_a_new_request_resets_it
             .await
             .expect("request again");
         let reset = client
-            .query_one("SELECT request_count, attempts, outcome IS NULL, claimed_by_instance IS NULL FROM df_runtime.refetch_requests", &[])
+            .query_one(
+                "SELECT request_count, attempts, outcome IS NULL, claimed_by_instance IS NULL \
+                 FROM df_runtime.refetch_requests",
+                &[],
+            )
             .await
             .expect("row");
         assert_eq!(
@@ -806,7 +839,11 @@ fn a_dispatcher_without_a_live_registration_claims_nothing() {
         let refused = claimed.expect_err("an unknown token cannot take a claim");
         assert_eq!(sqlstate(&refused).as_deref(), Some("42501"));
         let held: i64 = client
-            .query_one("SELECT count(*) FROM df_runtime.refetch_requests WHERE claimed_by_instance IS NOT NULL", &[])
+            .query_one(
+                "SELECT count(*) FROM df_runtime.refetch_requests \
+                 WHERE claimed_by_instance IS NOT NULL",
+                &[],
+            )
             .await
             .expect("count")
             .get(0);

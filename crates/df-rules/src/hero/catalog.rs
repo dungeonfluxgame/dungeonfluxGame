@@ -16,7 +16,7 @@ use crate::roll::{Ability, DieSize, Skill};
 listed_enum! {
     keyed
     /// The species of the 2024 core rules. Aasimar is a core species the SRD 5.2.1 does not print.
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum CoreSpecies {
         Aasimar,
         Dragonborn,
@@ -71,7 +71,7 @@ impl CoreSpecies {
 listed_enum! {
     keyed
     /// The twelve classes of the 2024 core rules, all printed in SRD 5.2.1 (pp. 28-82).
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum HeroClass {
         Barbarian,
         Bard,
@@ -89,7 +89,7 @@ listed_enum! {
 }
 
 /// The armour a class is trained with (Core Traits tables).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ArmorTraining {
     pub light: bool,
     pub medium: bool,
@@ -113,7 +113,7 @@ impl ArmorTraining {
 }
 
 /// The tool proficiencies a class grants at level 1 (Core Traits tables).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClassTools {
     None,
     /// One named tool (Druid: Herbalism Kit; Rogue: Thieves' Tools).
@@ -210,7 +210,7 @@ impl HeroClass {
 
 /// The weapons a class is trained with at level 1 (Core Traits tables); read from the class file
 /// by these snake_case names.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WeaponTraining {
     Simple,
@@ -249,7 +249,7 @@ impl WeaponTraining {
 
 /// How a class casts at level 1 (the class's Core Traits and Features tables, Spellcasting or Pact
 /// Magic feature).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClassCasting {
     /// The spellcasting ability the class's spells cast with.
     pub ability: Ability,
@@ -302,7 +302,7 @@ pub const SPELLBOOK_SPELLS: usize = 6;
 listed_enum! {
     /// The sacred role a Cleric (Divine Order, SRD p. 37) or a Druid (Primal Order, p. 42) takes at
     /// level 1.
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum ClassOrder {
         Protector,
         Thaumaturge,
@@ -386,7 +386,7 @@ impl ClassOrder {
 listed_enum! {
     /// The Eldritch Invocations a level 1 Warlock may take: the ones of the "Eldritch Invocation
     /// Options" (SRD pp. 72-74) with no prerequisite.
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Invocation {
         ArmorOfShadows,
         EldritchMind,
@@ -445,7 +445,7 @@ listed_enum! {
     keyed
     /// The sixteen backgrounds of the 2024 core rules. Only Acolyte, Criminal, Sage and Soldier are
     /// printed in SRD 5.2.1 (p. 83); the others are names until their source is admitted.
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum HeroBackground {
         Acolyte,
         Artisan,
@@ -467,7 +467,7 @@ listed_enum! {
 }
 
 /// The tool proficiency a background grants.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackgroundTool {
     Fixed(Tool),
     /// One kind of Gaming Set of the player's choice (Soldier).
@@ -475,7 +475,7 @@ pub enum BackgroundTool {
 }
 
 /// What an SRD 5.2.1 background grants (p. 83).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SrdBackground {
     pub abilities: [Ability; 3],
     pub feat: OriginFeat,
@@ -543,7 +543,7 @@ impl HeroBackground {
 
 /// One starting equipment choice: its armour, shield, weapons (with counts), other gear (by name,
 /// with counts) and gold. A choice that is only gold has nothing else.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Kit {
     /// The kit's id in the kits file (`a`, `b`, `c`): the option a build's pick names. Empty for a
     /// background's two choices, which are always A (its kit) and B (its gold).
@@ -631,7 +631,7 @@ pub const CONSUMABLE_GEAR: [&str; 2] = ["Arrows", "Parchment (sheets)"];
 pub const CHOSEN_TOOL_GEAR: &str = "(the tool chosen for the proficiency)";
 
 /// Whether a weapon is swung or shot (Weapons table, p. 91).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WeaponReach {
     Melee,
     /// A melee weapon with the Thrown property.
@@ -640,7 +640,7 @@ pub enum WeaponReach {
 }
 
 /// The weapon mastery properties (SRD p. 90).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MasteryProperty {
     Cleave,
     Graze,
@@ -692,7 +692,7 @@ impl MasteryProperty {
 listed_enum! {
     /// The weapons of the Weapons table (p. 91) a build may name, as a starting kit or a Weapon
     /// Mastery pick.
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Weapon {
         Battleaxe,
         Blowgun,
@@ -736,7 +736,7 @@ listed_enum! {
 }
 
 /// One weapon's row of the Weapons table that a sheet reads.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WeaponFacts {
     pub id: &'static str,
     pub title: &'static str,
@@ -1145,7 +1145,7 @@ impl Weapon {
 }
 
 /// The armour of the starting kits (Armor table, p. 92).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Armor {
     Leather,
     StuddedLeather,
@@ -1154,7 +1154,7 @@ pub enum Armor {
 }
 
 /// One armour's row of the Armor table that a sheet reads.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ArmorFacts {
     pub title: &'static str,
     pub base: u8,
@@ -1232,7 +1232,7 @@ listed_enum! {
     keyed
     /// The tools a build may name (Tools, SRD pp. 93-95): the Artisan's Tools, the Musical
     /// Instruments and the other tools a class or background grants.
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Tool {
         AlchemistsSupplies,
         BrewersSupplies,
@@ -1275,7 +1275,7 @@ listed_enum! {
 }
 
 /// What kind of tool a tool is.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolKind {
     Artisan,
     Instrument,

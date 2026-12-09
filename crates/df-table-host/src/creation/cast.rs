@@ -8,8 +8,9 @@
 //! a slot anywhere but the vitals.
 use std::fmt;
 
-use df_rules::hero::{self, HeroSheet, VitalsChange, VitalsError, plan_cast_from};
 use serde::Serialize;
+
+use df_rules::hero::{self, HeroSheet, VitalsChange, VitalsError, plan_cast_from};
 
 use super::request::CreationRouteError;
 use super::rules::HeroRules;

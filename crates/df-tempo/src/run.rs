@@ -22,7 +22,7 @@ pub const MAXIMUM_RECENT_IMPULSES: usize = 64;
 const MAXIMUM_PERMILLE: u16 = 1_000;
 
 /// One live tempo.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct TempoRun {
     policy: PresentationPolicy,
     deadband_permille: u16,

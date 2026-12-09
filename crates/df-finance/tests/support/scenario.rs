@@ -198,8 +198,10 @@ impl Sim {
                 let open = world
                     .admin
                     .query(
-                        "SELECT usage_event_id, retail_micro_dollars - reversed_micro_dollars FROM finance.usage_event \
-                          WHERE retail_micro_dollars > reversed_micro_dollars ORDER BY usage_event_id",
+                        "SELECT usage_event_id, retail_micro_dollars - reversed_micro_dollars \
+                          FROM finance.usage_event \
+                          WHERE retail_micro_dollars > reversed_micro_dollars \
+                          ORDER BY usage_event_id",
                         &[],
                     )
                     .await

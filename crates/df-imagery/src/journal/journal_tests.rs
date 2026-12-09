@@ -1,8 +1,9 @@
 //! Neutral journal bounds and pure equality: no database, clock or provider here.
 
+use df_types::{AccountId, CampaignId, OperationId, RunId};
+
 use super::*;
 use crate::request::{ImageOwner, OperationIdentity};
-use df_types::{AccountId, CampaignId, OperationId, RunId};
 
 const MAX_BYTES: usize = 64;
 

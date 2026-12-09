@@ -3,16 +3,17 @@
 //! No live calls. Moderation stays terminal, delivery stays credential-free,
 //! and submit/poll/download boundaries are diagnosed separately.
 
-use super::bfl::{BflConfig, BflExecutor, BflPortraitCheckpoint};
-use super::{ApiError, ImageBackground, ImageEdit, ImageFormat, ImageModeration, ImageQuality};
-use super::{ImageEditModel, OperationalBounds};
 use std::{
-    io::{Read, Write},
+    io::{ErrorKind, Read, Write},
     net::TcpListener,
     sync::Arc,
     sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
 };
+
+use super::bfl::{BflConfig, BflExecutor, BflPortraitCheckpoint};
+use super::{ApiError, ImageBackground, ImageEdit, ImageFormat, ImageModeration, ImageQuality};
+use super::{ImageEditModel, OperationalBounds};
 
 fn bounds() -> OperationalBounds {
     OperationalBounds::compatibility_defaults()
@@ -84,7 +85,8 @@ fn read_request(stream: &mut std::net::TcpStream) -> String {
 fn reply_bytes(stream: &mut std::net::TcpStream, status: u16, mime: &str, body: &[u8]) {
     write!(
         stream,
-        "HTTP/1.1 {status} Fixture\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} Fixture\r\nContent-Type: {mime}\r\n\
+                        Content-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     )
     .expect("status line");
@@ -368,8 +370,14 @@ async fn a_forged_polling_locator_is_rejected_before_any_egress() {
     )
     .expect("executor");
     for forged in [
-        "bfl-portrait-v2|http://127.0.0.1:9|flux-3-image|https://evil.test/v1/get_result?id=x#frag|x|",
-        "bfl-portrait-v2|http://127.0.0.1:9|flux-3-image|https://user@api.bfl.ai/v1/get_result?id=x|x|",
+        concat!(
+            "bfl-portrait-v2|http://127.0.0.1:9|flux-3-image|",
+            "https://evil.test/v1/get_result?id=x#frag|x|",
+        ),
+        concat!(
+            "bfl-portrait-v2|http://127.0.0.1:9|flux-3-image|",
+            "https://user@api.bfl.ai/v1/get_result?id=x|x|",
+        ),
         "bfl-portrait-v2|http://127.0.0.1:9|flux-3-image|https://api.bfl.ai/other?id=x|x|",
         "bfl-portrait-v2|http://127.0.0.1:9|flux-3-image|https://evil.test/v1/get_result?id=x|y|",
         "bfl-portrait-v1|https://evil.test/v1/get_result?id=x|x|",
@@ -684,9 +692,8 @@ async fn a_wrong_typed_or_oversized_cost_is_an_output_failure() {
 #[test]
 fn present_credit_receipts_are_bounded_before_allocation() {
     let origin = "http://127.0.0.1:9";
-    let good = format!(
-        "bfl-portrait-v2|{origin}|flux-3-image|{origin}/v1/get_result?id=private-request|private-request|7"
-    );
+    let good = format!("bfl-portrait-v2|{origin}|flux-3-image|\
+                        {origin}/v1/get_result?id=private-request|private-request|7");
     assert!(BflPortraitCheckpoint::decode(&good).is_ok());
     let absent = format!("bfl-portrait-v2|{origin}|flux-3-image|{origin}/v1/get_result?id=x|x|");
     assert!(
@@ -864,16 +871,14 @@ async fn every_duplicate_bfl_id_is_rejected_at_decode_resume_and_submit() {
                 .map(|_| ()),
             Err(ApiError::InvalidRequest)
         );
-        assert!(
-            matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
-        );
+        assert!(matches!(listener.accept(), Err(error) if error.kind() == ErrorKind::WouldBlock));
         let body = serde_json::json!({"polling_url": polling_url}).to_string();
         let server = std::thread::spawn(move || {
             let until = std::time::Instant::now() + Duration::from_secs(3);
             let mut stream = loop {
                 match listener.accept() {
                     Ok((stream, _)) => break stream,
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => {
                         assert!(std::time::Instant::now() < until, "submit timeout");
                         std::thread::sleep(Duration::from_millis(5));
                     }
@@ -896,9 +901,7 @@ async fn every_duplicate_bfl_id_is_rejected_at_decode_resume_and_submit() {
             "{query}"
         );
         let listener = server.join().expect("server");
-        assert!(
-            matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
-        );
+        assert!(matches!(listener.accept(), Err(error) if error.kind() == ErrorKind::WouldBlock));
     }
 }
 
@@ -925,7 +928,7 @@ async fn custom_bfl_base_paths_preserve_escapes_through_submit_and_resume() {
             let mut stream = loop {
                 match listener.accept() {
                     Ok((stream, _)) => break stream,
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => {
                         assert!(std::time::Instant::now() < until, "request not observed");
                         std::thread::sleep(Duration::from_millis(5));
                     }
@@ -964,9 +967,7 @@ async fn custom_bfl_base_paths_preserve_escapes_through_submit_and_resume() {
         Err(ApiError::Refused)
     );
     let listener = server.join().expect("server");
-    assert!(
-        matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
-    );
+    assert!(matches!(listener.accept(), Err(error) if error.kind() == ErrorKind::WouldBlock));
 }
 
 #[tokio::test]
@@ -992,7 +993,7 @@ async fn mixed_case_operator_origin_accepts_canonical_locator_after_recreation()
             let mut stream = loop {
                 match listener.accept() {
                     Ok((stream, _)) => break stream,
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => {
                         assert!(std::time::Instant::now() < until, "request not observed");
                         std::thread::sleep(Duration::from_millis(5));
                     }
@@ -1033,9 +1034,7 @@ async fn mixed_case_operator_origin_accepts_canonical_locator_after_recreation()
         Err(ApiError::Refused)
     );
     let listener = server.join().expect("server");
-    assert!(
-        matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
-    );
+    assert!(matches!(listener.accept(), Err(error) if error.kind() == ErrorKind::WouldBlock));
 }
 
 #[tokio::test]
@@ -1070,7 +1069,7 @@ async fn fragment_after_an_extra_query_pair_is_invalid_without_credential_egress
             .map_err(|failure| failure.observation.error),
         Err(ApiError::InvalidRequest)
     );
-    assert!(matches!(listener.accept(),Err(error) if error.kind()==std::io::ErrorKind::WouldBlock));
+    assert!(matches!(listener.accept(),Err(error) if error.kind()==ErrorKind::WouldBlock));
 }
 
 #[tokio::test]

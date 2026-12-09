@@ -316,7 +316,8 @@ fn a_result_for_a_scene_entered_again_is_rejected_and_nothing_is_stored() {
     assert!(
         rig.audit.scene_events().iter().any(|event| matches!(
             event,
-            SceneBuilderEvent::Table(table_event) if table_event.render_audit_line().contains("cause=generation_mismatch")
+            SceneBuilderEvent::Table(table_event)
+                if table_event.render_audit_line().contains("cause=generation_mismatch")
         )),
         "the rejection is recorded once as the pure crate's own event"
     );

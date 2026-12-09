@@ -1,10 +1,11 @@
 //! Actual account release and terminal execution proof share the restricted money transaction.
-use super::*;
 use df_imagery::publication::{
     NoDeliveryAllocation, NoDeliveryCause, NoDeliveryReceipt, NoDeliveryRequest, NoDeliveryStage,
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+use super::*;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Scenario {
     Prepared,
     Sent,
@@ -248,7 +249,14 @@ fn terminal_unused_release_is_exact_atomic_and_never_releases_sent_or_unknown() 
             }
             if scenario == Scenario::SendRace {
                 let client = world.scratch.connect().await;
-                client.batch_execute("SET ROLE df_imagery_admission; SET lock_timeout='2s'; SET statement_timeout='30s'").await.unwrap();
+                client
+                    .batch_execute(concat!(
+                        "SET ROLE df_imagery_admission; ",
+                        "SET lock_timeout='2s'; ",
+                        "SET statement_timeout='30s'",
+                    ))
+                    .await
+                    .unwrap();
                 let second = FundedImageAdmission::new(
                     RuntimeAdmissionSettings {
                         dispatcher: [88; 16],
@@ -348,7 +356,20 @@ fn terminal_unused_release_is_exact_atomic_and_never_releases_sent_or_unknown() 
                     }
                     Err(error) => panic!("unexpected send race failure: {error:?}"),
                 }
-                let row=world.admin.query_one("SELECT d.dispatch_state,a.dispatch_state,d.settlement FROM imagery.image_dispatch_attempt d JOIN finance.provider_attempt a ON a.attempt_id=d.finance_attempt WHERE d.dispatch_id=$1",&[&dispatch.as_bytes().as_slice()]).await.unwrap();
+                let row = world
+                    .admin
+                    .query_one(
+                        concat!(
+                            "SELECT d.dispatch_state,a.dispatch_state,d.settlement ",
+                            "FROM imagery.image_dispatch_attempt d ",
+                            "JOIN finance.provider_attempt a ",
+                            "ON a.attempt_id=d.finance_attempt ",
+                            "WHERE d.dispatch_id=$1",
+                        ),
+                        &[&dispatch.as_bytes().as_slice()],
+                    )
+                    .await
+                    .unwrap();
                 let pair = (
                     row.get::<_, String>(0),
                     row.get::<_, String>(1),
@@ -508,18 +529,35 @@ fn terminal_unused_release_is_exact_atomic_and_never_releases_sent_or_unknown() 
                     .unwrap();
             }
             if scenario == Scenario::Prepared {
-                world.admin.batch_execute("CREATE SEQUENCE public.cancel_mirror_probe; GRANT USAGE ON SEQUENCE public.cancel_mirror_probe TO df_imagery_admission;
-                  CREATE FUNCTION public.reject_cancel_mirror() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
-                   IF NEW.settlement='released' AND OLD.settlement='held' THEN
-                    IF NOT EXISTS(SELECT 1 FROM finance.provider_attempt a JOIN finance.reservation r USING(reservation_id)
-                       WHERE a.attempt_id=NEW.finance_attempt AND a.dispatch_state='cancelled_unsent' AND a.customer_state='released'
-                         AND a.supplier_state='exposure_released' AND r.state='released') THEN
-                      RAISE EXCEPTION 'expected finance release before mirror';
-                    END IF;
-                    PERFORM nextval('public.cancel_mirror_probe'); RAISE EXCEPTION 'injected post-finance mirror failure';
-                   END IF; RETURN NEW; END $$;
-                  CREATE TRIGGER reject_cancel_mirror BEFORE UPDATE OF settlement ON imagery.image_dispatch_attempt
-                    FOR EACH ROW EXECUTE FUNCTION public.reject_cancel_mirror();").await.unwrap();
+                world
+                    .admin
+                    .batch_execute(concat!(
+                        "CREATE SEQUENCE public.cancel_mirror_probe;\n",
+                        "GRANT USAGE ON SEQUENCE public.cancel_mirror_probe ",
+                        "TO df_imagery_admission;\n",
+                        "CREATE FUNCTION public.reject_cancel_mirror() ",
+                        "RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN\n",
+                        " IF NEW.settlement='released' AND OLD.settlement='held' THEN\n",
+                        "  IF NOT EXISTS(\n",
+                        "   SELECT 1 FROM finance.provider_attempt a\n",
+                        "   JOIN finance.reservation r USING(reservation_id)\n",
+                        "   WHERE a.attempt_id=NEW.finance_attempt\n",
+                        "   AND a.dispatch_state='cancelled_unsent'\n",
+                        "   AND a.customer_state='released'\n",
+                        "   AND a.supplier_state='exposure_released'\n",
+                        "   AND r.state='released'\n",
+                        "  ) THEN\n",
+                        "    RAISE EXCEPTION 'expected finance release before mirror';\n",
+                        "  END IF;\n",
+                        "  PERFORM nextval('public.cancel_mirror_probe');\n",
+                        "  RAISE EXCEPTION 'injected post-finance mirror failure';\n",
+                        " END IF; RETURN NEW; END $$;\n",
+                        "CREATE TRIGGER reject_cancel_mirror ",
+                        "BEFORE UPDATE OF settlement ON imagery.image_dispatch_attempt\n",
+                        "  FOR EACH ROW EXECUTE FUNCTION public.reject_cancel_mirror();",
+                    ))
+                    .await
+                    .unwrap();
                 let before_fault = snapshot_rows(&world).await;
                 assert!(
                     adapter
@@ -543,14 +581,38 @@ fn terminal_unused_release_is_exact_atomic_and_never_releases_sent_or_unknown() 
                 );
                 assert_eq!(world.natural(2150, Some(payer(1)), None, None).await, 90);
                 assert_eq!(world.line_sum(9100).await, 60);
-                world.admin.batch_execute("DROP TRIGGER reject_cancel_mirror ON imagery.image_dispatch_attempt; DROP FUNCTION public.reject_cancel_mirror(); DROP SEQUENCE public.cancel_mirror_probe;").await.unwrap();
+                world
+                    .admin
+                    .batch_execute(concat!(
+                        "DROP TRIGGER reject_cancel_mirror ",
+                        "ON imagery.image_dispatch_attempt; ",
+                        "DROP FUNCTION public.reject_cancel_mirror(); ",
+                        "DROP SEQUENCE public.cancel_mirror_probe;",
+                    ))
+                    .await
+                    .unwrap();
                 adapter
                     .release_unused(&admitted_job, dispatch, &receipt)
                     .await
                     .unwrap();
                 assert_eq!(world.natural(2150, Some(payer(1)), None, None).await, 0);
                 assert_eq!(world.line_sum(9100).await, 0);
-                let row=world.admin.query_one("SELECT d.dispatch_state,d.settlement,a.dispatch_state,a.supplier_state,r.state FROM imagery.image_dispatch_attempt d JOIN finance.provider_attempt a ON a.attempt_id=d.finance_attempt JOIN finance.reservation r USING(reservation_id) WHERE d.dispatch_id=$1",&[&dispatch.as_bytes().as_slice()]).await.unwrap();
+                let row = world
+                    .admin
+                    .query_one(
+                        concat!(
+                            "SELECT d.dispatch_state,d.settlement,",
+                            "a.dispatch_state,a.supplier_state,r.state ",
+                            "FROM imagery.image_dispatch_attempt d ",
+                            "JOIN finance.provider_attempt a ",
+                            "ON a.attempt_id=d.finance_attempt ",
+                            "JOIN finance.reservation r USING(reservation_id) ",
+                            "WHERE d.dispatch_id=$1",
+                        ),
+                        &[&dispatch.as_bytes().as_slice()],
+                    )
+                    .await
+                    .unwrap();
                 assert_eq!(
                     (
                         row.get::<_, String>(0),

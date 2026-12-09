@@ -9,8 +9,9 @@
 use std::fmt;
 
 use axum::http::StatusCode;
-use df_table::event::RejectionCause;
 use serde::{Deserialize, Serialize};
+
+use df_table::event::RejectionCause;
 
 use crate::dev_http::{BodyError, DevReply, QueryError, RouteError};
 use crate::observe::SinkHealth;
@@ -81,7 +82,7 @@ impl std::error::Error for LineAreaError {}
 /// The query of `route::EVENTS`: lines newer than `after`, only those of `area`, at most `limit`
 /// (never more than `MAXIMUM_EVENTS_PER_ANSWER`). The field `after` is named like
 /// `wire::EVENTS_AFTER_PARAMETER`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EventsQuery {
     pub after: Option<u64>,

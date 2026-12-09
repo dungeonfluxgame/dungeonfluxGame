@@ -355,9 +355,9 @@ async fn an_over_long_event_transaction_fails_at_commit_even_with_the_session_ti
     let world = World::new("bound").await;
     let host = world.account(1).await;
     let campaign = world.campaign(host, 4).await;
-    // A reliability bound, checked at commit: a role default is only a default, so the bound is also
-    // a deferred constraint trigger. The bound is wall-clock time by definition and there is no
-    // clock to inject, so the test shrinks it and lets the server run past it (pg_sleep).
+    // A reliability bound, checked at commit: a role default is only a default, so the bound is
+    // also a deferred constraint trigger. The bound is wall-clock time by definition and there is
+    // no clock to inject, so the test shrinks it and lets the server run past it (pg_sleep).
     world
         .db
         .admin
@@ -369,7 +369,10 @@ async fn an_over_long_event_transaction_fails_at_commit_even_with_the_session_ti
         .await
         .unwrap();
     let session = world.db.raw_as(&world.role).await;
-    let bump_and_write = "UPDATE campaigns.campaign SET event_seq = event_seq + 1 \n         WHERE campaign_id = $1 RETURNING event_seq, feed_epoch";
+    let bump_and_write = concat!(
+        "UPDATE campaigns.campaign SET event_seq = event_seq + 1 \n",
+        "         WHERE campaign_id = $1 RETURNING event_seq, feed_epoch",
+    );
     session
         .client
         .batch_execute("BEGIN; SET transaction_timeout = 0")
@@ -384,7 +387,11 @@ async fn an_over_long_event_transaction_fails_at_commit_even_with_the_session_ti
     session
         .client
         .execute(
-            "INSERT INTO campaigns.campaign_event (campaign_id, event_seq, scope, feed_epoch, \n             revoking, at_ms, kind) VALUES ($1, $2, 'campaign', $3, false, 1, 'unarchived')",
+            concat!(
+                "INSERT INTO campaigns.campaign_event (campaign_id, event_seq, scope, ",
+                "feed_epoch, \n             revoking, at_ms, kind) ",
+                "VALUES ($1, $2, 'campaign', $3, false, 1, 'unarchived')",
+            ),
             &[&campaign.id.as_bytes().as_slice(), &sequence, &epoch],
         )
         .await
@@ -427,7 +434,11 @@ async fn an_over_long_event_transaction_fails_at_commit_even_with_the_session_ti
     session
         .client
         .execute(
-            "INSERT INTO campaigns.campaign_event (campaign_id, event_seq, scope, feed_epoch, \n             revoking, at_ms, kind) VALUES ($1, $2, 'campaign', $3, false, 1, 'unarchived')",
+            concat!(
+                "INSERT INTO campaigns.campaign_event (campaign_id, event_seq, scope, ",
+                "feed_epoch, \n             revoking, at_ms, kind) ",
+                "VALUES ($1, $2, 'campaign', $3, false, 1, 'unarchived')",
+            ),
             &[&campaign.id.as_bytes().as_slice(), &sequence, &epoch],
         )
         .await

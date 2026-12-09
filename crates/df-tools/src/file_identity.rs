@@ -40,7 +40,7 @@ const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
 
 /// Identity snapshot of one filesystem object, captured without following links.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct FileIdentity {
     #[cfg(unix)]
     inner: fs::Metadata,
@@ -49,7 +49,7 @@ pub(crate) struct FileIdentity {
 }
 
 #[cfg(windows)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 struct WindowsIdentity {
     volume: u64,
     index: u64,

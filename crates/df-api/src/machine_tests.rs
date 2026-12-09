@@ -1,7 +1,8 @@
+use prost::Message;
+
 use df_protocol::common as wire;
 use df_protocol::common::machine_intent::Payload;
 use df_protocol::common::machine_view::Audience;
-use prost::Message;
 
 use crate::machine::{
     AdmittedPayload, IntentSlot, MAXIMUM_INTENT_TEXT_BYTES, MachineIntentError, MachineViewError,

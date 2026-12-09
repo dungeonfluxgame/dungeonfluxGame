@@ -27,7 +27,7 @@ pub const OPENAI_IMAGE_DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 const MULTIPART_BOUNDARY: &str = "----DungeonFluxOpenAiImageBoundary7f3a9c2e";
 
 /// Configuration for [`OpenAiImageClient`].
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct OpenAiImageConfig {
     api_key: String,
     model: String,
@@ -423,9 +423,10 @@ fn parse_image_response(bytes: &[u8]) -> Result<OpenAiImageOutput, OpenAiImageEr
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    use super::*;
 
     const TINY_PNG: &[u8] = &[
         0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, b'I', b'H', b'D',

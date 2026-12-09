@@ -58,7 +58,7 @@ name_type!(
 
 /// The `attachment_version` of RES30 as one audience sees it: it rises with every publish or clear
 /// that audience can see.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize)]
 #[serde(transparent)]
 pub struct AttachmentVersion(u64);
 
@@ -236,7 +236,7 @@ pub(super) struct FactEntry {
 }
 
 /// The facts one seat knows, and the order they were learned in.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(super) struct SeatFacts {
     by_id: BTreeMap<FactId, FactEntry>,
     newest_first: BTreeMap<u64, FactId>,

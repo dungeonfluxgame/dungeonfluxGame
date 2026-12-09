@@ -24,6 +24,7 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::post;
+
 use df_playground::fixture::{DieRole, RollView};
 use df_playground::path::PLAY_SEAT_ROLL;
 use df_playground::seat::wire::{SeatCheck, SeatRoll, SeatRolled};

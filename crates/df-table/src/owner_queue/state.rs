@@ -4,12 +4,11 @@
 //! It owns plain data and the small steps that keep a seat's counts consistent. It never decides
 //! admission or order: `owner_queue` does.
 
+use super::counted::Fifo;
+use super::{Lane, OperationStatus, TokenBucket};
 use crate::envelope::{EngineInput, InputEnvelope, PlayerInput, Sender};
 use crate::identity::{OperationId, SeatId, SessionRevision};
 use crate::outcome::OutcomeKind;
-
-use super::counted::Fifo;
-use super::{Lane, OperationStatus, TokenBucket};
 
 /// Which seat membership an operation counts against, so an input that ends after its seat left
 /// and came back does not change the new membership's count.

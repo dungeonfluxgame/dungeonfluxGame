@@ -1,3 +1,11 @@
+use std::{
+    io::{Read, Write},
+    net::TcpListener,
+    time::{Duration, Instant},
+};
+
+use serde_json::{Value, json};
+
 use super::super::testing;
 use super::*;
 use crate::{
@@ -5,12 +13,6 @@ use crate::{
     request::{AnalysisRoute, PrivateImageText},
     runtime::RuntimeError,
     service::{analysis_types::*, types::OperationHandle},
-};
-use serde_json::{Value, json};
-use std::{
-    io::{Read, Write},
-    net::TcpListener,
-    time::{Duration, Instant},
 };
 const MEMORY: u64 = 256 * 1024 * 1024;
 fn route(endpoint: &str) -> AnalysisRoute {
@@ -180,7 +182,13 @@ pub(super) fn server(
                 }
             }
             requests.push(request);
-            write!(stream,"HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len()).unwrap();
+            write!(
+                stream,
+                "HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\n\
+                        Content-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
             stream.write_all(&body).unwrap();
         }
         (listener, requests)
@@ -209,7 +217,14 @@ fn head_policy_retains_closed_target_filtering_plausibility_and_legacy_question(
             .unwrap()
             .contains("hero-1: red-bearded dwarf")
     );
-    let response = json!({"choices":[{"message":{"content":"```json\n{\"heads\":[{\"id\":\"hero-1\",\"left\":0.1,\"top\":0.1,\"right\":0.2,\"bottom\":0.3},{\"id\":\"foreign\",\"left\":0.1,\"top\":0.1,\"right\":0.2,\"bottom\":0.3},{\"id\":\"hero-1\",\"left\":0.4,\"top\":0.1,\"right\":0.5,\"bottom\":0.3}]}\n```"}}]});
+    let content = concat!(
+        "```json\n",
+        r#"{"heads":[{"id":"hero-1","left":0.1,"top":0.1,"right":0.2,"bottom":0.3},"#,
+        r#"{"id":"foreign","left":0.1,"top":0.1,"right":0.2,"bottom":0.3},"#,
+        r#"{"id":"hero-1","left":0.4,"top":0.1,"right":0.5,"bottom":0.3}]}"#,
+        "\n```",
+    );
+    let response = json!({"choices": [{"message": {"content": content}}]});
     let ImageAnalysisResult::HeadLocations { heads, .. } =
         interpret_chat(&response, &operation, None, None, None).unwrap()
     else {
@@ -233,7 +248,17 @@ fn staging_questions_and_conflicting_or_incomplete_choices_keep_legacy_rules() {
         identity.schema["properties"]["matches"]["items"]["properties"]["candidate"]["enum"],
         json!([0, 1, 2])
     );
-    let read=staging::read_identity(&json!({"matches":[{"reference":"ref-1","candidate":1},{"reference":"ref-2","candidate":1}]}),2,2).unwrap();
+    let read = staging::read_identity(
+        &json!({
+            "matches": [
+                {"reference": "ref-1", "candidate": 1},
+                {"reference": "ref-2", "candidate": 1},
+            ]
+        }),
+        2,
+        2,
+    )
+    .unwrap();
     assert_eq!(read.assignments, vec![None, None]);
     assert!(
         staging::read_identity(
@@ -249,7 +274,19 @@ fn staging_questions_and_conflicting_or_incomplete_choices_keep_legacy_rules() {
         facing.schema["properties"]["facings"]["items"]["properties"]["candidate"]["enum"],
         json!([2, 7])
     );
-    assert_eq!(staging::read_facing(&json!({"facings":[{"candidate":7,"facing":"unclear"},{"candidate":2,"facing":"left"}]}),&[2,7]).unwrap(),vec![Some(staging::Facing::Left),None]);
+    assert_eq!(
+        staging::read_facing(
+            &json!({
+                "facings": [
+                    {"candidate": 7, "facing": "unclear"},
+                    {"candidate": 2, "facing": "left"},
+                ]
+            }),
+            &[2, 7],
+        )
+        .unwrap(),
+        vec![Some(staging::Facing::Left), None]
+    );
     assert!(
         staging::read_facing(
             &json!({"facings":[{"candidate":2,"facing":"left"},{"candidate":2,"facing":"right"}]}),
@@ -415,7 +452,11 @@ async fn sam_checkpoint_resume_is_get_only_confined_and_single_submit() {
         "synthetic-key",
     )
     .unwrap();
-    let submit = json!({"request_id":"request-1","status_url":format!("{base}/fal-ai/custom-sam:v7/requests/request-1/status"),"response_url":format!("{base}/fal-ai/custom-sam:v7/requests/request-1")});
+    let submit = json!({
+        "request_id": "request-1",
+        "status_url": format!("{base}/fal-ai/custom-sam:v7/requests/request-1/status"),
+        "response_url": format!("{base}/fal-ai/custom-sam:v7/requests/request-1"),
+    });
     let terminal = br#"{"rle":["1 2"],"scores":[0.95]}"#.to_vec();
     let fixture = server(
         listener,
@@ -605,8 +646,18 @@ async fn standalone_photo_delegates_the_existing_single_inspection_without_gener
     .unwrap();
     assert_eq!(prepared.picture_count, 1);
     assert!(prepared.body_bytes > prepared.text_bytes);
-    let answer = json!({"frame":"single_photograph","medium":"photograph","text":"none","dress":"no_people","setting":"period","people_present":"none"});
-    let raw = json!({"usage":{"prompt_tokens":11,"completion_tokens":3},"choices":[{"message":{"content":answer.to_string()}}]});
+    let answer = json!({
+        "frame": "single_photograph",
+        "medium": "photograph",
+        "text": "none",
+        "dress": "no_people",
+        "setting": "period",
+        "people_present": "none",
+    });
+    let raw = json!({
+        "usage": {"prompt_tokens": 11, "completion_tokens": 3},
+        "choices": [{"message": {"content": answer.to_string()}}],
+    });
     let fixture = server(listener, vec![(200, raw.to_string().into_bytes())]);
     let response = prepared.execute().await.unwrap();
     let observed: Value = serde_json::from_slice(&response.body).unwrap();

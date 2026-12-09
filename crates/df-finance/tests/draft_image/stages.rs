@@ -1,8 +1,9 @@
-use super::*;
 use df_commerce::draft_image::{JobConsent, JobScope, PaidStageKind, StageCall, StageRoute};
 use df_finance::draft_image::{
     StageAdmissionPort, StageQuoteCommand, StageReceipt, StoredStageQuote,
 };
+
+use super::*;
 
 fn job_consent(cap: u64) -> JobConsent {
     let b = binding(10);
@@ -304,10 +305,21 @@ impl df_finance::ProviderSettlementPort for CampaignPort {
         command: &df_finance::ProviderStageSettlement,
     ) -> Result<(), df_finance::service::FinanceError> {
         let units = serde_json::json!(command.actual_units).to_string();
-        if tx.query_opt("SELECT 1 FROM draft_test_usage WHERE attempt=$1 AND revision=$2 AND units=$3::text::jsonb",
-        &[&command.binding.attempt.as_bytes().as_slice(),&i64::from(command.usage_revision),&units]).await?.is_none() {
-        return Err(df_finance::service::FinanceError::ImageStageConflict);
-    }
+        if tx
+            .query_opt(
+                "SELECT 1 FROM draft_test_usage \
+                 WHERE attempt=$1 AND revision=$2 AND units=$3::text::jsonb",
+                &[
+                    &command.binding.attempt.as_bytes().as_slice(),
+                    &i64::from(command.usage_revision),
+                    &units,
+                ],
+            )
+            .await?
+            .is_none()
+        {
+            return Err(df_finance::service::FinanceError::ImageStageConflict);
+        }
         Ok(())
     }
     async fn mirror(
@@ -328,7 +340,14 @@ fn campaign_decision_admits_without_media_and_settles_only_the_persisted_selecte
             .allocate(payer(1), world.session, operation(1), 400, world.consent())
             .await
             .unwrap();
-        world.admin.batch_execute("CREATE TABLE draft_test_usage(attempt bytea PRIMARY KEY,revision bigint,units jsonb); GRANT SELECT ON draft_test_usage TO df_finance").await.unwrap();
+        world
+            .admin
+            .batch_execute(
+                "CREATE TABLE draft_test_usage(attempt bytea PRIMARY KEY,revision bigint,units \
+                 jsonb); GRANT SELECT ON draft_test_usage TO df_finance",
+            )
+            .await
+            .unwrap();
         let grant = job_consent(300);
         let quote = stage_command(&grant, 30, 0);
         let mut admit = world.admit_command(10, 100, 100);
@@ -438,9 +457,27 @@ fn one_job_cap_refuses_mixed_currency_and_unpublished_pinned_route_versions() {
         service.publish_price_version(&version).await.unwrap();
         let mut grant = job_consent(300);
         grant.scope.routes[1].price_version = *version.id.as_bytes();
-        let protected:String=world.admin.query_one("SELECT pg_get_functiondef('finance.draft_image_command(bytea,jsonb)'::regprocedure)",&[]).await.unwrap().get(0);
-        let unprotected=protected.replace("IF p->'scope'->>'scope_kind'='job' THEN PERFORM finance.draft_job_currency(p->'scope'); END IF;","")
-            .replace("IF c.scope->>'scope_kind'='job' THEN PERFORM finance.draft_job_currency(c.scope); END IF;","");
+        let protected: String = world
+            .admin
+            .query_one(
+                "SELECT pg_get_functiondef('finance.draft_image_command(bytea,jsonb)'::\
+                 regprocedure)",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let unprotected = protected
+            .replace(
+                "IF p->'scope'->>'scope_kind'='job' THEN \
+                 PERFORM finance.draft_job_currency(p->'scope'); END IF;",
+                "",
+            )
+            .replace(
+                "IF c.scope->>'scope_kind'='job' THEN \
+                 PERFORM finance.draft_job_currency(c.scope); END IF;",
+                "",
+            );
         world.admin.batch_execute(&unprotected).await.unwrap();
         let before = service.record_draft_job_consent(account(), &grant).await;
         world.admin.batch_execute(&protected).await.unwrap();
@@ -492,10 +529,18 @@ fn standalone_stage_reserves_existing_money_without_any_planned_or_catalog_ident
             .await
             .unwrap();
         assert!(!receipt.money.replay);
-        let row=world.admin.query_one("SELECT a.media_asset_id,q.draft_binding->'asset'='null'::jsonb, \
-            q.draft_binding->'publication'='null'::jsonb,q.draft_binding->'call'->'asset'='null'::jsonb \
-            FROM finance.provider_attempt a JOIN finance.reservation r USING(reservation_id) JOIN finance.quote q USING(quote_id) WHERE a.attempt_id=$1",
-            &[&receipt.money.attempt.as_bytes().as_slice()]).await.unwrap();
+        let row = world
+            .admin
+            .query_one(
+                "SELECT a.media_asset_id,q.draft_binding->'asset'='null'::jsonb, \
+                 q.draft_binding->'publication'='null'::jsonb,\
+                 q.draft_binding->'call'->'asset'='null'::jsonb \
+                 FROM finance.provider_attempt a JOIN finance.reservation r \
+                 USING(reservation_id) JOIN finance.quote q USING(quote_id) WHERE a.attempt_id=$1",
+                &[&receipt.money.attempt.as_bytes().as_slice()],
+            )
+            .await
+            .unwrap();
         assert!(row.get::<_, Option<Vec<u8>>>(0).is_none());
         for index in 1..4 {
             assert!(row.get::<_, bool>(index));

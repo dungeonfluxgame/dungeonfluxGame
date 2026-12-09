@@ -2,11 +2,6 @@
 
 mod support;
 
-use axum::{Router, extract::WebSocketUpgrade, response::IntoResponse, routing::get};
-use df_rpc_bridge::{
-    ConnectionMetrics, ConnectionSnapshot, FRAME_BYTES, NativeIncoming, RECEIVE_BYTES, TunnelStream,
-};
-use futures::{SinkExt, StreamExt};
 use std::{
     future::Future,
     io,
@@ -19,12 +14,19 @@ use std::{
     task::{Context, Poll, Wake, Waker},
     time::Duration,
 };
+
+use axum::{Router, extract::WebSocketUpgrade, response::IntoResponse, routing::get};
+use futures::{SinkExt, StreamExt};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::mpsc,
     task::JoinHandle,
 };
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
+
+use df_rpc_bridge::{
+    ConnectionMetrics, ConnectionSnapshot, FRAME_BYTES, NativeIncoming, RECEIVE_BYTES, TunnelStream,
+};
 
 type ClientSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
@@ -300,9 +302,18 @@ async fn native_close_outcomes_match_consumed_result_derived_json() {
     let idle = idle_close().await;
     let partial = partial_close().await;
     let writer = pending_writer_close().await;
-    let mut actual = String::from(
-        "{\n  \"contract_version\": 2,\n  \"decision\": \"Only observed gRPC terminal trailers authorize a domain outcome; preterminal transport loss remains Unknown.\",\n  \"alternatives\": [\"Do not infer drain from WebSocket Close\", \"Do not replay an uncertain mutating RPC\", \"Do not classify by gRPC code text alone\"],\n  \"unsupported\": [\"Production operation-ID query/resync\", \"Authentication and permitted-view recovery\", \"Physical-device receive-memory qualification\"],\n  \"native_cases\": [\n",
-    );
+    let mut actual = String::from(concat!(
+        "{\n  \"contract_version\": 2,\n",
+        "  \"decision\": \"Only observed gRPC terminal trailers authorize a domain outcome; ",
+        "preterminal transport loss remains Unknown.\",\n",
+        "  \"alternatives\": [\"Do not infer drain from WebSocket Close\", ",
+        "\"Do not replay an uncertain mutating RPC\", ",
+        "\"Do not classify by gRPC code text alone\"],\n",
+        "  \"unsupported\": [\"Production operation-ID query/resync\", ",
+        "\"Authentication and permitted-view recovery\", ",
+        "\"Physical-device receive-memory qualification\"],\n",
+        "  \"native_cases\": [\n",
+    ));
     actual.push_str(&idle.json());
     actual.push_str(",\n");
     actual.push_str(&partial.json());

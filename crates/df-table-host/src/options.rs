@@ -22,7 +22,8 @@ pub const DEFAULT_PORT: u16 = 7878;
 pub const DEFAULT_KIND_DIRECTORY: &str = "assets/canvas/kinds";
 /// The playground's page, theme and fixtures when `--playground` is not given.
 pub const DEFAULT_PLAYGROUND_DIRECTORY: &str = "assets/playground";
-/// The playground's compiled package when `--package` is not given (see `development/playground.sh`).
+/// The playground's compiled package when `--package` is not given
+/// (see `development/playground.sh`).
 #[cfg(feature = "dev-surfaces")]
 pub const DEFAULT_PACKAGE_DIRECTORY: &str = "artifacts/playground/pkg";
 /// The release package when `--package` is not given: `playground.sh build --release` writes it
@@ -152,7 +153,8 @@ impl fmt::Display for OptionError {
             ),
             Self::PlacedNeeds(option) => write!(
                 formatter,
-                "{option} belongs to a placed start, which needs --expect-placement, --bind and --control"
+                "{option} belongs to a placed start, \
+                 which needs --expect-placement, --bind and --control"
             ),
             Self::PlacedRefuses(option) => {
                 write!(formatter, "a placed start does not take {option}")

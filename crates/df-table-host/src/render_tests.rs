@@ -1,7 +1,8 @@
+use serde_json::json;
+
 use df_playground::fixture::ElementShape;
 use df_table::canvas::Canvas;
 use df_table::testkit::{CHARACTER_KIND, MARKER_KIND, RecordingSink, registry_from};
-use serde_json::json;
 
 use crate::event_log::LoggedLine;
 use crate::limits::MAXIMUM_LABEL_CHARACTERS;
@@ -21,7 +22,14 @@ fn character_canvas() -> Canvas {
     let mut canvas = Canvas::new(registry_from(&[CHARACTER_KIND, MARKER_KIND]));
     spawn(
         &mut canvas,
-        json!({"op": "spawn", "id": "pip", "kind": "character", "x": 20, "y": 20, "fields": {"name": "Pip"}}),
+        json!({
+            "op": "spawn",
+            "id": "pip",
+            "kind": "character",
+            "x": 20,
+            "y": 20,
+            "fields": {"name": "Pip"},
+        }),
     );
     canvas
 }

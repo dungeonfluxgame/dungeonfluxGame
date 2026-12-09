@@ -11,12 +11,13 @@
 //! compare-and-set freeze, and to `Retired` when its last interest withdraws. Receipts and
 //! frozen facts are never deleted or rewritten.
 
-use crate::listed::listed_enum;
 use std::fmt;
 use std::future::Future;
 
 use df_assets::MediaRequestKey;
 use df_types::{AccountId, CampaignId, OperationId, RunId};
+
+use crate::listed::listed_enum;
 
 pub use crate::request::{ImageOwner, OperationIdentity};
 
@@ -32,7 +33,7 @@ const RUN_OWNER_BYTES: usize = 2 + 16 + 16;
 const DRAFT_OWNER_BYTES: usize = 2 + 16;
 
 /// Why supplied identity bytes were refused. Identities are caller-supplied, never minted here.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JournalIdError {
     InvalidLength { actual: usize },
     InvalidHex,
@@ -54,7 +55,7 @@ impl std::error::Error for JournalIdError {}
 macro_rules! journal_id {
     ($(#[$doc:meta])* $name:ident) => {
         $(#[$doc])*
-        #[derive(Clone, Copy, Eq, Hash, Ord, PartialEq, PartialOrd)]
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub struct $name([u8; 16]);
 
         impl $name {
@@ -129,7 +130,7 @@ journal_id!(
 );
 
 /// Why an immutable payload was refused before any durability work.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnapshotError {
     ZeroRevision,
     Empty,
@@ -158,7 +159,7 @@ impl std::error::Error for SnapshotError {}
 /// hashed into the fingerprint, or the configuration the job ran under. The bytes are opaque
 /// here; this constructor never parses, authenticates or completes them. `Debug` reports only
 /// the revision and length: payloads may carry private intent facts and never reach logs.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct VersionedSnapshot {
     revision: u32,
     bytes: Box<[u8]>,
@@ -207,7 +208,7 @@ impl fmt::Debug for VersionedSnapshot {
 /// The 32-byte opaque sharing-policy digest the future service computes over source, audience,
 /// lifetime and execution compatibility. Never a media request key: equal pictures under
 /// different policies must not share a job.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SharingIdentity([u8; 32]);
 
 impl SharingIdentity {
@@ -271,7 +272,7 @@ listed_enum! {
     keyed
     /// A job is planned until the first recipe freeze, then frozen; the last withdrawal retires it
     /// while preserving every frozen fact. There is no ready, publication or finance state here.
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum JobState {
         Planning,
         RecipeFrozen,
@@ -294,7 +295,7 @@ listed_enum! {
     keyed
     /// A caller's stake in a job: attached until withdrawn. A withdrawn row stays recorded; replay
     /// of its operation returns it as-is and never re-attaches it.
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum InterestState {
         Attached,
         Withdrawn,
@@ -313,7 +314,7 @@ impl InterestState {
 
 /// The stored job: exact immutable snapshots, the absolute deadline, the compare-and-set
 /// revision and the frozen recipe once set. Reads return these facts; nothing is invented.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ImageJob {
     pub job: ImageJobId,
     pub owner: ImageOwner,
@@ -331,7 +332,7 @@ pub struct ImageJob {
 
 /// The immutable receipt binding one scoped operation to its job and interest. Many operations
 /// may reference one job; different owner scopes may use identical operation bytes.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OperationReceipt {
     pub owner: ImageOwner,
     pub operation: OperationId,
@@ -341,7 +342,7 @@ pub struct OperationReceipt {
 }
 
 /// The stored interest row: which operation it belongs to and whether it still counts.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageInterest {
     pub interest: ImageInterestId,
     pub owner: ImageOwner,
@@ -353,7 +354,7 @@ pub struct ImageInterest {
 }
 
 /// A receipt with its current job and interest, read as one coherent snapshot.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct OperationView {
     pub receipt: OperationReceipt,
     pub job: ImageJob,
@@ -362,7 +363,7 @@ pub struct OperationView {
 
 /// Where new demand goes: a fresh job under a fresh deadline, or an existing exact-owner job.
 /// There is no fallback: a refused join never creates.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AcceptTarget {
     Create {
         job: ImageJobId,
@@ -379,7 +380,7 @@ pub enum AcceptTarget {
 
 /// One atomic receipt lookup-or-create plus interest. All ids, snapshots and times are injected;
 /// nothing reads the environment, clock entropy or a provider.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AcceptCommand {
     pub identity: OperationIdentity,
     pub intent: VersionedSnapshot,
@@ -391,7 +392,7 @@ pub struct AcceptCommand {
 }
 
 /// Accepting demand either replays the stored view without touching it, or records new rows.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum AcceptOutcome {
     Replayed(OperationView),
     Created(OperationView),
@@ -409,7 +410,7 @@ impl AcceptOutcome {
 
 /// Compare-and-set freeze of the job's resolved recipe: the expected revision must match, the
 /// frozen key and payload must equal the service's single canonical decision.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FreezeCommand {
     pub owner: ImageOwner,
     pub job: ImageJobId,
@@ -420,7 +421,7 @@ pub struct FreezeCommand {
 }
 
 /// A freeze either records the first decision or rereads the identical one.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum FreezeOutcome {
     Frozen { job: ImageJob },
     AlreadyFrozen { job: ImageJob },
@@ -428,7 +429,7 @@ pub enum FreezeOutcome {
 
 /// One withdrawal with the job counters the caller needs next: interests still attached and the
 /// job revision after the increment.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Withdrawal {
     pub interest: ImageInterest,
     pub attached_remaining: u64,
@@ -436,7 +437,7 @@ pub struct Withdrawal {
 }
 
 /// Withdrawing twice is idempotent: the second call changes nothing and revives nothing.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum WithdrawOutcome {
     Withdrawn(Withdrawal),
     AlreadyWithdrawn(Withdrawal),
@@ -444,7 +445,7 @@ pub enum WithdrawOutcome {
 
 /// Why a join cannot attach to a job. The caller picks another job or fresh demand; the store
 /// never reroutes on its own.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JoinRefusal {
     Retired,
     Expired,
@@ -456,7 +457,7 @@ pub enum JoinRefusal {
 /// Every way a journal call can fail. Callers branch on the variant: `Unavailable` and every
 /// typed refusal changed nothing, while `Unknown` means the commit may have happened and the
 /// caller must reread before retrying. No variant carries payload bytes.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JournalError {
     /// Nothing was changed: unreachable, or the transaction failed before commit.
     Unavailable,

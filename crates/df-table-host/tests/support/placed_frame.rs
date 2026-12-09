@@ -7,14 +7,15 @@
     reason = "shared by several test binaries and unit tests, each of which uses some of it"
 )]
 
+use serde_json::json;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
 use df_campaign::table_link::callback::{ControlAuthorization, ControlRequest};
 use df_campaign::table_link::descriptor::ExpectedPlacement;
 use df_campaign::table_link::status::StatusReport;
 use df_campaign::table_link::token::{ControlKey, TokenNonce};
 use df_campaign::table_link::{PlacementId, WireIdentity};
-use serde_json::json;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
 
 pub const PLACEMENT_BYTE: u8 = 0x11;
 pub const GENERATION: u64 = 7;
@@ -195,7 +196,8 @@ impl PortalFake {
             .clone()
             .unwrap_or_else(|| format!("127.0.0.1:{}", self.port));
         let head = format!(
-            "{method} {target} HTTP/1.1\r\nHost: {host}\r\n{header}{length}Connection: close\r\n\r\n"
+            "{method} {target} HTTP/1.1\r\nHost: {host}\r\n\
+             {header}{length}Connection: close\r\n\r\n"
         );
         stream
             .write_all(head.as_bytes())

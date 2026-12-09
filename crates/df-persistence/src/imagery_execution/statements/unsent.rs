@@ -1,9 +1,13 @@
-//! Read-only bounded discovery of exact current Prepared attempts and sealed unused-release retries.
-use super::common::{invalid, map_db, parse_dispatch, parse_owner, require_read_committed};
+//! Read-only bounded discovery of exact current Prepared attempts and sealed unused-release
+//! retries.
+
+use tokio_postgres::Transaction;
+
 use df_imagery::execution::{
     ClaimToken, DispatchId, ExecutionError, ExecutionScope, StageClaim, StageScope, UnsentPrepared,
 };
-use tokio_postgres::Transaction;
+
+use super::common::{invalid, map_db, parse_dispatch, parse_owner, require_read_committed};
 const MAXIMUM_SCAN_LIMIT: u32 = 128;
 pub(crate) async fn scan_unsent_prepared_in(
     tx: &Transaction<'_>,
@@ -31,22 +35,33 @@ pub(crate) async fn scan_unsent_prepared_in(
         .get(0);
     let (join, sealed) = if has_seals {
         (
-            "LEFT JOIN imagery.image_no_delivery z ON z.owner_scope=s.owner_scope AND z.job_id=s.job_id AND z.tail_stage_id=s.stage_id AND z.tail_dispatch_id=d.dispatch_id",
+            concat!(
+                "LEFT JOIN imagery.image_no_delivery z ON z.owner_scope=s.owner_scope ",
+                "AND z.job_id=s.job_id AND z.tail_stage_id=s.stage_id ",
+                "AND z.tail_dispatch_id=d.dispatch_id",
+            ),
             "z.job_id IS NOT NULL",
         )
     } else {
         ("", "false")
     };
-    let terminal = "(j.state='retired' OR j.absolute_deadline_ms<=$4 OR NOT EXISTS(SELECT 1 FROM imagery.image_interest i WHERE i.job_id=j.job_id AND i.state='attached'))";
+    let terminal = concat!(
+        "(j.state='retired' OR j.absolute_deadline_ms<=$4 OR NOT EXISTS(",
+        "SELECT 1 FROM imagery.image_interest i WHERE i.job_id=j.job_id AND i.state='attached'))",
+    );
     let query = format!(
-        "SELECT d.*,s.owner_scope,j.revision AS current_job_revision,{terminal} AS terminal_condition,{sealed} AS sealed \
-        FROM imagery.image_execution_stage s JOIN imagery.image_stage_cursor c USING(job_id,stage_id) \
+        "SELECT d.*,s.owner_scope,j.revision AS current_job_revision,{terminal} AS \
+        terminal_condition,{sealed} AS sealed \
+        FROM imagery.image_execution_stage s \
+        JOIN imagery.image_stage_cursor c USING(job_id,stage_id) \
         JOIN imagery.image_dispatch_attempt d ON d.dispatch_id=c.current_dispatch \
         JOIN imagery.image_job j ON j.job_id=s.job_id {join} \
         WHERE s.capacity_scope=$1 AND ($2::bytea IS NULL OR d.dispatch_id>$2) \
-        AND ((d.dispatch_state='prepared' AND s.stage_state='admitted' AND s.claim_token=d.claim_token AND s.claim_generation=d.claim_generation \
-            AND (s.lease_until_ms<=$4 OR {terminal})) \
-            OR (d.dispatch_state='released' AND (d.settlement='held' OR (d.settlement='released' AND NOT d.cost_unsent_ack)) AND {sealed})) \
+        AND ((d.dispatch_state='prepared' AND s.stage_state='admitted' \
+        AND s.claim_token=d.claim_token AND s.claim_generation=d.claim_generation \
+        AND (s.lease_until_ms<=$4 OR {terminal})) \
+        OR (d.dispatch_state='released' AND (d.settlement='held' \
+        OR (d.settlement='released' AND NOT d.cost_unsent_ack)) AND {sealed})) \
         ORDER BY d.dispatch_id LIMIT $3"
     );
     let after = after.map(|id| id.as_bytes().to_vec());

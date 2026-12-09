@@ -1,4 +1,5 @@
 //! Bounded validation of explicitly uploaded drafts. No fetching, decoding or publication.
+
 use crate::catalog::{CatalogEntry, CatalogError, CatalogLimits, validate_entries};
 use crate::graph::{GraphError, GraphLimit, GraphLimits, GraphView, validate_graph};
 
@@ -20,7 +21,7 @@ pub enum ImportAdmission<'a, Pins> {
 }
 
 /// All capacities are explicit. Diagnostics are always one fixed-size, fail-fast value.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImportLimits {
     pub catalog: CatalogLimits,
     pub graph: GraphLimits,
@@ -50,7 +51,7 @@ pub struct DecodedUpload<'a, Version, Pins, Format> {
 }
 
 /// Half-open byte offsets into the complete uploaded representation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImportLocation {
     pub start: usize,
     pub end: usize,
@@ -67,7 +68,7 @@ pub struct ImportCatalog<'a, ItemId> {
 }
 
 /// Fixed safe codes contain no IDs, paths, URLs, lore or rights evidence.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImportCode {
     ExternalSource,
     UnsupportedFormat,
@@ -93,7 +94,7 @@ pub enum ImportCode {
     UnreachableAlternative,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImportDiagnostic {
     pub code: ImportCode,
     pub entry_index: Option<usize>,

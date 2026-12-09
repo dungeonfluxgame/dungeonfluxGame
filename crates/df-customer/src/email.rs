@@ -6,7 +6,7 @@
 
 use crate::{hosts::HostConfig, tokens::SecretToken};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MailPurpose {
     VerifyEmail,
     PasswordReset,
@@ -53,7 +53,7 @@ pub struct Message {
 /// Which pages the links in a message open: the account web app (`/app/...`, tokens in the URL
 /// fragment so they never reach a server log or a Referer header) or the server-rendered pages
 /// (`?token=`), which serve local development and self-hosting.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkStyle {
     App,
     Classic,
@@ -310,7 +310,8 @@ mod tests {
     fn builder(style_json: &str) -> MessageBuilder {
         let text = format!(
             r#"{{"schema": "dungeonflux.hosts/1", "origin": "https://staging.dungeonfluxdnd.com",
-            "mail": {{"from_name": "DungeonFlux", "from_address": "accounts@mail.dungeonfluxdnd.com",
+            "mail": {{"from_name": "DungeonFlux",
+            "from_address": "accounts@mail.dungeonfluxdnd.com",
             "reply_to": "support@dungeonfluxdnd.com"}}{style_json}}}"#
         );
         MessageBuilder::new(&HostConfig::parse(&text).unwrap())

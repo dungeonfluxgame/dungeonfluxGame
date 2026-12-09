@@ -1,17 +1,19 @@
 //! One explicit creator consent covers a closed set of paid routes for the whole job.
 
+use serde::{Deserialize, Serialize};
+
+use df_types::AccountId;
+
 use super::{
     AssetId, ConsentId, DraftId, JobId, PublicationId, Refusal, Scope, StageId, account_serde,
 };
 use crate::digest::business_key;
-use df_types::AccountId;
-use serde::{Deserialize, Serialize};
 
 /// Maximum pinned routes in one creator job grant.
 pub const MAXIMUM_STAGE_ROUTES: usize = 16;
 
 /// Local transforms have no supplier route and cannot be funded by this type.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PaidStageKind {
     Classification,
@@ -55,7 +57,7 @@ impl PaidStageKind {
 }
 
 /// Exact approved route identity; maxima may decrease on a particular dispatch.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StageRoute {
     pub key: [u8; 32],
@@ -136,7 +138,7 @@ impl StageRoute {
 }
 
 /// Authenticated source and configuration pins shared by every child of the job.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JobScope {
     #[serde(with = "account_serde")]
@@ -216,7 +218,7 @@ impl JobScope {
 }
 
 /// A single spending cap and expiry over all charged and held routes in this job.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JobConsent {
     pub id: ConsentId,
@@ -243,7 +245,7 @@ impl JobConsent {
 }
 
 /// A real planned media identity; no analytical stage invents a pair.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StagePublication {
     pub asset: AssetId,
@@ -259,8 +261,9 @@ impl StagePublication {
     }
 }
 
-/// Stage money identity preserves the strict legacy image binding while allowing genuinely no media.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+/// Stage money identity preserves the strict legacy image binding while allowing genuinely no
+/// media.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(into = "StageBindingWire", try_from = "StageBindingWire")]
 pub struct StageBinding {
     pub scope: Scope,
@@ -341,7 +344,7 @@ impl TryFrom<StageBindingWire> for StageBinding {
 }
 
 /// Stable execution basis. Claim leases are checked transactionally and never fingerprinted.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(into = "StageCallWire", try_from = "StageCallWire")]
 pub struct StageCall {
     pub job: JobId,

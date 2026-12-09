@@ -3,8 +3,9 @@
 
 use std::{fmt, future::Future, pin::Pin};
 
-use crate::EmailAddress;
 use sha2::{Digest, Sha256};
+
+use crate::EmailAddress;
 
 /// RFC 7636 S256, encoded as base64url by the authorization adapter.
 pub fn pkce_challenge(verifier: &OAuthSecret) -> [u8; 32] {
@@ -53,7 +54,7 @@ pub struct OAuthIdentity {
     pub authenticated_at_s: Option<u64>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OAuthFailure {
     Unavailable,
     Timeout,

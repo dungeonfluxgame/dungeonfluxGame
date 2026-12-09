@@ -12,8 +12,9 @@ pub use df_campaign_wire::{QrModules, table::*};
 use crate::wire::{PacePreset, PresetOffer};
 
 /// Why a campaign request was refused. It rides beside the envelope's `code` (S1 plan 7) and every
-/// invitation refusal omits the preview, so a revoked link tells its holder nothing about the table.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+/// invitation refusal omits the preview, so a revoked link tells its holder nothing about the
+/// table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reason {
     Expired,
@@ -45,7 +46,7 @@ pub enum Reason {
     OperationReused,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DashboardView {
     pub campaigns: Vec<CampaignCard>,
     /// The catalog adventures Play now can start, the default first-listed by the catalog's order.
@@ -55,7 +56,7 @@ pub struct DashboardView {
     pub can_create: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CampaignCard {
     pub campaign_id: String,
     pub name: String,
@@ -69,7 +70,7 @@ pub struct CampaignCard {
     pub is_archived: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CampaignRole {
     Host,
@@ -79,7 +80,7 @@ pub enum CampaignRole {
 }
 
 /// The four fields an invitation reveals before membership (plan 9.6, S1 8.2).
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InvitePreview {
     pub campaign_name: String,
     pub host_name: String,
@@ -87,27 +88,28 @@ pub struct InvitePreview {
     pub content_rating: ContentRating,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ContentRating {
     Teen,
     Mature,
 }
 
-/// `GET join/pending`: the invitation remembered in the `__Host-df_join` cookie, if it is still usable.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+/// `GET join/pending`: the invitation remembered in the `__Host-df_join` cookie, if it is still
+/// usable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingInvitation {
     pub preview: Option<InvitePreview>,
 }
 
 /// The token travels in the body, never in a path (it came from the URL fragment).
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TokenBody {
     pub token: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JoinAcceptRequest {
     /// The link's token, or `None` for the invitation remembered in the join cookie.
@@ -115,18 +117,18 @@ pub struct JoinAcceptRequest {
     pub operation: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JoinAccepted {
     pub campaign_id: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoomCodeLookupRequest {
     pub code: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoomCodeJoinRequest {
     pub code: String,
@@ -134,13 +136,13 @@ pub struct RoomCodeJoinRequest {
 }
 
 /// A room code always ends in approval by the host (S1 8.3).
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JoinRequested {
     pub campaign_name: String,
 }
 
 /// Defaults and preset offers used by server-owned campaign creation (S1 8.1).
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WizardCatalog {
     pub adventures: Vec<AdventureOption>,
     pub maximum_seats: u8,
@@ -150,7 +152,7 @@ pub struct WizardCatalog {
     pub custom_maximum_cents_per_hour: u32,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdventureOption {
     pub adventure_id: String,
     pub name: String,
@@ -168,7 +170,7 @@ pub struct AdventureOption {
 }
 
 /// Campaign defaults and business settings persisted by the campaign service.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CampaignDraft {
     pub name: String,
@@ -188,28 +190,28 @@ pub struct CampaignDraft {
     pub funding: FundingModel,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HeroChoice {
     /// Choose the hero in the lobby; picking a saved template is O2's (TODO(O2)).
     InLobby,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PictureDefault {
     Automatic,
     ExistingArtOnly,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JoinMode {
     LinkOnly,
     LinkAndRoomCode,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FundingModel {
     Sponsor,
@@ -217,13 +219,13 @@ pub enum FundingModel {
 }
 
 /// `PUT campaigns/drafts/:draft/steps/:n` carries the whole draft; the step is in the path.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SaveDraftRequest {
     pub draft: CampaignDraft,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OperationRequest {
     pub operation: String,
@@ -231,7 +233,7 @@ pub struct OperationRequest {
 
 /// The price and spending limit a customer was shown beside Play now. Credit consent is recorded
 /// only for exactly this quote; the server refuses a different one with `PriceChanged`.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SeenQuote {
     /// The table (session) the quote was shown for; a quote is valid for that table only.
     pub session_id: String,
@@ -249,7 +251,7 @@ pub struct SeenQuote {
 /// `POST campaigns/play-now`: the operation, the catalog adventure to start (the default when none
 /// is chosen) and the quote the customer saw. Without a quote the table opens and its lobby shows
 /// the price for approval; nothing is consented.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlayNowRequest {
     /// The idempotency key of this click; a repeat returns the same campaign.
@@ -270,7 +272,7 @@ pub struct PlayNowRequest {
 
 /// A campaign's stored media as the media service reports it. `Unavailable` means the read failed
 /// or was late; it is never shown as zero.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "state")]
 pub enum StorageView {
     Known {
@@ -283,7 +285,7 @@ pub enum StorageView {
     Unavailable,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CampaignOverview {
     pub campaign_id: String,
     pub name: String,
@@ -301,7 +303,7 @@ pub struct CampaignOverview {
     pub storage: StorageView,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "state")]
 pub enum RoomCodeState {
     /// The campaign does not take join requests by code.
@@ -311,14 +313,14 @@ pub enum RoomCodeState {
     },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemberRow {
     pub display_name: String,
     pub role: CampaignRole,
     pub is_me: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InvitationRow {
     pub invitation_id: String,
     pub kind: InvitationKind,
@@ -327,7 +329,7 @@ pub struct InvitationRow {
     pub expires_at_ms: u64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InvitationKind {
     Player,
@@ -335,14 +337,14 @@ pub enum InvitationKind {
     Contributor,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JoinRequestRow {
     pub request_id: String,
     pub display_name: String,
     pub requested_at_ms: u64,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateInvitationRequest {
     pub kind: InvitationKind,
@@ -350,25 +352,25 @@ pub struct CreateInvitationRequest {
 }
 
 /// The link is shown once; the server keeps only its digest.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InvitationCreated {
     pub invitation_id: String,
     pub link: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApproveRequestBody {
     pub role: InvitationKind,
     pub operation: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LobbyOpened {
     pub session_id: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LobbyView {
     pub session_id: String,
     pub campaign_id: String,
@@ -383,13 +385,13 @@ pub struct LobbyView {
     pub poll_seconds: u32,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LobbyMember {
     pub display_name: String,
     pub is_me: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FundingNote {
     NoChargeUntilHostStarts,
@@ -398,7 +400,7 @@ pub enum FundingNote {
 }
 
 /// Finance's customer-safe host quote; amounts are exact USD micro-dollars.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostCreditView {
     pub price_version: [u8; 16],
     pub hourly_micro_dollars: u64,
@@ -409,7 +411,7 @@ pub struct HostCreditView {
     pub is_fundable: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostConsentRequest {
     pub price_version: [u8; 16],
@@ -420,7 +422,7 @@ pub struct HostConsentRequest {
     pub operation: String,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StartBlocker {
     NoSeatedMembers,
@@ -435,7 +437,7 @@ pub enum StartBlocker {
 /// The server builds it (`df_portal::app_api` `launch_view`) and decides every field; the page
 /// draws it. `display_url` (a television credential) is present only for a person who can manage
 /// the table, and no link or QR is present unless the table is `Ready` or `Unresponsive`.
-#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GameLaunchView {
     pub session_id: String,
     /// The session's campaign (hex): the game launcher loads and saves its settings by it.
@@ -489,7 +491,7 @@ impl std::fmt::Debug for GameLaunchView {
 
 /// The body of `POST .../open-table` and `.../restart`: the operation id the browser holds and
 /// the revision the page showed when the action was offered.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TableActionRequest {
     /// The operation id (from `GET /app/api/operation`) the action is sent and replayed with.
@@ -500,7 +502,7 @@ pub struct TableActionRequest {
 
 /// The body of `POST sessions/:id/seen`: the page has drawn this step of the table (its state and
 /// revision). The one thing that lets a preview count a person as having seen a step.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TableSeenRequest {
     /// The revision of the table the page drew.
@@ -510,13 +512,13 @@ pub struct TableSeenRequest {
 }
 
 /// Defaults are chosen by the campaign owner; funding may still need the host's consent.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlayNowView {
     pub campaign_id: String,
     pub lobby: LobbyView,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CampaignSettingsView {
     pub draft: CampaignDraft,
     pub catalog: WizardCatalog,
@@ -537,7 +539,7 @@ pub const MAXIMUM_HUMOUR: u8 = 3;
 ///
 /// Every field is required: a request that leaves one out is refused, never filled in. The server
 /// validates them (`df_portal` `validate_launcher_settings`); the page only edits them.
-#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LauncherSettings {
     /// An AI narrator tells the story in its own words; without it, the written lines.
@@ -605,7 +607,7 @@ impl std::fmt::Debug for LauncherSettings {
 }
 
 /// How sharp the pictures made for the story are: sharper ones take longer and cost more.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PictureQuality {
     Low,
@@ -614,7 +616,7 @@ pub enum PictureQuality {
 }
 
 /// Session zero: the story's tone (`planning/gameplay-engine-redesign.md` K.22).
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StoryTone {
     Heroic,
@@ -623,7 +625,7 @@ pub enum StoryTone {
 }
 
 /// Session zero: how violence is described.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ViolenceDescription {
     /// Told around, not shown.
@@ -634,7 +636,7 @@ pub enum ViolenceDescription {
 
 /// `GET/PUT campaigns/:id/launcher-settings`: the settings and whether this person may change them
 /// (the host only).
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LauncherSettingsView {
     pub settings: LauncherSettings,
     pub can_edit: bool,

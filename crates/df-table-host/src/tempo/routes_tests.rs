@@ -6,11 +6,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use df_playground::controls::ControlsChange;
-use df_playground::scene::Track as SceneTrack;
 use serde_json::Value;
 use tempfile::TempDir;
 use tokio::task::JoinHandle;
+
+use df_playground::controls::ControlsChange;
+use df_playground::scene::Track as SceneTrack;
 
 use super::cli::{TempoCommand, run};
 use super::request::{ImpulseRequest, TempoError};

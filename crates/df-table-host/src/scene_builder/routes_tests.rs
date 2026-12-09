@@ -1,18 +1,17 @@
 //! The scene builder's dev verbs through a running host: the routes, the guard, the command line
 //! and a script, on an ephemeral port.
 
-use crate::command::split_words;
-use crate::dev::{DevError, ReplyError, run_dev};
-use crate::dev_http::{BodyCause, BodyError};
-use crate::test_support::{STARTER_FILES, post_request, raw_exchange, start};
-use crate::wire::EventsReply;
-
 use super::cli::{SceneBuilderCommand, run};
 use super::fixtures::refusal_of;
 use super::request::{
     BuildReply, PlateTimingSetting, SceneBuilderError, SceneReply, TimingRequest,
 };
 use super::routes::path;
+use crate::command::split_words;
+use crate::dev::{DevError, ReplyError, run_dev};
+use crate::dev_http::{BodyCause, BodyError};
+use crate::test_support::{STARTER_FILES, post_request, raw_exchange, start};
+use crate::wire::EventsReply;
 
 async fn dev(port: u16, line: &str) -> String {
     let words = split_words(line).expect("the line splits");
@@ -162,7 +161,10 @@ async fn the_routes_are_behind_the_hosts_guard() {
     let not_json = raw_exchange(
         host.port,
         &format!(
-            "POST {} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
+            concat!(
+                "POST {} HTTP/1.1\r\nHost: 127.0.0.1\r\n",
+                "Content-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
+            ),
             path::BUILD
         ),
     )

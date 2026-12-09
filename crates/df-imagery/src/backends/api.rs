@@ -37,7 +37,7 @@ pub(crate) use df_providers::NativeHttpCause;
 
 /// Why a private API stage produced no image. Never carries a prompt, bytes
 /// or supplier text; refusal and quota outcomes are terminal by contract.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ApiError {
     InvalidRequest,
     Refused,
@@ -78,7 +78,7 @@ pub(crate) const MAXIMUM_MODEL_ID_BYTES: usize = 128;
 /// An edit model this backend calls. The two defaults keep their behavior;
 /// `Custom` carries a validated operator-configured identifier for a
 /// schema-compatible model. Capability validation stays at the call site.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ImageEditModel {
     Gpt25Flare,
     Gpt25Sunburst,
@@ -367,7 +367,7 @@ fn validate_dns_host(host: &str) -> Result<(), ApiError> {
 }
 
 /// How hard the model works; it sets both cost and latency.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ImageQuality {
     Low,
     Medium,
@@ -385,7 +385,7 @@ impl ImageQuality {
 }
 
 /// Container of an image: references arrive as stored, results leave in one.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ImageFormat {
     Png,
     Jpeg,
@@ -419,14 +419,14 @@ impl ImageFormat {
 }
 
 /// Whether the result carries an alpha channel. Transparent is always PNG.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ImageBackground {
     Opaque,
     Transparent,
 }
 
 /// Supplier moderation strictness, chosen once per request.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ImageModeration {
     Auto,
     Low,
@@ -454,7 +454,7 @@ pub(crate) struct ImageEdit<'a> {
 
 /// Raw supplier usage units for one OpenAI call. Carried unchanged to the
 /// existing cost owner; this crate keeps no dollar ledger or rate table.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct ImageUsage {
     pub(crate) text_input_tokens: u64,
     pub(crate) image_input_tokens: u64,
@@ -462,7 +462,7 @@ pub(crate) struct ImageUsage {
 }
 
 /// A complete, structurally checked result with actual bytes and usage.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct GeneratedImage {
     pub(crate) bytes: Vec<u8>,
     pub(crate) format: ImageFormat,
@@ -486,7 +486,7 @@ impl std::fmt::Debug for GeneratedImage {
 
 /// Injectable operational bounds. Defaults preserve current compatibility
 /// behavior; composition supplies the snapshot, never ambient state.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct OperationalBounds {
     pub(crate) openai_max_request_bytes: usize,
     pub(crate) openai_max_response_bytes: usize,

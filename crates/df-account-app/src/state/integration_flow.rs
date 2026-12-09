@@ -6,7 +6,7 @@ use crate::{
     wire_share::*,
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IntegrationField {
     Label,
     Expiry,
@@ -41,7 +41,7 @@ impl IntegrationField {
         }
     }
 }
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IntegrationIntent {
     CreateToken,
     RevokeToken(String),
@@ -54,7 +54,7 @@ pub enum IntegrationIntent {
     Copy,
     Dismiss,
 }
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TokensScreen {
     pub rows: Remote<Vec<PersonalTokenView>>,
     pub label: String,
@@ -64,7 +64,7 @@ pub struct TokensScreen {
     pub reveal: Option<SecretReveal>,
     pub submit: Submit,
 }
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SharingScreen {
     pub session: String,
     pub preview: Remote<SharePreview>,
@@ -78,7 +78,7 @@ pub struct SharingScreen {
     pub reveal: Option<SecretReveal>,
     pub submit: Submit,
 }
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IntegrationScreen {
     Tokens(TokensScreen),
     Share(Box<SharingScreen>),
@@ -418,9 +418,10 @@ mod tests {
         });
         assert!(!format!("{model:?}").contains("synthetic-one-time-secret"));
         let effects = model.update(Msg::Intent(Intent::Integration(IntegrationIntent::Copy)));
-        assert!(
-            matches!(&effects[..],[Effect::CopySecret(secret)] if secret.0=="synthetic-one-time-secret")
-        );
+        assert!(matches!(
+            &effects[..],
+            [Effect::CopySecret(secret)] if secret.0 == "synthetic-one-time-secret"
+        ));
         model.update(Msg::Intent(Intent::Go(Route::Settings)));
         assert!(!format!("{:?}", crate::view::view(&model)).contains("synthetic-one-time-secret"));
         model.update(Msg::Replied {

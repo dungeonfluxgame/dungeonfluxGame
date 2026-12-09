@@ -9,7 +9,7 @@
 use crate::{copy::Lang, route::Route, state::Msg};
 
 /// The address as the browser reports it.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Location {
     pub path: String,
     /// Without the leading `?`.

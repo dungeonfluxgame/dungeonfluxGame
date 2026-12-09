@@ -7,6 +7,8 @@
 
 mod support;
 
+use serde_json::{Value, json};
+
 use df_commerce::digest::entry_hash_v1;
 use df_commerce::entry_rules::RULES;
 use df_commerce::finance_ids::EventId;
@@ -15,7 +17,7 @@ use df_commerce::ledger::{PostingContext, canonical_v1};
 use df_commerce::lifecycle::plan_quote_decision;
 use df_commerce::plan::ChangeKind;
 use df_finance::wire::{event_json, parse_quote_row, parse_trial_snapshot};
-use serde_json::{Value, json};
+
 use support::attack::{fee_event, forged_trial, run_event, service_client, trial_request};
 use support::invariants;
 use support::sqlstate;
@@ -51,7 +53,13 @@ fn the_service_role_holds_no_write_privilege_and_cannot_take_the_definer_role() 
         let members: i64 = world
             .admin
             .query_one(
-                "SELECT count(*) FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid JOIN pg_roles u ON u.oid = m.member                   WHERE u.rolname IN ('df_finance', 'df_finance_replay', 'df_finance_definer')                     AND r.rolname IN ('df_finance', 'df_finance_replay', 'df_finance_definer')",
+                concat!(
+                    "SELECT count(*) FROM pg_auth_members m ",
+                    "JOIN pg_roles r ON r.oid = m.roleid ",
+                    "JOIN pg_roles u ON u.oid = m.member ",
+                    "WHERE u.rolname IN ('df_finance', 'df_finance_replay', 'df_finance_definer') ",
+                    "AND r.rolname IN ('df_finance', 'df_finance_replay', 'df_finance_definer')",
+                ),
                 &[],
             )
             .await
@@ -136,7 +144,13 @@ fn the_allowlist_and_the_envelope_refuse_what_no_honest_planner_sends() {
                 "a revenue account in a fee entry",
                 Box::new(|event| {
                     event["entries"][0]["lines"][0]["code"] = json!(4110);
-                    event["changes"].as_array_mut().expect("changes").push(json!({"kind": "key_create", "row": {"code": 4110, "currency": "USD", "processor": "fake"}}));
+                    event["changes"]
+                        .as_array_mut()
+                        .expect("changes")
+                        .push(json!({
+                            "kind": "key_create",
+                            "row": {"code": 4110, "currency": "USD", "processor": "fake"},
+                        }));
                     event["entries"][0]["lines"][0]["processor"] = Value::Null;
                     event["changes"][2]["row"]
                         .as_object_mut()
@@ -234,7 +248,8 @@ fn a_manual_adjustment_cannot_touch_customer_credit() {
         let entries = world.count("journal_entry").await;
         let manual = |credit_code: i64, credit_extra: Value| {
             let mut credit = json!({
-                "code": credit_code, "currency": "USD", "payer": null, "lot": null, "allocation": null,
+                "code": credit_code, "currency": "USD", "payer": null, "lot": null,
+                "allocation": null,
                 "provider": null, "processor": null, "loss_class": null, "jurisdiction": null,
                 "promo_source": null, "amount": -1000,
             });
@@ -260,11 +275,13 @@ fn a_manual_adjustment_cannot_touch_customer_credit() {
                     "actor_id": "bb".repeat(16),
                     "approver_id": null,
                     "case_ref": "case-9",
-                    "campaign_id": null, "session_id": null, "attempt_id": null, "reservation_id": null,
+                    "campaign_id": null, "session_id": null, "attempt_id": null,
+                    "reservation_id": null,
                     "price_version_id": null,
                     "lines": [
-                        {"code": 4110, "currency": "USD", "payer": null, "lot": null, "allocation": null,
-                         "provider": null, "processor": null, "loss_class": null, "jurisdiction": null,
+                        {"code": 4110, "currency": "USD", "payer": null, "lot": null,
+                         "allocation": null, "provider": null, "processor": null,
+                         "loss_class": null, "jurisdiction": null,
                          "promo_source": null, "amount": 1000},
                         credit,
                     ],
@@ -430,7 +447,8 @@ fn a_closed_period_refuses_posting_and_is_never_reopened() {
         world
             .admin
             .execute(
-                "UPDATE finance.accounting_period SET status = 'closed', closed_at_ms = 1, digest = decode(repeat('ab', 32), 'hex') WHERE period_id = $1",
+                "UPDATE finance.accounting_period SET status = 'closed', closed_at_ms = 1, \
+                 digest = decode(repeat('ab', 32), 'hex') WHERE period_id = $1",
                 &[&period],
             )
             .await
@@ -440,7 +458,8 @@ fn a_closed_period_refuses_posting_and_is_never_reopened() {
             .expect_err("closed");
         assert_eq!(code_of(&error), "FN006", "{error:?}");
         for sql in [
-            "UPDATE finance.accounting_period SET status = 'open', closed_at_ms = NULL, digest = NULL",
+            "UPDATE finance.accounting_period SET status = 'open', closed_at_ms = NULL, \
+             digest = NULL",
             "DELETE FROM finance.accounting_period",
         ] {
             let error = world.admin.batch_execute(sql).await.expect_err(sql);
@@ -483,8 +502,8 @@ fn the_hash_chain_rust_computes_is_the_one_the_database_stores() {
         let row = world
             .admin
             .query_one(
-                "SELECT stream_seq, recorded_at_ms, period_id, prev_hash, entry_hash, entry_hash_version \
-                 FROM finance.journal_entry WHERE entry_id = $1",
+                "SELECT stream_seq, recorded_at_ms, period_id, prev_hash, entry_hash, \
+                 entry_hash_version FROM finance.journal_entry WHERE entry_id = $1",
                 &[&entry.entry_id.as_bytes().to_vec()],
             )
             .await
@@ -537,8 +556,8 @@ fn the_hash_chain_rust_computes_is_the_one_the_database_stores() {
             .admin
             .query_one(
                 "SELECT count(*) FROM finance.journal_entry b JOIN finance.journal_entry a \
-                   ON a.stream_kind = b.stream_kind AND a.stream_id = b.stream_id AND a.stream_seq = b.stream_seq - 1 \
-                  WHERE b.prev_hash = a.entry_hash",
+                   ON a.stream_kind = b.stream_kind AND a.stream_id = b.stream_id \
+                  AND a.stream_seq = b.stream_seq - 1 WHERE b.prev_hash = a.entry_hash",
                 &[],
             )
             .await
@@ -668,7 +687,8 @@ fn the_change_kinds_in_rust_are_the_change_kinds_in_the_registry() {
         planner.sort();
         assert_eq!(
             planner, database,
-            "a kind the planner can name is in the registry, and the registry names none the planner cannot"
+            "a kind the planner can name is in the registry, and the registry names none the \
+             planner cannot"
         );
         world.finish().await;
     });
@@ -687,7 +707,8 @@ fn every_generated_apply_function_plans_with_a_minimal_row() {
         let kinds = world
             .admin
             .query(
-                "SELECT kind, op FROM finance.change_kind WHERE op IN ('insert', 'update') ORDER BY kind",
+                "SELECT kind, op FROM finance.change_kind WHERE op IN ('insert', 'update') \
+                 ORDER BY kind",
                 &[],
             )
             .await
@@ -700,7 +721,9 @@ fn every_generated_apply_function_plans_with_a_minimal_row() {
             let exists: bool = world
                 .admin
                 .query_one(
-                    "SELECT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace                       WHERE n.nspname = 'finance' AND p.proname = 'apply_' || $1)",
+                    "SELECT EXISTS (SELECT 1 FROM pg_proc p \
+                     JOIN pg_namespace n ON n.oid = p.pronamespace \
+                     WHERE n.nspname = 'finance' AND p.proname = 'apply_' || $1)",
                     &[&kind],
                 )
                 .await

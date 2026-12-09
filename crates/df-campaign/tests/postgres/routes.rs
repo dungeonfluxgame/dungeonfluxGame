@@ -1,7 +1,6 @@
 //! The JSON routes against the real store: the route table walked as a whole (the matrix, the
 //! display ticket, confused deputies), the display cookies and the join flow.
 
-use df_campaign::store::NewInvitation;
 use std::{net::IpAddr, sync::Arc};
 
 use axum::{
@@ -9,6 +8,9 @@ use axum::{
     body::Body,
     http::{Method, Request, StatusCode, header},
 };
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
 use df_campaign::{
     clock::FakeClock,
     config::Tunables,
@@ -22,11 +24,9 @@ use df_campaign::{
     },
     secrets::hex,
     service::{CampaignService, Ports, ServiceKeys, ServiceSettings},
-    store::{CampaignStore, SessionPhase},
+    store::{CampaignStore, NewInvitation, SessionPhase},
 };
 use df_types::{AccountId, CampaignId, MemberId, SessionId};
-use serde_json::{Value, json};
-use tower::ServiceExt;
 
 use crate::{
     campaign_store::{PgCampaignStore, TimeoutPolicy},
@@ -354,7 +354,11 @@ pub(crate) fn operation() -> String {
 pub(crate) fn create_body(name: &str) -> Value {
     json!({
         "name": name, "seat_count": 6, "content_rating": "mature", "room_codes": true,
-        "default_co_host": {"invite_players": false, "start_or_pause_session": false, "export_campaign": false},
+        "default_co_host": {
+            "invite_players": false,
+            "start_or_pause_session": false,
+            "export_campaign": false,
+        },
         "operation": operation(),
     })
 }
@@ -434,7 +438,12 @@ fn sample_body(route: &RouteSpec, campaign_name: &str) -> Option<Value> {
         StartDraft => json!({}),
         OpenLobby | LobbyStart => json!({}),
         SaveDraftStep => {
-            json!({"name": "Another", "adventure_kind": "bundled", "content_rating": "mature", "seat_count": 4})
+            json!({
+                "name": "Another",
+                "adventure_kind": "bundled",
+                "content_rating": "mature",
+                "seat_count": 4,
+            })
         }
         FinishDraft => json!({"operation": operation()}),
         Archive | RequestDelete => json!({"typed_name": campaign_name}),
@@ -444,7 +453,11 @@ fn sample_body(route: &RouteSpec, campaign_name: &str) -> Option<Value> {
         CodeLookup | CodeRequest => json!({"code": "ABCD-EFGH"}),
         ApproveRequest => json!({"role": "player"}),
         SetCoHost => {
-            json!({"invite_players": true, "start_or_pause_session": false, "export_campaign": false})
+            json!({
+                "invite_players": true,
+                "start_or_pause_session": false,
+                "export_campaign": false,
+            })
         }
         SetSeat => json!({"seated": false}),
         SetPlayerRole => json!({"role": "contributor"}),
@@ -466,8 +479,6 @@ pub(crate) fn method_of(route: &RouteSpec) -> Method {
         Verb::Put => Method::PUT,
     }
 }
-
-// ---- The table as a whole --------------------------------------------------------------------
 
 #[tokio::test]
 async fn unregistered_paths_and_methods_are_not_served() {
@@ -909,8 +920,6 @@ async fn a_child_of_another_campaign_the_same_account_manages_answers_like_a_mis
     site.cleanup().await;
 }
 
-// ---- Join flow, preview and the guess throttle -----------------------------------------------
-
 #[tokio::test]
 async fn the_join_flow_runs_over_the_routes_and_the_token_is_shown_once() {
     let site = Site::new("joinflow").await;
@@ -1242,10 +1251,6 @@ async fn a_room_code_flow_over_the_routes_always_ends_in_approval() {
     assert_eq!(me.body["role"], "contributor");
     site.cleanup().await;
 }
-
-// ---- Display over the routes -----------------------------------------------------------------
-
-// ---- Service-level rules ---------------------------------------------------------------------
 
 #[tokio::test]
 async fn a_runtime_may_revoke_only_the_sessions_it_leases_and_the_control_plane_any() {

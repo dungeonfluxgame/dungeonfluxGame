@@ -32,10 +32,9 @@
 //! with more than one legal target never executes on a guess belongs to the interpreter adapter,
 //! which answers `Ambiguous`, and the pipeline trusts and offers it.
 
-use crate::golden::CountingDice;
 use crate::golden::{
-    Ending, Expect, GoldenInput, GoldenStep, Identity, Leaves, StateChange, ViewExpect, World,
-    check_identity, play, replay_twice,
+    CountingDice, Ending, Expect, GoldenInput, GoldenStep, Identity, Leaves, StateChange,
+    ViewExpect, World, check_identity, play, replay_twice,
 };
 use crate::identity::{RecoveryEpoch, SeatId, SessionRevision};
 use crate::outcome::{Decline, DeclineCode, PendingKind};
@@ -45,8 +44,7 @@ use crate::ports::{
     RulingOption, RulingTier,
 };
 use crate::projection::Viewer;
-use crate::testkit::correlation;
-use crate::testkit::{RulesCall, ScriptedInterpreter, ScriptedRulesOwner};
+use crate::testkit::{RulesCall, ScriptedInterpreter, ScriptedRulesOwner, correlation};
 
 const ADMIT: &str = "STEP finished scene=1 machine=scene step=admit";
 const INTERPRET: &str = "STEP finished scene=1 machine=scene step=interpret";
@@ -109,9 +107,7 @@ const DICE_0_9: &str = "DICE drawn scene=1 machine=scene draw=0 sides=20 value=9
 
 const CHANDELIER_LINE: &str = "I swing from the chandelier and kick the archer.";
 
-// ---------------------------------------------------------------------------------------------
 // G.1, plan lines 1633 to 1643
-// ---------------------------------------------------------------------------------------------
 
 fn chandelier_absent_world() -> Result<World, crate::golden::WorldError> {
     // "There is no chandelier here. You could run at him, climb the crates, or shoot", with those
@@ -172,13 +168,19 @@ fn g1_without_a_chandelier_the_line_is_declined_not_viable_with_the_legal_altern
             ],
             released: &["INPUT declined scene=1 machine=scene code=not_viable"],
             dice: &[],
-            readout: "There is no chandelier here. You could run at him, climb the crates, or shoot.",
+            readout: concat!(
+                "There is no chandelier here. ",
+                "You could run at him, climb the crates, or shoot.",
+            ),
             options: &[],
             machine: "open",
             pendings: &[],
             views: &[ViewExpect {
                 viewer: SEAT_1,
-                readout: "There is no chandelier here. You could run at him, climb the crates, or shoot.",
+                readout: concat!(
+                    "There is no chandelier here. ",
+                    "You could run at him, climb the crates, or shoot.",
+                ),
                 reason: None,
                 offers: &["alternative-1", "alternative-2", "alternative-3"],
             }],
@@ -271,9 +273,11 @@ fn g1_with_a_chandelier_the_host_rules_once_the_strike_resolves_and_the_ruling_i
                 readout: "Needs a ruling.",
                 options: &[],
                 machine: "waiting",
-                pendings: &[
-                    "pending=1 kind=ruling status=awaiting_adjudicator offers=seat1:accept_suggestion|decline_ruling|advantage_once;seat2:cancel_ruling",
-                ],
+                pendings: &[concat!(
+                    "pending=1 kind=ruling status=awaiting_adjudicator ",
+                    "offers=seat1:accept_suggestion|decline_ruling|advantage_once;",
+                    "seat2:cancel_ruling",
+                )],
                 views: &[
                     ViewExpect {
                         viewer: SEAT_1,
@@ -367,7 +371,10 @@ fn g1_with_a_chandelier_the_host_rules_once_the_strike_resolves_and_the_ruling_i
 fn g1_under_a_reviewed_automatic_policy_the_ruling_resolves_without_the_host() {
     let released: &'static [&'static str] = &[
         DICE_0_15,
-        "RULING stored scene=1 machine=scene key=swing_from_set_piece tier=ordinary source=reviewed_automatic",
+        concat!(
+            "RULING stored scene=1 machine=scene key=swing_from_set_piece ",
+            "tier=ordinary source=reviewed_automatic",
+        ),
         EFFECT,
         SLOT,
         TURN_APPLIED,
@@ -406,9 +413,7 @@ fn g1_under_a_reviewed_automatic_policy_the_ruling_resolves_without_the_host() {
     assert_golden(|| chandelier_present_world(true), &steps);
 }
 
-// ---------------------------------------------------------------------------------------------
 // G.2, plan lines 1644 to 1654
-// ---------------------------------------------------------------------------------------------
 
 const FORGERY_LINE: &str = "I tell the guard I am the inspector and hand him a letter I forged.";
 
@@ -646,7 +651,10 @@ fn g2_with_the_kit_and_an_unwilling_guard_the_letter_is_made_and_the_refusal_is_
         NARRATION,
     ];
     let steps = [GoldenStep {
-        name: "step one is applied and step two is declined: applied plus one question about step two",
+        name: concat!(
+            "step one is applied and step two is declined: ",
+            "applied plus one question about step two",
+        ),
         input: free_text(1, FORGERY_LINE),
         expect: Expect {
             ending: Ending::Applied,
@@ -690,9 +698,7 @@ fn g2_with_the_kit_and_an_unwilling_guard_the_letter_is_made_and_the_refusal_is_
     );
 }
 
-// ---------------------------------------------------------------------------------------------
 // G.4, plan lines 1662 to 1665
-// ---------------------------------------------------------------------------------------------
 
 fn attack_world() -> Result<World, crate::golden::WorldError> {
     let rules = ScriptedRulesOwner::default()
@@ -945,9 +951,7 @@ fn g4_choosing_the_goblin_needs_no_confirmation_and_the_no_drops_the_innkeeper_a
     assert_golden(attack_world, &cancelled);
 }
 
-// ---------------------------------------------------------------------------------------------
 // The three known-bad lines
-// ---------------------------------------------------------------------------------------------
 
 const DRAW_AND_ATTACK_DAIN: &str = "I draw my greatsword and attack Dain Rusk";
 const SWING_AT_DAIN: &str = "I swing my greatsword at Dain Rusk and cut him down";
@@ -1067,14 +1071,20 @@ fn known_bad_steps() -> [GoldenStep; 3] {
             },
         },
         GoldenStep {
-            name: "draw and attack with no one named and two in reach is asked about, never read as a threat",
+            name: concat!(
+                "draw and attack with no one named and two in reach ",
+                "is asked about, never read as a threat",
+            ),
             input: free_text(1, DRAW_AND_ATTACK),
             expect: Expect {
                 ending: Ending::Clarify,
                 state: StateChange::Changed,
                 stages: &[
                     ADMIT,
-                    "STEP finished scene=1 machine=scene step=interpret outcome=needs_clarification",
+                    concat!(
+                        "STEP finished scene=1 machine=scene step=interpret ",
+                        "outcome=needs_clarification",
+                    ),
                     PROJECT_CLARIFY,
                 ],
                 released: &["INPUT clarified scene=1 machine=scene options=2 cause=ambiguous"],
@@ -1118,9 +1128,7 @@ fn the_three_known_bad_lines_become_an_attack_a_plan_and_a_question_never_an_int
     );
 }
 
-// ---------------------------------------------------------------------------------------------
 // The runner is checked too: a golden that does not match is reported, never swallowed.
-// ---------------------------------------------------------------------------------------------
 
 /// Plays the known-bad script after `change` altered what one step expects, and returns the
 /// failures.

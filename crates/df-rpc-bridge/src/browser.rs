@@ -1,18 +1,3 @@
-use crate::{
-    CONCURRENT_STREAMS, ConnectionMetrics, ConnectionSnapshot, FRAME_BYTES, MESSAGE_BYTES,
-    RECEIVE_BYTES,
-    resources::ReceiveCredit,
-    upload::{ConnectionCancellation, ConnectionClosed, UploadCompletion, UploadResult},
-};
-use bytes::Bytes;
-use futures::{
-    FutureExt,
-    channel::oneshot,
-    future::{AbortHandle, Abortable, poll_fn},
-};
-use gloo_timers::callback::Timeout;
-use http_body::{Body, Frame};
-use http_body_util::BodyExt;
 use std::{
     cell::RefCell,
     collections::VecDeque,
@@ -23,10 +8,27 @@ use std::{
     sync::Arc,
     task::{Context, Poll, Waker},
 };
+
+use bytes::Bytes;
+use futures::{
+    FutureExt,
+    channel::oneshot,
+    future::{AbortHandle, Abortable, poll_fn},
+};
+use gloo_timers::callback::Timeout;
+use http_body::{Body, Frame};
+use http_body_util::BodyExt;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tower_service::Service;
 use wasm_bindgen::{JsCast, closure::Closure};
 use web_sys::{Event, MessageEvent, WebSocket};
+
+use crate::{
+    CONCURRENT_STREAMS, ConnectionMetrics, ConnectionSnapshot, FRAME_BYTES, MESSAGE_BYTES,
+    RECEIVE_BYTES,
+    resources::ReceiveCredit,
+    upload::{ConnectionCancellation, ConnectionClosed, UploadCompletion, UploadResult},
+};
 
 struct ReceiptOwner {
     metrics: Arc<ConnectionMetrics>,
@@ -98,6 +100,7 @@ impl WebSocketIo {
                 message_metrics.reject();
                 state.failed = true;
                 state.wake();
+                // Best-effort socket close on failure; state is already marked failed.
                 let _ = message_socket.close();
                 return;
             };
@@ -105,10 +108,12 @@ impl WebSocketIo {
             if message_metrics.socket_receive(size, true).is_err() {
                 state.failed = true;
                 state.wake();
+                // Best-effort socket close after receive accounting failure.
                 let _ = message_socket.close();
                 return;
             }
-            // The engine already allocated this ArrayBuffer; this owner covers its callback reference.
+            // The engine already allocated this ArrayBuffer; this owner covers its callback
+            // reference.
             let _receipt = ReceiptOwner {
                 metrics: message_metrics.clone(),
                 bytes: size,
@@ -201,6 +206,7 @@ impl WebSocketIo {
         match futures::future::select(wait_for_open, deadline).await {
             futures::future::Either::Left((result, _)) => result?,
             futures::future::Either::Right(((), _)) => {
+                // Best-effort close on connection timeout; returning TimedOut next.
                 let _ = io.socket.close();
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
@@ -221,6 +227,7 @@ impl Drop for WebSocketIo {
         self.socket.set_onopen(None);
         self.socket.set_onclose(None);
         self.socket.set_onerror(None);
+        // Best-effort close during drop; handlers are already detached.
         let _ = self.socket.close();
         self.state.borrow_mut().clear_queued(&self.metrics);
         self.metrics.close();
@@ -326,6 +333,7 @@ impl AsyncRead for WebSocketIo {
                     self.metrics.reject();
                 }
                 state.clear_queued(&self.metrics);
+                // Best-effort close after accounting failure; returning error next.
                 let _ = self.socket.close();
                 return Poll::Ready(Err(error));
             }
@@ -670,6 +678,7 @@ impl Body for ReceiveBody {
             if let Err(error) = self.credit.consumed(id, previous_frame) {
                 self.finished = true;
                 self.upload_guard.0.abort();
+                // Ignore finish status because the credit error already ends this stream.
                 let _ = self.finish();
                 return Poll::Ready(Some(Err(transport_status(error))));
             }
@@ -697,6 +706,7 @@ impl Body for ReceiveBody {
                     if let Err(error) = self.credit.pending(id) {
                         self.finished = true;
                         self.upload_guard.0.abort();
+                        // Ignore finish status because the credit error already ends this stream.
                         let _ = self.finish();
                         return Poll::Ready(Some(Err(transport_status(error))));
                     }

@@ -1,9 +1,11 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use df_types::{LocaleTag, RevisionLabel, RevisionLabelError};
+
 use crate::{
     ArgumentKind, ArgumentValue, Catalog, FormatError, FormattedMessage, Lookup, MessageError,
     MessagePart, TextKey,
 };
-use df_types::{LocaleTag, RevisionLabel, RevisionLabelError};
-use std::collections::{BTreeMap, BTreeSet};
 
 /// One borrowed translation to admit against a source key's declared slots.
 /// Empty labels and empty messages are explicit entries, not missing translations.
@@ -37,7 +39,7 @@ pub struct VersionedFormattedMessage<'a, V> {
 }
 
 /// Atomic loading refusals identifying inventory or declarations, never supplied text.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum CatalogLoadError {
     InvalidRevision(RevisionLabelError),
     RevisionInventoryMismatch,

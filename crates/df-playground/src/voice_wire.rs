@@ -133,11 +133,12 @@ pub enum SpeechErrorKind {
     ClipsUnreadable,
     Cue,
     Disabled,
+    BudgetExceeded,
     Stopped,
 }
 
 impl SpeechErrorKind {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::InvalidBody,
         Self::InvalidQuery,
         Self::InvalidTerms,
@@ -161,6 +162,7 @@ impl SpeechErrorKind {
         Self::ClipsUnreadable,
         Self::Cue,
         Self::Disabled,
+        Self::BudgetExceeded,
         Self::Stopped,
     ];
 
@@ -189,6 +191,7 @@ impl SpeechErrorKind {
             Self::ClipsUnreadable => "clips_unreadable",
             Self::Cue => "cue",
             Self::Disabled => "disabled",
+            Self::BudgetExceeded => "budget_exceeded",
             Self::Stopped => "stopped",
         }
     }

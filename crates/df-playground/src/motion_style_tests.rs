@@ -67,7 +67,10 @@ fn a_slide_under_way_starts_part_way_and_a_finished_one_is_only_its_place() {
     let style = slide_style(&slide(5_000), 1_500.0);
     assert_eq!(
         style,
-        "left: 85%; --slide-from: 15%; --slide-to: 85%; animation: card-slide 5000ms linear forwards; animation-delay: -1500ms;"
+        concat!(
+            "left: 85%; --slide-from: 15%; --slide-to: 85%; ",
+            "animation: card-slide 5000ms linear forwards; animation-delay: -1500ms;",
+        )
     );
     assert_eq!(slide_style(&slide(5_000), 5_000.0), "left: 85%;");
     assert_eq!(slide_style(&slide(5_000), 9_000.0), "left: 85%;");

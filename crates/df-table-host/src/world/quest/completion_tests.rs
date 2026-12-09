@@ -3,8 +3,9 @@
 
 use std::collections::BTreeMap;
 
-use df_rules::srd_equipment_prices::Weight;
 use serde_json::{Value, json};
+
+use df_rules::srd_equipment_prices::Weight;
 
 use super::{Quest, QuestStanding, Staged, commit_completion, heroes_holding};
 use crate::dev_client::post_json;

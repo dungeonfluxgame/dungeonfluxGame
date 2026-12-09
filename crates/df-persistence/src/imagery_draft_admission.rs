@@ -3,11 +3,12 @@
 
 use std::future::Future;
 
+use tokio_postgres::Transaction;
+
 use df_assets::{Admission, AdmitOutcome, MediaRequestKey, StorageOwner};
 use df_commerce::draft_image::Binding;
 use df_finance::draft_image::{AdmissionPort, Error, Receipt};
 use df_imagery::{ImageOwner, VersionedSnapshot, owner_scope_bytes};
-use tokio_postgres::Transaction;
 
 use crate::imagery_admission::MAXIMUM_ALLOCATION_SNAPSHOT_BYTES;
 
@@ -43,7 +44,7 @@ pub struct Config {
     pub now_ms: i64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigError {
     InvalidDraftOwner,
     RequestKeyMismatch,

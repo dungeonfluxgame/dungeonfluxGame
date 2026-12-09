@@ -11,14 +11,14 @@
 //! scene builder. The worker owns no thread and no timer: the owner calls `advance` often and it
 //! never waits for a provider.
 //!
-//! Lease and epoch: a build's requests are for the broker epoch after the current one (the scene the
-//! table has not entered). When the planner cancels a build (the story branched, the facts changed,
-//! the deadline passed, the table entered the scene before it was done) the worker cancels what the
-//! build has out, and a result that arrives for a cancelled build is refused by its token. If the
-//! broker's epoch has moved past a build's base without the owner telling the worker (`enter` is the
-//! owner's call at every transition), the build is discarded and nothing of it is kept. A build's
-//! output is held in the planner's book and goes to no projection and no client: the scene
-//! builder's `adopt` receives it only at the transition.
+//! Lease and epoch: a build's requests are for the broker epoch after the current one (the scene
+//! the table has not entered). When the planner cancels a build (the story branched, the facts
+//! changed, the deadline passed, the table entered the scene before it was done) the worker cancels
+//! what the build has out, and a result that arrives for a cancelled build is refused by its token.
+//! If the broker's epoch has moved past a build's base without the owner telling the worker
+//! (`enter` is the owner's call at every transition), the build is discarded and nothing of it is
+//! kept. A build's output is held in the planner's book and goes to no projection and no client:
+//! the scene builder's `adopt` receives it only at the transition.
 //!
 //! Every change is one `SceneBuilderEvent` under the area `LOOKAHEAD`; the stage requests are the
 //! broker's own `Requested` events with the look-ahead purposes, so the cost view and the broker
@@ -203,11 +203,11 @@ impl LookaheadWorker {
         }
     }
 
-    /// The table is entering `scene`, whose brief is `brief`: what the look-ahead has for it. Call it
-    /// before the broker's epoch moves to the scene, so a build that is still out is cancelled as
-    /// late and the table builds the scene the normal way. A hit or a cast-only change returns the
-    /// stages built, for `SceneBuilder::adopt`. Open builds are polled first, so a build whose last
-    /// request settled since the previous `advance` is Ready, not Late.
+    /// The table is entering `scene`, whose brief is `brief`: what the look-ahead has for it. Call
+    /// it before the broker's epoch moves to the scene, so a build that is still out is cancelled
+    /// as late and the table builds the scene the normal way. A hit or a cast-only change returns
+    /// the stages built, for `SceneBuilder::adopt`. Open builds are polled first, so a build whose
+    /// last request settled since the previous `advance` is Ready, not Late.
     pub fn enter(
         &mut self,
         now_ms: u64,

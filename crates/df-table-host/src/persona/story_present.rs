@@ -29,10 +29,11 @@ use std::time::Instant;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::response::Response;
-use df_playground::fixture::PlateKind;
-use df_playground::scene::{ImageSlot, SceneChange};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use df_playground::fixture::PlateKind;
+use df_playground::scene::{ImageSlot, SceneChange};
 
 use super::judge_route::judge_route;
 use super::story::{
@@ -319,7 +320,7 @@ const COMPANY_INSTRUCTION: &str = concat!(
 
 /// Who of the story is with the party beyond what the shown picture holds: part of a run's
 /// play state, cleared with it (`persona story reset`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Company {
     /// The people who agreed to go on with the party, in the order they joined.
@@ -393,6 +394,15 @@ pub(super) fn beyond_the_picture(story: &Story) -> Vec<String> {
             }
             for companion in &company.companions {
                 add(&companion.id);
+            }
+        }
+    }
+    // At a seated table every seated player's hero travels with the party even when a crowded
+    // plate's scan misses them, so no player is skipped in turn order or locked out of speaking.
+    if story.seated() {
+        for character in &story.characters {
+            if character.is_player() {
+                add(&character.id);
             }
         }
     }

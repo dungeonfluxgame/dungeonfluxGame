@@ -1,7 +1,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-//! Mutant pairs (planning/finance-ledger-research.md 26.5): each test removes or breaks one guard of
-//! the boundary in a scratch database, runs the property scenario against it, and requires the
+//! Mutant pairs (planning/finance-ledger-research.md 26.5): each test removes or breaks one
+//! guard of the boundary in a scratch database, runs the property scenario against it, and
 //! attack that guard stops to get through, or to be stopped for another reason than the one the
 //! catalog pins. A guard no test can show necessary is not known to be a guard.
 
@@ -129,7 +129,8 @@ mutant_pair!(
 fn with_equation_e9_gone_the_column_lists_still_refuse_a_charged_total_reset() {
     support::run(must_fail(
         &[Mutant::EquationsAreNoOps(&["eq_e9"])],
-        "a session charged total reset in an allocation: FN003 change session_funding_update may not set column",
+        "a session charged total reset in an allocation: FN003 change session_funding_update \
+         may not set column",
     ));
 }
 

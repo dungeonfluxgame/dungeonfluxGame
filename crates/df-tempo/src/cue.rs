@@ -19,7 +19,7 @@
 use crate::presentation::TempoPhase;
 
 /// Which way the intensity is heading, from the engine's inertia.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Momentum {
     Rising,
     Falling,
@@ -41,14 +41,14 @@ impl Momentum {
 }
 
 /// An impulse of one of `kinds` within the last `within_ms`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecentCondition {
     pub kinds: Vec<String>,
     pub within_ms: u64,
 }
 
 /// When a cue applies: every field that is present must hold.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CueCondition {
     /// The engine's phase is one of these.
     pub phases: Option<Vec<TempoPhase>>,
@@ -60,14 +60,14 @@ pub struct CueCondition {
 }
 
 /// An impulse the run remembers, for a `recent` condition.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecentImpulse {
     pub kind: String,
     pub at_ms: u64,
 }
 
 /// The tempo at one time, as the director reads it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct CueMoment<'run> {
     pub now_ms: u64,
     pub phase: TempoPhase,
@@ -79,7 +79,7 @@ pub struct CueMoment<'run> {
 }
 
 /// How the director changes cues.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CueRules {
     /// How long a cue plays before another may replace it.
     pub min_dwell_ms: u64,
@@ -89,7 +89,7 @@ pub struct CueRules {
 }
 
 /// What plays, as the director decided it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Playing {
     /// The cue's place in the list.
     pub index: usize,
@@ -98,7 +98,7 @@ pub struct Playing {
 }
 
 /// Why the playing cue stays or a new one starts.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CueReason {
     /// The tempo wants the cue that already plays.
     Wanted,
@@ -111,7 +111,7 @@ pub enum CueReason {
 }
 
 /// What to do at a boundary.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CueChoice {
     Keep(CueReason),
     Switch(CueReason),
@@ -124,7 +124,7 @@ pub enum CueChoice {
 }
 
 /// The director's decision: the cue the tempo wants and what to do about it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CueDecision {
     pub wanted: usize,
     pub choice: CueChoice,

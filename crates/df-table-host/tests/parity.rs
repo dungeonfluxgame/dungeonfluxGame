@@ -19,12 +19,13 @@ mod support;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
 use df_table_host::fixture_host::explore;
 use df_table_host::fixture_host::rows::{Row, canonical, compare};
 use df_table_host::fixture_host::script::Script;
 use df_table_host::fixture_host::{Mode, ROLLS_FILE, SCRIPT_FILE, TAPE_FILE};
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use self::support::{Played, Snapshot, host_executable, play, repository, taped_answer};
 
@@ -39,8 +40,8 @@ const BASELINES: [(&str, &str, &str); 6] = [
 ];
 /// The file of a baseline's canonical rows.
 const ROWS_FILE: &str = "rows.json";
-/// The judge kinds whose parity facts a replay must show as the baseline did: the intent judge reads
-/// the line against the scene, so what it is shown decides the row.
+/// The judge kinds whose parity facts a replay must show as the baseline did: the intent judge
+/// reads the line against the scene, so what it is shown decides the row.
 const EQUAL_FACT_KINDS: [&str; 1] = ["player_intent"];
 /// The file in a replay's work folder that lists the facts that differed for the other kinds.
 const MISMATCHES_FILE: &str = "mismatches.json";

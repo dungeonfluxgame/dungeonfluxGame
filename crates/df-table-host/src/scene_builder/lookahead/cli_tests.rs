@@ -59,8 +59,11 @@ fn the_verbs_have_the_shape_of_the_other_scene_verbs() {
         })
     );
     assert_eq!(
-        command("scene lookahead target quay kind=exit_hint likelihood=700 fail=describe slow=background:12")
-            .expect("parses"),
+        command(
+            "scene lookahead target quay kind=exit_hint likelihood=700 fail=describe \
+             slow=background:12"
+        )
+        .expect("parses"),
         LookaheadCommand::Change(LookaheadRequest::Target {
             place: name("quay"),
             kind: Expectation::ExitHint,

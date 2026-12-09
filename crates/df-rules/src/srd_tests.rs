@@ -572,8 +572,7 @@ fn a_manifest_with_no_source_and_an_edition_that_only_begins_alike_are_refused()
 }
 
 #[test]
-fn a_catalog_of_another_edition_or_one_missing_a_granted_spell_is_refused_even_when_it_agrees_with_itself()
- {
+fn wrong_edition_or_missing_granted_spell_is_refused_if_self_consistent() {
     // Manifest and files all name another edition: they agree, but these rules are 5.2.1's.
     let other = edited(MANIFEST, |file| {
         file["source"] = json!("SRD 5.3 (CC-BY-4.0): later")

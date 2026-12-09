@@ -1,30 +1,72 @@
 //! Canonical private metadata encoding for immutable analytical provenance.
-use df_imagery::execution::*;
-use df_imagery::{ImageJobId, OperationHandle, owner_of_bytes, owner_scope_bytes};
+
 use serde_json::{Value, json};
 
+use df_imagery::execution::{
+    AnalysisCheckpointReference, AnalysisDependencyRef, AnalysisStageReference, DecisionBasis,
+    DecisionKind, DecisionReference, DispatchId, ExecutionError, ExecutionScope, ExecutionStageId,
+    LocalAnalysisReference, ObservationReceipt, StageBasis, StageKind, StageScope,
+};
+use df_imagery::{ImageJobId, OperationHandle, owner_of_bytes, owner_scope_bytes};
+
 fn scope(scope: &StageScope) -> Value {
-    json!({"owner":owner_scope_bytes(&scope.owner),"job":scope.job.as_bytes(),"stage":scope.stage.as_bytes()})
+    json!({
+        "owner": owner_scope_bytes(&scope.owner),
+        "job": scope.job.as_bytes(),
+        "stage": scope.stage.as_bytes(),
+    })
 }
 fn basis(basis: &StageBasis) -> Value {
-    json!({"kind":basis.kind.key(),"input_revision":basis.input_revision,"input_digest":basis.input_digest,
-        "config_revision":basis.config_revision,"config_digest":basis.config_digest,
-        "parent":basis.parent_dispatch.map(|id|*id.as_bytes())})
+    json!({
+        "kind": basis.kind.key(),
+        "input_revision": basis.input_revision,
+        "input_digest": basis.input_digest,
+        "config_revision": basis.config_revision,
+        "config_digest": basis.config_digest,
+        "parent": basis.parent_dispatch.map(|id| *id.as_bytes()),
+    })
 }
 pub(super) fn checkpoint_reference(reference: &AnalysisCheckpointReference) -> Value {
-    json!({"scope":scope(&reference.scope),"kind":reference.kind.key(),"version":reference.checkpoint_version,
-        "schema":reference.schema_revision,"validator":reference.validator_revision,"result":reference.result_sha256,
-        "intent":reference.intent_digest,"config":reference.config_digest,"sources":reference.source_digest})
+    json!({
+        "scope": scope(&reference.scope),
+        "kind": reference.kind.key(),
+        "version": reference.checkpoint_version,
+        "schema": reference.schema_revision,
+        "validator": reference.validator_revision,
+        "result": reference.result_sha256,
+        "intent": reference.intent_digest,
+        "config": reference.config_digest,
+        "sources": reference.source_digest,
+    })
 }
 pub(super) fn dependencies(values: &[AnalysisDependencyRef]) -> String {
-    Value::Array(values.iter().map(|value|json!({"owner":owner_scope_bytes(&value.handle.owner),
-        "operation":value.handle.operation.as_bytes(),"checkpoint":checkpoint_reference(&value.checkpoint)})).collect()).to_string()
+    Value::Array(
+        values
+            .iter()
+            .map(|value| {
+                json!({
+                    "owner": owner_scope_bytes(&value.handle.owner),
+                    "operation": value.handle.operation.as_bytes(),
+                    "checkpoint": checkpoint_reference(&value.checkpoint),
+                })
+            })
+            .collect(),
+    )
+    .to_string()
 }
 fn local(reference: &LocalAnalysisReference) -> Value {
-    json!({"scope":scope(&reference.scope),"kind":reference.kind.key(),"version":reference.checkpoint_version,
-        "schema":reference.schema_revision,"validator":reference.validator_revision,"basis":basis(&reference.basis),
-        "result":reference.result_sha256,"intent":reference.intent_digest,"config":reference.config_digest,
-        "sources":reference.source_digest})
+    json!({
+        "scope": scope(&reference.scope),
+        "kind": reference.kind.key(),
+        "version": reference.checkpoint_version,
+        "schema": reference.schema_revision,
+        "validator": reference.validator_revision,
+        "basis": basis(&reference.basis),
+        "result": reference.result_sha256,
+        "intent": reference.intent_digest,
+        "config": reference.config_digest,
+        "sources": reference.source_digest,
+    })
 }
 fn decision(reference: &DecisionReference) -> Value {
     let stage = StageScope {
@@ -32,11 +74,18 @@ fn decision(reference: &DecisionReference) -> Value {
         job: reference.scope.job,
         stage: reference.scope.stage,
     };
-    json!({"scope":scope(&stage),"dispatch":reference.scope.dispatch.as_bytes(),"kind":reference.kind.key(),
-        "version":reference.observation_version,"schema":reference.basis.schema_revision,
-        "validator":reference.basis.validator_revision,"basis":basis(&reference.basis.stage),
-        "usage":reference.receipt.usage_revision,"observed":reference.receipt.observed_at_ms,
-        "payload":reference.payload_sha256})
+    json!({
+        "scope": scope(&stage),
+        "dispatch": reference.scope.dispatch.as_bytes(),
+        "kind": reference.kind.key(),
+        "version": reference.observation_version,
+        "schema": reference.basis.schema_revision,
+        "validator": reference.basis.validator_revision,
+        "basis": basis(&reference.basis.stage),
+        "usage": reference.receipt.usage_revision,
+        "observed": reference.receipt.observed_at_ms,
+        "payload": reference.payload_sha256,
+    })
 }
 pub(super) fn stages(values: &[AnalysisStageReference]) -> String {
     Value::Array(

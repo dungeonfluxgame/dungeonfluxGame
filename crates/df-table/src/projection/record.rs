@@ -17,7 +17,7 @@ use crate::projection::status::StatusKind;
 use crate::projection::{AudienceKind, Viewer};
 
 /// What one build examined, counted where it examines it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ProjectionWork {
     pub cast_visited: usize,
     pub story_entries_visited: usize,

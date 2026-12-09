@@ -427,8 +427,10 @@ fn character_kind_with(extra_field: &str, hit_point_maximum: u32) -> String {
             "fields": [
                 {{"name": "name", "type": "text", "maximum_length": 20, "required": true}},
                 {{"name": "color", "type": "color", "default": "#4f8cff"}},
-                {{"name": "hit_points", "type": "number", "minimum": 0, "maximum": {hit_point_maximum}, "default": {default}}},
-                {{"name": "role", "type": "choice", "choices": ["hero", "npc", "foe"], "default": "hero"}},
+                {{"name": "hit_points", "type": "number", "minimum": 0,
+                  "maximum": {hit_point_maximum}, "default": {default}}},
+                {{"name": "role", "type": "choice",
+                  "choices": ["hero", "npc", "foe"], "default": "hero"}},
                 {{"name": "hidden", "type": "flag", "default": false}}{extra_field}
             ]}}"##
     )

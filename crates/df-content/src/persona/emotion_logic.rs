@@ -382,10 +382,8 @@ impl fmt::Display for EmotionConfigError {
             }
             Self::InvalidText { id } => write!(
                 formatter,
-                concat!(
-                    "the label or tone of the emotion {id:?} is blank, too long or has a ",
-                    "control character"
-                ),
+                "the label or tone of the emotion {id:?} is blank, too long or has a \
+                        control character",
                 id = id
             ),
             Self::OutOfRange { setting } => {

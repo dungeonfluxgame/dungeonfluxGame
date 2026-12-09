@@ -9,7 +9,7 @@ use crate::finance_ids::{EventId, hex};
 use crate::ledger::{AccountKey, EntryRefusal, JournalEntry};
 
 /// A column value of a row image.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
     Null,
     Bytes(Vec<u8>),
@@ -21,7 +21,7 @@ pub enum Value {
 }
 
 /// A row image: column name to value.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Row(pub BTreeMap<&'static str, Value>);
 
 impl Row {
@@ -92,7 +92,7 @@ impl Row {
 }
 
 /// The closed kinds of event (17.6): every writer of a finance table is one of these.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventKind {
     PayerRegistered,
     PriceVersionPublished,
@@ -176,7 +176,7 @@ impl EventKind {
 }
 
 /// The closed kinds of row change, mirroring `finance.change_kind`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChangeKind {
     KeyCreate,
     PayerInsert,
@@ -377,7 +377,7 @@ impl ChangeKind {
 }
 
 /// One typed row change. An update carries the revision the plan was computed from.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RowChange {
     pub kind: ChangeKind,
     pub row: Row,
@@ -426,14 +426,14 @@ impl RowChange {
 }
 
 /// Why a plan was refused before it reached the database.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlanRefusal {
     Entry(usize, EntryRefusal),
     EntryCarryingEventWithoutEntries,
 }
 
 /// One event: entries and row changes, applied atomically by `finance.commit_event`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FinancePlan {
     pub event_id: EventId,
     pub event_kind: EventKind,

@@ -1,3 +1,12 @@
+use std::{
+    io::Read,
+    path::{Path, PathBuf},
+};
+
+use rusqlite::{Connection, OpenFlags, params};
+
+use df_observe::{ProducerId, RecordId, Signal, TelemetryError};
+
 use crate::{
     limits::{
         MAXIMUM_EMERGENCY_FILE_BYTES, MAXIMUM_FILTER_TEXT_BYTES, MAXIMUM_PAGE_ROWS,
@@ -6,12 +15,6 @@ use crate::{
     ownership::{MARKER, open_file, safe_path},
     persistence::{SCHEMA_VERSION, read_checkpoint, sql_u64},
     wire::signal_from_code,
-};
-use df_observe::{ProducerId, RecordId, Signal, TelemetryError};
-use rusqlite::{Connection, OpenFlags, params};
-use std::{
-    io::Read,
-    path::{Path, PathBuf},
 };
 
 /// Highest OTLP severity number.
@@ -30,7 +33,7 @@ const SELECT_PAGE: &str = concat!(
 );
 
 /// Fixed typed local filters; correlation and build labels confer no authorization.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct QueryFilter {
     pub producer: Option<ProducerId>,
     pub session: Option<String>,

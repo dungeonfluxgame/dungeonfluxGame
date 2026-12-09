@@ -2,8 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
-use df_table_host::release::{EntryId, ReleaseEntry, assets_digest};
 use sha2::{Digest, Sha256};
+
+use df_table_host::release::{EntryId, ReleaseEntry, assets_digest};
 
 /// Writes the `release.json` of the package version directory `version`, as the
 /// release build does: the boot module, the loader and the module, each by its digest, and the

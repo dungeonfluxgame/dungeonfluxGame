@@ -14,7 +14,8 @@ in --assets (default: DF_BATTLE_ASSETS_DIR) with seeded dice (--seed, default 1)
 sheets in --party (default: DF_BATTLE_PARTY): a sheet file, or a folder's sheet-*.json files,
 read at start and again on each restart; without one the scripts' own heroes fight. --preset
 NAME picks the monster group from the PRESETS in scripts/encounter.lua (default: the script's own);
-an unknown name shows as the battle's script error. Every battle is recorded as a replay in --replays (default: DF_BATTLE_REPLAYS_DIR, else artifacts/battle/replays).";
+an unknown name shows as the battle's script error. Every battle is recorded as a replay in \
+--replays (default: DF_BATTLE_REPLAYS_DIR, else artifacts/battle/replays).";
 
 /// The port `df-battle serve` listens on when `--port` is not given.
 pub const DEFAULT_PORT: u16 = 7890;
@@ -39,7 +40,7 @@ pub const PARTY_VARIABLE: &str = "DF_BATTLE_PARTY";
 pub const REPLAYS_DIRECTORY_VARIABLE: &str = "DF_BATTLE_REPLAYS_DIR";
 
 /// What `df-battle serve` is asked to do.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServeOptions {
     pub port: u16,
     pub levels_directory: PathBuf,
@@ -57,7 +58,7 @@ pub struct ServeOptions {
 }
 
 /// The settings the binary read from the environment, the defaults of their flags.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct EnvironmentDefaults {
     pub levels_directory: Option<PathBuf>,
     pub assets_directory: Option<PathBuf>,
@@ -68,7 +69,7 @@ pub struct EnvironmentDefaults {
 }
 
 /// Why the command line was refused.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OptionError {
     /// The first argument is not `serve`.
     UnknownCommand(String),

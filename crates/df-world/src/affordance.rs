@@ -1,11 +1,12 @@
 //! Bounded lookup of source-admitted actions over canonical WorldEntity identities.
 
+use std::mem::size_of;
+
 use df_model::affordance::{Affordance, AffordanceSet};
 use df_model::checkpoint::{
     Basis, Checkpoint, CheckpointError, CheckpointPins, ContentReference, EntityId,
     ReferenceInventory,
 };
-use std::mem::size_of;
 
 pub struct AffordanceQuery<'a> {
     pub basis: Basis,
@@ -14,14 +15,14 @@ pub struct AffordanceQuery<'a> {
     pub action: &'a ContentReference,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AffordanceLookupLimits {
     pub input_records: usize,
     pub candidates: usize,
     pub output_bytes: usize,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AffordanceLookupError {
     Snapshot(CheckpointError),
     Capacity,

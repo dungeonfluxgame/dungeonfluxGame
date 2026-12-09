@@ -44,12 +44,15 @@ pub mod path {
     pub const SPEECH_CLIPS: &str = "/dev/speech/clips";
     /// Deletes every voice clip the host made (POST, no body).
     pub const SPEECH_CLEAR: &str = "/dev/speech/clear";
-    /// Live state or start/stop control of the single TTS engine (GET, or POST `TtsControlRequest`).
+    /// Live state or start/stop control of the single TTS engine (GET, or POST
+    /// `TtsControlRequest`).
     pub const SPEECH_TTS: &str = "/dev/speech/tts";
     /// Starts the single TTS engine (POST, no body).
     pub const SPEECH_TTS_START: &str = "/dev/speech/tts/start";
     /// Stops the single TTS engine and cancels in-flight synthesis (POST, no body).
     pub const SPEECH_TTS_STOP: &str = "/dev/speech/tts/stop";
+    /// Today's persistent TTS + music spend and daily TTS budget status (GET).
+    pub const SPEECH_SPEND: &str = "/dev/speech/spend";
 }
 
 /// Answers `result`, recording a refusal first as `SPEECH refused verb=.. error=<key>`.
@@ -226,6 +229,10 @@ async fn tts_stop(State(speech): State<Speech>) -> Response {
     answer::<TtsState>(&speech, "tts_stop", Ok(speech.stop_tts()))
 }
 
+async fn spend(State(speech): State<Speech>) -> Response {
+    answer::<crate::audio_cost::AudioSpendReport>(&speech, "spend", Ok(speech.spend()))
+}
+
 /// The speech routes over `speech`.
 pub fn router_with(speech: Speech) -> Router {
     Router::new()
@@ -242,5 +249,6 @@ pub fn router_with(speech: Speech) -> Router {
         .route(path::SPEECH_TTS, get(tts_status).post(tts_control))
         .route(path::SPEECH_TTS_START, post(tts_start))
         .route(path::SPEECH_TTS_STOP, post(tts_stop))
+        .route(path::SPEECH_SPEND, get(spend))
         .with_state(speech)
 }

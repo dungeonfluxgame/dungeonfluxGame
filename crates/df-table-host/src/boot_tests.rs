@@ -4,15 +4,16 @@
 use axum::http::StatusCode;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use df_playground::fixture::Camera;
 use serde_json::json;
+
+use df_playground::fixture::Camera;
+use df_playground::frame::Frame;
 
 use crate::client::{get, post_json};
 use crate::command::split_words;
 use crate::dev::{DevError, run_dev};
 use crate::test_support::{Running, STARTER_FILES, start};
 use crate::wire::ControlsReply;
-use df_playground::frame::Frame;
 
 const AVATAR_KIND: &str = include_str!("../../../assets/canvas/kinds/avatar.json");
 const CAMERA_DEMO: &str = include_str!("../../../assets/playground/fixtures/camera_demo.json");

@@ -1,6 +1,7 @@
+use df_types::{CampaignId, OperationId, RunId};
+
 use super::*;
 use crate::*;
-use df_types::{CampaignId, OperationId, RunId};
 
 fn request(run_byte: u8) -> ImageRequest {
     let campaign = CampaignId::from_bytes(&[1; 16]).unwrap();

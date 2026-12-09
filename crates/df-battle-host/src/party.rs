@@ -11,7 +11,7 @@ use serde_json::Value;
 const SHEET_FILE_PREFIX: &str = "sheet-";
 
 /// Why the party could not be read.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PartyError {
     /// A file or the folder could not be read.
     Unreadable(PathBuf, String),

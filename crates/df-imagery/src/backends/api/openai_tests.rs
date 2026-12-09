@@ -3,15 +3,17 @@
 //! No live calls. Each fixture speaks minimal HTTP on loopback and asserts
 //! the single-call contract: no retry, reword or reroute.
 
-use super::openai::{OpenAiConfig, OpenAiExecutor};
-use super::{ApiError, ImageBackground, ImageEdit, ImageFormat, ImageModeration, ImageQuality};
-use super::{ImageEditModel, ImageUsage, OperationalBounds};
-use df_providers::NativeHttpCause;
 use std::{
-    io::{Read, Write},
+    io::{ErrorKind, Read, Write},
     net::TcpListener,
     time::Duration,
 };
+
+use df_providers::NativeHttpCause;
+
+use super::openai::{OpenAiConfig, OpenAiExecutor};
+use super::{ApiError, ImageBackground, ImageEdit, ImageFormat, ImageModeration, ImageQuality};
+use super::{ImageEditModel, ImageUsage, OperationalBounds};
 
 fn bounds() -> OperationalBounds {
     OperationalBounds::compatibility_defaults()
@@ -87,7 +89,8 @@ fn read_request_bytes(stream: &mut std::net::TcpStream) -> Vec<u8> {
 fn reply(stream: &mut std::net::TcpStream, status: u16, body: &[u8]) {
     write!(
         stream,
-        "HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\n\
+                        Content-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     )
     .expect("status line");
@@ -250,7 +253,10 @@ async fn an_actual_jpeg_result_preserves_bytes_dimensions_and_usage() {
     let encoded = STANDARD.encode(&bytes);
     let body = serde_json::json!({
         "data": [{"b64_json": encoded}],
-        "usage": {"input_tokens_details": {"text_tokens": 7, "image_tokens": 3}, "output_tokens": 11}
+        "usage": {
+            "input_tokens_details": {"text_tokens": 7, "image_tokens": 3},
+            "output_tokens": 11
+        }
     })
     .to_string();
     let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
@@ -473,7 +479,7 @@ async fn a_configured_escaped_endpoint_reaches_the_wire_unchanged() {
         let mut stream = loop {
             match listener.accept() {
                 Ok((stream, _)) => break stream,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {
                     assert!(std::time::Instant::now() < until, "submit not observed");
                     std::thread::sleep(Duration::from_millis(5));
                 }
@@ -506,9 +512,7 @@ async fn a_configured_escaped_endpoint_reaches_the_wire_unchanged() {
         Err(ApiError::Refused)
     );
     let listener = server.join().expect("server");
-    assert!(
-        matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
-    );
+    assert!(matches!(listener.accept(), Err(error) if error.kind() == ErrorKind::WouldBlock));
 }
 
 #[tokio::test]
@@ -524,7 +528,7 @@ async fn namespaced_operator_models_are_preserved_in_generation_and_edit_bodies(
             let mut stream = loop {
                 match listener.accept() {
                     Ok((stream, _)) => break stream,
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => {
                         assert!(std::time::Instant::now() < until, "submit not observed");
                         std::thread::sleep(Duration::from_millis(5));
                     }
@@ -578,9 +582,7 @@ async fn namespaced_operator_models_are_preserved_in_generation_and_edit_bodies(
             Err(ApiError::Refused)
         );
         let listener = server.join().expect("server");
-        assert!(
-            matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
-        );
+        assert!(matches!(listener.accept(), Err(error) if error.kind() == ErrorKind::WouldBlock));
     }
 }
 
@@ -654,7 +656,10 @@ async fn a_429_without_a_structured_reason_has_a_typed_rate_limited_projection()
 
 #[tokio::test]
 async fn a_429_with_a_null_code_takes_the_quota_reason_from_the_error_type() {
-    let body = r#"{"error":{"code":null,"type":"insufficient_quota","message":"You exceeded your current quota."}}"#;
+    let body = concat!(
+        r#"{"error":{"code":null,"type":"insufficient_quota","#,
+        r#""message":"You exceeded your current quota."}}"#,
+    );
     assert_eq!(
         generate_against("429 Too Many Requests", body).await,
         Err(ApiError::QuotaExhausted)
@@ -753,7 +758,14 @@ async fn observed_declines_keep_exact_response_and_only_closed_submit_proof() {
 #[test]
 fn failed_artifact_can_preserve_complete_reported_usage_without_inventing_missing_units() {
     use super::openai::reported_image_usage;
-    let usage = reported_image_usage(br#"{"usage":{"input_tokens_details":{"text_tokens":7,"image_tokens":3},"output_tokens":11},"data":[{"b64_json":"invalid"}]}"#).expect("complete reported usage");
+    let usage = reported_image_usage(
+        concat!(
+            r#"{"usage":{"input_tokens_details":{"text_tokens":7,"image_tokens":3},"#,
+            r#""output_tokens":11},"data":[{"b64_json":"invalid"}]}"#,
+        )
+        .as_bytes(),
+    )
+    .expect("complete reported usage");
     assert_eq!(usage.text_input_tokens, 7);
     assert_eq!(usage.image_input_tokens, 3);
     assert_eq!(usage.output_tokens, 11);

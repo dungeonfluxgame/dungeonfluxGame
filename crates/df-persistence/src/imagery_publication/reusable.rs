@@ -1,16 +1,19 @@
 //! Historical Ready reuse rechecks current authority without reviving execution demand.
-use super::{
-    PostgresImagePublication, PublicationSourceAuthority, commit_publication, rows, selection,
-    sources,
-};
+use tokio_postgres::Transaction;
+
 use df_assets::{AssetId, AssetState};
 use df_imagery::execution::{DispatchId, ExecutionScope, ExecutionStageId};
 use df_imagery::publication::{PublicationError, PublishedImage};
 use df_imagery::{ImageJobId, ImageOwner, owner_scope_bytes};
-use tokio_postgres::Transaction;
+
+use super::{
+    PostgresImagePublication, PublicationSourceAuthority, commit_publication, rows, selection,
+    sources,
+};
 
 impl PostgresImagePublication {
-    /// Reuses actual nonprivate Ready only while current source/output grants and catalog facts permit.
+    /// Reuses actual nonprivate Ready only while current source/output grants and catalog facts
+    /// permit.
     pub async fn read_reusable_result_with_authority(
         &self,
         owner: &ImageOwner,
@@ -53,7 +56,19 @@ async fn read_in(
     if now_ms < 0 {
         return Err(PublicationError::InvalidRecord);
     }
-    let Some(row)=tx.query_opt("SELECT stage_id,dispatch_id,asset_id FROM imagery.image_job_result WHERE owner_scope=$1 AND job_id=$2 AND NOT private_reconciliation", &[&owner_scope_bytes(owner),&job.as_bytes().as_slice()]).await.map_err(rows::database_error)? else {return Ok(None)};
+    let Some(row) = tx
+        .query_opt(
+            concat!(
+                "SELECT stage_id,dispatch_id,asset_id FROM imagery.image_job_result WHERE ",
+                "owner_scope=$1 AND job_id=$2 AND NOT private_reconciliation",
+            ),
+            &[&owner_scope_bytes(owner), &job.as_bytes().as_slice()],
+        )
+        .await
+        .map_err(rows::database_error)?
+    else {
+        return Ok(None);
+    };
     let scope = ExecutionScope {
         owner: owner.clone(),
         job: *job,
@@ -123,7 +138,22 @@ pub(super) async fn check_winners(
         if !asset.winning_writes.contains(&variant.write) {
             return Err(PublicationError::BindingConflict);
         }
-        let row=tx.query_opt("SELECT variant,object_version,byte_length,sha256 FROM media.asset_variant WHERE asset_id=$1 AND attempt=$2 AND write_id=$3 AND state='written'", &[&result.asset.as_bytes().as_slice(),&result.attempt.as_bytes().as_slice(),&variant.write.as_bytes().as_slice()]).await.map_err(rows::database_error)?.ok_or(PublicationError::BindingConflict)?;
+        let row = tx
+            .query_opt(
+                concat!(
+                    "SELECT variant,object_version,byte_length,sha256 FROM ",
+                    "media.asset_variant WHERE asset_id=$1 AND attempt=$2 AND ",
+                    "write_id=$3 AND state='written'",
+                ),
+                &[
+                    &result.asset.as_bytes().as_slice(),
+                    &result.attempt.as_bytes().as_slice(),
+                    &variant.write.as_bytes().as_slice(),
+                ],
+            )
+            .await
+            .map_err(rows::database_error)?
+            .ok_or(PublicationError::BindingConflict)?;
         if row.get::<_, String>("variant") != variant.variant.label()
             || row.get::<_, Option<String>>("object_version").as_deref()
                 != Some(variant.object_version.as_str())

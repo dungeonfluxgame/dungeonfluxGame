@@ -142,7 +142,12 @@ pub fn card(document: &Document, scene: &TvScene) -> Result<Option<Element>, JsV
             driver.close_records(now, EndReason::Removed);
             driver.shown = None;
         });
-        return Ok(None);
+        // No dice are up: the roll the table waits for, when it waits for one, is shown instead.
+        return scene
+            .roll_wait
+            .as_ref()
+            .map(|wait| waiting_card(document, wait, now))
+            .transpose();
     };
     let (plan, schedule, age_ms) = with_driver(|driver| {
         driver.begin(roll, now);
@@ -173,6 +178,93 @@ pub fn card(document: &Document, scene: &TvScene) -> Result<Option<Element>, JsV
     layer.set_attribute("data-serial", &roll.serial.to_string())?;
     append(&layer, &draw(document, &RollCard::from(&roll.view), &plan)?)?;
     Ok(Some(layer))
+}
+
+thread_local! {
+    /// The roll waited for that the page shows, by its id and when its wait began on the host,
+    /// and when the page first drew it, so a redraw keeps counting down from where it was.
+    static WAIT_SHOWN: RefCell<Option<((String, u64), u64)>> = const { RefCell::new(None) };
+}
+
+// TODO(DEV-12): browser test: the waiting card names the hero, its bar runs down over the time
+// left from the host's stamp, a redraw keeps its place, and it goes when the roll card comes up.
+/// The roll the table waits for a player to make, where the roll card goes: the call (its test and
+/// what it is against), "Waiting for <hero> to roll" under it, and a bar that runs down over the
+/// time left before the moment passes, as the host stamped it.
+fn waiting_card(
+    document: &Document,
+    wait: &crate::roll::RollWaiting,
+    now: u64,
+) -> Result<Element, JsValue> {
+    let key = (wait.roll_id.clone(), wait.began_ms);
+    let first_drawn = WAIT_SHOWN.with(|shown| {
+        let mut shown = shown.borrow_mut();
+        match &*shown {
+            Some((seen, first)) if *seen == key => *first,
+            _ => {
+                *shown = Some((key, now));
+                now
+            }
+        }
+    });
+    let age_ms = wait
+        .elapsed_ms
+        .max(now.saturating_sub(first_drawn))
+        .min(wait.passes_ms);
+    let layer = element(document, "div", "kit tv-roll-wait")?;
+    layer.set_attribute("data-roll", &wait.roll_id)?;
+    set_style(
+        &layer,
+        &format!(
+            "--wait-ms:{}ms;--wait-age:{age_ms}ms;",
+            wait.passes_ms.max(1)
+        ),
+    )?;
+    let (root, pane) = crate::kit::draw::glass(
+        document,
+        crate::kit::draw::Shape::Octagon,
+        crate::kit::Fill::Solid,
+        "kit-roll kit-roll-waiting",
+    )?;
+    root.set_attribute("role", "status")?;
+    let head = element(document, "div", "kit-roll-head")?;
+    let heading = element(document, "div", "kit-roll-heading")?;
+    append(
+        &heading,
+        &crate::dom::text_element(document, "span", "kit-roll-kicker", "Roll called")?,
+    )?;
+    append(
+        &heading,
+        &crate::dom::text_element(document, "h2", "kit-roll-title", &wait.title)?,
+    )?;
+    if let Some(target) = &wait.target {
+        append(
+            &heading,
+            &crate::dom::text_element(
+                document,
+                "span",
+                "kit-roll-wait-target",
+                &format!("{} {}", target.label.trim(), target.value),
+            )?,
+        )?;
+    }
+    append(&head, &heading)?;
+    append(&pane, &head)?;
+    append(
+        &pane,
+        &crate::dom::text_element(document, "p", "kit-roll-wait-who", &wait.waiting_words())?,
+    )?;
+    let left_s = wait.left_ms(age_ms).div_ceil(1_000);
+    let bar = element(document, "div", "kit-roll-wait-bar")?;
+    bar.set_attribute("role", "progressbar")?;
+    bar.set_attribute(
+        "aria-label",
+        &format!("About {left_s} seconds left to roll"),
+    )?;
+    append(&bar, &element(document, "span", "kit-roll-wait-fill")?)?;
+    append(&pane, &bar)?;
+    append(&layer, &root)?;
+    Ok(layer)
 }
 
 thread_local! {

@@ -81,7 +81,8 @@ fn draft(title: &str, heading: &str) -> Response {
             "<div class=\"notice warning\" role=\"note\">DRAFT: this page is a placeholder ",
             "and is not yet a legal document.</div><h1>",
             text(heading),
-            "</h1><p>The final text will be published here before DungeonFlux takes any payment.</p>"
+            "</h1><p>The final text will be published here ",
+            "before DungeonFlux takes any payment.</p>"
         ),
     )
 }

@@ -15,6 +15,8 @@ use df_types::{AccountId, OperationId};
 
 use crate::{records::ResetSnapshot, tokens::TokenDigest};
 
+type LinkResult = Result<AccountReceipt<AccountId>, AccountRefusal>;
+
 /// One reset token's facts, borrowed for the duration of the policy call.
 struct SnapshotAuthority<'a> {
     snapshot: &'a mut ResetSnapshot,
@@ -83,7 +85,7 @@ impl AccountAuthority for SnapshotAuthority<'_> {
     fn with_link(
         &mut self,
         _request: &LinkRequest<'_, Self>,
-        _apply: impl FnOnce(LinkRecord<'_, Self>) -> Result<AccountReceipt<AccountId>, AccountRefusal>,
+        _apply: impl FnOnce(LinkRecord<'_, Self>) -> LinkResult,
     ) -> AccountOutcome<AccountId, Infallible> {
         // Guest linking is not part of password reset.
         AccountOutcome::Refused(AccountRefusal::NotGuest)

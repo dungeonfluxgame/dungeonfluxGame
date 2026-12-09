@@ -2,20 +2,21 @@
 
 use std::{future::Future, net::IpAddr};
 
-use df_types::AccountId;
 use http::request::Parts;
+
+use df_types::AccountId;
 
 use super::table::AuthClass;
 
 /// Who is calling. `account` is set only for session routes; `client_ip` comes from B's trusted
 /// proxy chain, never from the socket peer.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Caller {
     pub account: Option<AccountId>,
     pub client_ip: IpAddr,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GuardRefusal {
     Unauthenticated,
     CsrfRefused,

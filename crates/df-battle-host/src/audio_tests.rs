@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use df_battlefield::audio::Category;
+use df_battlefield::audio::{Bus, Category};
 use df_battlefield::wire::{AUDIO_MANIFEST_FILE, AudioLogEntry, AudioMix, AudioVerb};
 
 use crate::audio::{MixSaveError, file_path, log_line, read_manifest, with_mix};
@@ -77,11 +77,13 @@ fn a_log_line_says_how_late_a_sound_is_heard_after_its_visual() {
         visual_ms: Some(1_010.0),
         duration_ms: 480.0,
         pan: -0.25,
+        bus: Some(Bus::Sfx),
+        gain_db: Some(-8.54),
     };
     assert_eq!(
         log_line("34eb266d", &entry),
         "BATTLE audio play level=34eb266d sound=blade_hit seq=12 cause=strike at_ms=1034 \
-         visual_ms=1010 offset_ms=24 duration_ms=480 pan=-0.25"
+         visual_ms=1010 offset_ms=24 duration_ms=480 pan=-0.25 bus=sfx gain_db=-8.5"
     );
     let ambience = AudioLogEntry {
         verb: AudioVerb::Drop,
@@ -89,12 +91,14 @@ fn a_log_line_says_how_late_a_sound_is_heard_after_its_visual() {
         seq: None,
         cause: "bus_full".to_owned(),
         visual_ms: None,
+        bus: None,
+        gain_db: None,
         ..entry
     };
     assert_eq!(
         log_line("l", &ambience),
         "BATTLE audio drop level=l sound=church_lark seq=none cause=bus_full at_ms=1034 \
-         visual_ms=none offset_ms=none duration_ms=480 pan=-0.25"
+         visual_ms=none offset_ms=none duration_ms=480 pan=-0.25 bus=none gain_db=none"
     );
 }
 

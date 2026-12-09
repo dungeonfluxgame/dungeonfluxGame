@@ -1,9 +1,10 @@
 //! A definitive no-output proof retains the exact failed supplier and raw usage revision.
+use sha2::{Digest, Sha256};
+
 use super::{RuntimeError, RuntimeUsage};
 use crate::cost::UsageEvidence;
 use crate::execution::{DispatchState, DispatchView, ExecutionScope, StageBasis, StageKind};
 use crate::{ImageJob, ImageOwner};
-use sha2::{Digest, Sha256};
 
 /// A proof that a dispatch failed definitively with retained raw usage and no output.
 #[derive(Clone)]

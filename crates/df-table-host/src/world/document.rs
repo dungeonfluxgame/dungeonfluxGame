@@ -34,9 +34,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
+use serde::{Deserialize, Serialize};
+
 use df_content::persona::{PersonaId, PersonaState};
 use df_content::world_bible::{Place, is_valid_id};
-use serde::{Deserialize, Serialize};
 
 use super::inventory::request::OwnerSummary as InventorySummary;
 use super::inventory::{self, Inventory};
@@ -95,7 +96,7 @@ pub(crate) const MAXIMUM_OPERATION_ID_CHARS: usize = 128;
 pub(crate) const MAXIMUM_WORLD_BYTES: u64 = MAXIMUM_CHECKPOINT_BYTES / 2;
 
 /// The stored state of the world: the place and what the party did to it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WorldState {
     #[serde(default)]
@@ -301,7 +302,7 @@ impl WorldDocument {
 }
 
 /// The host truth of one campaign that a checkpoint carries.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct WorldDocument {
     pub(crate) operations: Arc<BTreeMap<String, AppliedOperation>>,
     /// The ids the window forgot (digest, and the place in the order the receipt had).
@@ -376,6 +377,39 @@ impl fmt::Display for WorldRefusal {
 
 impl std::error::Error for WorldRefusal {}
 
+/// A portable snapshot of the campaign's world state, saved beside a paused adventure and restored
+/// atomically when that adventure is continued.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SavedWorld {
+    #[serde(default)]
+    pub(crate) place: WorldState,
+    #[serde(default)]
+    pub(crate) inventories: BTreeMap<String, Inventory>,
+    #[serde(default)]
+    pub(crate) memory: BTreeMap<String, MemoryBook>,
+    #[serde(default)]
+    pub(crate) galleries: BTreeMap<String, GallerySidecar>,
+    #[serde(default)]
+    pub(crate) personas: BTreeMap<String, PersonaState>,
+    #[serde(default)]
+    pub(crate) names: BTreeSet<String>,
+}
+
+impl WorldDocument {
+    /// Captures the world's durable gameplay parts for a saved adventure.
+    pub(crate) fn to_saved(&self) -> SavedWorld {
+        SavedWorld {
+            place: (*self.place).clone(),
+            inventories: (*self.inventories).clone(),
+            memory: (*self.memory).clone(),
+            galleries: (*self.galleries).clone(),
+            personas: (*self.personas).clone(),
+            names: (*self.names).clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Write {
     Inventories {
@@ -413,6 +447,9 @@ enum Write {
         order: Option<u64>,
         result: serde_json::Value,
     },
+    RestoreWorld {
+        put: Box<SavedWorld>,
+    },
 }
 
 /// One change of the world document: writes that apply together or not at all.
@@ -449,8 +486,8 @@ impl WorldDelta {
         })
     }
 
-    /// Names the campaign's gallery pictures (`WorldDocument::gallery_scope`): set once, a repeat of
-    /// the same scope is nothing and another is a conflict.
+    /// Names the campaign's gallery pictures (`WorldDocument::gallery_scope`): set once, a repeat
+    /// of the same scope is nothing and another is a conflict.
     pub(crate) fn gallery_scope(scope: &str) -> Self {
         Self::of(Write::GalleryScope {
             put: scope.to_owned(),
@@ -483,6 +520,13 @@ impl WorldDelta {
     pub(crate) fn name(name: &str) -> Self {
         Self::of(Write::Name {
             name: name.to_owned(),
+        })
+    }
+
+    /// Replaces the world's durable gameplay parts with `saved` when continuing a saved adventure.
+    pub(crate) fn restore_world(saved: SavedWorld) -> Self {
+        Self::of(Write::RestoreWorld {
+            put: Box::new(saved),
         })
     }
 
@@ -638,7 +682,7 @@ impl WorldDocument {
                     .map(|applied| applied.seq)
                     .max()
                     .map_or(Some(0), |seq| seq.checked_add(1))
-                    // The place `u64::MAX` is one the decoder refuses, so the writer never emits it.
+                    // The place `u64::MAX` is refused by the decoder, so the writer never emits it.
                     .filter(|next| *next < u64::MAX)
                 else {
                     return Err(WorldRefusal::Full {
@@ -689,6 +733,17 @@ impl WorldDocument {
                 }
                 Arc::make_mut(&mut self.names).insert(name.clone());
                 self.changed(NAMES);
+            }
+            Write::RestoreWorld { put } => {
+                self.place = Arc::new(put.place.clone());
+                self.inventories = Arc::new(put.inventories.clone());
+                self.memory = Arc::new(put.memory.clone());
+                self.galleries = Arc::new(put.galleries.clone());
+                self.personas = Arc::new(put.personas.clone());
+                self.names = Arc::new(put.names.clone());
+                for segment in [INVENTORY, MEMORY, NAMES, PERSONA, PLACE] {
+                    self.changed(segment);
+                }
             }
         }
         Ok(())

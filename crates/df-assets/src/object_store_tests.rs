@@ -1,6 +1,15 @@
 //! The object-store contract suite (planning/asset-storage-research.md 5), run against every
 //! adapter, plus the key-layout rules. Adapter-specific tamper hooks come from each adapter's test.
 
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+use std::time::Duration;
+
+use sha2::{Digest, Sha256};
+
+use df_types::{AccountId, CampaignId};
+
 use crate::AssetManifest;
 use crate::media_ids::{AssetId, AttemptId, CharacterTemplateId, UploadId, WriteId};
 use crate::object_store::{
@@ -8,12 +17,6 @@ use crate::object_store::{
     ObjectKey, ObjectStore, ObjectStoreError, StorageDomain, VersioningStatus,
 };
 use crate::object_store_fake::{FakeConfig, FakeObjectStore, Fault};
-use df_types::{AccountId, CampaignId};
-use sha2::{Digest, Sha256};
-use std::future::Future;
-use std::pin::pin;
-use std::task::{Context, Poll, Waker};
-use std::time::Duration;
 
 /// Drives a future whose awaits complete without an external reactor (the fake's do).
 pub(crate) fn block_on<F: Future>(future: F) -> F::Output {

@@ -7,17 +7,16 @@
 
 use df_assets::Audience;
 
+use super::types::OperationHandle;
 use crate::journal::{ImageInterestId, ImageJobId, OperationView};
 use crate::output::OutputProfile;
 use crate::request::{
     ExecutionMode, Freshness, ImageOperation, ImageOwner, ImageRequest, PurposedUse,
 };
 
-use super::types::OperationHandle;
-
 /// Which stored fact the caller wants: read the demand, or withdraw it.
 /// Request replay authorizes as `Read` alongside request authorization.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServiceAction {
     /// Observe the demand through a projected safe view.
     Read,
@@ -28,7 +27,7 @@ pub enum ServiceAction {
 }
 
 /// Opaque authorization denial: denials carry no reason and reveal nothing.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AuthDenied;
 
 /// Host-owned admission check over a trusted authenticated session principal.
@@ -106,7 +105,7 @@ pub trait ServiceClock: Send + Sync {
 
 /// Borrowed stored authorization facts built only from decoded snapshots.
 /// It carries no urgency and no raw bytes; the host authorizes the retained demand.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StoredImageAuthorization<'a> {
     /// The handle the stored receipt was read through.
     pub handle: &'a OperationHandle,
@@ -129,7 +128,7 @@ pub struct StoredImageAuthorization<'a> {
 }
 
 /// Why a journal id could not be minted; nothing was written.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServiceIdError {
     /// The id source drew zero bytes; the service refuses rather than hanging.
     InvalidGeneratedId,

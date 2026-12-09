@@ -1,17 +1,19 @@
 //! Immutable resolved execution selection retains the original admission allocation.
 
-use super::{
-    decision_binding, local_inspections,
-    rows::{database_error, snapshot},
-};
+use sha2::{Digest, Sha256};
+use tokio_postgres::{Row, Transaction};
+
 use df_imagery::execution::{CandidateReceipt, DispatchId, ExecutionStageId, StageKind};
 use df_imagery::publication::{
     FinalDecisionRef, FinalOutputSelection, FrozenOutput, PublicationError, recipe_digest,
 };
 use df_imagery::runtime::{PublicationContext, QualifiedPipeline};
 use df_imagery::{ImageJobId, ImageOwner, VersionedSnapshot, owner_scope_bytes};
-use sha2::{Digest, Sha256};
-use tokio_postgres::{Row, Transaction};
+
+use super::{
+    decision_binding, local_inspections,
+    rows::{database_error, snapshot},
+};
 
 pub(super) struct StoredSelection {
     pub allocation_stage: ExecutionStageId,
@@ -65,7 +67,20 @@ pub(super) async fn has_supplier_evidence_in(
     stage: &Row,
 ) -> Result<bool, PublicationError> {
     if read_in(tx, command.owner, &command.job).await?.is_some() {
-        return tx.query_one("SELECT candidate_dispatch_id IS NOT NULL FROM imagery.image_final_selection WHERE job_id=$1 AND owner_scope=$2", &[&command.job.as_bytes().as_slice(),&owner_scope_bytes(command.owner)]).await.map_err(database_error).map(|row|row.get(0));
+        return tx
+            .query_one(
+                concat!(
+                    "SELECT candidate_dispatch_id IS NOT NULL FROM imagery.image_final_selection ",
+                    "WHERE job_id=$1 AND owner_scope=$2",
+                ),
+                &[
+                    &command.job.as_bytes().as_slice(),
+                    &owner_scope_bytes(command.owner),
+                ],
+            )
+            .await
+            .map_err(database_error)
+            .map(|row| row.get(0));
     }
     if !matches!(
         stage.get::<_, String>("stage_kind").as_str(),
@@ -85,7 +100,24 @@ pub(super) async fn has_supplier_evidence_in(
         return Ok(false);
     }
     let usage = stage.get::<_, i32>("usage_revision");
-    tx.query_one("SELECT EXISTS(SELECT 1 FROM imagery.image_dispatch_usage WHERE owner_scope=$1 AND job_id=$2 AND stage_id=$3 AND dispatch_id=$4 AND revision=$5 AND evidence<>'unknown' AND usable AND raw_output IS NOT NULL AND octet_length(raw_output)>0)", &[&owner_scope_bytes(command.owner),&command.job.as_bytes().as_slice(),&command.stage.as_bytes().as_slice(),&command.dispatch.as_bytes().as_slice(),&i64::from(usage)]).await.map_err(database_error).map(|row|row.get(0))
+    tx.query_one(
+        concat!(
+            "SELECT EXISTS(SELECT 1 FROM imagery.image_dispatch_usage WHERE owner_scope=$1 ",
+            "AND job_id=$2 AND stage_id=$3 AND dispatch_id=$4 AND revision=$5 AND ",
+            "evidence<>'unknown' AND usable AND raw_output IS NOT NULL AND ",
+            "octet_length(raw_output)>0)",
+        ),
+        &[
+            &owner_scope_bytes(command.owner),
+            &command.job.as_bytes().as_slice(),
+            &command.stage.as_bytes().as_slice(),
+            &command.dispatch.as_bytes().as_slice(),
+            &i64::from(usage),
+        ],
+    )
+    .await
+    .map_err(database_error)
+    .map(|row| row.get(0))
 }
 
 fn append(bytes: &mut Vec<u8>, value: &[u8]) -> Result<(), PublicationError> {
@@ -140,7 +172,21 @@ async fn check_candidate(
             .await
             .map_err(PublicationError::Execution)?
             .ok_or(PublicationError::BindingConflict)?;
-    let stored=tx.query_one("SELECT j.config_bytes,c.current_dispatch FROM imagery.image_job j JOIN imagery.image_stage_cursor c USING(job_id) WHERE j.job_id=$1 AND j.owner_scope=$2 AND c.stage_id=$3 FOR UPDATE OF c", &[&job.as_bytes().as_slice(),&owner_scope_bytes(owner),&stage.as_bytes().as_slice()]).await.map_err(database_error)?;
+    let stored = tx
+        .query_one(
+            concat!(
+                "SELECT j.config_bytes,c.current_dispatch FROM imagery.image_job j JOIN ",
+                "imagery.image_stage_cursor c USING(job_id) WHERE j.job_id=$1 AND ",
+                "j.owner_scope=$2 AND c.stage_id=$3 FOR UPDATE OF c",
+            ),
+            &[
+                &job.as_bytes().as_slice(),
+                &owner_scope_bytes(owner),
+                &stage.as_bytes().as_slice(),
+            ],
+        )
+        .await
+        .map_err(database_error)?;
     if candidate_binding(&candidate)? != expected
         || candidate.basis.config_digest
             != <[u8; 32]>::from(Sha256::digest(stored.get::<_, Vec<u8>>("config_bytes")))
@@ -332,7 +378,21 @@ async fn check_stored(
     {
         return Err(PublicationError::BindingConflict);
     }
-    let current=tx.query_opt("SELECT s.local_accounting AS stage_local,d.local_accounting,d.finance_attempt,c.current_dispatch FROM imagery.image_execution_stage s JOIN imagery.image_stage_cursor c USING(job_id,stage_id) JOIN imagery.image_dispatch_attempt d ON d.dispatch_id=c.current_dispatch WHERE s.job_id=$1 AND s.stage_id=$2 FOR UPDATE OF s,c,d", &[&job_id.as_bytes().as_slice(),&stage.as_bytes().as_slice()]).await.map_err(database_error)?.ok_or(PublicationError::BindingConflict)?;
+    let current = tx
+        .query_opt(
+            concat!(
+                "SELECT s.local_accounting AS ",
+                "stage_local,d.local_accounting,d.finance_attempt,c.current_dispatch FROM ",
+                "imagery.image_execution_stage s JOIN imagery.image_stage_cursor c ",
+                "USING(job_id,stage_id) JOIN imagery.image_dispatch_attempt d ON ",
+                "d.dispatch_id=c.current_dispatch WHERE s.job_id=$1 AND s.stage_id=$2 FOR UPDATE ",
+                "OF s,c,d",
+            ),
+            &[&job_id.as_bytes().as_slice(), &stage.as_bytes().as_slice()],
+        )
+        .await
+        .map_err(database_error)?
+        .ok_or(PublicationError::BindingConflict)?;
     if !current.get::<_, bool>("stage_local")
         || !current.get::<_, bool>("local_accounting")
         || current
@@ -343,7 +403,23 @@ async fn check_stored(
     {
         return Err(PublicationError::BindingConflict);
     }
-    let allocation=tx.query_opt("SELECT * FROM imagery.image_publication_allocation WHERE job_id=$1 AND owner_scope=$2 AND stage_id=$3 AND asset_id=$4 AND publication_attempt=$5", &[&job_id.as_bytes().as_slice(),&owner_scope_bytes(owner),&row.get::<_,Vec<u8>>("allocation_stage_id"),&row.get::<_,Vec<u8>>("asset_id"),&row.get::<_,Vec<u8>>("publication_attempt")]).await.map_err(database_error)?.ok_or(PublicationError::BindingConflict)?;
+    let allocation = tx
+        .query_opt(
+            concat!(
+                "SELECT * FROM imagery.image_publication_allocation WHERE job_id=$1 AND ",
+                "owner_scope=$2 AND stage_id=$3 AND asset_id=$4 AND publication_attempt=$5",
+            ),
+            &[
+                &job_id.as_bytes().as_slice(),
+                &owner_scope_bytes(owner),
+                &row.get::<_, Vec<u8>>("allocation_stage_id"),
+                &row.get::<_, Vec<u8>>("asset_id"),
+                &row.get::<_, Vec<u8>>("publication_attempt"),
+            ],
+        )
+        .await
+        .map_err(database_error)?
+        .ok_or(PublicationError::BindingConflict)?;
     if allocation.get::<_, Vec<u8>>("original_recipe_bytes") != plan.bytes()
         || allocation.get::<_, i64>("original_recipe_revision") != i64::from(plan.revision())
         || allocation.get::<_, Vec<u8>>("original_recipe_key")
@@ -443,8 +519,42 @@ pub(super) async fn select_in(
         .candidate
         .as_ref()
         .map(|receipt| receipt.scope.dispatch.as_bytes().to_vec());
-    let inserted=tx.execute("INSERT INTO imagery.image_final_selection(job_id,owner_scope,allocation_stage_id,final_stage_id,final_dispatch_id,asset_id,publication_attempt,plan_recipe_digest,resolved_recipe_revision,resolved_recipe_bytes,resolved_recipe_digest,candidate_stage_id,candidate_dispatch_id,candidate_binding,source_binding,selected_at_ms,decision_binding,local_inspection_binding) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) ON CONFLICT(job_id) DO NOTHING",
-        &[&context.job.job.as_bytes().as_slice(),&owner_scope_bytes(&context.job.owner),&selected.allocation_stage.as_bytes().as_slice(),&context.stage.stage.as_bytes().as_slice(),&context.dispatch.as_bytes().as_slice(),&planned.asset.as_slice(),&planned.attempt.as_slice(),&recipe_digest(&plan).as_slice(),&i64::from(selected.resolved_recipe.revision()),&selected.resolved_recipe.bytes(),&recipe_digest(&selected.resolved_recipe).as_slice(),&candidate_stage,&candidate_dispatch,&candidate,&source_binding,&now_ms,&decisions,&local_inspection_binding]).await.map_err(database_error)?;
+    let inserted = tx
+        .execute(
+            concat!(
+                "INSERT INTO ",
+                "imagery.image_final_selection(job_id,owner_scope,allocation_stage_id,",
+                "final_stage_id,final_dispatch_id,asset_id,publication_attempt,",
+                "plan_recipe_digest,resolved_recipe_revision,resolved_recipe_bytes,",
+                "resolved_recipe_digest,candidate_stage_id,candidate_dispatch_id,",
+                "candidate_binding,source_binding,selected_at_ms,decision_binding,",
+                "local_inspection_binding) ",
+                "VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) ON ",
+                "CONFLICT(job_id) DO NOTHING",
+            ),
+            &[
+                &context.job.job.as_bytes().as_slice(),
+                &owner_scope_bytes(&context.job.owner),
+                &selected.allocation_stage.as_bytes().as_slice(),
+                &context.stage.stage.as_bytes().as_slice(),
+                &context.dispatch.as_bytes().as_slice(),
+                &planned.asset.as_slice(),
+                &planned.attempt.as_slice(),
+                &recipe_digest(&plan).as_slice(),
+                &i64::from(selected.resolved_recipe.revision()),
+                &selected.resolved_recipe.bytes(),
+                &recipe_digest(&selected.resolved_recipe).as_slice(),
+                &candidate_stage,
+                &candidate_dispatch,
+                &candidate,
+                &source_binding,
+                &now_ms,
+                &decisions,
+                &local_inspection_binding,
+            ],
+        )
+        .await
+        .map_err(database_error)?;
     let row = tx
         .query_one(
             "SELECT * FROM imagery.image_final_selection WHERE job_id=$1",
@@ -466,7 +576,15 @@ pub(super) async fn select_in(
         return Err(PublicationError::BindingConflict);
     }
     if inserted != 0 {
-        tx.execute("UPDATE imagery.image_job SET revision=revision+1,updated_at_ms=GREATEST(updated_at_ms,$2) WHERE job_id=$1", &[&context.job.job.as_bytes().as_slice(),&now_ms]).await.map_err(database_error)?;
+        tx.execute(
+            concat!(
+                "UPDATE imagery.image_job SET ",
+                "revision=revision+1,updated_at_ms=GREATEST(updated_at_ms,$2) WHERE job_id=$1",
+            ),
+            &[&context.job.job.as_bytes().as_slice(), &now_ms],
+        )
+        .await
+        .map_err(database_error)?;
     }
     Ok(())
 }
@@ -520,7 +638,25 @@ async fn check_context(
     {
         return Err(PublicationError::BindingConflict);
     }
-    let row=tx.query_opt("SELECT s.claim_token AS current_claim,s.claim_generation AS current_generation,s.lease_until_ms,s.local_accounting AS stage_local,d.*,c.current_dispatch FROM imagery.image_execution_stage s JOIN imagery.image_dispatch_attempt d USING(job_id,stage_id) JOIN imagery.image_stage_cursor c USING(job_id,stage_id) WHERE s.job_id=$1 AND s.stage_id=$2 AND d.dispatch_id=$3 FOR UPDATE OF s,d,c", &[&context.job.job.as_bytes().as_slice(),&context.stage.stage.as_bytes().as_slice(),&context.dispatch.as_bytes().as_slice()]).await.map_err(database_error)?.ok_or(PublicationError::NotFound)?;
+    let row = tx
+        .query_opt(
+            concat!(
+                "SELECT s.claim_token AS current_claim,s.claim_generation AS ",
+                "current_generation,s.lease_until_ms,s.local_accounting AS ",
+                "stage_local,d.*,c.current_dispatch FROM imagery.image_execution_stage s JOIN ",
+                "imagery.image_dispatch_attempt d USING(job_id,stage_id) JOIN ",
+                "imagery.image_stage_cursor c USING(job_id,stage_id) WHERE s.job_id=$1 AND ",
+                "s.stage_id=$2 AND d.dispatch_id=$3 FOR UPDATE OF s,d,c",
+            ),
+            &[
+                &context.job.job.as_bytes().as_slice(),
+                &context.stage.stage.as_bytes().as_slice(),
+                &context.dispatch.as_bytes().as_slice(),
+            ],
+        )
+        .await
+        .map_err(database_error)?
+        .ok_or(PublicationError::NotFound)?;
     let generation = i64::try_from(context.stage.claim_generation)
         .map_err(|_| PublicationError::InvalidRecord)?;
     if !row.get::<_, bool>("stage_local")
@@ -553,7 +689,23 @@ async fn check_context(
         .stage
         .planned_publication
         .ok_or(PublicationError::BindingConflict)?;
-    let allocation=tx.query_opt("SELECT * FROM imagery.image_publication_allocation WHERE job_id=$1 AND owner_scope=$2 AND stage_id=$3 AND asset_id=$4 AND publication_attempt=$5", &[&context.job.job.as_bytes().as_slice(),&owner_scope_bytes(&context.job.owner),&selected.allocation_stage.as_bytes().as_slice(),&planned.asset.as_slice(),&planned.attempt.as_slice()]).await.map_err(database_error)?.ok_or(PublicationError::BindingConflict)?;
+    let allocation = tx
+        .query_opt(
+            concat!(
+                "SELECT * FROM imagery.image_publication_allocation WHERE job_id=$1 AND ",
+                "owner_scope=$2 AND stage_id=$3 AND asset_id=$4 AND publication_attempt=$5",
+            ),
+            &[
+                &context.job.job.as_bytes().as_slice(),
+                &owner_scope_bytes(&context.job.owner),
+                &selected.allocation_stage.as_bytes().as_slice(),
+                &planned.asset.as_slice(),
+                &planned.attempt.as_slice(),
+            ],
+        )
+        .await
+        .map_err(database_error)?
+        .ok_or(PublicationError::BindingConflict)?;
     if allocation.get::<_, Vec<u8>>("original_recipe_bytes") != plan.bytes()
         || allocation.get::<_, i64>("original_recipe_revision") != i64::from(plan.revision())
         || allocation.get::<_, Vec<u8>>("original_config_bytes") != context.job.config.bytes()

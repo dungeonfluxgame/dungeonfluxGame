@@ -19,7 +19,7 @@ pub struct AdmittedScheduleDestination<'a> {
     pub destination: EntityId,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScheduleAdvancementLimits {
     pub selection: DueSelectionLimits,
     pub entities: usize,
@@ -29,7 +29,7 @@ pub struct ScheduleAdvancementLimits {
 }
 
 /// An ordered candidate location change; publication follows the session commit.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScheduledLocationChange {
     pub event: RecordId,
     pub entity: EntityId,
@@ -37,14 +37,14 @@ pub struct ScheduledLocationChange {
     pub after: EntityId,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct ScheduleAdvancement<'a> {
     pub due: DueSelection<'a>,
     pub movements: Vec<ScheduledLocationChange>,
     pub accounted_output_bytes: usize,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum ScheduleAdvancementError {
     TimeNotAccepted,
     InvalidLimits,

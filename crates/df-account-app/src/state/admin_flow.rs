@@ -23,10 +23,10 @@ use crate::{
     },
 };
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(
     clippy::large_enum_variant,
-    reason = "the model holds one screen at a time, so boxing the account screen only adds an indirection"
+    reason = "holds one screen at a time; boxing the account screen adds needless indirection"
 )]
 pub enum AdminScreen {
     Summary(Remote<AdminSummary>),
@@ -47,7 +47,7 @@ pub enum AdminScreen {
     Table(TableDetailScreen),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TablesScreen {
     pub list: Remote<TableListView>,
     pub health: Option<TableHealth>,
@@ -55,7 +55,7 @@ pub struct TablesScreen {
     pub refresh_failed: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableActionForm {
     pub action: TableAction,
     pub reason: String,
@@ -63,7 +63,7 @@ pub struct TableActionForm {
     pub submit: Submit,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableDetailScreen {
     pub session_id: String,
     pub detail: Remote<TableDetailView>,
@@ -71,7 +71,7 @@ pub struct TableDetailScreen {
     pub last: Option<AdminActionView>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchScreen {
     pub query: String,
     pub results: Option<Remote<Vec<AdminAccountRow>>>,
@@ -82,7 +82,7 @@ pub struct SearchScreen {
     pub sort: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RefundForm {
     pub lot_id: Option<String>,
     pub amount: String,
@@ -91,7 +91,7 @@ pub struct RefundForm {
     pub submit: Submit,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreditGrantForm {
     pub amount: String,
     pub reason: String,
@@ -100,7 +100,7 @@ pub struct CreditGrantForm {
     pub submit: Submit,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountScreen {
     pub account_id: String,
     pub detail: Remote<AdminAccountDetail>,
@@ -113,7 +113,7 @@ pub struct AccountScreen {
 }
 
 /// A staff action on one account (`planning/admin-controls.md` sections 5 and 8).
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StaffActionKind {
     Suspend,
     /// Ends the suspension the page showed (its operation id).
@@ -141,7 +141,7 @@ impl StaffActionKind {
 }
 
 /// The confirm step: what will happen, the reason and a fresh code.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StaffActionForm {
     pub kind: StaffActionKind,
     pub reason: String,
@@ -182,7 +182,7 @@ impl StaffActionForm {
 }
 
 /// The suspension records page: one lookup by address, and the erasure of the record it found.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordsScreen {
     pub email: String,
     /// The address the last lookup asked for; an erasure acts on this one.
@@ -197,7 +197,7 @@ pub struct RecordsScreen {
 }
 
 /// The audit log: its rows, the one open reverse step and the last result.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditScreen {
     pub rows: Remote<Vec<AuditRow>>,
     pub reverse: Option<ReverseForm>,
@@ -205,7 +205,7 @@ pub struct AuditScreen {
 }
 
 /// The confirm step of a reverse on one audit row (`planning/admin-controls.md` section 13).
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReverseForm {
     pub audit_id: String,
     /// The row's action, which decides what the step says.
@@ -217,14 +217,14 @@ pub struct ReverseForm {
 }
 
 /// A list with at most one open reason form for one of its rows.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RowsScreen<T> {
     pub rows: Remote<Vec<T>>,
     pub action: Option<ReasonAction>,
     pub last: Option<AdminActionView>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActionTarget {
     DisputeEvidence {
         dispute_id: String,
@@ -239,7 +239,7 @@ pub enum ActionTarget {
     },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReasonAction {
     pub target: ActionTarget,
     pub reason: String,

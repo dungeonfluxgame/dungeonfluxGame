@@ -1,15 +1,17 @@
+#[cfg(not(target_arch = "wasm32"))]
+use std::fs::File;
+
+use df_model::checkpoint::AssetReference;
+#[cfg(not(target_arch = "wasm32"))]
+use df_observe::OperationContext;
+use df_types::RevisionLabel;
+
 use crate::{
     AccessFailure, AssetManifest, AssetMetadataStore, AssetReadAuthority, AuthorizedBinding,
     ByteRange, DurableObject, MetadataFailure, Publication, PublicationStatus, PublishedBinding,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::{AuthorizedRange, NativeFileStore, RangeError, open_range};
-use df_model::checkpoint::AssetReference;
-#[cfg(not(target_arch = "wasm32"))]
-use df_observe::OperationContext;
-use df_types::RevisionLabel;
-#[cfg(not(target_arch = "wasm32"))]
-use std::fs::File;
 
 /// Borrowed exact-reference adapter over the existing current read authority.
 /// The caller supplies the expected current basis from that authority; these supplied values

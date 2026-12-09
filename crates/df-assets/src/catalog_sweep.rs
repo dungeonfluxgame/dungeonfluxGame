@@ -4,6 +4,8 @@
 //! supplier-side terminal, `OutputGone`, or an age limit ends it, and only a terminal transition
 //! reports to F.
 
+use std::collections::BTreeMap;
+
 use crate::asset_lifecycle::{AssetState, RejectReason};
 use crate::catalog_ports::{
     CancelOutcome, Dispatcher, FinanceAttempts, MediaValidator, ProviderAttemptState, RefetchAnswer,
@@ -15,7 +17,6 @@ use crate::catalog_store::{
 };
 use crate::media_ids::AttemptId;
 use crate::object_store::{ObjectKey, ObjectStore, ObjectVersion, VersionListing};
-use std::collections::BTreeMap;
 
 /// The most attempts whose re-fetch back-off is remembered; the soonest-due entry is forgotten
 /// first when the bound is reached, which only makes that attempt eligible earlier.
@@ -69,7 +70,7 @@ impl RefetchBackoff {
 }
 
 /// What one sweep pass did; the dev view and metrics read it.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SweepReport {
     pub examined: usize,
     pub advanced: usize,

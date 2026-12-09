@@ -334,12 +334,14 @@ impl<P: Ports> CampaignService<P> {
             Ok(found) => self.session_usable(found.ticket.session).await,
             // An unknown ticket answers like a revoked one: there is nothing to renew and no
             // window to count against, so a random cookie costs the address layer and nothing else.
-            // A ticket presented with the wrong device secret is refused the same way: whoever holds
-            // only the ticket cookie must not be able to spend the real display's renewal window.
+            // A ticket presented with the wrong device secret is refused the same way: whoever
+            // holds only the ticket cookie must not be able to spend the real display's renewal
+            // window.
             Err(failure) if !may_count_renew_attempt(*failure) => return Err(*failure),
             Err(_) => true,
         };
-        // Counted only now that the ticket exists: the window is keyed by a cookie the caller picks.
+        // Counted only now that the ticket exists: the window is keyed by a cookie the caller
+        // picks.
         let window = self.inner.throttles.renew_ticket.attempt(ticket, now);
         self.window_outcome(window, "DISPLAY", "display.renew_saturated")?;
         let result = self

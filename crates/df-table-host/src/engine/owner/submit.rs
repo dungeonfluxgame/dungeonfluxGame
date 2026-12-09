@@ -27,11 +27,12 @@ use df_table::event::TableEvent;
 use df_table::identity::{
     Correlation, MachineId, OperationId, RecoveryEpoch, SeatId, SessionRevision, TableScope,
 };
-use df_table::outcome::DeclineCode;
+use df_table::outcome::{DeclineCode, OutcomeKind};
 use df_table::owner_queue::{AdmitError, NOT_YET_SERVED, OperationStatus, RefusalReport};
 use df_table::ports::ActionId;
 use df_table::private_data::PlayerText;
 
+use super::{Command, Owner, Reply, STATUS_IN_PROGRESS, STATUS_QUEUED, answer};
 use crate::engine::audit::{EngineAudit, SubmitResult};
 use crate::engine::fence::{DeliveryFilter, Recipient};
 use crate::engine::labels::sender_label;
@@ -41,9 +42,6 @@ use crate::engine::report::{
     SubmitReply, TurnReport,
 };
 use crate::engine::request::{InputBody, InputRequest};
-use df_table::outcome::OutcomeKind;
-
-use super::{Command, Owner, Reply, STATUS_IN_PROGRESS, STATUS_QUEUED, answer};
 
 fn status_text(status: OperationStatus) -> String {
     match status {

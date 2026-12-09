@@ -8,19 +8,19 @@ use df_client::{
 };
 use df_types::{ClientBindingId, MemberId, SessionId, SessionRevision};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Role {
     Player,
     Display,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct MemberReference {
     pub(super) session: SessionId,
     pub(super) member: MemberId,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct MemberState {
     pub(super) reference: MemberReference,
     pub(super) role: Role,
@@ -31,7 +31,7 @@ pub(super) struct MemberState {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct FixtureCredential(pub(super) u64);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Refusal {
     RecoveryRequired,
     WrongIdentity,
@@ -46,7 +46,7 @@ pub(super) enum Refusal {
     Consumer(ConnectionViewAcceptance),
 }
 
-#[derive(Default, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Default)]
 pub(super) struct Observations {
     pub(super) last_resume: Option<MemberReference>,
     pub(super) resumes: u32,
@@ -56,13 +56,13 @@ pub(super) struct Observations {
     pub(super) publications: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PermittedPayload {
     Player { own_clue: &'static str },
     Display { public_story: &'static str },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Stamp {
     pub(super) binding_generation: u64,
     pub(super) revision: SessionRevision,
@@ -71,7 +71,7 @@ pub(super) struct Stamp {
     pub(super) full_snapshot: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Snapshot {
     pub(super) member: MemberState,
     pub(super) stamp: Stamp,

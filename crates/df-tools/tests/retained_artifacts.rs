@@ -1,7 +1,7 @@
 //! Bounded ADR 0002 example; eligibility never authorizes deletion.
 use std::time::Duration;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ArtifactClass {
     BuildOrTemporary,
     Source,
@@ -13,14 +13,14 @@ enum ArtifactClass {
     SharedCache,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Boundary {
     ApprovedRegularOutput,
     OutsideApprovedRoots,
     SymlinkOrUnknown,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Owner {
     Terminal(Duration),
     ConfirmedAbandoned(Duration),
@@ -29,21 +29,21 @@ enum Owner {
     Unknown,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum UseClaim {
     None,
     Active,
     Unknown,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Retention {
     Disposable,
     Evidence,
     LatestVerifiedBuild,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Artifact {
     class: ArtifactClass,
     boundary: Boundary,

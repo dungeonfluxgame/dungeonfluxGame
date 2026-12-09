@@ -12,6 +12,7 @@ use df_finance::customer_reads::{
     StatementDirection, StatementFilter, StatementStatus,
 };
 use df_finance::settlement::{PaymentFacts, RefundFact};
+
 use support::world::{World, operation, payer, purchase};
 
 /// The campaign owner's tables as far as the allocation's membership check reads them: the table's
@@ -20,7 +21,8 @@ async fn seed_campaign(world: &World, members: &[u8]) {
     world
         .seed(
             "CREATE SCHEMA campaigns; \
-             CREATE TABLE campaigns.campaign (campaign_id bytea PRIMARY KEY, status text NOT NULL); \
+             CREATE TABLE campaigns.campaign (campaign_id bytea PRIMARY KEY, \
+                 status text NOT NULL); \
              CREATE TABLE campaigns.campaign_member (member_id bytea PRIMARY KEY, \
                  campaign_id bytea NOT NULL, account_id bytea NOT NULL, status text NOT NULL)",
         )
@@ -96,9 +98,12 @@ fn the_statement_shows_money_as_it_really_moved_and_pages_by_cursor() {
         assert_eq!(pot.pace, PinnedPace::Custom);
         assert_eq!(pot.spent_micro_dollars, 0);
         world
-            .seed(
-                "UPDATE finance.price_version SET presets = '{\"story\":{\"hourly_ceiling_micro_dollars\":3000000},\"immersive\":{\"hourly_ceiling_micro_dollars\":20000000},\"cinematic\":{\"hourly_ceiling_micro_dollars\":30000000}}'",
-            )
+            .seed(concat!(
+                "UPDATE finance.price_version SET presets = '",
+                r#"{"story":{"hourly_ceiling_micro_dollars":3000000},"#,
+                r#""immersive":{"hourly_ceiling_micro_dollars":20000000},"#,
+                r#""cinematic":{"hourly_ceiling_micro_dollars":30000000}}'"#,
+            ))
             .await;
         let pinned = service
             .session_pots(&[world.session], payer(2))

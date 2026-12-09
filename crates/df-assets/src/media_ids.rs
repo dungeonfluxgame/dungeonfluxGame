@@ -5,7 +5,7 @@
 use std::fmt;
 
 /// Why bytes or text were refused as an identity.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaIdError {
     InvalidLength { actual: usize },
     Zero,
@@ -15,7 +15,7 @@ pub enum MediaIdError {
 macro_rules! media_id {
     ($(#[$doc:meta])* $name:ident) => {
         $(#[$doc])*
-        #[derive(Clone, Copy, Eq, Hash, Ord, PartialEq, PartialOrd)]
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub struct $name([u8; 16]);
 
         impl $name {
@@ -52,7 +52,8 @@ media_id!(
     AssetId
 );
 media_id!(
-    /// One admission of work for an asset; the same value in F's `ProviderAttempt` and the hub (D22).
+    /// One admission of work for an asset; the same value in F's `ProviderAttempt` and the hub
+    /// (D22).
     AttemptId
 );
 media_id!(

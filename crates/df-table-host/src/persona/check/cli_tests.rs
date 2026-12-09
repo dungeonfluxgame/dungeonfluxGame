@@ -3,8 +3,9 @@
 
 use std::path::PathBuf;
 
-use df_rules::roll::{Ability, Skill};
 use serde_json::json;
+
+use df_rules::roll::{Ability, Skill};
 
 use super::cli::{CheckCommand, parse_check};
 use super::fixtures::{athletics_answer, with};

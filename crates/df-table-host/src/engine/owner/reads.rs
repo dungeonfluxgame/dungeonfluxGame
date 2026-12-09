@@ -13,6 +13,7 @@ use df_table::owner_queue::Lane;
 use df_table::pipeline::PipelineTable;
 use df_table::ports::{Broker, Clock, PurposeName, Readiness};
 
+use super::Owner;
 use crate::broker::purpose::QueueClass;
 use crate::broker::report::LedgerReport;
 use crate::engine::audit::{DumpOf, EngineAudit};
@@ -35,8 +36,6 @@ use crate::engine::request::{AudienceSpec, ChaosRequest, ClockControl, CommitFau
 use crate::engine::setup::WIRED_PORTS;
 use crate::engine::turn::{TurnContext, machine_state, viable_actions};
 use crate::engine::verb_set::{not_built, verb_lines};
-
-use super::Owner;
 
 fn not_available(control: DevControl) -> EngineError {
     EngineError::NotAvailable { control }

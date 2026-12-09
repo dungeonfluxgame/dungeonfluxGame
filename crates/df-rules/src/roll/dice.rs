@@ -6,10 +6,12 @@
 //! Source gap: the SRD has no dice-notation or percentile-dice section. `NdS` is read as the SRD
 //! writes it in rules text (page 16, "roll 2d4"), and a percentile roll as two d10 (tens and ones)
 //! follows the brief, with "00" meaning 100 as the last row of the page 27 Trinkets table shows.
-use crate::listed::listed_enum;
-use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
+
+use serde::{Deserialize, Serialize};
+
+use crate::listed::listed_enum;
 
 /// The most dice one expression may roll. A sanity bound for a typed request, not a rule.
 pub const MAXIMUM_DICE_PER_EXPRESSION: u8 = 100;
@@ -19,7 +21,7 @@ pub const MAXIMUM_FLAT_MODIFIER: i16 = 1000;
 listed_enum! {
     keyed
     /// A die size. `D100` is percentile: two d10 (tens, then ones).
-    #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum DieSize {
         D4,
@@ -74,7 +76,7 @@ impl DieSize {
 listed_enum! {
     keyed
     /// What a die is rolled for.
-    #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum DieRole {
         Test,
@@ -102,7 +104,7 @@ impl DieRole {
 listed_enum! {
     keyed
     /// Which digit of a percentile pair a d10 is. A d10 face of 10 is the digit 0.
-    #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum DiePlace {
         Whole,
@@ -123,7 +125,7 @@ impl DiePlace {
 
 /// One die as rolled: its sides, the face the server drew and what it was for. `kept` is false for
 /// the die an Advantage or Disadvantage roll set aside.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RolledDie {
     pub sides: u16,
     pub face: u16,
@@ -164,7 +166,7 @@ pub(crate) const fn percentile_value(tens: RolledDie, ones: RolledDie) -> u16 {
 }
 
 /// `NdS+M`: `count` dice of `die` and a flat modifier.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DiceExpression {
     pub count: u8,
@@ -173,7 +175,7 @@ pub struct DiceExpression {
 }
 
 /// Why a text is not a dice expression.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiceExpressionError {
     /// The text is not `[N]dS`, optionally followed by `+M` or `-M`.
     InvalidSyntax,

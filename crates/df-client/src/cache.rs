@@ -1,18 +1,20 @@
-use df_assets::AssetManifest;
-use df_types::{ClientBindingId, RevisionLabel, RunId, SessionId, SessionRevision};
-use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 
+use sha2::{Digest, Sha256};
+
+use df_assets::AssetManifest;
+use df_types::{ClientBindingId, RevisionLabel, RunId, SessionId, SessionRevision};
+
 /// One already audience-safe immutable server reference. The label and digest grant no access.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CacheKey {
     pub version: RevisionLabel,
     pub bytes: AssetManifest,
 }
 
 /// A mounted authenticated scope. Scope changes require disposing this cache.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CacheScope {
     pub session: SessionId,
     pub run: RunId,
@@ -20,7 +22,7 @@ pub struct CacheScope {
 }
 
 /// Finite caller-selected bounds, not measured device capacity promises.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CacheLimits {
     pub max_assets: usize,
     pub max_pending: usize,
@@ -28,7 +30,7 @@ pub struct CacheLimits {
     pub max_bytes: usize,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CacheError {
     InvalidLimits,
     Closed,
@@ -50,7 +52,7 @@ pub enum CacheError {
 /// Identity of one owned fetch. Pointer identity cannot repeat while a late token exists,
 /// including after release, revision replacement, teardown, or reconstruction of the cache.
 /// The browser request owner must cancel transport work on release/update/disposal.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct FetchToken {
     identity: Rc<()>,
     scope: CacheScope,
@@ -66,7 +68,7 @@ impl FetchToken {
 /// Revocable consumer reference to cache-owned verified bytes. This handle owns no bytes;
 /// every decode completion/resource use must recheck `AssetCache::lease_bytes`. Clones share
 /// one lease slot. Dropping the final handle frees admission capacity on the next acquire.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct CacheLease {
     identity: Rc<()>,
     key: CacheKey,

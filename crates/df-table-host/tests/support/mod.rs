@@ -5,8 +5,9 @@ pub mod wasm;
 
 use std::path::{Path, PathBuf};
 
-use df_playground::kit::roll_card::DieArt;
 use sha2::{Digest, Sha256};
+
+use df_playground::kit::roll_card::DieArt;
 
 /// The fixture the lobby shows behind itself (`seat::lobby::LOBBY_FIXTURE`), the only one a phone
 /// needs before the game starts.

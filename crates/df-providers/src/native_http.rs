@@ -62,7 +62,7 @@ pub(crate) fn is_literal_localhost(address: SocketAddr) -> bool {
 }
 
 /// Explicit positive transport bounds, each at most its `MAXIMUM_*` ceiling above.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NativeHttpLimits {
     pub connect_timeout: Duration,
     pub read_timeout: Duration,
@@ -78,7 +78,7 @@ pub struct NativeHttpLimits {
 /// the chunk bound take the defaults every adapter used unless a call names its own, so no module
 /// restates the seven numbers of [`NativeHttpLimits`]. [`NativeHttpLimits`] stays the validated
 /// form the transport checks; this only builds it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProviderLimits {
     total: Duration,
     request_bytes: usize,
@@ -157,7 +157,7 @@ impl From<ProviderLimits> for NativeHttpLimits {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NativeHttpCause {
     InvalidLimits,
     InvalidConfiguration,
@@ -301,12 +301,12 @@ impl std::error::Error for NativeHttpError {}
 
 /// Exact bounded Retry-After field values exposed by the HTTP response parser.
 /// This observation alone never grants billing or resend authority.
-#[derive(Clone, Default, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq, Default)]
 pub struct NativeRetryAfter {
     raw_values: Vec<Vec<u8>>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NativeRetryAfterValue {
     Absent,
     Invalid,
@@ -688,7 +688,7 @@ pub(crate) fn hardened_client_builder(
 }
 
 /// How far a provider request got toward the supplier, as audit lines say (`send_state=`).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SendState {
     /// Refused or stopped before the request left this process.
     #[default]

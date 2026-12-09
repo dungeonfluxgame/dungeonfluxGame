@@ -1,13 +1,15 @@
 //! Typed claims for the one-object upload capability.
 
+use sha2::{Digest, Sha256};
+
+use df_types::{AccountId, CampaignId};
+
 use crate::media_ids::{AssetId, AttemptId, UploadId};
 use crate::object_store::ObjectKey;
-use df_types::{AccountId, CampaignId};
-use sha2::{Digest, Sha256};
 
 pub const MAX_UPLOAD_TICKET_LIFETIME_MS: i64 = 5 * 60 * 1000;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UploadPurpose {
     Portrait,
     CharacterJson,
@@ -22,7 +24,7 @@ impl UploadPurpose {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UploadTicket {
     pub upload: UploadId,
     pub asset: AssetId,
@@ -38,7 +40,7 @@ pub struct UploadTicket {
     pub expires_at_ms: i64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UploadTicketRejection {
     WrongAccount,
     WrongCampaign,
@@ -51,7 +53,7 @@ pub enum UploadTicketRejection {
 }
 
 /// The durable result of trying to consume an upload ticket.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UploadTicketClaim {
     Claimed,
     Refused(UploadTicketRejection),
@@ -92,7 +94,8 @@ pub fn validate_upload_ticket(
     Ok(())
 }
 
-/// Checks authenticated identity, purpose, quarantine key and the ticket lifetime before a body is read.
+/// Checks authenticated identity, purpose, quarantine key and the ticket lifetime before a body is
+/// read.
 pub fn validate_upload_ticket_binding(
     ticket: &UploadTicket,
     account: AccountId,

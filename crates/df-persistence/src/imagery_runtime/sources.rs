@@ -1,11 +1,13 @@
 //! Immutable consumed catalog winners, retained independently of supplier usage.
 
-use super::usage::{invalid, storage};
+use serde_json::{Value, json};
+use tokio_postgres::Transaction;
+
 use df_imagery::execution::ExecutionScope;
 use df_imagery::owner_scope_bytes;
 use df_imagery::runtime::{RuntimeError, SourceReceipt};
-use serde_json::{Value, json};
-use tokio_postgres::Transaction;
+
+use super::usage::{invalid, storage};
 
 fn encoded(receipts: &[SourceReceipt]) -> String {
     Value::Array(
@@ -108,10 +110,21 @@ pub async fn read_sources_in(
     tx: &Transaction<'_>,
     scope: &ExecutionScope,
 ) -> Result<Option<Vec<SourceReceipt>>, RuntimeError> {
-    let row = tx.query_opt("SELECT receipts::text FROM imagery.image_dispatch_sources WHERE dispatch_id=$1 AND owner_scope=$2 AND job_id=$3 AND stage_id=$4", &[
-        &scope.dispatch.as_bytes().as_slice(), &owner_scope_bytes(&scope.owner),
-        &scope.job.as_bytes().as_slice(), &scope.stage.as_bytes().as_slice(),
-    ]).await.map_err(storage)?;
+    let row = tx
+        .query_opt(
+            concat!(
+                "SELECT receipts::text FROM imagery.image_dispatch_sources ",
+                "WHERE dispatch_id=$1 AND owner_scope=$2 AND job_id=$3 AND stage_id=$4",
+            ),
+            &[
+                &scope.dispatch.as_bytes().as_slice(),
+                &owner_scope_bytes(&scope.owner),
+                &scope.job.as_bytes().as_slice(),
+                &scope.stage.as_bytes().as_slice(),
+            ],
+        )
+        .await
+        .map_err(storage)?;
     let Some(row) = row else { return Ok(None) };
     decode(tx, scope, &row.get::<_, String>(0)).await.map(Some)
 }
@@ -135,10 +148,23 @@ pub async fn record_sources_in(
             Err(RuntimeError::InvalidRecord)
         };
     }
-    let row = tx.query_opt("SELECT dispatch_state FROM imagery.image_dispatch_attempt d JOIN imagery.image_job j ON j.job_id=d.job_id WHERE d.dispatch_id=$1 AND j.owner_scope=$2 AND d.job_id=$3 AND d.stage_id=$4", &[
-        &scope.dispatch.as_bytes().as_slice(), &owner_scope_bytes(&scope.owner),
-        &scope.job.as_bytes().as_slice(), &scope.stage.as_bytes().as_slice(),
-    ]).await.map_err(storage)?.ok_or(RuntimeError::InvalidRecord)?;
+    let row = tx
+        .query_opt(
+            concat!(
+                "SELECT dispatch_state FROM imagery.image_dispatch_attempt d ",
+                "JOIN imagery.image_job j ON j.job_id=d.job_id ",
+                "WHERE d.dispatch_id=$1 AND j.owner_scope=$2 AND d.job_id=$3 AND d.stage_id=$4",
+            ),
+            &[
+                &scope.dispatch.as_bytes().as_slice(),
+                &owner_scope_bytes(&scope.owner),
+                &scope.job.as_bytes().as_slice(),
+                &scope.stage.as_bytes().as_slice(),
+            ],
+        )
+        .await
+        .map_err(storage)?
+        .ok_or(RuntimeError::InvalidRecord)?;
     if row.get::<_, String>(0) != "prepared" {
         return Err(RuntimeError::InvalidRecord);
     }
@@ -147,10 +173,23 @@ pub async fn record_sources_in(
         return Err(RuntimeError::InvalidRecord);
     }
     let digest = df_imagery::runtime::source_receipts_digest(receipts)?;
-    tx.execute("INSERT INTO imagery.image_dispatch_sources(dispatch_id,owner_scope,job_id,stage_id,receipts,source_digest) VALUES($1,$2,$3,$4,$5::text::jsonb,$6)", &[
-        &scope.dispatch.as_bytes().as_slice(), &owner_scope_bytes(&scope.owner),
-        &scope.job.as_bytes().as_slice(), &scope.stage.as_bytes().as_slice(), &text, &digest.as_slice(),
-    ]).await.map_err(storage)?;
+    tx.execute(
+        concat!(
+            "INSERT INTO imagery.image_dispatch_sources(",
+            "dispatch_id,owner_scope,job_id,stage_id,receipts,source_digest) ",
+            "VALUES($1,$2,$3,$4,$5::text::jsonb,$6)",
+        ),
+        &[
+            &scope.dispatch.as_bytes().as_slice(),
+            &owner_scope_bytes(&scope.owner),
+            &scope.job.as_bytes().as_slice(),
+            &scope.stage.as_bytes().as_slice(),
+            &text,
+            &digest.as_slice(),
+        ],
+    )
+    .await
+    .map_err(storage)?;
     Ok(())
 }
 
@@ -159,8 +198,25 @@ pub async fn sources_digest_in(
     tx: &Transaction<'_>,
     scope: &ExecutionScope,
 ) -> Result<Option<[u8; 32]>, RuntimeError> {
-    tx.query_opt("SELECT source_digest FROM imagery.image_dispatch_sources WHERE dispatch_id=$1 AND owner_scope=$2 AND job_id=$3 AND stage_id=$4",
-        &[&scope.dispatch.as_bytes().as_slice(),&owner_scope_bytes(&scope.owner),&scope.job.as_bytes().as_slice(),&scope.stage.as_bytes().as_slice()])
-        .await.map_err(storage)?.map(|row|row.get::<_,Vec<u8>>(0).as_slice().try_into()
-            .map_err(|_|RuntimeError::InvalidRecord)).transpose()
+    tx.query_opt(
+        concat!(
+            "SELECT source_digest FROM imagery.image_dispatch_sources ",
+            "WHERE dispatch_id=$1 AND owner_scope=$2 AND job_id=$3 AND stage_id=$4",
+        ),
+        &[
+            &scope.dispatch.as_bytes().as_slice(),
+            &owner_scope_bytes(&scope.owner),
+            &scope.job.as_bytes().as_slice(),
+            &scope.stage.as_bytes().as_slice(),
+        ],
+    )
+    .await
+    .map_err(storage)?
+    .map(|row| {
+        row.get::<_, Vec<u8>>(0)
+            .as_slice()
+            .try_into()
+            .map_err(|_| RuntimeError::InvalidRecord)
+    })
+    .transpose()
 }

@@ -303,8 +303,9 @@ async fn a_book_no_owner_has_taken_refuses_every_change_and_never_answers_ok() {
 
 #[tokio::test]
 async fn a_change_made_for_a_seat_that_is_held_revoked_or_paused_before_the_commit_is_withheld() {
-    use super::fence::{FenceUpdate, HoldKey};
     use df_table::identity::SeatId;
+
+    use super::fence::{FenceUpdate, HoldKey};
     let rig = rig();
     let book = rig.handle.world().clone();
     let seat = SeatId::new(1);

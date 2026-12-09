@@ -5,7 +5,7 @@ use crate::secrets::{RandomUnavailable, hex, random_identity};
 
 macro_rules! local_identity {
     ($name:ident) => {
-        #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub struct $name([u8; 16]);
 
         impl $name {

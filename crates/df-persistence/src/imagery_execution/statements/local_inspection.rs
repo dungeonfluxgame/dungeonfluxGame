@@ -1,13 +1,16 @@
 //! Exact no-dispatch local Unjudged evidence; protected policy decoding precedes this transaction.
-use super::common::{
-    bump_job_revision, bytes32, invalid, locked_claim, locked_job, map_db, require_read_committed,
-};
+
+use tokio_postgres::{Row, Transaction};
+
 use df_imagery::execution::{
     ExecutionError, ExecutionScope, ExecutionStageId, LocalInspectionCheckpoint,
     LocalInspectionCommand, LocalInspectionReason, StageKind, StageScope,
 };
 use df_imagery::{ImageJobId, ImageOwner, owner_scope_bytes};
-use tokio_postgres::{Row, Transaction};
+
+use super::common::{
+    bump_job_revision, bytes32, invalid, locked_claim, locked_job, map_db, require_read_committed,
+};
 
 fn parse(
     row: &Row,
@@ -52,8 +55,20 @@ async fn read_row(
     job: &ImageJobId,
     stage: &ExecutionStageId,
 ) -> Result<Option<Row>, ExecutionError> {
-    tx.query_opt("SELECT l.*,'inspection'::text AS stage_kind FROM imagery.image_local_inspection l WHERE owner_scope=$1 AND job_id=$2 AND stage_id=$3",
-        &[&owner_scope_bytes(owner),&job.as_bytes().as_slice(),&stage.as_bytes().as_slice()]).await.map_err(map_db)
+    tx.query_opt(
+        concat!(
+            "SELECT l.*,'inspection'::text AS stage_kind FROM ",
+            "imagery.image_local_inspection l WHERE owner_scope=$1 AND ",
+            "job_id=$2 AND stage_id=$3",
+        ),
+        &[
+            &owner_scope_bytes(owner),
+            &job.as_bytes().as_slice(),
+            &stage.as_bytes().as_slice(),
+        ],
+    )
+    .await
+    .map_err(map_db)
 }
 pub(crate) async fn read_local_inspection_in(
     tx: &Transaction<'_>,
@@ -74,8 +89,16 @@ async fn check_job_proof(
 ) -> Result<(), ExecutionError> {
     let scope = &command.claim().scope;
     locked_job(tx, &scope.owner, &scope.job).await?;
-    let row=tx.query_one("SELECT intent_revision,intent_digest,config_revision,config_digest FROM imagery.image_job WHERE job_id=$1",
-        &[&scope.job.as_bytes().as_slice()]).await.map_err(map_db)?;
+    let row = tx
+        .query_one(
+            concat!(
+                "SELECT intent_revision,intent_digest,config_revision,",
+                "config_digest FROM imagery.image_job WHERE job_id=$1",
+            ),
+            &[&scope.job.as_bytes().as_slice()],
+        )
+        .await
+        .map_err(map_db)?;
     if row.get::<_, i64>("intent_revision") != i64::from(command.intent_snapshot_revision())
         || row.get::<_, Vec<u8>>("intent_digest") != command.intent_digest().as_slice()
         || row.get::<_, i64>("config_revision") != i64::from(command.config_snapshot_revision())
@@ -199,17 +222,43 @@ async fn insert_checkpoint(
     let s = &checkpoint.scope;
     let b = &checkpoint.basis;
     let c = &checkpoint.candidate_scope;
-    tx.execute("INSERT INTO imagery.image_local_inspection(job_id,stage_id,owner_scope,input_revision,input_digest,config_revision,config_digest, \
-        parent_dispatch,candidate_stage_id,candidate_dispatch_id,candidate_observation_version,candidate_usage_revision,source_digest,reason, \
-        observed_at_ms,schema_revision,validator_revision,claim_token,claim_generation,intent_snapshot_revision,intent_digest,config_snapshot_revision) \
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,1,1,$16,$17,$18,$19,$20)",
-        &[&s.job.as_bytes().as_slice(),&s.stage.as_bytes().as_slice(),&owner_scope_bytes(&s.owner),&i64::from(b.input_revision),
-        &b.input_digest.as_slice(),&invalid(i64::try_from(b.config_revision))?,&b.config_digest.as_slice(),&c.dispatch.as_bytes().as_slice(),
-        &c.stage.as_bytes().as_slice(),&c.dispatch.as_bytes().as_slice(),&i64::from(checkpoint.candidate_observation_version),
-        &invalid(i32::try_from(checkpoint.candidate_usage_revision))?,&checkpoint.source_digest.as_slice(),&checkpoint.reason.key(),
-        &checkpoint.observed_at_ms,&command.claim().token.as_bytes().as_slice(),&invalid(i64::try_from(command.claim().generation))?,
-        &i64::from(command.intent_snapshot_revision()),&command.intent_digest().as_slice(),&i64::from(command.config_snapshot_revision())])
-        .await.map_err(map_db)?;
+    tx.execute(
+        concat!(
+            "INSERT INTO imagery.image_local_inspection(job_id,stage_id,",
+            "owner_scope,input_revision,input_digest,config_revision,",
+            "config_digest, parent_dispatch,candidate_stage_id,",
+            "candidate_dispatch_id,candidate_observation_version,",
+            "candidate_usage_revision,source_digest,reason, observed_at_ms,",
+            "schema_revision,validator_revision,claim_token,claim_generation,",
+            "intent_snapshot_revision,intent_digest,config_snapshot_revision) ",
+            "VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,1,1,$16,",
+            "$17,$18,$19,$20)",
+        ),
+        &[
+            &s.job.as_bytes().as_slice(),
+            &s.stage.as_bytes().as_slice(),
+            &owner_scope_bytes(&s.owner),
+            &i64::from(b.input_revision),
+            &b.input_digest.as_slice(),
+            &invalid(i64::try_from(b.config_revision))?,
+            &b.config_digest.as_slice(),
+            &c.dispatch.as_bytes().as_slice(),
+            &c.stage.as_bytes().as_slice(),
+            &c.dispatch.as_bytes().as_slice(),
+            &i64::from(checkpoint.candidate_observation_version),
+            &invalid(i32::try_from(checkpoint.candidate_usage_revision))?,
+            &checkpoint.source_digest.as_slice(),
+            &checkpoint.reason.key(),
+            &checkpoint.observed_at_ms,
+            &command.claim().token.as_bytes().as_slice(),
+            &invalid(i64::try_from(command.claim().generation))?,
+            &i64::from(command.intent_snapshot_revision()),
+            &command.intent_digest().as_slice(),
+            &i64::from(command.config_snapshot_revision()),
+        ],
+    )
+    .await
+    .map_err(map_db)?;
     Ok(())
 }
 async fn release_stage(
@@ -218,10 +267,34 @@ async fn release_stage(
     capacity_scope: &str,
 ) -> Result<(), ExecutionError> {
     let s = &command.claim().scope;
-    if tx.execute("UPDATE imagery.image_execution_capacity SET in_flight=in_flight-1,updated_at_ms=$2 WHERE capacity_scope=$1 AND in_flight>0",
-        &[&capacity_scope,&command.observed_at_ms()]).await.map_err(map_db)?!=1 {return Err(ExecutionError::InvalidRecord)}
-    tx.execute("UPDATE imagery.image_execution_stage SET stage_state='released',capacity_reserved=false,lease_until_ms=0, \
-        claim_generation=claim_generation+1,updated_at_ms=$3 WHERE job_id=$1 AND stage_id=$2",
-        &[&s.job.as_bytes().as_slice(),&s.stage.as_bytes().as_slice(),&command.observed_at_ms()]).await.map_err(map_db)?;
+    if tx
+        .execute(
+            concat!(
+                "UPDATE imagery.image_execution_capacity SET in_flight=in_flight-1,",
+                "updated_at_ms=$2 WHERE capacity_scope=$1 AND in_flight>0",
+            ),
+            &[&capacity_scope, &command.observed_at_ms()],
+        )
+        .await
+        .map_err(map_db)?
+        != 1
+    {
+        return Err(ExecutionError::InvalidRecord);
+    }
+    tx.execute(
+        concat!(
+            "UPDATE imagery.image_execution_stage SET stage_state='released',",
+            "capacity_reserved=false,lease_until_ms=0, ",
+            "claim_generation=claim_generation+1,updated_at_ms=$3 WHERE ",
+            "job_id=$1 AND stage_id=$2",
+        ),
+        &[
+            &s.job.as_bytes().as_slice(),
+            &s.stage.as_bytes().as_slice(),
+            &command.observed_at_ms(),
+        ],
+    )
+    .await
+    .map_err(map_db)?;
     Ok(())
 }

@@ -1,9 +1,10 @@
 //! ID-token validation: RS256 signature against Google's published key, then the OIDC claims.
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use df_customer::{EmailAddress, OAuthExchange, OAuthFailure, OAuthIdentity};
 use serde::Deserialize;
 use subtle::ConstantTimeEq;
+
+use df_customer::{EmailAddress, OAuthExchange, OAuthFailure, OAuthIdentity};
 
 use crate::keys::SigningKey;
 

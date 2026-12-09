@@ -80,10 +80,12 @@ fn a_custom_pivot_sets_the_transform_origin_in_percent() {
 
 #[test]
 fn a_pivot_past_the_figure_is_reported_in_a_fixture_and_not_drawn_clamped() {
-    let text = fixture_with_element(
-        r#"{"id":"d","kind":"door","label":"D","x":1,"y":1,"color":null,"shape":"rect","width_units":2,"height_units":2,"rotation_degrees":0,
-  "pivot":{"x_percent":255,"y_percent":0}}"#,
-    );
+    let text = fixture_with_element(concat!(
+        r#"{"id":"d","kind":"door","label":"D","x":1,"y":1,"color":null,"#,
+        r#""shape":"rect","width_units":2,"height_units":2,"rotation_degrees":0,"#,
+        "\n  ",
+        r#""pivot":{"x_percent":255,"y_percent":0}}"#,
+    ));
     let error = Fixture::parse(&text).expect_err("refused");
     assert!(
         error.message.contains("tv.elements[0].pivot.x_percent")
@@ -134,10 +136,12 @@ fn the_transform_is_numbers_and_fixed_words_only_and_no_text_of_the_element_reac
 fn a_first_turn_is_the_rotation_and_a_rotation_past_a_full_turn_is_reported_in_a_fixture() {
     assert_eq!(first_turn(&turned(0)), 0);
     assert_eq!(first_turn(&turned(359)), 359);
-    let text = fixture_with_element(
-        r#"{"id":"d","kind":"door","label":"D","x":1,"y":1,"color":null,"shape":"rect","width_units":2,"height_units":2,
-  "rotation_degrees":400,"pivot":{"x_percent":50,"y_percent":50}}"#,
-    );
+    let text = fixture_with_element(concat!(
+        r#"{"id":"d","kind":"door","label":"D","x":1,"y":1,"color":null,"#,
+        r#""shape":"rect","width_units":2,"height_units":2,"#,
+        "\n  ",
+        r#""rotation_degrees":400,"pivot":{"x_percent":50,"y_percent":50}}"#,
+    ));
     let error = Fixture::parse(&text).expect_err("refused");
     assert!(
         error.message.contains("tv.elements[0].rotation_degrees")
@@ -200,9 +204,10 @@ fn the_label_turns_back_by_the_figures_turn_so_its_text_stays_upright() {
 }
 
 fn fixture_with_element(element: &str) -> String {
-    format!(
-        "{{\n  \"name\": \"F\",\n  \"tv\": {{\"place\": \"P\", \"status\": {{\"kind\": \"ok\"}}, \"elements\": [\n{element}\n  ]}},\n  \"phone\": {{\"hero\": \"H\", \"status\": {{\"kind\": \"ok\"}}}}\n}}"
-    )
+    format!("{{\n  \"name\": \"F\",\n  \
+                        \"tv\": {{\"place\": \"P\", \"status\": {{\"kind\": \"ok\"}}, \"elements\": [\n\
+                        {element}\n  ]}},\n  \
+                        \"phone\": {{\"hero\": \"H\", \"status\": {{\"kind\": \"ok\"}}}}\n}}")
 }
 
 #[test]
@@ -313,9 +318,11 @@ fn a_figure_look_matches_only_the_element_it_was_made_from() {
 
 #[test]
 fn the_page_reads_what_the_host_serves_with_and_without_rotation_and_pivot() {
-    let full = r##"{"id":"d","kind":"door","label":"Door","x":10.5,"y":20.0,"color":"#aabbcc","shape":"rect",
-        "width_units":4.0,"height_units":8.0,"fields":{"portrait":"a.png"},
-        "rotation_degrees":90,"pivot":{"x_percent":0,"y_percent":50}}"##;
+    let full = concat!(
+        r##"{"id":"d","kind":"door","label":"Door","x":10.5,"y":20.0,"color":"#aabbcc","##,
+        r##","shape":"rect","width_units":4.0,"height_units":8.0,"fields":{"portrait":"a.png"},"##,
+        r##""rotation_degrees":90,"pivot":{"x_percent":0,"y_percent":50}}"##,
+    );
     let element: ElementView = serde_json::from_str(full).expect("reads");
     assert_eq!(element.rotation_degrees, 90);
     assert_eq!(

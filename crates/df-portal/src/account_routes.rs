@@ -8,13 +8,14 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
+use serde::Deserialize;
+
 use df_customer::{
     AccountStore, Authenticated, CloseResult, DisplayNameRefusal, EmailChangeResult, EmailSender,
     EventKind, ExportResult, PasswordChangeResult, ProfileResult, Reauthentication, ResendOutcome,
     RevokeScope,
 };
 use df_types::{OperationId, WebSessionId};
-use serde::Deserialize;
 
 use crate::{
     PortalState,
@@ -207,9 +208,10 @@ fn profile_page(
                     kind: InputKind::Text,
                     autocomplete: "nickname",
                     value,
-                    hint: Some(
-                        "Shown on your account pages. Up to 60 characters; leave empty to remove it."
-                    ),
+                    hint: Some(concat!(
+                        "Shown on your account pages. Up to 60 characters; ",
+                        "leave empty to remove it.",
+                    )),
                     required: false,
                 },
                 errors

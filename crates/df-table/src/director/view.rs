@@ -162,8 +162,8 @@ pub fn zoom_ceiling_percent(plate_width_px: Option<u32>, stage_width_px: u32) ->
     u16::try_from(bearable.clamp(floor, ceiling)).unwrap_or(MAXIMUM_ZOOM_PERCENT)
 }
 
-/// The zoom that is drawn when `requested` is asked for under `ceiling`, and the ceiling itself when
-/// the request was cut, so it is logged and never cut silently (`CAMERA clamped requested=400
+/// The zoom that is drawn when `requested` is asked for under `ceiling`, and the ceiling itself
+/// when the request was cut, so it is logged and never cut silently (`CAMERA clamped requested=400
 /// allowed=210`).
 pub fn clamped_zoom(requested: u16, ceiling: u16) -> (u16, Option<u16>) {
     if requested > ceiling {

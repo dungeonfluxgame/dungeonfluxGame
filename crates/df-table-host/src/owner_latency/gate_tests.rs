@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use df_table::outcome::OutcomeKind;
 
+use super::real::{start_over, tap};
 use crate::engine::commit::{
     Checkpoint, CommitOutcome, CommitStore, ENGINE_SEGMENT, FileCommitStore, Head, OpenOutcome,
     Opened, Parent, PinOutcome, RealFs, RestoreError, SweepOutcome,
@@ -20,8 +21,6 @@ use crate::engine::commit::{
 use crate::engine::committer::OpenedStore;
 use crate::engine::handle::Stopped;
 use crate::engine::report::CommitDisposition;
-
-use super::real::{start_over, tap};
 
 /// The seats of the gate, all joining at once.
 const SEATS: u64 = 18;
@@ -160,7 +159,8 @@ async fn eighteen_joins_at_once_commit_within_the_budget_and_each_first_appears_
         };
         assert!(
             !before.contains(&seat),
-            "seat {seat} was already seated before commit {id}: the reply is credited to a later commit"
+            "seat {seat} was already seated before commit {id}: \
+             the reply is credited to a later commit"
         );
     }
     let last = landed.last().expect("commits landed");

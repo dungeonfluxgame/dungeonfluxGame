@@ -4,12 +4,13 @@
 use std::fmt;
 
 use axum::http::StatusCode;
+use serde::{Deserialize, Serialize};
+
 use df_playground::pages::wire::PagesErrorKind;
 use df_playground::seat::wire::{
     AskKind, CastErrorKind, FriendCard, HeroCard, PlayerKind, SayKind, SeatCard, SeatErrorKind,
     SuggestedLine,
 };
-use serde::{Deserialize, Serialize};
 
 use crate::dev_http::{BodyError, DevReply, RouteError};
 use crate::engine::report::EngineError;
@@ -410,8 +411,9 @@ impl fmt::Display for CastRefusal {
 
 impl From<crate::creation::CastError> for SeatActionError {
     fn from(error: crate::creation::CastError) -> Self {
-        use crate::creation::CastError;
         use df_rules::hero::CastError as Rules;
+
+        use crate::creation::CastError;
         let refused = |kind: CastErrorKind, detail: String| {
             Self::Cast(CastRefusal {
                 error: kind,

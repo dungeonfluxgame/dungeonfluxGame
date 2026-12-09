@@ -59,7 +59,7 @@ impl std::fmt::Debug for RasterOutput {
 
 /// Why a local transform was refused; callers branch on the variant, never on
 /// text. No variant carries bytes, prompts, or credentials.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RasterError {
     TransformsDisabled,
     InvalidRecipe(crate::transform::TransformError),

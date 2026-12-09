@@ -7,12 +7,13 @@
 
 use std::sync::Arc;
 
+use tokio_postgres::{Config, Transaction};
+
 use df_imagery::{
     AcceptCommand, AcceptOutcome, FreezeCommand, FreezeOutcome, ImageJobId, ImageJournal,
     JournalError, OperationView, WithdrawOutcome,
 };
 use df_types::OperationId;
-use tokio_postgres::{Config, Transaction};
 
 use crate::imagery_sql as sql;
 use crate::media_pool::Pool;
@@ -34,7 +35,7 @@ const MIGRATIONS: [(i32, &str); 3] = [
 ];
 
 /// Opening the journal failed; nothing was served.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageJournalOpenError {
     Transport(crate::postgres_tls::TransportRefusal),
     Unreachable,
@@ -194,7 +195,9 @@ impl ImageJournal for PostgresImageJournal {
         config: &df_imagery::VersionedSnapshot,
         after: Option<df_imagery::CompatibleCursor>,
     ) -> Result<Vec<OperationView>, JournalError> {
-        in_transaction!(self,tx=>sql::compatible_candidates_in(&tx,owner,intent,config,after).await?)
+        in_transaction!(self, tx => {
+            sql::compatible_candidates_in(&tx, owner, intent, config, after).await?
+        })
     }
     async fn accept(&self, command: &AcceptCommand) -> Result<AcceptOutcome, JournalError> {
         in_transaction!(self, tx => accept_in(&tx, command).await?)
@@ -234,7 +237,9 @@ impl ImageJournal for PostgresImageJournal {
         owner: &df_imagery::ImageOwner,
         now_ms: i64,
     ) -> Result<Vec<WithdrawOutcome>, JournalError> {
-        in_transaction!(self, tx => crate::imagery_sql::withdraw_owner_in(&tx, owner, now_ms).await?)
+        in_transaction!(self, tx => {
+            crate::imagery_sql::withdraw_owner_in(&tx, owner, now_ms).await?
+        })
     }
 }
 

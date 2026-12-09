@@ -39,7 +39,7 @@ pub fn card_focus_id(number: usize) -> String {
 }
 
 /// One campaign card.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CampaignCard {
     /// The campaign's art, a picture in the media library, or none for a neutral plate.

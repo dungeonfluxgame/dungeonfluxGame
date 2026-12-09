@@ -2,20 +2,13 @@
 //! operation key in the `df_text` schema. Each transition is a single statement guarded by the
 //! phase it expects, so concurrent callers and restarts see one ordered history per operation.
 //!
-//! `connect` is loopback TCP only; `connect_tls` reaches any host over verified TLS. Neither carries
-//! a credential in this module; the composition root supplies the `Config`. One connection is used at a time. A connection failure drops it so
-//! the next operation reconnects instead of trusting a connection that may have lost an answer.
+//! `connect` is loopback TCP only; `connect_tls` reaches any host over verified TLS. Neither
+//! carries a credential in this module; the composition root supplies the `Config`. One connection
+//! is used at a time. A connection failure drops it so the next operation reconnects instead of
+//! trusting a connection that may have lost an answer.
 
 use std::{net::IpAddr, time::Duration};
 
-use df_ai::{
-    text::{TextOutcome, TextPurpose, TextUsage, UnavailableReason},
-    text_attempts::{
-        Admission, AttemptMeta, AttemptOwner, AttemptPhase, AttemptScope, AttemptState,
-        AttemptStoreError, Basis, Fingerprint, OperationKey, OutcomeKind, QualifyResult,
-        StoredAttempt, TextAttemptStore, Verdict,
-    },
-};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -28,6 +21,15 @@ use tokio_postgres::{
     config::{Host, SslMode},
     tls::TlsStream,
     types::ToSql,
+};
+
+use df_ai::{
+    text::{TextOutcome, TextPurpose, TextUsage, UnavailableReason},
+    text_attempts::{
+        Admission, AttemptMeta, AttemptOwner, AttemptPhase, AttemptScope, AttemptState,
+        AttemptStoreError, Basis, Fingerprint, OperationKey, OutcomeKind, QualifyResult,
+        StoredAttempt, TextAttemptStore, Verdict,
+    },
 };
 
 use crate::postgres_tls::VerifiedTlsConnector;
@@ -90,7 +92,7 @@ impl Drop for Slot {
 }
 
 /// A read-only view of one attempt. It carries the size of a stored answer, never its text.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttemptSummary {
     pub scope: String,
     pub operation_key: String,

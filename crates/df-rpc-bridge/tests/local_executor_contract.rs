@@ -1,7 +1,8 @@
 #![cfg(target_arch = "wasm32")]
 
-use df_rpc_bridge::{BrowserChannel, BrowserConnection};
 use tower_service::Service;
+
+use df_rpc_bridge::{BrowserChannel, BrowserConnection};
 
 type BrowserServiceFuture = <BrowserChannel as Service<http::Request<tonic::body::Body>>>::Future;
 

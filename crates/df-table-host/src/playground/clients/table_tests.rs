@@ -1,5 +1,7 @@
 //! The client table: which reports write which lines, and the timeline it keeps.
 
+use std::collections::VecDeque;
+
 use df_playground::controls::{Device, TransitionStyle};
 use df_playground::limits::MAXIMUM_KEPT_TIMELINE_RECORDS;
 use df_playground::media::{AudioState, ClientReport};
@@ -9,8 +11,6 @@ use df_playground::timeline::{
     TimelineQuery, TimelineRecord, ViewportPx,
 };
 use df_types::saturating_millis;
-
-use std::collections::VecDeque;
 
 use super::{ClientTable, entry_of, push_entry};
 use crate::limits::{FORGET_CLIENT_AFTER, MAXIMUM_CLIENTS, PHONE_QUIET_AFTER};

@@ -5,6 +5,7 @@ use df_rpc_bridge::{
     BufferSnapshot, CONCURRENT_STREAMS, ConnectionMetrics, ConnectionSnapshot, FRAME_BYTES,
     MESSAGE_BYTES, RECEIVE_BYTES, RPC_MESSAGE_BYTES,
 };
+
 use qualification_verdict::{
     CALLBACK_BYTES_LIMIT, CALLBACK_ITEMS_LIMIT, CREDIT_REPORT_DEADLINE_MS, OWNED_RUN_DEADLINE_MS,
     PAYLOAD_ENVELOPE_BYTES, Verdict, evaluate,
@@ -84,7 +85,10 @@ fn base_snapshot() -> ConnectionSnapshot {
 fn render_case(name: &str, verdict: Verdict) -> String {
     let display = qualification_verdict::format_verdict(verdict).replace('\n', "; ");
     format!(
-        "    {{\"case\":\"{name}\",\"observed_subcase\":\"{}\",\"full_g02\":\"{}\",\"stop_owned_run\":{},\"block_dependents\":{},\"display\":\"{display}\"}}",
+        concat!(
+            r#"    {{"case":"{name}","observed_subcase":"{}","full_g02":"{}","#,
+            r#""stop_owned_run":{},"block_dependents":{},"display":"{display}"}}"#,
+        ),
         verdict.observed_subcase.as_str(),
         verdict.full_g02.as_str(),
         verdict.stop_owned_run,
@@ -231,7 +235,12 @@ fn render_terminal_case(wrapper: &str, trigger: &str) -> String {
     }
     let detail = outcome.detail().replace('"', "'");
     format!(
-        "    {{\"wrapper\":\"{wrapper}\",\"trigger\":\"{trigger}\",\"presentation\":\"{actual_presentation}\",\"observed_subcase\":\"{}\",\"full_g02\":\"{}\",\"stop_owned_run\":{},\"block_dependents\":{},\"first_line\":\"{first_line}\",\"detail\":\"{detail}\"}}",
+        concat!(
+            r#"    {{"wrapper":"{wrapper}","trigger":"{trigger}","#,
+            r#""presentation":"{actual_presentation}","observed_subcase":"{}","#,
+            r#""full_g02":"{}","stop_owned_run":{},"block_dependents":{},"#,
+            r#""first_line":"{first_line}","detail":"{detail}"}}"#,
+        ),
         verdict.observed_subcase.as_str(),
         verdict.full_g02.as_str(),
         verdict.stop_owned_run,
@@ -254,7 +263,34 @@ fn emitted_terminal_cases() -> String {
 #[test]
 fn emitted_verdict_cases_match_reviewed_json_contract() {
     let actual = format!(
-        "{{\n  \"task\":\"B-G02-D04\",\n  \"decision\":\"An observed numeric bound breach fails and stops owned work; missing measurements remain inconclusive. A bounded local pass never proves full physical G02.\",\n  \"governing\":[\"planning/rpc-transport.md: Browser resource proof and feasibility result\",\"development/qualify-g02.md: What the experiment measures and bounds; Required checks and evidence\",\"crates/df-rpc-bridge/tests/flow_credit_contract.json: bounds and browser_fixture\"],\n  \"limits\":{{\"http2_frame_bytes\":{},\"tunnel_message_bytes\":{},\"connection_receive_window_bytes\":{},\"encoded_rpc_message_bytes\":{},\"concurrent_streams\":{},\"callback_bytes\":{},\"callback_items\":{},\"planned_payload_envelope_bytes\":{},\"owned_run_deadline_ms\":{},\"credit_report_deadline_ms\":{}}},\n  \"alternatives\":[\"Treat the planned payload reservation as proof of total connection allocation: rejected; it excludes allocator, h2, browser engine and pre-callback storage.\",\"Treat a small-subcase PASS as global G02 PASS: rejected; physical devices, whole-process CPU/memory, audio and action-to-view evidence remain absent.\",\"Invent latency thresholds from local p95/p99 samples: rejected; these are observations without approved production budgets.\"],\n  \"unperformed\":[\"physical iOS and Android devices\",\"supported desktop and network matrix\",\"whole-process CPU and memory\",\"browser engine and pre-callback allocations\",\"audio playback and action-to-view evidence\"],\n  \"cases\":[\n{}\n  ],\n  \"terminal_cases\":[\n{}\n  ]\n}}\n",
+        concat!(
+            "{{\n  \"task\":\"B-G02-D04\",\n",
+            "  \"decision\":\"An observed numeric bound breach fails and stops owned work; ",
+            "missing measurements remain inconclusive. A bounded local pass never proves ",
+            "full physical G02.\",\n",
+            "  \"governing\":[\"planning/rpc-transport.md: Browser resource proof and ",
+            "feasibility result\",\"development/qualify-g02.md: What the experiment measures ",
+            "and bounds; Required checks and evidence\",",
+            "\"crates/df-rpc-bridge/tests/flow_credit_contract.json: bounds and ",
+            "browser_fixture\"],\n",
+            "  \"limits\":{{\"http2_frame_bytes\":{},\"tunnel_message_bytes\":{},",
+            "\"connection_receive_window_bytes\":{},\"encoded_rpc_message_bytes\":{},",
+            "\"concurrent_streams\":{},\"callback_bytes\":{},\"callback_items\":{},",
+            "\"planned_payload_envelope_bytes\":{},\"owned_run_deadline_ms\":{},",
+            "\"credit_report_deadline_ms\":{}}},\n",
+            "  \"alternatives\":[\"Treat the planned payload reservation as proof of total ",
+            "connection allocation: rejected; it excludes allocator, h2, browser engine and ",
+            "pre-callback storage.\",\"Treat a small-subcase PASS as global G02 PASS: ",
+            "rejected; physical devices, whole-process CPU/memory, audio and action-to-view ",
+            "evidence remain absent.\",\"Invent latency thresholds from local p95/p99 ",
+            "samples: rejected; these are observations without approved production ",
+            "budgets.\"],\n",
+            "  \"unperformed\":[\"physical iOS and Android devices\",",
+            "\"supported desktop and network matrix\",\"whole-process CPU and memory\",",
+            "\"browser engine and pre-callback allocations\",",
+            "\"audio playback and action-to-view evidence\"],\n",
+            "  \"cases\":[\n{}\n  ],\n  \"terminal_cases\":[\n{}\n  ]\n}}\n",
+        ),
         FRAME_BYTES,
         MESSAGE_BYTES,
         RECEIVE_BYTES,

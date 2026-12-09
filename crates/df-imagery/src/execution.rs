@@ -19,8 +19,9 @@
 //! The provider executor and the demand journal live elsewhere; this module
 //! never dispatches bytes and never invents proof of live provider execution.
 
-use crate::listed::listed_enum;
 use std::fmt;
+
+use crate::listed::listed_enum;
 
 pub use crate::journal::ImageJobId;
 use crate::request::ImageOwner;
@@ -105,7 +106,7 @@ pub const MAX_SUPPLIER_CHECKPOINT_BYTES: usize = 1_048_576;
 macro_rules! execution_id {
     ($(#[$doc:meta])* $name:ident) => {
         $(#[$doc])*
-        #[derive(Clone, Copy, Eq, Hash, Ord, PartialEq, PartialOrd)]
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub struct $name([u8; 16]);
 
         impl $name {
@@ -180,7 +181,7 @@ execution_id!(
 );
 
 /// Why a command was refused before any durability work. Nothing was written.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExecutionSetupError {
     ZeroId,
     Empty,
@@ -218,7 +219,7 @@ impl std::error::Error for ExecutionSetupError {}
 listed_enum! {
     keyed
     /// What one logical stage produces. Closed so a new kind needs a contract change.
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum StageKind {
         Classification,
         Generation,
@@ -268,7 +269,7 @@ impl StageKind {
 listed_enum! {
     keyed
     /// Claim lifecycle of a stage. Send and outcome state live on dispatch rows.
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum StageState {
         Planned,
         Admitted,
@@ -290,7 +291,7 @@ listed_enum! {
     keyed
     /// Send and outcome lifecycle of one dispatch attempt. `Released` is the
     /// cancelled-before-send marker; only a dispatch proven unsent may cancel.
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum DispatchState {
         Declined,
         Prepared,
@@ -320,7 +321,7 @@ listed_enum! {
     keyed
     /// Finance settlement of one dispatch attempt. The finance rows stay
     /// authoritative; this column only mirrors what the worker proved.
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum DispatchSettlement {
         Held,
         Settled,
@@ -345,7 +346,7 @@ impl DispatchSettlement {
 listed_enum! {
     keyed
     /// Why a dispatch failed. Closed: a new cause is a contract change.
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum FailureCause {
         Refused,
         InvalidOutput,
@@ -374,7 +375,7 @@ impl FailureCause {
 /// The neutral finance identity of one hosted dispatch: all three ids or
 /// none. Local work always carries none. These are opaque bytes here; the
 /// persistence port converts them to finance ids without changing them.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FinanceTuple {
     pub attempt: [u8; 16],
     pub operation: [u8; 16],
@@ -400,7 +401,7 @@ impl FinanceTuple {
 }
 
 /// Whether a dispatch may spend hosted money or only local work.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DispatchMode {
     Local,
     Hosted(FinanceTuple),
@@ -442,7 +443,7 @@ fn check_time(now_ms: i64) -> Result<(), ExecutionSetupError> {
 
 /// One durable queue and concurrency scope. The bound lives in the database;
 /// no process counter is durability proof.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CapacityScope(String);
 
 impl CapacityScope {
@@ -459,7 +460,7 @@ impl CapacityScope {
 /// Plans one logical stage with its immutable basis and the job-level planned
 /// publication identity. The planned pair is allocated before classification;
 /// it names no asset row and never substitutes for the 0039 admission binding.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EnqueueCommand {
     pub owner: ImageOwner,
     pub job: ImageJobId,
@@ -536,7 +537,7 @@ impl EnqueueCommand {
 /// job's immutable config snapshot), and the lease must be positive. The
 /// store additionally refuses when the lease window reaches past the
 /// retained job deadline, so no fixed ceiling is baked in here.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ClaimCommand {
     pub owner: ImageOwner,
     pub job: ImageJobId,
@@ -579,7 +580,7 @@ impl ClaimCommand {
 /// Prepares one send: a fresh dispatch id, the next sequence, and the mode.
 /// The finance Sent marker still commits through the finance owner first;
 /// this row is the durable execution half that transport reads.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PrepareCommand {
     pub owner: ImageOwner,
     pub job: ImageJobId,
@@ -621,7 +622,7 @@ impl PrepareCommand {
 /// Commits the durable Sent marker after the finance owner committed its own.
 /// Transport launches only after this row commits; there is no resend after
 /// an ambiguous send, only reconciliation by the stable dispatch id.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MarkSentCommand {
     pub owner: ImageOwner,
     pub job: ImageJobId,
@@ -657,7 +658,7 @@ impl MarkSentCommand {
 
 /// Correlates a supplier receipt with its dispatch. Recording the same id
 /// twice is one update; a different id over a recorded one is a conflict.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SupplierReport {
     pub owner: ImageOwner,
     pub job: ImageJobId,
@@ -701,7 +702,7 @@ listed_enum! {
     /// Validated alpha fact bound into an output checkpoint. Closed so a new
     /// handling needs a contract change; the publication seam reads this, never
     /// a freeform caller string.
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum CheckpointAlpha {
         Opaque,
         Transparent,
@@ -724,7 +725,7 @@ impl CheckpointAlpha {
 /// match the staged bytes, and the stable book call id is bound at
 /// construction. Terminal replay compares the full checkpoint; a conflicting
 /// replay is refused and the winning write stands.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutputCheckpoint {
     pub storage_key: String,
     pub object_version: String,
@@ -796,7 +797,7 @@ impl OutputCheckpoint {
 /// bytes plus the origin, model and stage references a fal/BFL worker needs
 /// to resume or reconcile without resending. The supplier correlation id
 /// alone cannot resume work, so it is never the only retained supplier fact.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SupplierCheckpoint {
     pub owner: ImageOwner,
     pub job: ImageJobId,
@@ -868,7 +869,7 @@ impl SupplierCheckpoint {
 
 /// How a dispatch attempt ended. A checkpoint rides only on success; failure
 /// and unknown carry no bytes.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum CompletionOutcome {
     /// Proved submit rejection; old financial exposure remains fully outstanding.
     Declined {
@@ -904,7 +905,7 @@ pub enum CompletionOutcome {
 
 /// Completes one dispatch. Only the cursor's current dispatch may complete;
 /// a late result for a superseded dispatch is refused, never finalized.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CompleteCommand {
     pub owner: ImageOwner,
     pub job: ImageJobId,
@@ -944,7 +945,7 @@ impl CompleteCommand {
 }
 
 /// Persists which dispatch a refetch was requested for.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RefetchCommand {
     pub owner: ImageOwner,
     pub job: ImageJobId,
@@ -974,7 +975,7 @@ impl RefetchCommand {
 
 /// Releases a stage before send and retires its durable capacity reserve.
 /// Only a stage holding no sent dispatch may release; sent work reconciles.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ReleaseCommand {
     pub owner: ImageOwner,
     pub job: ImageJobId,
@@ -1006,14 +1007,14 @@ impl ReleaseCommand {
 }
 
 /// A normal local egress gate distinguishes a new marker from historical replay.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocalSentOutcome {
     New,
     AlreadySent,
 }
 
 /// The stored stage with its current claim and job revision.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StageView {
     pub owner: ImageOwner,
     pub job: ImageJobId,
@@ -1030,7 +1031,7 @@ pub struct StageView {
 /// Cancels one prepared dispatch before any byte leaves. Only a dispatch
 /// proven unsent may cancel: the finance owner releases its hold first, then
 /// this records the durable cancelled marker. A sent dispatch refuses.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CancelCommand {
     pub owner: ImageOwner,
     pub job: ImageJobId,
@@ -1065,7 +1066,7 @@ impl CancelCommand {
 }
 
 /// The stored dispatch with its send, outcome and finance identity.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DispatchView {
     pub owner: ImageOwner,
     pub job: ImageJobId,
@@ -1089,7 +1090,7 @@ pub struct DispatchView {
 /// Recovery answer for one planned or published identity: the owning
 /// job/stage, the current output dispatch, the persisted refetch selection,
 /// and the local checkpoint when the work was local-only.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedExecution {
     pub job: ImageJobId,
     pub stage: ExecutionStageId,
@@ -1099,7 +1100,7 @@ pub struct ResolvedExecution {
 }
 
 /// Where new demand goes with its durable reserve, or the identical stage.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum EnqueueOutcome {
     Enqueued(StageView),
     Existing(StageView),
@@ -1117,7 +1118,7 @@ impl EnqueueOutcome {
 /// `Unavailable` changed nothing, `Unknown` means the commit may have taken
 /// effect so the caller must reread by id before retrying. No variant carries
 /// prompts, payload bytes or foreign ids beyond the involved record keys.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExecutionError {
     /// Nothing was changed: unreachable, or the transaction failed pre-commit.
     Unavailable,
@@ -1226,7 +1227,7 @@ impl std::error::Error for ExecutionError {}
 /// recovery: the planned pair reaches the stage, the published pair reaches
 /// the same stage through the retained allocation. This is identity routing
 /// only; it authorizes nothing and reads no finance state.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExecutionIdentity {
     pub asset: [u8; 16],
     pub attempt: [u8; 16],

@@ -82,7 +82,10 @@ fn production_adapter(fixture: &Fixture) -> DfRulesOwner {
 }
 
 fn declined_not_supported_yet(preparation: Preparation) -> bool {
-    matches!(preparation, Preparation::Declined(decline) if decline.code() == DeclineCode::NotSupportedYet)
+    matches!(
+        preparation,
+        Preparation::Declined(decline) if decline.code() == DeclineCode::NotSupportedYet
+    )
 }
 
 /// Every promise of the port that the fake and the production adapter both keep.
@@ -128,7 +131,10 @@ fn the_rules_owner_contract(owner: &dyn RulesOwner, fixture: &Fixture) {
         .resolve(correlation(1), SEAT, unsupported, &roll)
         .expect("answers");
     assert!(
-        matches!(&refused, Resolution::Declined(decline) if decline.code() == DeclineCode::NotSupportedYet),
+        matches!(
+            &refused,
+            Resolution::Declined(decline) if decline.code() == DeclineCode::NotSupportedYet
+        ),
         "an unsupported action declines not_supported_yet when resolved: {refused:?}"
     );
 

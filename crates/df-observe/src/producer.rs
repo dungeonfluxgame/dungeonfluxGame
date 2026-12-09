@@ -1,16 +1,8 @@
-use crate::{
-    CaptureKey, PendingReceipt, ProducerId, RecordId, Signal, SourceSequence, TelemetryError,
-    TelemetryIngress, TelemetryLimits,
-    capture::{
-        BUILD_REVISION_ATTRIBUTES, PRODUCER_ID_ATTRIBUTE, RECORD_ID_ATTRIBUTE, RESOURCE_SCHEMA_URL,
-        SCOPE_SCHEMA_URL, SCOPE_VERSION, SOURCE_SEQUENCE_ATTRIBUTE, is_capture_identity_attribute,
-    },
-    limits::{
-        MAXIMUM_ATTRIBUTES, MAXIMUM_INPUT_NODES, MAXIMUM_NAME_BYTES, MAXIMUM_SPAN_EVENTS,
-        MAXIMUM_SPAN_LINKS, MAXIMUM_SPAN_NAME_BYTES, MAXIMUM_VALUE_DEPTH, MAXIMUM_VALUE_ELEMENTS,
-    },
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, SystemTime},
 };
-use df_types::BuildIdentity;
+
 use opentelemetry::{
     Context, InstrumentationScope, KeyValue,
     logs::{LogRecord, Logger, LoggerProvider},
@@ -31,9 +23,20 @@ use opentelemetry_sdk::{
     trace::{Sampler, SdkTracerProvider, SpanData, SpanExporter},
 };
 use prost::Message;
-use std::{
-    sync::{Arc, Mutex},
-    time::{Duration, SystemTime},
+
+use df_types::BuildIdentity;
+
+use crate::{
+    CaptureKey, PendingReceipt, ProducerId, RecordId, Signal, SourceSequence, TelemetryError,
+    TelemetryIngress, TelemetryLimits,
+    capture::{
+        BUILD_REVISION_ATTRIBUTES, PRODUCER_ID_ATTRIBUTE, RECORD_ID_ATTRIBUTE, RESOURCE_SCHEMA_URL,
+        SCOPE_SCHEMA_URL, SCOPE_VERSION, SOURCE_SEQUENCE_ATTRIBUTE, is_capture_identity_attribute,
+    },
+    limits::{
+        MAXIMUM_ATTRIBUTES, MAXIMUM_INPUT_NODES, MAXIMUM_NAME_BYTES, MAXIMUM_SPAN_EVENTS,
+        MAXIMUM_SPAN_LINKS, MAXIMUM_SPAN_NAME_BYTES, MAXIMUM_VALUE_DEPTH, MAXIMUM_VALUE_ELEMENTS,
+    },
 };
 
 pub use opentelemetry::logs::{AnyValue, Severity};

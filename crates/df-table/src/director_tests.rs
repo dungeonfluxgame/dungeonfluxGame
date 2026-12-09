@@ -236,8 +236,7 @@ fn a_hidden_creature_is_refused_as_a_target_and_a_hero_is_always_focusable() {
 }
 
 #[test]
-fn a_creature_that_becomes_hidden_is_pulled_back_in_the_next_tick_through_spacing_and_a_result_card()
- {
+fn hidden_creature_is_pulled_back_in_next_tick_through_spacing_and_a_result_card() {
     let mut director = director();
     let mut view = tavern();
     ask(

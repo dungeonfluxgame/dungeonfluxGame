@@ -1,7 +1,8 @@
+use df_types::{CampaignId, RunId};
+
 use super::*;
 use crate::RequestOutcome;
 use crate::publication::ReadyArtifact;
-use df_types::{CampaignId, RunId};
 
 fn public_request(run_byte: u8) -> ImageRequest {
     let mut request = request();

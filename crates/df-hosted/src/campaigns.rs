@@ -9,9 +9,12 @@ use df_account_app::{
 };
 use df_campaign::{
     service::{CampaignService, Ports as ServicePorts},
-    store::*,
+    store::{SessionDirectory, SessionPhase},
 };
-use df_portal::app_api::ports::*;
+use df_portal::app_api::ports::{
+    Actor, CampaignDirectory, FundingTarget, HostedTable, PortError, PortResult, RequestDecision,
+    TablePhase, TableScope,
+};
 use df_types::{AccountId, CampaignId, OperationId, SessionId};
 
 pub(crate) struct Campaigns<

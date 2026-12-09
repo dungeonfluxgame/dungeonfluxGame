@@ -4,6 +4,7 @@ mod support;
 
 use df_finance::exports::reserve::report_as_of;
 use df_finance::reconcile_bank::reconcile_imports;
+
 use support::world::{World, payer, purchase};
 
 #[test]
@@ -47,7 +48,10 @@ fn books_reconciliation_reports_imported_rows_without_ledger_payouts_as_unmatche
         };
         let report = reconcile_imports(
             &world.admin,
-            "date,description,reference,amount_cents,currency\n2026-10-25,Invented bank payout,po_fixture,1250,USD\n",
+            concat!(
+                "date,description,reference,amount_cents,currency\n",
+                "2026-10-25,Invented bank payout,po_fixture,1250,USD\n",
+            ),
             "payout_id,date,amount_cents,currency\npo_fixture,2026-10-25,1250,USD\n",
         )
         .await

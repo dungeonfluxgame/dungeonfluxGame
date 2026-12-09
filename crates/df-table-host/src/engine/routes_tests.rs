@@ -3,6 +3,8 @@
 
 use axum::http::StatusCode;
 
+use super::report::{EngineDump, EngineError, EngineReply};
+use super::routes::path;
 use crate::client;
 use crate::command::split_words;
 use crate::dev::run_dev;
@@ -10,9 +12,6 @@ use crate::dev_http::BodyCause;
 use crate::repl::{LineResult, run_line};
 use crate::test_support::{STARTER_FILES, post_request, raw_exchange, start};
 use crate::wire::EventsReply;
-
-use super::report::{EngineDump, EngineError, EngineReply};
-use super::routes::path;
 
 async fn dev(port: u16, line: &str) -> String {
     let words = split_words(line).expect("the line splits");

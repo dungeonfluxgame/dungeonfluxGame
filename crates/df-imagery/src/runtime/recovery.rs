@@ -1,11 +1,12 @@
 //! Reconciliation uses retained dispatch ownership and receipts; it never submits a new send.
 
+use std::time::Duration;
+
 use super::{dispatch, ports::*, worker::NativeImageRuntime};
 use crate::cost::ImageCostProjection;
 use crate::execution::*;
 use crate::publication::PublishedImage;
 use crate::{ImageJournal, ImageOperation, ServiceClock};
-use std::time::Duration;
 
 /// Whether the recovery loop carries on after reconciling a stage ended in `error`.
 ///
@@ -556,8 +557,9 @@ where
 
 #[cfg(test)]
 mod finish_or_defer_tests {
-    use super::*;
     use std::sync::Mutex;
+
+    use super::*;
 
     const RETRY: RecoveryDisposition = RecoveryDisposition::RetryAt { next_at_ms: 9 };
 

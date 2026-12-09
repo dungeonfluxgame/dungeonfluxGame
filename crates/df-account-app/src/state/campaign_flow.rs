@@ -16,12 +16,12 @@ use crate::{
     },
 };
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CampaignSettingsScreen {
     pub draft: CampaignDraft,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CampaignScreen {
     pub campaign_id: String,
     pub overview: Remote<CampaignOverview>,
@@ -35,13 +35,13 @@ pub struct CampaignScreen {
 }
 
 /// A host's answer to a room-code request.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestDecision {
     Approve(InvitationKind),
     Deny,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JoinScreen {
     /// The invitation link's token, held in memory only; it was removed from the address bar.
     pub token: Option<String>,
@@ -58,7 +58,7 @@ pub struct JoinScreen {
     pub requested: Option<JoinRequested>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LobbyScreen {
     pub session_id: String,
     pub lobby: Remote<LobbyView>,
@@ -810,7 +810,8 @@ impl Model {
                 use crate::wire::Refusal;
                 let refusal = error.refusal;
                 self.play_now = Submit::Refused(error);
-                // Keep the same operation for an unknown outcome: retry cannot create another campaign.
+                // Keep the same operation for an unknown outcome: retry cannot create another
+                // campaign.
                 let mut effects = vec![Effect::Focus(FocusTarget::ErrorSummary)];
                 match refusal {
                     // What is on screen is stale (the quote, or which table is open): reload the

@@ -11,13 +11,13 @@ pub const MAXIMUM_EMAIL_BYTES: usize = 254;
 pub const MAXIMUM_DISPLAY_NAME_CHARACTERS: usize = 60;
 
 /// An email address as entered, with the normalized form uniqueness and lookups use.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmailAddress {
     normalized: String,
     display: String,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmailRefusal {
     Empty,
     TooLong,
@@ -89,10 +89,10 @@ impl EmailAddress {
 }
 
 /// A display name the person chose: 1 to 60 characters, no control characters.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DisplayName(String);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DisplayNameRefusal {
     TooLong,
     ControlCharacter,
@@ -123,7 +123,7 @@ impl DisplayName {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountStatus {
     Active,
     /// Closed by its owner; reopened by logging in before `delete_after_ms`.
@@ -166,7 +166,7 @@ pub struct AccountRecord {
 }
 
 /// A coarse device class from the request's user agent, shown on the sessions page.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceLabel {
     Phone,
     Tablet,
@@ -191,7 +191,7 @@ impl DeviceLabel {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenPurpose {
     VerifyEmail,
     PasswordReset,
@@ -265,7 +265,7 @@ pub struct NewIdentityAccount {
 }
 
 /// The result of linking a provider identity to an account.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkOutcome {
     /// The identity is now (or already was) linked to this account.
     Linked,
@@ -283,7 +283,7 @@ pub const IDENTITY_CLAIM_LEASE_MS: u64 = 5 * 60_000;
 
 /// The result of claiming a provider subject for deletion at the provider
 /// ([`crate::AccountStore::claim_identity_deletion`]).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IdentityDeletion {
     /// This call took the claim (`generation` identifies this holder: a takeover after the
     /// lease starts a new one), and the subject is recorded for the claimant alone. The provider
@@ -300,7 +300,7 @@ pub enum IdentityDeletion {
 }
 
 /// The result of creating an account.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CreateOutcome {
     Created,
     EmailTaken,
@@ -308,13 +308,13 @@ pub enum CreateOutcome {
 
 /// A verification link that is still open, found without consuming it: whose it is and whether
 /// the address was already verified.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VerificationTarget {
     pub account: AccountId,
     pub already_verified: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerifyOutcome {
     Verified(AccountId),
     AlreadyVerified(AccountId),
@@ -322,7 +322,7 @@ pub enum VerifyOutcome {
 }
 
 /// Why a session ended; a closed set shown on the security history.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RevokeReason {
     Logout,
     RevokedByUser,
@@ -375,7 +375,7 @@ pub struct SessionRecord {
 }
 
 /// One active session as listed to its owner.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionSummary {
     pub id: WebSessionId,
     pub device: DeviceLabel,
@@ -383,7 +383,7 @@ pub struct SessionSummary {
     pub last_seen_at_ms: u64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RevokeScope {
     One(WebSessionId),
     AllExcept(WebSessionId),
@@ -400,14 +400,14 @@ pub struct PasswordChange {
     pub at_ms: u64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PasswordChangeOutcome {
     Changed,
     StaleGeneration,
 }
 
 /// What a reset transaction loads for `df_auth::recovery::recover_credentials` and writes back.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResetSnapshot {
     pub account: AccountId,
     pub purpose_is_reset: bool,
@@ -419,7 +419,7 @@ pub struct ResetSnapshot {
     pub is_account_active: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResetOutcome {
     Reset(AccountId),
     Refused(df_auth::recovery::AccountRefusal),
@@ -436,19 +436,19 @@ pub struct EmailChangeRequest {
     pub expires_at_ms: u64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmailChangeOutcome {
     Requested,
     AddressTaken,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmailChangeDecision {
     Confirm,
     Cancel,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfirmChangeOutcome {
     AwaitingOtherAddress,
     Completed {
@@ -464,7 +464,7 @@ pub enum ConfirmChangeOutcome {
 }
 
 /// A security event shown to the account's owner. Closed set; no addresses or tokens.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventKind {
     SignedUp,
     Verified,
@@ -521,7 +521,7 @@ impl EventKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AccountEvent {
     pub kind: EventKind,
     pub at_ms: u64,
@@ -531,7 +531,7 @@ pub struct AccountEvent {
 /// Mutations deduplicated by a form's operation id (plan 6.4): the two whose repeat would send
 /// extra email. Every other account mutation is idempotent by itself (setting a name, revoking
 /// sessions, closing) or refuses its own repeat (a password change needs the old password).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OperationNamespace {
     Signup,
     EmailChange,
@@ -548,7 +548,7 @@ impl OperationNamespace {
 
 /// One form submission's identity: namespace, principal (account id, or for signup a digest of
 /// the address) and the form's operation id.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OperationKey {
     pub namespace: OperationNamespace,
     pub principal: [u8; 32],
@@ -556,7 +556,7 @@ pub struct OperationKey {
 }
 
 /// What a committed operation did, so a repeat can show the same result.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReceiptOutcome {
     Done,
 }
@@ -569,7 +569,7 @@ impl ReceiptOutcome {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OperationClaim {
     New,
     Replayed(ReceiptOutcome),
@@ -578,7 +578,7 @@ pub enum OperationClaim {
 }
 
 /// Retention bounds the maintenance task applies (`service-operations.md` retention classes).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetentionCutoffs {
     pub now_ms: u64,
     /// Sessions revoked, or past their absolute expiry, before this are deleted.
@@ -594,7 +594,7 @@ pub struct RetentionCutoffs {
     pub suspension_records_before_ms: u64,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PurgeCounts {
     pub sessions: u64,
     pub tokens: u64,
@@ -625,7 +625,7 @@ pub struct RecentAccount {
 
 /// An account's open staff suspension (`planning/admin-controls.md` section 4); its reason is in
 /// the operator reason store under `operation`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Suspension {
     pub operation: df_types::OperationId,
     pub suspended_at_ms: u64,
@@ -634,20 +634,20 @@ pub struct Suspension {
 
 /// A suspension record kept after a suspended account's data was deleted: dates only
 /// (`planning/admin-controls.md` section 7, decision 4).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SuspensionRecord {
     pub suspended_at_ms: u64,
     pub deleted_at_ms: u64,
 }
 
 /// An account whose verified address matched a suspension record, waiting for staff review.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SignupFlag {
     pub flagged_at_ms: u64,
 }
 
 /// What `suspend_account` did.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SuspendOutcome {
     /// Suspended now, with this many sessions revoked.
     Suspended {
@@ -663,7 +663,7 @@ pub enum SuspendOutcome {
 }
 
 /// What `unsuspend_account` did.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnsuspendOutcome {
     Unsuspended,
     /// This operation ended it before (a retry).

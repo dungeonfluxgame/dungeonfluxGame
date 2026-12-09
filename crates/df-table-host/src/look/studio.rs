@@ -12,17 +12,17 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+
 use df_imagery::CreatorCategory;
-use df_playground::look::wire::BodyFrame;
 use df_playground::look::wire::{
-    HeroPack, LockState, LookControls, LookDetails, LookDraft, LookLock, LookLockAsk, LookPackAsk,
-    LookRefineAsk, LookStartAsk, LookStartOptions, LookStudioView, LookVersion, NoPicture,
-    PackItem, PackStatus, PictureFailure, VersionState,
+    BodyFrame, HeroPack, LockState, LookControls, LookDetails, LookDraft, LookLock, LookLockAsk,
+    LookPackAsk, LookRefineAsk, LookStartAsk, LookStartOptions, LookStudioView, LookVersion,
+    NoPicture, PackItem, PackStatus, PictureFailure, VersionState,
 };
 use df_rules::local_journey::valid_character_name;
 use df_table::ports::Clock;
-use tokio::sync::oneshot;
-use tokio::task::JoinHandle;
 
 use super::catalog::{PublicHero, Studio, read_studio};
 use super::jev::{DetailsRead, held, judge_look, read_details};

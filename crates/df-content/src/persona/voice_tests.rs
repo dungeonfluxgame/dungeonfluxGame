@@ -1,8 +1,10 @@
 use serde_json::{Value, json};
 
 use super::backfill::{COVERAGE_INSTRUCTION, coverage_facts};
-use super::generation::{GenerationError, GenerationRequest, SceneContext, output_schema};
-use super::generation::{facts as generation_facts, read_answer};
+use super::generation::{
+    GenerationError, GenerationRequest, SceneContext, facts as generation_facts, output_schema,
+    read_answer,
+};
 use super::voice::{VoiceField, read_voice, voice_facts, voice_schema};
 use super::{
     EditError, Persona, PersonaDraft, PersonaEdit, PersonaError, PersonaField, PersonaId, Voice,
@@ -56,8 +58,12 @@ fn a_persona_file_without_a_voice_still_loads_and_writes_none_back() {
 
 #[test]
 fn a_voice_survives_a_round_trip_and_the_public_view_carries_voice_and_expertise() {
-    let edit = read_voice(&voice_answer(json!(["market-folk"])), &stallkeeper(), &packs())
-        .expect("reads");
+    let edit = read_voice(
+        &voice_answer(json!(["market-folk"])),
+        &stallkeeper(),
+        &packs(),
+    )
+    .expect("reads");
     let persona = stallkeeper().edit(&[edit]).expect("applies");
     let text = serde_json::to_string(&persona).expect("writes");
     let back: Persona = serde_json::from_str(&text).expect("reads");
@@ -241,7 +247,10 @@ fn a_generated_persona_carries_voice_expertise_and_packs_checked_against_the_lis
     let persona = read_answer(&answer, &request).expect("reads");
     assert_eq!(persona.voice().tics, ["Now then"]);
     assert_eq!(persona.voice_packs(), ["market-folk"]);
-    assert_eq!(generation_facts(&request)["available_packs"][0]["id"], "market-folk");
+    assert_eq!(
+        generation_facts(&request)["available_packs"][0]["id"],
+        "market-folk"
+    );
     assert_eq!(
         read_answer(&answer, &generation_request(Vec::new())),
         Err(GenerationError::UnknownVoicePack {

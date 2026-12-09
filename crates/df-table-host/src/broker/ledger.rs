@@ -10,9 +10,10 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use serde::{Deserialize, Serialize};
+
 use df_table::event::FailureCause;
 use df_table::ports::{PurposeName, ResourceHandle};
-use serde::{Deserialize, Serialize};
 
 use super::limits::MAXIMUM_LEDGER_ENTRIES;
 use super::purpose::{Price, QueueClass};
@@ -47,7 +48,7 @@ pub struct LedgerEntry {
 }
 
 /// What one purpose has cost so far.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct PurposeTotals {
     pub requests: u64,
     pub calls_sent: u64,

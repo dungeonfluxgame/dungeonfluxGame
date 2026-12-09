@@ -1,14 +1,15 @@
 //! Actual retained decision/raw evidence is qualified on bounded CPU work before publication locks.
-use super::{NativeImagePublisher, catalog_error, conflict, publication_error};
-use crate::imagery_publication::{
-    commit_publication, decision_binding, local_inspections, rows, selection::StoredSelection,
-};
 use df_assets::{Clock, ObjectStore};
 use df_imagery::execution::{DecisionKind, ExecutionScope};
 use df_imagery::publication::{FinalDecisionRef, FinalOutputSelection};
 use df_imagery::runtime::{
     PublicationContext, PublicationDecisionEvidence, PublicationEvidence, QualifiedPipeline,
     RuntimeError, RuntimeIds, qualify_publication,
+};
+
+use super::{NativeImagePublisher, catalog_error, conflict, publication_error};
+use crate::imagery_publication::{
+    commit_publication, decision_binding, local_inspections, rows, selection::StoredSelection,
 };
 
 impl<S: ObjectStore + 'static, I: RuntimeIds, C: Clock> NativeImagePublisher<S, I, C> {

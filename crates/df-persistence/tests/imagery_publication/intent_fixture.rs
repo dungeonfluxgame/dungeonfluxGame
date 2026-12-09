@@ -1,7 +1,9 @@
 //! Canonical snapshots produced by the consumer service's actual encoder.
+
+use std::sync::{Arc, Mutex};
+
 use df_imagery::*;
 use df_types::OperationId;
-use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Default)]
 struct Capture(Arc<Mutex<Option<AcceptCommand>>>);

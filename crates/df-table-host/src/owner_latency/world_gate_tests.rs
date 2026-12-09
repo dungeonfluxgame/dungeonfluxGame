@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
+use super::real::{start_over_world, tap};
 use crate::engine::commit::{CommitStore, FileCommitStore, OpenOutcome, RealFs};
 use crate::engine::committer::OpenedStore;
 use crate::engine::handle::Stopped;
@@ -18,8 +19,6 @@ use crate::world::book::WorldBook;
 use crate::world::document::{WorldDelta, WorldDocument};
 use crate::world::inventory::{Inventory, InventoryItem, ItemUse, OwnerKind};
 use crate::world::memory::MemoryBook;
-
-use super::real::{start_over_world, tap};
 
 /// The seats of the gate, all joining at once, and the world changes sent at once.
 const AT_ONCE: u64 = 18;

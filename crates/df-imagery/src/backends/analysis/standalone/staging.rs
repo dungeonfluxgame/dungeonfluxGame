@@ -1,6 +1,7 @@
 //! Exact legacy identity and facing questions and closed answer policies.
-use super::{Question, ReadError, reference_label};
 use serde_json::{Value, json};
+
+use super::{Question, ReadError, reference_label};
 const IDENTITY_INSTRUCTION: &str = concat!(
     "The pictures ref-1 to ref-{references} are reference portraits of the people we expect in a ",
     "film still. ",
@@ -64,7 +65,7 @@ pub(super) fn identity_request(references: usize, candidates: usize) -> Option<Q
 /// The judge's answer for each reference portrait, in portrait order: `Some(candidate)` or
 /// `None`. Every portrait must be answered exactly once with a number the question offered; a
 /// candidate chosen for two portraits is given to neither.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct IdentityAnswer {
     pub(super) assignments: Vec<Option<usize>>,
 }
@@ -120,7 +121,7 @@ pub(super) fn read_identity(
 }
 
 /// Which way the front of a person's body points on screen.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Facing {
     /// Toward the left edge of the picture.
     Left,

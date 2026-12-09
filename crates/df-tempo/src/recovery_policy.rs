@@ -20,7 +20,7 @@ pub(crate) struct RecoveryRequest<'a> {
     pub pressure_units: Option<u64>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RotationDisposition {
     RecoveryOnly,
     Suppressed,
@@ -28,13 +28,13 @@ pub(crate) enum RotationDisposition {
     Selected(ContentReference),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RecoveryProposal {
     pub advance: FatigueAdvance,
     pub rotation: RotationDisposition,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RecoveryError {
     Fatigue(FatigueAdvanceError),
     ZeroPressure,

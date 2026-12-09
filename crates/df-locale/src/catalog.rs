@@ -1,10 +1,12 @@
+use std::collections::BTreeMap;
+
+use df_types::LocaleTag;
+
 use crate::format::{message_slots, substitute_parts, validate_arguments, validate_slot_names};
 use crate::{
     ArgumentKind, ArgumentValue, FormatError, FormattedMessage, FormattedPart, MessageError,
     MessagePart, TextKey,
 };
-use df_types::LocaleTag;
-use std::collections::BTreeMap;
 
 /// Forms a selected-first lookup chain with the caller-admitted default second.
 ///
@@ -31,7 +33,7 @@ struct Entry {
 }
 
 /// A catalog hit or explicit missing key with the locales actually searched in order.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum Lookup<'a> {
     /// The first matching entry, borrowing text from the catalog.
     Found {

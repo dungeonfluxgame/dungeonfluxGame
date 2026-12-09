@@ -9,7 +9,7 @@ use crate::{
 };
 
 /// Opaque public lookup id, never the bearer secret.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TokenId(pub [u8; 16]);
 
 impl TokenId {
@@ -39,7 +39,7 @@ pub struct PersonalToken {
     secret: [u8; 32],
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenParseRefusal {
     Shape,
     SecretEncoding,
@@ -97,7 +97,7 @@ struct Pepper {
     expires_at_ms: Option<u64>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PepperRefusal {
     DuplicateId,
     EmptyKey,

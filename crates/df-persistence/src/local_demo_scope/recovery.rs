@@ -1,9 +1,12 @@
 //! The serialization owner retains every original/replacement grant connection.
-use super::LocalDemoScopeIssuer;
-use df_session::submission::RepositoryError;
 use std::time::Duration;
+
 use tokio::task::JoinHandle;
 use tokio_postgres::{Config, Error, NoTls};
+
+use df_session::submission::RepositoryError;
+
+use super::LocalDemoScopeIssuer;
 
 const CONNECTION_DEADLINE: Duration = Duration::from_secs(2);
 type Driver = JoinHandle<Result<(), Error>>;

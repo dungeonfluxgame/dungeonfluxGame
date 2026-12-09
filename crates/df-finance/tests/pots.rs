@@ -7,6 +7,7 @@ mod support;
 use df_commerce::lifecycle::Deadlines;
 use df_commerce::settlement::UsageSource;
 use df_finance::service::FinanceError;
+
 use support::attack::service_client;
 use support::invariants;
 use support::world::{World, operation, payer, purchase};
@@ -70,11 +71,19 @@ fn pot_02_withdrawal_waits_for_admission_and_preserves_the_existing_hold() {
             .batch_execute("BEGIN")
             .await
             .expect("begin lock holder");
-        holder.query_one(
-            "SELECT finance.lock_flow('admission', $1::text::jsonb)::text",
-            &[&serde_json::json!({"session": world.session.hex(), "principal": world.campaign.hex(),
-                "operation": operation(21).hex(), "now_ms": support::attack::now_ms()}).to_string()],
-        ).await.expect("hold session lock");
+        holder
+            .query_one(
+                "SELECT finance.lock_flow('admission', $1::text::jsonb)::text",
+                &[&serde_json::json!({
+                    "session": world.session.hex(),
+                    "principal": world.campaign.hex(),
+                    "operation": operation(21).hex(),
+                    "now_ms": support::attack::now_ms(),
+                })
+                .to_string()],
+            )
+            .await
+            .expect("hold session lock");
 
         let withdrawing = world.service().await;
         let session = world.session;
@@ -239,9 +248,11 @@ fn pot_04_removed_contributor_keeps_the_original_hold_and_funds_no_new_work() {
         let first_shares: Vec<(Vec<u8>, i64)> = world
             .admin
             .query(
-                "SELECT a.payer_account_id, s.charged_micro_dollars FROM finance.reservation_share s \
+                "SELECT a.payer_account_id, s.charged_micro_dollars \
+                 FROM finance.reservation_share s \
                  JOIN finance.allocation a ON a.allocation_id = s.allocation_id \
-                 WHERE s.reservation_id = (SELECT reservation_id FROM finance.provider_attempt WHERE attempt_id = $1) \
+                 WHERE s.reservation_id = \
+                     (SELECT reservation_id FROM finance.provider_attempt WHERE attempt_id = $1) \
                  ORDER BY a.payer_account_id",
                 &[&first.attempt.as_bytes().to_vec()],
             )
@@ -259,7 +270,8 @@ fn pot_04_removed_contributor_keeps_the_original_hold_and_funds_no_new_work() {
             .query(
                 "SELECT a.payer_account_id FROM finance.reservation_share s \
                  JOIN finance.allocation a ON a.allocation_id = s.allocation_id \
-                 WHERE s.reservation_id = (SELECT reservation_id FROM finance.provider_attempt WHERE attempt_id = $1)",
+                 WHERE s.reservation_id = \
+                     (SELECT reservation_id FROM finance.provider_attempt WHERE attempt_id = $1)",
                 &[&next.attempt.as_bytes().to_vec()],
             )
             .await
@@ -327,7 +339,8 @@ fn pot_05_allocation_epoch_changes_only_the_shares_of_future_reservations() {
             .admin
             .query(
                 "SELECT s.held_micro_dollars FROM finance.reservation_share s \
-                 WHERE s.reservation_id = (SELECT reservation_id FROM finance.provider_attempt WHERE attempt_id = $1) \
+                 WHERE s.reservation_id = \
+                     (SELECT reservation_id FROM finance.provider_attempt WHERE attempt_id = $1) \
                  ORDER BY s.allocation_id",
                 &[&first.attempt.as_bytes().to_vec()],
             )
@@ -340,7 +353,8 @@ fn pot_05_allocation_epoch_changes_only_the_shares_of_future_reservations() {
             .admin
             .query(
                 "SELECT s.held_micro_dollars FROM finance.reservation_share s \
-                 WHERE s.reservation_id = (SELECT reservation_id FROM finance.provider_attempt WHERE attempt_id = $1) \
+                 WHERE s.reservation_id = \
+                     (SELECT reservation_id FROM finance.provider_attempt WHERE attempt_id = $1) \
                  ORDER BY s.allocation_id",
                 &[&future.attempt.as_bytes().to_vec()],
             )

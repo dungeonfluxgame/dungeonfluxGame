@@ -1,6 +1,10 @@
 //! Current source catalog and host authority remain locked through atomic Ready publication.
 
-use super::rows::database_error;
+use std::future::Future;
+use std::pin::Pin;
+
+use tokio_postgres::Transaction;
+
 use df_assets::{
     AssetId, AssetKind, AssetManifest, AssetRecord, AssetState, AssetVariant, ClaimToken,
     ObjectKey, ObjectVersion, StorageDomain, VariantRecord, VariantState, WriteId,
@@ -9,9 +13,8 @@ use df_imagery::execution::ExecutionScope;
 use df_imagery::publication::{PublicationError, SourceDenial};
 use df_imagery::runtime::{DispatchAdmission, SourceReceipt};
 use df_imagery::{ImageJob, ImageOwner, SourceRef};
-use std::future::Future;
-use std::pin::Pin;
-use tokio_postgres::Transaction;
+
+use super::rows::database_error;
 
 /// Current version-pinned catalog facts; a SourceRef alone never authorizes their use.
 pub struct PublicationSource {
@@ -279,7 +282,20 @@ async fn read_source(
         .iter()
         .map(|write| write.as_bytes().to_vec())
         .collect::<Vec<_>>();
-    let rows=tx.query("SELECT * FROM media.asset_variant WHERE asset_id=$1 AND attempt=$2 AND variant='master' AND state='written' AND write_id=ANY($3) LIMIT 2", &[&pin.asset.as_bytes().as_slice(),&asset.attempt.as_bytes().as_slice(),&winners]).await.map_err(database_error)?;
+    let rows = tx
+        .query(
+            concat!(
+                "SELECT * FROM media.asset_variant WHERE asset_id=$1 AND attempt=$2 AND ",
+                "variant='master' AND state='written' AND write_id=ANY($3) LIMIT 2",
+            ),
+            &[
+                &pin.asset.as_bytes().as_slice(),
+                &asset.attempt.as_bytes().as_slice(),
+                &winners,
+            ],
+        )
+        .await
+        .map_err(database_error)?;
     let [row] = rows.as_slice() else {
         return Err(PublicationError::BindingConflict);
     };

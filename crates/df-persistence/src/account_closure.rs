@@ -11,9 +11,10 @@
 
 use std::{future::Future, pin::Pin};
 
+use tokio_postgres::Transaction;
+
 use df_customer::{ClosureCheck, LeaveChunk, ScheduledDeletion, StoreResult};
 use df_types::{AccountId, CampaignId};
-use tokio_postgres::Transaction;
 
 pub type ParticipantCall<'a, T> = Pin<Box<dyn Future<Output = StoreResult<T>> + Send + 'a>>;
 
@@ -111,7 +112,7 @@ pub(crate) async fn leave_chunk(
 }
 
 /// Why a store refused to open for a timeout policy reason.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimeoutRefusal {
     /// The role's effective `transaction_timeout` is unset (0) or could not be read.
     NotSet,
@@ -123,7 +124,7 @@ pub enum TimeoutRefusal {
 /// campaign event counters; a transaction that outlives the feed readers' overlap could commit an
 /// event they have already read past (`campaigns-and-table-research.md` 5.1), so the bound is a
 /// role setting, not a per-transaction request.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimeoutPolicy {
     /// Hosted composition: positive and at most this many milliseconds, or refuse to start.
     AtMostMs(u64),

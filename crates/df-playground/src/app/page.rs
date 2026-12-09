@@ -514,11 +514,7 @@ fn phone_chrome(
 
 /// A shared TV display's page: only the shared screen filling the window, and the line that says
 /// its link is down.
-fn tv_chrome(
-    document: &Document,
-    wrap: &Element,
-    app: &App,
-) -> Result<(Element, Chrome), JsValue> {
+fn tv_chrome(document: &Document, wrap: &Element, app: &App) -> Result<(Element, Chrome), JsValue> {
     let shell = element(document, "div", "tv-role")?;
     let link = view::phone::link_line(document)?;
     view::phone::show_link_line(&link, app.connection_problem.is_some())?;

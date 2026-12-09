@@ -5,9 +5,10 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use df_assets::CatalogError;
 use tokio::{sync::Mutex, task::JoinHandle};
 use tokio_postgres::{Client, Config};
+
+use df_assets::CatalogError;
 
 use crate::postgres_tls::{PostgresTransport, connect};
 

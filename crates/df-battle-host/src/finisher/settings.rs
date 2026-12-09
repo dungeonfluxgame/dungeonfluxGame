@@ -55,7 +55,7 @@ const CLIP_SECONDS: std::ops::RangeInclusive<u32> = 4..=15;
 const MICRO_DOLLARS_PER_DOLLAR: u64 = 1_000_000;
 
 /// Which video makes the clips.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FinisherProvider {
     Off,
     /// A fixture clip from the battle assets, after a pretend delay; nothing is sent anywhere.
@@ -81,7 +81,7 @@ impl FinisherProvider {
 }
 
 /// How the finisher runs.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FinisherSettings {
     pub provider: FinisherProvider,
     pub model: String,

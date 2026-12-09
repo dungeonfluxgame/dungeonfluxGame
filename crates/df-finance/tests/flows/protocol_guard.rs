@@ -1,9 +1,11 @@
 //! Deterministic crossing-session plans retain the ordinary multi-attempt API.
-use super::*;
+use std::time::Duration;
+
 use df_commerce::finance_ids::{EventId, SessionKey};
 use df_commerce::funding_flows::SessionPolicy;
 use df_commerce::plan::{EventKind, FinancePlan};
-use std::time::Duration;
+
+use super::*;
 
 async fn prepare_plan(
     service: &support::world::Service,
@@ -120,17 +122,27 @@ async fn crossing_plans(shared_lots: usize) {
         .await
         .unwrap()
         .get(0);
-    world.admin.batch_execute("CREATE TABLE public.protocol_guard_gate(pid integer PRIMARY KEY,gate bigint NOT NULL);
-      CREATE FUNCTION public.protocol_guard_barrier() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $gate$
-      DECLARE wanted bigint;
-      BEGIN
-       IF NEW.table_name='session_funding' THEN
-        SELECT gate INTO wanted FROM public.protocol_guard_gate WHERE pid=pg_backend_pid();
-        IF wanted IS NOT NULL THEN PERFORM pg_advisory_xact_lock(wanted); END IF;
-       END IF;
-       RETURN NEW;
-      END $gate$;
-      CREATE TRIGGER protocol_guard_barrier AFTER INSERT ON finance.flow_lock FOR EACH ROW EXECUTE FUNCTION public.protocol_guard_barrier();").await.unwrap();
+    world
+        .admin
+        .batch_execute(concat!(
+            "CREATE TABLE public.protocol_guard_gate(",
+            "pid integer PRIMARY KEY,gate bigint NOT NULL);\n",
+            "      CREATE FUNCTION public.protocol_guard_barrier() RETURNS trigger ",
+            "LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $gate$\n",
+            "      DECLARE wanted bigint;\n",
+            "      BEGIN\n",
+            "       IF NEW.table_name='session_funding' THEN\n",
+            "        SELECT gate INTO wanted FROM public.protocol_guard_gate ",
+            "WHERE pid=pg_backend_pid();\n",
+            "        IF wanted IS NOT NULL THEN PERFORM pg_advisory_xact_lock(wanted); END IF;\n",
+            "       END IF;\n",
+            "       RETURN NEW;\n",
+            "      END $gate$;\n",
+            "      CREATE TRIGGER protocol_guard_barrier AFTER INSERT ON finance.flow_lock ",
+            "FOR EACH ROW EXECUTE FUNCTION public.protocol_guard_barrier();",
+        ))
+        .await
+        .unwrap();
     let left_gate = 8_050_001_i64;
     let right_gate = 8_050_002_i64;
     world
@@ -172,7 +184,19 @@ async fn crossing_plans(shared_lots: usize) {
         .unwrap()
         .unwrap()
         .expect("right crossing plan must commit without retry/deadlock");
-    assert_eq!(world.admin.query_one("SELECT count(*) FROM finance.provider_attempt WHERE dispatch_state='dispatch_prepared'",&[]).await.unwrap().get::<_,i64>(0),4);
+    assert_eq!(
+        world
+            .admin
+            .query_one(
+                "SELECT count(*) FROM finance.provider_attempt \
+                 WHERE dispatch_state='dispatch_prepared'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get::<_, i64>(0),
+        4
+    );
     assert_eq!(world.natural(2130, None, None, None).await, 360);
     assert_eq!(world.line_sum(9100).await, 240);
     world.finish().await;

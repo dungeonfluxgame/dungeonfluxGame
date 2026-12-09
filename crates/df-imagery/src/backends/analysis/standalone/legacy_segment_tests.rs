@@ -1,13 +1,15 @@
 //! Queue and malformed-result cases relocated from the retired public SAM executor.
+use std::{
+    net::{SocketAddr, TcpListener},
+    time::Duration,
+};
+
+use serde_json::{Value, json};
+
 use super::{super::testing, tests::server, *};
 use crate::{
     config::{AnalysisPreparationLimits, SegmentationProvider, SegmentationRoute},
     service::analysis_types::*,
-};
-use serde_json::{Value, json};
-use std::{
-    net::{SocketAddr, TcpListener},
-    time::Duration,
 };
 const MEMORY: u64 = 256 * 1024 * 1024;
 fn prepare(

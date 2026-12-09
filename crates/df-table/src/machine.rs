@@ -168,7 +168,7 @@ impl HandOff {
 
 /// What a machine is entered with: the carry list of the hand-off that brought the table to it,
 /// or nothing when the table starts there.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Entry {
     carry: Vec<CarryItem>,
 }

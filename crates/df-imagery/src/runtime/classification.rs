@@ -1,12 +1,13 @@
 //! Paid creator classification and its exactly-once generation dependency.
 
+use sha2::{Digest, Sha256};
+
 use super::{analysis, dispatch, ports::*, worker::NativeImageRuntime};
 use crate::cost::{ImageCostProjection, UsageEvidence};
 use crate::execution::*;
 use crate::intent_codec::DecodedIntent;
 use crate::service::types::{CreatorAssessment, CreatorRoute};
 use crate::{ImageConfig, ImageJob, ImageJournal, ImageOperation, JobState, ServiceClock};
-use sha2::{Digest, Sha256};
 
 impl<J, E, S, P, F, C, I, K, B, T, Q, U> NativeImageRuntime<J, E, S, P, F, C, I, K, B, T, Q, U>
 where

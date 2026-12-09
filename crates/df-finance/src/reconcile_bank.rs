@@ -299,13 +299,17 @@ mod tests {
 
     #[test]
     fn invented_payout_fixture_matches_ledger_and_bank_and_lists_unmatched_rows() {
-        let bank = import_bank_statement(
-            "date,description,reference,amount_cents,currency\n2026-10-25,Stripe payout,po_001,1912,USD\n2026-10-25,Other deposit,bank_002,500,USD\n",
-        )
+        let bank = import_bank_statement(concat!(
+            "date,description,reference,amount_cents,currency\n",
+            "2026-10-25,Stripe payout,po_001,1912,USD\n",
+            "2026-10-25,Other deposit,bank_002,500,USD\n",
+        ))
         .expect("invented bank fixture parses");
-        let processor = import_processor_payouts(
-            "payout_id,date,amount_cents,currency\npo_001,2026-10-25,1912,USD\npo_003,2026-10-25,200,USD\n",
-        )
+        let processor = import_processor_payouts(concat!(
+            "payout_id,date,amount_cents,currency\n",
+            "po_001,2026-10-25,1912,USD\n",
+            "po_003,2026-10-25,200,USD\n",
+        ))
         .expect("invented processor fixture parses");
         let report = reconcile_rows(
             bank,

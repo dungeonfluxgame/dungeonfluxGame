@@ -5,10 +5,11 @@ use std::sync::atomic::Ordering;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use serde_json::{Value, json};
+
 use df_rules::roll::{
     D20Request, D20Test, Proficiency, RollMode, RollRequest, Skill, Target, TargetLabel,
 };
-use serde_json::{Value, json};
 
 use super::fixtures::{WARRIOR_NAME, line_answer, table, toned};
 use super::lines::{

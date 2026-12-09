@@ -4,8 +4,9 @@
 //! reports depth, oldest age and drops). A report is a copy: building it never changes the broker
 //! and holds no lock past the call that made it.
 
-use df_table::ports::PurposeName;
 use serde::{Deserialize, Serialize};
+
+use df_table::ports::PurposeName;
 
 use super::ledger::{LedgerEntry, PurposeTotals};
 use super::purpose::QueueClass;

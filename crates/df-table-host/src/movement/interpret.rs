@@ -3,12 +3,14 @@
 //! closed schema and the party: it trusts none of the model's answer. Pure: no IO, no provider
 //! call, no panic on any input.
 
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
 use super::types::{
     Clarification, Declared, Interpreted, MoveIntent, MoveKind, PartyMember, Unclear,
 };
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
-use std::fmt;
 
 /// Why a line cannot be read, or a model's answer is refused.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

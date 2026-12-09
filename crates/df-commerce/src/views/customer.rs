@@ -20,7 +20,7 @@ pub const REFUND_PREVIEW_SCHEMA: &str = "dungeonflux.finance.refund_preview/1";
 pub const PURCHASE_STATUS_SCHEMA: &str = "dungeonflux.finance.purchase_status/1";
 
 /// An amount and its display rounding (rule 4.10): exact micro-dollars and whole cents, half up.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct MoneyView {
     pub micro_dollars: u64,
     pub display_cents: i64,
@@ -54,7 +54,7 @@ pub fn price_version_label(id: PriceVersionId) -> String {
 }
 
 /// The units a statement line may count in; `quantity_text` is only ever built from one of these.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuantityUnit {
     Tokens,
     Images,
@@ -74,7 +74,7 @@ pub fn quantity_text(unit: QuantityUnit, quantity: u64) -> String {
 }
 
 /// What a statement line is for: a closed vocabulary, never a provider or model name.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CategoryLabel {
     Narration,
@@ -83,7 +83,7 @@ pub enum CategoryLabel {
     TableTime,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LineStatus {
     Settled,
@@ -93,7 +93,7 @@ pub enum LineStatus {
     ReleasedNotCharged,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FundsState {
     Funded,
@@ -101,7 +101,7 @@ pub enum FundsState {
     Unfunded,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConsentStatus {
     Current,
@@ -109,14 +109,14 @@ pub enum ConsentStatus {
     Withdrawn,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EndTreatment {
     ReturnToAvailable,
     CarryToNextSession,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OutputType {
     Narration,
@@ -124,14 +124,14 @@ pub enum OutputType {
     Voice,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CancellationPolicy {
     FreeBeforeSend,
     ChargedIfDelivered,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TransactionKind {
     Purchase,
@@ -144,7 +144,7 @@ pub enum TransactionKind {
     Adjustment,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PurchaseState {
     Pending,
@@ -153,7 +153,7 @@ pub enum PurchaseState {
 }
 
 /// The five balances of plan 9.7, in the caller's currency.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BalanceView {
     pub schema: &'static str,
     pub currency: String,
@@ -166,7 +166,7 @@ pub struct BalanceView {
 }
 
 /// The caller's own allocation in a session.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct OwnAllocationView {
     pub authorized: MoneyView,
     pub drawn: MoneyView,
@@ -175,20 +175,20 @@ pub struct OwnAllocationView {
 }
 
 /// A payer's consent line; the payer and amount appear only when the table shows contributions.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ConsentLineView {
     pub status: ConsentStatus,
     pub payer: Option<String>,
     pub amount: Option<MoneyView>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct RunwayView {
     pub at_selected_maximum_ms: u64,
     pub at_recent_rate_ms: u64,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SessionFundingView {
     pub schema: &'static str,
     pub price_version_label: String,
@@ -205,7 +205,7 @@ pub struct SessionFundingView {
     pub end_of_session: EndTreatment,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct BudgetChipView {
     pub schema: &'static str,
     pub pot: MoneyView,
@@ -213,13 +213,13 @@ pub struct BudgetChipView {
     pub hourly_maximum: MoneyView,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct LatencyRangeView {
     pub from_ms: u64,
     pub to_ms: u64,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct QuoteView {
     pub schema: &'static str,
     pub output_type: OutputType,
@@ -232,7 +232,7 @@ pub struct QuoteView {
     pub price_version_label: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StatementLineView {
     pub category: CategoryLabel,
     pub at_ms: i64,
@@ -245,13 +245,13 @@ pub struct StatementLineView {
     pub status: LineStatus,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct StatementTotalsView {
     pub charged: MoneyView,
     pub credited: MoneyView,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StatementView {
     pub schema: &'static str,
     pub lines: Vec<StatementLineView>,
@@ -259,7 +259,7 @@ pub struct StatementView {
     pub provisional: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TransactionRowView {
     pub kind: TransactionKind,
     pub at_ms: i64,
@@ -267,7 +267,7 @@ pub struct TransactionRowView {
     pub reference: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TransactionListView {
     pub schema: &'static str,
     pub rows: Vec<TransactionRowView>,
@@ -275,20 +275,20 @@ pub struct TransactionListView {
 }
 
 /// A page of the caller's transactions; unknown fields are refused.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TransactionListRequest {
     pub cursor: Option<String>,
     pub limit: u32,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RefundLotView {
     pub lot: String,
     pub amount: MoneyView,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RefundPreviewView {
     pub schema: &'static str,
     pub lots: Vec<RefundLotView>,
@@ -299,7 +299,7 @@ pub struct RefundPreviewView {
     pub manual_payout: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PurchaseStatusView {
     pub schema: &'static str,
     pub state: PurchaseState,
@@ -307,7 +307,7 @@ pub struct PurchaseStatusView {
 }
 
 /// The admission outcome a customer-facing caller may see: what is held, never the supplier side.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AdmissionView {
     pub reservation: String,
     pub attempt: String,

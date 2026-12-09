@@ -11,11 +11,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+
 use df_imagery::CreatorCategory;
 use df_playground::look::wire::{BodyRegion, ControlValue, DetailKind, LookDetail};
 use df_playground::seat::wire::hex_digits;
-use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 
 use super::catalog::WordControl;
 use super::request::{AnswerCause, HeldCause, LookError};

@@ -1,5 +1,4 @@
 //! The held file is the capability. Dropping it never retires an ambiguous record.
-use crate::file_identity::{self, FileIdentity, same};
 use std::{
     env,
     error::Error,
@@ -10,6 +9,8 @@ use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
 };
+
+use crate::file_identity::{self, FileIdentity, same};
 
 const RECORD_LIMIT: usize = 16 * 1024;
 const RECORD_NAME: &str = "preview-owner.txt";
@@ -177,7 +178,10 @@ impl PreviewConfiguration {
         native_build: &str,
     ) -> Result<Vec<u8>, PreviewError> {
         let record = format!(
-            "DF-PREVIEW-OWNER-V1\nattempt={}\npid={}\nport={}\nweb_root={:?}\ndata_root={:?}\nnative_build={}\nweb_source={}\n",
+            concat!(
+                "DF-PREVIEW-OWNER-V1\nattempt={}\npid={}\nport={}\n",
+                "web_root={:?}\ndata_root={:?}\nnative_build={}\nweb_source={}\n"
+            ),
             self.attempt,
             std::process::id(),
             address.port(),
@@ -185,7 +189,8 @@ impl PreviewConfiguration {
             path_text(&self.root)?,
             native_build,
             self.web_source,
-        ).into_bytes();
+        )
+        .into_bytes();
         if record.len() > RECORD_LIMIT {
             return Err(PreviewError::RecordTooLarge);
         }
@@ -300,10 +305,11 @@ impl PreviewRegistration {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     // Symlink and mode assertions are Unix-only cases.
     #[cfg(unix)]
     use std::os::unix::fs::{DirBuilderExt, symlink};
+
+    use super::*;
 
     fn private_directory(path: &Path) {
         // Directory modes are a Unix-only property.

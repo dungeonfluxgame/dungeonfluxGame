@@ -7,13 +7,14 @@
 //! send. The job lock serializes stage, dispatch, cursor and checkpoint rows;
 //! gate checks stay locked through commit.
 
+use tokio_postgres::{Row, Transaction};
+
 use df_imagery::execution::{
     CancelCommand, CompleteCommand, CompletionOutcome, DispatchSettlement, DispatchState,
     DispatchView, ExecutionError, MarkSentCommand, PrepareCommand, SupplierCheckpoint,
     SupplierReport, book_call_id_for, completion_releases_capacity, sender_may_complete,
 };
 use df_imagery::{ImageJobId, ImageOwner};
-use tokio_postgres::{Row, Transaction};
 
 type FinanceColumns = (Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>);
 
@@ -66,9 +67,12 @@ async fn stored_checkpoint(
 ) -> Result<Option<df_imagery::execution::OutputCheckpoint>, ExecutionError> {
     let row = tx
         .query_opt(
-            "SELECT storage_key, object_version, byte_len, sha256, recipe_digest, mime, \
-             width_px, height_px, alpha, usage_revision, book_call_id \
-             FROM imagery.image_dispatch_checkpoint WHERE dispatch_id = $1",
+            concat!(
+                "SELECT storage_key, object_version, byte_len, sha256, ",
+                "recipe_digest, mime, width_px, height_px, alpha, usage_revision, ",
+                "book_call_id FROM imagery.image_dispatch_checkpoint WHERE ",
+                "dispatch_id = $1",
+            ),
             &[&dispatch.as_bytes().as_slice()],
         )
         .await
@@ -98,11 +102,13 @@ async fn write_winning_checkpoint(
         .transpose()
         .map_err(|_| ExecutionError::InvalidRecord)?;
     tx.execute(
-        "INSERT INTO imagery.image_dispatch_checkpoint (dispatch_id, storage_key, \
-         object_version, byte_len, sha256, recipe_digest, mime, width_px, height_px, \
-         alpha, usage_revision, book_call_id, recorded_at_ms) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) \
-         ON CONFLICT (dispatch_id) DO NOTHING",
+        concat!(
+            "INSERT INTO imagery.image_dispatch_checkpoint (dispatch_id, ",
+            "storage_key, object_version, byte_len, sha256, recipe_digest, ",
+            "mime, width_px, height_px, alpha, usage_revision, book_call_id, ",
+            "recorded_at_ms) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, ",
+            "$11, $12, $13) ON CONFLICT (dispatch_id) DO NOTHING",
+        ),
         &[
             &dispatch.as_bytes().as_slice(),
             &checkpoint.storage_key,
@@ -144,8 +150,10 @@ pub(super) async fn maybe_release_reserve(
     }
     let row = tx
         .query_one(
-            "SELECT capacity_scope, capacity_reserved FROM imagery.image_execution_stage \
-             WHERE job_id = $1 AND stage_id = $2",
+            concat!(
+                "SELECT capacity_scope, capacity_reserved FROM ",
+                "imagery.image_execution_stage WHERE job_id = $1 AND stage_id = $2",
+            ),
             &[&job.as_bytes().as_slice(), &stage.as_bytes().as_slice()],
         )
         .await
@@ -157,8 +165,10 @@ pub(super) async fn maybe_release_reserve(
     let scope: String = row.get("capacity_scope");
     release_capacity_slot(tx, &scope, now_ms).await?;
     tx.execute(
-        "UPDATE imagery.image_execution_stage SET capacity_reserved = false, \
-         updated_at_ms = $3 WHERE job_id = $1 AND stage_id = $2",
+        concat!(
+            "UPDATE imagery.image_execution_stage SET capacity_reserved = ",
+            "false, updated_at_ms = $3 WHERE job_id = $1 AND stage_id = $2",
+        ),
         &[
             &job.as_bytes().as_slice(),
             &stage.as_bytes().as_slice(),
@@ -188,11 +198,14 @@ pub(crate) async fn prepare_dispatch_in(
         locked_job(tx, &command.owner, &command.job).await?;
     if let Some(existing) = tx
         .query_opt(
-            "SELECT job_id, stage_id, dispatch_id, dispatch_seq, dispatch_state, \
-             failure_cause, settlement, finance_attempt, finance_operation, finance_effect, \
-             supplier_job_id, usage_revision, book_call_id, claim_token, claim_generation, \
-             local_accounting, created_at_ms, updated_at_ms \
-             FROM imagery.image_dispatch_attempt WHERE dispatch_id = $1",
+            concat!(
+                "SELECT job_id, stage_id, dispatch_id, dispatch_seq, ",
+                "dispatch_state, failure_cause, settlement, finance_attempt, ",
+                "finance_operation, finance_effect, supplier_job_id, ",
+                "usage_revision, book_call_id, claim_token, claim_generation, ",
+                "local_accounting, created_at_ms, updated_at_ms FROM ",
+                "imagery.image_dispatch_attempt WHERE dispatch_id = $1",
+            ),
             &[&command.dispatch.as_bytes().as_slice()],
         )
         .await
@@ -238,8 +251,10 @@ pub(crate) async fn prepare_dispatch_in(
     require_gate_revision(tx, &scope_text, invalid(u64::try_from(claim_revision))?).await?;
     let cursor = tx
         .query_opt(
-            "SELECT current_dispatch FROM imagery.image_stage_cursor \
-             WHERE job_id = $1 AND stage_id = $2 FOR UPDATE",
+            concat!(
+                "SELECT current_dispatch FROM imagery.image_stage_cursor WHERE ",
+                "job_id = $1 AND stage_id = $2 FOR UPDATE",
+            ),
             &[
                 &command.job.as_bytes().as_slice(),
                 &command.stage.as_bytes().as_slice(),
@@ -252,8 +267,10 @@ pub(crate) async fn prepare_dispatch_in(
             let current: Vec<u8> = row.get("current_dispatch");
             let current_row = tx
                 .query_opt(
-                    "SELECT dispatch_state FROM imagery.image_dispatch_attempt \
-                     WHERE dispatch_id = $1",
+                    concat!(
+                        "SELECT dispatch_state FROM imagery.image_dispatch_attempt WHERE ",
+                        "dispatch_id = $1",
+                    ),
                     &[&current],
                 )
                 .await
@@ -265,7 +282,20 @@ pub(crate) async fn prepare_dispatch_in(
                     return Err(ExecutionError::Superseded);
                 }
                 "declined" => {
-                    let retry:Option<Vec<u8>>=tx.query_one("SELECT retry_dispatch_id FROM imagery.image_execution_stage WHERE job_id=$1 AND stage_id=$2",&[&command.job.as_bytes().as_slice(),&command.stage.as_bytes().as_slice()]).await.map_err(map_db)?.get(0);
+                    let retry: Option<Vec<u8>> = tx
+                        .query_one(
+                            concat!(
+                                "SELECT retry_dispatch_id FROM imagery.image_execution_stage ",
+                                "WHERE job_id=$1 AND stage_id=$2",
+                            ),
+                            &[
+                                &command.job.as_bytes().as_slice(),
+                                &command.stage.as_bytes().as_slice(),
+                            ],
+                        )
+                        .await
+                        .map_err(map_db)?
+                        .get(0);
                     if retry.as_deref() != Some(current.as_slice()) {
                         return Err(ExecutionError::Superseded);
                     }
@@ -293,8 +323,10 @@ pub(crate) async fn prepare_dispatch_in(
     };
     let max_row = tx
         .query_one(
-            "SELECT COALESCE(MAX(dispatch_seq), -1) FROM imagery.image_dispatch_attempt \
-             WHERE job_id = $1 AND stage_id = $2",
+            concat!(
+                "SELECT COALESCE(MAX(dispatch_seq), -1) FROM ",
+                "imagery.image_dispatch_attempt WHERE job_id = $1 AND stage_id = $2",
+            ),
             &[
                 &command.job.as_bytes().as_slice(),
                 &command.stage.as_bytes().as_slice(),
@@ -308,8 +340,10 @@ pub(crate) async fn prepare_dispatch_in(
     if !reserved {
         reserve_active_in(tx, &scope_text, command.now_ms).await?;
         tx.execute(
-            "UPDATE imagery.image_execution_stage SET capacity_reserved = true, \
-             updated_at_ms = $3 WHERE job_id = $1 AND stage_id = $2",
+            concat!(
+                "UPDATE imagery.image_execution_stage SET capacity_reserved = true,",
+                " updated_at_ms = $3 WHERE job_id = $1 AND stage_id = $2",
+            ),
             &[
                 &command.job.as_bytes().as_slice(),
                 &command.stage.as_bytes().as_slice(),
@@ -331,11 +365,16 @@ pub(crate) async fn prepare_dispatch_in(
     let book_call_id = book_call_id_for(&command.dispatch);
     let inserted = tx
         .execute(
-            "INSERT INTO imagery.image_dispatch_attempt (dispatch_id, job_id, stage_id, \
-             dispatch_seq, dispatch_state, settlement, finance_attempt, finance_operation, \
-             finance_effect, usage_revision, book_call_id, lineage_parent, claim_token, \
-             claim_generation, local_accounting, created_at_ms, updated_at_ms,claim_lease_until_ms) \
-             VALUES ($1, $2, $3, $4, 'prepared', 'held', $5, $6, $7, 0, $8, $9, $10, $11, $12, $13, $13,$14) ON CONFLICT DO NOTHING",
+            concat!(
+                "INSERT INTO imagery.image_dispatch_attempt (dispatch_id, job_id, ",
+                "stage_id, dispatch_seq, dispatch_state, settlement, ",
+                "finance_attempt, finance_operation, finance_effect, ",
+                "usage_revision, book_call_id, lineage_parent, claim_token, ",
+                "claim_generation, local_accounting, created_at_ms, updated_at_ms,",
+                "claim_lease_until_ms) VALUES ($1, $2, $3, $4, 'prepared', 'held', ",
+                "$5, $6, $7, 0, $8, $9, $10, $11, $12, $13, $13,$14) ON CONFLICT ",
+                "DO NOTHING",
+            ),
             &[
                 &command.dispatch.as_bytes().as_slice(),
                 &command.job.as_bytes().as_slice(),
@@ -350,7 +389,7 @@ pub(crate) async fn prepare_dispatch_in(
                 &invalid(i64::try_from(command.claim_generation))?,
                 &local,
                 &command.now_ms,
-                &stage_row.get::<_,i64>("lease_until_ms"),
+                &stage_row.get::<_, i64>("lease_until_ms"),
             ],
         )
         .await;
@@ -358,11 +397,13 @@ pub(crate) async fn prepare_dispatch_in(
         return Err(ExecutionError::IdentityConflict);
     }
     tx.execute(
-        "INSERT INTO imagery.image_stage_cursor \
-         (job_id, stage_id, current_dispatch, refetch_dispatch, updated_at_ms) \
-         VALUES ($1, $2, $3, NULL, $4) \
-         ON CONFLICT (job_id, stage_id) DO UPDATE SET current_dispatch = EXCLUDED.current_dispatch, \
-         updated_at_ms = EXCLUDED.updated_at_ms",
+        concat!(
+            "INSERT INTO imagery.image_stage_cursor (job_id, stage_id, ",
+            "current_dispatch, refetch_dispatch, updated_at_ms) VALUES ($1, $2,",
+            " $3, NULL, $4) ON CONFLICT (job_id, stage_id) DO UPDATE SET ",
+            "current_dispatch = EXCLUDED.current_dispatch, updated_at_ms = ",
+            "EXCLUDED.updated_at_ms",
+        ),
         &[
             &command.job.as_bytes().as_slice(),
             &command.stage.as_bytes().as_slice(),
@@ -372,7 +413,18 @@ pub(crate) async fn prepare_dispatch_in(
     )
     .await
     .map_err(map_db)?;
-    tx.execute("UPDATE imagery.image_execution_stage SET retry_dispatch_id=NULL WHERE job_id=$1 AND stage_id=$2",&[&command.job.as_bytes().as_slice(),&command.stage.as_bytes().as_slice()]).await.map_err(map_db)?;
+    tx.execute(
+        concat!(
+            "UPDATE imagery.image_execution_stage SET retry_dispatch_id=NULL ",
+            "WHERE job_id=$1 AND stage_id=$2",
+        ),
+        &[
+            &command.job.as_bytes().as_slice(),
+            &command.stage.as_bytes().as_slice(),
+        ],
+    )
+    .await
+    .map_err(map_db)?;
     bump_job_revision(tx, &command.job, command.now_ms).await?;
     read_dispatch_view(tx, &command.owner, &command.dispatch).await
 }
@@ -403,8 +455,10 @@ pub(crate) async fn mark_sent_in(
     let state_text: String = row.get("dispatch_state");
     let cursor = tx
         .query_opt(
-            "SELECT current_dispatch FROM imagery.image_stage_cursor \
-             WHERE job_id = $1 AND stage_id = $2 FOR UPDATE",
+            concat!(
+                "SELECT current_dispatch FROM imagery.image_stage_cursor WHERE ",
+                "job_id = $1 AND stage_id = $2 FOR UPDATE",
+            ),
             &[
                 &command.job.as_bytes().as_slice(),
                 &command.stage.as_bytes().as_slice(),
@@ -446,8 +500,10 @@ pub(crate) async fn mark_sent_in(
     match state_text.as_str() {
         "prepared" => {
             tx.execute(
-                "UPDATE imagery.image_dispatch_attempt SET dispatch_state = 'sent', \
-                 updated_at_ms = $2 WHERE dispatch_id = $1",
+                concat!(
+                    "UPDATE imagery.image_dispatch_attempt SET dispatch_state = 'sent',",
+                    " updated_at_ms = $2 WHERE dispatch_id = $1",
+                ),
                 &[&command.dispatch.as_bytes().as_slice(), &command.now_ms],
             )
             .await
@@ -475,8 +531,10 @@ pub(crate) async fn record_supplier_in(
     match stored {
         None => {
             tx.execute(
-                "UPDATE imagery.image_dispatch_attempt SET supplier_job_id = $2, \
-                 updated_at_ms = $3 WHERE dispatch_id = $1",
+                concat!(
+                    "UPDATE imagery.image_dispatch_attempt SET supplier_job_id = $2, ",
+                    "updated_at_ms = $3 WHERE dispatch_id = $1",
+                ),
                 &[
                     &command.dispatch.as_bytes().as_slice(),
                     &command.supplier_job_id,
@@ -506,10 +564,12 @@ pub(crate) async fn record_supplier_checkpoint_in(
     let version = invalid(i32::try_from(checkpoint.checkpoint_version))?;
     if let Some(row) = tx
         .query_opt(
-            "SELECT dispatch_id, checkpoint_version, supplier_origin, supplier_model, \
-             checkpoint_bytes, recorded_at_ms \
-             FROM imagery.image_supplier_checkpoint \
-             WHERE dispatch_id = $1 AND checkpoint_version = $2",
+            concat!(
+                "SELECT dispatch_id, checkpoint_version, supplier_origin, ",
+                "supplier_model, checkpoint_bytes, recorded_at_ms FROM ",
+                "imagery.image_supplier_checkpoint WHERE dispatch_id = $1 AND ",
+                "checkpoint_version = $2",
+            ),
             &[&checkpoint.dispatch.as_bytes().as_slice(), &version],
         )
         .await
@@ -531,9 +591,12 @@ pub(crate) async fn record_supplier_checkpoint_in(
         return Err(ExecutionError::SupplierConflict);
     }
     tx.execute(
-        "INSERT INTO imagery.image_supplier_checkpoint (dispatch_id, checkpoint_version, \
-         supplier_origin, supplier_model, checkpoint_bytes, recorded_at_ms) \
-         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING",
+        concat!(
+            "INSERT INTO imagery.image_supplier_checkpoint (dispatch_id, ",
+            "checkpoint_version, supplier_origin, supplier_model, ",
+            "checkpoint_bytes, recorded_at_ms) VALUES ($1, $2, $3, $4, $5, $6) ",
+            "ON CONFLICT DO NOTHING",
+        ),
         &[
             &checkpoint.dispatch.as_bytes().as_slice(),
             &version,
@@ -547,10 +610,12 @@ pub(crate) async fn record_supplier_checkpoint_in(
     .map_err(map_db)?;
     let row = tx
         .query_opt(
-            "SELECT dispatch_id, checkpoint_version, supplier_origin, supplier_model, \
-             checkpoint_bytes, recorded_at_ms \
-             FROM imagery.image_supplier_checkpoint \
-             WHERE dispatch_id = $1 AND checkpoint_version = $2",
+            concat!(
+                "SELECT dispatch_id, checkpoint_version, supplier_origin, ",
+                "supplier_model, checkpoint_bytes, recorded_at_ms FROM ",
+                "imagery.image_supplier_checkpoint WHERE dispatch_id = $1 AND ",
+                "checkpoint_version = $2",
+            ),
             &[&checkpoint.dispatch.as_bytes().as_slice(), &version],
         )
         .await
@@ -587,10 +652,12 @@ pub(crate) async fn read_supplier_checkpoint_in(
     locked_dispatch(tx, job, stage, dispatch).await?;
     let row = tx
         .query_opt(
-            "SELECT dispatch_id, checkpoint_version, supplier_origin, supplier_model, \
-             checkpoint_bytes, recorded_at_ms \
-             FROM imagery.image_supplier_checkpoint WHERE dispatch_id = $1 \
-             ORDER BY checkpoint_version DESC LIMIT 1",
+            concat!(
+                "SELECT dispatch_id, checkpoint_version, supplier_origin, ",
+                "supplier_model, checkpoint_bytes, recorded_at_ms FROM ",
+                "imagery.image_supplier_checkpoint WHERE dispatch_id = $1 ORDER BY ",
+                "checkpoint_version DESC LIMIT 1",
+            ),
             &[&dispatch.as_bytes().as_slice()],
         )
         .await
@@ -629,9 +696,22 @@ async fn complete_unknown_in(
     } else if !matches!(state.as_str(), "prepared" | "sent") {
         return Err(ExecutionError::OperationConflict);
     }
-    tx.execute("UPDATE imagery.image_dispatch_attempt SET settlement=CASE WHEN dispatch_state='unknown' THEN settlement ELSE 'unknown_outstanding' END, \
-        dispatch_state='unknown',failure_cause=$2,updated_at_ms=GREATEST(updated_at_ms,$3) WHERE dispatch_id=$1",
-        &[&command.dispatch.as_bytes().as_slice(),&wanted,&command.now_ms]).await.map_err(map_db)?;
+    tx.execute(
+        concat!(
+            "UPDATE imagery.image_dispatch_attempt SET settlement=CASE WHEN ",
+            "dispatch_state='unknown' THEN settlement ELSE ",
+            "'unknown_outstanding' END, dispatch_state='unknown',",
+            "failure_cause=$2,updated_at_ms=GREATEST(updated_at_ms,$3) WHERE ",
+            "dispatch_id=$1",
+        ),
+        &[
+            &command.dispatch.as_bytes().as_slice(),
+            &wanted,
+            &command.now_ms,
+        ],
+    )
+    .await
+    .map_err(map_db)?;
     bump_job_revision(tx, &command.job, command.now_ms).await?;
     read_dispatch_view(tx, &command.owner, &command.dispatch).await
 }
@@ -657,8 +737,10 @@ pub(crate) async fn complete_dispatch_in(
     }
     let cursor = tx
         .query_opt(
-            "SELECT current_dispatch FROM imagery.image_stage_cursor \
-             WHERE job_id = $1 AND stage_id = $2 FOR UPDATE",
+            concat!(
+                "SELECT current_dispatch FROM imagery.image_stage_cursor WHERE ",
+                "job_id = $1 AND stage_id = $2 FOR UPDATE",
+            ),
             &[
                 &command.job.as_bytes().as_slice(),
                 &command.stage.as_bytes().as_slice(),
@@ -868,9 +950,11 @@ pub(crate) async fn complete_dispatch_in(
                 }
                 let revision = invalid(i32::try_from(*usage_revision))?;
                 tx.execute(
-                    "UPDATE imagery.image_dispatch_attempt SET dispatch_state = 'succeeded', \
-                     failure_cause = NULL, usage_revision = $2, updated_at_ms = $3 \
-                     WHERE dispatch_id = $1",
+                    concat!(
+                        "UPDATE imagery.image_dispatch_attempt SET dispatch_state = ",
+                        "'succeeded', failure_cause = NULL, usage_revision = $2, ",
+                        "updated_at_ms = $3 WHERE dispatch_id = $1",
+                    ),
                     &[
                         &command.dispatch.as_bytes().as_slice(),
                         &revision,
@@ -893,8 +977,11 @@ pub(crate) async fn complete_dispatch_in(
             }
             CompletionOutcome::Failed { cause } => {
                 tx.execute(
-                    "UPDATE imagery.image_dispatch_attempt SET dispatch_state = 'failed', \
-                     failure_cause = $2, updated_at_ms = $3 WHERE dispatch_id = $1",
+                    concat!(
+                        "UPDATE imagery.image_dispatch_attempt SET dispatch_state = ",
+                        "'failed', failure_cause = $2, updated_at_ms = $3 WHERE ",
+                        "dispatch_id = $1",
+                    ),
                     &[
                         &command.dispatch.as_bytes().as_slice(),
                         &cause.key(),
@@ -970,9 +1057,11 @@ pub(crate) async fn complete_dispatch_in(
                     return Err(ExecutionError::InvalidRecord);
                 }
                 tx.execute(
-                    "UPDATE imagery.image_dispatch_attempt SET dispatch_state = 'succeeded', \
-                     failure_cause = NULL, usage_revision = $2, updated_at_ms = $3 \
-                     WHERE dispatch_id = $1",
+                    concat!(
+                        "UPDATE imagery.image_dispatch_attempt SET dispatch_state = ",
+                        "'succeeded', failure_cause = NULL, usage_revision = $2, ",
+                        "updated_at_ms = $3 WHERE dispatch_id = $1",
+                    ),
                     &[
                         &command.dispatch.as_bytes().as_slice(),
                         &revision,
@@ -995,8 +1084,11 @@ pub(crate) async fn complete_dispatch_in(
             }
             CompletionOutcome::Failed { cause } => {
                 tx.execute(
-                    "UPDATE imagery.image_dispatch_attempt SET dispatch_state = 'failed', \
-                     failure_cause = $2, updated_at_ms = $3 WHERE dispatch_id = $1",
+                    concat!(
+                        "UPDATE imagery.image_dispatch_attempt SET dispatch_state = ",
+                        "'failed', failure_cause = $2, updated_at_ms = $3 WHERE ",
+                        "dispatch_id = $1",
+                    ),
                     &[
                         &command.dispatch.as_bytes().as_slice(),
                         &cause.key(),
@@ -1078,8 +1170,10 @@ pub(crate) async fn mirror_settlement_in(
         }
     }
     tx.execute(
-        "UPDATE imagery.image_dispatch_attempt SET settlement = $2, updated_at_ms = $3 \
-         WHERE dispatch_id = $1",
+        concat!(
+            "UPDATE imagery.image_dispatch_attempt SET settlement = $2, ",
+            "updated_at_ms = $3 WHERE dispatch_id = $1",
+        ),
         &[&dispatch.as_bytes().as_slice(), &settlement.key(), &now_ms],
     )
     .await
@@ -1122,9 +1216,11 @@ pub(crate) async fn cancel_dispatch_in(
     )
     .await?;
     tx.execute(
-        "UPDATE imagery.image_dispatch_attempt SET dispatch_state = 'released', \
-         failure_cause = NULL, settlement = 'released', updated_at_ms = $2 \
-         WHERE dispatch_id = $1",
+        concat!(
+            "UPDATE imagery.image_dispatch_attempt SET dispatch_state = ",
+            "'released', failure_cause = NULL, settlement = 'released', ",
+            "updated_at_ms = $2 WHERE dispatch_id = $1",
+        ),
         &[&command.dispatch.as_bytes().as_slice(), &command.now_ms],
     )
     .await

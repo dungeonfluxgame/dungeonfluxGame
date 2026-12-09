@@ -5,14 +5,14 @@
 //! draws, and `manifest.json` listing every one of them with its size and sha256:
 //! `{"profile":"release","roles":{..},"files":[..],"pages":[..],"dice":[..],"fixtures":[..],
 //! "srd":[..]}`, each entry `{"name","bytes","sha256"}`, and `roles` naming the file that plays
-//! each part (`page`, `theme`, `script`, `module`, `boot`, `srd`), so no file name is fixed in code. The
-//! package directory (`--package`) is a container: its `current` file names the version directory
-//! that holds the manifest and its files, so a release is installed by one atomic rename of that
-//! pointer (`development/release-install.sh`). The production host reads the pointer once, then the
-//! manifest and every file from that one version directory, checks every entry, and serves those
-//! verified bytes for as long as it runs; nothing is read from disk afterwards, and the assets
-//! directory is not consulted at all. The SRD ruleset the host plays by is installed from the
-//! verified `srd` files, never from a path.
+//! each part (`page`, `theme`, `script`, `module`, `boot`, `srd`), so no file name is fixed in
+//! code. The package directory (`--package`) is a container: its `current` file names the version
+//! directory that holds the manifest and its files, so a release is installed by one atomic rename
+//! of that pointer (`development/release-install.sh`). The production host reads the pointer once,
+//! then the manifest and every file from that one version directory, checks every entry, and serves
+//! those verified bytes for as long as it runs; nothing is read from disk afterwards, and the
+//! assets directory is not consulted at all. The SRD ruleset the host plays by is installed from
+//! the verified `srd` files, never from a path.
 //!
 //! Loading is certified, not assumed. The client is exactly what `wasm-bindgen --target web`
 //! writes for the page: the `script` role, an ES module with no imports of its own whose default
@@ -40,18 +40,19 @@ use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use df_playground::fixture::Fixture;
-use df_playground::kit::roll_card::DieArt;
-use df_playground::media::is_plain_file_name;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-mod script;
+use df_playground::fixture::Fixture;
+use df_playground::kit::roll_card::DieArt;
+use df_playground::media::is_plain_file_name;
 
 use crate::limits::{
     MAXIMUM_PACKAGE_MANIFEST_BYTES, MAXIMUM_RELEASE_PACKAGE_BYTES,
     MAXIMUM_RELEASE_PACKAGE_FILE_BYTES,
 };
+
+mod script;
 
 /// The manifest's file name in the package directory.
 pub const MANIFEST_FILE: &str = "manifest.json";
@@ -96,7 +97,7 @@ pub struct PackageManifest {
 }
 
 /// The file that plays each part of the page, as the build named them.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PackageRoles {
     /// The page the phone loads at `/play`.

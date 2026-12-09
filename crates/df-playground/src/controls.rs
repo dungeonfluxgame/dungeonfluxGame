@@ -11,10 +11,9 @@ use serde::{Deserialize, Serialize};
 use crate::copy::{ReadingPace, status_from_key};
 use crate::dev_reply::HostReply;
 use crate::fixture::Status;
+use crate::limits::{DEFAULT_TRANSITION_MS, MAXIMUM_TRANSITION_MS, MAXIMUM_VOLUME_PERCENT};
 use crate::scene::SceneOverlay;
 use crate::sound_plan::AudioPrefs;
-
-use crate::limits::{DEFAULT_TRANSITION_MS, MAXIMUM_TRANSITION_MS, MAXIMUM_VOLUME_PERCENT};
 
 /// The key of the menu entry that keeps the fixture's own status.
 pub const FIXTURE_STATUS_KEY: &str = "fixture";
@@ -171,7 +170,7 @@ pub struct Controls {
 /// The frame watch's plate schedule as the host last heard it from `persona watch`, for the
 /// toolbar's plate timer: the page shows it and works out no schedule of its own. Instants are on
 /// the playground's clock; `now_ms` is that clock as of the reply (`ControlsReply::at`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlateTimer {
     /// Whether a watch is running.

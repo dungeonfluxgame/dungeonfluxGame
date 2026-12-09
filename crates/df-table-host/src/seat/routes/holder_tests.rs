@@ -8,12 +8,13 @@ use std::sync::Arc;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue};
+use serde_json::Value;
+
 use df_playground::path::SEAT_KEY_HEADER;
 use df_playground::seat::wire::{
     JoinStatus, LobbyStep, SeatAction, SeatIntentReply, SeatOutcome, hex_digits,
 };
 use df_table::identity::SeatId;
-use serde_json::Value;
 
 use super::{act, leave, once, seat_action, seat_guest};
 use crate::engine::EngineHandle;

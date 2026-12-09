@@ -1,6 +1,5 @@
 //! Display pairing and read-only tickets.
 
-use df_campaign::store::NewProposal;
 use df_campaign::{
     config::Tunables,
     display_pairing::{PairingRefusal, PairingState, TicketRefusal},
@@ -9,7 +8,7 @@ use df_campaign::{
     join_invitation::JoinRole,
     records::{DeviceLabel, EventKind, EventScope, PairingRow, RevokeReason, TicketRow},
     roles::{Delegation, Delegations},
-    store::{CampaignStore, NewPairing, OwnerFence},
+    store::{CampaignStore, NewPairing, NewProposal, OwnerFence},
 };
 use df_types::{AccountId, CampaignId, SessionId};
 
@@ -547,8 +546,7 @@ async fn the_end_of_the_session_refuses_renewal_regardless() {
 }
 
 #[tokio::test]
-async fn unpair_revokes_one_ticket_with_its_own_event_and_looks_up_the_ticket_by_session_and_campaign()
- {
+async fn unpair_revokes_one_ticket_with_own_event_and_looks_up_by_session() {
     let (world, host, campaign, session) = table().await;
     let first = pair(&world, host, campaign, session, 1).await;
     let second = pair(&world, host, campaign, session, 2).await;

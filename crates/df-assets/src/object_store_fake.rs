@@ -3,17 +3,19 @@
 //! whose acknowledgement is lost, a missed deadline) plus behind-the-catalog changes (an object
 //! removed by a lifecycle rule, bytes altered in place).
 
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use sha2::{Digest, Sha256};
+
 use crate::AssetManifest;
 use crate::object_store::{
     ConditionalWrites, Deadline, ListPage, ListedObject, ObjectKey, ObjectPrefix, ObjectStore,
     ObjectStoreError, ObjectVersion, StorageDomain, StoredObject, VersionListing, VersioningStatus,
 };
-use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// One injected failure, consumed by the next store call.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
     /// The call fails with this error and changes nothing.
     Fail(ObjectStoreError),
@@ -24,7 +26,7 @@ pub enum Fault {
 }
 
 /// Bounds and behaviour of one fake store.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct FakeConfig {
     pub conditional_writes: ConditionalWrites,
     pub max_object_bytes: u64,

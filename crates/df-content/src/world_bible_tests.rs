@@ -250,7 +250,10 @@ fn rounding_goes_up_and_a_lot_is_never_below_one_copper_a_unit() {
 #[test]
 fn a_quantity_below_every_tier_has_no_discount() {
     let q = quote(&item(3), 4, &stall(&[(5, 100)], 850)).unwrap();
-    assert_eq!((q.discount_permille, q.ask_total_cp, q.tier_total_cp), (0, 12, 12));
+    assert_eq!(
+        (q.discount_permille, q.ask_total_cp, q.tier_total_cp),
+        (0, 12, 12)
+    );
     assert_eq!(q.floor_total_cp, 11, "10.2 rounds up");
 }
 
@@ -340,7 +343,10 @@ fn a_proposal_is_held_between_the_floor_and_the_tier_total() {
 fn a_quote_for_a_keeper_finds_their_stall_and_item_or_none() {
     let bible = parse(&good()).unwrap();
     let q = bible.quote_for_keeper("fruit_vendor", "apple", 5).unwrap();
-    assert_eq!((q.ask_total_cp, q.tier_total_cp, q.floor_total_cp), (15, 14, 13));
+    assert_eq!(
+        (q.ask_total_cp, q.tier_total_cp, q.floor_total_cp),
+        (15, 14, 13)
+    );
     assert_eq!(bible.quote_for_keeper("fruit_vendor", "plum", 5), None);
     assert_eq!(bible.quote_for_keeper("baker", "apple", 5), None);
     assert_eq!(bible.quote_for_keeper("fruit_vendor", "apple", 0), None);

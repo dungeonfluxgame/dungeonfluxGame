@@ -21,6 +21,7 @@
 use std::collections::BTreeSet;
 
 use df_table::lobby::LobbyAction;
+use df_table::ports::Clock;
 
 use super::book::{Book, Books};
 use super::key::KeyHash;
@@ -29,7 +30,6 @@ use super::table::{self, ActionResult};
 use crate::limits::LEAVE_AFTER;
 use crate::observe::WallClock;
 use crate::state::AppState;
-use df_table::ports::Clock;
 
 /// How long a seat may go unseen before it is away: two minutes.
 pub(crate) const AWAY_AFTER_MS: u64 = 2 * 60 * 1_000;

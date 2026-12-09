@@ -671,6 +671,7 @@ async fn a_players_hero_persona_is_not_offered_to_the_storyteller_as_townsfolk()
         cast: Vec::new(),
         scenes: scenes(),
         seated: false,
+        two_pass: false,
         model: None,
     };
     // The scripted model has no answer, so the plot fails; the question it was asked stands.
@@ -711,6 +712,7 @@ async fn a_refused_plot_is_asked_three_times_in_all_each_told_every_refusal_so_f
         cast: vec!["warrior".to_owned()],
         scenes: scenes(),
         seated: false,
+        two_pass: false,
         model: None,
     };
 
@@ -868,4 +870,197 @@ fn seating_the_heroes_makes_them_the_storys_players_and_clears_an_earlier_day() 
     // A hero that is already one of the story's own characters is refused, never doubled.
     let taken = [(plot.characters[0].id.clone(), "Twice".to_owned())];
     assert!(seat_heroes(&path, &taken, seated).is_err());
+}
+
+#[test]
+fn v2_romance_story_with_backstories_bonds_encounters_and_surprises_parses_and_validates() {
+    let mut given = answer();
+    given["genre"] = json!("romance");
+    given["closing_questions"] = json!([
+        "whose hand is won under the lanterns",
+        "what becomes of the rival's wager"
+    ]);
+    given["characters"][0]["part"] = json!("romantic_lead");
+    given["characters"][0]["backstory"] = json!({
+        "history": "Grew up running the harbor cider stall before inheriting the guild hall.",
+        "interests": ["spiced plum wine", "late-night lute ballads"],
+        "values": ["wit over coin", "loyalty to old friends"],
+        "sore_spots": ["being treated as a prize in a family bargain"]
+    });
+    given["characters"][1]["part"] = json!("rival");
+    given["bonds"] = json!([{
+        "from": "harbour_merchant",
+        "to": "warrior",
+        "kind": "old_rival",
+        "history": "Lost a winter dice wager to them two years ago.",
+        "public": true
+    }]);
+    given["encounters"] = json!([{
+        "id": "lantern_toast",
+        "where_id": "arrest",
+        "kind": "social",
+        "setup": "The rival calls for a public toast to put the newcomer on the spot.",
+        "stakes": "Winning the room's laughter and the hostess's smile.",
+        "trigger": "The newcomer steps up to the hearth.",
+        "escalation": "The crowd jeers and backs the rival's wager.",
+        "resolution_paths": ["Answer with a sharper toast", "Turn the wager back on the rival"],
+        "participants": ["warrior", "harbour_merchant"]
+    }]);
+    given["surprises"] = json!([{
+        "id": "hidden_matchmaker",
+        "kind": "hidden_ally",
+        "setup_scene": "arrest",
+        "foreshadowing": "The merchant slips a folded ribbon under the tavern cup.",
+        "reveal_scene": "judgement",
+        "trigger_condition": "The newcomer presses the merchant about the ribbon.",
+        "truth_shift": "The merchant was testing whether the newcomer had real spine.",
+        "affected_characters": ["warrior", "harbour_merchant"]
+    }]);
+
+    let cast = vec!["warrior".to_owned()];
+    let mut story = parse_story(&given, (&cast, &[]), &scenes()).expect("v2 romance story parses");
+    assert_eq!(story.genre, df_narrative::StoryGenre::Romance);
+    assert_eq!(story.closing_questions.len(), 2);
+    assert_eq!(story.bonds.len(), 1);
+    assert_eq!(story.encounters.len(), 1);
+    assert_eq!(story.surprises.len(), 1);
+    assert_eq!(story.characters[0].backstory.interests.len(), 2);
+
+    let applied = super::story::guidance_with_backstory(&story, &story.characters[0]);
+    assert!(
+        applied
+            .must_establish
+            .iter()
+            .any(|line| line.contains("spiced plum wine")),
+        "backstory interests should be baked into persona guidance"
+    );
+    assert!(
+        applied
+            .must_establish
+            .iter()
+            .any(|line| line.contains("old_rival")),
+        "public bond should be baked into target's persona guidance"
+    );
+
+    story.steering.mark_encounter_triggered("lantern_toast");
+    story.steering.mark_surprise_sprung("hidden_matchmaker");
+    story.steering.bump_tension(40);
+    let reset = super::story::without_play(story);
+    assert!(reset.steering.triggered_encounters.is_empty());
+    assert!(reset.steering.sprung_surprises.is_empty());
+    assert_eq!(reset.steering.tension, 0);
+}
+
+#[test]
+fn coherence_refuses_surprise_revealed_before_setup_and_unknown_bond_character() {
+    let mut bad_surprise = answer();
+    bad_surprise["surprises"] = json!([{
+        "id": "backwards_twist",
+        "kind": "twist",
+        "setup_scene": "judgement",
+        "foreshadowing": "A torn seal.",
+        "reveal_scene": "arrest",
+        "trigger_condition": "Someone mentions the seal.",
+        "truth_shift": "The seal was never broken.",
+        "affected_characters": ["warrior"]
+    }]);
+    let cast = vec!["warrior".to_owned()];
+    let err = parse_story(&bad_surprise, (&cast, &[]), &scenes()).unwrap_err();
+    assert!(
+        err.to_string().contains("before setup"),
+        "expected setup/reveal order error, got: {err}"
+    );
+
+    let mut bad_bond = answer();
+    bad_bond["bonds"] = json!([{
+        "from": "warrior",
+        "to": "nobody_here",
+        "kind": "ally",
+        "history": "Met on the road.",
+        "public": true
+    }]);
+    let err = parse_story(&bad_bond, (&cast, &[]), &scenes()).unwrap_err();
+    assert!(
+        err.to_string().contains("unknown character"),
+        "expected unknown character bond error, got: {err}"
+    );
+}
+
+#[tokio::test]
+async fn two_pass_plot_builds_spine_then_weaves_scenes_and_validates_coherence() {
+    let full = answer();
+    let spine = json!({
+        "genre": "heist",
+        "title": full["title"],
+        "hook": full["hook"],
+        "truth": full["truth"],
+        "culprit": full["culprit"],
+        "motive": full["motive"],
+        "closing_questions": ["whether the prize leaves the vault", "who takes the blame"],
+        "characters": full["characters"],
+        "bonds": [{
+            "from": "harbour_merchant",
+            "to": "warrior",
+            "kind": "rival",
+            "history": "Competed for the same guild patronage.",
+            "public": true
+        }]
+    });
+    let weave = json!({
+        "scenes": full["scenes"],
+        "evidence": full["evidence"],
+        "beats": full["beats"],
+        "ways": full["ways"],
+        "encounters": [{
+            "id": "dock_checkpoint",
+            "where_id": "arrest",
+            "kind": "complication",
+            "setup": "A lantern patrol sweeps the lane outside.",
+            "stakes": "Slipping past before the watch spots the forged papers.",
+            "trigger": "The bell tolls midnight.",
+            "escalation": "The watch bars the alley.",
+            "resolution_paths": ["Bluff the sergeant", "Slip through the cellar grate"],
+            "participants": ["warrior"]
+        }],
+        "surprises": [{
+            "id": "vault_swap",
+            "kind": "reversal",
+            "setup_scene": "arrest",
+            "foreshadowing": "The merchant's cuff carries fresh blue wax.",
+            "reveal_scene": "judgement",
+            "trigger_condition": "The seal is compared to the ledger.",
+            "truth_shift": "The merchant already swapped the charter before sunset.",
+            "affected_characters": ["harbour_merchant"]
+        }]
+    });
+    let host = scripted_host(vec![spine, weave]).await;
+    host.running.write_asset("persona/story.json", "{}");
+    let warrior: df_content::persona::Persona = serde_json::from_value(json!({
+        "schema": 1, "id": "warrior", "display_name": "Kael", "job": "A sword for hire"
+    }))
+    .unwrap();
+    write_persona(&host.directory(), &warrior).unwrap();
+    let request = StoryRequest {
+        premise: "Steal back the forged harbor charter before dawn.".to_owned(),
+        cast: vec!["warrior".to_owned()],
+        scenes: scenes(),
+        seated: false,
+        two_pass: true,
+        model: None,
+    };
+
+    let shown = plot_story(host.port, request)
+        .await
+        .expect("two-pass plot succeeds");
+    assert!(shown.contains("The Stolen Seal"));
+    assert_eq!(host.calls(), 2);
+    assert!(
+        host.facts_of(1).get("spine").is_some(),
+        "Pass 2 should receive validated Pass 1 spine"
+    );
+    let stored = read_story(&story_path(&host.running.state)).unwrap();
+    assert_eq!(stored.genre, df_narrative::StoryGenre::Heist);
+    assert_eq!(stored.bonds.len(), 1);
+    assert_eq!(stored.encounters.len(), 1);
+    assert_eq!(stored.surprises.len(), 1);
 }

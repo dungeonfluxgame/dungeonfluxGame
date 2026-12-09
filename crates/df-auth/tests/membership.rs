@@ -5,20 +5,20 @@ use df_auth::membership::{
 
 // Synthetic domain identities belong only to this adapter fixture. Production
 // consumers supply their actual domain types; integers cannot enter the API.
-#[derive(Eq, PartialEq)]
+#[derive(PartialEq, Eq)]
 struct Principal(u8);
-#[derive(Eq, PartialEq)]
+#[derive(PartialEq, Eq)]
 struct Tenant(u8);
-#[derive(Eq, PartialEq)]
+#[derive(PartialEq, Eq)]
 struct Campaign(u8);
-#[derive(Eq, PartialEq)]
+#[derive(PartialEq, Eq)]
 enum Role {
     Player,
     SharedDisplay,
 }
-#[derive(Eq, PartialEq)]
+#[derive(PartialEq, Eq)]
 struct Revision(u64);
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 enum SourceError {
     Unavailable,
 }

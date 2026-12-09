@@ -16,7 +16,7 @@ use crate::spells::{RITUAL_EXTRA_MINUTES, SpellFacts, spell};
 
 /// A cast the rules allow: the spell, the slot level it spends (none for a cantrip or a Ritual)
 /// and the minutes a Ritual adds.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CastPlan {
     pub spell: &'static SpellFacts,
     /// The level the spell is cast at: 0 for a cantrip.
@@ -36,7 +36,7 @@ pub struct CastPlan {
 }
 
 /// Why a cast is refused.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "cause", rename_all = "snake_case")]
 pub enum CastError {
     /// The hero casts no spells in play.
@@ -116,9 +116,10 @@ pub fn plan_cast_using(
 }
 
 /// `plan_cast_using` for the grant named by `grant` only, when given (a `SheetSpell::grant_id`, or
-/// just a source key): a cast button names the grant it shows, so another source's ability, free use or restriction never answers for it. A Ritual
-/// needs a grant that may be cast as one: a prepared grant that is not an at-will Invocation
-/// spell, or a spell of the Wizard's spellbook (Ritual Adept, p. 78).
+/// just a source key): a cast button names the grant it shows, so another source's ability, free
+/// use or restriction never answers for it. A Ritual needs a grant that may be cast as one: a
+/// prepared grant that is not an at-will Invocation spell, or a spell of the Wizard's spellbook
+/// (Ritual Adept, p. 78).
 pub fn plan_cast_from(
     sheet: &HeroSheet,
     id: &str,

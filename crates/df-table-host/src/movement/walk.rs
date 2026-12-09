@@ -20,10 +20,11 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::time::Duration;
 
-use df_types::saturating_millis;
 use futures_util::future::join_all;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::{Instant, sleep_until, timeout_at};
+
+use df_types::saturating_millis;
 
 use super::brief::{BriefCharacter, LookSheets, build_stage_brief};
 use super::types::{PlateBrief, RouteSight, SceneDesign, TownRole, WalkAsk};
@@ -70,7 +71,7 @@ pub struct Impulse {
 /// What the caller of a move asks of its walk: how many sights on the way at most, the move's role
 /// in its town, how long each sight stays up, and the impulse each posts (`walk=`, `town=`,
 /// `hold=`, `impulse=` of `move say` and `move act`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct WalkOptions {
     pub stages: usize,
     pub town: Option<TownRole>,
@@ -511,7 +512,7 @@ pub async fn conduct<S: Screen>(
 }
 
 /// What a walk came to, for the transcript and the transition's records.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Walked {
     /// The lines for the move's report, in order.
     pub lines: Vec<String>,

@@ -2,18 +2,19 @@
 //! closed vocabularies stored as labels, the asset record, step leases, staged objects, variants
 //! and the settlement outbox. Adapters map these to their storage; nothing here does I/O.
 
+use df_types::{AccountId, CampaignId};
+
 use crate::asset_lifecycle::{AssetState, FinalizeOutcome, RejectReason};
 use crate::audience::Audience;
 use crate::media_ids::{AssetId, AttemptId, ClaimToken, WriteId};
 use crate::media_request_key::MediaRequestKey;
 use crate::object_store::{AssetVariant, ObjectKey, ObjectVersion};
 use crate::{AssetManifest, QuotaScope};
-use df_types::{AccountId, CampaignId};
 
 macro_rules! label_enum {
     ($(#[$doc:meta])* $name:ident { $($variant:ident => $label:literal),+ $(,)? }) => {
         $(#[$doc])*
-        #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum $name {
             $($variant),+
         }
@@ -102,7 +103,7 @@ label_enum!(
 
 /// The sixteen bytes a request key is unique within: the campaign, or the account for personal
 /// media, or zeros for reviewed public photographs (12).
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DedupeScope([u8; 16]);
 
 impl DedupeScope {
@@ -128,7 +129,7 @@ impl DedupeScope {
 }
 
 /// A claim on one step of one attempt, valid until `until_ms` unless a newer claim replaces it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StepLease {
     pub step: Step,
     pub owner: ClaimToken,
@@ -137,7 +138,7 @@ pub struct StepLease {
 
 /// The proof a worker presents for every write: which asset and attempt it claimed, and with
 /// which fresh token. A write carrying an older token is a lost lease.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeldStep {
     pub asset: AssetId,
     pub attempt: AttemptId,
@@ -145,7 +146,7 @@ pub struct HeldStep {
 }
 
 /// The one staged object of an attempt: provider output or an upload awaiting validation.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StagedObjectRecord {
     pub key: ObjectKey,
     pub version: ObjectVersion,
@@ -155,7 +156,7 @@ pub struct StagedObjectRecord {
 }
 
 /// What a published asset is, filled in when it becomes `Ready`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublishedFacts {
     pub mime: String,
     /// Total stored bytes of the winning writes: what the quota commits.
@@ -167,7 +168,7 @@ pub struct PublishedFacts {
 }
 
 /// One asset row.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssetRecord {
     pub asset: AssetId,
     pub kind: AssetKind,
@@ -193,7 +194,7 @@ pub struct AssetRecord {
 }
 
 /// One variant write of an attempt.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VariantRecord {
     pub asset: AssetId,
     pub attempt: AttemptId,
@@ -208,7 +209,7 @@ pub struct VariantRecord {
 }
 
 /// Usage of one quota scope (10).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct QuotaUsage {
     pub committed_bytes: u64,
     pub reserved_bytes: u64,
@@ -217,7 +218,7 @@ pub struct QuotaUsage {
 }
 
 /// One terminal report for F's settlement (D22, D27): exactly one per attempt.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OutboxEntry {
     pub sequence: i64,
     pub attempt: AttemptId,

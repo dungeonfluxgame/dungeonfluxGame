@@ -1,5 +1,5 @@
-//! The campaign role matrix of the master launch plan 3.2 (`planning/campaigns-and-table-research.md`
-//! 4.1) as pure, table-driven policy.
+//! The campaign role matrix of the master launch plan 3.2
+//! (`planning/campaigns-and-table-research.md` 4.1) as pure, table-driven policy.
 //!
 //! Owns what each campaign role may do and who may remove or readmit whom. It never reads a
 //! store, never knows about money, and grants nothing by itself: the caller supplies the role and
@@ -7,7 +7,7 @@
 //! role here carries a balance and no role change touches an allocation.
 
 /// A campaign role. Support is operator access (`permissions.rs`) and is not a campaign role.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CampaignRole {
     Host,
     CoHost,
@@ -41,7 +41,7 @@ impl CampaignRole {
 }
 
 /// One row of the plan 3.2 matrix.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Capability {
     InviteOrRemovePlayers,
     StartOrPauseSession,
@@ -73,7 +73,7 @@ impl Capability {
 }
 
 /// One distinct cell wording of the plan 3.2 matrix, verbatim.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Grant {
     Yes,
     No,
@@ -144,7 +144,7 @@ pub const fn grant(role: CampaignRole, capability: Capability) -> Grant {
 }
 
 /// The three plan 3.2 cells that say "Delegated". There is no other delegation gate.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Delegation {
     InvitePlayers,
     StartOrPauseSession,
@@ -162,7 +162,7 @@ impl Delegation {
 }
 
 /// A co-host's delegations, set by the host.
-#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Delegations(u8);
 
 impl Delegations {
@@ -198,7 +198,7 @@ impl Delegations {
 }
 
 /// How an export is filtered for the caller.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Projection {
     AudienceFiltered,
     OwnPermittedView,
@@ -206,7 +206,7 @@ pub enum Projection {
 }
 
 /// What an allowed capability still obliges the caller to do.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Authorized {
     Full,
     /// Only the caller's own object.
@@ -222,7 +222,7 @@ pub enum Authorized {
     WhenSummaryEnabled,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoleRefusal {
     No,
     Never,
@@ -282,7 +282,7 @@ pub fn authorize(
 
 /// What a plan 3.2 "Support" cell permits. Support is an operator capability: this names the
 /// ceiling so an operator surface cannot silently exceed it; `permissions.rs` still decides.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SupportAccess {
     AuditedAssistanceOnly,
     IncidentControl,
@@ -315,14 +315,14 @@ pub const fn support_grant(capability: Capability) -> SupportAccess {
 }
 
 /// An owner right, separate from the host role (launch decision 11).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OwnerAction {
     Archive,
     Delete,
     TransferOwnership,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OwnerRefusal {
     NotOwner,
     /// The typed campaign name did not match.
@@ -347,7 +347,7 @@ pub const fn authorize_owner_action(
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemoveRefusal {
     /// The actor cannot invite or remove at all.
     NotAllowed,

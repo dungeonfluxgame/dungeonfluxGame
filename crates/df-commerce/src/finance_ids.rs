@@ -1,7 +1,7 @@
 //! Sixteen-byte identifiers of the money core (planning/finance-ledger-research.md 29, D30).
 //!
-//! TODO(FIN-09): `df-types` is held by B; these move to `df_types::finance_ids` (F owns the file) when
-//! its lock is released, and this module re-exports them so no caller changes.
+//! TODO(FIN-09): `df-types` is held by B; these move to `df_types::finance_ids` (F owns the file)
+//! when its lock is released, and this module re-exports them so no caller changes.
 
 /// Lowercase hex of `bytes`.
 pub fn hex(bytes: &[u8]) -> String {
@@ -33,7 +33,7 @@ pub fn unhex(text: &str) -> Option<Vec<u8>> {
 macro_rules! finance_id {
     ($(#[$meta:meta])* $name:ident) => {
         $(#[$meta])*
-        #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub struct $name([u8; 16]);
 
         impl $name {

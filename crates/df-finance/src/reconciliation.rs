@@ -3,9 +3,10 @@
 
 use std::{collections::BTreeMap, future::Future};
 
-use df_commerce::ledger::AccountCode;
 use serde::Serialize;
 use tokio_postgres::Client;
+
+use df_commerce::ledger::AccountCode;
 
 use crate::service::FinanceError;
 
@@ -113,7 +114,8 @@ pub async fn verify_journal_hash_chain(
         .query(
             "SELECT encode(e.entry_id, 'hex') || ':' || e.stream_seq::text \
              FROM (SELECT entry_id, stream_seq, prev_hash, entry_hash, entry_hash_version, \
-                          lag(entry_hash) OVER w AS before_hash, lag(stream_seq) OVER w AS before_seq \
+                          lag(entry_hash) OVER w AS before_hash, \
+                          lag(stream_seq) OVER w AS before_seq \
                      FROM finance.journal_entry \
                     WINDOW w AS (PARTITION BY stream_kind, stream_id ORDER BY stream_seq)) e \
              WHERE e.stream_seq <> coalesce(e.before_seq, 0) + 1 \
@@ -186,7 +188,8 @@ pub async fn reconcile_period<S: ReconciliationSources>(
              JOIN finance.account_key k ON k.key_id = l.key_id \
              JOIN finance.ledger_account a ON a.code = k.code \
              WHERE e.period_id = $1 AND e.external_ref_kind IN \
-                ('processor_payment', 'processor_refund', 'processor_dispute', 'supplier_invoice', 'attempt') \
+                ('processor_payment', 'processor_refund', 'processor_dispute', \
+                 'supplier_invoice', 'attempt') \
              GROUP BY e.period_id, e.external_ref_kind, e.external_ref, a.code \
              ORDER BY e.external_ref_kind, e.external_ref, a.code",
             &[&period_id],

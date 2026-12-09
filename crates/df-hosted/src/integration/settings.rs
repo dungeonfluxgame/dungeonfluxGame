@@ -1,19 +1,31 @@
 //! Validated integration settings. No Debug implementation can reveal a pepper.
-use crate::config::ConfigError;
 use df_customer::integration::Peppers;
 use df_portal::integration_api::RatePolicy;
+
+use crate::config::ConfigError;
 pub(crate) struct Settings {
     pub(crate) peppers: Peppers,
     pub(crate) rate: RatePolicy,
 }
-pub(crate) fn share_tombstone_days(get:&impl Fn(&str)->Option<String>)->Result<u16,ConfigError>{
-    let days=number(get,"DF_SHARE_TOMBSTONE_DAYS",Some(30))?;
-    if !(1..=365).contains(&days){return Err(ConfigError::Invalid("DF_SHARE_TOMBSTONE_DAYS"));}
-    u16::try_from(days).map_err(|_|ConfigError::Invalid("DF_SHARE_TOMBSTONE_DAYS"))
+pub(crate) fn share_tombstone_days(
+    get: &impl Fn(&str) -> Option<String>,
+) -> Result<u16, ConfigError> {
+    let days = number(get, "DF_SHARE_TOMBSTONE_DAYS", Some(30))?;
+    if !(1..=365).contains(&days) {
+        return Err(ConfigError::Invalid("DF_SHARE_TOMBSTONE_DAYS"));
+    }
+    u16::try_from(days).map_err(|_| ConfigError::Invalid("DF_SHARE_TOMBSTONE_DAYS"))
 }
-pub(crate) fn share_public_policy(get:&impl Fn(&str)->Option<String>)->Result<df_portal::share::PublicSharePolicy,ConfigError>{
-    df_portal::share::PublicSharePolicy::new(number(get,"DF_SHARE_REQUESTS_PER_MINUTE",Some(600))?,number(get,"DF_SHARE_PREFIX_REQUESTS_PER_MINUTE",Some(60))?)
-        .map_err(|_|ConfigError::Invalid("DF_SHARE_REQUESTS_PER_MINUTE/DF_SHARE_PREFIX_REQUESTS_PER_MINUTE"))
+pub(crate) fn share_public_policy(
+    get: &impl Fn(&str) -> Option<String>,
+) -> Result<df_portal::share::PublicSharePolicy, ConfigError> {
+    df_portal::share::PublicSharePolicy::new(
+        number(get, "DF_SHARE_REQUESTS_PER_MINUTE", Some(600))?,
+        number(get, "DF_SHARE_PREFIX_REQUESTS_PER_MINUTE", Some(60))?,
+    )
+    .map_err(|_| {
+        ConfigError::Invalid("DF_SHARE_REQUESTS_PER_MINUTE/DF_SHARE_PREFIX_REQUESTS_PER_MINUTE")
+    })
 }
 fn key(get: &impl Fn(&str) -> Option<String>, name: &'static str) -> Result<[u8; 32], ConfigError> {
     let text = get(name).ok_or(ConfigError::Missing(name))?;
@@ -90,8 +102,9 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::collections::BTreeMap;
+
+    use super::*;
     #[test]
     fn integration_settings_require_paired_nonzero_peppers_and_an_explicit_retirement_window() {
         let mut values = BTreeMap::new();

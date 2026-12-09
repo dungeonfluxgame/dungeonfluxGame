@@ -27,7 +27,7 @@ use sha2::{Digest, Sha256};
 pub const MAXIMUM_RELEASE_FILE_BYTES: u64 = 64 * 1024;
 
 /// Which part of the served client an entry is.
-#[derive(Debug, Clone, Copy, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EntryId {
     /// The boot module served at `/playground/boot.js`.
@@ -47,7 +47,7 @@ impl EntryId {
 }
 
 /// One served file the release names.
-#[derive(Debug, Clone, Deserialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReleaseEntry {
     /// Which part of the client it is.
@@ -70,7 +70,7 @@ pub struct ReleaseFile {
 }
 
 /// How the package differs from its release.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mismatch {
     /// A file the host serves is not an entry, or its digest is not the entry's.
     ServedFile,
@@ -81,7 +81,7 @@ pub enum Mismatch {
 }
 
 /// Why a release cannot be served on. Never carries a digest or a path.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReleaseError {
     /// There is no `release.json`.
     Missing,
@@ -118,7 +118,7 @@ impl std::fmt::Display for ReleaseError {
 impl std::error::Error for ReleaseError {}
 
 /// What the host reports once the package matched its release.
-#[derive(Debug, Clone, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReleaseSeal {
     /// The release's name.
     pub revision: String,

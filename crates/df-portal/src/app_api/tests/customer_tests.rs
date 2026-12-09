@@ -1,7 +1,8 @@
 use axum::http::StatusCode;
+use serde_json::{Value, json};
+
 use df_account_app::wire::{CheckoutStatus, Quantity, StatementCategory};
 use df_types::CheckoutId;
-use serde_json::{Value, json};
 
 use super::fixtures::{Browser, Harness, PASSWORD, Reply};
 use crate::app_api::ports::Actor;
@@ -242,8 +243,12 @@ async fn allocating_moves_credit_to_the_table_once_and_never_below_zero() {
     let harness = Harness::new().await;
     let (mut robin, _, session) = funded_host(&harness).await;
     let operation = robin.operation().await;
-    let body = json!({"session_id": session, "amount_cents": 1_500, "consents_to_host_spending": true,
-        "operation": operation});
+    let body = json!({
+        "session_id": session,
+        "amount_cents": 1_500,
+        "consents_to_host_spending": true,
+        "operation": operation,
+    });
     let first = robin.post("/app/api/funding/allocate", &body).await;
     assert_eq!(first.status, StatusCode::OK, "{}", first.body);
     let again = robin.post("/app/api/funding/allocate", &body).await;
@@ -261,8 +266,12 @@ async fn allocating_moves_credit_to_the_table_once_and_never_below_zero() {
     let too_much = robin
         .post(
             "/app/api/funding/allocate",
-            &json!({"session_id": session, "amount_cents": 1_000_000, "consents_to_host_spending": true,
-                "operation": operation}),
+            &json!({
+                "session_id": session,
+                "amount_cents": 1_000_000,
+                "consents_to_host_spending": true,
+                "operation": operation,
+            }),
         )
         .await;
     assert_eq!(too_much.json()["refusal"], json!("amount_out_of_range"));
@@ -747,14 +756,22 @@ async fn settings_shows_account_details_and_the_management_forms_work() {
     let wrong = browser
         .post(
             "/app/api/settings/password",
-            &json!({"current_password": "not the password", "password": "a brand new passphrase", "confirmation": "a brand new passphrase"}),
+            &json!({
+                "current_password": "not the password",
+                "password": "a brand new passphrase",
+                "confirmation": "a brand new passphrase",
+            }),
         )
         .await;
     assert_eq!(wrong.json()["refusal"], json!("wrong_password"));
     let changed = browser
         .post(
             "/app/api/settings/password",
-            &json!({"current_password": PASSWORD, "password": "a brand new passphrase", "confirmation": "a brand new passphrase"}),
+            &json!({
+                "current_password": PASSWORD,
+                "password": "a brand new passphrase",
+                "confirmation": "a brand new passphrase",
+            }),
         )
         .await;
     assert_eq!(changed.status, StatusCode::OK, "{}", changed.body);
@@ -764,7 +781,11 @@ async fn settings_shows_account_details_and_the_management_forms_work() {
     let sent = browser
         .post(
             "/app/api/settings/email",
-            &json!({"new_email": "new@example.test", "password": "a brand new passphrase", "operation": operation}),
+            &json!({
+                "new_email": "new@example.test",
+                "password": "a brand new passphrase",
+                "operation": operation,
+            }),
         )
         .await;
     assert_eq!(sent.json(), json!({"accepted": true}));
@@ -821,9 +842,9 @@ async fn settings_shows_account_details_and_the_management_forms_work() {
         .await;
     assert_eq!(replay.json()["status"], json!("ready"));
 
-    // Downloads are bounded: the quota is three data actions a day. The request spent one; a refused
-    // password spends none (it counts against the password-attempt limit instead); so two good
-    // downloads fit and the third is refused.
+    // Downloads are bounded: the quota is three data actions a day. The request spent one; a
+    // refused password spends none (it counts against the password-attempt limit instead); so two
+    // good downloads fit and the third is refused.
     let operation = browser.operation().await;
     let wrong = browser
         .post(
@@ -1085,7 +1106,8 @@ async fn a_failed_job_write_records_nothing_spends_nothing_and_can_be_retried() 
 #[tokio::test]
 async fn the_quota_and_the_password_limit_are_applied_before_the_password_is_checked() {
     let harness = Harness::new().await;
-    // Password-attempt limit: five wrong passwords, then even the right one is refused as throttled.
+    // Password-attempt limit: five wrong passwords, then even the right one is refused as
+    // throttled.
     let mut browser = harness.browser();
     browser.sign_up_verified("robin@example.test").await;
     for _ in 0..5 {
@@ -1193,8 +1215,7 @@ async fn the_downloaded_copy_is_complete_exact_and_keeps_uploads_apart_from_gene
 }
 
 #[tokio::test]
-async fn another_players_notes_the_game_masters_secrets_and_hidden_state_stay_out_of_a_players_copy()
- {
+async fn another_players_notes_game_masters_secrets_and_hidden_state_stay_out_of_a_players_copy() {
     use crate::app_api::fakes::{EntryAudience, SeededCampaign, SeededEntry};
     let harness = Harness::new().await;
     let mut robin = harness.browser();
@@ -1425,8 +1446,8 @@ async fn a_release_returns_only_its_own_reservation_even_when_it_arrives_late() 
     assert_ne!(slow.id, fast.id);
     assert!(reserve_slot(&harness, account, 3, quota).await.is_none());
     assert_eq!(extras.spent_in_window(account, quota), 3);
-    // The newer download succeeds; the older one fails late and releases: only its own slot returns,
-    // the newer request's record stays.
+    // The newer download succeeds; the older one fails late and releases: only its own slot
+    // returns, the newer request's record stays.
     extras
         .release_export_download(account, &slow)
         .await

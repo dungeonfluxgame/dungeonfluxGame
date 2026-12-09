@@ -92,7 +92,7 @@ fn keys(problems: &[BuildProblem]) -> Vec<Option<&str>> {
         .collect()
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 enum Edit {
     Remove(usize),
     Set(usize, &'static str),

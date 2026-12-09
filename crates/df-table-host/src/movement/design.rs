@@ -4,17 +4,20 @@
 //! worth a close look, the residents (the non-party characters who belong to the place) and where
 //! everyone stands. Pure: no IO, no provider call, no panic on any input.
 
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use df_content::persona::MAXIMUM_ID_CHARS as MAXIMUM_PERSONA_ID_CHARS;
+use df_content::world_bible::{Thing, is_valid_id};
+
 use super::types::{
     ApproachAsk, Depth, Distance, Gait, MoveIntent, PartyMember, Placement, Resident, RouteSight,
     SceneDesign, ShownItem, Side, TargetDistance, TownRole, WalkAsk,
 };
 use crate::world::inventory::standard_coin_of;
 use crate::world::{InventoryItem, ItemUse, Town, Visited};
-use df_content::persona::MAXIMUM_ID_CHARS as MAXIMUM_PERSONA_ID_CHARS;
-use df_content::world_bible::{Thing, is_valid_id};
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
-use std::fmt;
 
 /// Why a scene cannot be designed, or a model's answer is refused.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -28,7 +28,7 @@ pub const CODEX_MAX_STDERR_BYTES_DEFAULT: u64 = 256 * 1024;
 const CODEX_MESSAGE_ENVELOPE_BYTES: u64 = 64 * 1024;
 
 /// Global execution posture of the image service.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GlobalMode {
     Live,
     LocalOnly,
@@ -39,7 +39,7 @@ pub enum GlobalMode {
 listed_enum! {
     keyed
     /// Selectable image backends; Codex CLI is a normal backend here.
-    #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum BackendId {
         OpenAi,
         Fal,
@@ -72,7 +72,7 @@ impl BackendId {
 
 /// Nonsecret account handle for scheduling, cache identity and telemetry.
 /// Credentials are never carried here; composition supplies them at egress.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountHandle(String);
 
 impl AccountHandle {
@@ -103,7 +103,7 @@ impl AccountHandle {
 
 /// Nonsecret provider model selection (for example `gpt-image-1`). The
 /// agent model on a Codex invocation is not an image-model guarantee.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelName(String);
 
 impl ModelName {
@@ -142,7 +142,7 @@ impl ModelName {
 /// loopback fixture server). The value is a structural `http(s)` base URL
 /// with no userinfo, query, or fragment; credentials stay at deployment
 /// composition and are never parsed out of this value.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ApiEndpoint(String);
 
 impl std::fmt::Debug for ApiEndpoint {
@@ -269,7 +269,7 @@ pub(crate) fn is_uri_path_segment_byte(byte: u8) -> bool {
 /// shell punctuation without any shell meaning. There is no executable
 /// allowlist, no version pin and no hash check; an unsupported capability
 /// reports its typed outcome.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodexExecutable(String);
 
 impl CodexExecutable {
@@ -331,7 +331,7 @@ fn is_absolute_path(path: &str) -> bool {
 /// directories are staged beneath it by the worker at runtime and stay
 /// worker-owned, never operator-addressed per job. The worker resolves and
 /// confines individual job paths beneath this operator-selected base.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobWorkDir(String);
 
 impl JobWorkDir {
@@ -363,7 +363,7 @@ impl JobWorkDir {
 
 /// Supported CLI image-profile revision (for example `codex-images-v1`).
 /// A newer CLI is never refused merely because its version changed.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CliProfileRevision(String);
 
 impl CliProfileRevision {
@@ -394,7 +394,7 @@ impl CliProfileRevision {
 
 /// Named output profile key. Lowercase letters, digits and hyphens only so
 /// environment spellings round-trip back to the same file spelling.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct OutputProfileName(String);
 
 impl OutputProfileName {
@@ -431,7 +431,7 @@ impl OutputProfileName {
 
 /// Nonsecret price-file reference for accounting projections (for example
 /// `content/pricing.json`). Money policy stays with the finance owner.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PriceFileRef(String);
 
 impl PriceFileRef {
@@ -480,7 +480,7 @@ impl PriceFileRef {
 /// optional named output profile selection. Model and generation-quality
 /// overrides apply to generation/edit only. Disabling a purpose also stops
 /// its transform demand; it never revokes sharing.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PurposeGate {
     pub enabled: bool,
     pub backend_override: Option<BackendId>,
@@ -494,7 +494,7 @@ pub struct PurposeGate {
 /// Per-backend gate: enablement, nonsecret account binding, concurrency,
 /// plus optional nonsecret model and base-endpoint selection. Disabling one
 /// backend never reroutes to another.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackendGate {
     pub enabled: bool,
     pub account: AccountHandle,
@@ -507,7 +507,7 @@ pub struct BackendGate {
 }
 
 /// Local transform resource bounds; no supplier calls use these permits.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TransformLimits {
     pub enabled: bool,
     pub max_concurrency: u32,
@@ -519,7 +519,7 @@ pub struct TransformLimits {
 
 /// Finite scheduler bounds shared by provider and local stages. The stage
 /// deadline is absolute and never extends the job deadline.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SchedulerBounds {
     pub foreground_limit: u32,
     pub presence_limit: u32,
@@ -534,7 +534,7 @@ pub struct SchedulerBounds {
 /// Codex CLI composition settings: executable selection, job workdir, the
 /// supported CLI image-profile revision and an optional agent model. The
 /// agent model never promises which image model serves a turn.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodexSettings {
     pub executable: CodexExecutable,
     pub workdir: JobWorkDir,
@@ -548,7 +548,7 @@ pub struct CodexSettings {
 
 /// Safe retry knobs for provider and CLI dispatch. These bound additional
 /// attempts only; a refusal is never retried with other wording or model.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetryPolicy {
     pub max_attempts: u32,
     pub retry_deadline_secs: u64,
@@ -559,7 +559,7 @@ listed_enum! {
     keyed
     /// How usage is accounted. `RecordOnly` keeps local record-only projections
     /// with no hosted spend; `Hosted` admits through the finance authority.
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum AccountingMode {
         RecordOnly,
         Hosted,
@@ -577,7 +577,7 @@ impl AccountingMode {
 
 /// Accounting settings: the mode plus an optional nonsecret price-file
 /// reference for projections. Tracking never imposes a spend cap.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Accounting {
     pub mode: AccountingMode,
     pub price_file: Option<PriceFileRef>,
@@ -585,7 +585,7 @@ pub struct Accounting {
 
 /// Provider generation quality, separate from delivered encoding quality.
 /// Legacy numeric selections remain lossless historical data for migration.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GenerationQuality {
     Low,
     Medium,
@@ -596,7 +596,7 @@ pub enum GenerationQuality {
 }
 
 /// Defaults for delivered JPEG encoding and provider generation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QualityDefaults {
     pub jpeg_quality: LossyQuality,
     pub provider_quality: Option<GenerationQuality>,
@@ -606,7 +606,7 @@ pub struct QualityDefaults {
 /// provider or local output contract it selects. Requests keep their
 /// explicit `OutputProfile`; the resolver below maps a purpose to one of
 /// these at the caller/composition seam.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NamedOutputProfile {
     pub name: OutputProfileName,
     pub profile: OutputProfile,
@@ -619,7 +619,7 @@ impl NamedOutputProfile {
 }
 
 /// Operator limits for private analysis preparation, separate from published asset limits.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AnalysisPreparationLimits {
     pub max_pixels: u64,
     pub max_picture_bytes: u64,
@@ -636,13 +636,13 @@ impl Default for AnalysisPreparationLimits {
 }
 
 /// Provider identity for the configured SAM RLE segmentation contract.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SegmentationProvider {
     Fal,
 }
 
 /// Trusted segmentation account, model slug and queue-base endpoint; no text-token settings.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SegmentationRoute {
     pub provider: SegmentationProvider,
     pub account: AccountHandle,
@@ -652,7 +652,7 @@ pub struct SegmentationRoute {
 
 /// Trusted, operator-configured analysis routes; request data cannot choose credential
 /// destinations.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnalysisSettings {
     pub preparation: AnalysisPreparationLimits,
     pub classification: Option<crate::request::AnalysisRoute>,
@@ -684,7 +684,7 @@ impl Default for AnalysisSettings {
 }
 
 /// Shared supplier-account quota policy; disabling bypasses admission without erasing state.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QuotaSettings {
     pub enabled: bool,
     pub cooldown_ms: u64,
@@ -705,7 +705,7 @@ impl Default for QuotaSettings {
 /// is bounded by the supplying document (file text, environment, and codec
 /// byte bounds at each parser), never by a fixed profile count: any
 /// non-empty table with unique names is valid.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ImageConfig {
     pub mode: GlobalMode,
     pub default_backend: BackendId,
@@ -1106,7 +1106,7 @@ fn nonzero(field: &'static str, value: u64) -> Result<(), ConfigError> {
 }
 
 /// Why a configuration snapshot was refused; the prior snapshot stays live.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigError {
     InvalidField {
         field: &'static str,

@@ -26,7 +26,7 @@ use crate::{
 
 /// A store failure. `Unavailable` made no change; `Unknown` may have committed (a lost commit
 /// acknowledgement or a deadline during commit) and must never be reported as failure or success.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoreError {
     Unavailable,
     Unknown,
@@ -102,15 +102,16 @@ pub trait AccountStore: Send + Sync + 'static {
     /// Claims `(provider, subject)` for deletion at the provider. `account` is the account whose
     /// record of the subject (live or set aside) is being cleaned up, or `None` for a provider
     /// user no account records. For an account the claim is taken under a share lock on its row
-    /// and only while it is `closing` with its window ended at `now_ms` ([`IdentityDeletion::NotDue`]
-    /// otherwise), and reopening takes the same row lock and refuses while the account holds a
-    /// claim, so a reopened customer's login is never deleted. The answer is [`IdentityDeletion::Ours`] only when this call
-    /// took the claim, or took over the same claimant's claim after
-    /// [`crate::IDENTITY_CLAIM_LEASE_MS`]: the subject is recorded for that claimant alone and
-    /// nobody else holds a claim on it. While a claim exists the store refuses to link the
-    /// subject or sign it up, whichever writer asks. The claim stays until it is removed by
-    /// [`Self::unlink_identity`] or [`Self::confirm_identity_deletion`] confirms the deletion;
-    /// a confirmed claim stays as a tombstone until retention sweeps it as old.
+    /// and only while it is `closing` with its window ended at `now_ms`
+    /// ([`IdentityDeletion::NotDue`] otherwise), and reopening takes the same row lock and
+    /// refuses while the account holds a claim, so a reopened customer's login is never deleted.
+    /// The answer is [`IdentityDeletion::Ours`] only when this call took the claim, or took over
+    /// the same claimant's claim after [`crate::IDENTITY_CLAIM_LEASE_MS`]: the subject is recorded
+    /// for that claimant alone and nobody else holds a claim on it. While a claim exists the
+    /// store refuses to link the subject or sign it up, whichever writer asks. The claim stays
+    /// until it is removed by [`Self::unlink_identity`] or
+    /// [`Self::confirm_identity_deletion`] confirms the deletion; a confirmed claim stays as a
+    /// tombstone until retention sweeps it as old.
     fn claim_identity_deletion(
         &self,
         account: Option<AccountId>,
@@ -459,7 +460,7 @@ pub trait MoneyHold: Send + Sync + 'static {
     ) -> std::pin::Pin<Box<dyn Future<Output = Result<bool, crate::StoreError>> + Send + '_>>;
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmailError {
     /// Not delivered and known not delivered.
     Failed,

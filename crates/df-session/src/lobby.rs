@@ -11,7 +11,7 @@ use df_types::MemberId;
 
 /// How a member chose their hero. `Template` instantiates a template (the characters owner does it
 /// idempotently); `Existing` binds a character the campaign already has.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CharacterChoice {
     Undecided,
     Template,
@@ -42,7 +42,7 @@ impl CharacterChoice {
 }
 
 /// One member who holds a seat, as the lobby read found them.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LobbySeat {
     pub member: MemberId,
     /// The member snapshot's `authorized`: an active member of an active account.
@@ -52,7 +52,7 @@ pub struct LobbySeat {
 }
 
 /// Everything `decide_start` needs, supplied by the caller.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct LobbySnapshot<'a> {
     /// The campaign is `active` (an archived or deleting campaign never starts).
     pub campaign_active: bool,
@@ -69,7 +69,7 @@ pub struct LobbySnapshot<'a> {
     pub funding_ready: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartBlocker {
     CampaignArchived,
     SessionNotInLobby,
@@ -101,7 +101,7 @@ impl StartBlocker {
 }
 
 /// Start may go ahead with this roster: the authorized seated members, in the order supplied.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartDecision {
     pub roster: Vec<MemberId>,
 }

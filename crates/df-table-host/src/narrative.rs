@@ -10,10 +10,17 @@ use std::sync::{Arc, Mutex, PoisonError};
 use df_playground::fixture::PlateKind;
 use df_playground::overlay::{Edit, Glyph, Progress, StoryMark};
 use df_playground::scene::{ImageSlot, SceneChange};
-use df_playground::seat::wire::{AskKind, SuggestedLine};
+use df_playground::seat::wire::{AskKind, StoryDraft, SuggestedLine};
+
+use crate::persona::story::{Story, StoryRequest, StoryScene};
+use crate::seat::book::Book;
+use crate::seat::talk::Asking;
+use crate::state::AppState;
+use crate::tempo::TempoSignal;
+use crate::tempo::request::ImpulseRequest;
 
 /// Live status of the background narrative plotter.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum NarrativePlotStatus {
     #[default]
     Idle,
@@ -28,13 +35,6 @@ pub enum NarrativePlotStatus {
         reason: String,
     },
 }
-
-use crate::persona::story::{Story, StoryRequest, StoryScene};
-use crate::seat::book::Book;
-use crate::seat::talk::Asking;
-use crate::state::AppState;
-use crate::tempo::TempoSignal;
-use crate::tempo::request::ImpulseRequest;
 
 /// The picture every story opens on before its first plate is up, by its media library name. It
 /// shows nobody, and stands in for a place whose plate cannot be made
@@ -52,7 +52,7 @@ pub(crate) const NPC_ID_RULE: &str = "Create new plain snake_case NPC ids; never
      player hero id in the story's characters list.";
 
 /// Session Zero and safety guardrails (mirrored from the Game Launcher's `LauncherSettings`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SessionZeroConstraints {
     /// 0 (none) to 3 (lots).
     pub humour: u8,
@@ -102,6 +102,7 @@ impl TempoSignal for NarrativeSignal {
 #[derive(Debug, Default)]
 struct DirectorState {
     status: NarrativePlotStatus,
+    draft: Option<StoryDraft>,
     constraints: SessionZeroConstraints,
     active_scene_index: usize,
 }
@@ -126,10 +127,19 @@ impl NarrativeDirector {
         self.lock().status.clone()
     }
 
+    /// Preview draft of the most recently generated story, for the host's Review screen.
+    pub fn draft(&self) -> Option<StoryDraft> {
+        self.lock().draft.clone()
+    }
+
     /// Sets the plot status, for a story kept without plotting (the host's predefined story) and
     /// for a free-roam adventure that has none.
     pub(crate) fn set_status(&self, status: NarrativePlotStatus) {
-        self.lock().status = status;
+        let mut guard = self.lock();
+        guard.status = status;
+        if !matches!(guard.status, NarrativePlotStatus::Ready { .. }) {
+            guard.draft = None;
+        }
     }
 
     /// Updates Session Zero & Lines/Veils constraints from the Game Launcher or Session Setup.
@@ -189,12 +199,15 @@ impl NarrativeDirector {
                     .to_owned(),
             );
         } else {
-            parts.push(format!("Host story direction: {custom}"));
+            parts.push(format!(
+                "Host story direction and required plot points (honor every plot point across the \
+                 scenes, beats, and cast): {custom}"
+            ));
         }
         parts.join(" ")
     }
 
-    /// Starts plotting a new 3-scene arc in the background through `persona::story::plot_from_setup`
+    /// Starts plotting a new 3-scene arc in the background via `persona::story::plot_from_setup`
     /// using [`NARRATIVE_PLOT_MODEL`] (`gpt-6-luna`), from the host's lobby: it sets the status
     /// (`Plotting`, then `Ready` or `Failed`), keeps the plot, logs `NARRATIVE plot_ready` or
     /// `plot_failed` and puts the lobby up again; it never touches the TV's scene. The plot is
@@ -206,8 +219,13 @@ impl NarrativeDirector {
             self.lock().status = NarrativePlotStatus::Failed { reason };
             return;
         };
-        self.lock().status = NarrativePlotStatus::Plotting;
+        {
+            let mut guard = self.lock();
+            guard.status = NarrativePlotStatus::Plotting;
+            guard.draft = None;
+        }
         let app_bg = Arc::clone(app);
+        let prompt_for_draft = premise.clone();
         let request = StoryRequest {
             premise,
             cast: Vec::new(),
@@ -218,6 +236,7 @@ impl NarrativeDirector {
             ],
             // The lobby's plot is for the seats: their heroes are its players, joined at Start.
             seated: true,
+            two_pass: true,
             model: Some(NARRATIVE_PLOT_MODEL.to_owned()),
         };
         tokio::spawn(async move {
@@ -230,12 +249,37 @@ impl NarrativeDirector {
                     };
                     let scenes = story.scenes.len();
                     let characters = story.characters.len();
-                    app_bg.narrative().lock().status = NarrativePlotStatus::Ready {
+                    let draft = StoryDraft {
+                        prompt: prompt_for_draft,
                         title: title.clone(),
                         hook: story.hook.clone(),
-                        scenes,
-                        characters,
+                        scenes: story
+                            .scenes
+                            .iter()
+                            .map(|scene| scene.place.clone())
+                            .collect(),
+                        plot_points: story
+                            .beats
+                            .iter()
+                            .map(|beat| beat.turns_on.clone())
+                            .collect(),
+                        cast: story
+                            .characters
+                            .iter()
+                            .filter(|character| !character.is_player())
+                            .map(|character| format!("{} ({})", character.name, character.role))
+                            .collect(),
                     };
+                    {
+                        let mut guard = app_bg.narrative().lock();
+                        guard.status = NarrativePlotStatus::Ready {
+                            title: title.clone(),
+                            hook: story.hook.clone(),
+                            scenes,
+                            characters,
+                        };
+                        guard.draft = Some(draft);
+                    }
                     app_bg.record_line(format!(
                         "NARRATIVE plot_ready model={NARRATIVE_PLOT_MODEL} title={title} \
                          scenes={scenes} characters={characters}"
@@ -248,7 +292,9 @@ impl NarrativeDirector {
                     app_bg.record_line(format!("NARRATIVE plot_failed reason={reason}"));
                 }
             }
-            let _ = crate::seat::lobby::show(&app_bg).await;
+            if !crate::seat::adventure::reviewing(&app_bg) {
+                let _ = crate::seat::lobby::show(&app_bg).await;
+            }
         });
     }
 
@@ -353,7 +399,8 @@ impl NarrativeDirector {
     /// - Binds every seated hero to its persona so `/play` opens the live Play screen.
     /// - Records the opening narration on the Story log and sends 3 contextual opening Act cards
     ///   to every seated phone.
-    /// - Posts a typed [`NarrativeSignal::OpeningScene`] impulse to [`crate::tempo::TempoDirector`].
+    /// - Posts a typed [`NarrativeSignal::OpeningScene`] impulse to
+    ///   [`crate::tempo::TempoDirector`].
     pub async fn begin_opening_scene(
         &self,
         app: &AppState,

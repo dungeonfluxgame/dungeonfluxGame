@@ -8,11 +8,10 @@
 
 use std::fmt;
 
+use super::{Lane, NotDeclinedCause, OperationStatus};
 use crate::config::SettingId;
 use crate::identity::SeatId;
 use crate::outcome::DeclineCode;
-
-use super::{Lane, NotDeclinedCause, OperationStatus};
 
 /// Why `admit` refused an input. Each variant says what the caller does next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

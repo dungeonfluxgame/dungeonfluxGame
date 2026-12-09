@@ -1,10 +1,11 @@
 //! Audience-safe projections of the actual immutable winning inspection receipt.
+use sha2::{Digest, Sha256};
+
 use super::{RuntimeError, analysis, inspection_policy};
 use crate::execution::{
     DecisionKind, DecisionObservation, LocalInspectionCheckpoint, LocalInspectionReason,
 };
 use crate::{ImageJob, PhotoInspectionAssessment};
-use sha2::{Digest, Sha256};
 
 /// The audience-safe assessment of the job's retained supplier inspection decision.
 pub fn project_inspection_decision(

@@ -71,9 +71,10 @@ mod store;
 use std::collections::BTreeMap;
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 use df_content::world_bible::is_valid_id;
 use df_rules::srd_equipment_prices::Weight;
-use serde::{Deserialize, Serialize};
 
 pub use self::bag::{
     BagLine, BagView, Bought, CoinLine, ContainerLoad, ShareLoad, ShopView, StockLine,
@@ -2148,9 +2149,17 @@ fn turned_around(app: &AppState, owner: &str, deal: &DealRecord) -> bool {
 /// handed to pay, or change given back: Jev reads an accept at another price as a counter), so the
 /// open price stands; an accept that names nothing takes the open terms as they stand.
 fn accept_differs(app: &AppState, owner: &str, deal: &DealRecord) -> bool {
-    let named = !deal.gives.is_empty() || !deal.gets.is_empty();
+    let own = inventory_of(app, owner);
+    let theirs = inventory_of(app, &deal.with);
+    let has_goods = |who: &str, held: &[InventoryItem], items: &[ItemCount]| {
+        bag::goods_and_coins(who, held, items)
+            .map(|(goods, _)| !goods.is_empty())
+            .unwrap_or(!items.is_empty())
+    };
+    let named_goods =
+        has_goods(owner, &own, &deal.gives) || has_goods(&deal.with, &theirs, &deal.gets);
     app.deals().between(owner, &deal.with).is_some_and(|open| {
-        named
+        named_goods
             && !same_deal(
                 app,
                 (owner, &deal.with),

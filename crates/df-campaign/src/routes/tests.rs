@@ -1,7 +1,8 @@
 //! Unit tests of the route table, the display request checks, the cookies and the refusal table.
 
-use df_campaign_wire as wire;
 use http::{HeaderMap, HeaderValue, StatusCode, header};
+
+use df_campaign_wire as wire;
 
 use super::{
     AuthClass, DEVICE_COOKIE, DEVICE_HEADER, DisplayRequestRefusal, Gate, ROUTES, RouteId,
@@ -47,8 +48,7 @@ fn a_complete_display_request_passes() {
 }
 
 #[test]
-fn redeem_and_renew_accept_an_absent_sec_fetch_site_when_origin_x_df_device_and_the_strict_cookie_are_present()
- {
+fn redeem_and_renew_accept_absent_sec_fetch_site_with_origin_device_cookie() {
     assert_eq!(
         check_display_request(&without("sec-fetch-site"), ORIGIN),
         Ok(())

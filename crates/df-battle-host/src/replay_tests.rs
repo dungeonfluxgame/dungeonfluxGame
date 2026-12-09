@@ -1,18 +1,19 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use tokio::net::TcpListener;
+
 use df_battle_script::{BattleConfig, BattleRuntime, BattleSnapshot, FlatGrid};
 use df_battlefield::timeline::{ReplayList, SeekTarget, TimelineMode, TimelineView};
-use tokio::net::TcpListener;
 
 use crate::catalog::LevelCatalog;
 use crate::catalog_tests::catalog_directory;
 use crate::hand::seats::OpenSeats;
+use crate::narration::{Moment, NarratedLine};
+use crate::replay::{ReplayError, ReplayLine, ReplaySource, Timeline, list_replays, read_replay};
 use crate::routes::{BattleHost, BattleSettings};
 use crate::routes_tests::request;
 use crate::serve::dev_server_router;
-
-use crate::replay::{ReplayError, ReplayLine, ReplaySource, Timeline, list_replays, read_replay};
 
 /// A duel whose whole state is in the ECS: each tick is one combatant's turn, an attack with a d20
 /// and, on a hit, a d6, chosen by `tactics.choose`.
@@ -545,4 +546,33 @@ async fn the_timeline_routes_seek_resume_list_and_load_replays() {
     };
     assert_eq!(refused("..%2Fsecret").await, 400);
     assert_eq!(refused("missing").await, 404);
+}
+
+#[test]
+fn the_dm_s_line_is_recorded_at_its_step_and_read_back_with_the_replay() {
+    let replays = tempfile::tempdir().expect("temporary folder");
+    let (assets, source) = (real_assets(), source(replays.path()));
+    let first = runtime(&assets, &source);
+    let mut recorded = Timeline::begin(&first, source.clone()).expect("recording");
+    let line = |number| NarratedLine {
+        number,
+        moment: Moment::BigHit,
+        seq: 7,
+        text: "The goblin reels.".to_owned(),
+        voice: "narrator".to_owned(),
+        clip: "clip.mp3".to_owned(),
+        duration_ms: 1800,
+    };
+    assert!(
+        !recorded.record_narration(line(1)),
+        "nothing narrates step 0"
+    );
+    play(&mut recorded, &first, 3);
+    assert!(recorded.record_narration(line(2)));
+    let loaded = read_replay(replays.path(), recorded.id()).expect("the file reads back");
+    assert_eq!(loaded.narrations.get(&3), Some(&line(2)));
+    // Reviewing, the battle narrates nothing new.
+    let second = runtime(&assets, &source);
+    let mut replay = Timeline::open(&second, loaded, source).expect("opens");
+    assert!(!replay.record_narration(line(3)));
 }

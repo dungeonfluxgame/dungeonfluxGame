@@ -1,6 +1,7 @@
-use super::*;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+use super::*;
 
 fn fixture_base() -> PathBuf {
     // An explicitly configured TMPDIR keeps test artifacts in the

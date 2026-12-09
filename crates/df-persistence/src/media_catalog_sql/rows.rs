@@ -1,6 +1,8 @@
 //! Row mapping for the media catalog: the closed-vocabulary columns read back into typed values,
 //! the shared statement fragments and the one place a database error is recorded.
 
+use tokio_postgres::Row;
+
 use df_assets::{
     AssetId, AssetKind, AssetManifest, AssetRecord, AssetState, AssetVariant, AttemptId, Audience,
     CatalogError, ClaimToken, DedupeScope, FinalizeOutcome, MediaRequestKey, MemberSet, ObjectKey,
@@ -9,19 +11,20 @@ use df_assets::{
     VariantState, WriteId,
 };
 use df_types::{AccountId, CampaignId, MemberId};
-use tokio_postgres::Row;
 
 pub(super) const OPEN_STATES: &str = "('uploading', 'quarantined', 'validated')";
 pub(super) const LIVE_STATES: &str = "('uploading', 'quarantined', 'validated', 'ready')";
 
-pub(super) const ASSET_COLUMNS: &str = "asset_id, kind, provenance, charge_scope_kind, charge_scope_id, \
+pub(super) const ASSET_COLUMNS: &str = "\
+    asset_id, kind, provenance, charge_scope_kind, charge_scope_id, \
     origin_account, campaign_id, audience_kind, audience_campaign, audience_account, \
     audience_members, dedupe_scope, request_key, retention_class, state, reject_reason, attempt, \
     step, step_owner, step_lease_until_ms, staged_key, staged_version, staged_byte_length, \
     staged_sha256, staged_at_ms, winning_writes, mime, byte_length, sha256, width_px, height_px, \
     suppression_generation, ready_at_ms, created_at_ms, updated_at_ms";
 
-pub(super) const VARIANT_COLUMNS: &str = "asset_id, attempt, write_id, variant, owner, state, object_domain, \
+pub(super) const VARIANT_COLUMNS: &str = "\
+    asset_id, attempt, write_id, variant, owner, state, object_domain, \
     object_key, object_version, byte_length, sha256, created_at_ms";
 
 /// The one place a database error becomes `Unavailable`: the SQLSTATE is recorded so a CHECK

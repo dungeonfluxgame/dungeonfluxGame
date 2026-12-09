@@ -1,21 +1,3 @@
-use axum::{
-    Router,
-    extract::{Path, RawQuery, State, WebSocketUpgrade, ws::Message},
-    http::HeaderMap,
-    response::{Html, IntoResponse},
-    routing::get,
-};
-use df_observe::{FixtureTelemetry, OperationContext};
-use df_protocol::transport_fixture::{
-    Sample,
-    sample::Behavior,
-    transport_fixture_server::{TransportFixture, TransportFixtureServer},
-};
-use df_rpc_bridge::{
-    CONCURRENT_STREAMS, ConnectionMetrics, FRAME_BYTES, MESSAGE_BYTES, NativeAdmission,
-    NativeIncoming, RPC_MESSAGE_BYTES,
-};
-use futures::{SinkExt, Stream, StreamExt};
 use std::{
     collections::VecDeque,
     io,
@@ -26,8 +8,28 @@ use std::{
         atomic::{AtomicU32, Ordering},
     },
 };
+
+use axum::{
+    Router,
+    extract::{Path, RawQuery, State, WebSocketUpgrade, ws::Message},
+    http::HeaderMap,
+    response::{Html, IntoResponse},
+    routing::get,
+};
+use futures::{SinkExt, Stream, StreamExt};
 use tokio::sync::Semaphore;
 use tonic::{Code, Request, Response, Status, Streaming, metadata::MetadataMap};
+
+use df_observe::{FixtureTelemetry, OperationContext};
+use df_protocol::transport_fixture::{
+    Sample,
+    sample::Behavior,
+    transport_fixture_server::{TransportFixture, TransportFixtureServer},
+};
+use df_rpc_bridge::{
+    CONCURRENT_STREAMS, ConnectionMetrics, FRAME_BYTES, MESSAGE_BYTES, NativeAdmission,
+    NativeIncoming, RPC_MESSAGE_BYTES,
+};
 
 type ResponseStream = Pin<Box<dyn Stream<Item = Result<Sample, Status>> + Send>>;
 #[derive(Default)]
@@ -657,7 +659,8 @@ async fn websocket(
 async fn health(State(state): State<PreviewState>) -> impl IntoResponse {
     match state.telemetry.count() {
         Ok(spans) => format!(
-            "S00 experimental; active={}; completed={}; cancelled={}; otel_spans={spans}; durable_export=false; dropped_spans={}; deadline_headers={}",
+            "S00 experimental; active={}; completed={}; cancelled={}; otel_spans={spans}; \
+             durable_export=false; dropped_spans={}; deadline_headers={}",
             state.statistics.active.load(Ordering::Relaxed),
             state.statistics.completed.load(Ordering::Relaxed),
             state.statistics.cancelled.load(Ordering::Relaxed),
@@ -791,7 +794,8 @@ async fn malicious(
                 }
                 return;
             }
-            // Wait for the real h2 client's preface before emitting valid SETTINGS followed by abuse.
+            // Wait for the real h2 client's preface before emitting valid SETTINGS followed by
+            // abuse.
             if tokio::time::timeout(std::time::Duration::from_secs(1), socket.next())
                 .await
                 .is_err()
@@ -852,7 +856,43 @@ async fn malicious(
             }
         })
 }
-const HTML: &str = r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>DungeonFlux S00 transport laboratory</title><style>body{margin:0;background:#10141c;color:#e6eaf3;font:17px system-ui,sans-serif}main{max-width:880px;margin:64px auto;padding:0 24px}h1{font-size:38px;line-height:1.1}p{color:#b7c3d4;line-height:1.5}button{background:#88dfb5;color:#10141c;border:0;border-radius:8px;font:600 17px system-ui;padding:14px 22px;cursor:pointer}button:disabled{opacity:.5}pre{white-space:pre-wrap;padding:20px;background:#1a2331;line-height:1.7;border-radius:10px}.tag{color:#88dfb5;letter-spacing:2px;font-size:13px}a{color:#88dfb5}</style></head><body><main><div class="tag">DUNGEONFLUX / EXPERIMENTAL S00</div><h1>Rust transport laboratory</h1><p>Generated protobuf calls travel as native HTTP/2 gRPC bytes over one binary WebSocket. The browser driver and this fixture interface are Rust compiled to single-threaded WebAssembly.</p><p>This starts the execution foundation. Gameplay, production authentication, durable telemetry and physical device qualification remain pending.</p><button id="run" disabled>Loading Rust/WASM…</button><button id="qualify" disabled>Loading qualification…</button><button id="callback-capacity" disabled>Loading callback observation…</button><button id="connection-credit" disabled>Loading connection-credit observation…</button><button id="close-reconnect" disabled>Loading close/reconnect observation…</button><pre id="close-reconnect-report" role="status" aria-live="polite">Close/reconnect observation has not run.</pre><pre id="connection-credit-report" role="status" aria-live="polite">Connection-credit stall observation has not run.</pre><pre id="callback-capacity-report" role="status" aria-live="polite">Callback capacity observation has not run.</pre><pre id="qualification" role="status" aria-live="polite">Desktop pressure qualification has not run.</pre><pre id="results" role="status" aria-live="polite">Loading generated WebAssembly bindings…</pre><p><a href="/fixture-health">Native fixture diagnostics</a></p><p id="build"></p></main><script type="module">import init from '/pkg/df_tools.js';await init();</script></body></html>"#;
+const HTML: &str = concat!(
+    r#"<!doctype html><html lang="en"><head><meta charset="utf-8">"#,
+    r#"<meta name="viewport" content="width=device-width, initial-scale=1">"#,
+    r#"<title>DungeonFlux S00 transport laboratory</title>"#,
+    r#"<style>body{margin:0;background:#10141c;color:#e6eaf3;font:17px system-ui,sans-serif}"#,
+    r#"main{max-width:880px;margin:64px auto;padding:0 24px}"#,
+    r#"h1{font-size:38px;line-height:1.1}p{color:#b7c3d4;line-height:1.5}"#,
+    r#"button{background:#88dfb5;color:#10141c;border:0;border-radius:8px;"#,
+    r#"font:600 17px system-ui;padding:14px 22px;cursor:pointer}button:disabled{opacity:.5}"#,
+    r#"pre{white-space:pre-wrap;padding:20px;background:#1a2331;line-height:1.7;"#,
+    r#"border-radius:10px}.tag{color:#88dfb5;letter-spacing:2px;font-size:13px}"#,
+    r#"a{color:#88dfb5}</style></head><body><main>"#,
+    r#"<div class="tag">DUNGEONFLUX / EXPERIMENTAL S00</div>"#,
+    r#"<h1>Rust transport laboratory</h1>"#,
+    r#"<p>Generated protobuf calls travel as native HTTP/2 gRPC bytes over one binary "#,
+    r#"WebSocket. The browser driver and this fixture interface are Rust compiled to "#,
+    r#"single-threaded WebAssembly.</p><p>This starts the execution foundation. Gameplay, "#,
+    r#"production authentication, durable telemetry and physical device qualification remain "#,
+    r#"pending.</p><button id="run" disabled>Loading Rust/WASM…</button>"#,
+    r#"<button id="qualify" disabled>Loading qualification…</button>"#,
+    r#"<button id="callback-capacity" disabled>Loading callback observation…</button>"#,
+    r#"<button id="connection-credit" disabled>Loading connection-credit observation…</button>"#,
+    r#"<button id="close-reconnect" disabled>Loading close/reconnect observation…</button>"#,
+    r#"<pre id="close-reconnect-report" role="status" aria-live="polite">"#,
+    r#"Close/reconnect observation has not run.</pre>"#,
+    r#"<pre id="connection-credit-report" role="status" aria-live="polite">"#,
+    r#"Connection-credit stall observation has not run.</pre>"#,
+    r#"<pre id="callback-capacity-report" role="status" aria-live="polite">"#,
+    r#"Callback capacity observation has not run.</pre>"#,
+    r#"<pre id="qualification" role="status" aria-live="polite">"#,
+    r#"Desktop pressure qualification has not run.</pre>"#,
+    r#"<pre id="results" role="status" aria-live="polite">"#,
+    r#"Loading generated WebAssembly bindings…</pre>"#,
+    r#"<p><a href="/fixture-health">Native fixture diagnostics</a></p><p id="build"></p></main>"#,
+    r#"<script type="module">import init from '/pkg/df_tools.js';await init();</script>"#,
+    r#"</body></html>"#
+);
 
 /// Start only a synthetic loopback preview. The caller owns process and output directory.
 pub async fn serve(
@@ -997,18 +1037,20 @@ pub async fn serve(
     };
     let telemetry_result = telemetry.shutdown();
     if server_result.is_err() || release_result.is_err() || telemetry_result.is_err() {
-        return Err(io::Error::other(format!(
-            "fixture shutdown: server={server_result:?}; ownership={release_result:?}; telemetry={telemetry_result:?}"
-        )).into());
+        return Err(io::Error::other(format!("fixture shutdown: server={server_result:?}; \
+                        ownership={release_result:?}; telemetry={telemetry_result:?}"))
+        .into());
     }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use df_protocol::transport_fixture::transport_fixture_client::TransportFixtureClient;
     use futures::StreamExt;
+
+    use df_protocol::transport_fixture::transport_fixture_client::TransportFixtureClient;
+
+    use super::*;
 
     #[test]
     fn credit_report_rejects_late_run_and_late_success_after_deadline() {

@@ -1,21 +1,24 @@
 //! Synthetic pressure only. Reports measurements without approving physical-device G02.
-use crate::browser::{FixtureClient, request, require, sample, tunnel_url};
-use crate::qualification_verdict::{self, TerminalEvidence, Verdict};
-use df_protocol::transport_fixture::Sample;
-use df_rpc_bridge::{BrowserConnection, ConnectionSnapshot, RPC_MESSAGE_BYTES};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
 use futures::{
     FutureExt, SinkExt,
     channel::{mpsc, oneshot},
     future::{Either, join_all, select},
 };
 use gloo_timers::future::TimeoutFuture;
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{Document, HtmlButtonElement};
 use web_time::Instant;
+
+use df_protocol::transport_fixture::Sample;
+use df_rpc_bridge::{BrowserConnection, ConnectionSnapshot, RPC_MESSAGE_BYTES};
+
+use crate::browser::{FixtureClient, request, require, sample, tunnel_url};
+use crate::qualification_verdict::{self, TerminalEvidence, Verdict};
 
 mod callback_progress;
 
@@ -29,7 +32,10 @@ fn stop_on_resource_breach(
         evidence.borrow_mut().record_failure(
             verdict,
             format!(
-                "{}\nFAIL · measured resource bound exceeded; owned browser connection closed immediately.\nSnapshot: {snapshot:?}\nBuild: {}\n",
+                concat!(
+                    "{}\nFAIL · measured resource bound exceeded; owned browser connection ",
+                    "closed immediately.\nSnapshot: {snapshot:?}\nBuild: {}\n"
+                ),
                 qualification_verdict::format_verdict(verdict),
                 crate::BUILD_ID,
             ),
@@ -158,7 +164,11 @@ fn credit_point(connection: &BrowserConnection, started: Instant) -> Result<Cred
 fn credit_line(label: &str, point: &CreditPoint) -> String {
     let credit = &point.snapshot.receive_credit;
     format!(
-        "{label} at {:.1}ms: connection available={} DATA={} WINDOW_UPDATE={} peak_grant={} peak_held={}; callback bytes={}/{} items={}/{} retained Vec capacity={}/{}; WASM buffer={} bytes\n",
+        concat!(
+            "{label} at {:.1}ms: connection available={} DATA={} WINDOW_UPDATE={} ",
+            "peak_grant={} peak_held={}; callback bytes={}/{} items={}/{} ",
+            "retained Vec capacity={}/{}; WASM buffer={} bytes\n"
+        ),
         point.elapsed_ms,
         credit.available,
         credit.data_bytes,
@@ -192,7 +202,10 @@ fn record_pressure_result<T, E: std::fmt::Debug>(
         evidence.borrow_mut().record_failure(
             verdict,
             format!(
-                "{}\nFAIL · unchanged simultaneous pressure workload\nFirst observed error: {error:?}\nBuild: {}\n",
+                concat!(
+                    "{}\nFAIL · unchanged simultaneous pressure workload\n",
+                    "First observed error: {error:?}\nBuild: {}\n"
+                ),
                 qualification_verdict::format_verdict(verdict),
                 crate::BUILD_ID,
             ),
@@ -568,10 +581,19 @@ async fn run(
         evidence.borrow_mut().record_failure(
             verdict,
             format!(
-                "{}\nFAIL · simultaneous pressure and bidi workload\nSlow: {:?}; paced: {:?}; bulk: {:?}; unary: {:?}; bidi: {:?}; animation: {:?}\nBuild: {}\n",
+                concat!(
+                    "{}\nFAIL · simultaneous pressure and bidi workload\n",
+                    "Slow: {:?}; paced: {:?}; bulk: {:?}; unary: {:?}; bidi: {:?}; ",
+                    "animation: {:?}\nBuild: {}\n"
+                ),
                 qualification_verdict::format_verdict(verdict),
-                slow.as_ref().err(), paced.as_ref().err(), bulk.as_ref().err(),
-                latencies.as_ref().err(), bidi_early.as_ref().err(), frames.as_ref().err(), crate::BUILD_ID,
+                slow.as_ref().err(),
+                paced.as_ref().err(),
+                bulk.as_ref().err(),
+                latencies.as_ref().err(),
+                bidi_early.as_ref().err(),
+                frames.as_ref().err(),
+                crate::BUILD_ID,
             ),
         );
         connection.close();
@@ -579,7 +601,17 @@ async fn run(
         TimeoutFuture::new(20).await;
         let closed_snapshot = connection.snapshot().map_err(|error| error.to_string())?;
         let report = format!(
-            "{}\nFAIL · simultaneous pressure and bidi workload\nSlow: {:?}; paced: {:?}; bulk: {:?}; unary: {:?}; bidi: {:?}; animation: {:?}\nBuild: {}\nIncoming controls admitted: {}; outgoing controls observed: {}\nIncoming rolling frame type/stream/relative-ns observations: {:?}\nRejected incoming control: {:?}\nPressure snapshot: {:?}\nPost-close snapshot: {:?}\nThe five original malicious probes and new 101-control probe did not execute after pressure failure. G02 and control-rate repair remain unqualified.\n",
+            concat!(
+                "{}\nFAIL · simultaneous pressure and bidi workload\n",
+                "Slow: {:?}; paced: {:?}; bulk: {:?}; unary: {:?}; bidi: {:?}; ",
+                "animation: {:?}\nBuild: {}\n",
+                "Incoming controls admitted: {}; outgoing controls observed: {}\n",
+                "Incoming rolling frame type/stream/relative-ns observations: {:?}\n",
+                "Rejected incoming control: {:?}\nPressure snapshot: {:?}\n",
+                "Post-close snapshot: {:?}\n",
+                "The five original malicious probes and new 101-control probe did not execute ",
+                "after pressure failure. G02 and control-rate repair remain unqualified.\n"
+            ),
             qualification_verdict::format_verdict(verdict),
             slow.as_ref().err(),
             paced.as_ref().err(),
@@ -707,7 +739,23 @@ async fn run(
         && snapshot.receive_credit.data_bytes > 8 * 1024 * 1024
         && snapshot.receive_credit.update_bytes > 0;
     let mut text = format!(
-        "{}\nPASS · desktop pressure streams complete with generated OK trailers\nSlow: {} bytes; paced media: {} bytes; bulk: {} bytes\nPASS · same-connection bidi echoed exact sample 10 before request half-close while all four mixed classes were active; held request input open until all four completed; exact sample 11, EOF and terminal trailer followed half-close\nBidi first response from pressure start: {bidi_first_response_ms:.3}ms\nCold connection: {cold_ms:.3}ms\nWarm RPC p95/p99: {:.3}/{:.3}ms\nPressure RPC p95/p99: {:.3}/{:.3}ms\nSampled adjacent rAF gaps p95/p99: {:.3}/{:.3}ms; frames={}\nWASM linear memory allocated: before={memory_before}, peak={}, after={} bytes (not live heap or engine memory)\nPressure resource snapshot: {snapshot:?}\nPASS · cancellation/server owner cleanup + browser callback cleanup\nClosed snapshot: {closed:?}\nWarm samples ms: {warm:?}\nPressure samples ms: {latencies:?}\nSampled adjacent rAF gap samples ms: {frames:?}\n",
+        concat!(
+            "{}\nPASS · desktop pressure streams complete with generated OK trailers\n",
+            "Slow: {} bytes; paced media: {} bytes; bulk: {} bytes\n",
+            "PASS · same-connection bidi echoed exact sample 10 before request half-close while ",
+            "all four mixed classes were active; held request input open until all four ",
+            "completed; exact sample 11, EOF and terminal trailer followed half-close\n",
+            "Bidi first response from pressure start: {bidi_first_response_ms:.3}ms\n",
+            "Cold connection: {cold_ms:.3}ms\nWarm RPC p95/p99: {:.3}/{:.3}ms\n",
+            "Pressure RPC p95/p99: {:.3}/{:.3}ms\n",
+            "Sampled adjacent rAF gaps p95/p99: {:.3}/{:.3}ms; frames={}\n",
+            "WASM linear memory allocated: before={memory_before}, peak={}, after={} bytes ",
+            "(not live heap or engine memory)\nPressure resource snapshot: {snapshot:?}\n",
+            "PASS · cancellation/server owner cleanup + browser callback cleanup\n",
+            "Closed snapshot: {closed:?}\nWarm samples ms: {warm:?}\n",
+            "Pressure samples ms: {latencies:?}\n",
+            "Sampled adjacent rAF gap samples ms: {frames:?}\n"
+        ),
         qualification_verdict::format_verdict(local_verdict(
             &snapshot,
             resource_measurements_observed,
@@ -760,7 +808,11 @@ async fn run(
     #[cfg(all(debug_assertions, feature = "browser-callback-overflow-fixture"))]
     {
         let pending_report_start = text.len();
-        text.push_str("INCONCLUSIVE · callback overflow observation pending. Overflow socket snapshot and cleanup: UNPERFORMED until the bounded observer returns; earlier closed snapshot belongs only to the pressure connection.\n");
+        text.push_str(concat!(
+            "INCONCLUSIVE · callback overflow observation pending. Overflow socket snapshot and ",
+            "cleanup: UNPERFORMED until the bounded observer returns; earlier closed snapshot ",
+            "belongs only to the pressure connection.\n"
+        ));
         *measured.borrow_mut() = Some(callback_progress::PressureReport {
             text: text.clone(),
             retained_in_failure: false,
@@ -816,9 +868,11 @@ async fn run(
             "FAIL"
         };
         text.truncate(pending_report_start);
-        text.push_str(&format!(
-            "{disposition} · callback queue overflow witness. Expected: engine callbacks=5 × 256KiB; accepted Rust queue=4 × 256KiB; fifth refused before copy; incoming reads unpolled.\nObservation result: {result:?}\nLast pre-close callback snapshot: {before:?}\nCallback overflow post-close snapshot: {closed:?}\n"
-        ));
+        text.push_str(&format!("{disposition} · callback queue overflow witness. Expected: engine callbacks=5 \
+                        × 256KiB; accepted Rust queue=4 × 256KiB; fifth refused before copy; incoming \
+                        reads unpolled.\nObservation result: {result:?}\n\
+                        Last pre-close callback snapshot: {before:?}\n\
+                        Callback overflow post-close snapshot: {closed:?}\n"));
         // Keep the typed disposition and actual partial snapshots before publication.
         *measured.borrow_mut() = Some(callback_progress::PressureReport {
             text: text.clone(),
@@ -863,7 +917,15 @@ async fn run(
         .navigator()
         .user_agent()
         .map_err(|_| "user agent unavailable")?;
-    text.push_str(&format!("Engine identity: {user_agent}\nBuild: {}\nG02 INCONCLUSIVE · required physical iOS/Android, network matrix, whole-process CPU/memory and browser pre-callback allocations remain unqualified. Local latency observations have no approved production budget.\n", crate::BUILD_ID));
+    text.push_str(&format!(
+        concat!(
+            "Engine identity: {user_agent}\nBuild: {}\nG02 INCONCLUSIVE · required physical ",
+            "iOS/Android, network matrix, whole-process CPU/memory and browser pre-callback ",
+            "allocations remain unqualified. Local latency observations have no approved ",
+            "production budget.\n"
+        ),
+        crate::BUILD_ID
+    ));
     *measured.borrow_mut() = Some(callback_progress::PressureReport {
         text: text.clone(),
         retained_in_failure: false,
@@ -918,7 +980,10 @@ async fn run_callback_capacity(
             display_callback_capacity(
                 document,
                 &format!(
-                    "RUNNING · slow replies {}/8; payload {} bytes; retained callback Vec capacity {} bytes; peak {} bytes",
+                    concat!(
+                        "RUNNING · slow replies {}/8; payload {} bytes; ",
+                        "retained callback Vec capacity {} bytes; peak {} bytes"
+                    ),
                     sequence + 1,
                     payload_bytes,
                     progress.browser_callback_vec_capacity.current,
@@ -1000,7 +1065,22 @@ async fn run_callback_capacity(
         && peak.callback_items.total > 0
         && peak.browser_callback_vec_capacity.total > 0;
     let report = format!(
-        "{}\nPASS · eight exact 49,152-byte slow responses ({payload_bytes} bytes), generated terminal trailers and one same-connection unary response\nInitial snapshot: {initial:?}\nPeak/finished snapshot: {peak:?}\nClosed snapshot: {closed:?}\nPASS · oversized 262,145-byte engine ArrayBuffer rejected before Uint8Array::to_vec; copied callback Vec capacity total={} bytes, callback queue total={} bytes; RPC status {status:?} in {elapsed_ms:.3}ms\nOversized snapshot: {oversized:?}\nOversized closed snapshot: {oversized_closed:?}\nWASM linear memory buffer length before={} after={} bytes (whole instance, not live heap)\nBrowser: {user_agent}\nBuild: {}\nScope: callback Vec capacity is original Rust Vec::capacity at the copy boundary, retained through Bytes aliases. It excludes engine/pre-callback storage, allocator and Bytes metadata, h2 buffers and other allocations. Native capacity is unobserved/not applicable. D03/full G02, total 8MiB per-connection allocation, reserved control queue/fairness, physical phones and audio remain pending.\n",
+        concat!(
+            "{}\nPASS · eight exact 49,152-byte slow responses ({payload_bytes} bytes), generated ",
+            "terminal trailers and one same-connection unary response\n",
+            "Initial snapshot: {initial:?}\nPeak/finished snapshot: {peak:?}\n",
+            "Closed snapshot: {closed:?}\nPASS · oversized 262,145-byte engine ArrayBuffer ",
+            "rejected before Uint8Array::to_vec; copied callback Vec capacity total={} bytes, ",
+            "callback queue total={} bytes; RPC status {status:?} in {elapsed_ms:.3}ms\n",
+            "Oversized snapshot: {oversized:?}\nOversized closed snapshot: {oversized_closed:?}\n",
+            "WASM linear memory buffer length before={} after={} bytes (whole instance, not ",
+            "live heap)\nBrowser: {user_agent}\nBuild: {}\nScope: callback Vec capacity is ",
+            "original Rust Vec::capacity at the copy boundary, retained through Bytes aliases. It ",
+            "excludes engine/pre-callback storage, allocator and Bytes metadata, h2 buffers and ",
+            "other allocations. Native capacity is unobserved/not applicable. D03/full G02, total ",
+            "8MiB per-connection allocation, reserved control queue/fairness, physical phones and ",
+            "audio remain pending.\n"
+        ),
         qualification_verdict::format_verdict(
             local_verdict(&peak, capacity_measurements_observed,)
         ),
@@ -1125,9 +1205,16 @@ async fn observe_connection_credit(
         && previous.snapshot.receive_credit.available == 0;
     let credit_verdict = local_verdict(&last.snapshot, observed_exhaustion);
     let credit_result = if credit_verdict.observed_subcase == qualification_verdict::Outcome::Pass {
-        "PASS · directly observed zero connection DATA credit and no DATA/WINDOW_UPDATE progress across two 250ms held intervals"
+        concat!(
+            "PASS · directly observed zero connection DATA credit and no DATA/WINDOW_UPDATE ",
+            "progress across two 250ms held intervals"
+        )
     } else {
-        "INCONCLUSIVE · held snapshots do not establish connection-credit exhaustion; remaining credit, stream-level credit, scheduling, and pre-callback allocation cannot be attributed from this connection snapshot"
+        concat!(
+            "INCONCLUSIVE · held snapshots do not establish connection-credit exhaustion; ",
+            "remaining credit, stream-level credit, scheduling, and pre-callback allocation ",
+            "cannot be attributed from this connection snapshot"
+        )
     };
     report.push_str(credit_result);
     report.push('\n');
@@ -1201,9 +1288,9 @@ async fn observe_connection_credit(
                 > last.snapshot.receive_credit.update_bytes,
         "resumption lacked directly observed connection DATA and WINDOW_UPDATE progress",
     )?;
-    report.push_str(&format!(
-        "PASS · four streams, 32 exact replies, {payload_bytes} payload bytes, all terminal trailers; same-connection unary metadata/response in {unary_ms:.1}ms; directly observed resumed DATA/WINDOW_UPDATE progress.\n"
-    ));
+    report.push_str(&format!("PASS · four streams, 32 exact replies, {payload_bytes} payload bytes, all terminal \
+                        trailers; same-connection unary metadata/response in {unary_ms:.1}ms; directly \
+                        observed resumed DATA/WINDOW_UPDATE progress.\n"));
     Ok((credit_result.to_owned(), credit_verdict))
 }
 
@@ -1231,9 +1318,8 @@ async fn require_stale_credit_report_rejected(
             "STALE · must not replace current report",
         ));
         let response = wasm_bindgen_futures::JsFuture::from(window.fetch_with_str_and_init(
-            &format!(
-                "/fixture-report/connection-credit?generation={stale_generation}&phase={stale_phase}"
-            ),
+            &format!("/fixture-report/connection-credit\
+                        ?generation={stale_generation}&phase={stale_phase}"),
             &options,
         ))
         .await
@@ -1343,7 +1429,12 @@ async fn observe_browser_connection_drop() -> Result<String, String> {
     )?;
     replacement.close();
     Ok(format!(
-        "PASS · real generated Wait unary active on server, owner dropped implicitly, pending future returned typed {terminal:?} before 1000ms; cancellation count {}→{}, active calls {}→{}, replacement connection unary recovered. Pre-drop snapshot: {before_drop:?}\n",
+        concat!(
+            "PASS · real generated Wait unary active on server, owner dropped implicitly, pending ",
+            "future returned typed {terminal:?} before 1000ms; cancellation count {}→{}, active ",
+            "calls {}→{}, replacement connection unary recovered. Pre-drop snapshot: ",
+            "{before_drop:?}\n"
+        ),
         baseline.sequence, released.sequence, baseline.active_calls, released.active_calls,
     ))
 }
@@ -1417,7 +1508,18 @@ async fn run_connection_credit(
         .user_agent()
         .map_err(|_| "user agent unavailable")?;
     let report = format!(
-        "{status}\n{}\n{observations}Callback cleanup observed: {cleaned}\nPost-close snapshot: {closed:?}\nPASS · post-explicit-close generated unary returned typed {closed_status:?} before 1000ms.\n{drop_observation}PASS · stale phase/generation POST returned HTTP 409 and GET preserved the admitted report.\nBrowser: {browser}\nBuild: {}\nReport generation: {generation}\nScope: connection wire DATA credit is not stream credit or memory allocation. WASM buffer length is the whole allocated linear memory, not live heap or browser-engine storage. Hostile over-credit bursts, full G02/D03, total 8 MiB, pre-callback allocation, 128-frame/256 KiB control queue and fairness, physical phones, audio, gameplay and production remain pending.\n",
+        concat!(
+            "{status}\n{}\n{observations}Callback cleanup observed: {cleaned}\n",
+            "Post-close snapshot: {closed:?}\nPASS · post-explicit-close generated unary ",
+            "returned typed {closed_status:?} before 1000ms.\n{drop_observation}PASS · stale ",
+            "phase/generation POST returned HTTP 409 and GET preserved the admitted report.\n",
+            "Browser: {browser}\nBuild: {}\nReport generation: {generation}\nScope: connection ",
+            "wire DATA credit is not stream credit or memory allocation. WASM buffer length is ",
+            "the whole allocated linear memory, not live heap or browser-engine storage. Hostile ",
+            "over-credit bursts, full G02/D03, total 8 MiB, pre-callback allocation, ",
+            "128-frame/256 KiB control queue and fairness, physical phones, audio, gameplay and ",
+            "production remain pending.\n"
+        ),
         qualification_verdict::format_verdict(verdict),
         crate::BUILD_ID,
     );
@@ -1652,7 +1754,11 @@ pub(super) fn install(document: &Document, active: Rc<Cell<bool>>) -> Result<(),
 
 pub(super) async fn save_report(kind: &str, text: &str) -> Result<(), String> {
     if kind == "qualification" && text.len() > 64 * 1024 {
-        return Err("qualification report exceeds its64KiB publication bound; full page evidence was retained, not truncated".to_owned());
+        return Err(concat!(
+            "qualification report exceeds its64KiB publication bound; ",
+            "full page evidence was retained, not truncated"
+        )
+        .to_owned());
     }
     let options = web_sys::RequestInit::new();
     options.set_method("POST");

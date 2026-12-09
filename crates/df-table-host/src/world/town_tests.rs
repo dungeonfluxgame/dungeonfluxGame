@@ -2,8 +2,9 @@
 //! world state, how a place designed in play and a place of the bible treat it, its route and
 //! verb, and the audit line of each stage.
 
-use df_content::world_bible::Place;
 use serde_json::json;
+
+use df_content::world_bible::Place;
 
 use super::cli::{WorldCommand, parse};
 use super::request::{ArriveRequest, PlaceSet, WorldReply};

@@ -20,6 +20,8 @@
 //! pending book declines `table_busy`. A commit whose operation id the table state has applied
 //! before cannot be reached: the result book finds a duplicate before any port is asked.
 
+use super::table_access::{PipelineTable, Running};
+use super::turn::Turn;
 use crate::effects::{ApplyOutcome, TableEffect};
 use crate::envelope::PendingId;
 use crate::event::{PipelineStep, TableEvent};
@@ -30,9 +32,6 @@ use crate::outcome::{Decline, DeclineCode, OutcomeKind};
 use crate::pending::{PendingError, PendingMark, PendingResolution, ScopedRuling};
 use crate::ports::{PurposeName, RulingKey, RulingScope};
 use crate::table_state::ResultStamp;
-
-use super::table_access::{PipelineTable, Running};
-use super::turn::Turn;
 
 /// A change to the stored rulings.
 #[derive(Debug, Clone)]

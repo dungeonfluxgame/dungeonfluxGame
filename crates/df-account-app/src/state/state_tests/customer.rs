@@ -883,8 +883,7 @@ fn a_price_changed_refusal_reloads_the_dashboard_so_the_new_quote_can_be_accepte
 }
 
 #[test]
-fn a_dashboard_waiting_for_the_free_play_credit_keeps_asking_with_a_bounded_backoff_until_it_is_final()
- {
+fn dashboard_waiting_for_free_play_credit_keeps_asking_with_bounded_backoff_until_final() {
     use crate::{
         state::customer_flow::TRIAL_POLL_DELAYS_MS,
         wire::{BalanceView, OverviewView, TrialView},

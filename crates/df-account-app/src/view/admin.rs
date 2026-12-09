@@ -35,7 +35,10 @@ pub(super) fn console(screen: &AdminScreen, model: &Model) -> Node {
     else {
         return message_page(
             "This page is for DungeonFlux operators",
-            "Your account does not have operator access. Your own tables and credit are on your dashboard.",
+            concat!(
+                "Your account does not have operator access. ",
+                "Your own tables and credit are on your dashboard.",
+            ),
             Some(("Go to your dashboard", Route::Dashboard)),
         );
     };

@@ -72,6 +72,8 @@
 //! outside this crate can run the suite. `director` (the camera stage), `lookahead`, `plate` and
 //! `scene_plan` keep their parts as child modules.
 
+#![forbid(unsafe_code)]
+
 pub mod canvas;
 pub mod config;
 #[cfg(any(test, feature = "testkit"))]

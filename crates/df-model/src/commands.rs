@@ -1,10 +1,12 @@
 //! Structural command admission over the canonical model records. No mechanics or I/O.
+
+use df_types::{MemberId, RevisionLabel, SessionRevision};
+
 use crate::checkpoint::{
     Basis, Checkpoint, CommandInput, ContentReference, CreationPhase, EntityId, GameCommand,
     GameInput, HostCommand, PendingInput, PendingResolution, ReferenceInventory, ResolutionId,
     WindowId,
 };
-use df_types::{MemberId, RevisionLabel, SessionRevision};
 
 /// Caller-selected admission bounds; retained bytes include unused owned allocation capacity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -1,10 +1,11 @@
 //! The catalog contract suite run against the in-memory fake.
 
-use crate::InMemoryCatalog;
 use crate::catalog_contract as contract;
 use crate::catalog_store::{AdmitOutcome, CatalogStore, NotAdmitted};
 use crate::object_store_tests::block_on;
-use crate::{AssetKind, Audience, DedupeScope, Provenance, QuotaScope, RetentionClass};
+use crate::{
+    AssetKind, Audience, DedupeScope, InMemoryCatalog, Provenance, QuotaScope, RetentionClass,
+};
 
 fn draft_account(byte: u8) -> df_types::AccountId {
     df_types::AccountId::from_bytes(&[byte; 16]).unwrap()

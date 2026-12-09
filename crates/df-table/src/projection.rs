@@ -143,7 +143,7 @@ impl std::error::Error for ProjectionError {}
 
 /// What a view left off to fit the wire frame and the phone's window, as typed data so a client can
 /// say "older lines are not shown" without the server inventing words.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 pub struct Truncation {
     /// Story entries older than the phone's window that were not shown.
     pub older_story_entries: usize,

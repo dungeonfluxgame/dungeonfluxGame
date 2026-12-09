@@ -153,7 +153,10 @@ fn the_slide_count_survives_a_reset_and_does_not_make_the_overlay_look_changed()
 
 #[test]
 fn a_scene_file_may_give_a_card_a_slide_and_an_older_file_without_one_still_reads() {
-    let with = r#"{"media": "a.png", "slide": {"from_percent": 10, "to_percent": 90, "duration_ms": 3000}}"#;
+    let with = concat!(
+        r#"{"media": "a.png", "slide": {"#,
+        r#""from_percent": 10, "to_percent": 90, "duration_ms": 3000}}"#,
+    );
     let card: ImageRef = serde_json::from_str(with).expect("reads");
     assert_eq!(card.slide, Some(slide(10, 90, 3_000)));
     let without: ImageRef = serde_json::from_str(r#"{"media": "a.png"}"#).expect("reads");

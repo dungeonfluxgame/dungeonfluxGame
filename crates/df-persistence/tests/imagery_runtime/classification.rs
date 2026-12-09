@@ -1,6 +1,7 @@
 //! Actual analysis HTTP -> retained decision -> one image dependency after lost acknowledgement.
-use super::*;
 use std::io::{Read, Write};
+
+use super::*;
 
 fn classification_server() -> (
     std::net::SocketAddr,
@@ -76,7 +77,14 @@ fn classification_server() -> (
             serde_json::json!({"answers":{"q1":{"type":"choice","choice":"o1","confidence":1.0}},
             "usage":{"input_tokens":120,"output_tokens":4}})
             .to_string();
-        write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+            Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        )
+        .unwrap();
     });
     (address, sends, server)
 }
@@ -118,7 +126,13 @@ async fn run_classification(late_cancelled: Option<bool>) {
     let config = scratch.config.clone();
     let transport = PostgresTransport::PlaintextLoopbackOnly;
     let client = connect(&config).await;
-    client.batch_execute("CREATE TABLE IF NOT EXISTS imagery.schema_migration(version integer PRIMARY KEY); INSERT INTO imagery.schema_migration VALUES(38),(40) ON CONFLICT DO NOTHING").await.unwrap();
+    client
+        .batch_execute(
+            "CREATE TABLE IF NOT EXISTS imagery.schema_migration(version integer PRIMARY KEY); \
+            INSERT INTO imagery.schema_migration VALUES(38),(40) ON CONFLICT DO NOTHING",
+        )
+        .await
+        .unwrap();
     let ids = TestIds(Arc::new(AtomicU64::new(3000)));
     let clock = MovingClock(Arc::new(std::sync::atomic::AtomicI64::new(NOW)));
     let execution = PostgresImageExecution::open(config.clone(), transport.clone(), 2)
@@ -314,7 +328,8 @@ async fn run_classification(late_cancelled: Option<bool>) {
     if let Some(cancelled) = late_cancelled {
         if cancelled {
             service.cancel(&(), &accepted.handle).await.unwrap();
-            // The restarted claim of the generation stage leases it for another stage budget plus margin.
+            // The restarted claim of the generation stage leases it for another stage budget
+            // plus margin.
             clock.0.store(NOW + 82_000, Ordering::SeqCst);
         } else {
             clock
@@ -332,16 +347,27 @@ async fn run_classification(late_cancelled: Option<bool>) {
     if late_cancelled.is_some() {
         assert!(read.result.is_none());
         assert!(result.is_none());
-        let published = client.query_one(
-            "SELECT r.private_reconciliation,a.state FROM imagery.image_job_result r JOIN media.asset a ON a.asset_id=r.asset_id WHERE r.job_id=$1",
-            &[&accepted.job.as_bytes().as_slice()],
-        ).await.unwrap();
+        let published = client
+            .query_one(
+                "SELECT r.private_reconciliation,a.state FROM imagery.image_job_result r \
+                JOIN media.asset a ON a.asset_id=r.asset_id WHERE r.job_id=$1",
+                &[&accepted.job.as_bytes().as_slice()],
+            )
+            .await
+            .unwrap();
         assert!(published.get::<_, bool>(0));
         assert_eq!(published.get::<_, String>(1), "ready");
-        let disposition = client.query_one(
-            "SELECT d.settlement,u.usable FROM imagery.image_execution_stage s JOIN imagery.image_stage_cursor c USING(job_id,stage_id) JOIN imagery.image_dispatch_attempt d ON d.dispatch_id=c.current_dispatch JOIN imagery.image_dispatch_usage u ON u.dispatch_id=d.dispatch_id AND u.revision=d.usage_revision WHERE s.job_id=$1 AND s.stage_kind='generation'",
-            &[&accepted.job.as_bytes().as_slice()],
-        ).await.unwrap();
+        let disposition = client
+            .query_one(
+                "SELECT d.settlement,u.usable FROM imagery.image_execution_stage s \
+                JOIN imagery.image_stage_cursor c USING(job_id,stage_id) \
+                JOIN imagery.image_dispatch_attempt d ON d.dispatch_id=c.current_dispatch \
+                JOIN imagery.image_dispatch_usage u ON u.dispatch_id=d.dispatch_id \
+                AND u.revision=d.usage_revision WHERE s.job_id=$1 AND s.stage_kind='generation'",
+                &[&accepted.job.as_bytes().as_slice()],
+            )
+            .await
+            .unwrap();
         assert_eq!(disposition.get::<_, String>(0), "unusable_settled");
         assert!(
             disposition.get::<_, bool>(1),
@@ -394,7 +420,8 @@ async fn run_classification(late_cancelled: Option<bool>) {
 
 #[test]
 fn orchestration_future_fits_a_default_worker_stack() {
-    // Construction uses a bounded diagnostic stack so a regression reports a size instead of aborting.
+    // Construction uses a bounded diagnostic stack so a regression reports a size instead of
+    // aborting.
     let bytes = std::thread::Builder::new()
         .stack_size(16 * 1024 * 1024)
         .spawn(|| {

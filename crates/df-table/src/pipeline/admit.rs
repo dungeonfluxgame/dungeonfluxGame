@@ -13,17 +13,15 @@
 //! and an idle one runs it after resuming (D.3). It never reads the text of a line and never calls
 //! a port.
 
+use super::events::PipelineEvent;
+use super::table_access::PipelineTable;
+use super::turn::Turn;
 use crate::envelope::{InputEnvelope, PlayerInput};
 use crate::identity::SeatId;
 use crate::outcome::{Decline, DeclineCode};
 use crate::ports::ActionId;
 use crate::private_data::PlayerText;
-
 use crate::table_state::PlayInput;
-
-use super::events::PipelineEvent;
-use super::table_access::PipelineTable;
-use super::turn::Turn;
 
 /// How the action of an input came to be: the harm check of C.5 skips a direct tap on an offered
 /// choice and applies to every other reading.

@@ -1,13 +1,13 @@
 //! The look-ahead planner: which next scene to build, when to start, when to give up and what the
 //! transition finds (SB-LA, idea 1 of "Ideas to come", O.16).
 //!
-//! The planner is the pure half of the look-ahead worker. The host's worker asks the broker for the
-//! stages; this decides. It is fed three things, all with a `now_ms` the caller owns: the scenes the
-//! story expects next (`set_expected`, from `lookahead_candidates`), a view of the current scene
-//! (`plan`: when it became Ready, and whether its own plates or a live line need the lane) and the
-//! results of builds it started (`build_finished`). It answers with `Action`s the host carries out:
-//! start a build, cancel one, forget one that aged out. It never asks a provider for anything, never
-//! reads a clock and holds no thread.
+//! The planner is the pure half of the look-ahead worker. The host's worker asks the broker for
+//! the stages; this decides. It is fed three things, all with a `now_ms` the caller owns: the
+//! scenes the story expects next (`set_expected`, from `lookahead_candidates`), a view of the
+//! current scene (`plan`: when it became Ready, and whether its own plates or a live line need the
+//! lane) and the results of builds it started (`build_finished`). It answers with `Action`s the
+//! host carries out: start a build, cancel one, forget one that aged out. It never asks a provider
+//! for anything, never reads a clock and holds no thread.
 //!
 //! Rules kept:
 //! - *Certain first.* The next scene of an authored beat and the destination of a committed travel
@@ -26,9 +26,9 @@
 //!   scene the table entered. A built scene nobody took stays in the book for reuse until
 //!   `lookahead_book_age_s` ends, and a result for a build that was cancelled is refused by its
 //!   token, so a late answer is never stored.
-//! - *Stale at the transition.* `enter` compares the build's `WorldStamp` with the world now: a hit
-//!   is handed over whole, a cast-only change keeps the picture and drops the description (the dress
-//!   step runs again), and a change of place or part of the day discards the build.
+//! - *Stale at the transition.* `enter` compares the build's `WorldStamp` with the world now: a
+//!   hit is handed over whole, a cast-only change keeps the picture and drops the description (the
+//!   dress step runs again), and a change of place or part of the day discards the build.
 //! - *Bounded.* The book and the list of expected scenes are held to large named maxima.
 
 pub(crate) mod candidate;
@@ -197,7 +197,7 @@ pub struct PlanView {
 }
 
 /// The counters behind the metrics of idea 1.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct LookaheadCounts {
     pub started: u64,
     /// Builds that finished with a description and a background.
@@ -333,9 +333,9 @@ impl LookaheadPlanner {
         }
     }
 
-    /// The story now expects `candidates` (ranked, from `lookahead_candidates`). Builds of scenes it
-    /// no longer expects, or whose facts changed, are cancelled; a build that already finished for a
-    /// scene no longer expected stays in the book for reuse. A closed planner refuses it.
+    /// The story now expects `candidates` (ranked, from `lookahead_candidates`). Builds of scenes
+    /// it no longer expects, or whose facts changed, are cancelled; a build that already finished
+    /// for a scene no longer expected stays in the book for reuse. A closed planner refuses it.
     pub fn set_expected(
         &mut self,
         candidates: Vec<Candidate>,
@@ -524,8 +524,8 @@ impl LookaheadPlanner {
         }
     }
 
-    /// The host reports how the build `token` of `scene` ended. A result for a build that is not the
-    /// running one (cancelled, retargeted or replaced) is refused and stores nothing.
+    /// The host reports how the build `token` of `scene` ended. A result for a build that is not
+    /// the running one (cancelled, retargeted or replaced) is refused and stores nothing.
     pub fn build_finished(
         &mut self,
         now_ms: u64,

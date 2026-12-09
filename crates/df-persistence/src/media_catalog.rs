@@ -6,6 +6,8 @@
 
 use std::sync::Arc;
 
+use tokio_postgres::{Client, Config, Transaction};
+
 use df_assets::{
     Admission, AdmitOutcome, AssetId, AssetRecord, AttemptId, CatalogError, CatalogLookup,
     CatalogStore, ClaimOutcome, DedupeScope, DeletionMark, DueRow, FinalizeRequest, FinalizeResult,
@@ -15,7 +17,6 @@ use df_assets::{
     UploadTicket, UploadTicketClaim, UploadTicketRejection, VariantIntent, VariantRecord,
     VariantWritten, validate_upload_ticket_binding,
 };
-use tokio_postgres::{Client, Config, Transaction};
 
 use crate::media_catalog_sql as sql;
 use crate::media_pool::Pool;
@@ -36,7 +37,7 @@ pub fn media_ledger_migrations() -> &'static [(i32, &'static str)] {
 }
 
 /// Opening the catalog failed; nothing was served.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaCatalogOpenError {
     Transport(crate::postgres_tls::TransportRefusal),
     Unreachable,
@@ -58,7 +59,7 @@ pub async fn admit_generation(
     sql::admit_in(tx, admission, now_ms).await
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UploadTicketClaimError {
     Refused(UploadTicketRejection),
     Catalog(CatalogError),
@@ -354,7 +355,9 @@ impl CatalogStore for PostgresMediaCatalog {
         staged: &StagedObjectRecord,
         now_ms: i64,
     ) -> Result<StageOutcome, CatalogError> {
-        in_transaction!(self, tx => sql::record_staged_in(&tx, asset, attempt, staged, now_ms).await?)
+        in_transaction!(self, tx => {
+            sql::record_staged_in(&tx, asset, attempt, staged, now_ms).await?
+        })
     }
 
     async fn mark_validated(
@@ -380,7 +383,9 @@ impl CatalogStore for PostgresMediaCatalog {
         attempt: AttemptId,
         written: &VariantWritten,
     ) -> Result<bool, CatalogError> {
-        in_transaction!(self, tx => sql::mark_variant_written_in(&tx, asset, attempt, written).await?)
+        in_transaction!(self, tx => {
+            sql::mark_variant_written_in(&tx, asset, attempt, written).await?
+        })
     }
 
     async fn finalize(
@@ -400,7 +405,9 @@ impl CatalogStore for PostgresMediaCatalog {
         guard: RejectGuard,
         now_ms: i64,
     ) -> Result<RejectResult, CatalogError> {
-        in_transaction!(self, tx => sql::reject_in(&tx, asset, attempt, reason, guard, now_ms).await?)
+        in_transaction!(self, tx => {
+            sql::reject_in(&tx, asset, attempt, reason, guard, now_ms).await?
+        })
     }
 
     async fn supersede(

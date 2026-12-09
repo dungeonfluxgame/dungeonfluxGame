@@ -5,19 +5,24 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
+use tokio_postgres::{Config, NoTls};
+
 use df_support::{
     contracts::{MessagePageRequest, TicketId},
     fakes::{FakeJevJudge, FakeMailSource},
     ingest::{InboundMail, MailPage, MailSourceError},
     ports::SupportStore as _,
 };
-use tokio_postgres::{Config, NoTls};
 
 use super::{IngestConfig, IngestError, SupportIngest};
 
 static NEXT_DATABASE: AtomicU64 = AtomicU64::new(0);
 const MIGRATION: &str = include_str!("../../../df-persistence/migrations/0027_support_inbox.sql");
-const GOOD_JUDGEMENT: &str = r#"{"category":"billing","urgency":"high","confidence":0.95,"suggested_action":{"kind":"refund_review","summary":"Review the duplicate charge refund"}}"#;
+const GOOD_JUDGEMENT: &str = concat!(
+    r#"{"category":"billing","urgency":"high","confidence":0.95,"#,
+    r#""suggested_action":{"kind":"refund_review","#,
+    r#""summary":"Review the duplicate charge refund"}}"#,
+);
 
 struct Database {
     name: String,
@@ -455,9 +460,15 @@ async fn an_expired_mailbox_owner_cannot_advance_its_successors_cursor() {
 #[tokio::test]
 async fn classification_storage_failure_keeps_manual_work_without_another_model_call() {
     let mut db = Database::new().await;
-    db.inspect.as_ref().unwrap().batch_execute(
-        "ALTER TABLE support.classification ADD CONSTRAINT reject_result CHECK(data->>'status'<>'classified') NOT VALID"
-    ).await.unwrap();
+    db.inspect
+        .as_ref()
+        .unwrap()
+        .batch_execute(concat!(
+            "ALTER TABLE support.classification ADD CONSTRAINT reject_result ",
+            "CHECK(data->>'status'<>'classified') NOT VALID",
+        ))
+        .await
+        .unwrap();
     let mut ingest = worker(
         FakeMailSource::new(vec![Ok(page(mail("1", "thread"))); 2]),
         FakeJevJudge::new(vec![Ok(GOOD_JUDGEMENT.into())]),
@@ -622,10 +633,10 @@ impl df_support::classification::ModelTransport for Models {
         &self,
         _: serde_json::Value,
     ) -> Result<serde_json::Value, df_support::ingest::JudgeError> {
-        Ok(
-            serde_json::json!({"record":serde_json::from_str::<serde_json::Value>(GOOD_JUDGEMENT).unwrap(),
-            "usage":{"input_tokens":200,"output_tokens":30}}),
-        )
+        Ok(serde_json::json!({
+            "record": serde_json::from_str::<serde_json::Value>(GOOD_JUDGEMENT).unwrap(),
+            "usage": {"input_tokens": 200, "output_tokens": 30},
+        }))
     }
 }
 

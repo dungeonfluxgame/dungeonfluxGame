@@ -57,7 +57,8 @@ async fn audit_lines(running: &Running) -> Vec<String> {
 #[test]
 fn the_lobby_verbs_read_into_typed_edits() {
     let seat = edit(
-        "scene lobby seat 2 state=creating name=Alyssa class=Mage step=race progress=40 host=false portrait=lobby-mage.webp",
+        "scene lobby seat 2 state=creating name=Alyssa class=Mage \
+         step=race progress=40 host=false portrait=lobby-mage.webp",
     )
     .expect("reads");
     let ScreenEdit::LobbySeat { number, seat } = seat else {
@@ -224,9 +225,11 @@ fn the_pill_verbs_read_into_typed_edits() {
 
 #[test]
 fn the_roleplay_and_loading_verbs_read_into_typed_edits() {
-    let ScreenEdit::RoleplaySet { roleplay } = edit(
-        r#"scene roleplay set title="1. Arrive in Town" icon=shield speaker=Kael line="So this is Valemere." tone=hero tail-x=40 caption="The party arrives.""#,
-    )
+    let ScreenEdit::RoleplaySet { roleplay } = edit(concat!(
+        r#"scene roleplay set title="1. Arrive in Town" icon=shield "#,
+        r#"speaker=Kael line="So this is Valemere." tone=hero tail-x=40 "#,
+        r#"caption="The party arrives.""#,
+    ))
     .expect("reads") else {
         panic!("a roleplay edit");
     };
@@ -437,7 +440,13 @@ async fn pills_loading_and_roleplay_changes_are_drawn_and_reset_returns_to_the_f
         .expect("applies");
     let loading = drawn(&running).await.tv.loading.expect("loading");
     assert_eq!((loading.percent, loading.seats[0].ready), (40, true));
-    run(&running, "scene roleplay set title=\"1. Arrive in Town\" icon=shield speaker=Kael line=\"So this is Valemere.\"").await.expect("applies");
+    run(
+        &running,
+        "scene roleplay set title=\"1. Arrive in Town\" \
+         icon=shield speaker=Kael line=\"So this is Valemere.\"",
+    )
+    .await
+    .expect("applies");
     let card = drawn(&running).await.tv.roleplay.expect("a roleplay card");
     assert_eq!(card.bubbles[0].speaker, "Kael");
     let refused = run(&running, "scene pill set party 7/6")

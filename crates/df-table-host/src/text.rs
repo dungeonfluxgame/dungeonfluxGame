@@ -27,6 +27,9 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
+
 use df_ai::text::{
     TextBackend, TextEvent, TextObserver, TextProfile, TextReceipt, TextRequest, TextService,
     TextUsage,
@@ -36,8 +39,6 @@ use df_ai::text_attempts::{
 };
 use df_ai::text_fixture::MemoryAttemptStore;
 use df_campaign::table_link::descriptor::ProviderCapability;
-use serde::{Deserialize, Serialize};
-use zeroize::Zeroizing;
 
 use self::codex_text::{CodexRoute, CodexTextBackend};
 use self::responses_text::{ResponsesRoute, ResponsesTextBackend};

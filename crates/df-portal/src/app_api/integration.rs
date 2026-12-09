@@ -1,10 +1,13 @@
 //! Cookie + CSRF protected PAT lifecycle, separate from bearer-only reads.
-use super::guard::{ApiBody, ApiFailure, ApiResult, GuardState, SessionPost, SignedIn, reply};
+
+use std::sync::Arc;
+
 use axum::{
     Router,
     extract::{Path, State},
     routing::get,
 };
+
 use df_account_app::{
     wire::{ErrorCode, RevokedView},
     wire_integration::{
@@ -18,7 +21,8 @@ use df_customer::{
         IssueToken, Peppers, PersonalTokenStore, Scope, TokenId, TokenMetadata, TokenRefusal,
     },
 };
-use std::sync::Arc;
+
+use super::guard::{ApiBody, ApiFailure, ApiResult, GuardState, SessionPost, SignedIn, reply};
 
 pub struct TokenState<S, M> {
     service: CustomerService<S, M>,
@@ -87,8 +91,10 @@ fn proof(password: Option<&SecretReveal>) -> Reauthentication<'_> {
     })
 }
 fn refused(reason: TokenRefusal) -> ApiFailure {
-    if matches!(reason,TokenRefusal::ReauthenticationRequired) {
-        return ApiFailure::new(df_account_app::wire::ApiError::refused(df_account_app::wire::Refusal::ReauthenticationRequired));
+    if matches!(reason, TokenRefusal::ReauthenticationRequired) {
+        return ApiFailure::new(df_account_app::wire::ApiError::refused(
+            df_account_app::wire::Refusal::ReauthenticationRequired,
+        ));
     }
     ApiFailure::of(match reason {
         TokenRefusal::ReauthenticationRequired | TokenRefusal::InactiveAccount => {

@@ -182,7 +182,8 @@ pub(super) async fn lobby_rows(
     now_ms: u64,
 ) -> StoreResult<Option<LobbyRows>> {
     let sql = format!(
-        "SELECT {CAMPAIGN_COLUMNS} FROM campaigns.campaign          WHERE campaign_id = $1 AND status IN ('active', 'archived')"
+        "SELECT {CAMPAIGN_COLUMNS} FROM campaigns.campaign          \
+         WHERE campaign_id = $1 AND status IN ('active', 'archived')"
     );
     let rows = pool.read(&sql, &[&campaign.as_bytes().as_slice()]).await?;
     let Some(row) = rows.first() else {
@@ -190,7 +191,9 @@ pub(super) async fn lobby_rows(
     };
     let campaign_row = campaign_from_row(row)?;
     let member_sql = format!(
-        "SELECT {MEMBER_COLUMNS} FROM campaigns.campaign_member          WHERE campaign_id = $1 AND status = 'active' AND holds_seat          ORDER BY (role = 'host') DESC, joined_at_ms, member_id"
+        "SELECT {MEMBER_COLUMNS} FROM campaigns.campaign_member          \
+         WHERE campaign_id = $1 AND status = 'active' AND holds_seat          \
+         ORDER BY (role = 'host') DESC, joined_at_ms, member_id"
     );
     let members: Vec<MemberRow> = pool
         .read(&member_sql, &[&campaign.as_bytes().as_slice()])
@@ -199,7 +202,8 @@ pub(super) async fn lobby_rows(
         .map(member_from_row)
         .collect::<StoreResult<_>>()?;
     let lobby_sql = format!(
-        "SELECT {LOBBY_COLUMNS} FROM campaigns.lobby_member          WHERE session_id = $1 AND campaign_id = $2"
+        "SELECT {LOBBY_COLUMNS} FROM campaigns.lobby_member          \
+         WHERE session_id = $1 AND campaign_id = $2"
     );
     let lobby: Vec<LobbyMemberRow> = pool
         .read(
@@ -215,7 +219,12 @@ pub(super) async fn lobby_rows(
         .collect::<StoreResult<_>>()?;
     let displays = pool
         .read(
-            "SELECT ticket_id, device_label, issued_at_ms, expires_at_ms              FROM campaigns.display_ticket WHERE session_id = $1 AND campaign_id = $2              AND revoked_at_ms IS NULL AND expires_at_ms > $3 ORDER BY issued_at_ms, ticket_id",
+            concat!(
+                "SELECT ticket_id, device_label, issued_at_ms, expires_at_ms              ",
+                "FROM campaigns.display_ticket WHERE session_id = $1 AND campaign_id = $2",
+                "              AND revoked_at_ms IS NULL AND expires_at_ms > $3 ",
+                "ORDER BY issued_at_ms, ticket_id",
+            ),
             &[
                 &session.as_bytes().as_slice(),
                 &campaign.as_bytes().as_slice(),

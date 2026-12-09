@@ -11,8 +11,10 @@ use axum::extract::rejection::BytesRejection;
 use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::{get, post};
+
 use df_table::lobby::LobbyAction;
 
+use super::{checked_name, leave, now_ms, path, record_seated};
 use crate::dev_http::{read_body, reply};
 use crate::limits::LONGEST_INBOX_WAIT;
 use crate::seat::book::{Book, Holder};
@@ -20,12 +22,10 @@ use crate::seat::request::{
     ApprovalAnswer, Approved, AskClear, AskSet, Asked, FriendAdd, FriendRemove, HeroAdd, HeroAdded,
     Inbox, InboxWait, PersonaBind, PlayersReport, SeatError, SeatNote, SeatRemove, SeatsNamed,
 };
-use crate::seat::scenario::{self};
-use crate::seat::table::{self};
+use crate::seat::scenario;
+use crate::seat::table;
 use crate::seat::talk::{Asking, InboxEntry};
 use crate::state::AppState;
-
-use super::{checked_name, leave, now_ms, path, record_seated};
 
 /// `POST path::PERSONA`: the character the hero at a seat plays, or none.
 async fn bind_persona(
@@ -467,6 +467,115 @@ async fn seat_remove(
     reply(result)
 }
 
+/// `POST path::SAVE`: checkpoints the runner's flow state and writes the active story's full
+/// durable save file atomically.
+async fn save_checkpoint(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    bytes: Result<Bytes, BytesRejection>,
+) -> Response {
+    let result = async {
+        check_run(&state, &headers, "save", &[]).await?;
+        let runner: crate::seat::saves::RunnerResumeState = read_body(bytes)?;
+        state.seats().set_runner_state(Some(runner.clone()));
+        let active_id = state.seats().active_save_id().unwrap_or_else(|| {
+            let id = crate::seat::saves::new_save_id(now_ms());
+            state.seats().set_active_save_id(Some(id.clone()));
+            id
+        });
+        let heroes = match state.seats().scenario() {
+            Some(scenario) => scenario.running_heroes().await,
+            None => Vec::new(),
+        };
+        let saved =
+            crate::seat::saves::capture_live(&state, active_id, heroes, runner, false).await?;
+        Ok::<_, SeatError>(saved.summary())
+    }
+    .await;
+    reply(result)
+}
+
+/// One saved adventure with its available dev rewind points (`GET path::SAVES`).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct SavedEntryReport {
+    pub(crate) summary: df_playground::seat::wire::SavedAdventureSummary,
+    pub(crate) rewind_points: Vec<crate::seat::saves::RewindPoint>,
+}
+
+/// Request body for `POST path::REWIND`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RewindRequest {
+    pub(crate) id: String,
+    pub(crate) target: crate::seat::saves::RewindTarget,
+}
+
+/// `GET path::SAVES`: lists all saved adventures and their per-turn rewind points.
+async fn list_saves(State(state): State<Arc<AppState>>) -> Response {
+    let dir = crate::seat::saves::saves_directory(&state);
+    let result = crate::blocking::run_blocking(
+        move || {
+            let summaries = crate::seat::saves::list_summaries(&dir);
+            let entries: Vec<SavedEntryReport> = summaries
+                .into_iter()
+                .map(|summary| {
+                    let rewind_points = crate::seat::saves::list_rewind_points(&dir, &summary.id)
+                        .unwrap_or_default();
+                    SavedEntryReport {
+                        summary,
+                        rewind_points,
+                    }
+                })
+                .collect();
+            Ok::<_, SeatError>(entries)
+        },
+        SeatError::Storage {
+            cause: crate::io_cause::IoCause::Other,
+        },
+    )
+    .await;
+    reply(result)
+}
+
+/// `POST path::REWIND`: rewinds a saved adventure back to an earlier turn snapshot (stopping any
+/// running scenario cleanly first so the party can immediately continue from the rewound turn).
+async fn rewind_adventure(
+    State(state): State<Arc<AppState>>,
+    bytes: Result<Bytes, BytesRejection>,
+) -> Response {
+    let result = async {
+        let RewindRequest { id, target } = read_body(bytes)?;
+        // If a scenario is currently running, pause/stop it cleanly before rewinding.
+        if let Some(scenario) = state.seats().scenario()
+            && !scenario.party().await.is_empty()
+        {
+            let _ = crate::seat::scenario::pause_save(&state, scenario).await;
+        }
+        let dir = crate::seat::saves::saves_directory(&state);
+        let save_id = id.clone();
+        let rewound = crate::blocking::run_blocking(
+            move || crate::seat::saves::rewind_save(&dir, &save_id, target),
+            SeatError::Storage {
+                cause: crate::io_cause::IoCause::Other,
+            },
+        )
+        .await?;
+        state.record_line_and_echo(format!(
+            "SEAT adventure_rewound id={} step={} scene={}/{} place={} clues={} lines={}",
+            rewound.id,
+            rewound.runner.step,
+            rewound.scene_index,
+            rewound.scene_count,
+            rewound.place_id,
+            rewound.clues_found,
+            rewound.transcript.len()
+        ));
+        Ok::<_, SeatError>(rewound.summary())
+    }
+    .await;
+    reply(result)
+}
+
 /// The dev routes that manage the players books, for the loopback listener only.
 pub(crate) fn dev_router(state: Arc<AppState>) -> Router {
     Router::new()
@@ -482,5 +591,8 @@ pub(crate) fn dev_router(state: Arc<AppState>) -> Router {
         .route(path::ASK_CLEAR, post(clear_ask))
         .route(path::NOTE, post(note))
         .route(path::INBOX, post(inbox))
+        .route(path::SAVE, post(save_checkpoint))
+        .route(path::SAVES, get(list_saves))
+        .route(path::REWIND, post(rewind_adventure))
         .with_state(state)
 }

@@ -141,44 +141,54 @@ impl Glyph {
     /// current colour. These are fixed strings of this crate, never text from a scene file.
     pub fn markup(self) -> &'static str {
         match self {
-            Self::Sword => {
-                r#"<path d="M20.5 3.5L10.5 13.5"/><path d="M7 11l6 6"/><path d="M9 15l-4 4"/><circle cx="4.5" cy="19.5" r="1"/>"#
-            }
+            Self::Sword => concat!(
+                r#"<path d="M20.5 3.5L10.5 13.5"/><path d="M7 11l6 6"/>"#,
+                r#"<path d="M9 15l-4 4"/><circle cx="4.5" cy="19.5" r="1"/>"#,
+            ),
             Self::Shield => {
                 r#"<path d="M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6z"/><path d="M12 3v18"/>"#
             }
-            Self::Bow => {
-                r#"<path d="M6 3c8 2 8 16 0 18"/><path d="M6 3v18"/><path d="M6 12h14M17 9l3 3-3 3"/>"#
-            }
-            Self::Sun => {
-                r#"<circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>"#
-            }
-            Self::Book => {
-                r#"<path d="M12 6c-2-1.5-5-2-8-2v14c3 0 6 .5 8 2 2-1.5 5-2 8-2V4c-3 0-6 .5-8 2z"/><path d="M12 6v14"/>"#
-            }
+            Self::Bow => concat!(
+                r#"<path d="M6 3c8 2 8 16 0 18"/><path d="M6 3v18"/>"#,
+                r#"<path d="M6 12h14M17 9l3 3-3 3"/>"#,
+            ),
+            Self::Sun => concat!(
+                r#"<circle cx="12" cy="12" r="4"/>"#,
+                r#"<path d="M12 2v3M12 19v3M2 12h3M19 12h3"#,
+                r#"M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>"#,
+            ),
+            Self::Book => concat!(
+                r#"<path d="M12 6c-2-1.5-5-2-8-2v14c3 0 "#,
+                r#"6 .5 8 2 2-1.5 5-2 8-2V4c-3 0-6 .5-8 2z"/>"#,
+                r#"<path d="M12 6v14"/>"#,
+            ),
             Self::Scales => {
                 r#"<path d="M12 4v16M7 20h10M5 7h14"/><path d="M5 7l-3 7h6zM19 7l-3 7h6z"/>"#
             }
-            Self::Mug => {
-                r#"<path d="M5 6h10v12a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2z"/><path d="M15 9h2a2 2 0 0 1 0 5h-2M8 3v1M12 3v1"/>"#
-            }
-            Self::Mask => {
-                r#"<path d="M4 5c5 2 11 2 16 0v7c0 4-4 7-8 7s-8-3-8-7z"/><path d="M8 11c1 1 2 1 3 0M13 11c1 1 2 1 3 0M9 15c2 1.5 4 1.5 6 0"/>"#
-            }
+            Self::Mug => concat!(
+                r#"<path d="M5 6h10v12a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2z"/>"#,
+                r#"<path d="M15 9h2a2 2 0 0 1 0 5h-2M8 3v1M12 3v1"/>"#,
+            ),
+            Self::Mask => concat!(
+                r#"<path d="M4 5c5 2 11 2 16 0v7c0 4-4 7-8 7s-8-3-8-7z"/>"#,
+                r#"<path d="M8 11c1 1 2 1 3 0M13 11c1 1 2 1 3 0M9 15c2 1.5 4 1.5 6 0"/>"#,
+            ),
             Self::Hammer => r#"<path d="M14 3l7 7-3 3-7-7z"/><path d="M13 11L4 20"/>"#,
             Self::Plus => r#"<path d="M12 5v14M5 12h14"/>"#,
             Self::Voice => r#"<path d="M3 12h0M6 9v6M9 6v12M12 3v18M15 7v10M18 9v6M21 12h0"/>"#,
-            Self::Dice => {
-                r#"<path d="M12 2l9 5v10l-9 5-9-5V7z"/><path d="M12 2l-4 9h8zM8 11l-5-4M16 11l5-4M8 11l4 11M16 11l-4 11"/>"#
-            }
+            Self::Dice => concat!(
+                r#"<path d="M12 2l9 5v10l-9 5-9-5V7z"/>"#,
+                r#"<path d="M12 2l-4 9h8zM8 11l-5-4M16 11l5-4M8 11l4 11M16 11l-4 11"/>"#,
+            ),
             Self::Crown => r#"<path d="M3 8l4 4 5-7 5 7 4-4-2 11H5z"/>"#,
             Self::Star => {
                 r#"<path d="M12 2l2.5 7.5L22 12l-7.5 2.5L12 22l-2.5-7.5L2 12l7.5-2.5z"/>"#
             }
             Self::Check => r#"<path d="M4 12l5 5L20 6"/>"#,
-            Self::Lock => {
-                r#"<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>"#
-            }
+            Self::Lock => concat!(
+                r#"<rect x="5" y="11" width="14" height="10" rx="2"/>"#,
+                r#"<path d="M8 11V8a4 4 0 0 1 8 0v3"/>"#,
+            ),
             Self::Pencil => r#"<path d="M4 20l1-5L16 4l4 4L9 19z"/><path d="M14 6l4 4"/>"#,
             Self::Spinner => r#"<path d="M12 3a9 9 0 1 0 9 9"/>"#,
             Self::Axe => r#"<path d="M8 21L15 4"/><path d="M13 5c3-2 7-1 8 2-3 2-6 2-8 1z"/>"#,
@@ -236,7 +246,7 @@ impl Glyph {
 /// each variant does to a field, and `apply_to_value` and `drawn` are built on it; `set_value` and
 /// `is_keep` only ask which variant it is. A plain `Option<T>` in a change message is for a field
 /// that is only given or not (such as `hit_points`, `title` or `voice`), never for keep/clear/set.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Edit<T> {
     #[default]
@@ -406,7 +416,7 @@ pub struct PartyLook {
 }
 
 /// The looks of the heroes in the party strip and how many open seats follow them.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SeatStrip {
     pub looks: Vec<PartyLook>,

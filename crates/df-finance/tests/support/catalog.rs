@@ -11,6 +11,8 @@
 
 use std::collections::BTreeMap;
 
+use serde_json::{Value, json};
+
 use df_commerce::admission::{AdmissionDecision, AdmissionRequest, decide_admission};
 use df_commerce::finance_ids::{
     AllocationId, AttemptId, EntryId, EventId, LotId, OperationKey, PayerId, ReservationId,
@@ -25,7 +27,6 @@ use df_finance::wire::{
     event_json, parse_admission_snapshot, parse_allocate_snapshot, parse_credit_snapshot,
     parse_held_snapshot,
 };
-use serde_json::{Value, json};
 
 use super::attack::{
     fee_event, forged_trial, now_ms, run_event, run_event_with_settings, service_client,
@@ -540,7 +541,8 @@ pub async fn equation(
     }
 }
 
-/// Dr 100 / Cr 90 on accounts no lot or row change touches: only the balance check stands in the way.
+/// Dr 100 / Cr 90 on accounts no lot or row change touches: only the balance check stands in the
+/// way.
 pub async fn unbalanced(world: &World) -> Refusal {
     refused(
         "an unbalanced entry",
@@ -584,7 +586,10 @@ pub async fn forbidden_account(world: &World) -> Refusal {
             event["entries"][0]["lines"][0]["code"] = json!(4110);
             event["changes"] = json!([
                 {"kind": "key_create", "row": {"code": 4110, "currency": "USD"}},
-                {"kind": "key_create", "row": {"code": 1100, "currency": "USD", "processor": "fake"}},
+                {
+                    "kind": "key_create",
+                    "row": {"code": 1100, "currency": "USD", "processor": "fake"}
+                },
             ]);
             event["entries"][0]["lines"][0]["processor"] = Value::Null;
             event
@@ -923,7 +928,8 @@ pub async fn edit_posted_entry(world: &World) -> Refusal {
         world
             .admin
             .batch_execute(
-                "INSERT INTO finance.event_marker (txid, event_id, event_kind) VALUES (txid_current(), decode(repeat('dd', 16), 'hex'), 'trial_granted'); \
+                "INSERT INTO finance.event_marker (txid, event_id, event_kind) \
+                 VALUES (txid_current(), decode(repeat('dd', 16), 'hex'), 'trial_granted'); \
                  UPDATE finance.journal_entry SET reason = 'correction'",
             )
             .await,
@@ -952,8 +958,8 @@ pub async fn as_service_login(world: &World) -> Refusal {
     )
 }
 
-/// Every attack of the property scenario, in order; the log lines of the refused and the failures of
-/// the accepted.
+/// Every attack of the property scenario, in order; the log lines of the refused and the failures
+/// of the accepted.
 pub async fn run_all(world: &World, service: &mut Service) -> Result<Vec<String>, String> {
     let fixture = fixture(world, service).await?;
     let mut results: Vec<Refusal> = vec![

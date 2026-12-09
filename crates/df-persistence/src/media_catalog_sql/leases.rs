@@ -1,13 +1,15 @@
 //! Step leases, the staged object and variant write bookkeeping: every statement that decides
 //! whether a worker may still write.
 
-use super::locks::*;
-use super::rows::*;
+use tokio_postgres::Transaction;
+
 use df_assets::{
     AssetId, AssetState, AttemptId, CatalogError, ClaimOutcome, HeldStep, LeaseOutcome,
     StageOutcome, StagedObjectRecord, StepClaim, StorageDomain, VariantIntent, VariantWritten,
 };
-use tokio_postgres::Transaction;
+
+use super::locks::loss_of;
+use super::rows::{OPEN_STATES, to_i64, unavailable};
 
 pub(crate) async fn claim_step_in(
     tx: &Transaction<'_>,

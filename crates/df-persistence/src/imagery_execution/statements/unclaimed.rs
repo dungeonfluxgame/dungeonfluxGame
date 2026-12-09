@@ -1,11 +1,14 @@
 //! Bounded actual terminal no-dispatch discovery; every write rechecks the finite stored state.
-use super::common::{invalid, map_db, parse_owner, require_read_committed};
+
+use tokio_postgres::{Row, Transaction};
+
 use df_imagery::execution::{
     ClaimToken, ClaimedTerminal, DeferredTerminal, DispatchId, ExecutionError, ExecutionStageId,
     ReleasedTerminal, StageClaim, StageScope, TerminalCursor, UnclaimedTerminal, UnsentTerminal,
 };
 use df_imagery::{ImageJobId, owner_scope_bytes};
-use tokio_postgres::{Row, Transaction};
+
+use super::common::{invalid, map_db, parse_owner, require_read_committed};
 const MAXIMUM_SCAN_LIMIT: u32 = 128;
 fn parse(row: &Row) -> Result<UnsentTerminal, ExecutionError> {
     let scope = StageScope {
@@ -50,20 +53,53 @@ fn parse(row: &Row) -> Result<UnsentTerminal, ExecutionError> {
     }
 }
 async fn no_final_guard(tx: &Transaction<'_>) -> Result<String, ExecutionError> {
-    let tables=tx.query_one("SELECT to_regclass('imagery.image_job_result') IS NOT NULL AS ready,to_regclass('imagery.image_analysis_checkpoint') IS NOT NULL AS analysis",&[]).await.map_err(map_db)?;
+    let tables = tx
+        .query_one(
+            concat!(
+                "SELECT to_regclass('imagery.image_job_result') IS NOT NULL AS ready,",
+                "to_regclass('imagery.image_analysis_checkpoint') IS NOT NULL AS analysis",
+            ),
+            &[],
+        )
+        .await
+        .map_err(map_db)?;
     let mut guard = String::new();
     if tables.get::<_, bool>("ready") {
-        guard.push_str(" AND NOT EXISTS(SELECT 1 FROM imagery.image_job_result f WHERE f.job_id=s.job_id AND f.owner_scope=s.owner_scope)");
+        guard.push_str(concat!(
+            " AND NOT EXISTS(SELECT 1 FROM imagery.image_job_result f ",
+            "WHERE f.job_id=s.job_id AND f.owner_scope=s.owner_scope)",
+        ));
     }
     if tables.get::<_, bool>("analysis") {
-        guard.push_str(" AND NOT EXISTS(SELECT 1 FROM imagery.image_analysis_checkpoint f WHERE f.job_id=s.job_id AND f.owner_scope=s.owner_scope)");
+        guard.push_str(concat!(
+            " AND NOT EXISTS(SELECT 1 FROM imagery.image_analysis_checkpoint f ",
+            "WHERE f.job_id=s.job_id AND f.owner_scope=s.owner_scope)",
+        ));
     }
     Ok(guard)
 }
-const RELEASED_PARENT: &str = "EXISTS(SELECT 1 FROM imagery.image_publication_allocation a JOIN media.asset m ON m.asset_id=a.asset_id WHERE a.job_id=s.job_id AND a.owner_scope=s.owner_scope AND m.state IN ('uploading','quarantined','validated')) AND EXISTS(SELECT 1 FROM imagery.image_candidate_checkpoint p JOIN imagery.image_candidate_observation o USING(dispatch_id,observation_version) JOIN imagery.image_stage_cursor pc ON pc.current_dispatch=o.dispatch_id AND pc.job_id=o.job_id AND pc.stage_id=o.stage_id JOIN imagery.image_dispatch_attempt pd ON pd.dispatch_id=o.dispatch_id WHERE o.job_id=s.job_id AND o.owner_scope=s.owner_scope AND o.dispatch_id=s.parent_dispatch AND pd.dispatch_state='succeeded' AND p.usage_revision=o.usage_revision AND pd.usage_revision=o.usage_revision)";
+const RELEASED_PARENT: &str = concat!(
+    "EXISTS(SELECT 1 FROM imagery.image_publication_allocation a ",
+    "JOIN media.asset m ON m.asset_id=a.asset_id ",
+    "WHERE a.job_id=s.job_id AND a.owner_scope=s.owner_scope ",
+    "AND m.state IN ('uploading','quarantined','validated')) AND EXISTS(",
+    "SELECT 1 FROM imagery.image_candidate_checkpoint p ",
+    "JOIN imagery.image_candidate_observation o USING(dispatch_id,observation_version) ",
+    "JOIN imagery.image_stage_cursor pc ON pc.current_dispatch=o.dispatch_id ",
+    "AND pc.job_id=o.job_id AND pc.stage_id=o.stage_id ",
+    "JOIN imagery.image_dispatch_attempt pd ON pd.dispatch_id=o.dispatch_id ",
+    "WHERE o.job_id=s.job_id AND o.owner_scope=s.owner_scope ",
+    "AND o.dispatch_id=s.parent_dispatch AND pd.dispatch_state='succeeded' ",
+    "AND p.usage_revision=o.usage_revision AND pd.usage_revision=o.usage_revision)",
+);
 fn finite_states() -> String {
     format!(
-        "((s.stage_state='planned' AND NOT s.capacity_reserved AND s.lease_until_ms=0 AND s.claim_token=s.stage_id AND s.claim_config_revision=0 AND s.claim_lease_ms=0 AND (s.claim_generation=0 OR (s.claim_generation>0 AND s.queued_not_before_ms>0))) OR (s.stage_state='admitted' AND s.capacity_reserved AND s.claim_generation>0) OR (s.stage_state='released' AND NOT s.capacity_reserved AND s.lease_until_ms=0 AND {RELEASED_PARENT}))"
+        "((s.stage_state='planned' AND NOT s.capacity_reserved AND s.lease_until_ms=0 \
+        AND s.claim_token=s.stage_id AND s.claim_config_revision=0 AND s.claim_lease_ms=0 \
+        AND (s.claim_generation=0 OR (s.claim_generation>0 AND s.queued_not_before_ms>0))) \
+        OR (s.stage_state='admitted' AND s.capacity_reserved AND s.claim_generation>0) \
+        OR (s.stage_state='released' AND NOT s.capacity_reserved AND s.lease_until_ms=0 \
+        AND {RELEASED_PARENT}))"
     )
 }
 async fn absence_guards(tx: &Transaction<'_>) -> Result<String, ExecutionError> {
@@ -78,7 +114,10 @@ async fn absence_guards(tx: &Transaction<'_>) -> Result<String, ExecutionError> 
     let mut guard =
         String::from(" AND imagery.stage_has_finance(s.owner_scope,s.job_id,s.stage_id) IS FALSE");
     if usage {
-        guard.push_str(" AND NOT EXISTS(SELECT 1 FROM imagery.image_dispatch_usage u WHERE u.job_id=s.job_id AND u.stage_id=s.stage_id)");
+        guard.push_str(concat!(
+            " AND NOT EXISTS(SELECT 1 FROM imagery.image_dispatch_usage u ",
+            "WHERE u.job_id=s.job_id AND u.stage_id=s.stage_id)",
+        ));
     }
     Ok(guard)
 }
@@ -102,7 +141,17 @@ pub(crate) async fn scan_unsent_terminal_in(
     let final_guard = no_final_guard(tx).await?;
     let states = finite_states();
     let query = format!(
-        "SELECT s.*,j.revision AS current_job_revision FROM imagery.image_execution_stage s JOIN imagery.image_job j ON j.job_id=s.job_id LEFT JOIN imagery.image_stage_cursor c ON c.job_id=s.job_id AND c.stage_id=s.stage_id WHERE s.capacity_scope=$1 AND ($2::bytea IS NULL OR (s.stage_id,s.job_id)>($2::bytea,$3::bytea)) AND (j.state='retired' OR j.absolute_deadline_ms<=$5 OR NOT EXISTS(SELECT 1 FROM imagery.image_interest i WHERE i.job_id=s.job_id AND i.state='attached')) AND {states} AND c.current_dispatch IS NULL AND NOT EXISTS(SELECT 1 FROM imagery.image_dispatch_attempt d WHERE d.job_id=s.job_id AND d.stage_id=s.stage_id) {guards} {final_guard} ORDER BY s.stage_id,s.job_id LIMIT $4"
+        "SELECT s.*,j.revision AS current_job_revision FROM imagery.image_execution_stage s \
+        JOIN imagery.image_job j ON j.job_id=s.job_id \
+        LEFT JOIN imagery.image_stage_cursor c ON c.job_id=s.job_id AND c.stage_id=s.stage_id \
+        WHERE s.capacity_scope=$1 AND ($2::bytea IS NULL \
+        OR (s.stage_id,s.job_id)>($2::bytea,$3::bytea)) AND (j.state='retired' \
+        OR j.absolute_deadline_ms<=$5 OR NOT EXISTS(SELECT 1 FROM imagery.image_interest i \
+        WHERE i.job_id=s.job_id AND i.state='attached')) AND {states} \
+        AND c.current_dispatch IS NULL AND NOT EXISTS(\
+        SELECT 1 FROM imagery.image_dispatch_attempt d \
+        WHERE d.job_id=s.job_id AND d.stage_id=s.stage_id) {guards} {final_guard} \
+        ORDER BY s.stage_id,s.job_id LIMIT $4"
     );
     let stage = after.map(|c| c.stage.as_bytes().to_vec());
     let job = after.map(|c| c.job.as_bytes().to_vec());
@@ -126,7 +175,14 @@ pub(super) async fn validate_unowned_in(
     let final_guard = no_final_guard(tx).await?;
     let states = finite_states();
     let query = format!(
-        "SELECT s.*,j.revision AS current_job_revision FROM imagery.image_execution_stage s JOIN imagery.image_job j ON j.job_id=s.job_id LEFT JOIN imagery.image_stage_cursor c ON c.job_id=s.job_id AND c.stage_id=s.stage_id WHERE s.owner_scope=$1 AND s.job_id=$2 AND s.stage_id=$3 AND {states} AND c.current_dispatch IS NULL AND NOT EXISTS(SELECT 1 FROM imagery.image_dispatch_attempt d WHERE d.job_id=s.job_id AND d.stage_id=s.stage_id) {guards} {final_guard} FOR UPDATE OF s"
+        "SELECT s.*,j.revision AS current_job_revision FROM imagery.image_execution_stage s \
+        JOIN imagery.image_job j ON j.job_id=s.job_id \
+        LEFT JOIN imagery.image_stage_cursor c ON c.job_id=s.job_id AND c.stage_id=s.stage_id \
+        WHERE s.owner_scope=$1 AND s.job_id=$2 AND s.stage_id=$3 AND {states} \
+        AND c.current_dispatch IS NULL AND NOT EXISTS(\
+        SELECT 1 FROM imagery.image_dispatch_attempt d \
+        WHERE d.job_id=s.job_id AND d.stage_id=s.stage_id) {guards} {final_guard} \
+        FOR UPDATE OF s"
     );
     let row = tx
         .query_opt(

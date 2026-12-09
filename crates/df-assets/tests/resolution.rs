@@ -1,5 +1,12 @@
 #![cfg(not(target_arch = "wasm32"))]
 
+use std::cell::{Cell, RefCell};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use sha2::{Digest, Sha256};
+
 use df_assets::{
     AccessFailure, AssetManifest, AssetMetadataStore, AssetReadAuthority, AssetResolver,
     AssetStore, AuthorizedBinding, ByteRange, ChunkOutcome, DurableObject, MetadataFailure,
@@ -9,11 +16,6 @@ use df_assets::{
 use df_model::checkpoint::{AssetKind, AssetReference, ContentDigest};
 use df_observe::OperationContext;
 use df_types::{OperationId, RevisionLabel};
-use sha2::{Digest, Sha256};
-use std::cell::{Cell, RefCell};
-use std::fs;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 static TEST_ROOT: AtomicUsize = AtomicUsize::new(0);
 const CONTENT: &[u8] = b"owned complete backing fixture";
@@ -53,10 +55,10 @@ fn reference(bytes: &[u8]) -> AssetReference {
     }
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Caller(u8);
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Purpose {
     Display,
     Export,

@@ -19,7 +19,7 @@ use crate::spells::{SpellContentError, SpellFacts, read_spell_content};
 listed_enum! {
     keyed
     /// A kind of content file the manifest names.
-    #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
     pub enum ContentKind {
         Spells,
         Classes,
@@ -43,7 +43,7 @@ impl ContentKind {
 }
 
 /// Why the ruleset's content is refused.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SrdContentError {
     /// The manifest is not the manifest's JSON shape.
     ManifestUnreadable { detail: String },
@@ -105,7 +105,8 @@ impl std::fmt::Display for SrdContentError {
             ),
             Self::UnsupportedEdition { found } => write!(
                 formatter,
-                "the manifest names the edition \"{found}\", but these rules implement {SUPPORTED_EDITION}"
+                "the manifest names the edition \"{found}\", \
+                        but these rules implement {SUPPORTED_EDITION}"
             ),
             Self::SourceMismatch {
                 kind,
@@ -137,7 +138,7 @@ struct ManifestFile {
 
 /// Which content a manifest vouches for: what it is, the source it is taken from and its revision.
 /// A catalog whose identity differs from the one a saved build was derived under has changed.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Identity {
     /// What the manifest holds (`srd-manifest`).
     pub content: String,
@@ -152,7 +153,7 @@ pub struct Identity {
 
 /// The manifest: the file that holds each kind of SRD content, by plain file name beside the
 /// manifest.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
     files: BTreeMap<ContentKind, String>,
     identity: Identity,
@@ -207,7 +208,7 @@ impl Manifest {
 }
 
 /// The text of each content file, as the caller read them.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SrdTexts {
     /// The text of the spell file (`spells`).
     pub spells: String,
@@ -241,7 +242,7 @@ const GRANTED_SPELLS: [&str; 4] = [
 
 /// The identity of the catalog a ruleset was read from: the manifest's, and a digest of every
 /// file's text, so a file edited without a revision bump still reads as changed.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogIdentity {
     pub manifest: Identity,
     /// FNV-1a over the manifest's content, source and revision and the five files' texts, in the
@@ -431,7 +432,9 @@ fn check_complete(spells: &[SpellFacts], hero: &HeroContent) -> Result<(), SrdCo
     let own_rituals = 2 + 2 + 1;
     if cantrips < 3 + own_cantrips || rituals < 2 + own_rituals {
         return short(format!(
-            "a Book of Shadows needs three cantrips beyond {own_cantrips} and two level 1                 Rituals beyond {own_rituals} the Warlock may already have"
+            "a Book of Shadows needs three cantrips beyond {own_cantrips} \
+                        and two level 1                 Rituals beyond {own_rituals} \
+                        the Warlock may already have"
         ));
     }
     for class in [HeroClass::Cleric, HeroClass::Druid, HeroClass::Wizard] {
@@ -488,7 +491,7 @@ fn check_sources(manifest: &Manifest, texts: &SrdTexts) -> Result<(), SrdContent
 static RULESET: OnceLock<Ruleset> = OnceLock::new();
 
 /// The ruleset was already installed.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AlreadyInstalled;
 
 impl std::fmt::Display for AlreadyInstalled {

@@ -2,9 +2,10 @@
 //! pairing (and so clear its cookies).
 
 use axum::{body::Body, response::Response};
-use df_campaign_wire as wire;
 use http::{HeaderValue, StatusCode, header};
 use serde::Serialize;
+
+use df_campaign_wire as wire;
 
 use super::guard::GuardRefusal;
 use crate::{

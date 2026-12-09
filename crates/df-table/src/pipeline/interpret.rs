@@ -5,20 +5,24 @@
 //! port answers under a closed schema, and this stage checks the answer: the plan has between one
 //! and `MAXIMUM_PLAN_STEPS` steps (C.0), every step is a registered action (the active machine
 //! declares it, the rules owner offers it, or the machine accepts it now), and an ambiguity names
-//! at least two candidates the seat may take now (they become the buttons, C.2). An answer that breaks the schema is a failure with cause
-//! `text_invalid`, exactly like a time out or an unavailable model (C.7: output that is the wrong
-//! shape is a failure), and all of them take the same path: the interpreter is asked once more
-//! with the legal choices only, and if that fails too the failure is recorded once, the table says
-//! "I could not read that. Pick one:" with the seat's legal choices as buttons that need no
-//! model, and the player's draft is kept. A refusal is never retried (coding-style section 8,
-//! pattern 11). A model that declines the line (`Rejected`) is a valid answer: it ends
-//! `intent_invalid` and records no failure.
+//! at least two candidates the seat may take now (they become the buttons, C.2). An answer that
+//! breaks the schema is a failure with cause `text_invalid`, exactly like a time out or an
+//! unavailable model (C.7: output that is the wrong shape is a failure), and all of them take the
+//! same path: the interpreter is asked once more with the legal choices only, and if that fails too
+//! the failure is recorded once, the table says "I could not read that. Pick one:" with the seat's
+//! legal choices as buttons that need no model, and the player's draft is kept. A refusal is never
+//! retried (coding-style section 8, pattern 11). A model that declines the line (`Rejected`) is a
+//! valid answer: it ends `intent_invalid` and records no failure.
 //!
 //! A line the model reads as not an action (a question, a social line, a plan note, a rules
 //! question, a joke) is returned as such: the pipeline routes it to its handler and runs nothing
 //! (C.8). Nothing in this file looks at the words of a line: no keyword, regex or word list
 //! (coding-style section 8, pattern 1).
 
+use super::events::ClarifyCause;
+use super::table_access::PipelineTable;
+use super::turn::Turn;
+use super::{Clarification, MAXIMUM_PLAN_STEPS};
 use crate::event::{FailureCause, PipelineStep};
 use crate::identity::SeatId;
 use crate::machine::slot::MachineSlot;
@@ -26,11 +30,6 @@ use crate::machine::{Machine, MachineInput};
 use crate::outcome::{Decline, DeclineCode, OutcomeKind};
 use crate::ports::{ActionId, Interpretation, NonActionKind, PortError, PortName};
 use crate::private_data::PlayerText;
-
-use super::events::ClarifyCause;
-use super::table_access::PipelineTable;
-use super::turn::Turn;
-use super::{Clarification, MAXIMUM_PLAN_STEPS};
 
 pub(super) enum Interpreted {
     Plan(Vec<ActionId>),

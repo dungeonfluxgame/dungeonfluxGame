@@ -1,14 +1,15 @@
 //! Actual pre-egress request failures close their own claimed job without supplier identities.
+use sha2::{Digest, Sha256};
+
 use super::RuntimeError;
 use crate::execution::*;
 use crate::listed::listed_enum;
 use crate::{ImageJob, ImageOwner};
-use sha2::{Digest, Sha256};
 
 listed_enum! {
     keyed
     /// The actual failure occurred before any supplier or finance dispatch existed.
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum PreflightCause {
         MissingCredential,
         UnsupportedProfile,

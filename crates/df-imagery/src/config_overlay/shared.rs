@@ -6,6 +6,8 @@
 
 use std::collections::BTreeMap;
 
+use super::parse::{parse_alpha, parse_matte_hex};
+use super::{FieldProvenance, OverlayError, OverlaySource, Provenance};
 use crate::config::{
     BackendId, ConfigError, ImageConfig, NamedOutputProfile, OutputProfileName,
     default_profile_body,
@@ -14,9 +16,6 @@ use crate::output::{
     AlphaHandling, Dimensions, Encoding, LossyQuality, OutputProfile, RasterOutputSpec,
 };
 use crate::request::Purpose;
-
-use super::parse::{parse_alpha, parse_matte_hex};
-use super::{FieldProvenance, OverlayError, OverlaySource, Provenance};
 
 pub(super) fn invalid(field: &str, reason: &'static str) -> OverlayError {
     OverlayError::InvalidField {
@@ -33,7 +32,7 @@ pub(crate) fn overlay_field_error(error: ConfigError) -> OverlayError {
 }
 
 /// One candidate value with its winning-layer source and display name.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Pick<T> {
     pub(super) value: T,
     pub(super) source: OverlaySource,
@@ -297,7 +296,7 @@ pub(super) fn apply_usize_pick(
 
 /// One profile-body field edit. Counts carry raw integers; text carries
 /// the raw string for format/alpha/matte parsing.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum BodyField {
     Count(u64),
     Text(String),
@@ -308,7 +307,7 @@ pub enum BodyField {
 /// lower-layer profile or the built-in default body for a new name. This
 /// travels inside [`crate::config_overlay::RuntimePatch`] so dotted
 /// administrative paths can shape one profile body per layer.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ProfileEdit {
     pub name: OutputProfileName,
     pub source: OverlaySource,

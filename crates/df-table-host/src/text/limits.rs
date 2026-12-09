@@ -5,7 +5,7 @@ use std::time::Duration;
 /// How long one question to the text service (an identity question, a persona or a line) may
 /// take. Generous for dev work: a slow model or a cold Codex start still answers; the text
 /// service bounds it again (`df_ai::text::TextLimits`).
-pub const TEXT_DEADLINE: Duration = Duration::from_secs(600);
+pub const TEXT_DEADLINE: Duration = Duration::from_secs(90);
 /// The most distinct models a runtime serves besides its default. A request names a model, so the
 /// cache of routes is bounded; more is a typed refusal.
 pub const MAXIMUM_MODEL_ROUTES: usize = 1_000;

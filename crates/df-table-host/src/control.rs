@@ -2,8 +2,8 @@
 //! `planning/placement-slices/H1-host-production-start.md`): `GET /control/status` and nothing
 //! else, on the loopback address `--control` names.
 //!
-//! Every request is authenticated first, whatever its path: `Authorization: HMAC <ts>.<nonce>.<mac>`
-//! checked by `ControlKey::verify_request` over a clock and a bounded nonce cache, so a caller
+//! Every request is authenticated first, whatever its path:
+//! `Authorization: HMAC <ts>.<nonce>.<mac>` checked by `ControlKey::verify_request` over a clock
 //! without the control key cannot tell a mounted route from an unmounted one. Only then is the
 //! route looked up. `/control/revoke` is mounted by slice H3 (it owns the revocation state) and
 //! `/control/drain` by L1; until then they answer 404 like any other address.
@@ -22,13 +22,14 @@ use axum::extract::{Request, State};
 use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE};
 use axum::http::{HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
+use tokio::net::TcpListener;
+
 use df_campaign::clock::Clock;
 use df_campaign::table_link::callback::{ControlAuthCause, ControlNonceCache, ControlRequest};
 use df_campaign::table_link::status::{RunState, StartExit, StartPhase, StatusReport};
 use df_campaign::table_link::token::ControlKey;
 use df_campaign::table_link::{PlacementId, WireId};
 use df_types::{CampaignId, SessionId};
-use tokio::net::TcpListener;
 
 use crate::descriptor::PlacedStart;
 use crate::player::StopSignals;
@@ -39,7 +40,7 @@ pub const STATUS_PATH: &str = "/control/status";
 
 /// How a placed host reports its own readiness. Runner S5 adds the states of a composed runner;
 /// until then the host is never ready, and says why in a type rather than by leaving fields out.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Readiness {
     /// The production runner is not composed (runner S5): no engine, no lobby, no claim.
     AwaitingRunner,

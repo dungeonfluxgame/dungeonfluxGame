@@ -6,12 +6,12 @@
 //! pixel work. Nothing here touches a provider, the filesystem, or a
 //! credential.
 
-use crate::listed::listed_enum;
 use std::fmt;
 
 use df_assets::{AssetId, Audience};
 use df_types::{AccountId, CampaignId, OperationId, RunId};
 
+use crate::listed::listed_enum;
 use crate::output::OutputProfile;
 use crate::transform::TransformSpec;
 
@@ -37,7 +37,7 @@ const MAXIMUM_INSPECTION_CORRECTIONS: u32 = 1;
 /// default is valid when the injected configuration allows it. Outside this
 /// crate a value exists only through [`RequestLimits::new`], so it is valid;
 /// the configuration overlay writes the fields and validates the whole config.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RequestLimits {
     pub(crate) max_prompt_chars: usize,
     pub(crate) max_references: usize,
@@ -118,7 +118,7 @@ impl RequestLimits {
 }
 
 /// Who the claimed work belongs to. Drafts need no already-created hero.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ImageOwner {
     Run { campaign: CampaignId, run: RunId },
     Draft { account: AccountId },
@@ -127,7 +127,7 @@ pub enum ImageOwner {
 /// Caller-claimed scope plus the stable operation identity of one intent.
 /// The fingerprint binds canonical consumer intent before classification or
 /// routing. The service validates it; changed intent is a conflict, never a retry.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OperationIdentity {
     pub owner: ImageOwner,
     pub operation: OperationId,
@@ -147,7 +147,7 @@ listed_enum! {
     keyed
     /// Closed set of image purposes. Variants inherit the originating domain
     /// purpose plus a typed role rather than growing new purpose strings.
-    #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum Purpose {
         CreatorPortrait,
         CanonicalPerson,
@@ -225,7 +225,7 @@ impl Purpose {
 }
 
 /// Role a variant plays under its originating purpose.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VariantRole {
     Primary,
     Thumbnail,
@@ -234,14 +234,14 @@ pub enum VariantRole {
 }
 
 /// A purpose plus the variant role of this request.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PurposedUse {
     pub purpose: Purpose,
     pub role: VariantRole,
 }
 
 /// Expected SHA-256 of one complete immutable byte sequence.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AssetDigest([u8; 32]);
 
 impl AssetDigest {
@@ -258,7 +258,7 @@ impl AssetDigest {
 /// One caller-claimed immutable source pin: catalog key, content digest and
 /// the audience it was admitted under. No filesystem paths or remote URLs.
 /// A claim pending service authorization; it never proves read access.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SourceRef {
     pub asset: AssetId,
     pub digest: AssetDigest,
@@ -266,7 +266,7 @@ pub struct SourceRef {
 }
 
 /// How the service may execute new work for this request.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecutionMode {
     Live,
     PreparedOnly,
@@ -274,14 +274,14 @@ pub enum ExecutionMode {
 }
 
 /// Reuse compatible output, or force a fresh generation under a new nonce.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Freshness {
     ReuseCompatible,
     Regenerate { nonce: OperationId },
 }
 
 /// Scheduling hint only; it never authorizes spend or overrides admission.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Urgency {
     Visible,
     Present,
@@ -289,7 +289,7 @@ pub enum Urgency {
 }
 
 /// Private recipe text. Debug exposes its length, never appearance or scene facts.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PrivateImageText(String);
 
 impl PrivateImageText {
@@ -313,7 +313,7 @@ impl fmt::Debug for PrivateImageText {
 }
 
 /// Frozen nonsecret analysis route; credentials are resolved by account at execution.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnalysisRoute {
     pub account: crate::config::AccountHandle,
     pub model: crate::config::ModelName,
@@ -322,7 +322,7 @@ pub struct AnalysisRoute {
 }
 
 /// The creator's versioned paid classification uses public appearance as quoted data.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreatorClassification {
     pub route: AnalysisRoute,
     pub contract_revision: u32,
@@ -331,7 +331,7 @@ pub struct CreatorClassification {
 }
 
 /// What an inspection judges, which selects its contract questions.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InspectionKind {
     ScenePlate,
     CanonicalRoom,
@@ -339,14 +339,14 @@ pub enum InspectionKind {
 }
 
 /// Technical provider moderation, separate from the application's content rating.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderModeration {
     Auto,
     Low,
 }
 
 /// Legacy scene quality checks keep a useful image when the judge is unavailable.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum InspectionRequirement {
     #[default]
     BestEffort,
@@ -354,7 +354,7 @@ pub enum InspectionRequirement {
 }
 
 /// Exact public identities whose spatial ordering the photograph must preserve.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StagedIdentity {
     pub locator_id: PrivateImageText,
     pub reference_id: PrivateImageText,
@@ -363,7 +363,7 @@ pub struct StagedIdentity {
 }
 
 /// Frozen quality/custody policy; corrections are separate paid children, never hidden retries.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageInspection {
     pub route: AnalysisRoute,
     pub requirement: InspectionRequirement,
@@ -378,14 +378,14 @@ pub struct ImageInspection {
 }
 
 /// The application's content rating for generated pictures.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageContentRating {
     Restrained,
     Mature,
 }
 
 /// Additional semantic stages frozen with the original caller intent before paid execution.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImagePipeline {
     pub revision: u32,
     pub moderation: Option<ProviderModeration>,
@@ -395,7 +395,7 @@ pub struct ImagePipeline {
 }
 
 /// Invalid stage metadata carries field names only, never private values.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PipelineError {
     ZeroRevision,
     OutputTokens,
@@ -431,7 +431,7 @@ impl std::fmt::Display for PipelineError {
 impl std::error::Error for PipelineError {}
 
 /// Which pipeline text exceeded its bound; never the text itself.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PipelineTextField {
     PublicAppearance,
     GeneralPrompt,
@@ -538,7 +538,7 @@ impl ImagePipeline {
 /// Bounded prompt text plus the template version that framed it. The text
 /// field stays private and `Debug` reports only its length: prompts are
 /// private descriptions and must never reach logs or diagnostics.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct TextPrompt {
     text: String,
     pub template_version: u32,
@@ -604,14 +604,14 @@ impl fmt::Debug for TextPrompt {
 }
 
 /// Generate inputs: explicit text and ordered claimed immutable references.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GenerateSpec {
     pub prompt: TextPrompt,
     pub references: Vec<SourceRef>,
 }
 
 /// Edit inputs: explicit text, one claimed base image, ordered references.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditSpec {
     pub prompt: TextPrompt,
     pub base: SourceRef,
@@ -619,7 +619,7 @@ pub struct EditSpec {
 }
 
 /// The operation a request asks the service to perform.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ImageOperation {
     Generate(GenerateSpec),
     Edit(EditSpec),
@@ -690,7 +690,7 @@ impl ImageOperation {
 
 /// The one caller-submitted request shape entering the later image service,
 /// pending service authorization of scope, audience and source pins.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ImageRequest {
     pub identity: OperationIdentity,
     pub purpose: PurposedUse,
@@ -769,7 +769,7 @@ fn check_references(references: &[SourceRef], limits: &RequestLimits) -> Result<
 }
 
 /// Why a request was refused before any provider or pixel work.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestError {
     EmptyPrompt,
     PromptTooLong { len_chars: usize, max_chars: usize },

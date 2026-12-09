@@ -16,12 +16,11 @@ use axum::response::Response;
 use tokio::time::Instant;
 
 #[cfg(feature = "dev-surfaces")]
-use crate::engine::request::{ConfigControl, HistoryRequest, ReplayRequest, TraceQuery};
-
-#[cfg(feature = "dev-surfaces")]
 use super::{EngineRoutes, answer, engine};
 #[cfg(feature = "dev-surfaces")]
 use crate::dev_http::{read_body, read_query};
+#[cfg(feature = "dev-surfaces")]
+use crate::engine::request::{ConfigControl, HistoryRequest, ReplayRequest, TraceQuery};
 
 #[cfg(feature = "dev-surfaces")]
 pub(super) async fn history(

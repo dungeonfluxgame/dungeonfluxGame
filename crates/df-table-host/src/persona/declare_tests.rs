@@ -775,9 +775,10 @@ async fn a_declared_plate_logs_how_it_was_made_and_why() {
 
 #[test]
 fn a_capped_plate_takes_the_speaker_first_then_the_items_in_use_in_their_order() {
+    use df_content::world_bible::Thing;
+
     use super::plate::{fit_pictures, items_that_fit};
     use crate::imagegen::BackendLimits;
-    use df_content::world_bible::Thing;
     // The service reports the backend's limits with the pictures held to the cap (3 here).
     let limits = BackendLimits {
         maximum_pictures: 3,

@@ -92,9 +92,10 @@ impl AuditLine {
     }
 }
 
-/// The audit events that carry `alert=yes`: a throttle layer refused because its map was full of live
-/// windows (a flood of new keys, or a limit set too low for the load). S2's alert rule fires on
-/// the field or on these names; the dev view's saturation counters show the same thing per layer.
+/// The audit events that carry `alert=yes`: a throttle layer refused because its map was full of
+/// live windows (a flood of new keys, or a limit set too low for the load). S2's alert rule fires
+/// on the field or on these names; the dev view's saturation counters show the same thing per
+/// layer.
 pub const ALERT_EVENTS: [&str; 13] = [
     "roomcode.saturated",
     "invite.saturated",

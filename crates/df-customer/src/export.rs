@@ -15,7 +15,7 @@ pub const MAXIMUM_RECORD_TEXT_BYTES: usize = 1024 * 1024;
 
 /// A character template the person owns. `details` is the template's own stored data, not a label
 /// made up from its id: an adapter that cannot supply it must refuse the section instead.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportCharacter {
     pub template_id: String,
     pub name: String,
@@ -24,7 +24,7 @@ pub struct ExportCharacter {
 }
 
 /// One entry of a campaign's record that the person's own audience may read.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportExcerptEntry {
     pub entry_id: String,
     pub at_ms: u64,
@@ -34,7 +34,7 @@ pub struct ExportExcerptEntry {
 /// What the person may take from one campaign they belong to: their role and the entries their own
 /// audience may read. Never other people's private notes, hidden game-master state, credentials or
 /// operator material: the adapter reads only what that audience is allowed to see.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportCampaignExcerpt {
     pub campaign_id: String,
     pub campaign_name: String,
@@ -43,7 +43,7 @@ pub struct ExportCampaignExcerpt {
 }
 
 /// Which way money went on a usage line.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExportDirection {
     Charge,
     Credit,
@@ -51,7 +51,7 @@ pub enum ExportDirection {
 
 /// One line of the person's own usage statement, with the exact underlying units (the plan:
 /// screens show cents, detailed exports keep exact micro-dollars) and the cents shown on screen.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportUsageLine {
     /// The statement line's own id: the reference to quote when asking about this line.
     pub reference: String,
@@ -69,7 +69,7 @@ pub struct ExportUsageLine {
 }
 
 /// A quantity on a usage line, in the unit the statement keeps it in.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportQuantity {
     /// `seconds`, `audio_tenths_of_minute` or `images`.
     pub unit: String,
@@ -78,7 +78,7 @@ pub struct ExportQuantity {
 }
 
 /// A file the person uploaded.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportUpload {
     pub upload_id: String,
     pub kind: String,
@@ -87,7 +87,7 @@ pub struct ExportUpload {
 }
 
 /// Media the service generated for the person's tables. Not an upload, so it has its own key.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportGeneratedMedia {
     pub asset_id: String,
     pub kind: String,
@@ -99,7 +99,7 @@ pub struct ExportGeneratedMedia {
 /// Every section a complete copy carries beyond the account's own record. All of them are
 /// required: an empty list says there is nothing, while a source that cannot be read refuses the
 /// whole copy.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ExportSections {
     pub character_templates: Vec<ExportCharacter>,
     pub campaign_excerpts: Vec<ExportCampaignExcerpt>,
@@ -114,7 +114,7 @@ pub struct ExportSections {
 /// at least one record when any is left, so a single oversized record is seen by the caller and
 /// refused there rather than skipped. A port must stop reading at the bound, never read a whole
 /// section and cut it afterwards.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExportPageRequest<'a> {
     /// Where the previous page ended (`ExportPage::next_cursor`); `None` for the first page.
     pub cursor: Option<&'a str>,
@@ -125,7 +125,7 @@ pub struct ExportPageRequest<'a> {
 }
 
 /// One page of a section, read from a port that bounds what it returns (see `ExportPageRequest`).
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportPage<T> {
     /// The records of this page, in the section's stable order. Never more than the request's
     /// `limit`.
@@ -136,7 +136,7 @@ pub struct ExportPage<T> {
 
 /// A record as it is written in the copy: compact JSON text. Our own type, so no JSON library's
 /// type crosses the crate boundary.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportJson(String);
 
 impl ExportJson {
@@ -147,7 +147,7 @@ impl ExportJson {
 }
 
 /// Why a set of sections was refused.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SectionError {
     /// The copy would be larger than `MAXIMUM_EXPORT_BYTES`.
     TooLarge,
@@ -321,7 +321,7 @@ impl ExportGeneratedMedia {
 /// The room left in a copy while its sections are collected. A caller takes each record's
 /// estimated size as it adds the record, and stops with `SectionError::TooLarge` the moment the
 /// copy could no longer fit, before collecting the rest.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExportBudget {
     remaining: usize,
 }
@@ -472,7 +472,7 @@ impl ExportSections {
 
 /// How many data actions (export requests and downloads) an account may take in a window, as the
 /// service's throttle policy sets it. The port that records exports spends against it atomically.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DataQuota {
     /// The most data actions the account may take in one window.
     pub limit: u32,

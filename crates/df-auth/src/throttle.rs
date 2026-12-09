@@ -4,24 +4,25 @@
 //! Pure: one key's window and the supplied time in, a decision out. The bounded map of keys lives
 //! with the native caller.
 
-use df_types::saturating_millis;
 use std::time::Duration;
 
+use df_types::saturating_millis;
+
 /// At most `limit` counted attempts per `window`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ThrottlePolicy {
     pub limit: u32,
     pub window: Duration,
 }
 
 /// One key's current window.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Window {
     pub started_at_ms: u64,
     pub count: u32,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThrottleDecision {
     Allowed,
     Throttled { retry_after_ms: u64 },

@@ -1,6 +1,8 @@
 //! The flows on an admitted attempt (planning/finance-ledger-research.md 11.3, 12.2, 12.5, 16.5,
 //! 16.6, 9.3): prepare and send, settle, release, credit, and the quote around admission.
 
+use serde_json::{Value, json};
+
 use df_commerce::admission::{Route, WorkClass};
 use df_commerce::finance_ids::{
     AttemptId, EntryId, EventId, OperationKey, QuoteId, SessionKey, UsageEventId,
@@ -14,7 +16,6 @@ use df_commerce::settlement::{
     UnusableRequest, UsageSource, plan_credit, plan_release, plan_settlement,
     plan_unusable_settlement,
 };
-use serde_json::{Value, json};
 
 mod protocol;
 
@@ -200,7 +201,8 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
         committed.ok_or(FinanceError::Stale)
     }
 
-    /// 11.3: `Reserved -> DispatchPrepared`. TODO(FIN-06): the runtime-placement check is O1's definer.
+    /// 11.3: `Reserved -> DispatchPrepared`. TODO(FIN-06): the runtime-placement check is O1's
+    /// definer.
     pub async fn prepare_dispatch(
         &mut self,
         attempt: AttemptId,

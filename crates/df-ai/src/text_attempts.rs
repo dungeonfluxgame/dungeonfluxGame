@@ -35,7 +35,7 @@ pub type OperationKeyError = LabelError;
 
 /// The namespace an operation lives in: a tenant, campaign or local run, as the owner names it.
 /// Equal operation ids in different scopes never share an attempt.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AttemptScope(String);
 
 impl AttemptScope {
@@ -51,7 +51,7 @@ impl AttemptScope {
 
 /// The caller's name for one logical request inside a scope. Reusing a key with the same request
 /// replays one attempt; reusing it with a different request is a conflict.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct OperationKey {
     scope: AttemptScope,
     operation: String,
@@ -77,7 +77,7 @@ impl OperationKey {
 
 /// The process that holds a dispatch marker. Composition supplies a fresh value per process
 /// start. The all-zero value is refused.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AttemptOwner([u8; 16]);
 
 impl AttemptOwner {
@@ -134,7 +134,7 @@ fn length_prefix(length: usize) -> [u8; 8] {
 pub type Basis = [u8; 32];
 
 /// The stored phase of an attempt, without its payload. Used by inspection surfaces.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AttemptPhase {
     Accepted,
@@ -178,7 +178,7 @@ impl AttemptPhase {
 }
 
 /// The kind of a settled outcome, without its payload.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OutcomeKind {
     Answered,
@@ -271,21 +271,21 @@ impl fmt::Debug for AttemptState {
 }
 
 /// A stored attempt, as the store reports it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StoredAttempt {
     pub fingerprint: Fingerprint,
     pub state: AttemptState,
 }
 
 /// Whether admission created the attempt or found one already stored.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Admission {
     Created,
     Existing(StoredAttempt),
 }
 
 /// Store failures. Every failure before a send leaves nothing to resend.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttemptStoreError {
     /// The store could not be reached.
     Unreachable,
@@ -331,14 +331,14 @@ pub struct AttemptMeta<'a> {
 }
 
 /// The feature's semantic verdict on a candidate.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
     Accepted,
     Rejected,
 }
 
 /// What the store did with a verdict.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QualifyResult {
     Applied,
     /// The attempt holds no candidate: it was never answered, or the verdict already landed.
@@ -553,7 +553,7 @@ impl fmt::Debug for Submission {
 }
 
 /// What a verdict did.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Qualification {
     Qualified,
     Rejected,
@@ -564,7 +564,7 @@ pub enum Qualification {
 }
 
 /// Why a call returned an error. Errors before dispatch never reached the backend.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DurableTextError {
     Refused(TextRequestError),
     Conflict,

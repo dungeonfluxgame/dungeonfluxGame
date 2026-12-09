@@ -4,10 +4,11 @@
 //! intent/config bytes; claim later moves it to active concurrency. Lock
 //! order: job first; gate verification precedes capacity mutation.
 
+use tokio_postgres::Transaction;
+
 use df_imagery::execution::{
     CapacityBounds, EnqueueCommand, EnqueueOutcome, ExecutionError, ExecutionGate,
 };
-use tokio_postgres::Transaction;
 
 use super::common::{
     attached_interest_count, bump_job_revision, check_owner, invalid, locked_job, map_db,
@@ -57,16 +58,18 @@ pub(crate) async fn set_capacity_bounds_in(
         return Err(ExecutionError::InvalidRecord);
     }
     tx.execute(
-        "INSERT INTO imagery.image_execution_capacity \
-         (capacity_scope, bound, in_flight, pending_jobs, pending_bytes, \
-          pending_jobs_bound, pending_bytes_bound, updated_at_ms,decision_payload_bytes_bound,urgency_promotion_ms) \
-         VALUES ($1, $2, 0, 0, 0, $3, $4, $5,$6,$7) \
-         ON CONFLICT (capacity_scope) DO UPDATE SET bound = EXCLUDED.bound, \
-         pending_jobs_bound = EXCLUDED.pending_jobs_bound, \
-         pending_bytes_bound = EXCLUDED.pending_bytes_bound, \
-         decision_payload_bytes_bound=EXCLUDED.decision_payload_bytes_bound, \
-         urgency_promotion_ms=EXCLUDED.urgency_promotion_ms, \
-         updated_at_ms = EXCLUDED.updated_at_ms",
+        concat!(
+            "INSERT INTO imagery.image_execution_capacity (capacity_scope, ",
+            "bound, in_flight, pending_jobs, pending_bytes, pending_jobs_bound,",
+            " pending_bytes_bound, updated_at_ms,decision_payload_bytes_bound,",
+            "urgency_promotion_ms) VALUES ($1, $2, 0, 0, 0, $3, $4, $5,$6,$7) ",
+            "ON CONFLICT (capacity_scope) DO UPDATE SET bound = EXCLUDED.bound,",
+            " pending_jobs_bound = EXCLUDED.pending_jobs_bound, ",
+            "pending_bytes_bound = EXCLUDED.pending_bytes_bound, ",
+            "decision_payload_bytes_bound=EXCLUDED.decision_payload_bytes_bound",
+            ", urgency_promotion_ms=EXCLUDED.urgency_promotion_ms, ",
+            "updated_at_ms = EXCLUDED.updated_at_ms",
+        ),
         &[
             &scope,
             &bounds.max_active,
@@ -98,14 +101,18 @@ pub(crate) async fn set_execution_gate_in(
     let revision = invalid(i64::try_from(applied_revision))?;
     let changed = tx
         .execute(
-            "INSERT INTO imagery.image_execution_gate \
-         (gate_scope, applied_revision, enabled, updated_at_ms) \
-         VALUES ($1, $2, $3, $4) \
-         ON CONFLICT (gate_scope) DO UPDATE SET applied_revision = EXCLUDED.applied_revision, \
-         enabled = EXCLUDED.enabled, updated_at_ms = EXCLUDED.updated_at_ms \
-         WHERE imagery.image_execution_gate.applied_revision < EXCLUDED.applied_revision \
-         OR (imagery.image_execution_gate.applied_revision = EXCLUDED.applied_revision \
-             AND imagery.image_execution_gate.enabled = EXCLUDED.enabled)",
+            concat!(
+                "INSERT INTO imagery.image_execution_gate (gate_scope, ",
+                "applied_revision, enabled, updated_at_ms) VALUES ($1, $2, $3, $4) ",
+                "ON CONFLICT (gate_scope) DO UPDATE SET applied_revision = ",
+                "EXCLUDED.applied_revision, enabled = EXCLUDED.enabled, ",
+                "updated_at_ms = EXCLUDED.updated_at_ms WHERE ",
+                "imagery.image_execution_gate.applied_revision < ",
+                "EXCLUDED.applied_revision OR ",
+                "(imagery.image_execution_gate.applied_revision = ",
+                "EXCLUDED.applied_revision AND ",
+                "imagery.image_execution_gate.enabled = EXCLUDED.enabled)",
+            ),
             &[&scope, &revision, &enabled, &now_ms],
         )
         .await
@@ -161,9 +168,21 @@ async fn enqueue_with_authority_in(
         return Err(ExecutionError::PlannedIdentityConflict);
     }
     let stored = super::common::optional_planned_pair(planned_asset, planned_attempt)?;
-    let mixed:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM imagery.image_execution_stage WHERE job_id=$1 \
-        AND (stage_kind IN ('photo_inspection','head_locations','segmentation','staging_identity','staging_facing'))<>$2)",
-        &[&command.job.as_bytes().as_slice(),&command.kind.is_standalone()]).await.map_err(map_db)?.get(0);
+    let mixed: bool = tx
+        .query_one(
+            concat!(
+                "SELECT EXISTS(SELECT 1 FROM imagery.image_execution_stage WHERE ",
+                "job_id=$1 AND (stage_kind IN ('photo_inspection','head_locations',",
+                "'segmentation','staging_identity','staging_facing'))<>$2)",
+            ),
+            &[
+                &command.job.as_bytes().as_slice(),
+                &command.kind.is_standalone(),
+            ],
+        )
+        .await
+        .map_err(map_db)?
+        .get(0);
     if mixed || stored.is_some() && stored != command.planned_publication {
         return Err(ExecutionError::PlannedIdentityConflict);
     }
@@ -188,11 +207,15 @@ async fn enqueue_with_authority_in(
     let planned = command.planned_publication;
     if let Some(row) = tx
         .query_opt(
-            "SELECT job_id, stage_id, owner_scope, stage_kind, stage_state, claim_generation, \
-             lease_until_ms, input_revision, input_digest, config_revision, config_digest, \
-             capacity_scope, local_accounting,parent_dispatch FROM imagery.image_execution_stage \
-             WHERE job_id = $1 AND (stage_id = $2 OR ($3::bytea IS NOT NULL \
-                 AND parent_dispatch=$3 AND stage_kind=$4)) ORDER BY (stage_id=$2) DESC,stage_id LIMIT 1 FOR UPDATE",
+            concat!(
+                "SELECT job_id, stage_id, owner_scope, stage_kind, stage_state, ",
+                "claim_generation, lease_until_ms, input_revision, input_digest, ",
+                "config_revision, config_digest, capacity_scope, local_accounting,",
+                "parent_dispatch FROM imagery.image_execution_stage WHERE job_id = ",
+                "$1 AND (stage_id = $2 OR ($3::bytea IS NOT NULL AND ",
+                "parent_dispatch=$3 AND stage_kind=$4)) ORDER BY (stage_id=$2) ",
+                "DESC,stage_id LIMIT 1 FOR UPDATE",
+            ),
             &[
                 &command.job.as_bytes().as_slice(),
                 &command.stage.as_bytes().as_slice(),
@@ -238,9 +261,12 @@ async fn enqueue_with_authority_in(
     let parent_stage = if let Some(parent) = command.parent_dispatch {
         let parent_row = tx
             .query_opt(
-                "SELECT d.stage_id FROM imagery.image_dispatch_attempt d \
-            JOIN imagery.image_stage_cursor c ON c.current_dispatch=d.dispatch_id \
-            WHERE d.job_id=$1 AND d.dispatch_id=$2 AND d.dispatch_state='succeeded'",
+                concat!(
+                    "SELECT d.stage_id FROM imagery.image_dispatch_attempt d JOIN ",
+                    "imagery.image_stage_cursor c ON c.current_dispatch=d.dispatch_id ",
+                    "WHERE d.job_id=$1 AND d.dispatch_id=$2 AND ",
+                    "d.dispatch_state='succeeded'",
+                ),
                 &[
                     &command.job.as_bytes().as_slice(),
                     &parent.as_bytes().as_slice(),
@@ -268,11 +294,15 @@ async fn enqueue_with_authority_in(
     let owner_scope = df_imagery::owner_scope_bytes(&command.owner);
     let inserted = tx
         .execute(
-            "INSERT INTO imagery.image_execution_stage (job_id, stage_id, owner_scope, \
-             stage_kind, stage_state, claim_token, claim_generation, lease_until_ms, \
-             input_revision, input_digest, config_revision, config_digest, capacity_scope, \
-             capacity_reserved, local_accounting, created_at_ms, updated_at_ms,parent_stage_id,parent_dispatch) \
-             VALUES ($1, $2, $3, $4, 'planned', $2, 0, 0, $5, $6, $7, $8, $9, false, $10, $11, $11,$12,$13)",
+            concat!(
+                "INSERT INTO imagery.image_execution_stage (job_id, stage_id, ",
+                "owner_scope, stage_kind, stage_state, claim_token, ",
+                "claim_generation, lease_until_ms, input_revision, input_digest, ",
+                "config_revision, config_digest, capacity_scope, capacity_reserved,",
+                " local_accounting, created_at_ms, updated_at_ms,parent_stage_id,",
+                "parent_dispatch) VALUES ($1, $2, $3, $4, 'planned', $2, 0, 0, $5, ",
+                "$6, $7, $8, $9, false, $10, $11, $11,$12,$13)",
+            ),
             &[
                 &command.job.as_bytes().as_slice(),
                 &command.stage.as_bytes().as_slice(),
@@ -286,7 +316,9 @@ async fn enqueue_with_authority_in(
                 &command.local_accounting,
                 &command.now_ms,
                 &parent_stage,
-                &command.parent_dispatch.map(|parent|parent.as_bytes().to_vec()),
+                &command
+                    .parent_dispatch
+                    .map(|parent| parent.as_bytes().to_vec()),
             ],
         )
         .await;
@@ -299,8 +331,10 @@ async fn enqueue_with_authority_in(
             | df_imagery::execution::StageKind::LocalTransform
     ) {
         tx.execute(
-            "UPDATE imagery.image_job SET planned_output_stage = $2 \
-            WHERE job_id = $1 AND planned_output_stage IS NULL",
+            concat!(
+                "UPDATE imagery.image_job SET planned_output_stage = $2 WHERE ",
+                "job_id = $1 AND planned_output_stage IS NULL",
+            ),
             &[
                 &command.job.as_bytes().as_slice(),
                 &command.stage.as_bytes().as_slice(),
@@ -312,10 +346,13 @@ async fn enqueue_with_authority_in(
     let revision = bump_job_revision(tx, &command.job, command.now_ms).await?;
     let row = tx
         .query_one(
-            "SELECT job_id, stage_id, owner_scope, stage_kind, stage_state, \
-             claim_generation, lease_until_ms, input_revision, input_digest, \
-             config_revision, config_digest, capacity_scope, local_accounting \
-             FROM imagery.image_execution_stage WHERE job_id = $1 AND stage_id = $2",
+            concat!(
+                "SELECT job_id, stage_id, owner_scope, stage_kind, stage_state, ",
+                "claim_generation, lease_until_ms, input_revision, input_digest, ",
+                "config_revision, config_digest, capacity_scope, local_accounting ",
+                "FROM imagery.image_execution_stage WHERE job_id = $1 AND stage_id ",
+                "= $2",
+            ),
             &[
                 &command.job.as_bytes().as_slice(),
                 &command.stage.as_bytes().as_slice(),
@@ -344,11 +381,17 @@ pub(crate) async fn advance_execution_gate_in(
         .checked_add(1)
         .ok_or(ExecutionError::InvalidRecord)?;
     let query = if expected == 0 {
-        "INSERT INTO imagery.image_execution_gate(gate_scope,applied_revision,enabled,updated_at_ms) \
-            VALUES($1,$2,$3,$4) ON CONFLICT(gate_scope) DO NOTHING"
+        concat!(
+            "INSERT INTO imagery.image_execution_gate(gate_scope,",
+            "applied_revision,enabled,updated_at_ms) VALUES($1,$2,$3,$4) ON ",
+            "CONFLICT(gate_scope) DO NOTHING",
+        )
     } else {
-        "UPDATE imagery.image_execution_gate SET applied_revision=$2,enabled=$3,updated_at_ms=$4 \
-            WHERE gate_scope=$1 AND applied_revision=$5"
+        concat!(
+            "UPDATE imagery.image_execution_gate SET applied_revision=$2,",
+            "enabled=$3,updated_at_ms=$4 WHERE gate_scope=$1 AND ",
+            "applied_revision=$5",
+        )
     };
     let changed = if expected == 0 {
         tx.execute(query, &[&scope, &next, &enabled, &now_ms]).await

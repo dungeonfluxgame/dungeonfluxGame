@@ -157,8 +157,8 @@ pub struct MachineSpec {
 }
 
 impl MachineSpec {
-    /// A spec with no hand-off targets, no required ports and no rules actions; the `handing_off_to`,
-    /// `requiring_port` and `with_rules_action` methods add them.
+    /// A spec with no hand-off targets, no required ports and no rules actions;
+    /// `handing_off_to`, `requiring_port` and `with_rules_action` add them.
     pub fn new(
         id: &str,
         scope: Scope,

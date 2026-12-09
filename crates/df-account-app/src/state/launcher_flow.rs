@@ -25,7 +25,7 @@ use crate::{
 
 /// The new tab that presses Play now (`Route::LauncherNew`). Sending and the answer are the model's
 /// `play_now`, as everywhere Play now is pressed.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LauncherNewScreen {
     /// The catalog adventure to start; the default when absent.
     pub adventure: Option<String>,
@@ -40,7 +40,7 @@ pub struct LauncherNewScreen {
 }
 
 /// The settings form on the session page.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct LauncherForm {
     /// The session's campaign (hex), whose settings these are.
     pub campaign_id: String,

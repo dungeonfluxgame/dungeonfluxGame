@@ -2,7 +2,10 @@
 //! API over the in-memory account store, the development outbox and the fake ports. Accounts
 //! and payments are disposable; configured gameplay runtimes retain their own saves.
 //!
-//! `cargo run -p df-portal --example account_app_preview --features test-fakes -- [bundle directory] [port] [site directory] [--dev-accounts]`
+//! ```text
+//! cargo run -p df-portal --example account_app_preview --features test-fakes -- \
+//!     [bundle directory] [port] [site directory] [--dev-accounts]
+//! ```
 //!
 //! The bundle directory defaults to `artifacts/build/account-app-web`; port 0 (the default) picks
 //! a free port. The site directory defaults to `docs`. The server prints its address and process id
@@ -341,17 +344,24 @@ async fn google_fixture_page(
     }
     axum::response::Html(concat!(
         "<!doctype html><html lang=en><meta charset=utf-8><title>Local Google fake</title>",
-        "<main><h1>Local Google fake</h1><p>Only synthetic example.test identities; no Google request is made.</p>",
+        "<main><h1>Local Google fake</h1><p>Only synthetic example.test identities; ",
+        "no Google request is made.</p>",
         "<form method=post action=/dev/google>",
-        "<p><label>Google subject <input name=subject value=fake-google-subject required></label></p>",
+        "<p><label>Google subject ",
+        "<input name=subject value=fake-google-subject required></label></p>",
         "<p><label>Email <input name=email value=google@example.test required></label></p>",
         "<p><label>Next result <select name=outcome>",
         "<option value=normal>Normal</option><option value=canceled>Canceled</option>",
         "<option value=email_not_verified>Email not verified</option>",
-        "<option value=unavailable>Provider unavailable</option><option value=malformed>Malformed response</option>",
-        "<option value=reauthentication_required>Missing fresh auth_time</option></select></label></p>",
-        "<button>Set fixture</button></form><p><a href=/app/sign-up>Sign up</a> <a href=/app/sign-in>Sign in</a> <a href=/app/settings>Settings</a></p></main></html>"
-    )).into_response()
+        "<option value=unavailable>Provider unavailable</option>",
+        "<option value=malformed>Malformed response</option>",
+        "<option value=reauthentication_required>Missing fresh auth_time",
+        "</option></select></label></p>",
+        "<button>Set fixture</button></form>",
+        "<p><a href=/app/sign-up>Sign up</a> <a href=/app/sign-in>Sign in</a> ",
+        "<a href=/app/settings>Settings</a></p></main></html>"
+    ))
+    .into_response()
 }
 
 #[cfg(not(target_arch = "wasm32"))]

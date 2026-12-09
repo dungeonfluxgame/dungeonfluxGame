@@ -8,6 +8,8 @@
 
 use serde_json::{Value, json};
 
+use df_content::persona::{PersonaEdit, PersonaField, VoiceField};
+
 use super::cli::PersonaCommand;
 use super::fixtures::{
     CHARACTER, ScriptedHost, append_backstory_answer, coverage_answer, innkeeper, line_answer,
@@ -19,7 +21,6 @@ use super::storage::write_persona;
 use crate::command::{Command, parse};
 use crate::dev_client::post_json;
 use crate::dev_http::DevReply;
-use df_content::persona::{PersonaEdit, PersonaField, VoiceField};
 
 fn done<T: std::fmt::Debug>(reply: PersonaReply<T>) -> T {
     match reply {

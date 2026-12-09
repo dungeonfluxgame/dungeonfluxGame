@@ -1,8 +1,9 @@
 //! The playground's controls and fixture commands, through the running host.
 
 use axum::http::StatusCode;
-use df_playground::controls::{ControlsChange, Device};
 use serde_json::json;
+
+use df_playground::controls::{ControlsChange, Device};
 
 use crate::client::{get, post_json};
 use crate::dev_http::DevReply;

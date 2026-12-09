@@ -1,8 +1,8 @@
-use df_battle_script::BattleSnapshot;
-use df_battlefield::wire::{CoverView, CueKind, CueView, GridSource, GridView, ShotView, Side};
 use serde_json::json;
 
-use crate::limits::SQUARE_M;
+use df_battle_script::BattleSnapshot;
+use df_battlefield::wire::{CoverView, CueKind, CueView, GridSource, GridView, ShotView, Side};
+
 use crate::sight_tests::voxel_floor;
 use crate::view::{ViewContext, battle_view, inspect_view};
 
@@ -103,13 +103,23 @@ fn combatants_turn_and_state_come_from_the_ecs_components() {
 }
 
 #[test]
-fn a_combatant_at_half_its_hit_points_or_fewer_but_up_is_listed_bloodied() {
+fn a_combatant_the_rules_publish_as_bloodied_is_listed_bloodied_and_no_other() {
+    // The rules decide Bloodied (`rules/state.lua` `bloodied`, tested there) and publish it in
+    // `Derived`; the host only copies it.
+    let published = |entity: &str, id: &str, hp: i64, bloodied: Option<bool>| {
+        let mut combatant = combatant(entity, id, id, "enemies", (5, 1), hp);
+        if let Some(bloodied) = bloodied {
+            combatant["components"]["Derived"] = json!({ "ac": 12, "bloodied": bloodied });
+        }
+        combatant
+    };
     let snapshot: BattleSnapshot = serde_json::from_value(json!({
         "grid": { "cols": 6, "rows": 4, "blocked": [] },
         "combatants": [
-            combatant("1v1", "down", "Down", "heroes", (0, 1), 0),
-            combatant("2v1", "hurt", "Hurt", "enemies", (5, 1), 5),
-            combatant("3v1", "fine", "Fine", "enemies", (5, 2), 6),
+            published("1v1", "down", 0, Some(false)),
+            published("2v1", "hurt", 5, Some(true)),
+            published("3v1", "fine", 6, Some(false)),
+            published("4v1", "unpublished", 5, None),
         ],
         "state": { "phase": "running" },
         "feed": [],
@@ -123,11 +133,7 @@ fn a_combatant_at_half_its_hit_points_or_fewer_but_up_is_listed_bloodied() {
         .iter()
         .map(|c| c.conditions.iter().any(|key| key == "bloodied"))
         .collect();
-    assert_eq!(
-        listed,
-        [false, true, false],
-        "0 is down, 5 of 10 is half, 6 is not"
-    );
+    assert_eq!(listed, [false, true, false, false]);
 }
 
 #[test]
@@ -160,7 +166,7 @@ fn feed_events_read_as_lines_with_names() {
             "Goblin 1 takes 3: 2d6 [4, 2] = 6 slashing -> 3 (resistance) - HP 10 -> 7",
             "Goblin 2 moves 5 ft",
             "Brannoch death save: d20 4 - failure (1 successes, 2 failures)",
-            "lucky reroll: total=17 who=Brannoch",
+            "Brannoch: Lucky Reroll",
         ]
     );
     assert_eq!(view.feed[0].kind, "attack_roll");
@@ -262,7 +268,8 @@ fn attacks_and_spells_carry_their_lines_of_fire_and_areas() {
             "attacker": "hero", "target": "goblin_1", "name": "Longbow", "cover": "half",
             "hit": true, "critical": true } },
         { "seq": 2, "name": "spell_cast", "payload": {
-            "caster": "hero", "name": "Bless", "level": 1, "targets": ["hero", "goblin_1"] } },
+            "caster": "hero", "name": "Bless", "level": 1, "targets": ["hero", "goblin_1"],
+            "covers": { "goblin_1": "total" } } },
         { "seq": 4, "name": "spell_cast", "payload": {
             "caster": "hero", "name": "Guiding Bolt", "level": 1, "targets": ["goblin_1"] } },
         { "seq": 5, "name": "attack_roll", "payload": {
@@ -274,15 +281,7 @@ fn attacks_and_spells_carry_their_lines_of_fire_and_areas() {
             "squares": [ { "col": 1, "row": 1 }, { "col": 2, "row": 0 },
                 { "col": -1, "row": 0 } ] } } },
     ]);
-    let wall_x = 2.5 * SQUARE_M;
-    let floor = voxel_floor(6, move |[x, y, _]| (x - wall_x).abs() < 0.06 && y < 3.0);
-    let view = battle_view(
-        &snapshot(feed),
-        ViewContext {
-            floor: Some(&floor),
-            ..context()
-        },
-    );
+    let view = battle_view(&snapshot(feed), context());
     let shot = |target: &str, cover, hit, critical| ShotView {
         target: target.to_owned(),
         cover,
@@ -297,7 +296,7 @@ fn attacks_and_spells_carry_their_lines_of_fire_and_areas() {
     assert_eq!(
         view.feed[1].shots,
         [shot("goblin_1", CoverView::Total, None, false)],
-        "a spell's cover comes from the voxels, and its caster is no target of a line"
+        "a spell's cover is the rules', and its caster is no target of a line"
     );
     assert!(
         view.feed[2].shots.is_empty(),
@@ -420,6 +419,9 @@ fn each_line_carries_the_cue_the_page_draws_its_effect_from() {
             condition: None,
             from: None,
             to: None,
+            thrown: false,
+            heavy: false,
+            feature: None,
         };
     assert_eq!(
         cues[0],
@@ -566,4 +568,23 @@ fn a_climbing_move_a_fall_and_a_cancelled_move_have_words() {
         words("move_cancelled", json!({ "who": "vex" })),
         "VEX stops moving"
     );
+}
+
+#[test]
+fn a_square_the_rules_answer_reads_their_distance_and_cover_with_the_floors_height() {
+    let floor = voxel_floor(6, |_| false);
+    let answer = json!({ "from": "goblin_1", "distance_ft": 15, "cover": "half" });
+    let seen = crate::view::inspected(&answer, &floor, 2, 0);
+    assert_eq!((seen.col, seen.row, seen.open), (2, 0, true));
+    assert_eq!(seen.height_m, Some(0.0));
+    assert_eq!(seen.from.as_deref(), Some("goblin_1"));
+    assert_eq!(seen.cover, Some(CoverView::Half));
+    assert_eq!(seen.distance_ft, Some(15));
+    let off = crate::view::inspected(
+        &json!({ "from": "goblin_1", "distance_ft": 140 }),
+        &floor,
+        30,
+        30,
+    );
+    assert_eq!((off.open, off.height_m, off.cover), (false, None, None));
 }

@@ -1,12 +1,11 @@
 #![cfg(not(target_arch = "wasm32"))]
 //! Current native boundary witness; no collector, browser uploader, or service authority.
-use df_observe::{
-    AnyValue, BrowserBuffer, BrowserLog, BufferError, CaptureKey, Durability, LogInput,
-    NativeProducer, ProducerId, RecordId, Severity, Signal, SourceSequence, SpanInput,
-    TelemetryError, TelemetryLimits, UploadCause,
+
+use std::{
+    path::PathBuf,
+    time::{Duration, SystemTime},
 };
-use df_telemetry::{DiagnosticReader, QueryFilter, Store};
-use df_types::{BuildIdentity, OperationId, SessionId};
+
 use opentelemetry::{
     Context, KeyValue,
     trace::{Link, SpanContext, SpanId, TraceContextExt, TraceFlags, TraceId, TraceState},
@@ -17,10 +16,14 @@ use opentelemetry_proto::tonic::{
     logs::v1::SeverityNumber,
 };
 use prost::Message;
-use std::{
-    path::PathBuf,
-    time::{Duration, SystemTime},
+
+use df_observe::{
+    AnyValue, BrowserBuffer, BrowserLog, BufferError, CaptureKey, Durability, LogInput,
+    NativeProducer, ProducerId, RecordId, Severity, Signal, SourceSequence, SpanInput,
+    TelemetryError, TelemetryLimits, UploadCause,
 };
+use df_telemetry::{DiagnosticReader, QueryFilter, Store};
+use df_types::{BuildIdentity, OperationId, SessionId};
 
 const WAIT: Duration = Duration::from_secs(5);
 /// Finest `SystemTime` step: Windows counts 100 ns intervals, other platforms nanoseconds.
@@ -341,7 +344,8 @@ fn current_producers_store_reader_preserve_identity_gaps_retry_and_owned_shutdow
     drop(reader);
     reopened.shutdown(WAIT).unwrap();
     println!(
-        "boundary root={} native_records=2 browser_records=1 source_gap=1 replay=1 typed_conflict=true read_only=true owned_shutdown=true",
+        "boundary root={} native_records=2 browser_records=1 source_gap=1 replay=1 \
+         typed_conflict=true read_only=true owned_shutdown=true",
         path.display()
     );
 }

@@ -2,22 +2,21 @@
 //! judged path call these, so there is one validation and one way to change an inventory.
 
 use df_playground::kit::ledger::{Ledger, LedgerItem, LedgerKind};
+use df_rules::srd_equipment_prices::Weight;
 
 use super::bag::{Bought, DealPaid, Paid, check_load, deal_transfers, paying, purchase, with_till};
-use super::request::{Changed, InventoryError, InventoryView, SetRequest};
 use super::request::{
-    History, HistoryEntry, HistoryQuery, OwnerList, PriceRequest, Priced, TransferRequest,
+    Changed, History, HistoryEntry, HistoryQuery, InventoryError, InventoryView, OwnerList,
+    PriceRequest, Priced, SetRequest, TransferRequest,
 };
 use super::store::{Once, read_index, read_inventory, transact, transact_once};
-use super::transfer;
 use super::{
     Inventory, InventoryApplied, InventoryChange, ItemCount, OwnerKind, apply_changes, check_owner,
-    exchange,
+    exchange, transfer,
 };
 use crate::event_log::EventLog;
 use crate::world::book::WorldBook;
 use crate::world::document::OperationKey;
-use df_rules::srd_equipment_prices::Weight;
 
 /// `inventory` with the list panel's rows of it for the page: a loot row for each item the owner
 /// has at least one of, in the order they are held.

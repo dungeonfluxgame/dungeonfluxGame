@@ -10,6 +10,9 @@ use std::sync::Arc;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header::CONTENT_TYPE};
 use serde::de::DeserializeOwned;
 
+use df_content::persona::PersonaError as ContentError;
+use df_playground::controls::ControlsChange;
+
 use super::cli::{SpeechCommand, pcm_of_file};
 use super::clips::{clip_number, evict_clips, list_clips};
 use super::fixtures::{FAKE_HEARD, FAKE_MP3, FakePort, speech_over};
@@ -27,8 +30,6 @@ use crate::dev_http::{BodyCause, BodyError, DevReply, RouteError};
 use crate::io_cause::IoCause;
 use crate::playground::PlaygroundChangeError;
 use crate::test_support::{Running, STARTER_FILES, start};
-use df_content::persona::PersonaError as ContentError;
-use df_playground::controls::ControlsChange;
 
 const FIXTURE: &str = concat!(
     r#"{"name": "Roadside inn", "description": "A fire, a table, four travellers.", "#,
@@ -806,6 +807,11 @@ fn every_error() -> Vec<SpeechError> {
         SpeechError::Disabled {
             feature: SpeechFeature::Stt,
         },
+        SpeechError::BudgetExceeded {
+            spent_micro_dollars: 20_000_000,
+            budget_micro_dollars: 20_000_000,
+            requested_micro_dollars: 1_500,
+        },
         SpeechError::Stopped,
     ]
 }
@@ -1042,4 +1048,46 @@ async fn stop_tts_cancels_in_flight_synthesis_before_clip_is_stored() {
             feature: SpeechFeature::Tts
         }
     ));
+}
+
+#[tokio::test]
+async fn tts_daily_budget_blocks_live_provider_call_and_reports_spend() {
+    let host = speech_host(FakePort::answering()).await;
+    // Set daily TTS cap to 3,000 micro-dollars (20 chars at default 150 micro-dollars/char).
+    host.running
+        .state
+        .audio_cost()
+        .set_tts_daily_budget_micro_dollars(3_000);
+
+    // 10 chars = 1,500 micro-dollars -> allowed, provider called once.
+    let first = done(host.speak(r#"{"text": "1234567890"}"#).await);
+    assert!(first.clip.starts_with("voice-"));
+    assert_eq!(host.fake.spoken_characters(), vec![10]);
+
+    // Next 15 chars = 2,250 micro-dollars -> 3,750 > 3,000 -> blocked BEFORE calling provider.
+    let blocked = refused(host.speak(r#"{"text": "123456789012345"}"#).await);
+    assert_eq!(
+        blocked,
+        SpeechError::BudgetExceeded {
+            spent_micro_dollars: 1_500,
+            budget_micro_dollars: 3_000,
+            requested_micro_dollars: 2_250,
+        }
+    );
+    assert_eq!(host.fake.spoken_characters(), vec![10]);
+
+    // Inspect spend via GET /dev/speech/spend.
+    let response = client::get(host.port, path::SPEECH_SPEND).await.unwrap();
+    let report: crate::audio_cost::AudioSpendReport = done(reply_of(&response));
+    assert_eq!(report.tts_daily_budget_micro_dollars, 3_000);
+    assert_eq!(report.tts_spent_micro_dollars, 1_500);
+    assert_eq!(report.tts_remaining_micro_dollars, 1_500);
+    assert_eq!(report.tts_requests, 1);
+    assert_eq!(report.tts_characters, 10);
+    assert_eq!(report.tts_budget_blocked, 1);
+    assert!(
+        host.lines()
+            .iter()
+            .any(|line| line.starts_with("SPEECH budget_capped "))
+    );
 }

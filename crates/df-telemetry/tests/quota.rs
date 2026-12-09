@@ -184,7 +184,8 @@ fn exact_spool_quota_refuses_new_record_without_losing_committed_identity() {
     assert_eq!((page.committed_watermark, page.spool_checkpoint), (2, 2));
     recovered.shutdown(WAIT).unwrap();
     println!(
-        "quota_exact root={} retained_bytes={retained_bytes} rejected=1 unconfirmed_gaps={} refusal_gap_delta=1 preserved=1 recovered=2",
+        "quota_exact root={} retained_bytes={retained_bytes} rejected=1 unconfirmed_gaps={} \
+         refusal_gap_delta=1 preserved=1 recovered=2",
         path.display(),
         health.unconfirmed_gaps
     );
@@ -264,7 +265,8 @@ fn sqlite_physical_quota_preserves_spooled_work_and_reports_controlled_lag() {
     assert_eq!(page.records[0].position, 1);
     recovered.shutdown(WAIT).unwrap();
     println!(
-        "quota_sqlite root={} physical_quota={} spooled=1 degraded_at_ms=120001 recovered=1 duplicate_rows=0",
+        "quota_sqlite root={} physical_quota={} spooled=1 degraded_at_ms=120001 recovered=1 \
+         duplicate_rows=0",
         path.display(),
         limits.sqlite_bytes
     );
@@ -358,7 +360,8 @@ fn simultaneous_sink_and_spool_quota_exposes_loss_and_recovers_prior_acceptance(
     assert_eq!(recovered.health().backlog_files, 0);
     recovered.shutdown(WAIT).unwrap();
     println!(
-        "quota_combined root={} spool_limit=4096 preserved={} rejected=1 gaps={} readiness=Degraded recovered={} retained=true",
+        "quota_combined root={} spool_limit=4096 preserved={} rejected=1 gaps={} \
+         readiness=Degraded recovered={} retained=true",
         path.display(),
         accepted.len(),
         health.unconfirmed_gaps,

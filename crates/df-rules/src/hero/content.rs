@@ -22,7 +22,7 @@ use crate::spells::SpellFacts;
 use crate::srd::SrdTexts;
 
 /// The content file a refusal is about.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeroFile {
     Classes,
     Kits,
@@ -42,7 +42,7 @@ impl HeroFile {
 }
 
 /// Why a class, kit, background or species file is refused.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HeroContentError {
     /// The text is not the file's JSON shape.
     Unreadable { file: HeroFile, detail: String },

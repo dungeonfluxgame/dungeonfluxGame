@@ -98,7 +98,7 @@ fn observation(
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ack {
     Current,
     Replayed,
@@ -108,7 +108,7 @@ enum Ack {
     Failed,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Refusal {
     Commerce(SpendRefusal),
     Binding,
@@ -116,7 +116,7 @@ enum Refusal {
     StorageBound,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Failure {
     Storage,
 }
@@ -512,7 +512,7 @@ fn foreign_attempt_facts_cannot_describe_or_retry_the_admitted_operation() {
     assert_eq!(request.binding().identity.operation, operation(6));
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Reservation {
     operation: OperationId,
     job: JobId,
@@ -523,7 +523,7 @@ struct Reservation {
     grant: SpendConsent,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Entry {
     reservation: Reservation,
     status: SpendOperationStatus,

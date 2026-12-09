@@ -17,13 +17,14 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
+use tokio_postgres::Transaction;
+
 use df_commerce::digest::business_key;
 use df_commerce::finance_ids::{
     AttemptId, CampaignKey, EffectId, OperationKey, SessionKey, TenantKey,
 };
 use df_commerce::plan::{ChangeKind, FinancePlan, Value as RowValue};
 use df_commerce::snapshot::ReceiptRow;
-use tokio_postgres::Transaction;
 
 use crate::admit::{AdmissionOutcome, AdmitCommand};
 use crate::ports::{FencePort, MediaPort, MemberPort};

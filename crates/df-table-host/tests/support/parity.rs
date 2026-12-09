@@ -16,6 +16,11 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
 use df_table_host::fixture_host::barrier::{Barrier, BarrierEvent};
 use df_table_host::fixture_host::request::FixtureReport;
 use df_table_host::fixture_host::rows::{Face, Handler, Row};
@@ -24,10 +29,6 @@ use df_table_host::fixture_host::tape::TapeEntry;
 use df_table_host::fixture_host::{
     DIRECTORY_VARIABLE, MODE_VARIABLE, Mode, ROLLS_FILE, SCRIPT_FILE, TAPE_FILE,
 };
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
 
 /// How long the host may take to listen.
 const READY_WAIT: Duration = Duration::from_secs(90);
@@ -78,8 +79,6 @@ pub fn repository() -> PathBuf {
         .map(Path::to_path_buf)
         .unwrap_or_default()
 }
-
-// ---- plain HTTP over a socket ----
 
 /// One request to `port`, its status and its JSON body (null when it has none).
 async fn http(
@@ -286,8 +285,6 @@ fn copy_directory(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-// ---- what the host shows ----
-
 /// What the host shows of the world, read twice around an action.
 #[derive(Debug, Clone, Default)]
 struct World {
@@ -370,8 +367,6 @@ fn bag_delta(before: &World, after: &World) -> (BTreeMap<String, i64>, i64) {
     (items, coins)
 }
 
-// ---- the runner's own log (the handler and the sights bash shows) ----
-
 /// The newest bash log of the day (`artifacts/tmp/scenario/play-*.log`).
 fn runner_log(repository: &Path) -> String {
     let directory = repository.join("artifacts/tmp/scenario");
@@ -409,8 +404,6 @@ fn runner_turn(log: &str, n: u64) -> (Handler, Vec<String>) {
         .collect();
     (handler, sights)
 }
-
-// ---- the run ----
 
 /// The environment every fixture host starts with.
 fn host_environment(repository: &Path, mode: Mode, fixture: &Path) -> Vec<(String, String)> {

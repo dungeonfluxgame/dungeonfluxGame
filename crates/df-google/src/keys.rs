@@ -5,9 +5,10 @@ use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use aws_lc_rs::signature::{RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use df_customer::OAuthFailure;
 use reqwest::{Client, Url, redirect::Policy};
 use serde::Deserialize;
+
+use df_customer::OAuthFailure;
 
 const CERTS_URL: &str = "https://www.googleapis.com/oauth2/v3/certs";
 const MAXIMUM_RESPONSE_BYTES: usize = 64 * 1024;

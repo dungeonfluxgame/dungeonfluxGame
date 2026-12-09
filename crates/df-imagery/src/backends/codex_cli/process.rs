@@ -25,7 +25,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt};
 use super::job;
 
 /// Why the child could not be driven to a protocol exchange.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProcessError {
     Configuration,
     SpawnFailed { kind: std::io::ErrorKind },
@@ -51,7 +51,7 @@ impl std::fmt::Display for ProcessError {
 impl std::error::Error for ProcessError {}
 
 /// Bounds on everything the child may emit; the caller sets them.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct StreamLimits {
     pub max_stdout_bytes: u64,
     pub max_stderr_bytes: u64,
@@ -60,7 +60,7 @@ pub(crate) struct StreamLimits {
 
 /// What to spawn: an absolute executable, its argument array, and the owned
 /// scratch directory as the working directory.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ProcessSpec {
     pub executable: PathBuf,
     pub args: Vec<OsString>,

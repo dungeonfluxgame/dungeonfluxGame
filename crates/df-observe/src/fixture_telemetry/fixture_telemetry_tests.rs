@@ -1,6 +1,7 @@
+use opentelemetry::{Value, trace::SpanId};
+
 use super::*;
 use crate::OperationContext;
-use opentelemetry::{Value, trace::SpanId};
 
 const TRACE_PARENT: &str = "00-11111111111111111111111111111111-2222222222222222-01";
 

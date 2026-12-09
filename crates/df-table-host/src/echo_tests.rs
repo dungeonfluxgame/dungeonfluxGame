@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use axum::http::StatusCode;
+
 use df_table::canvas::Canvas;
 use df_table::testkit::{CHARACTER_KIND, MARKER_KIND, registry_from};
 

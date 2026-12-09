@@ -1,9 +1,10 @@
 //! The game master's next move: kept only when everyone named is there; a served place is left
 //! for the next of the story's places.
 
+use serde_json::{Value, json};
+
 use df_content::persona::PublicPersona;
 use df_content::persona::backfill::NarrativeGuidance;
-use serde_json::{Value, json};
 
 use super::fixtures::{ScriptedHost, scripted_host};
 use super::handles::Handles;
@@ -18,7 +19,7 @@ use super::story_next::{
     NOT_A_PLAYERS_LOOK, NextMove, NextReply, NextRequest, PERSONA_STORY_NEXT, PLAYER,
     PLAYERS_OWN_GOAL, Pace, every_player_said, every_player_spoke, fewest_spoken, next_place,
     own_part, parse_next, party_found, read_knowledge, read_revealable, read_served,
-    revealable_fact, still_judged, strikes, tell_only_who_is_here, turn_speakers,
+    revealable_fact, still_judged, strikes, tell_only_who_is_here, told_aloud, turn_speakers,
 };
 use super::story_present::{
     Companion, PERSONA_STORY_STAND_IN, StandIn, StandInReply, StandInRequest,
@@ -430,6 +431,25 @@ fn the_knowledge_judge_is_told_the_speakers_own_part_and_the_danger_of_the_culpr
     assert_eq!(own_part(&story, "person-9", "vault"), Value::Null);
 }
 
+/// Live run 7: three opening moves were refused as asking after the bell and the reward the hook
+/// had just read out to the square.
+#[test]
+fn the_knowledge_judge_is_told_the_hook_and_what_was_narrated_where_the_speaker_is() {
+    let story: Story = serde_json::from_value(json!({
+        "title": "t", "hook": "The bell is gone; the town pays for it back by dusk.",
+        "truth": "t", "culprit": "person-2", "motive": "m",
+        "scenes": [], "beats": [], "evidence": [], "characters": [],
+        "narration": [{"place": "market", "line": "The square is hot at midday."},
+                      {"place": "inn", "line": "The inn is dark."}]
+    }))
+    .unwrap();
+    assert_eq!(
+        told_aloud(&story, "market"),
+        json!({"hook": "The bell is gone; the town pays for it back by dusk.",
+               "narrated_here": ["The square is hot at midday."]})
+    );
+}
+
 #[test]
 fn the_revealable_judge_reads_one_verdict_per_secret_id_and_keeps_those_that_hold() {
     let ids = ["forged_charter", "old_debt"];
@@ -555,6 +575,7 @@ async fn library_host(player: &str, answers: Vec<Value>) -> ScriptedHost {
             role: String::new(),
             look: String::new(),
             guidance: NarrativeGuidance::default(),
+            backstory: Default::default(),
             secrets: Vec::new(),
         });
     }
@@ -1261,7 +1282,7 @@ async fn who_agrees_to_come_along_is_present_at_the_next_place() {
     );
     assert_eq!(
         super::story::present_beyond_picture(&host.running.state).await,
-        ["clerk"]
+        ["clerk", player.as_str()]
     );
 
     // At the vault the picture holds the player alone: the clerk is there all the same, and

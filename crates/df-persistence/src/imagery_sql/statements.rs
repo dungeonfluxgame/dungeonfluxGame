@@ -4,13 +4,14 @@
 //! locked before interest rows and at most one job row per call, so opposite-order deadlocks
 //! cannot form. Snapshots are compared whole; the fingerprint never stands in for the payload.
 
+use tokio_postgres::Transaction;
+
 use df_imagery::{
     AcceptCommand, AcceptOutcome, AcceptTarget, FreezeCommand, FreezeOutcome, ImageInterest,
     ImageJob, ImageJobId, InterestState, JobState, JournalError, OperationView, WithdrawOutcome,
     Withdrawal, is_expired, owner_scope_bytes,
 };
 use df_types::OperationId;
-use tokio_postgres::Transaction;
 
 use super::rows::{
     JOB_COLUMNS, parse_interest_row, parse_job, parse_lookup_interest, parse_lookup_receipt,
@@ -282,8 +283,17 @@ async fn join_in(
                 df_imagery::JoinRefusal::IntentMismatch,
             ));
         }
-        let ready=tx.query_opt("SELECT 1 FROM imagery.image_job_result r JOIN media.asset a ON a.asset_id=r.asset_id AND a.attempt=r.publication_attempt WHERE r.owner_scope=$1 AND r.job_id=$2 AND NOT r.private_reconciliation AND a.state='ready'",
-            &[&owner_scope,&job_id.as_bytes().as_slice()]).await.map_err(unavailable)?.is_some();
+        let ready = tx
+            .query_opt(
+                "SELECT 1 FROM imagery.image_job_result r \
+                 JOIN media.asset a ON a.asset_id=r.asset_id AND a.attempt=r.publication_attempt \
+                 WHERE r.owner_scope=$1 AND r.job_id=$2 AND NOT r.private_reconciliation \
+                 AND a.state='ready'",
+                &[&owner_scope, &job_id.as_bytes().as_slice()],
+            )
+            .await
+            .map_err(unavailable)?
+            .is_some();
         if !ready {
             return Err(JournalError::JoinRefused(
                 df_imagery::JoinRefusal::IntentMismatch,
@@ -503,7 +513,8 @@ pub(crate) async fn withdraw_owner_in(
     let owner_scope = owner_scope_bytes(owner);
     let rows = tx
         .query(
-            "SELECT interest_id FROM imagery.image_interest              WHERE owner_scope = $1 AND state = 'attached' ORDER BY interest_id",
+            "SELECT interest_id FROM imagery.image_interest \
+             WHERE owner_scope = $1 AND state = 'attached' ORDER BY interest_id",
             &[&owner_scope],
         )
         .await

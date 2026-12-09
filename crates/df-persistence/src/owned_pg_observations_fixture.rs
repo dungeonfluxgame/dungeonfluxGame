@@ -1,5 +1,15 @@
 //! Real repository/physical-row observations for the registered PostgreSQL fixture.
 //! These functions execute on the joined actor thread with its injected existing runtime.
+use tokio::runtime::Handle;
+use tokio::time::Instant;
+use tokio_postgres::Client;
+
+use df_model::checkpoint::{Basis, Checkpoint, CheckpointLimits, ReferenceInventory};
+use df_observe::OperationContext;
+use df_session::submission::{
+    CommitOutcome, DecisionReceipt, OperationLookup, RepositoryError, SessionRepository,
+};
+
 use crate::checkpoint_codec::{CodecLimits, decode_receipt};
 use crate::native_bridge::PostgresRepository;
 use crate::native_connection::actor_block_on;
@@ -9,14 +19,6 @@ use crate::owned_pg_admin_fixture::{
 };
 use crate::owned_pg_fault_fixture::{InsertedFamily, install_fault, remove_fault};
 use crate::owned_pg_membership_fixture::FixtureMembershipAuthority;
-use df_model::checkpoint::{Basis, Checkpoint, CheckpointLimits, ReferenceInventory};
-use df_observe::OperationContext;
-use df_session::submission::{
-    CommitOutcome, DecisionReceipt, OperationLookup, RepositoryError, SessionRepository,
-};
-use tokio::runtime::Handle;
-use tokio::time::Instant;
-use tokio_postgres::Client;
 
 pub(crate) struct PhysicalObservation<'a> {
     pub(crate) runtime: &'a Handle,
@@ -438,23 +440,28 @@ pub(crate) fn observe_current_owner_refusals(
     // Static statements and expectations are a closed test-only set.
     let cases = [
         (
-            "UPDATE df_game.sessions SET run_id=decode(repeat('54',16),'hex') WHERE tenant_id=$1::bytea AND session_id=$2::bytea",
+            "UPDATE df_game.sessions SET run_id=decode(repeat('54',16),'hex') \
+             WHERE tenant_id=$1::bytea AND session_id=$2::bytea",
             RepositoryError::RevisionConflict,
         ),
         (
-            "UPDATE df_game.sessions SET recovery_epoch=recovery_epoch+1 WHERE tenant_id=$1::bytea AND session_id=$2::bytea",
+            "UPDATE df_game.sessions SET recovery_epoch=recovery_epoch+1 \
+             WHERE tenant_id=$1::bytea AND session_id=$2::bytea",
             RepositoryError::StaleEpoch,
         ),
         (
-            "UPDATE df_game.sessions SET in_epoch_sequence=in_epoch_sequence+1 WHERE tenant_id=$1::bytea AND session_id=$2::bytea",
+            "UPDATE df_game.sessions SET in_epoch_sequence=in_epoch_sequence+1 \
+             WHERE tenant_id=$1::bytea AND session_id=$2::bytea",
             RepositoryError::RevisionConflict,
         ),
         (
-            "UPDATE df_game.sessions SET owner_fence=decode(repeat('55',16),'hex') WHERE tenant_id=$1::bytea AND session_id=$2::bytea",
+            "UPDATE df_game.sessions SET owner_fence=decode(repeat('55',16),'hex') \
+             WHERE tenant_id=$1::bytea AND session_id=$2::bytea",
             RepositoryError::StaleFence,
         ),
         (
-            "UPDATE df_game.sessions SET lease_until=clock_timestamp() WHERE tenant_id=$1::bytea AND session_id=$2::bytea",
+            "UPDATE df_game.sessions SET lease_until=clock_timestamp() \
+             WHERE tenant_id=$1::bytea AND session_id=$2::bytea",
             RepositoryError::ExpiredOwner,
         ),
     ];
@@ -480,13 +487,27 @@ pub(crate) fn observe_current_owner_refusals(
         let refused = repository.commit_decision(scope, candidate, expected, context);
         // Restore even an unexpected adapter result, without silently replacing that result.
         let restored = actor_block_on(physical.runtime, async {
-            tokio::time::timeout_at(physical.deadline, physical.administrator.execute(
-                "UPDATE df_game.sessions SET run_id=$3::bytea, recovery_epoch=$4::text::numeric,
-                    in_epoch_sequence=$5::text::numeric, owner_fence=$6::bytea, lease_until=$7::text::timestamptz
-                    WHERE tenant_id=$1::bytea AND session_id=$2::bytea",
-                &[&scope.tenant.as_slice(), &expected.session.as_bytes().as_slice(), &run, &epoch,
-                    &sequence, &fence, &lease])).await.map_err(|_| RepositoryError::Unavailable)?
-                    .map_err(|_| RepositoryError::Unavailable)
+            tokio::time::timeout_at(
+                physical.deadline,
+                physical.administrator.execute(
+                    "UPDATE df_game.sessions SET run_id=$3::bytea, \
+                     recovery_epoch=$4::text::numeric, in_epoch_sequence=$5::text::numeric, \
+                     owner_fence=$6::bytea, lease_until=$7::text::timestamptz \
+                     WHERE tenant_id=$1::bytea AND session_id=$2::bytea",
+                    &[
+                        &scope.tenant.as_slice(),
+                        &expected.session.as_bytes().as_slice(),
+                        &run,
+                        &epoch,
+                        &sequence,
+                        &fence,
+                        &lease,
+                    ],
+                ),
+            )
+            .await
+            .map_err(|_| RepositoryError::Unavailable)?
+            .map_err(|_| RepositoryError::Unavailable)
         })??;
         if restored != 1 || !matches!(refused, Err(error) if error == expected_error) {
             return Err(RepositoryError::InvalidReceipt);

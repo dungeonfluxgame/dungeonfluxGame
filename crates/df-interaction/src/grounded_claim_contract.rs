@@ -17,7 +17,7 @@ pub(crate) struct GroundedLimits {
     pub(crate) maximum_slots: usize,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum GroundingError {
     Speech(SpeechError),
     Capacity,

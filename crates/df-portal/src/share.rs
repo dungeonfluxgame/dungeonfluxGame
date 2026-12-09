@@ -1,12 +1,9 @@
 //! Curated public pages and cookie/CSRF management. Public pages have no cookie authority.
-mod render;
-mod limits;
-pub use limits::{PublicSharePolicy,InvalidPublicSharePolicy};
-use limits::PublicLimits;
-mod tokens;
-use crate::app_api::guard::{
-    ApiBody, ApiFailure, ApiResult, GuardState, SessionPost, SignedIn, reply,
+use std::{
+    future::Future,
+    sync::{Arc, Mutex},
 };
+
 use axum::{
     Router,
     extract::{Path, Query, State},
@@ -14,6 +11,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+
 use df_account_app::{
     wire::{ErrorCode, RevokedView},
     wire_integration::SecretReveal,
@@ -21,10 +19,17 @@ use df_account_app::{
 };
 use df_customer::{AccountStore, CustomerService, EmailSender};
 use df_types::AccountId;
-use std::{
-    future::Future,
-    sync::{Arc, Mutex},
+
+use crate::app_api::guard::{
+    ApiBody, ApiFailure, ApiResult, GuardState, SessionPost, SignedIn, reply,
 };
+use limits::PublicLimits;
+
+mod limits;
+mod render;
+mod tokens;
+
+pub use limits::{InvalidPublicSharePolicy, PublicSharePolicy};
 pub use tokens::LinkToken;
 
 /// Public output cannot represent account ids, private content or money.
@@ -159,7 +164,9 @@ pub fn router<S: AccountStore, M: EmailSender, P: Sharing>(
 }
 fn failure(error: ShareFailure) -> ApiFailure {
     if matches!(error, ShareFailure::ConsentRequired) {
-        return ApiFailure::new(df_account_app::wire::ApiError::refused(df_account_app::wire::Refusal::ConsentRequired));
+        return ApiFailure::new(df_account_app::wire::ApiError::refused(
+            df_account_app::wire::Refusal::ConsentRequired,
+        ));
     }
     ApiFailure::of(match error {
         ShareFailure::NotFound => ErrorCode::NotFound,
@@ -170,11 +177,22 @@ fn failure(error: ShareFailure) -> ApiFailure {
     })
 }
 
-async fn deadline(request:axum::extract::Request,next:axum::middleware::Next)->Response{
-    let mutation=!matches!(*request.method(),axum::http::Method::GET|axum::http::Method::HEAD);
-    match tokio::time::timeout(std::time::Duration::from_secs(15),next.run(request)).await{
-        Ok(mut response)=>{render::ensure_headers(&mut response);response},
-        Err(_)=>failure(if mutation{ShareFailure::Unknown}else{ShareFailure::Unavailable}).into_response(),
+async fn deadline(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let mutation = !matches!(
+        *request.method(),
+        axum::http::Method::GET | axum::http::Method::HEAD
+    );
+    match tokio::time::timeout(std::time::Duration::from_secs(15), next.run(request)).await {
+        Ok(mut response) => {
+            render::ensure_headers(&mut response);
+            response
+        }
+        Err(_) => failure(if mutation {
+            ShareFailure::Unknown
+        } else {
+            ShareFailure::Unavailable
+        })
+        .into_response(),
     }
 }
 async fn preview<S: AccountStore, M: EmailSender, P: Sharing>(
@@ -268,7 +286,14 @@ async fn embed<S: AccountStore, M: EmailSender, P: Sharing>(
     Query(theme): Query<Theme>,
     crate::security::ClientInfo(client): crate::security::ClientInfo,
 ) -> Response {
-    public(s, token, true, theme.theme.as_deref().unwrap_or("auto"), client.ip).await
+    public(
+        s,
+        token,
+        true,
+        theme.theme.as_deref().unwrap_or("auto"),
+        client.ip,
+    )
+    .await
 }
 async fn public<S: AccountStore, M: EmailSender, P: Sharing>(
     state: ShareState<S, M, P>,
@@ -278,7 +303,11 @@ async fn public<S: AccountStore, M: EmailSender, P: Sharing>(
     ip: Option<std::net::IpAddr>,
 ) -> Response {
     let now = state.service.now_ms();
-    let allowed=state.window.lock().map(|mut limits|limits.admit(ip,now)).unwrap_or(false);
+    let allowed = state
+        .window
+        .lock()
+        .map(|mut limits| limits.admit(ip, now))
+        .unwrap_or(false);
     if !allowed {
         let mut r = render::missing(StatusCode::TOO_MANY_REQUESTS);
         r.headers_mut()

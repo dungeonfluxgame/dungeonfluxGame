@@ -19,10 +19,15 @@ use axum::extract::rejection::{BytesRejection, QueryRejection};
 use axum::extract::{Query, State};
 #[cfg(feature = "dev-surfaces")]
 use axum::response::Response;
-use df_protocol::common as wire;
 #[cfg(feature = "dev-surfaces")]
 use tokio::time::Instant;
 
+use df_protocol::common as wire;
+
+#[cfg(feature = "dev-surfaces")]
+use super::{EngineRoutes, answer, engine};
+#[cfg(feature = "dev-surfaces")]
+use crate::dev_http::{read_body, read_query};
 use crate::engine::audit::WireIntentOutcome;
 use crate::engine::fresh_id::random_u128;
 use crate::engine::handle::EngineHandle;
@@ -32,11 +37,6 @@ use crate::engine::machine_io::{WireReceiptReport, WireViewReport, receipt_repor
 use crate::engine::report::EngineError;
 #[cfg(feature = "dev-surfaces")]
 use crate::engine::request::AudienceQuery;
-
-#[cfg(feature = "dev-surfaces")]
-use super::{EngineRoutes, answer, engine};
-#[cfg(feature = "dev-surfaces")]
-use crate::dev_http::{read_body, read_query};
 
 #[cfg(feature = "dev-surfaces")]
 pub(super) async fn wire_view(

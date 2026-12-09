@@ -4,24 +4,16 @@ mod clock;
 #[cfg(test)]
 mod configured_tests;
 mod limits;
-pub use clock::StoreClock;
-use limits::{
-    BARRIER_RELEASE_TIMEOUT, DEGRADED_LAG_MS, MAXIMUM_EMERGENCY_FILE_BYTES,
-    MAXIMUM_EMERGENCY_RECORDS, SINK_RETRY_BACKOFF, WARNING_LAG_MS, WORKER_IDLE_POLL,
-};
-pub use limits::{MAXIMUM_PAGE_ROWS, MAXIMUM_ROOT_RECORDS};
 mod ownership;
 mod persistence;
 mod query;
 mod wire;
-use df_observe::{
-    Durability, IngestReceipt, PendingReceipt, Signal, TelemetryError, TelemetryIngress,
-    TelemetryLimits,
-};
+
+pub use clock::StoreClock;
+pub use limits::{MAXIMUM_PAGE_ROWS, MAXIMUM_ROOT_RECORDS};
 pub use ownership::fixture_root_parent;
-use ownership::{OwnedRoot, open_or_create_file};
-use persistence::Persistence;
 pub use query::{DiagnosticReader, QueryFilter, QueryPage, RecordView, SourceWatermark};
+
 use std::{
     fmt,
     io::Write,
@@ -34,10 +26,22 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
+
+use df_observe::{
+    Durability, IngestReceipt, PendingReceipt, Signal, TelemetryError, TelemetryIngress,
+    TelemetryLimits,
+};
+
+use limits::{
+    BARRIER_RELEASE_TIMEOUT, DEGRADED_LAG_MS, MAXIMUM_EMERGENCY_FILE_BYTES,
+    MAXIMUM_EMERGENCY_RECORDS, SINK_RETRY_BACKOFF, WARNING_LAG_MS, WORKER_IDLE_POLL,
+};
+use ownership::{OwnedRoot, open_or_create_file};
+use persistence::Persistence;
 use wire::Batch;
 
 /// Controlled synthetic barrier; never enabled in normal native capture.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BarrierStage {
     BeforeSpool,
     Spooled,
@@ -85,7 +89,7 @@ pub struct IngestionHealth {
     /// Emergency lines written to the bounded fallback file.
     pub emergency_records: u64,
 }
-#[derive(Default, Debug)]
+#[derive(Debug, Default)]
 struct Counters {
     admitted: AtomicU64,
     spooled: AtomicU64,

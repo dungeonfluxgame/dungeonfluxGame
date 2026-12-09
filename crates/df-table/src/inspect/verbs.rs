@@ -19,7 +19,7 @@ use crate::listed::listed_enum;
 
 listed_enum! {
     /// The verbs the engine fixes. A verb is added here and in `Verb::spec` or the build fails.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
     #[serde(rename_all = "snake_case")]
     pub enum Verb {
         Describe,

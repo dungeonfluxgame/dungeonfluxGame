@@ -14,7 +14,7 @@ use crate::{
 };
 
 /// A campaign's live session as O1 reports it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LiveSession {
     pub session: SessionId,
     pub phase: SessionPhase,
@@ -22,7 +22,7 @@ pub struct LiveSession {
 
 /// What the table page needs of one campaign for one member: the name, whether they may start or
 /// pause sessions, the session's phase and (in a phase that needs it) whether funding is ready.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableScopeRows {
     /// The session's campaign: the game launcher loads and saves its settings by it.
     pub campaign: CampaignId,
@@ -35,7 +35,7 @@ pub struct TableScopeRows {
 
 /// What O1 said about a campaign's session. An unreadable session is `Unknown`, shown as such and
 /// never as "no session".
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionReading {
     Live(LiveSession),
     None,
@@ -44,13 +44,13 @@ pub enum SessionReading {
     NotChecked,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct DashboardEntry {
     pub row: DashboardRow,
     pub session: SessionReading,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct Dashboard {
     pub campaigns: Vec<DashboardEntry>,
     pub drafts: Vec<DraftRow>,
@@ -63,7 +63,7 @@ impl Dashboard {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct RosterEntry {
     pub member: MemberRow,
     pub display_name: Option<String>,
@@ -71,7 +71,7 @@ pub struct RosterEntry {
 
 /// The tabs of a campaign page that exist. Overview, Sessions and Settings are this service's;
 /// the others link to another owner's screens and appear only when that owner is mounted.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Overview,
     Sessions,
@@ -81,7 +81,7 @@ pub enum Tab {
     Settings,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct Overview {
     pub campaign: CampaignRow,
     pub settings: CampaignSettings,

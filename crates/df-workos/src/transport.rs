@@ -7,7 +7,7 @@ use std::{fmt, future::Future, time::Duration};
 
 use serde_json::Value;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
     Get,
     Post,
@@ -37,13 +37,13 @@ impl fmt::Debug for HttpRequest {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct HttpResponse {
     pub status: u16,
     pub body: Vec<u8>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransportError {
     /// The request was not sent (could not connect): nothing happened at WorkOS.
     NotSent,
@@ -64,7 +64,7 @@ pub const MAXIMUM_RESPONSE_BYTES: usize = 256 * 1024;
 /// Where the transport may connect. The API key travels in every request, so the host is not a
 /// prefix test: production is exactly `https://api.workos.com`, and the only other endpoint is
 /// an explicit loopback `http://127.0.0.1:<port>` for a test server.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkOsEndpoint {
     Production,
     Loopback { port: u16 },

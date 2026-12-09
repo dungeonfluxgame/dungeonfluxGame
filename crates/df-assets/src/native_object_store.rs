@@ -6,20 +6,21 @@
 //! `PrivateMedia` and `Backups` keep every version (as their hosted buckets are versioned); the
 //! other domains keep only the newest, matching `versioning_status`.
 
-use crate::AssetManifest;
-use crate::NativeFileStore;
-use crate::native_file_store::sync_directory;
-use crate::object_store::{
-    ConditionalWrites, Deadline, ListPage, ListedObject, ObjectKey, ObjectPrefix, ObjectStore,
-    ObjectStoreError, ObjectVersion, StorageDomain, StoredObject, VersionListing, VersioningStatus,
-};
-use sha2::{Digest, Sha256};
 use std::collections::hash_map::RandomState;
 use std::fs;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+use sha2::{Digest, Sha256};
+
+use crate::native_file_store::sync_directory;
+use crate::object_store::{
+    ConditionalWrites, Deadline, ListPage, ListedObject, ObjectKey, ObjectPrefix, ObjectStore,
+    ObjectStoreError, ObjectVersion, StorageDomain, StoredObject, VersionListing, VersioningStatus,
+};
+use crate::{AssetManifest, NativeFileStore};
 
 const KEYED_DIRECTORY: &str = "keyed";
 const TEMPORARY_DIRECTORY: &str = "keyed-tmp";

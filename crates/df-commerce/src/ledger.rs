@@ -13,7 +13,7 @@ use crate::finance_ids::{
 };
 
 /// The three books of 5.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Book {
     General,
     Promo,
@@ -31,7 +31,7 @@ impl Book {
 }
 
 /// A dimension an account key may carry.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Dimension {
     Payer,
     Lot,
@@ -44,7 +44,7 @@ pub enum Dimension {
 }
 
 /// The closed chart of accounts (5).
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AccountCode {
     BankOperating,
     ProcessorClearing,
@@ -245,7 +245,7 @@ impl AccountCode {
 }
 
 /// A three-letter currency tag.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CurrencyTag([u8; 3]);
 
 impl CurrencyTag {
@@ -266,7 +266,7 @@ impl CurrencyTag {
 }
 
 /// The dimension values of an account key.
-#[derive(Clone, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct Dimensions {
     pub payer: Option<PayerId>,
     pub lot: Option<LotId>,
@@ -310,7 +310,7 @@ impl Dimensions {
 }
 
 /// One account key: a code, a currency and exactly the dimensions the code names.
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AccountKey {
     pub code: AccountCode,
     pub currency: CurrencyTag,
@@ -318,7 +318,7 @@ pub struct AccountKey {
 }
 
 /// Why an entry or key was refused.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EntryRefusal {
     /// A key's dimensions are not the ones its code names.
     KeyShape(AccountCode),
@@ -405,7 +405,7 @@ impl AccountKey {
 }
 
 /// One signed line of an entry.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Line {
     pub key: AccountKey,
     /// Positive is a debit, negative a credit; never zero.
@@ -433,7 +433,7 @@ impl Line {
 }
 
 /// The kinds of journal entry (17.6); the allowlist lives in `entry_rules`.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum EntryKind {
     TrialGrant,
     GoodwillGrant,
@@ -535,7 +535,7 @@ impl EntryKind {
 }
 
 /// The lock anchor an entry's hash chain belongs to (17.7).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StreamKind {
     Payer,
     Session,
@@ -557,7 +557,7 @@ impl StreamKind {
 }
 
 /// The kind of external reference an entry may carry.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExternalRefKind {
     None,
     ProcessorPayment,
@@ -592,7 +592,7 @@ impl ExternalRefKind {
 
 /// Why an entry was posted: a closed code, never free text, because the reason is sealed into the
 /// journal with the entry (22.1). `finance.entry_reason` holds the same set.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryReason {
     TrialGranted,
     GoodwillGranted,
@@ -710,7 +710,7 @@ impl EntryReason {
 }
 
 /// Who posts an entry.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Actor {
     System,
     Operator {
@@ -721,7 +721,7 @@ pub enum Actor {
 }
 
 /// The ids that tie an entry to the objects it belongs to; all are hash-covered (17.7).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Correlation {
     pub campaign: Option<CampaignKey>,
     pub session: Option<SessionKey>,
@@ -731,7 +731,7 @@ pub struct Correlation {
 }
 
 /// One journal entry before it is posted.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JournalEntry {
     pub entry_id: EntryId,
     pub kind: EntryKind,
@@ -820,7 +820,7 @@ fn put_opt_i64(out: &mut Vec<u8>, value: Option<i64>) {
 }
 
 /// What the database adds to an entry when it posts it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PostingContext {
     pub event_id: EventId,
     pub stream_seq: i64,

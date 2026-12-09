@@ -384,7 +384,10 @@ fn account_navigation_has_a_collapsed_mobile_menu_for_members() {
     }));
     let css = include_str!("../../web/css/base.css");
     assert!(css.contains(".bar-menu {\n  display: none;"));
-    assert!(css.contains(".bar-inner {\n    min-height: 0;\n    padding-top: 14px;\n    padding-bottom: 8px;\n    flex-wrap: nowrap;"));
+    assert!(css.contains(concat!(
+        ".bar-inner {\n    min-height: 0;\n    padding-top: 14px;\n    ",
+        "padding-bottom: 8px;\n    flex-wrap: nowrap;",
+    )));
     assert!(css.contains(".bar-nav-desktop {\n    display: none;"));
 }
 

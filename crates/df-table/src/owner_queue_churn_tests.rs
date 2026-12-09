@@ -1,6 +1,6 @@
 //! A plain model of the owner queue under churn: seats join and leave, inputs of every seat kind
-//! arrive (taps, free text, pauses, answers), and served inputs finish, are abandoned or are reaped,
-//! all at the default settings. The model is written the long way round (per-seat lists, a cursor
+//! arrive (taps, free text, pauses, answers), and served inputs finish, are abandoned or are
+//! reaped, all at the default settings. The model is written the long way round (per-seat lists, a
 //! per ring, a scan for the next seat) so the queue's rings, holds and counts are checked against
 //! something that shares none of their structure.
 
@@ -100,8 +100,8 @@ fn release(model: &mut BTreeMap<u64, ModelSeat>, flight: &Flight) {
 }
 
 /// Catches: a seat left in a ring after it leaves or after its hold is released; a control served
-/// after a line; a free-text line served while another is in INTERPRET; an abandon, reap or leave that
-/// frees the wrong seat count; a leave that keeps the seat's in-progress records.
+/// after a line; a free-text line served while another is in INTERPRET; an abandon, reap or leave
+/// that frees the wrong seat count; a leave that keeps the seat's in-progress records.
 #[test]
 fn with_seats_joining_leaving_and_every_kind_of_input_the_queue_matches_a_plain_model() {
     for seed in 0..SEEDS {

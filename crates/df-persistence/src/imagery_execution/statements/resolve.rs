@@ -9,9 +9,10 @@
 //! not-found and create nothing. Local publications resolve to their staged
 //! checkpoints, never to finance rows.
 
+use tokio_postgres::Transaction;
+
 use df_imagery::execution::{DispatchId, ExecutionError, ExecutionIdentity, ResolvedExecution};
 use df_imagery::{ImageJobId, ImageOwner};
-use tokio_postgres::Transaction;
 
 use super::common::{
     check_owner, invalid, map_db, parse_checkpoint, read_dispatch_view, require_read_committed,
@@ -27,8 +28,10 @@ async fn resolve_stage(
 ) -> Result<ResolvedExecution, ExecutionError> {
     let cursor = tx
         .query_opt(
-            "SELECT current_dispatch, refetch_dispatch FROM imagery.image_stage_cursor \
-             WHERE job_id = $1 AND stage_id = $2",
+            concat!(
+                "SELECT current_dispatch, refetch_dispatch FROM ",
+                "imagery.image_stage_cursor WHERE job_id = $1 AND stage_id = $2",
+            ),
             &[&job.as_bytes().as_slice(), &stage.as_bytes().as_slice()],
         )
         .await
@@ -54,9 +57,12 @@ async fn resolve_stage(
         Some(view) if view.local_accounting => {
             let checkpoint = tx
                 .query_opt(
-                    "SELECT storage_key, object_version, byte_len, sha256, recipe_digest, \
-                     mime, width_px, height_px, alpha, usage_revision, book_call_id \
-                     FROM imagery.image_dispatch_checkpoint WHERE dispatch_id = $1",
+                    concat!(
+                        "SELECT storage_key, object_version, byte_len, sha256, ",
+                        "recipe_digest, mime, width_px, height_px, alpha, usage_revision, ",
+                        "book_call_id FROM imagery.image_dispatch_checkpoint WHERE ",
+                        "dispatch_id = $1",
+                    ),
                     &[&view.dispatch.as_bytes().as_slice()],
                 )
                 .await
@@ -88,13 +94,14 @@ pub(crate) async fn resolve_execution_in(
     require_read_committed(tx).await?;
     let row = tx
         .query_opt(
-            "SELECT j.job_id, j.owner_scope, j.planned_output_stage FROM imagery.image_job j \
-         WHERE j.job_id = COALESCE( \
-             (SELECT a.job_id FROM imagery.image_publication_allocation a \
-              WHERE a.publication_attempt = $2 AND a.asset_id = $1), \
-             (SELECT p.job_id FROM imagery.image_job p \
-              WHERE p.planned_publication_asset = $1 AND p.planned_publication_attempt = $2)) \
-         FOR UPDATE",
+            concat!(
+                "SELECT j.job_id, j.owner_scope, j.planned_output_stage FROM ",
+                "imagery.image_job j WHERE j.job_id = COALESCE( (SELECT a.job_id ",
+                "FROM imagery.image_publication_allocation a WHERE ",
+                "a.publication_attempt = $2 AND a.asset_id = $1), (SELECT p.job_id ",
+                "FROM imagery.image_job p WHERE p.planned_publication_asset = $1 ",
+                "AND p.planned_publication_attempt = $2)) FOR UPDATE",
+            ),
             &[&identity.asset.as_slice(), &identity.attempt.as_slice()],
         )
         .await
@@ -106,8 +113,10 @@ pub(crate) async fn resolve_execution_in(
     // Publication may have committed while this read waited for the job lock.
     let allocation = tx
         .query_opt(
-            "SELECT stage_id FROM imagery.image_publication_allocation \
-         WHERE job_id = $1 AND publication_attempt = $2 AND asset_id = $3",
+            concat!(
+                "SELECT stage_id FROM imagery.image_publication_allocation WHERE ",
+                "job_id = $1 AND publication_attempt = $2 AND asset_id = $3",
+            ),
             &[
                 &job.as_bytes().as_slice(),
                 &identity.attempt.as_slice(),

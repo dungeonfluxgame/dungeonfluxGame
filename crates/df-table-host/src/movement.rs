@@ -1,6 +1,7 @@
 //! Scene transitions from player movement: "we walk to the town square", "we enter the hidden
 //! door" and "we run down the hallway" become one typed path, [`types::MoveIntent`] to
-//! [`types::SceneDesign`] to [`types::PlateBrief`] to a new plate (`planning/scene-transitions.md`).
+//! [`types::SceneDesign`] to [`types::PlateBrief`] to a new plate
+//! (`planning/scene-transitions.md`).
 //!
 //! Reading order: `types` (the frozen shared contract), `interpret` (a line to a move),
 //! `design` (a move to a scene design), `brief` (a design to the image prompt and character

@@ -10,11 +10,12 @@
 use std::fmt;
 use std::num::NonZeroU128;
 
+use serde::{Deserialize, Serialize};
+
 use df_table::envelope::ProposalOrigin;
 use df_table::identity::{OperationId, SeatId};
 use df_table::inspect::InspectAudience;
 use df_table::ports::Audience;
-use serde::{Deserialize, Serialize};
 
 use crate::observe::EventLevel;
 
@@ -598,7 +599,7 @@ pub enum ClassFilter {
 
 /// What `history` is asked for: the newest events the host kept, optionally of one area or class.
 /// `limit` left out is `DEFAULT_HISTORY_RECORDS`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HistoryRequest {
     #[serde(default)]

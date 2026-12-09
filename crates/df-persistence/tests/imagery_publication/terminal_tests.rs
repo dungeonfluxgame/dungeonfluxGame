@@ -1,10 +1,12 @@
 //! Guarded output closure proves quota release separately from actual retained supplier liability.
-use super::*;
+
 use df_imagery::execution::*;
 use df_imagery::publication::{NoDeliveryCause, NoDeliveryRequest, NoDeliveryStage};
 use df_imagery::runtime::{
     ImageDispatchAdmission, ImagePublisher, qualify_no_delivery, qualify_required_preflight,
 };
+
+use super::*;
 
 #[tokio::test]
 async fn native_supplier_failure_requires_exact_no_output_seal_and_unknown_never_closes() {
@@ -175,8 +177,34 @@ async fn local_unknown_transport_uses_actual_raw_revision_without_inventing_comp
     let mut client = connect(&scratch.config).await;
     let fixture = Fixture::create(&client, false, true).await;
     let command = fixture.command();
-    client.batch_execute("DELETE FROM imagery.image_dispatch_checkpoint; UPDATE imagery.image_dispatch_attempt SET dispatch_state='unknown',usage_revision=0").await.unwrap();
-    client.execute("INSERT INTO imagery.image_dispatch_usage(dispatch_id,owner_scope,job_id,stage_id,revision,provider,model,cause,detail,maxima,evidence,units,usable,observed_at_ms) VALUES($1,$2,$3,$4,1,'fixture','fixture','image','generation','[{\"category\":\"output\",\"quantity\":1}]','unknown','[]',false,$5)",&[&command.dispatch.as_bytes().as_slice(),&owner_scope_bytes(&fixture.owner),&command.job.as_bytes().as_slice(),&command.stage.as_bytes().as_slice(),&(NOW+1)]).await.unwrap();
+    client
+        .batch_execute(concat!(
+            "DELETE FROM imagery.image_dispatch_checkpoint; UPDATE ",
+            "imagery.image_dispatch_attempt SET dispatch_state='unknown',",
+            "usage_revision=0",
+        ))
+        .await
+        .unwrap();
+    client
+        .execute(
+            concat!(
+                "INSERT INTO imagery.image_dispatch_usage(dispatch_id,owner_scope,",
+                "job_id,stage_id,revision,provider,model,cause,detail,maxima,",
+                "evidence,units,usable,observed_at_ms) VALUES($1,$2,$3,$4,1,",
+                "'fixture','fixture','image','generation',",
+                "'[{\"category\":\"output\",\"quantity\":1}]','unknown','[]',false,",
+                "$5)",
+            ),
+            &[
+                &command.dispatch.as_bytes().as_slice(),
+                &owner_scope_bytes(&fixture.owner),
+                &command.job.as_bytes().as_slice(),
+                &command.stage.as_bytes().as_slice(),
+                &(NOW + 1),
+            ],
+        )
+        .await
+        .unwrap();
     let tx = client.transaction().await.unwrap();
     tx.batch_execute("SET LOCAL ROLE df_imagery_output")
         .await
@@ -207,7 +235,20 @@ async fn local_unknown_transport_uses_actual_raw_revision_without_inventing_comp
         .get::<_, bool>(0)
     );
     tx.commit().await.unwrap();
-    assert_eq!(client.query_one("SELECT dispatch_state,usage_revision,settlement FROM imagery.image_dispatch_attempt",&[]).await.unwrap().get::<_,String>(0),"unknown");
+    assert_eq!(
+        client
+            .query_one(
+                concat!(
+                    "SELECT dispatch_state,usage_revision,settlement FROM ",
+                    "imagery.image_dispatch_attempt",
+                ),
+                &[]
+            )
+            .await
+            .unwrap()
+            .get::<_, String>(0),
+        "unknown"
+    );
     assert_eq!(
         client
             .query_one(
@@ -227,7 +268,26 @@ async fn local_unknown_transport_uses_actual_raw_revision_without_inventing_comp
             .get::<_, String>(0),
         "unknown_outstanding"
     );
-    client.execute("INSERT INTO imagery.image_dispatch_usage(dispatch_id,owner_scope,job_id,stage_id,revision,provider,model,cause,detail,maxima,evidence,units,usable,observed_at_ms) VALUES($1,$2,$3,$4,2,'fixture','fixture','image','generation','[{\"category\":\"output\",\"quantity\":1}]','reported','[{\"category\":\"output\",\"quantity\":1}]',false,$5)",&[&command.dispatch.as_bytes().as_slice(),&owner_scope_bytes(&fixture.owner),&command.job.as_bytes().as_slice(),&command.stage.as_bytes().as_slice(),&(NOW+2)]).await.unwrap();
+    client
+        .execute(
+            concat!(
+                "INSERT INTO imagery.image_dispatch_usage(dispatch_id,owner_scope,",
+                "job_id,stage_id,revision,provider,model,cause,detail,maxima,",
+                "evidence,units,usable,observed_at_ms) VALUES($1,$2,$3,$4,2,",
+                "'fixture','fixture','image','generation',",
+                "'[{\"category\":\"output\",\"quantity\":1}]','reported',",
+                "'[{\"category\":\"output\",\"quantity\":1}]',false,$5)",
+            ),
+            &[
+                &command.dispatch.as_bytes().as_slice(),
+                &owner_scope_bytes(&fixture.owner),
+                &command.job.as_bytes().as_slice(),
+                &command.stage.as_bytes().as_slice(),
+                &(NOW + 2),
+            ],
+        )
+        .await
+        .unwrap();
     let tx = client.transaction().await.unwrap();
     tx.batch_execute("SET LOCAL ROLE df_imagery_output")
         .await
@@ -372,7 +432,20 @@ async fn rejected_or_required_unjudged_seals_once_releases_quota_and_preserves_l
             "unknown_outstanding"
         );
         if matches!(outcome, selection_fixture::Inspection::Unjudged) {
-            assert_eq!(client.query_one("SELECT settlement FROM imagery.image_dispatch_attempt WHERE dispatch_id=$1", &[&case.reference.scope.dispatch.as_bytes().as_slice()]).await.unwrap().get::<_,String>(0),"unknown_outstanding");
+            assert_eq!(
+                client
+                    .query_one(
+                        concat!(
+                            "SELECT settlement FROM imagery.image_dispatch_attempt WHERE ",
+                            "dispatch_id=$1",
+                        ),
+                        &[&case.reference.scope.dispatch.as_bytes().as_slice()]
+                    )
+                    .await
+                    .unwrap()
+                    .get::<_, String>(0),
+                "unknown_outstanding"
+            );
         }
         assert!(
             publisher
@@ -530,7 +603,19 @@ async fn required_preflight_has_no_supplier_dispatch_and_closes_actual_execution
     .await;
     let (context, selected) = selection_fixture::prepare_candidate(&mut client, &fixture).await;
     let pending = terminal_fixture::claim_inspection(&mut client, &context, &selected).await;
-    assert!(!client.query_one("SELECT has_table_privilege('df_imagery_output','imagery.image_finance_admission_binding','SELECT')",&[]).await.unwrap().get::<_,bool>(0));
+    assert!(
+        !client
+            .query_one(
+                concat!(
+                    "SELECT has_table_privilege('df_imagery_output',",
+                    "'imagery.image_finance_admission_binding','SELECT')",
+                ),
+                &[]
+            )
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+    );
     let tx = client.transaction().await.unwrap();
     tx.batch_execute("SET LOCAL ROLE df_imagery_output")
         .await
@@ -621,7 +706,20 @@ async fn required_preflight_has_no_supplier_dispatch_and_closes_actual_execution
             .get::<_, i64>(0),
         0
     );
-    assert_eq!(client.query_one("SELECT in_flight FROM imagery.image_execution_capacity WHERE capacity_scope='test'",&[]).await.unwrap().get::<_,i64>(0),0);
+    assert_eq!(
+        client
+            .query_one(
+                concat!(
+                    "SELECT in_flight FROM imagery.image_execution_capacity WHERE ",
+                    "capacity_scope='test'",
+                ),
+                &[]
+            )
+            .await
+            .unwrap()
+            .get::<_, i64>(0),
+        0
+    );
     assert_eq!(
         client
             .query_one("SELECT state FROM media.asset", &[])
@@ -704,9 +802,10 @@ async fn best_effort_local_checkpoint_publishes_explicit_unjudged_without_a_fake
         .await
         .unwrap()
         .unwrap();
-    assert!(
-        matches!(published.evidence,PublishedInspectionEvidence::Local(actual) if actual==checkpoint)
-    );
+    assert!(matches!(
+        published.evidence,
+        PublishedInspectionEvidence::Local(actual) if actual == checkpoint
+    ));
     tx.commit().await.unwrap();
     assert_eq!(
         client

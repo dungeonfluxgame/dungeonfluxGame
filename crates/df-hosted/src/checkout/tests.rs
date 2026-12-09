@@ -17,13 +17,14 @@ use axum::{
     http::{HeaderMap, Request, StatusCode},
     routing::post,
 };
+use futures::FutureExt;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
 use df_persistence::{
     account_closure::TimeoutPolicy, account_store::PostgresAccountStore,
     postgres_tls::PostgresTransport,
 };
-use futures::FutureExt;
-use serde_json::{Value, json};
-use tower::ServiceExt;
 
 use super::*;
 
@@ -314,7 +315,11 @@ async fn create_session(
         Reply::Large => return "x".repeat(65_537).into_response(),
         _ => {}
     }
-    let mut value = json!({"id":format!("cs_test_{operation}"),"url":format!("https://checkout.stripe.com/c/pay/{operation}"),"livemode":false});
+    let mut value = json!({
+        "id": format!("cs_test_{operation}"),
+        "url": format!("https://checkout.stripe.com/c/pay/{operation}"),
+        "livemode": false
+    });
     if matches!(requests.reply, Reply::ForeignUrl) {
         value["url"] = json!("https://example.test/checkout");
     }
@@ -383,10 +388,18 @@ impl Fixture {
         let mut connection = self.connection().await;
         crate::database::migrate(&mut connection).await.unwrap();
         crate::database::migrate(&mut connection).await.unwrap();
-        connection.client.execute(
-            "INSERT INTO accounts.account(account_id,email_normalized,email_display,email_verified_at_ms,status,credential_generation,created_at_ms) \
-             VALUES($1,'stripelock@example.test','stripelock@example.test',1,'active',1,1) ON CONFLICT DO NOTHING", &[&&account().as_bytes()[..]],
-        ).await.unwrap();
+        connection
+            .client
+            .execute(
+                "INSERT INTO accounts.account(\
+                 account_id,email_normalized,email_display,email_verified_at_ms,status,\
+                 credential_generation,created_at_ms\
+                 ) VALUES($1,'stripelock@example.test','stripelock@example.test',1,'active',1,1) \
+                 ON CONFLICT DO NOTHING",
+                &[&&account().as_bytes()[..]],
+            )
+            .await
+            .unwrap();
         let finance = Finance::new(connection, accounts).unwrap();
         Checkout::configured(
             Profile::Demo,
@@ -402,9 +415,15 @@ impl Fixture {
 
     async fn balance(&self) -> (i64, i64) {
         let connection = self.connection().await;
-        let row = connection.client.query_one(
-            "SELECT count(*),coalesce(sum(original_micro_dollars),0)::bigint FROM finance.funding_lot WHERE processor='stripe_test'", &[],
-        ).await.unwrap();
+        let row = connection
+            .client
+            .query_one(
+                "SELECT count(*),coalesce(sum(original_micro_dollars),0)::bigint \
+                 FROM finance.funding_lot WHERE processor='stripe_test'",
+                &[],
+            )
+            .await
+            .unwrap();
         (row.get(0), row.get(1))
     }
 
@@ -508,8 +527,14 @@ async fn live_receipt(fixture: &Fixture, tag: u8) {
         .await
         .client
         .execute(
-            "INSERT INTO hosted.stripe_checkout(operation_id,account_id,request_id,amount_cents,currency,is_test_mode)              VALUES($1,$2,$3,2000,'usd',false)",
-            &[&&[tag; 16][..], &&account().as_bytes()[..], &&[tag.wrapping_add(100); 16][..]],
+            "INSERT INTO hosted.stripe_checkout(\
+             operation_id,account_id,request_id,amount_cents,currency,is_test_mode\
+             ) VALUES($1,$2,$3,2000,'usd',false)",
+            &[
+                &&[tag; 16][..],
+                &&account().as_bytes()[..],
+                &&[tag.wrapping_add(100); 16][..],
+            ],
         )
         .await
         .unwrap();
@@ -541,7 +566,7 @@ const NOT_HOSTED_FILES: [&str; 8] = [
     "df-persistence/migrations/0034_support_triage.sql",
 ];
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ledger {
     Hosted,
     Media,
@@ -1480,14 +1505,53 @@ async fn concurrent_deliveries_and_an_event_rebound_to_another_operation_cannot_
 async fn uncertain_creation_older_than_the_processor_idempotency_window_is_never_redispatched() {
     with_fixture(async |fixture, fake| {
         let checkout = fixture.checkout(fake).await;
-        let created = checkout.create(account(),2000,OperationId::from_bytes(&[18;16]).unwrap(), None).await.unwrap();
+        let created = checkout
+            .create(
+                account(),
+                2000,
+                OperationId::from_bytes(&[18; 16]).unwrap(),
+                None,
+            )
+            .await
+            .unwrap();
         let connection = fixture.connection().await;
-        connection.client.execute("UPDATE hosted.stripe_checkout SET stripe_session_id=NULL,redirect_url=NULL,created_at=clock_timestamp()-interval '24 hours'",&[]).await.unwrap();
-        assert!(matches!(checkout.create(account(),2000,OperationId::from_bytes(&[18;16]).unwrap(), None).await,Err(PortError::Refused(df_account_app::wire::Refusal::CheckoutEnded))));
-        assert_eq!(fake.requests.rows.lock().await.len(),1);
+        connection
+            .client
+            .execute(
+                "UPDATE hosted.stripe_checkout SET stripe_session_id=NULL,redirect_url=NULL,\
+                 created_at=clock_timestamp()-interval '24 hours'",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            checkout
+                .create(
+                    account(),
+                    2000,
+                    OperationId::from_bytes(&[18; 16]).unwrap(),
+                    None
+                )
+                .await,
+            Err(PortError::Refused(
+                df_account_app::wire::Refusal::CheckoutEnded
+            ))
+        ));
+        assert_eq!(fake.requests.rows.lock().await.len(), 1);
         // The customer never got a page, so the attempt ended rather than staying unknown.
-        assert_eq!(checkout.status(account(),CheckoutId::from_hex(&created.checkout_id).unwrap()).await.unwrap().status,CheckoutStatus::Expired);
-    }).await;
+        assert_eq!(
+            checkout
+                .status(
+                    account(),
+                    CheckoutId::from_hex(&created.checkout_id).unwrap()
+                )
+                .await
+                .unwrap()
+                .status,
+            CheckoutStatus::Expired
+        );
+    })
+    .await;
 }
 
 /// Publishes a proposed-pilot price version that is in effect now (it supersedes the approved one).
@@ -1943,7 +2007,8 @@ async fn seeded_accounts_are_granted_barred_or_repaired_by_their_recorded_state(
 async fn assert_address_nowhere(client: &tokio_postgres::Client, schemas: &[&str], needle: &str) {
     let columns = client
         .query(
-            "SELECT table_schema, table_name, column_name, data_type FROM information_schema.columns c \
+            "SELECT table_schema, table_name, column_name, data_type \
+             FROM information_schema.columns c \
              WHERE table_schema = ANY($1) AND data_type IN ('text', 'character varying', \
              'jsonb', 'json', 'bytea') AND EXISTS (SELECT 1 FROM information_schema.tables t \
              WHERE t.table_schema = c.table_schema AND t.table_name = c.table_name \
@@ -2587,8 +2652,7 @@ fn settlement_claims_never_take_or_release_creation_slots() {
 }
 
 #[tokio::test]
-async fn a_production_ledger_refuses_test_postings_at_spend_time_and_a_test_receipt_alone_blocks_startup()
- {
+async fn production_ledger_refuses_test_postings_and_test_receipt_blocks_startup() {
     with_fixture(async |fixture, fake| {
         let checkout = fixture.checkout(fake).await;
         let mut connection = fixture.connection().await;
@@ -2705,7 +2769,8 @@ async fn lot(fixture: &Fixture) -> (i64, String) {
         .await
         .client
         .query_one(
-            "SELECT coalesce(sum(charged_back_micro_dollars + refunded_micro_dollars),0)::bigint, min(state) \
+            "SELECT coalesce(sum(charged_back_micro_dollars + refunded_micro_dollars),0)::bigint,\
+             min(state) \
              FROM finance.funding_lot WHERE processor='stripe_test'",
             &[],
         )
@@ -2960,7 +3025,12 @@ async fn a_dispute_close_delivered_before_its_open_is_applied_and_the_late_open_
     with_fixture(async |fixture, fake| {
         let (checkout, created, app) = settled(fixture, fake, 36, "pi_close_first").await;
         let dispute = |status: &str| {
-            json!({"id": "dp_cf", "payment_intent": "pi_close_first", "amount": 2000, "status": status})
+            json!({
+                "id": "dp_cf",
+                "payment_intent": "pi_close_first",
+                "amount": 2000,
+                "status": status
+            })
         };
         // A loss delivered first writes the purchase off and holds nothing back.
         assert_eq!(
@@ -2972,7 +3042,13 @@ async fn a_dispute_close_delivered_before_its_open_is_applied_and_the_late_open_
         // The open that arrives late finds the dispute settled and changes nothing, even twice.
         for _ in 0..2 {
             assert_eq!(
-                send(&app, "charge.dispute.created", "evt_cf2", dispute("needs_response")).await,
+                send(
+                    &app,
+                    "charge.dispute.created",
+                    "evt_cf2",
+                    dispute("needs_response")
+                )
+                .await,
                 StatusCode::OK
             );
         }
@@ -2982,14 +3058,25 @@ async fn a_dispute_close_delivered_before_its_open_is_applied_and_the_late_open_
         // A win delivered first leaves the credit spendable and a late open never holds it.
         let (checkout, created, app) = settled(fixture, fake, 37, "pi_win_first").await;
         let won = |status: &str| {
-            json!({"id": "dp_wf", "payment_intent": "pi_win_first", "amount": 2000, "status": status})
+            json!({
+                "id": "dp_wf",
+                "payment_intent": "pi_win_first",
+                "amount": 2000,
+                "status": status
+            })
         };
         assert_eq!(
             send(&app, "charge.dispute.closed", "evt_wf1", won("won")).await,
             StatusCode::OK
         );
         assert_eq!(
-            send(&app, "charge.dispute.created", "evt_wf2", won("needs_response")).await,
+            send(
+                &app,
+                "charge.dispute.created",
+                "evt_wf2",
+                won("needs_response")
+            )
+            .await,
             StatusCode::OK
         );
         assert_eq!(status_of(&checkout, &created).await, CheckoutStatus::Paid);
@@ -3006,18 +3093,36 @@ async fn a_replayed_open_after_a_win_and_a_warning_closure_never_hold_the_credit
         };
         for (id, closed) in [("dp_r1", "won"), ("dp_r2", "warning_closed")] {
             assert_eq!(
-                send(&app, "charge.dispute.created", &format!("evt_{id}o"), dispute(id, "needs_response")).await,
+                send(
+                    &app,
+                    "charge.dispute.created",
+                    &format!("evt_{id}o"),
+                    dispute(id, "needs_response"),
+                )
+                .await,
                 StatusCode::OK
             );
             assert_eq!(status_of(&checkout, &created).await, CheckoutStatus::OnHold);
             assert_eq!(
-                send(&app, "charge.dispute.closed", &format!("evt_{id}c"), dispute(id, closed)).await,
+                send(
+                    &app,
+                    "charge.dispute.closed",
+                    &format!("evt_{id}c"),
+                    dispute(id, closed),
+                )
+                .await,
                 StatusCode::OK
             );
             assert_eq!(status_of(&checkout, &created).await, CheckoutStatus::Paid);
             // The open delivered again after the close does not hold the credit again.
             assert_eq!(
-                send(&app, "charge.dispute.created", &format!("evt_{id}o"), dispute(id, "needs_response")).await,
+                send(
+                    &app,
+                    "charge.dispute.created",
+                    &format!("evt_{id}o"),
+                    dispute(id, "needs_response"),
+                )
+                .await,
                 StatusCode::OK
             );
             assert_eq!(status_of(&checkout, &created).await, CheckoutStatus::Paid);
@@ -3069,7 +3174,8 @@ async fn a_purchase_credited_before_receipts_carried_the_intent_is_linked_by_str
         );
         let refund = json!({"id": "ch_old", "payment_intent": "pi_old", "amount": 2000,
                             "amount_refunded": 2000, "refunded": true});
-        // Stripe does not know the intent: another business's charge, acknowledged and kept nowhere.
+        // Stripe does not know the intent: another business's charge, acknowledged and kept
+        // nowhere.
         assert_eq!(
             send(&app, "charge.refunded", "evt_old1", refund.clone()).await,
             StatusCode::OK
@@ -3125,7 +3231,8 @@ async fn refunds_and_dispute_events_racing_across_instances_settle_to_one_total(
             (first, second, third),
             (StatusCode::OK, StatusCode::OK, StatusCode::OK)
         );
-        // Whatever the order, the 20.00 is taken exactly once and the receipt agrees with the ledger.
+        // Whatever the order, the 20.00 is taken exactly once and the receipt agrees with the
+        // ledger.
         assert_eq!(lot(fixture).await.0, 20_000_000);
         assert_eq!(status_of(&checkout, &created).await, CheckoutStatus::Failed);
     })
@@ -3179,7 +3286,8 @@ async fn two_instances_that_both_reach_stripe_return_the_one_stored_checkout() {
         // The second instance reaches Stripe too (its claims are its own) and stores the session.
         fake.control().is_blocked.store(false, Ordering::SeqCst);
         let stored = second.create(account(), 2000, request, None).await.unwrap();
-        // The first instance then gets the same session back and finds the receipt already holds it.
+        // The first instance then gets the same session back and finds the receipt already
+        // holds it.
         fake.control().release.add_permits(1);
         assert_eq!(waiting.await.unwrap().unwrap(), stored);
         assert_eq!(fake.requests.rows.lock().await.len(), 2);
@@ -3199,7 +3307,12 @@ async fn a_production_ledger_refuses_test_receipts_and_postings_in_the_database_
         // refused by the receipt table itself, so no test receipt can block the next start.
         assert!(
             checkout
-                .create(account(), 2000, OperationId::from_bytes(&[44; 16]).unwrap(), None)
+                .create(
+                    account(),
+                    2000,
+                    OperationId::from_bytes(&[44; 16]).unwrap(),
+                    None
+                )
                 .await
                 .is_err()
         );
@@ -3218,7 +3331,8 @@ async fn a_production_ledger_refuses_test_receipts_and_postings_in_the_database_
         let armed: i64 = connection
             .client
             .query_one(
-                "SELECT count(*) FROM pg_trigger WHERE tgname = 'refuse_test_money' AND tgenabled = 'O'",
+                "SELECT count(*) FROM pg_trigger \
+                 WHERE tgname = 'refuse_test_money' AND tgenabled = 'O'",
                 &[],
             )
             .await
@@ -3228,7 +3342,13 @@ async fn a_production_ledger_refuses_test_receipts_and_postings_in_the_database_
         assert!(matches!(
             checkout
                 .finance
-                .stripe_purchase(account(), 2000, &"02".repeat(16), true, &crate::finance::Facts::default())
+                .stripe_purchase(
+                    account(),
+                    2000,
+                    &"02".repeat(16),
+                    true,
+                    &crate::finance::Facts::default(),
+                )
                 .await,
             Err(PortError::Forbidden)
         ));
@@ -3236,7 +3356,7 @@ async fn a_production_ledger_refuses_test_receipts_and_postings_in_the_database_
     .await;
 }
 
-// ---- the fact set decides: order-free settlement, posted and restricted atomically ----
+// The fact set decides: order-free settlement, posted and restricted atomically.
 
 fn permutations(items: &[usize]) -> Vec<Vec<usize>> {
     if items.len() <= 1 {
@@ -3427,7 +3547,8 @@ async fn a_purchase_with_known_restrictions_commits_with_them_in_one_transaction
             .await
             .client
             .query_one(
-                "SELECT count(DISTINCT txid), count(*) FROM finance.event_marker                  WHERE event_kind IN ('purchase_applied','dispute_opened','dispute_closed')",
+                "SELECT count(DISTINCT txid), count(*) FROM finance.event_marker \
+                 WHERE event_kind IN ('purchase_applied','dispute_opened','dispute_closed')",
                 &[],
             )
             .await
@@ -3438,7 +3559,7 @@ async fn a_purchase_with_known_restrictions_commits_with_them_in_one_transaction
     .await;
 }
 
-// ---- upgrading a database that already holds holds, refunds and queued reversals ----
+// Upgrading a database that already holds holds, refunds and queued reversals.
 
 #[tokio::test]
 async fn an_upgrade_keeps_queued_reversals_and_turns_ledger_holds_into_facts() {
@@ -3464,15 +3585,29 @@ async fn an_upgrade_keeps_queued_reversals_and_turns_ledger_holds_into_facts() {
         crate::database::apply(&mut connection, &before)
             .await
             .unwrap();
-        connection.client.execute(
-            "INSERT INTO accounts.account(account_id,email_normalized,email_display,email_verified_at_ms,status,credential_generation,created_at_ms) \
-             VALUES($1,'stripelock@example.test','stripelock@example.test',1,'active',1,1) ON CONFLICT DO NOTHING", &[&&account().as_bytes()[..]],
-        ).await.unwrap();
+        connection
+            .client
+            .execute(
+                "INSERT INTO accounts.account(\
+                 account_id,email_normalized,email_display,email_verified_at_ms,status,\
+                 credential_generation,created_at_ms\
+                 ) VALUES($1,'stripelock@example.test','stripelock@example.test',1,'active',1,1) \
+                 ON CONFLICT DO NOTHING",
+                &[&&account().as_bytes()[..]],
+            )
+            .await
+            .unwrap();
         let finance = Finance::new(fixture.connection().await, accounts).unwrap();
         let held = [0x11_u8; 16];
         let held_ref = df_commerce::finance_ids::hex(&held);
         finance
-            .stripe_purchase(account(), 2000, &held_ref, true, &crate::finance::Facts::default())
+            .stripe_purchase(
+                account(),
+                2000,
+                &held_ref,
+                true,
+                &crate::finance::Facts::default(),
+            )
             .await
             .unwrap();
         // The earlier build opened the hold under the processor's own dispute id and flagged the
@@ -3484,22 +3619,49 @@ async fn an_upgrade_keeps_queued_reversals_and_turns_ledger_holds_into_facts() {
             (held, [0xa1_u8; 16], "pi_old", true),
             ([0x22_u8; 16], [0xa2_u8; 16], "pi_wait", false),
         ] {
-            connection.client.execute(
-                "INSERT INTO hosted.stripe_checkout(operation_id,account_id,request_id,amount_cents,currency,is_test_mode,stripe_session_id,redirect_url,paid,on_hold,payment_intent) \
-                 VALUES($1,$2,$3,2000,'usd',true,$4,'https://checkout.stripe.test/x',$5,$5,$6)",
-                &[&&operation[..], &&account().as_bytes()[..], &&request[..], &format!("cs_{intent}"), &paid, &intent],
-            ).await.unwrap();
+            connection
+                .client
+                .execute(
+                    "INSERT INTO hosted.stripe_checkout(\
+                 operation_id,account_id,request_id,amount_cents,currency,is_test_mode,\
+                 stripe_session_id,redirect_url,paid,on_hold,payment_intent\
+                 ) VALUES($1,$2,$3,2000,'usd',true,$4,'https://checkout.stripe.test/x',$5,$5,$6)",
+                    &[
+                        &&operation[..],
+                        &&account().as_bytes()[..],
+                        &&request[..],
+                        &format!("cs_{intent}"),
+                        &paid,
+                        &intent,
+                    ],
+                )
+                .await
+                .unwrap();
         }
         // A refund Stripe delivered before its purchase was linked, still waiting.
-        connection.client.execute(
-            "INSERT INTO hosted.stripe_reversal(event_id,payment_intent,kind,object) VALUES('evt_w','pi_wait','refunded',$1)",
-            &[&json!({"id":"ch_w","payment_intent":"pi_wait","amount":2000,"amount_refunded":500}).to_string()],
-        ).await.unwrap();
+        connection
+            .client
+            .execute(
+                "INSERT INTO hosted.stripe_reversal(event_id,payment_intent,kind,object) \
+             VALUES('evt_w','pi_wait','refunded',$1)",
+                &[&json!({
+                    "id": "ch_w",
+                    "payment_intent": "pi_wait",
+                    "amount": 2000,
+                    "amount_refunded": 500
+                })
+                .to_string()],
+            )
+            .await
+            .unwrap();
         crate::database::migrate(&mut connection).await.unwrap();
         // The waiting reversal is still there to be applied, not dropped.
         let waiting: i64 = connection
             .client
-            .query_one("SELECT count(*) FROM hosted.stripe_reversal WHERE NOT applied", &[])
+            .query_one(
+                "SELECT count(*) FROM hosted.stripe_reversal WHERE NOT applied",
+                &[],
+            )
             .await
             .unwrap()
             .get(0);
@@ -3508,13 +3670,18 @@ async fn an_upgrade_keeps_queued_reversals_and_turns_ledger_holds_into_facts() {
         let fact = connection
             .client
             .query_one(
-                "SELECT amount_cents, state FROM hosted.checkout_dispute WHERE dispute_id='dp_old' AND operation_id=$1",
+                "SELECT amount_cents, state FROM hosted.checkout_dispute \
+                 WHERE dispute_id='dp_old' AND operation_id=$1",
                 &[&&held[..]],
             )
             .await
             .unwrap();
-        assert_eq!((fact.get::<_, i64>(0), fact.get::<_, String>(1)), (2000, "open".to_owned()));
-        // Settling that fact set leaves the one existing hold alone, and the dispute's end releases it.
+        assert_eq!(
+            (fact.get::<_, i64>(0), fact.get::<_, String>(1)),
+            (2000, "open".to_owned())
+        );
+        // Settling that fact set leaves the one existing hold alone, and the dispute's end
+        // releases it.
         let keys = ["stripe_test", "stripe"];
         let mut facts = crate::finance::Facts {
             disputes: vec![crate::finance::DisputeFact {
@@ -3524,8 +3691,14 @@ async fn an_upgrade_keeps_queued_reversals_and_turns_ledger_holds_into_facts() {
             }],
             refunds: Vec::new(),
         };
-        finance.settle_purchase(&keys, &held_ref, &facts).await.unwrap();
-        assert_eq!(lot_of_payment(fixture, &held_ref).await, (0, "frozen".to_owned()));
+        finance
+            .settle_purchase(&keys, &held_ref, &facts)
+            .await
+            .unwrap();
+        assert_eq!(
+            lot_of_payment(fixture, &held_ref).await,
+            (0, "frozen".to_owned())
+        );
         let disputes: i64 = connection
             .client
             .query_one("SELECT count(*) FROM finance.dispute", &[])
@@ -3534,8 +3707,14 @@ async fn an_upgrade_keeps_queued_reversals_and_turns_ledger_holds_into_facts() {
             .get(0);
         assert_eq!(disputes, 1);
         facts.disputes[0].stage = crate::finance::DisputeStage::Released;
-        finance.settle_purchase(&keys, &held_ref, &facts).await.unwrap();
-        assert_eq!(lot_of_payment(fixture, &held_ref).await, (0, "active".to_owned()));
+        finance
+            .settle_purchase(&keys, &held_ref, &facts)
+            .await
+            .unwrap();
+        assert_eq!(
+            lot_of_payment(fixture, &held_ref).await,
+            (0, "active".to_owned())
+        );
     })
     .await;
 }
@@ -3545,14 +3724,32 @@ async fn a_reversal_that_waited_in_the_old_queue_is_applied_when_its_purchase_la
     with_fixture(async |fixture, fake| {
         let checkout = fixture.checkout(fake).await;
         let created = checkout
-            .create(account(), 2000, OperationId::from_bytes(&[61; 16]).unwrap(), None)
+            .create(
+                account(),
+                2000,
+                OperationId::from_bytes(&[61; 16]).unwrap(),
+                None,
+            )
             .await
             .unwrap();
         linked(fake, "pi_queue", &created);
-        fixture.connection().await.client.execute(
-            "INSERT INTO hosted.stripe_reversal(event_id,payment_intent,kind,object) VALUES('evt_q','pi_queue','refunded',$1)",
-            &[&json!({"id":"ch_q","payment_intent":"pi_queue","amount":2000,"amount_refunded":500}).to_string()],
-        ).await.unwrap();
+        fixture
+            .connection()
+            .await
+            .client
+            .execute(
+                "INSERT INTO hosted.stripe_reversal(event_id,payment_intent,kind,object) \
+             VALUES('evt_q','pi_queue','refunded',$1)",
+                &[&json!({
+                    "id": "ch_q",
+                    "payment_intent": "pi_queue",
+                    "amount": 2000,
+                    "amount_refunded": 500
+                })
+                .to_string()],
+            )
+            .await
+            .unwrap();
         let app = router(checkout.clone());
         let paid = paid_with_intent(&created.checkout_id, "evt_qp", "pi_queue");
         assert_eq!(deliver(&app, &paid, SECRET).await, StatusCode::OK);
@@ -3562,7 +3759,10 @@ async fn a_reversal_that_waited_in_the_old_queue_is_applied_when_its_purchase_la
             .connection()
             .await
             .client
-            .query_one("SELECT count(*) FROM hosted.stripe_reversal WHERE NOT applied", &[])
+            .query_one(
+                "SELECT count(*) FROM hosted.stripe_reversal WHERE NOT applied",
+                &[],
+            )
             .await
             .unwrap()
             .get(0);
@@ -3571,7 +3771,7 @@ async fn a_reversal_that_waited_in_the_old_queue_is_applied_when_its_purchase_la
     .await;
 }
 
-// ---- the production fence holds against the runtime role ----
+// The production fence holds against the runtime role.
 
 /// The SQLSTATE a statement run as `role` fails with.
 async fn refused_as(client: &tokio_postgres::Client, statement: &str) -> String {
@@ -3725,11 +3925,21 @@ async fn the_sweep_credits_a_paid_session_and_marks_an_expired_one_when_no_event
     with_fixture(async |fixture, fake| {
         let checkout = fixture.checkout(fake).await;
         let paid = checkout
-            .create(account(), 2000, OperationId::from_bytes(&[81; 16]).unwrap(), None)
+            .create(
+                account(),
+                2000,
+                OperationId::from_bytes(&[81; 16]).unwrap(),
+                None,
+            )
             .await
             .unwrap();
         let lapsed = checkout
-            .create(account(), 2000, OperationId::from_bytes(&[82; 16]).unwrap(), None)
+            .create(
+                account(),
+                2000,
+                OperationId::from_bytes(&[82; 16]).unwrap(),
+                None,
+            )
             .await
             .unwrap();
         fake.set_session(&paid.checkout_id, "complete", "paid", "pi_swept");
@@ -3739,7 +3949,8 @@ async fn the_sweep_credits_a_paid_session_and_marks_an_expired_one_when_no_event
             .await
             .client
             .execute(
-                "UPDATE hosted.stripe_checkout SET created_at = clock_timestamp() - interval '10 minutes'",
+                "UPDATE hosted.stripe_checkout \
+                 SET created_at = clock_timestamp() - interval '10 minutes'",
                 &[],
             )
             .await
@@ -3803,14 +4014,29 @@ async fn a_refund_booked_before_the_upgrade_is_not_booked_again_when_stripe_repl
         crate::database::apply(&mut connection, &before)
             .await
             .unwrap();
-        connection.client.execute(
-            "INSERT INTO accounts.account(account_id,email_normalized,email_display,email_verified_at_ms,status,credential_generation,created_at_ms)              VALUES($1,'stripelock@example.test','stripelock@example.test',1,'active',1,1) ON CONFLICT DO NOTHING", &[&&account().as_bytes()[..]],
-        ).await.unwrap();
+        connection
+            .client
+            .execute(
+                "INSERT INTO accounts.account(\
+             account_id,email_normalized,email_display,email_verified_at_ms,status,\
+             credential_generation,created_at_ms\
+             ) VALUES($1,'stripelock@example.test','stripelock@example.test',1,'active',1,1) \
+             ON CONFLICT DO NOTHING",
+                &[&&account().as_bytes()[..]],
+            )
+            .await
+            .unwrap();
         let finance = Finance::new(fixture.connection().await, accounts).unwrap();
         let operation = [0x33_u8; 16];
         let reference = df_commerce::finance_ids::hex(&operation);
         finance
-            .stripe_purchase(account(), 2000, &reference, true, &crate::finance::Facts::default())
+            .stripe_purchase(
+                account(),
+                2000,
+                &reference,
+                true,
+                &crate::finance::Facts::default(),
+            )
             .await
             .unwrap();
         // The earlier build wrote a $5 refund off through a synthetic dispute under its own name.
@@ -3821,10 +4047,22 @@ async fn a_refund_booked_before_the_upgrade_is_not_booked_again_when_stripe_repl
         finance
             .lose_dispute_for_test("stripe_test", &reference, &legacy, 5_000_000)
             .await;
-        connection.client.execute(
-            "INSERT INTO hosted.stripe_checkout(operation_id,account_id,request_id,amount_cents,currency,is_test_mode,stripe_session_id,redirect_url,paid,payment_intent)              VALUES($1,$2,$3,2000,'usd',true,'cs_leg','https://checkout.stripe.test/x',true,'pi_leg')",
-            &[&&operation[..], &&account().as_bytes()[..], &&[0xa3_u8; 16][..]],
-        ).await.unwrap();
+        connection
+            .client
+            .execute(
+                "INSERT INTO hosted.stripe_checkout(\
+             operation_id,account_id,request_id,amount_cents,currency,is_test_mode,\
+             stripe_session_id,redirect_url,paid,payment_intent\
+             ) VALUES($1,$2,$3,2000,'usd',true,'cs_leg','https://checkout.stripe.test/x',\
+             true,'pi_leg')",
+                &[
+                    &&operation[..],
+                    &&account().as_bytes()[..],
+                    &&[0xa3_u8; 16][..],
+                ],
+            )
+            .await
+            .unwrap();
         drop(finance);
         // Upgrade, then Stripe replays the same $5 cumulative refund under the charge's own id.
         let fake = FakeStripe::new().await;
@@ -3845,15 +4083,13 @@ async fn a_refund_booked_before_the_upgrade_is_not_booked_again_when_stripe_repl
             .await
             .client
             .query_one(
-                "SELECT charged_back_micro_dollars, refunded_micro_dollars FROM finance.funding_lot WHERE payment_ref=$1",
+                "SELECT charged_back_micro_dollars, refunded_micro_dollars \
+                 FROM finance.funding_lot WHERE payment_ref=$1",
                 &[&reference],
             )
             .await
             .unwrap();
-        assert_eq!(
-            (row.get::<_, i64>(0), row.get::<_, i64>(1)),
-            (5_000_000, 0)
-        );
+        assert_eq!((row.get::<_, i64>(0), row.get::<_, i64>(1)), (5_000_000, 0));
         // A later, larger total takes only the difference.
         let more = json!({"id": "ch_leg", "payment_intent": "pi_leg", "amount": 2000,
                           "amount_refunded": 800, "refunded": false});
@@ -3866,7 +4102,8 @@ async fn a_refund_booked_before_the_upgrade_is_not_booked_again_when_stripe_repl
             .await
             .client
             .query_one(
-                "SELECT charged_back_micro_dollars, refunded_micro_dollars FROM finance.funding_lot WHERE payment_ref=$1",
+                "SELECT charged_back_micro_dollars, refunded_micro_dollars \
+                 FROM finance.funding_lot WHERE payment_ref=$1",
                 &[&reference],
             )
             .await
@@ -3982,19 +4219,28 @@ async fn a_reversal_event_that_carries_no_amount_is_refused_never_read_as_zero()
 }
 
 #[tokio::test]
-async fn a_page_that_is_over_is_never_replayed_and_an_unissued_attempt_ends_instead_of_staying_unknown()
- {
+async fn ended_page_is_never_replayed_and_unissued_attempt_ends_instead_of_unknown() {
     use df_account_app::wire::Refusal;
     with_fixture(async |fixture, fake| {
         let checkout = fixture.checkout(fake).await;
         let created = checkout
-            .create(account(), 2000, OperationId::from_bytes(&[97; 16]).unwrap(), None)
+            .create(
+                account(),
+                2000,
+                OperationId::from_bytes(&[97; 16]).unwrap(),
+                None,
+            )
             .await
             .unwrap();
         // While the page is open the replay returns it.
         assert_eq!(
             checkout
-                .create(account(), 2000, OperationId::from_bytes(&[97; 16]).unwrap(), None)
+                .create(
+                    account(),
+                    2000,
+                    OperationId::from_bytes(&[97; 16]).unwrap(),
+                    None
+                )
                 .await,
             Ok(created.clone())
         );
@@ -4008,7 +4254,12 @@ async fn a_page_that_is_over_is_never_replayed_and_an_unissued_attempt_ends_inst
         // Once it expired, the same operation gets no dead address back.
         assert_eq!(
             checkout
-                .create(account(), 2000, OperationId::from_bytes(&[97; 16]).unwrap(), None)
+                .create(
+                    account(),
+                    2000,
+                    OperationId::from_bytes(&[97; 16]).unwrap(),
+                    None
+                )
                 .await,
             Err(PortError::Refused(Refusal::CheckoutEnded))
         );
@@ -4020,7 +4271,8 @@ async fn a_page_that_is_over_is_never_replayed_and_an_unissued_attempt_ends_inst
             .await
             .client
             .execute(
-                "INSERT INTO hosted.checkout_provider(account_id,request_id,provider,amount_cents) VALUES($1,$2,'stripe',2000)",
+                "INSERT INTO hosted.checkout_provider(\
+                 account_id,request_id,provider,amount_cents) VALUES($1,$2,'stripe',2000)",
                 &[&&account().as_bytes()[..], &&unissued.as_bytes()[..]],
             )
             .await
@@ -4030,9 +4282,15 @@ async fn a_page_that_is_over_is_never_replayed_and_an_unissued_attempt_ends_inst
             .await
             .client
             .execute(
-                "INSERT INTO hosted.stripe_checkout(operation_id,account_id,request_id,amount_cents,currency,is_test_mode,created_at) \
+                "INSERT INTO hosted.stripe_checkout(\
+                 operation_id,account_id,request_id,amount_cents,currency,is_test_mode,created_at\
+                 ) \
                  VALUES($1,$2,$3,2000,'usd',true, clock_timestamp() - interval '30 hours')",
-                &[&&[0x44_u8; 16][..], &&account().as_bytes()[..], &&unissued.as_bytes()[..]],
+                &[
+                    &&[0x44_u8; 16][..],
+                    &&account().as_bytes()[..],
+                    &&unissued.as_bytes()[..],
+                ],
             )
             .await
             .unwrap();
@@ -4138,7 +4396,9 @@ async fn the_sweep_finds_a_refund_and_a_dispute_whose_notifications_never_arrive
             .await
             .client
             .execute(
-                "UPDATE hosted.stripe_checkout SET last_swept_at = clock_timestamp() - interval '2 hours', created_at = clock_timestamp() - interval '1 day'",
+                "UPDATE hosted.stripe_checkout \
+                 SET last_swept_at = clock_timestamp() - interval '2 hours', \
+                 created_at = clock_timestamp() - interval '1 day'",
                 &[],
             )
             .await
@@ -4157,7 +4417,12 @@ async fn unpaid_sessions_never_crowd_a_paid_receipt_out_of_the_sweep() {
         let (checkout, _created, _app) = settled(fixture, fake, 104, "pi_starved").await;
         // An abandoned page is asked after on every pass; it fills the whole batch.
         let abandoned = checkout
-            .create(account(), 2000, OperationId::from_bytes(&[105; 16]).unwrap(), None)
+            .create(
+                account(),
+                2000,
+                OperationId::from_bytes(&[105; 16]).unwrap(),
+                None,
+            )
             .await
             .unwrap();
         fake.set_session(&abandoned.checkout_id, "open", "unpaid", "pi_abandoned");
@@ -4167,7 +4432,9 @@ async fn unpaid_sessions_never_crowd_a_paid_receipt_out_of_the_sweep() {
             .await
             .client
             .execute(
-                "UPDATE hosted.stripe_checkout SET last_swept_at = clock_timestamp() - interval '2 hours', created_at = clock_timestamp() - interval '1 day'",
+                "UPDATE hosted.stripe_checkout \
+                 SET last_swept_at = clock_timestamp() - interval '2 hours', \
+                 created_at = clock_timestamp() - interval '1 day'",
                 &[],
             )
             .await
@@ -4184,7 +4451,12 @@ async fn a_paid_session_found_by_the_sweep_is_credited_net_of_what_was_already_t
     with_fixture(async |fixture, fake| {
         let checkout = fixture.checkout(fake).await;
         let created = checkout
-            .create(account(), 2000, OperationId::from_bytes(&[102; 16]).unwrap(), None)
+            .create(
+                account(),
+                2000,
+                OperationId::from_bytes(&[102; 16]).unwrap(),
+                None,
+            )
             .await
             .unwrap();
         fake.set_session(&created.checkout_id, "complete", "paid", "pi_swept_net");
@@ -4199,7 +4471,8 @@ async fn a_paid_session_found_by_the_sweep_is_credited_net_of_what_was_already_t
             .await
             .client
             .execute(
-                "UPDATE hosted.stripe_checkout SET created_at = clock_timestamp() - interval '10 minutes'",
+                "UPDATE hosted.stripe_checkout \
+                 SET created_at = clock_timestamp() - interval '10 minutes'",
                 &[],
             )
             .await

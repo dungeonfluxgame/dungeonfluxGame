@@ -86,7 +86,7 @@ impl<T: GmailTransport> GmailMailSource<T> {
     }
 }
 
-#[derive(serde::Deserialize, serde::Serialize)]
+#[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Cursor {
     history_id: String,
@@ -135,7 +135,8 @@ impl<T: GmailTransport> MailSource for GmailMailSource<T> {
             format!("/gmail/v1/users/me/messages?includeSpamTrash=true&maxResults={limit}")
         } else {
             format!(
-                "/gmail/v1/users/me/history?historyTypes=messageAdded&startHistoryId={}&maxResults=1",
+                "/gmail/v1/users/me/history?historyTypes=messageAdded&startHistoryId={}\
+                 &maxResults=1",
                 encode(&cursor.history_id)
             )
         };

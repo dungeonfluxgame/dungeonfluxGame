@@ -1,13 +1,17 @@
 //! The transitions that end or complete an attempt: finalize, reject, supersede and tombstone.
 
-use super::locks::*;
-use super::rows::*;
+use tokio_postgres::Transaction;
+
 use df_assets::{
     AssetId, AssetState, AssetVariant, AttemptId, CatalogError, FinalizeOutcome, FinalizeRequest,
     FinalizeResult, HeldStep, Provenance, RejectGuard, RejectReason, RejectResult, SupersedeResult,
     TombstoneReason, TombstoneResult, WriteId,
 };
-use tokio_postgres::Transaction;
+
+use super::locks::{
+    adjust_usage, insert_outbox, lock_quota_then_asset, reject_locked, release_reservation,
+};
+use super::rows::{to_i64, to_u64, unavailable};
 
 /// `Validated` to `Ready`: quota row, then asset row `FOR UPDATE`, every winner checked `written`.
 pub(crate) async fn finalize_in(

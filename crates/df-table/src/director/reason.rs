@@ -34,7 +34,7 @@ pub(crate) const DEFAULT_WIDE_MS: u64 = 1_200;
 
 listed_enum! { keyed
     /// Why the Director focuses the camera, from the highest rank to the lowest.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum Reason {
         /// An attack or spell lands on a hero.

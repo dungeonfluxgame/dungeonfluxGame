@@ -19,7 +19,7 @@ pub use qr::{
 mod table_tests;
 
 /// The content rating a campaign was created with.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ContentRating {
     Gentle,
@@ -28,7 +28,7 @@ pub enum ContentRating {
 }
 
 /// The coarse device class of a display, from the same classification as web sessions.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeviceLabel {
     Phone,
@@ -59,7 +59,7 @@ impl DeviceLabel {
 }
 
 /// The role an invitation or an approval admits.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JoinsAs {
     Player,
@@ -68,7 +68,7 @@ pub enum JoinsAs {
 
 /// The closed set of reasons an endpoint can give beside P's envelope `code`. Every failure page
 /// of the join flow is one of these and shows nothing else about the campaign.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reason {
     InvitationExpired,
@@ -125,7 +125,7 @@ pub enum Reason {
 
 /// What an invitation preview shows: exactly these four fields, and only for a usable invitation.
 /// A fifth field must not be added without changing the privacy rule of plan 9.6.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InvitePreview {
     pub campaign_name: String,
     pub host_display_name: String,
@@ -133,52 +133,52 @@ pub struct InvitePreview {
     pub content_rating: ContentRating,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReasonBody {
     pub reason: Reason,
 }
 
 /// A token or code travels in a request body, never in a URL.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JoinTokenBody {
     pub token: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JoinPreviewResponse {
     pub preview: InvitePreview,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JoinAcceptBody {
     /// Absent means "the token held in the pending-join cookie".
     pub token: Option<String>,
     pub operation: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JoinAcceptResponse {
     pub campaign_id: String,
     pub member_id: String,
     pub rejoined: bool,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CodeBody {
     pub code: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CodeLookupResponse {
     pub preview: InvitePreview,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CodeRequestResponse {
     pub request_id: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InvitationCreateBody {
     pub joins_as: JoinsAs,
     pub lifetime_hours: Option<u32>,
@@ -186,7 +186,7 @@ pub struct InvitationCreateBody {
 }
 
 /// The token is shown once; only its digest is stored.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InvitationCreated {
     pub invitation_id: String,
     pub token: String,
@@ -196,19 +196,19 @@ pub struct InvitationCreated {
     pub max_uses: u32,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomCodeCreated {
     /// The display form `ABCD-EFGH`.
     pub code: String,
     pub expires_at_ms: u64,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecideRequestBody {
     pub role: JoinsAs,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CoHostBody {
     pub invite_players: bool,
     pub start_or_pause_session: bool,
@@ -216,7 +216,7 @@ pub struct CoHostBody {
 }
 
 /// The state of a pairing as the display screen sees it.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PairingStateName {
     Pending,
@@ -227,10 +227,10 @@ pub enum PairingStateName {
 }
 
 /// An empty success body.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Done {}
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CampaignCreateBody {
     pub name: String,
     pub seat_count: u32,
@@ -244,55 +244,55 @@ pub struct CampaignCreateBody {
     pub adventure_kind: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CampaignCreated {
     pub campaign_id: String,
     pub member_id: String,
 }
 
 /// The owner's typed campaign name, for archive and delete.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TypedNameBody {
     pub typed_name: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SeatBody {
     pub seated: bool,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoleBody {
     pub role: JoinsAs,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TransferKindName {
     Host,
     Ownership,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OldHostBecomesName {
     Player,
     CoHost,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransferProposeBody {
     pub kind: TransferKindName,
     pub to_member: String,
     pub old_host_becomes: Option<OldHostBecomesName>,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransferProposed {
     pub proposal_id: String,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RoleName {
     Host,
@@ -303,7 +303,7 @@ pub enum RoleName {
 
 /// The caller's own membership in a campaign (the member snapshot, without internal ids of other
 /// owners).
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MeResponse {
     pub member_id: String,
     pub role: RoleName,
@@ -315,23 +315,23 @@ pub struct MeResponse {
     pub event_seq: u64,
 }
 
-// ---- The create wizard (8.1) ---------------------------------------------------------------
+// The create wizard (8.1).
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VoiceName {
     On,
     Off,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PictureName {
     ExistingArt,
     Automatic,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SpendPresetName {
     Story,
@@ -340,14 +340,14 @@ pub enum SpendPresetName {
     Custom,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FundingModelName {
     NamedSponsor,
     SharedPot,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HeroName {
     ChooseInLobby,
@@ -355,7 +355,7 @@ pub enum HeroName {
 
 /// A draft as the wizard shows it: every value, with the defaults until a step saves its own, and
 /// the step to resume at.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DraftView {
     pub draft_id: String,
     pub step: u8,
@@ -376,7 +376,7 @@ pub struct DraftView {
     pub expires_at_ms: u64,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DraftStep1Body {
     pub name: String,
     pub adventure_kind: String,
@@ -384,12 +384,12 @@ pub struct DraftStep1Body {
     pub seat_count: u32,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DraftStep2Body {
     pub hero: HeroName,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DraftStep3Body {
     pub voice_default: VoiceName,
     pub picture_default: PictureName,
@@ -398,22 +398,22 @@ pub struct DraftStep3Body {
     pub session_ceiling_micro_dollars: Option<u64>,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DraftStep4Body {
     pub default_co_host: CoHostBody,
     pub room_codes: bool,
     pub funding_model: FundingModelName,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DraftFinishBody {
     pub operation: String,
 }
 
-// ---- The dashboard and the campaign tabs (7) -------------------------------------------------
+// The dashboard and the campaign tabs (7).
 
 /// Where a campaign's live session stands, as O1 reports it.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionPhaseName {
     Lobby,
@@ -422,7 +422,7 @@ pub enum SessionPhaseName {
     Ended,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveSessionView {
     pub session_id: String,
     pub phase: SessionPhaseName,
@@ -430,7 +430,7 @@ pub struct LiveSessionView {
 
 /// What is known about a campaign's session. `unknown` means O1 could not be read: show a retry,
 /// never "no session". `not_checked` means the dashboard did not ask for this campaign.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum SessionReadingView {
     Live(LiveSessionView),
@@ -439,14 +439,14 @@ pub enum SessionReadingView {
     NotChecked,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CampaignStatusName {
     Active,
     Archived,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DashboardCampaign {
     pub campaign_id: String,
     pub name: String,
@@ -462,7 +462,7 @@ pub struct DashboardCampaign {
     pub session: SessionReadingView,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DashboardDraft {
     pub draft_id: String,
     pub name: String,
@@ -473,14 +473,14 @@ pub struct DashboardDraft {
 
 /// `GET campaigns`: Resume, Join and Create are P's; this is the data. `empty` is the plan's empty
 /// state ("Your first adventure starts with a table. Invited already? Enter a room code.").
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DashboardView {
     pub campaigns: Vec<DashboardCampaign>,
     pub drafts: Vec<DashboardDraft>,
     pub empty: bool,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TabName {
     Overview,
@@ -491,7 +491,7 @@ pub enum TabName {
     Settings,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RosterEntryView {
     pub member_id: String,
     pub display_name: Option<String>,
@@ -501,7 +501,7 @@ pub struct RosterEntryView {
     pub is_you: bool,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OverviewView {
     pub campaign_id: String,
     pub name: String,
@@ -528,7 +528,7 @@ pub struct OverviewView {
 }
 
 /// The settings tab: every wizard value, read-only unless `editable` (the host).
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SettingsView {
     pub campaign_id: String,
     pub name: String,
@@ -547,15 +547,15 @@ pub struct SettingsView {
     pub editable: bool,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionsView {
     pub session: SessionReadingView,
 }
 
-// ---- The lobby (8.4) -------------------------------------------------------------------------
+// The lobby (8.4).
 
 /// Why Start would be refused, in the order the lobby lists them.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StartBlockerName {
     CampaignArchived,
@@ -565,7 +565,7 @@ pub enum StartBlockerName {
     RosterInconsistent,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LobbySeatView {
     pub member_id: String,
     pub display_name: Option<String>,
@@ -577,7 +577,7 @@ pub struct LobbySeatView {
 }
 
 /// What the funding owner said, for the lobby's notices.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FundingNotice {
     pub ready: bool,
     pub waiting_for_sponsor: bool,
@@ -585,7 +585,7 @@ pub struct FundingNotice {
 }
 
 /// `GET campaigns/:campaign/sessions/:session/lobby`, polled every `lobby_poll_seconds`.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LobbyView {
     pub campaign_id: String,
     pub session_id: String,
@@ -598,19 +598,19 @@ pub struct LobbyView {
     pub can_start: bool,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LobbyOpened {
     pub session_id: String,
     pub phase: SessionPhaseName,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartedBody {
     pub seated: u32,
 }
 
 /// Start was refused by the rule: every blocker at once.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartBlockedBody {
     pub reason: Reason,
     pub blockers: Vec<StartBlockerName>,

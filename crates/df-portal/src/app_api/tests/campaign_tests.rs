@@ -556,9 +556,13 @@ async fn fundingwire_router_records_host_consent_and_cancels_only_for_the_host()
     let lobby = format!("/app/api/sessions/{}/lobby", ids::hex(session.as_bytes()));
     let path = format!("{lobby}/funding/consent");
     let operation = host.operation().await;
-    let request = json!({"price_version":quote.price_version,
-        "hourly_micro_dollars":quote.hourly_micro_dollars, "cap_micro_dollars":quote.cap_micro_dollars,
-        "terms_version":1, "operation":operation});
+    let request = json!({
+        "price_version": quote.price_version,
+        "hourly_micro_dollars": quote.hourly_micro_dollars,
+        "cap_micro_dollars": quote.cap_micro_dollars,
+        "terms_version": 1,
+        "operation": operation,
+    });
     let accepted = host.post(&path, &request).await;
     assert_eq!(accepted.status, StatusCode::OK, "{}", accepted.json());
     assert_eq!(
@@ -702,7 +706,8 @@ async fn play_now_finds_the_hosts_table_by_an_exact_lookup_not_the_dashboard_lis
     let mut host = harness.browser();
     host.sign_up_verified("resume-exact@example.test").await;
     let who = actor(&host, "Host").await;
-    // A table seeded straight into the directory is found and resumed, whatever the dashboard shows.
+    // A table seeded straight into the directory is found and resumed, whatever the dashboard
+    // shows.
     let campaign = harness.ports.campaigns.seed_campaign(&who, "Seeded");
     let session = harness.ports.campaigns.seed_lobby(campaign).unwrap();
     let operation = host.operation().await;
@@ -1245,7 +1250,8 @@ async fn lobbyfix_play_now_and_settings_preserve_csrf_and_same_origin_guards() {
 async fn lobbyfix_a_co_host_cannot_bypass_sponsor_consent_or_read_the_sponsors_wallet() {
     use crate::app_api::ids;
     use df_account_app::wire_campaign::HostCreditView;
-    // A lobby still waiting for the sponsor's approval (Play now with enough credit starts at once).
+    // A lobby still waiting for the sponsor's approval (Play now with enough credit starts at
+    // once).
     let harness = Harness::new().await;
     let (mut host, campaign) = host_with_campaign(&harness).await;
     let account = host.account_id().await;

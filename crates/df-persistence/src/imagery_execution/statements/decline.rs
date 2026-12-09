@@ -1,11 +1,29 @@
 //! Metadata encoding for protected submit-rejection receipts; source bytes remain only in raw44.
-use super::common::{bytes32, invalid, map_db, parse_dispatch};
-use df_imagery::execution::*;
-use df_imagery::owner_scope_bytes;
+
 use serde_json::{Value, json};
 use tokio_postgres::{Row, Transaction};
+
+use df_imagery::execution::{
+    CompleteCommand, DeclineObservation, DeclineReceipt, DeclineRetryCommand, DeclineRetryPolicy,
+    DeclineRoute, DispatchState, DispatchView, ExecutionError, ExecutionScope, ObservationReceipt,
+    StageView, SubmitDeclineContract,
+};
+use df_imagery::owner_scope_bytes;
+
+use super::common::{bytes32, invalid, map_db, parse_dispatch};
+
 fn metadata(receipt: &DeclineReceipt) -> String {
-    json!({"schema_revision":2,"contract":receipt.contract.key(),"status":receipt.status,"body_sha256":receipt.body_sha256,"body_bytes":receipt.body_bytes,"transport_request_id_sha256":receipt.transport_request_id_sha256,"retry_after_values":receipt.retry_after_values,"backoff_ms":receipt.retry.backoff_ms}).to_string()
+    json!({
+        "schema_revision": 2,
+        "contract": receipt.contract.key(),
+        "status": receipt.status,
+        "body_sha256": receipt.body_sha256,
+        "body_bytes": receipt.body_bytes,
+        "transport_request_id_sha256": receipt.transport_request_id_sha256,
+        "retry_after_values": receipt.retry_after_values,
+        "backoff_ms": receipt.retry.backoff_ms,
+    })
+    .to_string()
 }
 fn digest(value: &Value) -> Result<[u8; 32], ExecutionError> {
     let bytes: Vec<u8> =
@@ -79,12 +97,37 @@ async fn read(
 ) -> Result<Option<DeclineReceipt>, ExecutionError> {
     let version = version.map(i64::from);
     let selected_guard = if selected {
-        "AND d.dispatch_state='declined' AND d.supplier_job_id IS NULL AND NOT EXISTS(SELECT 1 FROM imagery.image_supplier_checkpoint accepted WHERE accepted.dispatch_id=d.dispatch_id) AND d.usage_revision=o.usage_revision AND EXISTS(SELECT 1 FROM imagery.image_decline_checkpoint p WHERE p.dispatch_id=o.dispatch_id AND p.observation_version=o.observation_version AND p.usage_revision=o.usage_revision) AND EXISTS(SELECT 1 FROM imagery.image_dispatch_usage u WHERE u.dispatch_id=o.dispatch_id AND u.owner_scope=o.owner_scope AND u.job_id=o.job_id AND u.stage_id=o.stage_id AND u.revision=o.usage_revision AND u.evidence='unknown' AND NOT u.usable AND u.units=u.maxima AND u.observed_at_ms=o.observed_at_ms AND u.raw_output_sha256=o.raw_sha256 AND octet_length(u.raw_output)::bigint=o.raw_bytes AND u.provider=o.provider AND u.model=o.model AND u.cause=o.cause AND u.detail=o.detail)"
+        concat!(
+            "AND d.dispatch_state='declined' AND d.supplier_job_id IS NULL AND ",
+            "NOT EXISTS(SELECT 1 FROM imagery.image_supplier_checkpoint ",
+            "accepted WHERE accepted.dispatch_id=d.dispatch_id) AND ",
+            "d.usage_revision=o.usage_revision AND EXISTS(SELECT 1 FROM ",
+            "imagery.image_decline_checkpoint p WHERE ",
+            "p.dispatch_id=o.dispatch_id AND ",
+            "p.observation_version=o.observation_version AND ",
+            "p.usage_revision=o.usage_revision) AND EXISTS(SELECT 1 FROM ",
+            "imagery.image_dispatch_usage u WHERE u.dispatch_id=o.dispatch_id ",
+            "AND u.owner_scope=o.owner_scope AND u.job_id=o.job_id AND ",
+            "u.stage_id=o.stage_id AND u.revision=o.usage_revision AND ",
+            "u.evidence='unknown' AND NOT u.usable AND u.units=u.maxima AND ",
+            "u.observed_at_ms=o.observed_at_ms AND ",
+            "u.raw_output_sha256=o.raw_sha256 AND ",
+            "octet_length(u.raw_output)::bigint=o.raw_bytes AND ",
+            "u.provider=o.provider AND u.model=o.model AND u.cause=o.cause AND ",
+            "u.detail=o.detail)",
+        )
     } else {
         ""
     };
     let sql = format!(
-        "SELECT d.*,s.stage_kind,s.input_revision,s.input_digest,s.config_revision,s.config_digest,s.parent_dispatch,o.*,o.usage_revision AS selected_usage_revision FROM imagery.image_decline_observation o JOIN imagery.image_execution_stage s ON s.job_id=o.job_id AND s.stage_id=o.stage_id JOIN imagery.image_dispatch_attempt d ON d.dispatch_id=o.dispatch_id WHERE o.owner_scope=$1 AND o.job_id=$2 AND o.stage_id=$3 AND o.dispatch_id=$4 AND ($5::bigint IS NULL OR o.observation_version=$5) {selected_guard} ORDER BY o.observation_version DESC LIMIT 1"
+        "SELECT d.*,s.stage_kind,s.input_revision,s.input_digest,s.config_revision,\
+        s.config_digest,s.parent_dispatch,o.*,o.usage_revision AS selected_usage_revision \
+        FROM imagery.image_decline_observation o \
+        JOIN imagery.image_execution_stage s ON s.job_id=o.job_id AND s.stage_id=o.stage_id \
+        JOIN imagery.image_dispatch_attempt d ON d.dispatch_id=o.dispatch_id \
+        WHERE o.owner_scope=$1 AND o.job_id=$2 AND o.stage_id=$3 AND o.dispatch_id=$4 \
+        AND ($5::bigint IS NULL OR o.observation_version=$5) {selected_guard} \
+        ORDER BY o.observation_version DESC LIMIT 1"
     );
     tx.query_opt(
         &sql,
@@ -104,7 +147,34 @@ async fn read(
 
 async fn has_raw(tx: &Transaction<'_>, r: &DeclineReceipt) -> Result<bool, ExecutionError> {
     let s = &r.scope;
-    Ok(tx.query_opt("SELECT 1 FROM imagery.image_dispatch_usage u WHERE owner_scope=$1 AND job_id=$2 AND stage_id=$3 AND dispatch_id=$4 AND revision=$5 AND evidence='unknown' AND NOT usable AND units=maxima AND octet_length(raw_output)::bigint=$6 AND raw_output_sha256=$7 AND provider=$8 AND model=$9 AND cause=$10 AND detail=$11 AND observed_at_ms=$12",&[&owner_scope_bytes(&s.owner),&s.job.as_bytes().as_slice(),&s.stage.as_bytes().as_slice(),&s.dispatch.as_bytes().as_slice(),&i64::from(r.receipt.usage_revision),&invalid(i64::try_from(r.raw_bytes))?,&r.raw_sha256.as_slice(),&r.route.provider,&r.route.model,&r.route.cause,&r.route.detail,&r.receipt.observed_at_ms]).await.map_err(map_db)?.is_some())
+    Ok(tx
+        .query_opt(
+            concat!(
+                "SELECT 1 FROM imagery.image_dispatch_usage u WHERE owner_scope=$1 ",
+                "AND job_id=$2 AND stage_id=$3 AND dispatch_id=$4 AND revision=$5 ",
+                "AND evidence='unknown' AND NOT usable AND units=maxima AND ",
+                "octet_length(raw_output)::bigint=$6 AND raw_output_sha256=$7 AND ",
+                "provider=$8 AND model=$9 AND cause=$10 AND detail=$11 AND ",
+                "observed_at_ms=$12",
+            ),
+            &[
+                &owner_scope_bytes(&s.owner),
+                &s.job.as_bytes().as_slice(),
+                &s.stage.as_bytes().as_slice(),
+                &s.dispatch.as_bytes().as_slice(),
+                &i64::from(r.receipt.usage_revision),
+                &invalid(i64::try_from(r.raw_bytes))?,
+                &r.raw_sha256.as_slice(),
+                &r.route.provider,
+                &r.route.model,
+                &r.route.cause,
+                &r.route.detail,
+                &r.receipt.observed_at_ms,
+            ],
+        )
+        .await
+        .map_err(map_db)?
+        .is_some())
 }
 
 /// Exact selected historical receipt; this read never acquires locks after the finance owner.
@@ -169,7 +239,38 @@ pub(crate) async fn record_decline_observation_in(
     if !raw {
         return Err(ExecutionError::ObservationMissing);
     }
-    tx.execute("INSERT INTO imagery.image_decline_observation(dispatch_id,observation_version,owner_scope,job_id,stage_id,usage_revision,raw_sha256,raw_bytes,provider,model,cause,detail,metadata,retry_not_before_ms,max_attempts,retry_deadline_ms,config_snapshot_revision,observed_at_ms) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)",&[&s.dispatch.as_bytes().as_slice(),&i64::from(r.observation_version),&owner_scope_bytes(&s.owner),&s.job.as_bytes().as_slice(),&s.stage.as_bytes().as_slice(),&invalid(i32::try_from(r.receipt.usage_revision))?,&r.raw_sha256.as_slice(),&invalid(i64::try_from(r.raw_bytes))?,&r.route.provider,&r.route.model,&r.route.cause,&r.route.detail,&metadata(r),&r.retry_not_before_ms,&i64::from(r.retry.max_attempts),&r.retry.retry_deadline_ms,&i64::from(r.retry.config_snapshot_revision),&r.receipt.observed_at_ms]).await.map_err(map_db)?;
+    tx.execute(
+        concat!(
+            "INSERT INTO imagery.image_decline_observation(dispatch_id,",
+            "observation_version,owner_scope,job_id,stage_id,usage_revision,",
+            "raw_sha256,raw_bytes,provider,model,cause,detail,metadata,",
+            "retry_not_before_ms,max_attempts,retry_deadline_ms,",
+            "config_snapshot_revision,observed_at_ms) VALUES($1,$2,$3,$4,$5,$6,",
+            "$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)",
+        ),
+        &[
+            &s.dispatch.as_bytes().as_slice(),
+            &i64::from(r.observation_version),
+            &owner_scope_bytes(&s.owner),
+            &s.job.as_bytes().as_slice(),
+            &s.stage.as_bytes().as_slice(),
+            &invalid(i32::try_from(r.receipt.usage_revision))?,
+            &r.raw_sha256.as_slice(),
+            &invalid(i64::try_from(r.raw_bytes))?,
+            &r.route.provider,
+            &r.route.model,
+            &r.route.cause,
+            &r.route.detail,
+            &metadata(r),
+            &r.retry_not_before_ms,
+            &i64::from(r.retry.max_attempts),
+            &r.retry.retry_deadline_ms,
+            &i64::from(r.retry.config_snapshot_revision),
+            &r.receipt.observed_at_ms,
+        ],
+    )
+    .await
+    .map_err(map_db)?;
     super::common::bump_job_revision(tx, &s.job, r.receipt.observed_at_ms).await?;
     Ok(r.clone())
 }
@@ -219,8 +320,34 @@ pub(super) async fn complete_decline_in(
         return Err(ExecutionError::OperationConflict);
     }
     let retry_reserve = retry_reservation(tx, command, &r).await?;
-    tx.execute("INSERT INTO imagery.image_decline_checkpoint(dispatch_id,observation_version,usage_revision) VALUES($1,$2,$3)",&[&scope.dispatch.as_bytes().as_slice(),&i64::from(version),&invalid(i32::try_from(usage_revision))?]).await.map_err(map_db)?;
-    tx.execute("UPDATE imagery.image_dispatch_attempt SET dispatch_state='declined',settlement='unknown_outstanding',failure_cause='rate_limited',usage_revision=$2,updated_at_ms=GREATEST(updated_at_ms,$3) WHERE dispatch_id=$1",&[&scope.dispatch.as_bytes().as_slice(),&invalid(i32::try_from(usage_revision))?,&command.now_ms]).await.map_err(map_db)?;
+    tx.execute(
+        concat!(
+            "INSERT INTO imagery.image_decline_checkpoint(dispatch_id,",
+            "observation_version,usage_revision) VALUES($1,$2,$3)",
+        ),
+        &[
+            &scope.dispatch.as_bytes().as_slice(),
+            &i64::from(version),
+            &invalid(i32::try_from(usage_revision))?,
+        ],
+    )
+    .await
+    .map_err(map_db)?;
+    tx.execute(
+        concat!(
+            "UPDATE imagery.image_dispatch_attempt SET ",
+            "dispatch_state='declined',settlement='unknown_outstanding',",
+            "failure_cause='rate_limited',usage_revision=$2,",
+            "updated_at_ms=GREATEST(updated_at_ms,$3) WHERE dispatch_id=$1",
+        ),
+        &[
+            &scope.dispatch.as_bytes().as_slice(),
+            &invalid(i32::try_from(usage_revision))?,
+            &command.now_ms,
+        ],
+    )
+    .await
+    .map_err(map_db)?;
     super::dispatch::maybe_release_reserve(
         tx,
         &scope.job,
@@ -232,7 +359,25 @@ pub(super) async fn complete_decline_in(
     if let Some((capacity, job_bytes)) = retry_reserve {
         match super::common::reserve_pending_in(tx, &capacity, job_bytes, command.now_ms).await {
             Ok(()) => {
-                tx.execute("UPDATE imagery.image_execution_stage SET stage_state='planned',retry_dispatch_id=$3,queued_not_before_ms=$4,queued_notice=NULL,claim_token=stage_id,claim_generation=claim_generation+1,lease_until_ms=0,claim_config_revision=0,claim_lease_ms=0,updated_at_ms=GREATEST(updated_at_ms,$5) WHERE job_id=$1 AND stage_id=$2",&[&scope.job.as_bytes().as_slice(),&scope.stage.as_bytes().as_slice(),&scope.dispatch.as_bytes().as_slice(),&r.retry_not_before_ms,&command.now_ms]).await.map_err(map_db)?;
+                tx.execute(
+                    concat!(
+                        "UPDATE imagery.image_execution_stage SET stage_state='planned',",
+                        "retry_dispatch_id=$3,queued_not_before_ms=$4,queued_notice=NULL,",
+                        "claim_token=stage_id,claim_generation=claim_generation+1,",
+                        "lease_until_ms=0,claim_config_revision=0,claim_lease_ms=0,",
+                        "updated_at_ms=GREATEST(updated_at_ms,$5) WHERE job_id=$1 AND ",
+                        "stage_id=$2",
+                    ),
+                    &[
+                        &scope.job.as_bytes().as_slice(),
+                        &scope.stage.as_bytes().as_slice(),
+                        &scope.dispatch.as_bytes().as_slice(),
+                        &r.retry_not_before_ms,
+                        &command.now_ms,
+                    ],
+                )
+                .await
+                .map_err(map_db)?;
             }
             Err(ExecutionError::CapacityFull) => {}
             Err(error) => return Err(error),
@@ -248,7 +393,24 @@ pub(super) async fn require_retry_in(
     now_ms: i64,
     require_due: bool,
 ) -> Result<DeclineReceipt, ExecutionError> {
-    if tx.query_opt("SELECT 1 FROM imagery.image_stage_cursor WHERE job_id=$1 AND stage_id=$2 AND current_dispatch=$3",&[&scope.job.as_bytes().as_slice(),&scope.stage.as_bytes().as_slice(),&scope.dispatch.as_bytes().as_slice()]).await.map_err(map_db)?.is_none(){return Err(ExecutionError::Superseded)}
+    if tx
+        .query_opt(
+            concat!(
+                "SELECT 1 FROM imagery.image_stage_cursor WHERE job_id=$1 AND ",
+                "stage_id=$2 AND current_dispatch=$3",
+            ),
+            &[
+                &scope.job.as_bytes().as_slice(),
+                &scope.stage.as_bytes().as_slice(),
+                &scope.dispatch.as_bytes().as_slice(),
+            ],
+        )
+        .await
+        .map_err(map_db)?
+        .is_none()
+    {
+        return Err(ExecutionError::Superseded);
+    }
     let r = read_decline_reference_in(tx, scope)
         .await?
         .ok_or(ExecutionError::ObservationMissing)?;
@@ -262,7 +424,19 @@ async fn check_history(
     now_ms: i64,
     require_due: bool,
 ) -> Result<(), ExecutionError> {
-    let row=tx.query_one("SELECT count(*) AS attempts,min(created_at_ms) AS first_at FROM imagery.image_dispatch_attempt WHERE job_id=$1 AND stage_id=$2",&[&scope.job.as_bytes().as_slice(),&scope.stage.as_bytes().as_slice()]).await.map_err(map_db)?;
+    let row = tx
+        .query_one(
+            concat!(
+                "SELECT count(*) AS attempts,min(created_at_ms) AS first_at FROM ",
+                "imagery.image_dispatch_attempt WHERE job_id=$1 AND stage_id=$2",
+            ),
+            &[
+                &scope.job.as_bytes().as_slice(),
+                &scope.stage.as_bytes().as_slice(),
+            ],
+        )
+        .await
+        .map_err(map_db)?;
     let deadline = row
         .get::<_, Option<i64>>("first_at")
         .ok_or(ExecutionError::InvalidRecord)?
@@ -281,7 +455,8 @@ async fn check_history(
     }
     Ok(())
 }
-/// Gate locks precede capacity locks, including when an operator disables retries during completion.
+/// Gate locks precede capacity locks, including when an operator disables retries during
+/// completion.
 async fn retry_reservation(
     tx: &Transaction<'_>,
     command: &CompleteCommand,
@@ -307,7 +482,19 @@ async fn retry_reservation(
         Err(ExecutionError::Expired) => return Ok(None),
         Err(e) => return Err(e),
     }
-    let row=tx.query_one("SELECT capacity_scope,claim_config_revision FROM imagery.image_execution_stage WHERE job_id=$1 AND stage_id=$2",&[&scope.job.as_bytes().as_slice(),&scope.stage.as_bytes().as_slice()]).await.map_err(map_db)?;
+    let row = tx
+        .query_one(
+            concat!(
+                "SELECT capacity_scope,claim_config_revision FROM ",
+                "imagery.image_execution_stage WHERE job_id=$1 AND stage_id=$2",
+            ),
+            &[
+                &scope.job.as_bytes().as_slice(),
+                &scope.stage.as_bytes().as_slice(),
+            ],
+        )
+        .await
+        .map_err(map_db)?;
     let capacity: String = row.get("capacity_scope");
     match require_gate_revision(
         tx,
@@ -326,7 +513,7 @@ pub(crate) async fn requeue_declined_in(
     tx: &Transaction<'_>,
     command: &DeclineRetryCommand,
 ) -> Result<StageView, ExecutionError> {
-    use super::common::*;
+    use super::common::{locked_dispatch, locked_job, require_read_committed};
     require_read_committed(tx).await?;
     let c = &command.claim;
     let s = &c.scope;
@@ -337,7 +524,17 @@ pub(crate) async fn requeue_declined_in(
     {
         return Err(ExecutionError::LostClaim);
     }
-    let row=tx.query_one("SELECT s.*,c.current_dispatch FROM imagery.image_execution_stage s JOIN imagery.image_stage_cursor c USING(job_id,stage_id) WHERE s.job_id=$1 AND s.stage_id=$2 FOR UPDATE OF s,c",&[&s.job.as_bytes().as_slice(),&s.stage.as_bytes().as_slice()]).await.map_err(map_db)?;
+    let row = tx
+        .query_one(
+            concat!(
+                "SELECT s.*,c.current_dispatch FROM imagery.image_execution_stage ",
+                "s JOIN imagery.image_stage_cursor c USING(job_id,stage_id) WHERE ",
+                "s.job_id=$1 AND s.stage_id=$2 FOR UPDATE OF s,c",
+            ),
+            &[&s.job.as_bytes().as_slice(), &s.stage.as_bytes().as_slice()],
+        )
+        .await
+        .map_err(map_db)?;
     if row.get::<_, Vec<u8>>("current_dispatch") != command.dispatch.as_bytes() {
         return Err(ExecutionError::Superseded);
     }

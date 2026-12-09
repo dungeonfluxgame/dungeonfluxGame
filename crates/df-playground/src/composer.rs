@@ -17,7 +17,7 @@ pub const DEFAULT_TARGET: &str = "innkeeper";
 
 /// Where the composer is. `Draft` is a box with text in it and nothing running; `Idle` is an empty
 /// one.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ComposerState {
     #[default]
     Idle,
@@ -108,7 +108,7 @@ pub fn step(state: ComposerState, event: ComposerEvent, has_text: bool) -> Compo
 }
 
 /// Whether speech to text can be used, from what the host said.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum SpeechAvailability {
     /// The host has not been asked yet.
     #[default]

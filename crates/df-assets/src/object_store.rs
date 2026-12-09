@@ -4,14 +4,16 @@
 //! do. No presigned URLs exist (D23). Adapters: the in-memory fake (tests), the native file store
 //! (local development), the Spaces adapter (hosted, `df-providers`).
 
-use crate::AssetManifest;
-use crate::media_ids::{AssetId, AttemptId, CharacterTemplateId, UploadId, WriteId, hex};
-use df_types::{AccountId, CampaignId};
 use std::future::Future;
 use std::time::{Duration, Instant};
 
+use df_types::{AccountId, CampaignId};
+
+use crate::AssetManifest;
+use crate::media_ids::{AssetId, AttemptId, CharacterTemplateId, UploadId, WriteId, hex};
+
 /// A separately credentialed permission domain (13.2). Prefixes are not authorization.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum StorageDomain {
     PublicStatic,
     PrivateMedia,
@@ -46,11 +48,11 @@ impl StorageDomain {
 }
 
 /// The deployment prefix of every key (`prod`, `staging`, `dev`, ...): 1 to 16 of `[a-z0-9-]`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObjectEnvironment(String);
 
 /// The environment text is not a valid key prefix.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InvalidEnvironment;
 
 /// The longest environment prefix accepted.
@@ -81,7 +83,7 @@ fn is_windows_device_name(text: &str) -> bool {
 }
 
 /// One stored representation of an asset.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AssetVariant {
     Master,
     Display,
@@ -97,7 +99,7 @@ impl AssetVariant {
 }
 
 /// A complete object key. Constructed only by [`KeyLayout`], so it never contains user text.
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ObjectKey {
     domain: StorageDomain,
     path: String,
@@ -131,7 +133,7 @@ impl ObjectKey {
 }
 
 /// A listing prefix inside one domain, also built only by [`KeyLayout`].
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObjectPrefix {
     domain: StorageDomain,
     path: String,
@@ -148,7 +150,7 @@ impl ObjectPrefix {
 }
 
 /// The template revision a character asset belongs to (the first segments of its key).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CharacterRevision {
     pub account: AccountId,
     pub template: CharacterTemplateId,
@@ -157,7 +159,7 @@ pub struct CharacterRevision {
 
 /// Who owns a `PrivateMedia` asset's bytes. The key prefix names the owner; the
 /// catalog and delivery gateway authorize, never this layout.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StorageOwner {
     Campaign(CampaignId),
     AccountDraft(AccountId),
@@ -165,7 +167,7 @@ pub enum StorageOwner {
 
 /// The 13.2 key layout. Every `PrivateMedia` key carries the attempt and a random write id, so two
 /// attempts, or two lease holders of one attempt, can never write the same key (5).
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct KeyLayout {
     environment: ObjectEnvironment,
 }
@@ -301,7 +303,7 @@ impl KeyLayout {
 
 /// The store's identity of one version of one key (a Spaces version id or ETag, a local
 /// generation). Opaque, never parsed.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ObjectVersion(String);
 
 /// The longest version text accepted from a store.
@@ -321,7 +323,7 @@ impl ObjectVersion {
 }
 
 /// One confirmed stored version and the manifest its bytes must match.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredObject {
     pub key: ObjectKey,
     pub version: ObjectVersion,
@@ -329,14 +331,14 @@ pub struct StoredObject {
 }
 
 /// Which conditional writes the backing actually enforces (Spaces support is qualified live).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConditionalWrites {
     pub create_if_absent: bool,
     pub replace_if_match: bool,
 }
 
 /// A domain's versioning state. On S3-style stores turning versioning off only suspends it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VersioningStatus {
     NeverEnabled,
     Enabled,
@@ -344,7 +346,7 @@ pub enum VersioningStatus {
 }
 
 /// One listed object (path relative to nothing: the full key path).
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListedObject {
     pub path: String,
     pub version: ObjectVersion,
@@ -352,14 +354,14 @@ pub struct ListedObject {
 }
 
 /// One bounded page of a prefix listing; `next_after` continues it.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListPage {
     pub objects: Vec<ListedObject>,
     pub next_after: Option<String>,
 }
 
 /// The latest instant a store call may finish. Taken from the monotonic clock at the edge only.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Deadline(Instant);
 
 impl Deadline {
@@ -382,7 +384,7 @@ impl Deadline {
 }
 
 /// Typed store outcomes; callers branch on them, never on text.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ObjectStoreError {
     NotFound,
     /// `put_new` met an existing key.
@@ -438,7 +440,7 @@ pub(crate) fn check_write_bound(
 }
 
 /// A version listing the backing cannot answer, or a failed one.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VersionListing {
     Unsupported,
     Failed(ObjectStoreError),

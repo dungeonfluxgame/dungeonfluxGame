@@ -1,6 +1,10 @@
 //! Host-only pilot consent (campaigns-and-table-research 8.1/8.4). Consent moves no money;
 //! Start opens and allocates atomically through the existing finance posting boundary.
 
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tokio_postgres::{Client, Transaction};
+
 use df_commerce::{
     finance_ids::{
         CampaignKey, EntryId, EventId, OperationKey, PayerId, PriceVersionId, SessionKey,
@@ -12,9 +16,6 @@ use df_commerce::{
     ledger::CurrencyTag,
     plan::FinancePlan,
 };
-use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use tokio_postgres::{Client, Transaction};
 
 use crate::{
     service::FinanceError,
@@ -33,9 +34,9 @@ pub enum Error {
     NotHost,
     RestrictedAccount,
     NotInLobby,
-    /// No usable price: none is published in effect, its rates are invalid, or the effective published
-    /// version is a proposed pilot (not approved), which admits no NEW funding. Funding already open keeps
-    /// the version it was opened with.
+    /// No usable price: none is published in effect, its rates are invalid, or the effective
+    /// published version is a proposed pilot (not approved), which admits no NEW funding. Funding
+    /// already open keeps the version it was opened with.
     PriceUnavailable,
     StalePriceVersion,
     ConsentRequired,
@@ -99,8 +100,8 @@ impl HostFunding {
         Self { client }
     }
 
-    /// The customer-safe quote of the host's session. [`Error::PriceUnavailable`] when the effective published
-    /// price version is a proposed pilot and the funding is not yet open.
+    /// The customer-safe quote of the host's session. [`Error::PriceUnavailable`] when the
+    /// effective published price version is a proposed pilot and the funding is not yet open.
     pub async fn quote(
         &self,
         session: SessionKey,
@@ -125,8 +126,8 @@ impl HostFunding {
         host(&self.client, campaign).await
     }
 
-    /// Records the host's consent ([`record_consent`]). Refused with [`Error::PriceUnavailable`] against a
-    /// proposed-pilot price version, writing nothing.
+    /// Records the host's consent ([`record_consent`]). Refused with [`Error::PriceUnavailable`]
+    /// against a proposed-pilot price version, writing nothing.
     pub async fn record_consent(
         &mut self,
         command: ConsentCommand,
@@ -135,8 +136,8 @@ impl HostFunding {
         record_consent(&mut self.client, command, now_ms).await
     }
 
-    /// Opens the session's funding and allocates once ([`open`]). Refused with [`Error::PriceUnavailable`]
-    /// against a proposed-pilot price version, writing nothing.
+    /// Opens the session's funding and allocates once ([`open`]). Refused with
+    /// [`Error::PriceUnavailable`] against a proposed-pilot price version, writing nothing.
     pub async fn open(
         &mut self,
         campaign: CampaignKey,
@@ -309,8 +310,19 @@ async fn open(
     }
     let quote = state.quote;
     if quote.consented_at_ms.is_none() {
-        let previous: bool = tx.query_one("SELECT EXISTS (SELECT 1 FROM finance.host_session_consent WHERE session_id=$1 AND account_id=$2)",
-            &[&session.as_bytes().as_slice(), &account.as_bytes().as_slice()]).await?.try_get(0)?;
+        let previous: bool = tx
+            .query_one(
+                concat!(
+                    "SELECT EXISTS (SELECT 1 FROM finance.host_session_consent ",
+                    "WHERE session_id=$1 AND account_id=$2)",
+                ),
+                &[
+                    &session.as_bytes().as_slice(),
+                    &account.as_bytes().as_slice(),
+                ],
+            )
+            .await?
+            .try_get(0)?;
         return Err(if previous {
             Error::StalePriceVersion
         } else {
@@ -338,7 +350,8 @@ async fn open(
         }),
     )
     .await?;
-    // The pace the table opens at, from the campaign's setting at this moment, kept with the funding.
+    // The pace the table opens at, from the campaign's setting at this moment, kept with the
+    // funding.
     tx.execute(
         "SELECT finance.record_session_pace($1)",
         &[&session.as_bytes().as_slice()],
@@ -577,10 +590,17 @@ pub async fn publish_host_price_version(
         &[&version.id.hex()],
     )
     .await?;
-    let existing = tx.query_opt(
-        "SELECT to_jsonb(v) @> $2::text::jsonb AND NOT EXISTS (SELECT 1 FROM finance.price_version_tariff t WHERE t.price_version_id=v.price_version_id) FROM finance.price_version v WHERE v.price_version_id=$1",
-        &[&version.id.as_bytes().as_slice(), &expected],
-    ).await?;
+    let existing = tx
+        .query_opt(
+            concat!(
+                "SELECT to_jsonb(v) @> $2::text::jsonb ",
+                "AND NOT EXISTS (SELECT 1 FROM finance.price_version_tariff t ",
+                "WHERE t.price_version_id=v.price_version_id) ",
+                "FROM finance.price_version v WHERE v.price_version_id=$1",
+            ),
+            &[&version.id.as_bytes().as_slice(), &expected],
+        )
+        .await?;
     if let Some(row) = existing {
         if !row.try_get::<_, bool>(0)? {
             return Err(Error::StalePriceVersion);

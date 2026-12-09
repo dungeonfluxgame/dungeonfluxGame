@@ -476,8 +476,6 @@ impl<P: Ports> CampaignService<P> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::join_invitation::JoinFailure;
     use std::{
         sync::{
             Arc,
@@ -485,6 +483,9 @@ mod tests {
         },
         time::Duration,
     };
+
+    use super::*;
+    use crate::join_invitation::JoinFailure;
 
     #[tokio::test(start_paused = true)]
     async fn malformed_and_unknown_acceptance_tokens_do_the_same_delayed_lookup() {

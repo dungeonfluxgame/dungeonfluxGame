@@ -27,7 +27,7 @@ pub struct NotKept;
 /// The seat actions sent whose fate is not known yet: on their way, or sent again until the host
 /// answers (a phone whose link is down keeps them). The same action tapped again goes with the
 /// `said` id it already has, so the host does it once (its answer to a repeat is the first one's).
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Unsettled {
     actions: Vec<SeatAction>,
 }
@@ -212,6 +212,8 @@ pub struct SeatMachine {
     table: Option<Box<SeatView>>,
     /// Whether the host menu shows the host's settings.
     settings: bool,
+    /// Whether this phone holds the host seat, remembered across live play when `table` clears.
+    is_host: bool,
 }
 
 impl Default for SeatMachine {
@@ -225,6 +227,7 @@ impl Default for SeatMachine {
             problem: None,
             table: None,
             settings: false,
+            is_host: false,
         }
     }
 }
@@ -253,6 +256,21 @@ impl SeatMachine {
     /// The seat's view while it chooses a hero (`SeatPoll::SeatView`).
     pub fn table(&self) -> Option<&SeatView> {
         self.table.as_deref()
+    }
+
+    /// The latest seat view, whether choosing a hero or already seated.
+    pub fn view(&self) -> Option<&SeatView> {
+        match &self.state {
+            SeatState::Seated {
+                view: Some(view), ..
+            } => Some(view),
+            _ => self.table.as_deref(),
+        }
+    }
+
+    /// Whether this phone holds the host seat.
+    pub fn is_host(&self) -> bool {
+        self.is_host
     }
 
     /// Whether the host menu shows the host's settings.
@@ -327,6 +345,7 @@ impl SeatMachine {
                 self.go(SeatState::Creation { seat })
             }
             (SeatState::ChooseHero { .. }, SeatEvent::ViewLoaded(view)) => {
+                self.is_host = view.is_host;
                 self.table = Some(Box::new(view));
                 true
             }
@@ -335,6 +354,7 @@ impl SeatMachine {
                 true
             }
             (SeatState::Seated { seat, .. }, SeatEvent::ViewLoaded(view)) => {
+                self.is_host = view.is_host;
                 self.state = SeatState::Seated {
                     seat,
                     view: Some(Box::new(view)),

@@ -6,13 +6,13 @@
 
 use crate::state::{Field, Intent};
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Node {
     Element(Element),
     Text(String),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Element {
     pub tag: &'static str,
     pub attributes: Vec<(&'static str, String)>,

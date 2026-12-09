@@ -1,7 +1,7 @@
 //! One plate job's run through the stages: the part of the scene builder that talks to the broker.
 //!
-//! `Driver::drive` moves a `JobRun` as far as it can without waiting. It asks the stage plan what is
-//! next, makes that stage's broker request (one request for Describe, Background and Plate; one
+//! `Driver::drive` moves a `JobRun` as far as it can without waiting. It asks the stage plan what
+//! is next, makes that stage's broker request (one request for Describe, Background and Plate; one
 //! per prompt for Locate, in rounds), and stores the output when the request is ready, so the next
 //! stage starts only from a stored output. It never waits for a provider: a request that is not
 //! settled leaves the run open and `drive` returns, and the next call looks again.

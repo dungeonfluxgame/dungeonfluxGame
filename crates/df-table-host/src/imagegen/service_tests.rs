@@ -5,10 +5,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use df_table::testkit::ManualClock;
 use tempfile::TempDir;
 
 use df_providers::{FORGE_IMAGE_MAXIMUM_DESCRIPTION_CHARACTERS, ForgeClient, ForgeConfig};
+use df_table::testkit::ManualClock;
 
 use super::backend::{BackendError, ForgeImageBackend};
 use super::fixtures::{FakeBackend, Script, picture, png_bytes};

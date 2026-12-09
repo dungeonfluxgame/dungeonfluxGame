@@ -1,12 +1,12 @@
-use crate::command::{self, Command, CommandError, split_words};
+use df_table::inspect::Verb;
 
 use super::observe::{CONFIG_USAGE, HISTORY_USAGE, REPLAY_USAGE, TRACE_USAGE};
 use super::{EngineCommand, VERBS, verb_usages};
+use crate::command::{self, Command, CommandError, split_words};
 use crate::engine::request::{
     ClassFilter, ConfigControl, HistoryRequest, ReplayRequest, TraceOperation,
 };
 use crate::engine::verb_set::{HostSupport, VerbLine, not_built, verb_lines};
-use df_table::inspect::Verb;
 
 fn parsed(line: &str) -> Result<Command, CommandError> {
     command::parse(&split_words(line).expect("the line splits"))

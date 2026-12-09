@@ -256,7 +256,10 @@ pub(in super::super) async fn lock_campaign_creation(
     owner: AccountId,
 ) -> StoreResult<()> {
     tx.execute(
-        "SELECT pg_advisory_xact_lock(hashtextextended('df_campaigns.create:' || encode($1::bytea, 'hex'), 0))",
+        concat!(
+            "SELECT pg_advisory_xact_lock(",
+            "hashtextextended('df_campaigns.create:' || encode($1::bytea, 'hex'), 0))",
+        ),
         &[&owner.as_bytes().as_slice()],
     )
     .await?;

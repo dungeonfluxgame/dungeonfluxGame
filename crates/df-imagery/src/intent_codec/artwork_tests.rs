@@ -1,7 +1,8 @@
+use df_types::{CampaignId, OperationId, RunId};
+
 use super::encode::encode_decoded_intent;
 use super::{CodecError, decode_intent, encode_intent};
 use crate::*;
-use df_types::{CampaignId, OperationId, RunId};
 
 const MAXIMUM_BYTES: usize = 1_048_576;
 

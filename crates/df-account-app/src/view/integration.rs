@@ -1,9 +1,14 @@
 //! Settings token controls and the exact curated share preview, using the existing Rust DOM.
-use super::*;
+
+use super::{
+    ButtonKind, InputKind, TextField, button, button_named, checkbox, failed, page, remote,
+    text_field,
+};
 use crate::{
+    node::{Node, el},
     state::{
-        IntegrationField as F, IntegrationIntent as I, IntegrationScreen, SharingScreen,
-        TokensScreen,
+        Field, IntegrationField as F, IntegrationIntent as I, IntegrationScreen, Intent,
+        SharingScreen, TokensScreen,
     },
     wire_integration::SecretReveal,
     wire_share::SharePreview,
@@ -80,8 +85,14 @@ pub(super) fn view(screen: &IntegrationScreen) -> Node {
     }
 }
 fn tokens(s: &TokensScreen) -> Node {
-    let mut page=page("Developer tokens",Some("Secrets for your trusted tools. Never put a token in public or browser code. Up to 10 active tokens."))
-        .child(reveal(&s.reveal));
+    let mut page = page(
+        "Developer tokens",
+        Some(concat!(
+            "Secrets for your trusted tools. Never put a token in public or browser code. ",
+            "Up to 10 active tokens.",
+        )),
+    )
+    .child(reveal(&s.reveal));
     if let Some(error) = s.submit.error() {
         page = page.child(failed(error));
     }
@@ -169,8 +180,14 @@ fn token_controls(s: &TokensScreen) -> Node {
         .into()
 }
 fn sharing(s: &SharingScreen) -> Node {
-    let mut page=page("Share session",Some("Publish only this curated summary. Each included person must consent to this exact preview. Omit anyone who does not consent."))
-        .child(reveal(&s.reveal));
+    let mut page = page(
+        "Share session",
+        Some(concat!(
+            "Publish only this curated summary. Each included person must consent to this exact ",
+            "preview. Omit anyone who does not consent.",
+        )),
+    )
+    .child(reveal(&s.reveal));
     if let Some(error) = s.submit.error() {
         page = page.child(failed(error));
     }

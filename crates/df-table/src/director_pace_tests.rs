@@ -393,7 +393,8 @@ fn a_direction_waiting_for_a_reason_that_ended_is_void() {
             .map(|waiting| waiting.reason),
         Some(Reason::Speaker)
     );
-    // The line ended before the move began: the waiting speaker is dropped, and the held one goes home.
+    // The line ended before the move began: the waiting speaker is dropped, and the held one goes
+    // home.
     director.end(300, Reason::Speaker, &id("finn")).expect("ok");
     director
         .end(300, Reason::Speaker, &id("guard"))

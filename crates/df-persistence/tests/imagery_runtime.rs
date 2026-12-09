@@ -1,4 +1,13 @@
 //! Real owned PostgreSQL and native object-store acceptance through the one ImageService.
+use std::ops::{Deref, DerefMut};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use tokio_postgres::{Client, Config, NoTls};
+
 use df_assets::{
     AssetVariant, CatalogConfig, CatalogStore, Clock, Deadline, IdSource, KeyLayout,
     NativeFileStore, ObjectEnvironment, ObjectStore,
@@ -8,21 +17,14 @@ use df_imagery::execution::*;
 use df_imagery::runtime::*;
 use df_imagery::*;
 use df_persistence::imagery_execution::PostgresImageExecution;
-use df_persistence::imagery_publication::PostgresImagePublication;
 use df_persistence::imagery_publication::{
-    NativeImagePublisher, RuntimePublicationPorts, RuntimePublicationSettings,
+    NativeImagePublisher, PostgresImagePublication, RuntimePublicationPorts,
+    RuntimePublicationSettings,
 };
 use df_persistence::imagery_runtime::*;
 use df_persistence::media_catalog::PostgresMediaCatalog;
 use df_persistence::postgres_tls::PostgresTransport;
 use df_types::{AccountId, OperationId};
-use std::ops::{Deref, DerefMut};
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
-};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio_postgres::{Client, Config, NoTls};
 const NOW: i64 = 1_700_000_000_000;
 struct Connection {
     client: Client,
@@ -47,7 +49,8 @@ impl Drop for Connection {
 async fn connect(config: &Config) -> Connection {
     let (client, connection) = config.connect(NoTls).await.expect("owned PG55471");
     let task = tokio::spawn(async move {
-        // A dropped database ends its own connection with an administrator error; only the test sees it.
+        // A dropped database ends its own connection with an administrator error; only the test
+        // sees it.
         if let Err(error) = connection.await {
             eprintln!("PG connection closed: {error}");
         }
@@ -317,7 +320,15 @@ async fn run_local_pipeline(older_supplier: bool) {
     let config = scratch.config.clone();
     let transport = PostgresTransport::PlaintextLoopbackOnly;
     let client = connect(&config).await;
-    client.batch_execute("CREATE TABLE IF NOT EXISTS imagery.schema_migration(version integer PRIMARY KEY,applied_at timestamptz NOT NULL DEFAULT now()); INSERT INTO imagery.schema_migration(version) VALUES(38),(40) ON CONFLICT DO NOTHING").await.unwrap();
+    client
+        .batch_execute(
+            "CREATE TABLE IF NOT EXISTS imagery.schema_migration(\
+             version integer PRIMARY KEY,applied_at timestamptz NOT NULL DEFAULT now()); \
+             INSERT INTO imagery.schema_migration(version) VALUES(38),(40) \
+             ON CONFLICT DO NOTHING",
+        )
+        .await
+        .unwrap();
     let ids = TestIds(Arc::new(AtomicU64::new(100)));
     let execution = PostgresImageExecution::open(config.clone(), transport.clone(), 2)
         .await
@@ -466,10 +477,15 @@ async fn run_local_pipeline(older_supplier: bool) {
     assert_eq!(result.variants.len(), 1);
     assert_eq!(result.variants[0].variant, AssetVariant::Master);
     if let Some(blocked) = blocked {
-        let row = client.query_one(
-            "SELECT s.stage_state,s.queued_not_before_ms,(SELECT count(*) FROM imagery.image_dispatch_attempt d WHERE d.job_id=s.job_id) FROM imagery.image_execution_stage s WHERE s.job_id=$1",
-            &[&&blocked.job.as_bytes()[..]],
-        ).await.unwrap();
+        let row = client
+            .query_one(
+                "SELECT s.stage_state,s.queued_not_before_ms,\
+                 (SELECT count(*) FROM imagery.image_dispatch_attempt d WHERE d.job_id=s.job_id) \
+                 FROM imagery.image_execution_stage s WHERE s.job_id=$1",
+                &[&&blocked.job.as_bytes()[..]],
+            )
+            .await
+            .unwrap();
         assert_eq!(row.get::<_, String>(0), "planned");
         assert_eq!(row.get::<_, i64>(1), NOW + 10);
         assert_eq!(row.get::<_, i64>(2), 0);
@@ -610,7 +626,15 @@ async fn raw_usage_and_output_survive_before_projection_and_restart_under_restri
     let config = scratch.config.clone();
     let transport = PostgresTransport::PlaintextLoopbackOnly;
     let client = connect(&config).await;
-    client.batch_execute("CREATE TABLE IF NOT EXISTS imagery.schema_migration(version integer PRIMARY KEY,applied_at timestamptz NOT NULL DEFAULT now()); INSERT INTO imagery.schema_migration(version) VALUES(38),(40) ON CONFLICT DO NOTHING").await.unwrap();
+    client
+        .batch_execute(
+            "CREATE TABLE IF NOT EXISTS imagery.schema_migration(\
+             version integer PRIMARY KEY,applied_at timestamptz NOT NULL DEFAULT now()); \
+             INSERT INTO imagery.schema_migration(version) VALUES(38),(40) \
+             ON CONFLICT DO NOTHING",
+        )
+        .await
+        .unwrap();
     let ids = TestIds(Arc::new(AtomicU64::new(500)));
     let execution = PostgresImageExecution::open(config.clone(), transport.clone(), 1)
         .await
@@ -824,7 +848,14 @@ async fn raw_usage_and_output_survive_before_projection_and_restart_under_restri
             .unwrap(),
         Some(final_report)
     );
-    let projected=client.query("SELECT revision,projection_durable FROM imagery.image_dispatch_usage ORDER BY revision",&[]).await.unwrap();
+    let projected = client
+        .query(
+            "SELECT revision,projection_durable \
+             FROM imagery.image_dispatch_usage ORDER BY revision",
+            &[],
+        )
+        .await
+        .unwrap();
     assert_eq!(
         projected
             .iter()
@@ -914,7 +945,8 @@ impl ImageRuntimeCostPolicy for FixtureCostPolicy {
         backend: BackendId,
         model: &str,
     ) -> Result<CostRoute, RuntimeError> {
-        // The live Codex route only needs a route the ledger can name; its usage is observed, not priced here.
+        // The live Codex route only needs a route the ledger can name; its usage is observed,
+        // not priced here.
         let provider = match backend {
             BackendId::OpenAi => "openai",
             BackendId::CodexCli => "codex-cli",
@@ -1370,7 +1402,14 @@ fn fixture_server(
         }
         assert!(request.starts_with(b"POST /v1/images/generations "));
         sent.fetch_add(1, Ordering::SeqCst);
-        write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        )
+        .unwrap();
     });
     (address, sends, server)
 }
@@ -1388,7 +1427,15 @@ async fn private_api_receipt_recovers_each_durable_boundary_without_a_second_sen
         let config = scratch.config.clone();
         let transport = PostgresTransport::PlaintextLoopbackOnly;
         let client = connect(&config).await;
-        client.batch_execute("CREATE TABLE IF NOT EXISTS imagery.schema_migration(version integer PRIMARY KEY,applied_at timestamptz NOT NULL DEFAULT now()); INSERT INTO imagery.schema_migration(version) VALUES(38),(40) ON CONFLICT DO NOTHING").await.unwrap();
+        client
+            .batch_execute(
+                "CREATE TABLE IF NOT EXISTS imagery.schema_migration(\
+                 version integer PRIMARY KEY,applied_at timestamptz NOT NULL DEFAULT now()); \
+                 INSERT INTO imagery.schema_migration(version) VALUES(38),(40) \
+                 ON CONFLICT DO NOTHING",
+            )
+            .await
+            .unwrap();
         let ids = TestIds(Arc::new(AtomicU64::new(1000)));
         let clock = MovingClock(Arc::new(std::sync::atomic::AtomicI64::new(NOW)));
         let execution = PostgresImageExecution::open(config.clone(), transport.clone(), 2)
@@ -1654,7 +1701,15 @@ async fn live_codex_generation_publishes_through_the_service() {
     let config = scratch.config.clone();
     let transport = PostgresTransport::PlaintextLoopbackOnly;
     let client = connect(&config).await;
-    client.batch_execute("CREATE TABLE IF NOT EXISTS imagery.schema_migration(version integer PRIMARY KEY,applied_at timestamptz NOT NULL DEFAULT now()); INSERT INTO imagery.schema_migration(version) VALUES(38),(40) ON CONFLICT DO NOTHING").await.unwrap();
+    client
+        .batch_execute(
+            "CREATE TABLE IF NOT EXISTS imagery.schema_migration(\
+             version integer PRIMARY KEY,applied_at timestamptz NOT NULL DEFAULT now()); \
+             INSERT INTO imagery.schema_migration(version) VALUES(38),(40) \
+             ON CONFLICT DO NOTHING",
+        )
+        .await
+        .unwrap();
     let ids = TestIds(Arc::new(AtomicU64::new(5000)));
     let clock = MovingClock(Arc::new(std::sync::atomic::AtomicI64::new(NOW)));
     let execution = PostgresImageExecution::open(config.clone(), transport.clone(), 2)
@@ -1802,8 +1857,10 @@ async fn live_codex_generation_publishes_through_the_service() {
     if published.is_none() {
         for query in [
             "SELECT state::text FROM imagery.image_job",
-            "SELECT stage_kind::text || ' ' || stage_state::text FROM imagery.image_execution_stage",
-            "SELECT dispatch_state::text || ' ' || settlement::text FROM imagery.image_dispatch_attempt",
+            "SELECT stage_kind::text || ' ' || stage_state::text \
+             FROM imagery.image_execution_stage",
+            "SELECT dispatch_state::text || ' ' || settlement::text \
+             FROM imagery.image_dispatch_attempt",
             "SELECT recovery_state::text FROM imagery.image_dispatch_recovery",
         ] {
             let rows = client.query(query, &[]).await.unwrap();

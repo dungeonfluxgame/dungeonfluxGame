@@ -6,13 +6,12 @@
 //! as the event rendered it. It formats and never decides, and holds no player text because no
 //! report does.
 
-use crate::observe::{OutletStatus, SinkHealth};
-
 use super::{list_or_none, numbered, submission_text, turn_text};
 use crate::engine::report::observe::{
     Applies, ConfigReport, EventView, HistoryReport, ReplayReport, RetentionView, SettingView,
     TraceReport,
 };
+use crate::observe::{OutletStatus, SinkHealth};
 
 fn event_text(event: &EventView) -> String {
     format!(

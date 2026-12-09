@@ -10,6 +10,8 @@ use std::io::Cursor;
 use image::{DynamicImage, RgbImage, RgbaImage};
 use sha2::{Digest, Sha256};
 
+use df_assets::{AssetId, Audience};
+
 use crate::config::TransformLimits;
 use crate::output::{AlphaHandling, Dimensions, Encoding, LossyQuality, RasterOutputSpec, Rgb};
 use crate::raster::{RasterError, execute_transform};
@@ -20,7 +22,6 @@ use crate::transform::{
     Interpolation, MaskChannel, MaskMode, MaskSource, MaskSpec, PadSpec, PixelRect, ResizeMode,
     ResizeSpec, RotateSpec, SharpenSpec, TransformSource, TransformSpec,
 };
-use df_assets::{AssetId, Audience};
 
 fn digest_of(bytes: &[u8]) -> AssetDigest {
     AssetDigest::from_bytes(Sha256::digest(bytes).into())

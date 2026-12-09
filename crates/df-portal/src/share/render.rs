@@ -1,12 +1,14 @@
 //! Script-free, escape-by-default public HTML. No media is accepted without a public grant.
+
+use axum::{
+    http::{HeaderValue, StatusCode, header},
+    response::{Html, IntoResponse, Response},
+};
+
 use super::PublicSummary;
 use crate::{
     html::{Markup, text},
     markup,
-};
-use axum::{
-    http::{HeaderValue, StatusCode, header},
-    response::{Html, IntoResponse, Response},
 };
 pub(super) const STYLE: &str = include_str!("style.css");
 fn headers(response: &mut Response, embeds: bool, indexing: bool) {
@@ -33,13 +35,38 @@ fn headers(response: &mut Response, embeds: bool, indexing: bool) {
             "noindex, nofollow, noarchive"
         }),
     );
-    h.insert(header::CONTENT_SECURITY_POLICY,HeaderValue::from_static(if embeds {"default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors https:"} else {"default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"}));
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(if embeds {
+            concat!(
+                "default-src 'none'; style-src 'self'; img-src 'self'; ",
+                "base-uri 'none'; form-action 'none'; frame-ancestors https:"
+            )
+        } else {
+            concat!(
+                "default-src 'none'; style-src 'self'; img-src 'self'; ",
+                "base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+            )
+        }),
+    );
 }
-pub(super) fn ensure_headers(response:&mut Response){
-    if !response.headers().contains_key(header::CONTENT_SECURITY_POLICY){headers(response,false,false);}
+pub(super) fn ensure_headers(response: &mut Response) {
+    if !response
+        .headers()
+        .contains_key(header::CONTENT_SECURITY_POLICY)
+    {
+        headers(response, false, false);
+    }
 }
 pub(super) fn missing(status: StatusCode) -> Response {
-    let mut response=(status,Html("<!doctype html><title>Share unavailable</title><h1>Share unavailable</h1><p>This link is unavailable.</p>")).into_response();
+    let mut response = (
+        status,
+        Html(concat!(
+            "<!doctype html><title>Share unavailable</title>",
+            "<h1>Share unavailable</h1><p>This link is unavailable.</p>"
+        )),
+    )
+        .into_response();
     headers(&mut response, false, false);
     response
 }
@@ -72,13 +99,19 @@ pub(super) fn page(
         Markup::default()
     };
     let html = markup!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>",
+        concat!(
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">",
+            "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>"
+        ),
         text(&s.title),
         "</title><meta property=\"og:title\" content=\"",
         text(&s.title),
         "\"><meta property=\"og:type\" content=\"article\"><meta property=\"og:url\" content=\"",
         text(&url),
-        "\"><meta name=\"twitter:card\" content=\"summary\"><link rel=\"stylesheet\" href=\"/share.css\"></head><body class=\"",
+        concat!(
+            "\"><meta name=\"twitter:card\" content=\"summary\">",
+            "<link rel=\"stylesheet\" href=\"/share.css\"></head><body class=\""
+        ),
         text(theme),
         "\"><main><h1>",
         text(&s.title),

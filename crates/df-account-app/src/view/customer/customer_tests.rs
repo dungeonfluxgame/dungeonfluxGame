@@ -22,7 +22,7 @@ use crate::{
 const FORBIDDEN_WORDS: [&str; 5] = ["table_fee", "multiplier", "markup", "provider", "margin"];
 const WHEN_MS: u64 = 1_792_890_300_000;
 
-// ------------------------------------------------------------------------------- sample builders
+// sample builders
 
 fn model_with(screen: Screen, is_verified: bool) -> Model {
     let mut model = Model::default();
@@ -386,7 +386,7 @@ fn settings_screen(settings: SettingsView) -> SettingsScreen {
     }
 }
 
-// ------------------------------------------------------------------------------- finding things
+// finding things
 
 fn find_button(node: &Node, label: &str) -> Option<Element> {
     node.elements()
@@ -443,7 +443,7 @@ fn assert_one_heading(node: &Node) {
     assert_eq!(count_of(node, "h1"), 1);
 }
 
-// -------------------------------------------------------------------------------- dashboard
+// dashboard
 
 #[test]
 fn dashboard_while_loading_shows_a_loading_line_for_each_part() {
@@ -989,7 +989,7 @@ fn dashboard_has_one_heading_named_your_tables() {
     assert_eq!(heading.map(element_text).as_deref(), Some("Your tables"));
 }
 
-// --------------------------------------------------------------------------------- add credit
+// add credit
 
 #[test]
 fn add_credit_while_loading_and_failed_says_so_and_keeps_one_heading() {
@@ -1156,7 +1156,7 @@ fn add_credit_refusal_shows_the_summary_and_keeps_what_was_typed() {
     assert_eq!(input.attribute("value"), Some("2"));
 }
 
-// ------------------------------------------------------------------------------ payment return
+// payment return
 
 #[test]
 fn payment_return_says_each_status_with_the_shared_sentences() {
@@ -1196,7 +1196,10 @@ fn a_paid_checkout_part_of_which_was_taken_back_says_how_much_remains() {
     let node = render(Screen::CreditReturn(screen));
     assert!(has_text(
         &node,
-        "$5.00 of this payment was refunded or taken back by your card company or PayPal; $15.00 of the credit remains."
+        concat!(
+            "$5.00 of this payment was refunded or taken back by your card company or PayPal; ",
+            "$15.00 of the credit remains.",
+        ),
     ));
 }
 
@@ -1300,7 +1303,7 @@ fn payment_return_without_a_checkout_says_nothing_was_started_and_links_onward()
     assert_one_heading(&node);
 }
 
-// ---------------------------------------------------------------------------------- funding
+// funding
 
 #[test]
 fn funding_while_loading_and_failed_says_so() {
@@ -1547,7 +1550,7 @@ fn funding_allocate_refusal_without_consent_links_to_the_checkbox() {
     assert_eq!(checkbox.attribute("aria-invalid"), Some("true"));
 }
 
-// -------------------------------------------------------------------------------- statements
+// statements
 
 #[test]
 fn statements_while_loading_failed_or_empty_says_what_is_happening() {
@@ -1783,7 +1786,7 @@ fn statements_show_older_loads_the_next_page_and_shows_sending_and_failure() {
     assert!(find_button(&node, "Show older").is_none());
 }
 
-// ---------------------------------------------------------------------------------- settings
+// settings
 
 #[test]
 fn settings_while_loading_or_failed_says_so_with_one_heading() {
@@ -2004,7 +2007,7 @@ fn settings_close_button_says_closing_while_sending() {
     assert!(button.attribute("disabled").is_some());
 }
 
-// ------------------------------------------------------------------------------------ all screens
+// all screens
 
 fn every_screen() -> Vec<Screen> {
     let mut dashboard = dashboard_screen();
@@ -2321,7 +2324,7 @@ fn the_credit_form_offers_each_way_to_pay_and_says_when_there_is_none() {
     assert!(has_text(&node, "Payment is unavailable right now"));
 }
 
-// ------------------------------------------------------------------------ round 2 behaviours
+// round 2 behaviours
 
 fn aria_labelled<'a>(node: &'a Node, label: &str) -> Option<&'a Element> {
     node.elements()

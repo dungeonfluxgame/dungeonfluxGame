@@ -215,7 +215,7 @@ fn result_past(size: SizeRule) -> ResourceResult {
 }
 
 /// What one pump did.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PumpReport {
     pub started: usize,
     pub delivered: usize,

@@ -14,6 +14,10 @@
 //! reviewed automatic policy settles it at once, and otherwise the host is asked (RES15, RES48).
 //! It never reads player text and never changes anything but through `commit`.
 
+use super::action::{self, ActionEnd, PlanState, stop_declined, stop_pending};
+use super::events::PipelineEvent;
+use super::table_access::PipelineTable;
+use super::turn::Turn;
 use crate::effects::TableState;
 use crate::event::FailureCause;
 use crate::identity::SeatId;
@@ -27,11 +31,6 @@ use crate::ports::{
     ActionId, Awaiting, AwaitingKind, ConfirmationReason, Draw, Offer, PortName, RulingAnswer,
     RulingOption, RulingRequest,
 };
-
-use super::action::{self, ActionEnd, PlanState, stop_declined, stop_pending};
-use super::events::PipelineEvent;
-use super::table_access::PipelineTable;
-use super::turn::Turn;
 
 /// What a ruling question came to.
 pub(super) enum RulingFlow {

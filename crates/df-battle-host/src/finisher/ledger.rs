@@ -7,8 +7,9 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::path::Path;
 
-use df_battlefield::finisher::FinisherReason;
 use serde::{Deserialize, Serialize};
+
+use df_battlefield::finisher::FinisherReason;
 
 /// The window the hour cap counts in, in milliseconds.
 pub const HOUR_MS: u64 = 3_600_000;
@@ -16,7 +17,7 @@ pub const HOUR_MS: u64 = 3_600_000;
 pub const MAXIMUM_ENTRIES: usize = 100_000;
 
 /// What became of a clip asked for.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LedgerStatus {
     /// Sent, with no answer yet (or none ever, if the host stopped).
@@ -26,7 +27,7 @@ pub enum LedgerStatus {
 }
 
 /// One clip asked for.
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LedgerEntry {
     /// When it was asked for, in milliseconds since the Unix epoch.
@@ -44,7 +45,7 @@ pub struct LedgerEntry {
 }
 
 /// The ledger as it is written.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ledger {
     pub spent_micro_dollars: u64,
@@ -58,7 +59,7 @@ pub struct Ledger {
 }
 
 /// What caps a request.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Caps {
     pub most_per_hour: u32,
     pub spend_cap_micro_dollars: Option<u64>,

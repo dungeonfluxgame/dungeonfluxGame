@@ -21,7 +21,7 @@ use df_types::CampaignId;
 pub(crate) const STORAGE_DEADLINE: Duration = Duration::from_secs(2);
 
 /// Which adapter provides campaign storage (`DF_CAMPAIGN_STORAGE`: `media` or `off`).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StorageMode {
     /// Read the media catalog's quota row.
     Media,
@@ -41,7 +41,7 @@ impl StorageMode {
 }
 
 /// One campaign's media totals, as the owning service reports them.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CampaignUsage {
     /// Bytes of finished media kept for the campaign.
     pub(crate) committed_bytes: u64,
@@ -50,7 +50,7 @@ pub(crate) struct CampaignUsage {
 }
 
 /// Why a storage read gave no totals.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StorageError {
     /// The service failed, its answer could not be read, or its catalog could not be opened (and
     /// is waiting out its backoff).

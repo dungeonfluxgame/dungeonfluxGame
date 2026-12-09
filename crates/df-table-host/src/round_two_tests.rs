@@ -6,9 +6,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::StatusCode;
+use serde_json::json;
+
 use df_playground::controls::ControlsChange;
 use df_playground::fixture::ElementView;
-use serde_json::json;
+use df_playground::limits::MAXIMUM_REPORT_BYTES;
 
 use crate::client::{get, post_json};
 use crate::command::split_words;
@@ -22,7 +24,6 @@ use crate::server::request::HostError;
 use crate::sink::LineEcho;
 use crate::test_support::{Running, STARTER_FILES, start};
 use crate::wire::EventsReply;
-use df_playground::limits::MAXIMUM_REPORT_BYTES;
 
 const SCENE: &str = r#"{
     "name": "A scene",

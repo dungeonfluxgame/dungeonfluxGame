@@ -1,5 +1,13 @@
 #![cfg(not(target_arch = "wasm32"))]
 
+use std::cell::{Cell, RefCell};
+use std::fs;
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use sha2::{Digest, Sha256};
+
 use df_assets::{
     AccessFailure, AssetManifest, AssetMetadataStore, AssetReadAuthority, AssetReadStore,
     AssetStore, AuthorizedBinding, ByteRange, ChunkOutcome, DurableObject, MAX_CHUNK_BYTES,
@@ -8,19 +16,13 @@ use df_assets::{
 };
 use df_observe::OperationContext;
 use df_types::OperationId;
-use sha2::{Digest, Sha256};
-use std::cell::{Cell, RefCell};
-use std::fs;
-use std::io::{self, Cursor, Read, Seek, SeekFrom};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 static NEXT_ROOT: AtomicUsize = AtomicUsize::new(0);
 
 // Fixture-only identity. Production supplies df-auth's verified caller boundary.
 struct Caller(u8);
 
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 enum Purpose {
     Playback,
     Export,

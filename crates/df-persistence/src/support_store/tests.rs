@@ -1,5 +1,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use tokio_postgres::{Config, NoTls};
+
 use df_support::{
     contracts::{
         AuditEvent, AuditId, ClassificationCategory, MessageId, MessagePageRequest, OperationId,
@@ -8,7 +10,6 @@ use df_support::{
     },
     ports::{SupportStore as _, SupportStoreError},
 };
-use tokio_postgres::{Config, NoTls};
 
 use super::{InboundMessage, IngestOutcome, SupportStore};
 
@@ -180,7 +181,11 @@ async fn duplicate_delivery_cas_retention_and_privileges_hold() {
         .lock()
         .await
         .execute(
-            "INSERT INTO support.proposal (proposal_id,ticket_id,operation_id,source_revision,status,data) VALUES ('proposal-1','ticket-1','op-1',1,'draft','{\"status\":\"draft\"}'::jsonb)",
+            concat!(
+                "INSERT INTO support.proposal ",
+                "(proposal_id,ticket_id,operation_id,source_revision,status,data) ",
+                "VALUES ('proposal-1','ticket-1','op-1',1,'draft','{\"status\":\"draft\"}'::jsonb)",
+            ),
             &[],
         )
         .await
@@ -217,7 +222,10 @@ async fn duplicate_delivery_cas_retention_and_privileges_hold() {
         .lock()
         .await
         .query_one(
-            "SELECT created_at_unix_s FROM support.audit WHERE ticket_id='ticket-1' AND audit_id='read-1'",
+            concat!(
+                "SELECT created_at_unix_s FROM support.audit ",
+                "WHERE ticket_id='ticket-1' AND audit_id='read-1'",
+            ),
             &[],
         )
         .await
@@ -267,10 +275,23 @@ async fn duplicate_delivery_cas_retention_and_privileges_hold() {
         IngestOutcome::Retired
     );
 
-    let privilege = store.client.lock().await.query_one(
-        &format!("SELECT has_table_privilege('df_control','support.ticket','SELECT'), has_schema_privilege('{}','support','USAGE'), has_table_privilege('{}','support.ticket','SELECT')", database.runtime_role, database.runtime_role),
-        &[],
-    ).await.unwrap();
+    let privilege = store
+        .client
+        .lock()
+        .await
+        .query_one(
+            &format!(
+                concat!(
+                    "SELECT has_table_privilege('df_control','support.ticket','SELECT'), ",
+                    "has_schema_privilege('{}','support','USAGE'), ",
+                    "has_table_privilege('{}','support.ticket','SELECT')",
+                ),
+                database.runtime_role, database.runtime_role
+            ),
+            &[],
+        )
+        .await
+        .unwrap();
     assert!(privilege.get::<_, bool>(0));
     assert!(!privilege.get::<_, bool>(1));
     assert!(!privilege.get::<_, bool>(2));
@@ -474,7 +495,11 @@ async fn support_triage_cas_and_audit_commit_together() {
         .lock()
         .await
         .execute(
-            "INSERT INTO support.audit (audit_id,operation_id,ticket_id,data,created_at_unix_s) VALUES ('triage:op-audit-fail','seed','t-ticket-1','{}'::jsonb,1)",
+            concat!(
+                "INSERT INTO support.audit ",
+                "(audit_id,operation_id,ticket_id,data,created_at_unix_s) ",
+                "VALUES ('triage:op-audit-fail','seed','t-ticket-1','{}'::jsonb,1)",
+            ),
             &[],
         )
         .await
@@ -519,11 +544,22 @@ async fn support_triage_cas_and_audit_commit_together() {
             .await,
         Err(SupportStoreError::Unavailable)
     );
-    let row = store.client.lock().await.query_one(
-        "SELECT revision, status, classification_head, \
-         (SELECT count(*) FROM support.classification), (SELECT count(*) FROM support.audit), \
-         (SELECT count(*) FROM support.triage_operation) FROM support.ticket WHERE ticket_id='t-ticket-1'", &[]
-    ).await.unwrap();
+    let row = store
+        .client
+        .lock()
+        .await
+        .query_one(
+            concat!(
+                "SELECT revision, status, classification_head, ",
+                "(SELECT count(*) FROM support.classification), ",
+                "(SELECT count(*) FROM support.audit), ",
+                "(SELECT count(*) FROM support.triage_operation) ",
+                "FROM support.ticket WHERE ticket_id='t-ticket-1'",
+            ),
+            &[],
+        )
+        .await
+        .unwrap();
     assert_eq!(row.get::<_, i64>(0), 2);
     assert_eq!(row.get::<_, String>(1), "open");
     assert_eq!(row.get::<_, Option<String>>(2), None);
@@ -607,7 +643,10 @@ async fn support_category_correction_keeps_prior_classification() {
         .lock()
         .await
         .query(
-            "SELECT classification_id, data->>'category' FROM support.classification WHERE ticket_id='c-ticket-1' ORDER BY classification_id",
+            concat!(
+                "SELECT classification_id, data->>'category' FROM support.classification ",
+                "WHERE ticket_id='c-ticket-1' ORDER BY classification_id",
+            ),
             &[],
         )
         .await
@@ -792,7 +831,11 @@ async fn support_restricted_queue_does_not_leak_content() {
         .lock()
         .await
         .execute(
-            "INSERT INTO support.audit (audit_id,operation_id,ticket_id,data,created_at_unix_s) VALUES ('content-read-fail','seed','s-ticket-1','{}'::jsonb,1)",
+            concat!(
+                "INSERT INTO support.audit ",
+                "(audit_id,operation_id,ticket_id,data,created_at_unix_s) ",
+                "VALUES ('content-read-fail','seed','s-ticket-1','{}'::jsonb,1)",
+            ),
             &[],
         )
         .await
@@ -858,9 +901,19 @@ async fn support_concurrent_retries_replay_and_survive_adapter_restart() {
     let replay = restarted.apply_triage(command).await.unwrap();
     assert!(replay.replayed);
     assert_eq!(replay.created_at_unix_s, first.created_at_unix_s);
-    let row = restarted.client.lock().await.query_one(
-        "SELECT (SELECT count(*) FROM support.audit), (SELECT count(*) FROM support.triage_operation)", &[]
-    ).await.unwrap();
+    let row = restarted
+        .client
+        .lock()
+        .await
+        .query_one(
+            concat!(
+                "SELECT (SELECT count(*) FROM support.audit), ",
+                "(SELECT count(*) FROM support.triage_operation)",
+            ),
+            &[],
+        )
+        .await
+        .unwrap();
     assert_eq!(row.get::<_, i64>(0), 1);
     assert_eq!(row.get::<_, i64>(1), 1);
     database.cleanup().await;
@@ -928,9 +981,19 @@ async fn support_store_rejects_invalid_requests_without_writes() {
             Err(SupportStoreError::InvalidRequest)
         ));
     }
-    let row = store.client.lock().await.query_one(
-        "SELECT revision, (SELECT count(*) FROM support.audit) FROM support.ticket WHERE ticket_id='ticket'", &[]
-    ).await.unwrap();
+    let row = store
+        .client
+        .lock()
+        .await
+        .query_one(
+            concat!(
+                "SELECT revision, (SELECT count(*) FROM support.audit) ",
+                "FROM support.ticket WHERE ticket_id='ticket'",
+            ),
+            &[],
+        )
+        .await
+        .unwrap();
     assert_eq!(row.get::<_, i64>(0), 1);
     assert_eq!(row.get::<_, i64>(1), 0);
     database.cleanup().await;

@@ -2,14 +2,27 @@ use std::collections::HashSet;
 
 use serde_json::{Value, json};
 
-use super::callback::*;
-use super::descriptor::*;
-use super::status::*;
-use super::token::*;
+use df_types::{CampaignId, MemberId, OperationId, SessionId, TenantId};
+
+use super::callback::{
+    AppliedState, ControlAuthCause, ControlAuthError, ControlNonceCache, ControlRequest,
+    DrainIntent, DrainOrder, HeartbeatAnswer, HeartbeatReport, LinkState, PortalCall, Presence,
+    SealedAnswer,
+};
+use super::descriptor::{
+    AdventureRef, CreditSignal, DESCRIPTOR_VERSION, DescriptorCause, DescriptorError,
+    DescriptorLimits, ExpectedPlacement, GrantState, HeadSession, MAXIMUM_FRAME_BYTES,
+    MAXIMUM_PROVIDER_BYTES, MembershipSnapshot, ProviderCapability, ProviderChoice, ProviderGrant,
+    ProviderKey, SafetyProfile, SessionPhase, StartDescriptor,
+};
+use super::status::{EndCause, PauseCause, RunState, StartExit, StartPhase, StatusReport};
+use super::token::{
+    IssueCause, LinkRole, LinkToken, SpentNonces, TokenCause, TokenClaims, TokenError,
+    TokenExpectation, TokenNonce,
+};
 use super::{PlacementId, SecretBuffer, SecretText, WireId, WireIdentity};
 use crate::clock::{FakeClock, FakeMonotonicClock};
 use crate::secrets::hex;
-use df_types::{CampaignId, MemberId, OperationId, SessionId, TenantId};
 
 const NOW_MS: u64 = 1_800_000_000_000;
 const NOW_S: u64 = NOW_MS / 1_000;
@@ -85,7 +98,7 @@ fn verify(token: &str, role: LinkRole, clock: &FakeClock) -> Result<TokenClaims,
     link_key().verify(token, &expectation(role), clock, &Spent::none())
 }
 
-// ---- token ---------------------------------------------------------------------------------
+// Token
 
 #[test]
 fn every_role_round_trips_on_a_controlled_clock() {
@@ -353,7 +366,7 @@ fn no_debug_output_carries_a_secret() {
     }
 }
 
-// ---- derived-secret independence -------------------------------------------------------------
+// Derived-secret independence
 
 #[test]
 fn derived_secrets_are_distinct_deterministic_and_bound_to_their_inputs() {
@@ -396,7 +409,7 @@ fn derived_secrets_are_distinct_deterministic_and_bound_to_their_inputs() {
     );
 }
 
-// ---- start exits and status ------------------------------------------------------------------
+// Start exits and status
 
 #[test]
 fn start_exits_use_codes_64_to_74_in_the_documented_order() {
@@ -543,7 +556,7 @@ fn every_tagged_variant_refuses_unexpected_fields() {
     );
 }
 
-// ---- descriptor ------------------------------------------------------------------------------
+// Descriptor
 
 fn expected() -> ExpectedPlacement {
     ExpectedPlacement {
@@ -782,7 +795,7 @@ fn a_descriptor_debug_prints_field_names_only() {
     assert!(!keys.contains("canary"));
 }
 
-// ---- control HMAC ------------------------------------------------------------------------------
+// Control HMAC
 
 fn control_key() -> ControlKey {
     root(1).control_key(&placement(5), 2)
@@ -1149,7 +1162,7 @@ fn malformed_authorizations_are_refused() {
     }
 }
 
-// ---- heartbeat ---------------------------------------------------------------------------------
+// Heartbeat
 
 fn answer(report_nonce: u8) -> HeartbeatAnswer {
     HeartbeatAnswer {
@@ -1279,7 +1292,7 @@ fn heartbeat_reports_and_calls_are_closed_vocabularies() {
     assert_eq!(PlacementId::from_wire(&"0".repeat(32)), None);
 }
 
-// ---- round 2: secrets in every envelope, providers, symmetric frames --------------------------
+// Round 2: secrets in every envelope, providers, symmetric frames
 
 #[test]
 fn no_envelope_prints_the_signing_key_the_join_token_or_a_provider_key() {

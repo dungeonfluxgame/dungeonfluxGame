@@ -3,9 +3,10 @@
 
 use std::fmt;
 
+use sha2::{Digest, Sha256};
+
 use df_assets::Audience;
 use df_types::{CampaignId, RunId};
-use sha2::{Digest, Sha256};
 
 use crate::{ImageOwner, Purpose, PurposedUse, VariantRole};
 
@@ -15,7 +16,7 @@ pub const CAMPAIGN_ARTWORK_SPEC_VERSION: u32 = 1;
 pub const MAXIMUM_ARTWORK_SUBJECT_BYTES: usize = 256;
 
 /// Invalid artwork metadata reports no subject text or public appearance facts.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArtworkError {
     EmptySubject,
     UnsupportedVersion { actual: u32 },
@@ -49,7 +50,7 @@ impl std::fmt::Display for ArtworkError {
 impl std::error::Error for ArtworkError {}
 
 /// A stable public definition key or content address, never a run-local entity identity.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ArtworkSubjectKey {
     text: Box<str>,
     len_bytes: u32,
@@ -90,7 +91,7 @@ impl fmt::Debug for ArtworkSubjectKey {
 }
 
 /// Explicit namespaces keep identical hero, NPC, cast, and item keys distinct.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ArtworkSubject {
     Hero(ArtworkSubjectKey),
     Npc(ArtworkSubjectKey),
@@ -123,7 +124,7 @@ impl ArtworkSubject {
 }
 
 /// Public authored identity; complete provider text, sources and output policy remain separate.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CampaignArtworkSpec {
     pub campaign: CampaignId,
     pub subject: ArtworkSubject,
@@ -151,14 +152,14 @@ impl CampaignArtworkSpec {
 }
 
 /// The actual run selection is retained in intent and never placed in shared provider text.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunSelectionFence {
     pub run: RunId,
     pub binding: [u8; 32],
 }
 
 /// Full immutable demand metadata keeps public identity and current run selection distinct.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtworkBinding {
     pub spec: CampaignArtworkSpec,
     pub selection: RunSelectionFence,

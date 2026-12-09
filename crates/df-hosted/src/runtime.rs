@@ -9,6 +9,7 @@ use axum::{
     response::{Html, Redirect},
     routing::get,
 };
+
 use df_customer::{
     BuiltInCommonPasswords, CustomerConfig, CustomerService, DevOutbox, HashingParameters,
     IdentitySource, ServiceTasks, SystemClock, Tunables,
@@ -112,11 +113,12 @@ async fn portal_tunables(path: &std::path::Path) -> Tunables {
 }
 
 /// Checks the ledger holds no test-mode money and marks it production, as one step, through
-/// `hosted.mark_ledger_production()` (the table refuses any other writer). The mark is taken first: its row lock waits for every in-flight test-mode write (each holds the row FOR
-/// SHARE until it commits) and refuses every later one (`hosted.refuse_test_money`, a trigger on
-/// both receipt tables and on `finance.funding_lot`, so no process, older binary or direct posting
-/// goes around it). The check then sees all test money ever committed; if it finds any, the
-/// transaction ends without the mark.
+/// `hosted.mark_ledger_production()` (the table refuses any other writer). The mark is taken first:
+/// its row lock waits for every in-flight test-mode write (each holds the row FOR SHARE until it
+/// commits) and refuses every later one (`hosted.refuse_test_money`, a trigger on both receipt
+/// tables and on `finance.funding_lot`, so no process, older binary or direct posting goes around
+/// it). The check then sees all test money ever committed; if it finds any, the transaction ends
+/// without the mark.
 pub(crate) async fn mark_ledger_production(
     client: &mut tokio_postgres::Client,
 ) -> Result<(), OpenError> {
@@ -153,10 +155,19 @@ pub(crate) async fn mark_ledger_production(
 pub(crate) async fn refuse_test_credit(
     client: &impl tokio_postgres::GenericClient,
 ) -> Result<(), OpenError> {
-    const RECEIPTS: &str = "SELECT EXISTS(SELECT 1 FROM hosted.stripe_checkout WHERE is_test_mode)         OR EXISTS(SELECT 1 FROM hosted.paypal_checkout WHERE is_test_mode)         OR EXISTS(SELECT 1 FROM finance.funding_lot                   WHERE processor = 'development' OR processor ~ '_(test|sandbox)$' \
+    const RECEIPTS: &str = "SELECT EXISTS(SELECT 1 FROM hosted.stripe_checkout WHERE is_test_mode) \
+        OR EXISTS(SELECT 1 FROM hosted.paypal_checkout WHERE is_test_mode) \
+        OR EXISTS(SELECT 1 FROM finance.funding_lot \
+                  WHERE processor = 'development' OR processor ~ '_(test|sandbox)$' \
                       OR (processor IN ('stripe','paypal') AND (payment_ref !~ '^[0-9a-f]{32}$' \
-                          OR (NOT EXISTS(SELECT 1 FROM hosted.stripe_checkout c WHERE c.operation_id = decode(CASE WHEN payment_ref ~ '^[0-9a-f]{32}$' THEN payment_ref END,'hex')) \
-                              AND NOT EXISTS(SELECT 1 FROM hosted.paypal_checkout c WHERE c.operation_id = decode(CASE WHEN payment_ref ~ '^[0-9a-f]{32}$' THEN payment_ref END,'hex'))))))";
+                          OR (NOT EXISTS(SELECT 1 FROM hosted.stripe_checkout c \
+                                         WHERE c.operation_id = decode(CASE WHEN \
+                                         payment_ref ~ '^[0-9a-f]{32}$' THEN payment_ref END,\
+                                         'hex')) \
+                              AND NOT EXISTS(SELECT 1 FROM hosted.paypal_checkout c \
+                                             WHERE c.operation_id = decode(CASE WHEN \
+                                             payment_ref ~ '^[0-9a-f]{32}$' THEN payment_ref END,\
+                                             'hex'))))))";
     let database = |_| OpenError::Database;
     let mut found: bool = client
         .query_one(RECEIPTS, &[])
@@ -410,7 +421,8 @@ impl Hosted {
         df_observe::record_audit_line(
             "hosted.composed",
             format!(
-                "HOSTED composed accounts=postgres finance=postgres campaigns=postgres payments={payment_mode}"
+                "HOSTED composed accounts=postgres finance=postgres campaigns=postgres \
+                 payments={payment_mode}"
             ),
         );
         // Support ingest worker: only when the mailbox env names are configured.
@@ -518,7 +530,11 @@ async fn checkout_page(
         .map_err(|_| StatusCode::NOT_FOUND)?;
     let csrf = caller.csrf.form_token(df_account_app::wire::CSRF_FORM);
     Ok(Html(format!(
-        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Development checkout</title><h1>Test payment</h1><p>No real payment will be taken. Add {} cents of test credit.</p><form method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button type=\"submit\">Pay test credit</button></form></html>",
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">\
+         <title>Development checkout</title><h1>Test payment</h1>\
+         <p>No real payment will be taken. Add {} cents of test credit.</p>\
+         <form method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{}\">\
+         <button type=\"submit\">Pay test credit</button></form></html>",
         view.amount_cents, csrf
     )))
 }

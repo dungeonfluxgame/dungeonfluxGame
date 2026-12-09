@@ -11,13 +11,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use serde::Deserialize;
+use serde::de::IgnoredAny;
+
 use df_playground::look::wire::{
     BodyFrame, ControlKind, ControlValue, LookControl, LookControls, LookDetail, LookDraft,
     LookOption, LookStartOptions, StartCard,
 };
 use df_playground::overlay::Glyph;
-use serde::Deserialize;
-use serde::de::IgnoredAny;
 
 use super::request::{DraftCause, LookError, StudioCause};
 use crate::adapters::EntropySource;

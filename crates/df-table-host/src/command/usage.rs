@@ -147,11 +147,12 @@ pub fn usage_text() -> String {
          field\n      called x or y can be changed with set)\n\
          \n  {SET_USAGE}\n      change fields of an element\n\
          \n  {MOVE_USAGE}\n      move an element at once (x 0 to 100, y 0 to 56.25)\n\
-         \n  {MOVEMENT_USAGE}\n      run a movement line through the scene transition: say runs every \
-         stage,\n      interpret, design and brief stop after that stage (no provider is called); \
-         plate=NAME\n      makes the new backdrop with the image service and shows the characters \
-         in it; act has\n      the character say a line (through persona say) and runs that line \
-         as a move, adding the\n      character to the movers when the line says \"I\" or \"we\"\n\
+         \n  {MOVEMENT_USAGE}\n      run a movement line through the scene transition: say runs \
+         every stage,\n      interpret, design and brief stop after that stage (no provider is \
+         called); plate=NAME\n      makes the new backdrop with the image service and shows the \
+         characters in it; act has\n      the character say a line (through persona say) and runs \
+         that line as a move, adding the\n      character to the movers when the line says \"I\" \
+         or \"we\"\n\
          \n  {TRAVEL_USAGE}\n      send an element toward a point; the host moves it a little \
          every tick, so it\n      glides there on its own (speed in canvas units per second, \
          default 20)\n\
@@ -314,7 +315,11 @@ pub fn usage_text() -> String {
          other, one `persona say` per turn: the next speaker is whoever the last line \
          named (unless they spoke in the last three turns, then whoever has been quiet \
          longest), each line waits for its reading time or its voice (pace=false does \
-         not), and a topic is the first thing on the table; plate=NAME then has the image          service paint a new tv backdrop from the talk (it takes minutes, the scene shows a          spinner meanwhile), scans it for the people and names them, and puts it behind the          scene (needs the imagery and locate settings of media generate and media locate).\
+         not), and a topic is the first thing on the table; plate=NAME then has the image          \
+         service paint a new tv backdrop from the talk (it takes minutes, the scene shows \
+         a          spinner meanwhile), scans it for the people and names them, and puts it behind \
+         the          scene (needs the imagery and locate settings of media generate and media \
+         locate).\
          \n      {PERSONA_ASK_USAGE}   puts a question to a character: the text service judges \
          whether the persona holds enough to answer, fills what it lacks by adding \
          detail only (recorded in personas/<id>.backfills.json; a failed backfill still \

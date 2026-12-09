@@ -1,6 +1,6 @@
 //! Provider-neutral head geometry retained for stored layouts.
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HeadBox {
     pub left: f32,
     pub top: f32,
@@ -8,7 +8,7 @@ pub struct HeadBox {
     pub bottom: f32,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LocatedHead {
     pub id: String,
     pub head: HeadBox,

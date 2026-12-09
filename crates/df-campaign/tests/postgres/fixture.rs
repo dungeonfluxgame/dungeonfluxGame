@@ -5,12 +5,14 @@
 //! test runs under the production privileges. Only databases named with this fixture's prefix are
 //! ever dropped.
 
-use df_campaign::store::NewInvitation;
 use std::{
     sync::OnceLock,
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
+
+use tokio::task::JoinHandle;
+use tokio_postgres::{Client, Config, NoTls};
 
 use df_campaign::{
     clock::{Clock, FakeClock},
@@ -21,11 +23,9 @@ use df_campaign::{
     records::{CampaignRow, ContentRating, EventRow, NewCampaign, RoomCodes},
     roles::Delegations,
     secrets::{INVITATION_TOKEN_TAG, SecretToken, tagged_digest},
-    store::CampaignStore,
+    store::{CampaignStore, NewInvitation},
 };
 use df_types::{AccountId, CampaignId, MemberId, OperationId, SessionId, TenantId};
-use tokio::task::JoinHandle;
-use tokio_postgres::{Client, Config, NoTls};
 
 use crate::campaign_store::{Connect, PgCampaignStore, TimeoutPolicy};
 
@@ -42,8 +42,13 @@ fn database_prefix() -> &'static str {
             assert!(
                 prefix.ends_with('_')
                     && prefix.len() <= 32
-                    && prefix.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'),
-                "DUNGEONFLUX_CAMPAIGNS_PG_DATABASE_PREFIX must be a <=32 character SQL-safe prefix ending in underscore"
+                    && prefix
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'),
+                concat!(
+                    "DUNGEONFLUX_CAMPAIGNS_PG_DATABASE_PREFIX must be a <=32 character ",
+                    "SQL-safe prefix ending in underscore",
+                )
             );
             prefix
         })
@@ -276,7 +281,11 @@ impl TestDb {
         let admin = raw("postgres", &name).await;
         admin
             .client
-            .batch_execute("CREATE SCHEMA accounts; SET search_path TO accounts; \n                 CREATE TABLE schema_migration (version integer PRIMARY KEY, \n                 applied_at timestamptz NOT NULL DEFAULT now())")
+            .batch_execute(concat!(
+                "CREATE SCHEMA accounts; SET search_path TO accounts; \n",
+                "                 CREATE TABLE schema_migration (version integer PRIMARY KEY, \n",
+                "                 applied_at timestamptz NOT NULL DEFAULT now())",
+            ))
             .await
             .expect("accounts schema");
         admin
@@ -333,9 +342,10 @@ impl TestDb {
             .expect("migration 0037");
         admin
             .client
-            .batch_execute(include_str!(
-                "../../../df-persistence/migrations/0069_campaign_operation_replacement_namespaces.sql"
-            ))
+            .batch_execute(include_str!(concat!(
+                "../../../df-persistence/migrations/",
+                "0069_campaign_operation_replacement_namespaces.sql",
+            )))
             .await
             .expect("migration 0069");
         Self {
@@ -654,7 +664,12 @@ impl World {
             .admin
             .client
             .query_one(
-                "SELECT status, sponsor_account_id IS NOT NULL,                  COALESCE(custom_hourly_micro_dollars, 0), draft_step IS NULL                  FROM campaigns.campaign WHERE campaign_id = $1",
+                concat!(
+                    "SELECT status, sponsor_account_id IS NOT NULL,                  ",
+                    "COALESCE(custom_hourly_micro_dollars, 0), ",
+                    "draft_step IS NULL                  ",
+                    "FROM campaigns.campaign WHERE campaign_id = $1",
+                ),
                 &[&id.as_bytes().as_slice()],
             )
             .await
@@ -668,7 +683,10 @@ impl World {
             .admin
             .client
             .query_opt(
-                "SELECT sponsor_account_id IS NOT NULL FROM campaigns.campaign                  WHERE campaign_id = $1",
+                concat!(
+                    "SELECT sponsor_account_id IS NOT NULL FROM campaigns.campaign",
+                    "                  WHERE campaign_id = $1",
+                ),
                 &[&id.as_bytes().as_slice()],
             )
             .await

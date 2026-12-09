@@ -42,7 +42,7 @@ pub struct SeatPlay {
 
 /// The seat's last roll as the phone first saw it: the roll's id, the ask it saw beside it, and
 /// whether the table has asked something else since.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RollSeen {
     roll: Option<String>,
     ask: Option<u64>,
@@ -88,14 +88,19 @@ pub fn play_of(view: &SeatView) -> Option<SeatPlay> {
     let phone = PhoneScene {
         hero: hero.clone(),
         goal: story.place.clone(),
-        // While the table asks nothing the composer is quiet, and the status says why, from the
-        // player's side: the hero acting is their own. Once the day ended the act page says so
-        // instead.
+        // While the table asks nothing the composer is quiet, and the status says why: naming the
+        // hero whose turn it is when another single player is acting, or noting that the scene is
+        // playing out otherwise. Once the day ended the act page says so instead.
         status: if view.ask.is_some() || view.day_end.is_some() {
             Status::Ok
+        } else if let Some(other) = &view.active_hero {
+            Status::WaitingFor {
+                who: other.clone(),
+                what: "to take their turn".to_owned(),
+            }
         } else {
             Status::WaitingFor {
-                who: "your move".to_owned(),
+                who: "the scene".to_owned(),
                 what: "to play out".to_owned(),
             }
         },
@@ -137,10 +142,17 @@ pub fn play_of(view: &SeatView) -> Option<SeatPlay> {
                 .collect(),
         },
         None => {
-            let words = view.day_end.map(DayEnd::player_words);
+            let (prompt, note) = match (view.day_end.map(DayEnd::player_words), &view.active_hero) {
+                (Some((said, next)), _) => (Some(said.to_owned()), Some(next.to_owned())),
+                (None, Some(other)) => (
+                    Some(format!("{other}'s turn")),
+                    Some("Watch the shared screen — your turn is coming up.".to_owned()),
+                ),
+                (None, None) => (Some("Playing out on the shared screen".to_owned()), None),
+            };
             SeatAct {
-                prompt: words.map(|(said, _)| said.to_owned()),
-                note: words.map(|(_, next)| next.to_owned()),
+                prompt,
+                note,
                 notice: view.notice.clone(),
                 pending_roll: view.pending_roll.as_deref().cloned(),
                 last_roll: view.last_roll.as_deref().cloned(),

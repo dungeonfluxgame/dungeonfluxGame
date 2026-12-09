@@ -11,12 +11,13 @@
 use std::collections::BTreeMap;
 use std::num::NonZeroU8;
 
+use serde::{Deserialize, Serialize};
+
 use df_rules::influence::{
     Attitude, InfluenceSkill, RollMode, Willingness, WordQuality, WordTilt, attitude_source,
     combine_sources, word_source,
 };
 use df_table::ports::ActionId;
-use serde::{Deserialize, Serialize};
 
 use super::error::AdapterError;
 use super::hero_profile::Skill;
@@ -267,7 +268,7 @@ impl RulesEntry {
 }
 
 /// The actions the adapter knows, in name order.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ActionBook {
     entries: BTreeMap<ActionId, RulesEntry>,
 }

@@ -1,6 +1,3 @@
-use crate::{ConnectionMetrics, FRAME_BYTES, MESSAGE_BYTES, RECEIVE_BYTES};
-use axum::extract::ws::{Message, WebSocket};
-use futures::{SinkExt, Stream, StreamExt};
 use std::{
     io,
     num::NonZeroUsize,
@@ -12,16 +9,21 @@ use std::{
     task::{Context, Poll},
     time::{Duration, Instant},
 };
+
+use axum::extract::ws::{Message, WebSocket};
+use futures::{SinkExt, Stream, StreamExt};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf},
     sync::mpsc,
 };
 
+use crate::{ConnectionMetrics, FRAME_BYTES, MESSAGE_BYTES, RECEIVE_BYTES};
+
 /// How often an idle tunnel is pinged, and how long it may stay silent before it is dropped.
 /// A browser answers pings by itself, so a live page never trips this; a page that vanished
 /// without closing its socket (a crashed or suspended tab) releases its connection slot and
 /// watch stream within [`KeepAlive::idle_limit`] instead of holding them until the process ends.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct KeepAlive {
     pub(crate) interval: Duration,
     pub(crate) idle_limit: Duration,
@@ -33,7 +35,7 @@ pub(crate) const KEEP_ALIVE: KeepAlive = KeepAlive {
 };
 
 /// Failure to reserve a bounded incoming slot before a WebSocket upgrade.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdmissionError {
     InvalidCapacity,
     Full,
@@ -406,10 +408,11 @@ async fn pump_websocket(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use axum::{Router, extract::WebSocketUpgrade, routing::get};
     use bytes::Bytes;
     use tokio::sync::oneshot;
+
+    use super::*;
 
     #[tokio::test]
     async fn oversized_binary_websocket_is_rejected_at_gateway() {
@@ -919,7 +922,10 @@ mod tests {
                                 );
                                 assert!(
                                     header_431,
-                                    "native h2 did not emit header-list-specific response before reset"
+                                    concat!(
+                                        "native h2 did not emit header-list-specific ",
+                                        "response before reset",
+                                    )
                                 );
                                 return;
                             }

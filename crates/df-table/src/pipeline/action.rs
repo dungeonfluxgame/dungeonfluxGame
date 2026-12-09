@@ -29,6 +29,15 @@
 
 use std::borrow::Cow;
 
+use super::admit::{self, Reading};
+use super::apply::{self, ClarificationChange, RulingChange, Staged, StagedRequest};
+use super::check::{self, Checked, Settled};
+use super::decide::{self, Decided};
+use super::events::{ClarifyCause, PipelineEvent};
+use super::hold::{self, RulingFlow};
+use super::table_access::PipelineTable;
+use super::turn::Turn;
+use super::{Clarification, answer, narrate};
 use crate::effects::{TableEffect, TableState};
 use crate::envelope::PendingId;
 use crate::event::{PipelineStep, TableEvent};
@@ -40,16 +49,6 @@ use crate::machine::{
 use crate::outcome::{Decline, DeclineCode, Outcome, OutcomeKind, PendingKind};
 use crate::pending::{RulingSource, ScopedRuling};
 use crate::ports::{ActionId, PlanSoFar, RulingAnswer, RulingKey, RulingScope};
-
-use super::admit::{self, Reading};
-use super::apply::{self, ClarificationChange, RulingChange, Staged, StagedRequest};
-use super::check::{self, Checked, Settled};
-use super::decide::{self, Decided};
-use super::events::{ClarifyCause, PipelineEvent};
-use super::hold::{self, RulingFlow};
-use super::table_access::PipelineTable;
-use super::turn::Turn;
-use super::{Clarification, answer, narrate};
 
 /// The reserved name of the intent to leave the party and go to another scene alone (C.6).
 pub const SPLIT_ACTION: &str = "split";
@@ -272,7 +271,7 @@ fn table_for_step(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "the stage context of one action: turn, table, machine, plan state, seat, action, reading and mode"
+    reason = "action stage context: turn, table, machine, plan state, seat, action, reading, mode"
 )]
 fn run_action(
     turn: &mut Turn<'_, '_>,

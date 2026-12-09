@@ -28,6 +28,7 @@ fn plate() -> &'static [u8] {
         encoder.set_depth(png::BitDepth::Eight);
         if let Ok(mut writer) = encoder.write_header() {
             let grey = vec![0x80_u8; WIDTH_PX as usize * HEIGHT_PX as usize];
+            // Best-effort fixture PNG encoding; return whatever bytes were written.
             let _ = writer.write_image_data(&grey);
         }
         bytes

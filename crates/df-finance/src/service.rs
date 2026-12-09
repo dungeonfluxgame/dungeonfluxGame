@@ -7,6 +7,9 @@
 //! no table write privilege and carries its lock and statement timeouts as role defaults, so every
 //! write is a definer function by construction.
 
+use serde_json::{Value, json};
+use tokio_postgres::{Client, IsolationLevel, Transaction};
+
 use df_commerce::admission::AdmissionRefusal;
 use df_commerce::finance_ids::{
     AllocationId, CampaignKey, EntryId, EventId, LotId, OperationKey, PayerId, PriceVersionId,
@@ -23,8 +26,6 @@ use df_commerce::lifecycle::LifecycleRefusal;
 use df_commerce::plan::FinancePlan;
 use df_commerce::price_schedule::PriceVersion;
 use df_commerce::settlement::SettleRefusal;
-use serde_json::{Value, json};
-use tokio_postgres::{Client, IsolationLevel, Transaction};
 
 use crate::ports::{Clock, FencePort, FenceVerdict, IdSource, MediaPort, MediaVerdict, MemberPort};
 use crate::wire::{

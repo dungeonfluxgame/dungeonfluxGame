@@ -19,6 +19,8 @@ use std::sync::atomic::AtomicU64;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
+
 use df_table::config::Settings;
 use df_table::event::TableEvent;
 use df_table::identity::{OperationId, SeatId, TableId};
@@ -26,7 +28,6 @@ use df_table::outcome::OutcomeKind;
 use df_table::owner_queue::{Lane, OwnerQueue};
 use df_table::ports::{ActionId, EventSink};
 use df_types::saturating_millis;
-use serde::{Deserialize, Serialize};
 
 use super::commit::{CommitMode, Committer};
 use super::error::HarnessError;

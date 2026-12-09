@@ -1,3 +1,5 @@
+use prost::Message;
+
 use df_api::{CommandFields, RequestError, RequestField, admit_game_command};
 use df_model::checkpoint::*;
 use df_model::commands::{CommandError, CommandLimits};
@@ -6,7 +8,6 @@ use df_types::{
     BuildIdentity, MemberId, OperationId, RecoveryEpoch, RevisionLabel, RunId, SessionId,
     SessionRevision,
 };
-use prost::Message;
 
 fn label(value: &str) -> RevisionLabel {
     RevisionLabel::new(Some(value)).unwrap()

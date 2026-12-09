@@ -19,9 +19,10 @@
 //! the input (`@declare <id> | {..}`) the market runner hands the frame watch that is running
 //! (`WatchInput::Declare`), because the watch owns the screen and its queue.
 
-use df_content::persona::Persona;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use df_content::persona::Persona;
 
 use super::cli::reply_value;
 use super::format::format_spoken;

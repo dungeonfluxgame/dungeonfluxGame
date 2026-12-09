@@ -5,8 +5,9 @@ use std::fmt;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use df_battlefield::wire::{LevelEntry, LevelFormat, LevelList};
 use serde::Deserialize;
+
+use df_battlefield::wire::{LevelEntry, LevelFormat, LevelList};
 
 use crate::level::{LevelError, LevelFacts};
 use crate::limits::MAXIMUM_FILE_SEGMENTS;
@@ -15,7 +16,7 @@ use crate::limits::MAXIMUM_FILE_SEGMENTS;
 pub const CATALOG_FILE: &str = "catalog.json";
 
 /// The levels of a catalog that the host can serve, with what their manifests say.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct LevelCatalog {
     directory: PathBuf,
     levels: Vec<CatalogLevel>,
@@ -23,21 +24,21 @@ pub struct LevelCatalog {
 }
 
 /// One served level.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CatalogLevel {
     pub entry: LevelEntry,
     pub facts: LevelFacts,
 }
 
 /// A catalog entry the host does not serve, and why.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkippedLevel {
     pub id: String,
     pub cause: SkipCause,
 }
 
 /// Why a catalog entry is not served.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkipCause {
     /// The id is not eight lowercase hexadecimal characters, or repeats an earlier entry.
     InvalidId,
@@ -85,7 +86,7 @@ impl fmt::Display for CatalogError {
 impl std::error::Error for CatalogError {}
 
 /// Why a level file address was refused.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileError {
     /// No served level has this id.
     UnknownLevel,

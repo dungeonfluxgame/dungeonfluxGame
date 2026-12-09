@@ -10,8 +10,9 @@
 //! with the restrictions its facts already carry, in one ledger transaction, so a credit with a
 //! known reversal is never spendable.
 
-use df_types::CheckoutId;
 use tokio_postgres::Transaction;
+
+use df_types::CheckoutId;
 
 use super::{Processor, provider::Error};
 use crate::finance::{DisputeFact, DisputeStage, Facts, Finance, Ledger, RefundFact};
@@ -42,7 +43,7 @@ impl Settled {
 
 /// The provider's own times for a fact: when it last changed (orders a dispute's stages and a
 /// refund against them) and when a dispute was opened.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct Timing {
     pub(super) changed: Option<String>,
     pub(super) opened: Option<String>,
@@ -50,7 +51,7 @@ pub(super) struct Timing {
 
 /// What a provider reported about a dispute: one of the ledger's stages, or a case closed without
 /// a decision because a replacement case exists (PayPal's `NONE`).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Recorded {
     Stage(DisputeStage),
     /// Held until a case opened after it is recorded for the same receipt; that case then carries
@@ -82,26 +83,30 @@ pub(super) async fn record_dispute(
     };
     let row = transaction
         .query_one(
-            "INSERT INTO hosted.checkout_dispute(processor,dispute_id,operation_id,amount_cents,state,opened,provider_time,opened_time) \
-             VALUES($1,$2,$3,$4,$5,$6,$8,$9) \
+            "INSERT INTO hosted.checkout_dispute(\
+             processor,dispute_id,operation_id,amount_cents,state,opened,provider_time,opened_time\
+             ) VALUES($1,$2,$3,$4,$5,$6,$8,$9) \
              ON CONFLICT(processor,dispute_id) DO UPDATE SET \
                opened = checkout_dispute.opened OR excluded.opened, \
                opened_time = coalesce(checkout_dispute.opened_time, excluded.opened_time), \
                state = CASE \
-                 WHEN $7 AND checkout_dispute.provider_time IS NOT NULL AND excluded.provider_time IS NOT NULL \
+                 WHEN $7 AND checkout_dispute.provider_time IS NOT NULL \
+                      AND excluded.provider_time IS NOT NULL \
                    THEN CASE WHEN excluded.provider_time >= checkout_dispute.provider_time \
                              THEN excluded.state ELSE checkout_dispute.state END \
                  WHEN checkout_dispute.state = 'open' OR ($7 AND excluded.state <> 'open') \
                    THEN excluded.state ELSE checkout_dispute.state END, \
                amount_cents = CASE \
-                 WHEN $7 AND checkout_dispute.provider_time IS NOT NULL AND excluded.provider_time IS NOT NULL \
+                 WHEN $7 AND checkout_dispute.provider_time IS NOT NULL \
+                      AND excluded.provider_time IS NOT NULL \
                    THEN CASE WHEN excluded.provider_time >= checkout_dispute.provider_time \
                              THEN excluded.amount_cents ELSE checkout_dispute.amount_cents END \
                  WHEN checkout_dispute.state = 'open' OR ($7 AND excluded.state <> 'open') \
                    THEN excluded.amount_cents ELSE checkout_dispute.amount_cents END, \
                provider_time = CASE \
                  WHEN excluded.provider_time IS NOT NULL \
-                      AND (checkout_dispute.provider_time IS NULL OR excluded.provider_time >= checkout_dispute.provider_time) \
+                      AND (checkout_dispute.provider_time IS NULL \
+                           OR excluded.provider_time >= checkout_dispute.provider_time) \
                    THEN excluded.provider_time ELSE checkout_dispute.provider_time END \
              RETURNING operation_id",
             &[
@@ -142,11 +147,13 @@ pub(super) async fn record_refund(
     // arrived out of order never does.
     let row = transaction
         .query_one(
-            "INSERT INTO hosted.checkout_refund(processor,refund_id,operation_id,amount_cents,provider_time) \
-             VALUES($1,$2,$3,$4,$6) \
+            "INSERT INTO hosted.checkout_refund(\
+             processor,refund_id,operation_id,amount_cents,provider_time\
+             ) VALUES($1,$2,$3,$4,$6) \
              ON CONFLICT(processor,refund_id) DO UPDATE SET \
                amount_cents = CASE WHEN $5 THEN excluded.amount_cents \
-                                   ELSE GREATEST(checkout_refund.amount_cents, excluded.amount_cents) END, \
+                                   ELSE GREATEST(checkout_refund.amount_cents, \
+                                                 excluded.amount_cents) END, \
                provider_time = coalesce(checkout_refund.provider_time, excluded.provider_time) \
              RETURNING operation_id",
             &[
@@ -189,7 +196,8 @@ pub(super) async fn facts(
     let mut refund_times: Vec<Option<String>> = Vec::new();
     for row in transaction
         .query(
-            "SELECT dispute_id,amount_cents,state,opened_time FROM hosted.checkout_dispute \n             WHERE processor=$1 AND operation_id=$2 ORDER BY dispute_id",
+            "SELECT dispute_id,amount_cents,state,opened_time FROM hosted.checkout_dispute \n\
+             WHERE processor=$1 AND operation_id=$2 ORDER BY dispute_id",
             &[&receipt.processor.name(), &operation],
         )
         .await
@@ -229,7 +237,8 @@ pub(super) async fn facts(
     }
     for row in transaction
         .query(
-            "SELECT refund_id,amount_cents,provider_time FROM hosted.checkout_refund \n             WHERE processor=$1 AND operation_id=$2 ORDER BY refund_id",
+            "SELECT refund_id,amount_cents,provider_time FROM hosted.checkout_refund \n\
+             WHERE processor=$1 AND operation_id=$2 ORDER BY refund_id",
             &[&receipt.processor.name(), &operation],
         )
         .await
@@ -248,7 +257,8 @@ pub(super) async fn facts(
     }
     // A refund an earlier build already wrote off was imported under a name of its own. When the
     // processor reports the same refund (a replay, a later cumulative total) it describes the same
-    // money, so the imported amount only stands for what the processor's own facts do not yet cover.
+    // money, so the imported amount only stands for what the processor's own facts do not yet
+    // cover.
     if legacy > provided {
         facts.refunds.push(RefundFact {
             id: format!("{LEGACY_REFUND_PREFIX}remainder"),

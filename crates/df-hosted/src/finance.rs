@@ -1,5 +1,7 @@
 //! Native account API adapters; missing owner contracts refuse without changing state.
 
+use std::sync::Arc;
+
 use df_account_app::{
     api::ProviderSwitch,
     wire::{
@@ -13,16 +15,18 @@ use df_commerce::{finance_ids::PayerId, ledger::CurrencyTag};
 use df_customer::AccountStore;
 use df_finance::service::TrialOutcome;
 use df_persistence::account_store::PostgresAccountStore;
-use df_portal::app_api::ports::*;
+use df_portal::app_api::ports::{
+    AccountReviewSearch, AllocationReplay, FinancePort, FinanceSummary, FundingTarget, OperatorAct,
+    PortError, PortResult,
+};
 use df_types::{AccountId, CampaignId, OperationId, SessionId};
-use std::sync::Arc;
 
 #[path = "finance_service.rs"]
 mod backend;
 #[path = "finance_customer.rs"]
 mod customer;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 enum CustomerPace {
     Story,
     Immersive,
@@ -41,22 +45,25 @@ struct CustomerPrice {
 struct CustomerPrices {
     price_version_id: String,
     effective_date: String,
-    /// Whether the owner has approved this price version. Until it is true the version is published as a
-    /// proposed pilot and the portal offers no payment method (see `customer_prices_summary`).
+    /// Whether the owner has approved this price version. Until it is true the version is
+    /// published as a proposed pilot and the portal offers no payment method (see
+    /// `customer_prices_summary`).
     #[serde(default)]
     approved: bool,
     prices: [CustomerPrice; 3],
 }
 
-/// What the portal reads from the customer price file: the version, its effective date and its approval.
+/// What the portal reads from the customer price file: the version, its effective date and its
+/// approval.
 pub(crate) struct CatalogSummary {
     pub(crate) price_version_id: String,
     pub(crate) effective_date: String,
     pub(crate) approved: bool,
 }
 
-/// Reads the customer price file at `path` (the caller's, from `Config::customer_prices`) and returns its
-/// version, date and approval, or `PortError::Unavailable` when it is unreadable or invalid.
+/// Reads the customer price file at `path` (the caller's, from `Config::customer_prices`) and
+/// returns its version, date and approval, or `PortError::Unavailable` when it is unreadable or
+/// invalid.
 pub(crate) fn customer_prices_summary(path: &std::path::Path) -> PortResult<CatalogSummary> {
     let bytes = std::fs::read(path).map_err(|_| PortError::Unavailable)?;
     let prices = CustomerPrices::parse(&bytes)?;
@@ -132,10 +139,16 @@ pub(crate) async fn publish_customer_prices(
     let config = CustomerPrices::parse(&bytes)?;
     let version_id = df_commerce::finance_ids::PriceVersionId::from_hex(&config.price_version_id)
         .ok_or(PortError::Unavailable)?;
-    let effective: i64 = client.query_one(
-        "SELECT (extract(epoch FROM ($1::text::date::timestamp AT TIME ZONE 'UTC')) * 1000)::bigint",
-        &[&config.effective_date],
-    ).await.map_err(|_| PortError::Unavailable)?.try_get(0).map_err(|_| PortError::Unavailable)?;
+    let effective: i64 = client
+        .query_one(
+            "SELECT (extract(epoch FROM ($1::text::date::timestamp AT TIME ZONE 'UTC')) \
+             * 1000)::bigint",
+            &[&config.effective_date],
+        )
+        .await
+        .map_err(|_| PortError::Unavailable)?
+        .try_get(0)
+        .map_err(|_| PortError::Unavailable)?;
     let version = df_commerce::price_schedule::PriceVersion {
         id: version_id,
         label: format!("customer-{}", config.effective_date),
@@ -754,7 +767,8 @@ impl Finance {
                 df_observe::record_audit_line(
                     "hosted.purchase_posted",
                     format!(
-                        "SPEND purchase_replayed_legacy_key processor={legacy} operation={reference}"
+                        "SPEND purchase_replayed_legacy_key processor={legacy} \
+                         operation={reference}"
                     ),
                 );
                 return self.settle(None, &processors, reference, facts).await;
@@ -831,7 +845,8 @@ impl Finance {
         df_observe::record_audit_line(
             "hosted.purchase_posted",
             format!(
-                "SPEND {outcome} account={} processor={processor} operation={reference} amount_micro_dollars={amount_micro_dollars}",
+                "SPEND {outcome} account={} processor={processor} operation={reference} \
+                 amount_micro_dollars={amount_micro_dollars}",
                 df_commerce::finance_ids::hex(account.as_bytes()),
             ),
         );

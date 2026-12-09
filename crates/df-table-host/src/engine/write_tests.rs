@@ -745,8 +745,9 @@ async fn the_fence_state_is_bounded_and_a_full_one_stalls_new_keys() {
 
 #[tokio::test]
 async fn a_phone_action_applied_under_a_hold_is_applied_and_its_seat_is_not_stranded() {
-    use crate::seat::table::{ActionResult, act, is_seated, quiet_view};
     use df_table::lobby::LobbyAction;
+
+    use crate::seat::table::{ActionResult, act, is_seated, quiet_view};
 
     let rig = rig_with(RigOptions::default());
     let hold = HoldKey::SeatHeld {

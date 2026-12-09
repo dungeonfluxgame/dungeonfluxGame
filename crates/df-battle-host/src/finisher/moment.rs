@@ -3,10 +3,11 @@
 //! and how dramatic it was ([`Drama`]). Reading only: the rules decided the blow.
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde_json::Value;
+
 use df_battle_script::{BattleSnapshot, FeedEvent};
 use df_battlefield::finisher::Drama;
 use df_battlefield::wire::{CombatantView, CreatureSize, Side};
-use serde_json::Value;
 
 use crate::feed::{ATTACK_EVENT, DAMAGE_EVENT, SPELL_EVENT, actor_of, target_of};
 
@@ -14,7 +15,7 @@ use crate::feed::{ATTACK_EVENT, DAMAGE_EVENT, SPELL_EVENT, actor_of, target_of};
 const TURN_START_EVENT: &str = "turn_start";
 
 /// One combatant of a finisher, as the battle shows it.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fighter {
     pub id: String,
     pub name: String,
@@ -34,7 +35,7 @@ impl Fighter {
 }
 
 /// A hero's killing blow on a foe.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Kill {
     /// The damage event; 0 for one asked for on demand.
     pub seq: u64,

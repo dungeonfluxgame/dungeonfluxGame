@@ -76,7 +76,7 @@ pub struct IdleClock {
 
 /// What keeps a table from idling (D.3): a table cannot go idle while any pending resolution or
 /// held turn exists, and a held turn counts as activity.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct InFlight {
     pub open_pendings: usize,
     pub held_turns: usize,

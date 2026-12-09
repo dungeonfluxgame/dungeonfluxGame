@@ -25,7 +25,7 @@ use crate::snapshot::{
 };
 
 /// Why a settlement, release or credit was refused.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettleRefusal {
     /// The reservation is no longer held: another flow settled it first (JOB-02).
     Stale,
@@ -64,7 +64,7 @@ impl From<UnitsRefusal> for SettleRefusal {
 }
 
 /// What a settlement or release read under its locks.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct HeldSnapshot {
     pub session: SessionState,
     pub reservation: ReservationRow,
@@ -91,7 +91,7 @@ impl HeldSnapshot {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UsageSource {
     Reported,
     Estimated,
@@ -108,7 +108,7 @@ impl UsageSource {
 
 /// Why the metering outcome marked a billed result unusable (12.1, 12.2, 15.1).
 /// The metering layer decides this; finance never re-judges the output itself.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnusableOutcome {
     InvalidOutput,
     FailedNoOutput,
@@ -133,7 +133,7 @@ impl UnusableOutcome {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct UnusableRequest {
     pub event_id: EventId,
     pub entry_id: EntryId,
@@ -258,7 +258,7 @@ pub fn plan_unusable_settlement(
     Ok(plan)
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct SettleRequest {
     pub event_id: EventId,
     pub entry_id: EntryId,
@@ -346,8 +346,9 @@ fn post_return(
     Ok(target)
 }
 
-/// Whether a flow charged the reservation (a settlement, even of a zero charge) or only released it.
-#[derive(Clone, Copy, Eq, PartialEq)]
+/// Whether a flow charged the reservation (a settlement, even of a zero charge) or only released
+/// it.
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Closing {
     Settled,
     Released,
@@ -771,7 +772,7 @@ pub fn plan_settlement(
 }
 
 /// Why a hold is released.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReleaseReason {
     /// The user cancelled, or nothing was dispatched: the hold and the exposure both close.
     NotDispatched,
@@ -779,7 +780,7 @@ pub enum ReleaseReason {
     HoldDeadline,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct ReleaseRequest {
     pub event_id: EventId,
     pub entry_id: EntryId,
@@ -897,14 +898,14 @@ pub fn plan_release(
 }
 
 /// A charged share with its payer and allocation status, for credits.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct CreditShare {
     pub share: ShareRow,
     pub payer: PayerId,
     pub allocation_status: AllocationStatus,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct CreditSnapshot {
     pub session: SessionState,
     pub usage: UsageRow,
@@ -914,7 +915,7 @@ pub struct CreditSnapshot {
 }
 
 /// Why an operator credits a charge; each is a closed code in the sealed journal (22.1).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CreditReason {
     TechnicalFailure,
     ContentFailure,
@@ -935,7 +936,7 @@ impl CreditReason {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct CreditRequest {
     pub event_id: EventId,
     pub entry_id: EntryId,

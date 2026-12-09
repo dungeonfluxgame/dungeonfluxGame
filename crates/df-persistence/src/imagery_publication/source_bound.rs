@@ -1,12 +1,13 @@
 //! Reads the producer's retained output bound after current catalog source authorization.
 
+use tokio_postgres::Transaction;
+
 use df_assets::{
     AssetKind, AssetRecord, AssetVariant, ObjectVersion, Provenance, StorageOwner, VariantRecord,
     WriteId,
 };
 use df_imagery::runtime::RuntimeError;
 use df_imagery::{ImageJobId, ImageOwner, JournalError, owner_of_bytes};
-use tokio_postgres::Transaction;
 
 /// Requires the caller's current grant and winning catalog source locks; this is not a grant.
 pub async fn read_generated_source_bound_in(

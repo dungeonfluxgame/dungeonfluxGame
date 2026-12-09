@@ -10,7 +10,7 @@ use df_types::{
     OperationId, RecoveryEpoch, RevisionLabel, RunId, SessionId, SessionRevision, Usage, UsageUnit,
 };
 
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 struct PrivateContext(String);
 
 fn label(value: &str) -> RevisionLabel {

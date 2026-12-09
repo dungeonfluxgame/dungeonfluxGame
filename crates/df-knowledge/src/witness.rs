@@ -28,7 +28,7 @@ pub struct WitnessEligibility<'a> {
 /// Explicit finite work and grant-buffer limits. Zero permits no work/output in
 /// that dimension. Scan/comparison limits include nested fact/audience IDs and
 /// deduplication. One record comparison checks a fixed bounded record predicate.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WitnessLimits {
     pub maximum_candidates: usize,
     pub maximum_scan_records: usize,
@@ -37,7 +37,7 @@ pub struct WitnessLimits {
     pub maximum_grant_bytes: usize,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WitnessError {
     Checkpoint(CheckpointError),
     CandidateCapacity,

@@ -8,6 +8,8 @@
 //! by construction (`CreationRules::new`); a refusal that names no rule gets one problem that says
 //! so, rather than an empty list.
 //! First release: class Fighter 1 and background Soldier only (SRD pp.47, 83).
+use serde::{Deserialize, Serialize};
+
 use crate::listed::listed_enum;
 use crate::local_journey::{
     ALIGNMENTS, AbilityArray, BACKGROUND_OFFER, BUILD_GROUPS, CLASS_OFFER, CreationRules,
@@ -16,7 +18,6 @@ use crate::local_journey::{
     valid_character_name, validate_character,
 };
 use crate::species::{SOLDIER_FEAT, SpeciesChoiceGroup, choice_groups, is_choice_group};
-use serde::{Deserialize, Serialize};
 
 /// The fixed single-option picks, as (choice key, the one value, plain noun, SRD citation).
 const FIXED_PICKS: [(&str, &str, &str, &str); 5] = [
@@ -66,7 +67,7 @@ const LABEL_OVERRIDES: [(&str, &str); 4] = [
 ];
 
 /// A typed listing of every choice a creator may make, grouped as the creator sees them.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreationOptions {
     /// Build-wide groups, in the order a creator meets them. The species group lists the species
     /// ids.
@@ -76,7 +77,7 @@ pub struct CreationOptions {
 }
 
 /// One group on the creation screen. `slots` are the build choice keys its picks fill, in order.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OptionGroup {
     pub id: String,
     pub label: String,
@@ -85,14 +86,14 @@ pub struct OptionGroup {
 }
 
 /// One pickable value: the id the build request sends and the plain label a creator reads.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreationOption {
     pub id: String,
     pub label: String,
 }
 
 /// A species and the species-only groups that its picks must fill.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpeciesOffer {
     pub id: String,
     pub label: String,
@@ -101,7 +102,7 @@ pub struct SpeciesOffer {
 
 /// One refused rule of a build. `error` is the same typed error `validate_character` returns for
 /// it, serialized by its key.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BuildProblem {
     pub error: JourneyRuleError,
     /// The choice key the problem is about; `None` for the name and the pick count.
@@ -113,7 +114,7 @@ pub struct BuildProblem {
 }
 
 /// The result of checking a build: the admitted character, or every refused rule.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BuildReport {
     Accepted(LegalCharacter),
     Rejected { problems: Vec<BuildProblem> },
@@ -181,7 +182,7 @@ pub fn validate_build(
 listed_enum! {
     /// The build groups in the order a creator meets them. Each group owns the choice keys in
     /// `slots`; its own key names the listing group, not a choice key.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Group {
         Species,
         Class,

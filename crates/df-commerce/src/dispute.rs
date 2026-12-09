@@ -16,7 +16,7 @@ use crate::plan::{ChangeKind, EventKind, FinancePlan, PlanRefusal, Row, RowChang
 use crate::snapshot::LotRow;
 
 /// Why a dispute flow refused.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DisputeRefusal {
     AlreadyOpen,
     NotOpen,
@@ -45,7 +45,7 @@ impl From<PlanRefusal> for DisputeRefusal {
 }
 
 /// One allocation's unreserved balance on the disputed lot.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct DisputeAllocation {
     pub allocation: AllocationId,
     pub allocated_micro_dollars: u64,
@@ -54,7 +54,7 @@ pub struct DisputeAllocation {
 }
 
 /// One pending refund lot on the disputed lot.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct DisputeRefundLot {
     pub refund_lot: RefundLotId,
     pub principal_micro_dollars: u64,
@@ -64,7 +64,7 @@ pub struct DisputeRefundLot {
 }
 
 /// What a dispute flow read under its locks.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct DisputeSnapshot {
     pub payer: PayerId,
     pub currency: CurrencyTag,
@@ -89,7 +89,7 @@ pub struct DisputeSnapshot {
     pub payment_revision: i64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct DisputeOpenRequest {
     pub event_id: EventId,
     pub freeze_entry_id: EntryId,
@@ -279,13 +279,13 @@ pub fn plan_dispute_open(
 }
 
 /// Whether a closed dispute was won or lost, and for how much the processor took.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DisputeOutcome {
     Won,
     Lost { disputed_micro_dollars: u64 },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct DisputeCloseRequest {
     pub event_id: EventId,
     pub entry_id: EntryId,

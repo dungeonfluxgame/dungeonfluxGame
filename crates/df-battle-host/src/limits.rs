@@ -9,7 +9,8 @@ pub const FLOOR_BIN_M: f32 = 0.25;
 /// A surface within this height of the main floor belongs to it (a gently uneven floor).
 pub const FLOOR_BAND_M: f32 = 0.3;
 /// Squares whose floors differ by more than this are not joined when the battlefield's extent is
-/// found: the highest rise a creature climbs without a check (`data/movement.lua` decides moves).
+/// found: the highest rise a creature climbs without a check, `climb_max_m` in `data/movement.lua`
+/// (a test keeps the two equal; the floor is fitted before the rules run).
 pub const LINKED_RISE_M: f32 = 1.5;
 /// A height change of up to this keeps two floors on one level (the `levels=` count in the log).
 pub const STEP_M: f32 = 0.3;
@@ -50,6 +51,11 @@ pub const MAXIMUM_LEVEL_FILE_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAXIMUM_FILE_SEGMENTS: usize = 4;
 /// Feed events the page is sent: the newest, about a dozen lines of reading.
 pub const FEED_LINES: usize = 12;
+/// The most of a running hold (dice, walks, a caption) a pause gives back: the page shows what a
+/// tick holds for this long after the host starts the hold at most (its next state read, and the
+/// walk or roll it plays first), so a pause in that gap must not cost the page any of it
+/// (`crate::dice::HoldClock`).
+pub const HOLD_PAGE_LAG_MS: u64 = 2_000;
 /// How many points a line of sight or cover trace samples per square it crosses (grids without
 /// voxels).
 pub const SIGHT_SAMPLES_PER_SQUARE: f64 = 8.0;

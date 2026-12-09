@@ -91,7 +91,18 @@ pub(crate) fn plates_key(story: &Story, heroes: &[StoryHero]) -> String {
 /// The beats the runner plays `story` from, its places' plates named under `plates`
 /// (`plates_key`); none when the story has no place to play.
 pub(crate) fn beats_of(story: &Story, plates: &str) -> Option<String> {
-    let first = story.scenes.first()?;
+    beats_of_from(story, plates, None)
+}
+
+/// Like [`beats_of`], starting `@flow` at `start_place` when given (for resuming a saved story).
+pub(crate) fn beats_of_from(
+    story: &Story,
+    plates: &str,
+    start_place: Option<&str>,
+) -> Option<String> {
+    let first = start_place
+        .and_then(|id| story.scenes.iter().find(|scene| scene.id == id))
+        .or_else(|| story.scenes.first())?;
     let mut lines = vec![
         "# The story's scenario, written by the host at Start from the stored story".to_owned(),
         "# (crates/df-table-host/src/seat/story_scenario.rs): the storyteller's flow, played from"
@@ -186,6 +197,91 @@ pub(crate) async fn write(
                 beats.display()
             ));
             Ok(beats)
+        }
+        Err(cause) => {
+            app.record_line(format!("SCENARIO story_failed cause={cause}"));
+            Err(cause)
+        }
+    }
+}
+
+/// Encodes `runner` as tab-separated lines for `development/market-thread.sh` to restore without
+/// external JSON tools.
+fn runner_resume_lines(runner: &super::saves::RunnerResumeState) -> String {
+    let clean = |text: &str| text.replace(['\r', '\n', '\t'], " ");
+    let mut lines = vec![
+        format!("STEP\t{}", runner.step),
+        format!("ARRIVED\t{}", runner.arrived),
+        format!("OPENING\t{}", if runner.opening { "true" } else { "false" }),
+    ];
+    if let Some(after) = &runner.after {
+        lines.push(format!("AFTER\t{}", clean(after)));
+    }
+    if let Some(struck) = &runner.story_struck {
+        lines.push(format!("STRUCK\t{}", clean(struck)));
+    }
+    if let Some(stage) = &runner.stage {
+        lines.push(format!("STAGE\t{}", clean(stage)));
+    }
+    if let Some(number) = runner.stage_number {
+        lines.push(format!("STAGE_NUMBER\t{number}"));
+    }
+    if let Some(look) = &runner.stage_look {
+        lines.push(format!("STAGE_LOOK\t{}", clean(look)));
+    }
+    for (place, ids) in &runner.place_presence {
+        lines.push(format!(
+            "PRESENT\t{}\t{}",
+            clean(place),
+            clean(&ids.join(" "))
+        ));
+    }
+    for entry in &runner.history {
+        lines.push(format!("HISTORY\t{}", clean(entry)));
+    }
+    lines.push(String::new());
+    lines.join("\n")
+}
+
+/// Writes the beats file (starting `@flow` at `save.place_id`, preserving all play state) and the
+/// runner resume state file for continuing `save` with `heroes`.
+pub(crate) async fn write_resume(
+    app: &Arc<AppState>,
+    save: &super::saves::SavedAdventure,
+    heroes: Vec<StoryHero>,
+    stamp: u128,
+) -> Result<(PathBuf, PathBuf), &'static str> {
+    let beats = PathBuf::from(format!("{SCENARIO_DIRECTORY}/story-{stamp}.beats"));
+    let resume_file = PathBuf::from(format!("{SCENARIO_DIRECTORY}/resume-{stamp}.state"));
+    let beats_out = beats.clone();
+    let resume_out = resume_file.clone();
+    let story = save.story.clone();
+    let place_id = save.place_id.clone();
+    let runner = save.runner.clone();
+    let written = run_blocking(
+        move || {
+            let text = beats_of_from(&story, &plates_key(&story, &heroes), Some(&place_id))
+                .ok_or(NO_STORY)?;
+            let resume_text = runner_resume_lines(&runner);
+            let io = |error: std::io::Error| IoCause::from_kind(error.kind()).key();
+            std::fs::create_dir_all(SCENARIO_DIRECTORY).map_err(io)?;
+            std::fs::write(&beats_out, text).map_err(io)?;
+            std::fs::write(&resume_out, resume_text).map_err(io)?;
+            Ok((story.scenes.len(), story.characters.len(), heroes.len()))
+        },
+        IoCause::Other.key(),
+    )
+    .await;
+    match written {
+        Ok((places, characters, players)) => {
+            app.record_line(format!(
+                "SCENARIO story_resume id={} place={} places={places} characters={characters} \
+                 players={players} beats={}",
+                save.id,
+                save.place_id,
+                beats.display()
+            ));
+            Ok((beats, resume_file))
         }
         Err(cause) => {
             app.record_line(format!("SCENARIO story_failed cause={cause}"));

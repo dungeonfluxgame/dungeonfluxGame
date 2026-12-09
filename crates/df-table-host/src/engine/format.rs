@@ -7,10 +7,6 @@
 
 pub(super) mod observe;
 
-use crate::broker::ledger::{LedgerEnd, LedgerEntry};
-use crate::broker::purpose::Price;
-use crate::broker::report::LedgerReport;
-
 use self::observe::stream_lines;
 use super::report::reach::{BrokerQueuesReport, InspectReport};
 use super::report::{
@@ -18,6 +14,9 @@ use super::report::{
     DiceReport, ForceReport, HealthReport, QueueReport, ServedReply, SubmissionReport, SubmitReply,
     TurnReport, ViableReport,
 };
+use crate::broker::ledger::{LedgerEnd, LedgerEntry};
+use crate::broker::purpose::Price;
+use crate::broker::report::LedgerReport;
 
 pub(super) fn numbered(lines: impl IntoIterator<Item = String>) -> String {
     lines

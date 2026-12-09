@@ -31,23 +31,22 @@
 //! routes and the command line speak for the same messages: a summary a person reads, and for a
 //! view the real protobuf bytes as base64, so a test can decode them and compare.
 
-use df_playground::seat::wire::hex_digits;
 use std::fmt;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use prost::Message;
+use serde::{Deserialize, Serialize};
+
 use df_api::machine::{
     AdmittedMachineIntent, AdmittedPayload, MachineIntentError, MachineReceiptError,
     admit_machine_intent, check_machine_response,
 };
+use df_playground::seat::wire::hex_digits;
 use df_protocol::common as wire;
 use df_table::identity::{OperationId, RecoveryEpoch, SessionRevision};
 use df_table::outcome::{Decline, DeclineCode, DeclineError, OutcomeKind};
 use df_table::owner_queue::NotDeclinedCause;
-use prost::Message;
-use serde::{Deserialize, Serialize};
-
-use crate::machine_wire::{WireDecline, wire_decline, wire_revision};
 
 use super::audit::{EngineAudit, WireIntentOutcome};
 use super::handle::EngineHandle;
@@ -56,6 +55,7 @@ use super::report::{
     WireIntentCause,
 };
 use super::request::{InputBody, InputRequest};
+use crate::machine_wire::{WireDecline, wire_decline, wire_revision};
 
 /// What a refused wire intent is, so every service answers the same way (RES40).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

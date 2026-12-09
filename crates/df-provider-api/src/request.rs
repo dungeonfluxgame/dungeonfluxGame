@@ -6,7 +6,7 @@ use df_types::{LocaleTag, OperationId, Usage};
 /// Caller-selected work bounds, without default capacity or spend admission.
 /// The byte bound is positive. Zero other bounds disable that dimension rather
 /// than admitting unlimited work. Duration is work duration, not the job deadline.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RequestLimits {
     max_bytes: usize,
     max_tokens: u128,
@@ -14,7 +14,7 @@ pub struct RequestLimits {
     max_usage: Usage,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InvalidRequestLimits;
 
 impl RequestLimits {
@@ -54,7 +54,7 @@ impl RequestLimits {
 
 /// Declared input/output work counters; not a tokenizer, invoice or usage receipt.
 /// The modality owner derives these counters from its actual contracted request.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RequestUsage {
     tokens: u128,
     duration: Duration,
@@ -84,7 +84,7 @@ impl RequestUsage {
 }
 
 /// Existing canonical identities for one owner-admitted job, never credentials.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RequestIdentity {
     pub basis: Basis,
     pub job: JobId,
@@ -155,7 +155,7 @@ impl<Semantic> fmt::Debug for RequestOwnerState<'_, Semantic> {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestIdentityField {
     Session,
     Run,
@@ -167,7 +167,7 @@ pub enum RequestIdentityField {
     Deadline,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestLimit {
     Bytes,
     Tokens,
@@ -176,7 +176,7 @@ pub enum RequestLimit {
 }
 
 /// Payload-free diagnostic facts for the caller's shared observation boundary.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestError {
     InvalidGeneration,
     InvalidDeadline,

@@ -8,12 +8,11 @@
 use df_table::event::FailureCause;
 use df_table::ports::ResourceHandle;
 
+use super::{BrokerCore, CancelOutcome};
 use crate::broker::events::{AbandonReason, BrokerEvent, StaleReason};
 use crate::broker::ledger::LedgerEnd;
 use crate::broker::limits::MAXIMUM_LEASE_ATTEMPTS;
 use crate::broker::request::{AttemptId, Epoch, EpochError, RequestStatus};
-
-use super::{BrokerCore, CancelOutcome};
 
 impl BrokerCore {
     /// Enforces the deadlines and the leases. Call it with the time as often as a deadline should

@@ -5,7 +5,8 @@
 //! One run sweeps the lock and marker bookkeeping of finished transactions, keeps the accounting
 //! periods created ahead of the clock, and, every few runs, reads the charged-total invariant
 //! (a session's running total equals the retail of its usage events). The host starts the worker
-//! with [`MaintenanceWorker::spawn`] and keeps the [`MaintenanceHandle`] to read its counters and to
+//! with [`MaintenanceWorker::spawn`] and keeps the [`MaintenanceHandle`] to read its counters
+//! and to
 //! stop it.
 
 use std::sync::Arc;
@@ -48,7 +49,8 @@ impl Default for MaintenanceConfig {
 pub struct InvalidMaintenanceConfig(pub &'static str);
 
 impl MaintenanceConfig {
-    /// Refuses a configuration the database would refuse anyway, at start-up and not at the first run.
+    /// Refuses a configuration the database would refuse anyway, at start-up and not at the first
+    /// run.
     pub fn validate(&self) -> Result<(), InvalidMaintenanceConfig> {
         if self.every.is_zero() {
             return Err(InvalidMaintenanceConfig("the interval is zero"));

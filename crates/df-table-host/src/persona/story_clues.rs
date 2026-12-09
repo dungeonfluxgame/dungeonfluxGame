@@ -40,15 +40,15 @@ use axum::response::Response;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use df_playground::clues::ClueNote;
+use df_playground::scene::SceneChange;
+
 use super::judge_route::judge_route;
 use super::story::{
     Question, Story, StoryError, StoryEvidence, StoryRouteError, StoryRoutes, malformed,
     read_story, refused, story_path, write_story,
 };
 use super::story_next::{PLAYER, judge};
-use df_playground::clues::ClueNote;
-use df_playground::scene::SceneChange;
-
 use crate::blocking::{run_blocking, run_owned};
 use crate::dev::DevError;
 use crate::dev_client::{post_json, reply_value};
@@ -136,7 +136,7 @@ pub struct CluesRequest {
 
 /// What play has found of the story's evidence in this run, kept in the stored story by the clue
 /// route: each piece seen up close, and each worked out, once, oldest first.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Findings {
     pub seen: Vec<Finding>,
@@ -535,7 +535,7 @@ async fn find_clues(
 /// The clue board after a line that found `found`: every piece seen so far by the story's
 /// findings, oldest first, named and pictured by its reference sheet when it has one (by what it
 /// is otherwise), with what a close look shows, or what it was worked out to mean once it is.
-pub(super) fn board(story: &Story, found: &CluesFound) -> Vec<ClueNote> {
+pub(crate) fn board(story: &Story, found: &CluesFound) -> Vec<ClueNote> {
     let mut notes: Vec<ClueNote> = Vec::new();
     for id in story.findings.seen_ids() {
         let Some(piece) = story.evidence.iter().find(|piece| piece.id == id) else {

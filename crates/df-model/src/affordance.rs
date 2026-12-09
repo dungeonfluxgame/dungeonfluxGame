@@ -1,10 +1,11 @@
 //! Ephemeral, source-admitted entity affordances shared by World and Intent.
 //! These records grant no actor permission, source rights or mechanical authority.
 
+use std::mem::size_of;
+
 use crate::checkpoint::{
     Basis, CheckpointPins, ContentReference, EntityId, RuleReference, WorldEntity,
 };
-use std::mem::size_of;
 
 /// One action binding admitted by the native content/rules owner against current state.
 /// An absent target denotes an authored action without a selected entity.

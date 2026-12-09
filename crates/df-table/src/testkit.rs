@@ -297,7 +297,7 @@ pub struct ScriptedInterpreter {
 }
 
 /// How often the pipeline asked the scripted interpreter, and how often it was the retry.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct InterpreterCalls {
     pub first_attempts: usize,
     pub retries: usize,

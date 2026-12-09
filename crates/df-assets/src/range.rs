@@ -1,12 +1,14 @@
-use crate::{AssetManifest, AssetMetadataStore, DurableObject, PublishedBinding, StoreError};
-use df_observe::OperationContext;
 use std::io::{Read, Seek, SeekFrom};
+
+use df_observe::OperationContext;
+
+use crate::{AssetManifest, AssetMetadataStore, DurableObject, PublishedBinding, StoreError};
 
 /// Hard upper bound per disclosure; the current authority may impose a smaller limit.
 pub const MAX_CHUNK_BYTES: usize = 65536;
 
 /// Nonempty half-open byte interval. Construction never wraps start plus length.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ByteRange {
     start: u64,
     end: u64,
@@ -41,7 +43,7 @@ pub struct AuthorizedBinding<M, B> {
     pub max_chunk_bytes: usize,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccessFailure {
     Denied,
     Absent,
@@ -97,13 +99,13 @@ pub enum RangeError {
     Terminated,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChunkOutcome {
     Bytes(usize),
     Complete,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum StreamState {
     Active,
     Complete,

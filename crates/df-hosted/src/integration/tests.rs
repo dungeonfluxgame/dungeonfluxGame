@@ -1,11 +1,21 @@
 //! Real PostgreSQL and HTTP boundaries, synthetic accounts only; no provider adapters.
-use super::*;
-use crate::database::Connection;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
 use axum::{
     Router,
     body::Body,
     http::{Request, StatusCode, header},
 };
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
 use df_customer::{
     AccountStore, Authenticated, BuiltInCommonPasswords, Clock, CsrfSecret, CustomerConfig,
     CustomerService, DeviceLabel, EmailAddress, EmailError, EmailSender, HashingParameters,
@@ -19,16 +29,9 @@ use df_persistence::{
 };
 use df_portal::{PortalOrigin, share::Sharing};
 use df_types::{AccountId, WebSessionId};
-use http_body_util::BodyExt;
-use serde_json::{Value, json};
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
-    time::Duration,
-};
-use tower::ServiceExt;
+
+use super::*;
+use crate::database::Connection;
 
 const ORIGIN: &str = "http://127.0.0.1:8099";
 const NOW: u64 = 1_800_000_000_000;
@@ -80,9 +83,9 @@ impl Fixture {
             PostgresAccountStore::open(db.clone(), transport.clone(), 2, TimeoutPolicy::NotChecked)
                 .await
                 .unwrap()
-                .with_email_grant_key(std::sync::Arc::new(
-                    df_customer::EmailGrantKey::new([7; 32]),
-                ));
+                .with_email_grant_key(std::sync::Arc::new(df_customer::EmailGrantKey::new(
+                    [7; 32],
+                )));
         let mut data = Connection::open(&db, &transport).await.unwrap();
         crate::database::migrate(&mut data).await.unwrap();
         // This owner migration is also registered in production composition.
@@ -203,7 +206,7 @@ impl Fixture {
         drop(reads);
         drop(shares);
         drop(data);
-        wait_for_connections(&admin,&database).await;
+        wait_for_connections(&admin, &database).await;
         admin
             .client
             .batch_execute(&format!("DROP DATABASE {database}"))
@@ -332,8 +335,7 @@ async fn integration_every_endpoint_enforces_its_exact_scope_without_cookie_fall
 }
 
 #[tokio::test]
-async fn integration_email_is_opt_in_auth_metadata_is_secret_free_and_funding_get_does_not_grant_credit()
- {
+async fn integration_email_opt_in_secret_free_auth_and_funding_get_no_credit() {
     let f = Fixture::open().await;
     let token = f
         .token(vec![Scope::Account, Scope::AuthSessions, Scope::Funding])
@@ -386,39 +388,149 @@ async fn integration_email_is_opt_in_auth_metadata_is_secret_free_and_funding_ge
 mod share_tests;
 
 #[tokio::test]
-async fn integration_conditional_reads_authorize_before_returning_not_modified(){
-    let f=Fixture::open().await;let token=f.token(vec![Scope::Account]).await;let(_,headers,_)=request(f.router(),"/api/v1/account",Some(&token)).await;
-    let etag=headers[header::ETAG].clone();
-    for(token,expected)in[(Some(token),StatusCode::NOT_MODIFIED),(None,StatusCode::UNAUTHORIZED)]{
-        let mut request=Request::builder().uri("/api/v1/account").header(header::IF_NONE_MATCH,etag.clone());if let Some(token)=token{request=request.header(header::AUTHORIZATION,format!("Bearer {token}"));}
-        assert_eq!(f.router().oneshot(request.body(Body::empty()).unwrap()).await.unwrap().status(),expected);
+async fn integration_conditional_reads_authorize_before_returning_not_modified() {
+    let f = Fixture::open().await;
+    let token = f.token(vec![Scope::Account]).await;
+    let (_, headers, _) = request(f.router(), "/api/v1/account", Some(&token)).await;
+    let etag = headers[header::ETAG].clone();
+    for (token, expected) in [
+        (Some(token), StatusCode::NOT_MODIFIED),
+        (None, StatusCode::UNAUTHORIZED),
+    ] {
+        let mut request = Request::builder()
+            .uri("/api/v1/account")
+            .header(header::IF_NONE_MATCH, etag.clone());
+        if let Some(token) = token {
+            request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        assert_eq!(
+            f.router()
+                .oneshot(request.body(Body::empty()).unwrap())
+                .await
+                .unwrap()
+                .status(),
+            expected
+        );
     }
-    let token=f.token(vec![Scope::Funding]).await;
-    assert_eq!(f.router().oneshot(Request::builder().uri("/api/v1/account").header(header::AUTHORIZATION,format!("Bearer {token}")).header(header::IF_NONE_MATCH,etag).body(Body::empty()).unwrap()).await.unwrap().status(),StatusCode::FORBIDDEN);
+    let token = f.token(vec![Scope::Funding]).await;
+    assert_eq!(
+        f.router()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/account")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::IF_NONE_MATCH, etag)
+                    .body(Body::empty())
+                    .unwrap()
+            )
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
     f.finish().await;
 }
 
-async fn wait_for_connections(admin:&Connection,database:&str){
-    tokio::time::timeout(Duration::from_secs(5),async{
+async fn wait_for_connections(admin: &Connection, database: &str) {
+    tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let count:i64=admin.client.query_one("SELECT count(*) FROM pg_stat_activity WHERE datname=$1",&[&database]).await.unwrap().get(0);
-            if count==0 {break;}tokio::task::yield_now().await;
+            let count: i64 = admin
+                .client
+                .query_one(
+                    "SELECT count(*) FROM pg_stat_activity WHERE datname=$1",
+                    &[&database],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            if count == 0 {
+                break;
+            }
+            tokio::task::yield_now().await;
         }
-    }).await.expect("owned PostgreSQL connections close before scratch database removal");
+    })
+    .await
+    .expect("owned PostgreSQL connections close before scratch database removal");
 }
 
-async fn token_mutation(f:&Fixture,path:&str,body:Value,csrf:bool)->(StatusCode,Value){
-    let mut builder=Request::builder().method("POST").uri(path).header(header::COOKIE,format!("{}={}",df_portal::SESSION_COOKIE,f.cookie)).header(header::ORIGIN,ORIGIN).header(header::CONTENT_TYPE,"application/json");
-    if csrf{builder=builder.header(df_account_app::wire::CSRF_HEADER,f.caller.csrf.form_token(df_account_app::wire::CSRF_FORM));}
-    let response=f.router().oneshot(builder.body(Body::from(body.to_string())).unwrap()).await.unwrap();let status=response.status();let body=response.into_body().collect().await.unwrap().to_bytes();(status,serde_json::from_slice(&body).unwrap())
+async fn token_mutation(f: &Fixture, path: &str, body: Value, csrf: bool) -> (StatusCode, Value) {
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri(path)
+        .header(
+            header::COOKIE,
+            format!("{}={}", df_portal::SESSION_COOKIE, f.cookie),
+        )
+        .header(header::ORIGIN, ORIGIN)
+        .header(header::CONTENT_TYPE, "application/json");
+    if csrf {
+        builder = builder.header(
+            df_account_app::wire::CSRF_HEADER,
+            f.caller.csrf.form_token(df_account_app::wire::CSRF_FORM),
+        );
+    }
+    let response = f
+        .router()
+        .oneshot(builder.body(Body::from(body.to_string())).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&body).unwrap())
 }
 #[tokio::test]
-async fn integration_cookie_lifecycle_requires_csrf_reveals_once_and_revokes_the_bearer(){
-    let f=Fixture::open().await;let body=json!({"label":"Trusted script","scopes":["account:read"],"expiry_days":7,"password":null});
-    assert_eq!(token_mutation(&f,"/app/api/developer-tokens",body.clone(),false).await.0,StatusCode::FORBIDDEN);
-    let(status,issued)=token_mutation(&f,"/app/api/developer-tokens",body,true).await;assert_eq!(status,StatusCode::OK);let secret=issued["secret"].as_str().unwrap();let id=issued["token"]["token_id"].as_str().unwrap();
-    assert_eq!(request(f.router(),"/api/v1/account",Some(secret)).await.0,StatusCode::OK);
-    let response=f.router().oneshot(Request::builder().uri("/app/api/developer-tokens").header(header::COOKIE,format!("{}={}",df_portal::SESSION_COOKIE,f.cookie)).body(Body::empty()).unwrap()).await.unwrap();assert_eq!(response.status(),StatusCode::OK);let bytes=response.into_body().collect().await.unwrap().to_bytes();let metadata=String::from_utf8(bytes.to_vec()).unwrap();assert!(!metadata.contains(secret));assert!(!metadata.contains("df_pat_v1_"));assert!(!metadata.contains("pepper"));assert!(!metadata.contains("digest"));
-    assert_eq!(token_mutation(&f,&format!("/app/api/developer-tokens/{id}/revoke"),json!({"password":null}),true).await.0,StatusCode::OK);
-    let(status,_,body)=request(f.router(),"/api/v1/account",Some(secret)).await;assert_eq!(status,StatusCode::UNAUTHORIZED);assert_eq!(body["error"]["code"],"invalid_token");f.finish().await;
+async fn integration_cookie_lifecycle_requires_csrf_reveals_once_and_revokes_the_bearer() {
+    let f = Fixture::open().await;
+    let body =
+        json!({"label":"Trusted script","scopes":["account:read"],"expiry_days":7,"password":null});
+    assert_eq!(
+        token_mutation(&f, "/app/api/developer-tokens", body.clone(), false)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    let (status, issued) = token_mutation(&f, "/app/api/developer-tokens", body, true).await;
+    assert_eq!(status, StatusCode::OK);
+    let secret = issued["secret"].as_str().unwrap();
+    let id = issued["token"]["token_id"].as_str().unwrap();
+    assert_eq!(
+        request(f.router(), "/api/v1/account", Some(secret)).await.0,
+        StatusCode::OK
+    );
+    let response = f
+        .router()
+        .oneshot(
+            Request::builder()
+                .uri("/app/api/developer-tokens")
+                .header(
+                    header::COOKIE,
+                    format!("{}={}", df_portal::SESSION_COOKIE, f.cookie),
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let metadata = String::from_utf8(bytes.to_vec()).unwrap();
+    assert!(!metadata.contains(secret));
+    assert!(!metadata.contains("df_pat_v1_"));
+    assert!(!metadata.contains("pepper"));
+    assert!(!metadata.contains("digest"));
+    assert_eq!(
+        token_mutation(
+            &f,
+            &format!("/app/api/developer-tokens/{id}/revoke"),
+            json!({"password":null}),
+            true
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let (status, _, body) = request(f.router(), "/api/v1/account", Some(secret)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["error"]["code"], "invalid_token");
+    f.finish().await;
 }

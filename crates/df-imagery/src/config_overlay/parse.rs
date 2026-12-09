@@ -8,11 +8,10 @@
 
 use std::collections::BTreeMap;
 
-use crate::config::BackendId;
-use crate::request::Purpose;
-
 use super::OverlayError;
 use super::shared::invalid;
+use crate::config::BackendId;
+use crate::request::Purpose;
 
 /// A file larger than this is refused before parsing.
 const MAXIMUM_FILE_TEXT_BYTES: usize = 1_048_576;
@@ -138,7 +137,7 @@ pub(super) fn parse_matte_hex(text: &str) -> Option<crate::output::Rgb> {
     })
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) enum RawValue {
     Text(String),
     Flag(bool),

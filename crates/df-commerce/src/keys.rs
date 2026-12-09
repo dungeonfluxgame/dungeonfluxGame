@@ -5,7 +5,7 @@ use crate::funding::LotClass;
 use crate::ledger::{AccountCode, AccountKey, CurrencyTag};
 
 /// The keys of one currency.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Keys {
     pub currency: CurrencyTag,
 }

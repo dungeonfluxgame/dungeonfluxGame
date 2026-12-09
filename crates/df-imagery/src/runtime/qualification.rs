@@ -1,4 +1,9 @@
 //! Protected policy proofs reconstructed from exact retained observations, outside DB locks.
+use sha2::{Digest, Sha256};
+
+use super::inspection_policy::{
+    InspectionAssessment, InspectionVerdict, PhotoCheckCause, UnjudgedReason,
+};
 use super::{analysis, inspection_policy, ports::*};
 use crate::execution::{
     CandidateReceipt, DecisionKind, DecisionObservation, ExecutionScope, LocalInspectionCheckpoint,
@@ -9,18 +14,16 @@ use crate::publication::FinalDecisionRef;
 use crate::request::InspectionRequirement;
 use crate::service::types::{CreatorAssessment, CreatorRoute};
 use crate::{ImageJob, ImageOwner};
-use inspection_policy::{InspectionAssessment, InspectionVerdict, PhotoCheckCause, UnjudgedReason};
-use sha2::{Digest, Sha256};
 
 /// The selected interpretation and exact raw revision, with its real source candidate.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct PublicationDecisionEvidence {
     pub decision: DecisionObservation,
     pub usage: RuntimeUsage,
     pub source_candidate: Option<CandidateReceipt>,
 }
 /// Actual immutable ancestor observations; local preflight failures name no supplier dispatch.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct PublicationEvidence {
     pub decisions: Vec<PublicationDecisionEvidence>,
     pub candidates: Vec<CandidateReceipt>,
@@ -95,7 +98,7 @@ impl QualifiedPipeline {
 }
 
 /// How useful a retained decision is to final selection: useful, uncertain, or unjudged.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecisionValidity {
     Useful,
     Uncertain,
@@ -175,7 +178,7 @@ impl QualifiedDecision {
 listed_enum! {
     keyed
     /// The closed reasons a job ends without delivering an image; each has a stable label.
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum NoDeliveryReason {
         InspectionRejected,
         RequiredInspectionUnjudged,
@@ -264,7 +267,7 @@ impl QualifiedNoDelivery {
     }
 }
 /// A proof that a job's demand ended (retired or expired) before any delivery.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct QualifiedDemandEnded {
     owner: ImageOwner,
     job: crate::ImageJobId,
@@ -313,7 +316,7 @@ pub fn qualify_demand_ended(
 }
 
 /// A required inspection failed before admission; no supplier dispatch or money is implied.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct QualifiedRequiredPreflight {
     owner: ImageOwner,
     job: crate::ImageJobId,

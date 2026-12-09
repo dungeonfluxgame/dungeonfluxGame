@@ -122,8 +122,7 @@ fn the_scene_report_names_what_is_stored_and_where_locate_put_each_target() {
 }
 
 #[test]
-fn a_second_build_is_a_new_generation_built_inside_the_standard_budget_with_a_slow_stage_showing_the_card()
- {
+fn second_build_is_new_generation_within_budget_with_slow_stage_showing_the_card() {
     let mut bench = bench();
     let first = bench.build(&request("Harbor market")).expect("builds");
     let slow = BuildRequest {

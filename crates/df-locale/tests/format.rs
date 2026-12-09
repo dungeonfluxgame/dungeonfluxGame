@@ -1,9 +1,10 @@
+use std::collections::BTreeMap;
+
 use df_locale::{
     ArgumentKind, ArgumentValue, Catalog, FormatError, FormattedPart, MessageError, MessagePart,
     TextKey, lookup_chain, settle,
 };
 use df_types::{Currency, LocaleTag, Money, Usage, UsageUnit};
-use std::collections::BTreeMap;
 
 fn argument(name: &str, kind: ArgumentKind) -> MessagePart {
     MessagePart::Argument {
@@ -475,9 +476,8 @@ fn plain_text_preserves_literal_payloads_and_exact_numeric_boundaries() {
             };
             assert_eq!(
                 message.plain_text(),
-                format!(
-                    "<b>{{literal}}</b><script>{{argument}}</script>340282366920938463463374607431768211455 {tag} / {expected_money}"
-                )
+                format!("<b>{{literal}}</b><script>{{argument}}</script>\
+                        340282366920938463463374607431768211455 {tag} / {expected_money}")
             );
         }
     }

@@ -3,6 +3,8 @@
 //! on the store's own connection, inside the close transaction), plus the checks only a real
 //! database can make: the roles, the definer function, and the startup timeout policy.
 
+use tokio_postgres::Transaction;
+
 use df_customer::{
     BlockReason, BlockingCampaign, ClosureCheck, LeaveChunk, OwnedArchivedCampaign,
     ScheduledDeletion, StoreError,
@@ -10,7 +12,6 @@ use df_customer::{
     fakes::{CampaignSeed, CampaignSeeding},
 };
 use df_types::{AccountId, CampaignId};
-use tokio_postgres::Transaction;
 
 use crate::{
     account_closure::{ClosureParticipant, ParticipantCall, TimeoutPolicy, TimeoutRefusal},
@@ -659,7 +660,9 @@ async fn service_role_fixture() -> Option<(super::tests::PostgresFixture, Postgr
     // The test campaign model lives in a scratch schema: the role may use it.
     admin
         .batch_execute(
-            "GRANT USAGE ON SCHEMA campaigns_test TO df_accounts;              GRANT ALL ON ALL TABLES IN SCHEMA campaigns_test TO df_accounts;              GRANT ALL ON ALL SEQUENCES IN SCHEMA campaigns_test TO df_accounts",
+            "GRANT USAGE ON SCHEMA campaigns_test TO df_accounts; \
+             GRANT ALL ON ALL TABLES IN SCHEMA campaigns_test TO df_accounts; \
+             GRANT ALL ON ALL SEQUENCES IN SCHEMA campaigns_test TO df_accounts",
         )
         .await
         .unwrap();

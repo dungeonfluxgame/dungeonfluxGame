@@ -1,14 +1,15 @@
 // Cross-module compiled-handler sentinels; none establishes a source mechanics golden.
+use std::cell::{Cell, RefCell};
+
 use df_content::catalog::{CatalogEntry, CatalogLimits, CatalogSnapshot};
 use df_model::commands::{CommandLimits, validate_client_command};
 use df_rules::{
     DispatchError, DispatchRegistry, HandlerRegistration, InvocationError, RulesCommandHandler,
     RulesCommandInput,
 };
-use std::cell::{Cell, RefCell};
 include!("fixtures.rs");
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FixtureRejection {
     UnsupportedMechanic,
 }

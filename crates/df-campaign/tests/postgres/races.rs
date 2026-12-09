@@ -312,8 +312,7 @@ async fn a_flip_queued_before_the_cancel_wins_and_the_cancel_is_refused() {
 }
 
 #[tokio::test]
-async fn an_unarchive_parked_on_the_campaign_lock_holds_the_account_lock_so_the_close_waits_and_then_sees_a_blocker()
- {
+async fn unarchive_parked_on_campaign_lock_holds_account_lock_so_close_waits() {
     let bench = Bench::new("unarchiveholds").await;
     let Bench { world, b_role, .. } = bench;
     let world = Arc::new(world);

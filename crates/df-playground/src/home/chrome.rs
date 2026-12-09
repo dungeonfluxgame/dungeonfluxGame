@@ -88,7 +88,7 @@ impl Default for TitleBlock {
 
 /// The top bar's own part: the bell. The balance, the rate and the profile mark are the scene's
 /// `pills` (`lobby::model::TopBar`), which this bar composes at its right.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct HomeTopBar {
     /// Whether the bell is drawn.

@@ -2,6 +2,10 @@
 //! with the cancel-versus-claim rule, a dispatcher with a scripted answer, a validator that
 //! derives two variants, and a chunked byte stream.
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
 use crate::asset_lifecycle::RejectReason;
 use crate::catalog_ports::{
     CancelOutcome, Clock, Dispatcher, FinanceAttempts, FinanceUnavailable, MediaValidator,
@@ -10,9 +14,6 @@ use crate::catalog_ports::{
 use crate::catalog_record::AssetKind;
 use crate::media_ids::{AssetId, AttemptId};
 use crate::object_store::Deadline;
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)

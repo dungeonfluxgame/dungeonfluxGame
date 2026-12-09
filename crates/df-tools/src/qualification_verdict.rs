@@ -6,7 +6,7 @@ pub(super) const CALLBACK_ITEMS_LIMIT: usize = 256;
 pub(super) const OWNED_RUN_DEADLINE_MS: u32 = 30_000;
 pub(super) const CREDIT_REPORT_DEADLINE_MS: u32 = 29_000;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Outcome {
     Pass,
     Fail,
@@ -23,7 +23,7 @@ impl Outcome {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Verdict {
     pub(crate) observed_subcase: Outcome,
     pub(crate) full_g02: Outcome,
@@ -31,13 +31,13 @@ pub(crate) struct Verdict {
     pub(crate) block_dependents: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TerminalDisposition {
     ReplaceCurrentReport,
     KeepCurrentReport,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TerminalOutcome {
     verdict: Verdict,
     detail: String,
@@ -83,13 +83,13 @@ impl TerminalEvidence {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TerminalPresentation {
     Replace(String),
     KeepCurrent,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TerminalContext {
     Qualification,
     CallbackCapacity,
@@ -103,9 +103,12 @@ impl TerminalContext {
                 "G02 qualification remains incomplete until all required evidence is available."
             }
             Self::CallbackCapacity => "Callback capacity and G02 qualification remain unverified.",
-            Self::ConnectionCredit => {
-                "Connection-credit attribution remains unverified. Hostile over-credit bursts, full G02/D03, total 8 MiB, pre-callback allocation, 128-frame/256 KiB control queue and fairness, physical phones, audio, gameplay and production remain pending. The run owner and its streams were dropped."
-            }
+            Self::ConnectionCredit => concat!(
+                "Connection-credit attribution remains unverified. Hostile over-credit bursts, ",
+                "full G02/D03, total 8 MiB, pre-callback allocation, 128-frame/256 KiB control ",
+                "queue and fairness, physical phones, audio, gameplay and production remain ",
+                "pending. The run owner and its streams were dropped."
+            ),
         }
     }
 }
@@ -225,7 +228,10 @@ pub(crate) fn evaluate(
 
 pub(crate) fn format_verdict(verdict: Verdict) -> String {
     format!(
-        "Observed bounded subcase: {}\nFull G02: {}\nOwned resource stop: {}\nDependent qualification blocked: {}",
+        concat!(
+            "Observed bounded subcase: {}\nFull G02: {}\n",
+            "Owned resource stop: {}\nDependent qualification blocked: {}"
+        ),
         verdict.observed_subcase.as_str(),
         verdict.full_g02.as_str(),
         verdict.stop_owned_run,

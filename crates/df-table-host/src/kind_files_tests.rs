@@ -1,5 +1,6 @@
-use df_table::testkit::{CHARACTER_KIND, MARKER_KIND};
 use tempfile::TempDir;
+
+use df_table::testkit::{CHARACTER_KIND, MARKER_KIND};
 
 use crate::dev_http::BodyCause;
 use crate::kind_files::{KindFileProblem, load_kind_files, load_kind_files_async};

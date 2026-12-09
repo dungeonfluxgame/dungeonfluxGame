@@ -40,7 +40,8 @@ impl fmt::Display for CampaignsError {
             }
             Self::InvalidArt(name) => write!(
                 formatter,
-                "'{name}' is not the plain name of a picture (png, jpg, jpeg, webp or gif) of the media library"
+                "'{name}' is not the plain name of a picture \
+                        (png, jpg, jpeg, webp or gif) of the media library"
             ),
             Self::TooManyCards => write!(
                 formatter,
@@ -48,7 +49,8 @@ impl fmt::Display for CampaignsError {
             ),
             Self::InvalidCardNumber { number, count } => write!(
                 formatter,
-                "there is no campaign card {number}: the strip has {count} (cards are numbered from 1)"
+                "there is no campaign card {number}: \
+                        the strip has {count} (cards are numbered from 1)"
             ),
             Self::ManySelected { count } => {
                 write!(

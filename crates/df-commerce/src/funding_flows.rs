@@ -22,7 +22,7 @@ use crate::price_schedule::PriceVersion;
 use crate::snapshot::{AllocationState, SessionState};
 
 /// Why a funding flow refused.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FundingRefusal {
     Trial(TrialDecision),
     /// The payment was already applied (PAY-02): nothing to do.
@@ -129,7 +129,7 @@ pub fn plan_publish_price_version(
 }
 
 /// The session policy a table starts with.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct SessionPolicy {
     pub hourly_ceiling_micro_dollars: u64,
     pub session_ceiling_micro_dollars: Option<u64>,
@@ -137,7 +137,7 @@ pub struct SessionPolicy {
 }
 
 /// A session's funding to open.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct OpenSession {
     pub event_id: EventId,
     pub session: SessionKey,
@@ -200,7 +200,7 @@ pub fn plan_open_session(request: OpenSession) -> FinancePlan {
 }
 
 /// What the trial flow read.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct TrialSnapshot {
     pub payer_exists: bool,
     pub trial_by_account: bool,
@@ -208,7 +208,7 @@ pub struct TrialSnapshot {
 }
 
 /// The trial grant request: B passes the HMAC of the verified email, never the address.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct TrialRequest {
     pub event_id: EventId,
     pub lot: LotId,
@@ -295,14 +295,14 @@ fn register_payer(payer: PayerId, now_ms: i64) -> RowChange {
 }
 
 /// What the purchase flow read.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct PurchaseSnapshot {
     pub payer_exists: bool,
     pub payment_state_exists: bool,
 }
 
 /// A confirmed payment, as B hands it over after re-reading the processor object (7.3).
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct PurchaseRequest {
     pub event_id: EventId,
     pub lot: LotId,
@@ -387,7 +387,7 @@ pub fn plan_purchase(
 }
 
 /// One lot of the payer, with what is available and what this session's allocation holds of it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct PayerLot {
     pub lot: LotId,
     pub class: LotClass,
@@ -397,7 +397,7 @@ pub struct PayerLot {
 }
 
 /// The payer's existing allocation in the session, if any.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct ExistingAllocation {
     pub allocation: AllocationId,
     pub authorized_micro_dollars: u64,
@@ -408,7 +408,7 @@ pub struct ExistingAllocation {
 }
 
 /// Another allocation of the session (for the new epoch's weights).
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct OtherAllocation {
     pub allocation: AllocationId,
     pub authorized_micro_dollars: u64,
@@ -416,7 +416,7 @@ pub struct OtherAllocation {
 }
 
 /// What the allocate flow read under its locks.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct AllocateSnapshot {
     pub payer_active: bool,
     pub session: SessionState,
@@ -426,7 +426,7 @@ pub struct AllocateSnapshot {
 }
 
 /// The payer's consent to the session's price and policy (5.3).
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Consent {
     pub approved_hourly_ceiling_micro_dollars: u64,
     pub approved_session_ceiling_micro_dollars: Option<u64>,
@@ -434,7 +434,7 @@ pub struct Consent {
     pub terms_version: i64,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct AllocateRequest {
     pub event_id: EventId,
     pub entry_id: EntryId,
@@ -447,14 +447,14 @@ pub struct AllocateRequest {
     pub now_ms: i64,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct WithdrawLot {
     pub lot: LotId,
     pub class: LotClass,
     pub allocated_micro_dollars: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct WithdrawalSnapshot {
     pub session: SessionState,
     pub allocation: AllocationState,
@@ -462,7 +462,7 @@ pub struct WithdrawalSnapshot {
     pub receipt_exists: bool,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct WithdrawRequest {
     pub event_id: EventId,
     pub entry_id: EntryId,
@@ -470,7 +470,7 @@ pub struct WithdrawRequest {
     pub now_ms: i64,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WithdrawalRefusal {
     SessionNotOpen,
     NothingToWithdraw,

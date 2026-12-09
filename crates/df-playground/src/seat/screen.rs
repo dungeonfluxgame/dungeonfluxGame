@@ -39,6 +39,10 @@ pub enum SeatTap {
     RoomPrivacy(bool),
     /// A choice of the host menu (`SeatAction::Host`).
     Host(HostChoice),
+    /// Resume saved adventure `index` from `SeatView::saved_adventures`.
+    ResumeSave(usize),
+    /// Delete saved adventure `index` from `SeatView::saved_adventures`.
+    DeleteSave(usize),
 }
 
 const TAP_PREFIX: &str = "seat:";
@@ -64,6 +68,8 @@ impl SeatTap {
             Self::RoomPrivacy(true) => "privacy-hide".to_owned(),
             Self::RoomPrivacy(false) => "privacy-show".to_owned(),
             Self::Host(choice) => format!("host-{}", choice.key()),
+            Self::ResumeSave(index) => format!("resume-{index}"),
+            Self::DeleteSave(index) => format!("delete-save-{index}"),
         };
         format!("{TAP_PREFIX}{word}")
     }
@@ -97,6 +103,16 @@ impl SeatTap {
                     word.strip_prefix("host-")
                         .and_then(HostChoice::from_key)
                         .map(Self::Host)
+                })
+                .or_else(|| {
+                    numbered("resume-")
+                        .and_then(|index| usize::try_from(index).ok())
+                        .map(Self::ResumeSave)
+                })
+                .or_else(|| {
+                    numbered("delete-save-")
+                        .and_then(|index| usize::try_from(index).ok())
+                        .map(Self::DeleteSave)
                 })
                 .or_else(|| {
                     word.strip_prefix("act-")
@@ -553,10 +569,13 @@ fn home_screen(machine: &SeatMachine, seat: &SeatCard, view: &SeatView) -> JoinS
     };
     if view.is_host {
         screen.heading = Some("Host menu".to_owned());
+        let has_saves = !view.saved_adventures.is_empty();
         screen.buttons = HostChoice::MENU
             .into_iter()
             .map(|choice| {
-                let kind = if choice == HostChoice::NewAdventure {
+                let kind = if (has_saves && choice == HostChoice::Continue)
+                    || (!has_saves && choice == HostChoice::NewAdventure)
+                {
                     ButtonKind::Primary
                 } else {
                     ButtonKind::Secondary
@@ -610,6 +629,126 @@ fn host_chooser(machine: &SeatMachine, seat: &SeatCard, view: &SeatView) -> Opti
                 ),
             ];
         }
+        HostStep::Continue => {
+            screen.heading = Some("Continue adventure".to_owned());
+            screen.lead =
+                Some("Pick a saved adventure to continue with all history intact.".to_owned());
+            if view.saved_adventures.is_empty() {
+                screen.empty = Some(EmptyState {
+                    title: "No saved adventures".to_owned(),
+                    text: "Pause & save during play to pick up where you left off.".to_owned(),
+                    glyph: Some(PhoneGlyph::Story),
+                });
+            } else {
+                for (index, save) in view.saved_adventures.iter().enumerate() {
+                    let clue_word = if save.clues_found == 1 {
+                        "clue"
+                    } else {
+                        "clues"
+                    };
+                    let party = if save.party_names.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({})", save.party_names.join(", "))
+                    };
+                    let label = format!(
+                        "{} — Scene {}/{} · {} {clue_word}{party}",
+                        save.title, save.scene_index, save.scene_count, save.clues_found
+                    );
+                    screen.buttons.push(button(
+                        &label,
+                        if index == 0 {
+                            ButtonKind::Primary
+                        } else {
+                            ButtonKind::Secondary
+                        },
+                        SeatTap::ResumeSave(index),
+                    ));
+                }
+            }
+            screen.buttons.push(button(
+                HostChoice::Back.label(),
+                ButtonKind::Secondary,
+                SeatTap::Host(HostChoice::Back),
+            ));
+        }
+        HostStep::Review => match view.story_state {
+            StoryState::Plotting => {
+                screen.heading = Some("Generating your story".to_owned());
+                screen.loading = loading("Writing your story from your plot points");
+                if let Some(draft) = view.story_draft.as_deref()
+                    && !draft.prompt.is_empty()
+                {
+                    screen.lead = Some(draft.prompt.clone());
+                }
+                screen.buttons.push(button(
+                    HostChoice::Back.label(),
+                    ButtonKind::Secondary,
+                    SeatTap::Host(HostChoice::Back),
+                ));
+            }
+            StoryState::Ready => {
+                if let Some(draft) = view.story_draft.as_deref() {
+                    screen.heading = Some(draft.title.clone());
+                    let mut summary = vec![draft.hook.clone()];
+                    if !draft.scenes.is_empty() {
+                        summary.push(format!("Scenes: {}", draft.scenes.join(" → ")));
+                    }
+                    if !draft.plot_points.is_empty() {
+                        summary.push(format!(
+                            "Plot points:\n• {}",
+                            draft.plot_points.join("\n• ")
+                        ));
+                    }
+                    if !draft.cast.is_empty() {
+                        summary.push(format!("Cast: {}", draft.cast.join(", ")));
+                    }
+                    screen.lead = Some(summary.join("\n\n"));
+                } else {
+                    screen.heading = Some("Review story".to_owned());
+                    screen.lead =
+                        Some("Your story is ready to accept and open the lobby.".to_owned());
+                }
+                screen.buttons = vec![
+                    button(
+                        HostChoice::AcceptStory.label(),
+                        ButtonKind::Primary,
+                        SeatTap::Host(HostChoice::AcceptStory),
+                    ),
+                    button(
+                        HostChoice::RewriteStory.label(),
+                        ButtonKind::Secondary,
+                        SeatTap::Host(HostChoice::RewriteStory),
+                    ),
+                    button(
+                        HostChoice::Back.label(),
+                        ButtonKind::Secondary,
+                        SeatTap::Host(HostChoice::Back),
+                    ),
+                ];
+            }
+            StoryState::Failed | StoryState::Idle => {
+                screen.heading = Some("Story could not be written".to_owned());
+                screen.notice = Some(Pill {
+                    text: "The story could not be written. Rewrite or edit your plot points."
+                        .to_owned(),
+                    tone: PillTone::Warn,
+                    glyph: Some(PhoneGlyph::Warning),
+                });
+                screen.buttons = vec![
+                    button(
+                        HostChoice::RewriteStory.label(),
+                        ButtonKind::Primary,
+                        SeatTap::Host(HostChoice::RewriteStory),
+                    ),
+                    button(
+                        HostChoice::Back.label(),
+                        ButtonKind::Secondary,
+                        SeatTap::Host(HostChoice::Back),
+                    ),
+                ];
+            }
+        },
         HostStep::Story => {}
         HostStep::Menu if !failed => return None,
         HostStep::Menu => {}
@@ -620,7 +759,8 @@ fn host_chooser(machine: &SeatMachine, seat: &SeatCard, view: &SeatView) -> Opti
     let offers = view.story_offers.as_ref()?;
     screen.heading = Some("Story".to_owned());
     screen.lead = Some(format!(
-        "{} Or write your own below and choose Create.",
+        "{} Or enter your own premise and plot points below, generate a story, and review it \
+         before starting.",
         offers.sampler_hook
     ));
     if failed {
@@ -631,13 +771,17 @@ fn host_chooser(machine: &SeatMachine, seat: &SeatCard, view: &SeatView) -> Opti
         });
     }
     screen.name_field = true;
-    screen.field_label = Some("Your own story".to_owned());
+    screen.field_label = Some("Your story & plot points".to_owned());
     screen.buttons.push(button(
         &offers.sampler_title,
         ButtonKind::Primary,
         SeatTap::Host(HostChoice::Sampler),
     ));
-    for (line, choice) in offers.rolls.iter().zip([HostChoice::RollA, HostChoice::RollB]) {
+    for (line, choice) in offers
+        .rolls
+        .iter()
+        .zip([HostChoice::RollA, HostChoice::RollB])
+    {
         screen
             .buttons
             .push(button(line, ButtonKind::Secondary, SeatTap::Host(choice)));
@@ -797,16 +941,18 @@ fn seated(machine: &SeatMachine, seat: &SeatCard, view: Option<&SeatView>) -> Op
             }
         }),
         heading: Some("At the table".to_owned()),
-        lead: Some(if view.is_host && view.story_state == StoryState::Plotting {
-            format!(
-                "{} The story is still being written.",
+        lead: Some(
+            if view.is_host && view.story_state == StoryState::Plotting {
+                format!(
+                    "{} The story is still being written.",
+                    lobby_lead(&view.players)
+                )
+            } else if view.is_host {
                 lobby_lead(&view.players)
-            )
-        } else if view.is_host {
-            lobby_lead(&view.players)
-        } else {
-            format!("{} {}.", lobby_lead(&view.players), waiting_for_host(view))
-        }),
+            } else {
+                format!("{} {}.", lobby_lead(&view.players), waiting_for_host(view))
+            },
+        ),
         showcase: showcase(view),
         table: table_cards(view),
         // How the last day ended stays in view at the table until the next day starts; a start

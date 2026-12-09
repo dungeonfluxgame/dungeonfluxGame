@@ -1,3 +1,5 @@
+//! CLI and WASM entrypoint for the S00 transport fixture and build-set runner.
+
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     df_tools::runtime::install_panic_reporter();

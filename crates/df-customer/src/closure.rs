@@ -7,7 +7,7 @@
 
 use df_types::{AccountId, CampaignId};
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum BlockReason {
     Owns,
     Hosts,
@@ -25,7 +25,7 @@ impl BlockReason {
 }
 
 /// An active campaign the account owns or hosts: it must be transferred or archived first.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockingCampaign {
     pub campaign: CampaignId,
     pub name: String,
@@ -34,21 +34,21 @@ pub struct BlockingCampaign {
 
 /// An archived campaign the account owns: the owner may transfer or delete it, or let the
 /// closing window schedule its deletion.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnedArchivedCampaign {
     pub campaign: CampaignId,
     pub name: String,
 }
 
 /// What the campaign owner reports for an account about to close.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ClosureCheck {
     pub blocking: Vec<BlockingCampaign>,
     pub owned_archived: Vec<OwnedArchivedCampaign>,
 }
 
 /// An owned archived campaign that now has a deletion date, and who must be told.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScheduledDeletion {
     pub campaign: CampaignId,
     pub name: String,
@@ -56,7 +56,7 @@ pub struct ScheduledDeletion {
 }
 
 /// The result of the close transaction.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CloseOutcome {
     /// Committed: the account is `closing`, its sessions are revoked, and the listed campaigns
     /// are scheduled for deletion at `delete_after_ms`.
@@ -72,7 +72,7 @@ pub enum CloseOutcome {
 
 /// Where one chunk of the campaign owner's `leave_all` stopped (8.7 step 7). A chunk is one
 /// transaction that leaves a bounded number of campaigns in `campaign_id` order.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LeaveChunk {
     /// More memberships may remain; the next chunk starts after this campaign.
     Continue(CampaignId),
@@ -81,7 +81,7 @@ pub enum LeaveChunk {
 
 /// What one completion attempt of a closing account found. Only `Completed` lets the provider's
 /// user be deleted and the personal data purged.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompletionOutcome {
     /// Every campaign was left; nothing in the way remains.
     Completed,

@@ -45,7 +45,7 @@ impl RowKind {
 
 /// A change to one row. Every field is optional; a field that does not fit the row's kind is
 /// refused.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RowEdit {
     /// Any row: its label.

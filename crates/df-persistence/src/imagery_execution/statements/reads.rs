@@ -2,11 +2,12 @@
 //!
 //! Reads enforce exact stored-owner equality: a wrong owner learns nothing.
 
+use tokio_postgres::Transaction;
+
 use df_imagery::execution::{
     DispatchId, DispatchView, ExecutionError, ExecutionStageId, StageView,
 };
 use df_imagery::{ImageJobId, ImageOwner};
-use tokio_postgres::Transaction;
 
 use super::common::{
     check_owner, locked_job, optional_planned_pair, parse_stage, read_dispatch_view,
@@ -27,10 +28,13 @@ pub(crate) async fn read_stage_in(
     let planned = optional_planned_pair(planned_asset, planned_attempt)?;
     let row = tx
         .query_opt(
-            "SELECT job_id, stage_id, owner_scope, stage_kind, stage_state, \
-             claim_generation, lease_until_ms, input_revision, input_digest, \
-             config_revision, config_digest, capacity_scope, local_accounting \
-             FROM imagery.image_execution_stage WHERE job_id = $1 AND stage_id = $2",
+            concat!(
+                "SELECT job_id, stage_id, owner_scope, stage_kind, stage_state, ",
+                "claim_generation, lease_until_ms, input_revision, input_digest, ",
+                "config_revision, config_digest, capacity_scope, local_accounting ",
+                "FROM imagery.image_execution_stage WHERE job_id = $1 AND stage_id ",
+                "= $2",
+            ),
             &[&job.as_bytes().as_slice(), &stage.as_bytes().as_slice()],
         )
         .await
@@ -60,8 +64,16 @@ pub(crate) async fn read_current_dispatch_in(
 ) -> Result<Option<DispatchView>, ExecutionError> {
     require_read_committed(tx).await?;
     read_stage_in(tx, owner, job, stage).await?;
-    let row=tx.query_opt("SELECT current_dispatch FROM imagery.image_stage_cursor WHERE job_id=$1 AND stage_id=$2",
-        &[&job.as_bytes().as_slice(),&stage.as_bytes().as_slice()]).await.map_err(super::common::map_db)?;
+    let row = tx
+        .query_opt(
+            concat!(
+                "SELECT current_dispatch FROM imagery.image_stage_cursor WHERE ",
+                "job_id=$1 AND stage_id=$2",
+            ),
+            &[&job.as_bytes().as_slice(), &stage.as_bytes().as_slice()],
+        )
+        .await
+        .map_err(super::common::map_db)?;
     let Some(row) = row else { return Ok(None) };
     let dispatch = super::common::invalid(DispatchId::from_bytes(
         &row.get::<_, Vec<u8>>("current_dispatch"),
@@ -81,8 +93,11 @@ pub(crate) async fn read_capacity_bounds_in(
     require_read_committed(tx).await?;
     let row = tx
         .query_opt(
-            "SELECT bound,pending_jobs_bound,pending_bytes_bound,decision_payload_bytes_bound, \
-        urgency_promotion_ms FROM imagery.image_execution_capacity WHERE capacity_scope=$1",
+            concat!(
+                "SELECT bound,pending_jobs_bound,pending_bytes_bound,",
+                "decision_payload_bytes_bound, urgency_promotion_ms FROM ",
+                "imagery.image_execution_capacity WHERE capacity_scope=$1",
+            ),
             &[&scope],
         )
         .await
@@ -112,8 +127,11 @@ pub(crate) async fn read_child_stage_in(
     }
     let row = tx
         .query_opt(
-            "SELECT stage_id FROM imagery.image_execution_stage \
-        WHERE owner_scope=$1 AND job_id=$2 AND parent_dispatch=$3 AND stage_kind=$4",
+            concat!(
+                "SELECT stage_id FROM imagery.image_execution_stage WHERE ",
+                "owner_scope=$1 AND job_id=$2 AND parent_dispatch=$3 AND ",
+                "stage_kind=$4",
+            ),
             &[
                 &df_imagery::owner_scope_bytes(owner),
                 &job.as_bytes().as_slice(),

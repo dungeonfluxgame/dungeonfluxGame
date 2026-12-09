@@ -48,7 +48,7 @@ pub const PLACEHOLDER_WEBP: [u8; 34] = [
 ];
 
 /// The inclusive number of seats an adventure plays with.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SeatRange {
     /// The fewest seats the adventure plays with (at least 1).
     pub minimum: u32,
@@ -66,7 +66,7 @@ impl SeatRange {
 /// The pack the table host loads to run an adventure: the pack's id and the location the catalog's
 /// `packs` manifest gives it (today its beats file; `planning/in-host-runner.md` 2.8 moves a pack
 /// to `{beats, assets}`, and then only the manifest entry changes).
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackRef {
     /// The pack's id in the catalog's `packs` manifest.
     pub id: String,
@@ -75,7 +75,7 @@ pub struct PackRef {
 }
 
 /// One adventure a host can start.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Adventure {
     /// Lowercase letters, digits and hyphens; what a campaign stores as its adventure.
     pub id: String,
@@ -106,7 +106,7 @@ impl Adventure {
 }
 
 /// Why a catalog file was refused. Entries are named by position in the file.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CatalogError {
     /// The text is not a JSON object, or the file could not be read.
     Unreadable,
@@ -170,7 +170,7 @@ impl std::fmt::Display for CatalogError {
 impl std::error::Error for CatalogError {}
 
 /// The validated catalog: at least one adventure, unique ids, exactly one default.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdventureCatalog {
     adventures: Vec<Adventure>,
     default: usize,

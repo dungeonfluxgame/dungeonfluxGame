@@ -16,13 +16,12 @@ use df_table::owner_queue::ServedInput;
 use df_table::pipeline::PipelineTable;
 use df_table::private_data::LengthClass;
 
-use crate::engine::audit::EngineAudit;
-use crate::engine::report::{CommitDisposition, TurnReport};
-use crate::engine::turn::TurnContext;
-
 use super::Owner;
 use super::batch::{PendingTurn, turn_report};
 use super::save::Saved;
+use crate::engine::audit::EngineAudit;
+use crate::engine::report::{CommitDisposition, TurnReport};
+use crate::engine::turn::TurnContext;
 
 impl Owner {
     /// Publishes a table whose commit is durable: path one (and path three, a forced change).

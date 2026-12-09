@@ -3,12 +3,13 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use df_playground::controls::ControlsChange;
-use df_table::canvas::Canvas;
-use df_table::testkit::{CHARACTER_KIND, MARKER_KIND};
 use tempfile::TempDir;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
+
+use df_playground::controls::ControlsChange;
+use df_table::canvas::Canvas;
+use df_table::testkit::{CHARACTER_KIND, MARKER_KIND};
 
 use crate::event_log::EventLog;
 use crate::kind_files::load_kind_files;

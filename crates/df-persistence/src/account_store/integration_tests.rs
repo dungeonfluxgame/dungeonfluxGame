@@ -1,12 +1,14 @@
-use super::*;
-use crate::{account_closure::TimeoutPolicy, postgres_tls::PostgresTransport};
+use tokio::task::JoinHandle;
+use tokio_postgres::{Client, Config, NoTls};
+
 use df_customer::{
     AccountStore, Reauthentication,
     contract::{Harness, START_MS},
     integration::{DAY_MS, IssueToken, Peppers, PersonalToken, TokenRefusal},
 };
-use tokio::task::JoinHandle;
-use tokio_postgres::{Client, Config, NoTls};
+
+use super::*;
+use crate::{account_closure::TimeoutPolicy, postgres_tls::PostgresTransport};
 
 struct Connection {
     client: Client,
@@ -446,8 +448,32 @@ fn pat_revocation_rolls_back_with_an_uncommitted_account_closure() {
         let (caller, _) = h.verified_account("rollback@example.test").await;
         let issued = issue(&h, &caller).await;
         let transaction = f.data.client.transaction().await.unwrap();
-        transaction.execute("UPDATE accounts.account SET status='closing',delete_after_ms=$2 WHERE account_id=$1",&[&caller.account.id.as_bytes().as_slice(),&i64::try_from(START_MS+DAY_MS).unwrap()]).await.unwrap();
-        assert!(transaction.query_one("SELECT revoked_at_ms IS NOT NULL FROM accounts.personal_token WHERE token_id=$1",&[&issued.metadata.id.0.as_slice()]).await.unwrap().get::<_,bool>(0));
+        transaction
+            .execute(
+                concat!(
+                    "UPDATE accounts.account SET status='closing',delete_after_ms=$2 ",
+                    "WHERE account_id=$1",
+                ),
+                &[
+                    &caller.account.id.as_bytes().as_slice(),
+                    &i64::try_from(START_MS + DAY_MS).unwrap(),
+                ],
+            )
+            .await
+            .unwrap();
+        assert!(
+            transaction
+                .query_one(
+                    concat!(
+                        "SELECT revoked_at_ms IS NOT NULL FROM accounts.personal_token ",
+                        "WHERE token_id=$1",
+                    ),
+                    &[&issued.metadata.id.0.as_slice()],
+                )
+                .await
+                .unwrap()
+                .get::<_, bool>(0)
+        );
         transaction.rollback().await.unwrap();
         assert!(
             h.service

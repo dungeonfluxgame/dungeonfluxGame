@@ -1,15 +1,17 @@
 //! Bounded one-use authorization codes for the local preview. Never contacts Google.
 
-use df_customer::{
-    EmailAddress, OAuthAuthorize, OAuthCall, OAuthExchange, OAuthFailure, OAuthIdentity,
-    OAuthProvider, OAuthSecret, pkce_challenge,
-};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
     time::Duration,
 };
+
 use tokio::time::Instant;
+
+use df_customer::{
+    EmailAddress, OAuthAuthorize, OAuthCall, OAuthExchange, OAuthFailure, OAuthIdentity,
+    OAuthProvider, OAuthSecret, pkce_challenge,
+};
 
 const MAXIMUM_CODES: usize = 128;
 

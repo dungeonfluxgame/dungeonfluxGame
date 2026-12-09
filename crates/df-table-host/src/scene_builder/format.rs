@@ -124,7 +124,8 @@ fn card_line(card: &CardReport) -> String {
         card.party.join(", ")
     };
     format!(
-        "card {} (due at {}{late}): narrator line {}, party {party}, music {}, background {}, tag {}",
+        "card {} (due at {}{late}): narrator line {}, party {party}, music {}, \
+         background {}, tag {}",
         card.state,
         seconds(card.due_at_ms),
         if card.has_narrator_line { "yes" } else { "no" },
@@ -163,7 +164,8 @@ fn job_line(job: &JobReport) -> String {
 fn scene_lines(scene: &SceneReport) -> Vec<String> {
     let mut lines = vec![
         format!(
-            "scene {} {} (generation {}, {}, {}): started {}, description {}, background {}, first plate {}",
+            "scene {} {} (generation {}, {}, {}): started {}, description {}, \
+             background {}, first plate {}",
             scene.scene,
             scene.place,
             scene.generation,
@@ -253,8 +255,8 @@ fn cost_lines(cost: &CostView) -> Vec<String> {
             dollars(cost.priced_micro_dollars_most_per_hour)
         ),
         CostBasis::SomeStagesUnpriced => format!(
-            "estimate: the priced stages come to {} to {} an hour, and a stage with no price is left out; \
-             its calls an hour are above",
+            "estimate: the priced stages come to {} to {} an hour, and a stage with no price is \
+             left out; its calls an hour are above",
             dollars(cost.priced_micro_dollars_least_per_hour),
             dollars(cost.priced_micro_dollars_most_per_hour)
         ),
@@ -383,7 +385,8 @@ fn buffer_lines(buffer: &BufferReport) -> Vec<String> {
     )];
     lines.push(match &buffer.current {
         Some(shown) => format!(
-            "on screen: plate of job {} (tick at {}, shown at {}, up {}); people found {} and lost {}; items found {}, own picture {}, lost {}",
+            "on screen: plate of job {} (tick at {}, shown at {}, up {}); people found {} and \
+             lost {}; items found {}, own picture {}, lost {}",
             shown.job,
             seconds(shown.tick_ms),
             seconds(shown.shown_ms),
@@ -431,7 +434,8 @@ fn buffer_lines(buffer: &BufferReport) -> Vec<String> {
     ));
     let stats = buffer.stats;
     lines.push(format!(
-        "{} plates accepted, {} swaps ({} overdue); refused: {} of another scene, {} of an earlier generation, {} older than the one shown",
+        "{} plates accepted, {} swaps ({} overdue); refused: {} of another scene, {} of an \
+         earlier generation, {} older than the one shown",
         stats.accepted,
         stats.swaps,
         stats.swaps_overdue,

@@ -368,8 +368,8 @@ impl FixtureHost {
         answer
     }
 
-    /// The row now, and how many calls the tape has no answer for and how many it answers with other
-    /// facts.
+    /// The row now, and how many calls the tape has no answer for and how many it answers with
+    /// other facts.
     fn strays(&self) -> (u64, usize, usize) {
         let state = self.locked();
         (state.row, state.misses.len(), state.mismatches.len())

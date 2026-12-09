@@ -6,8 +6,9 @@
 use std::fmt;
 
 use axum::http::StatusCode;
-use df_content::world_bible::{BibleError, Place, PriceQuote, QuoteError};
 use serde::{Deserialize, Serialize};
+
+use df_content::world_bible::{BibleError, Place, PriceQuote, QuoteError};
 
 use super::inventory::ShopStock;
 use crate::dev_http::{BodyError, DevReply, QueryError, RouteError};

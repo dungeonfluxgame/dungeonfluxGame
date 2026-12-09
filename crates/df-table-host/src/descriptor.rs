@@ -11,14 +11,15 @@ use std::fmt;
 use std::io::{ErrorKind, Write};
 use std::time::Duration;
 
+use tokio::io::{AsyncRead, AsyncReadExt};
+use zeroize::Zeroizing;
+
 use df_campaign::secrets::{hex, random_identity};
 use df_campaign::table_link::SecretBuffer;
 use df_campaign::table_link::descriptor::{
     DescriptorCause, DescriptorError, ExpectedPlacement, MAXIMUM_FRAME_BYTES, StartDescriptor,
 };
 use df_campaign::table_link::status::StartExit;
-use tokio::io::{AsyncRead, AsyncReadExt};
-use zeroize::Zeroizing;
 
 use crate::custody::{self, CustodyMode, CustodyOutcome, CustodyPaths, CustodyRefusal};
 use crate::options::PlacedOptions;
@@ -103,7 +104,7 @@ impl AsyncRead for StdinPipe {
 }
 
 /// Why the frame could not be read as a descriptor.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameError {
     /// The frame was read and refused (size, schema, version, placement, providers).
     Refused(DescriptorError),
@@ -134,7 +135,7 @@ impl fmt::Display for FrameError {
 }
 
 /// Which of the host's two listeners failed to bind.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BindRole {
     /// `--bind`: the player listener behind the edge.
     Players,
@@ -153,7 +154,7 @@ impl BindRole {
 }
 
 /// Which of the two checks of the served client refused it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PackSource {
     /// The package loader (`manifest.json` and the files it lists).
     Package,
@@ -162,7 +163,7 @@ pub enum PackSource {
 }
 
 /// Why a placed host did not start. It never carries any part of the frame.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlacedError {
     /// The custody check refused the machine.
     Custody(CustodyRefusal),

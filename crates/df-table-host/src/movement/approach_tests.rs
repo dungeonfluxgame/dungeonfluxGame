@@ -1,6 +1,7 @@
-use df_content::world_bible::Thing;
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, BufReader};
+
+use df_content::world_bible::Thing;
 
 use super::approach::{
     AheadWord, after_away, after_run, after_step, allowed_after, arrives, parse_options,

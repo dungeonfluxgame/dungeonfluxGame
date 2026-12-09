@@ -16,7 +16,6 @@ use df_table::effects::TableState;
 use df_table::identity::TableId;
 use df_table::pipeline::PipelineTable;
 
-use super::encode_engine;
 use super::file::FileCommitStore;
 use super::format::{
     FORMAT, HeadFile, ManifestFile, ParentRef, PinEntry, PinsFile, decode_manifest, encode,
@@ -26,7 +25,7 @@ use super::sim_fs::SimFs;
 use super::{
     Checkpoint, CheckpointError, CommitId, CommitOutcome, CommitStep, CommitStore, CorruptCause,
     Digest, MemoryCommitStore, MemoryDisk, OpenOutcome, Parent, PinCause, PinOutcome, RestoreError,
-    ScriptControl, ScriptedCommitStore, Segments, StoreCause, SweepOutcome,
+    ScriptControl, ScriptedCommitStore, Segments, StoreCause, SweepOutcome, encode_engine,
 };
 use crate::engine::limits::{MAXIMUM_PINS, MAXIMUM_RETAINED_HEADS};
 use crate::engine::report::{CheckpointDocument, EngineDump};
@@ -816,7 +815,7 @@ fn pins_without_a_head_or_malformed_are_corrupt() {
 // ---- Crash points ----
 
 /// What a scenario promised before it was cut short.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 struct Acknowledged {
     /// The newest generation a commit answered `Committed` for.
     generation: u64,

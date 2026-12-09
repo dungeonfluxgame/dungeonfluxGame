@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
+use super::{ConformanceCheck, ConformanceFixture, ConformanceReport};
 use crate::effects::TableState;
 use crate::envelope::{PendingId, ProposalOrigin, ProposerRef, TimerName};
 use crate::identity::{MachineId, SeatId, TableId, TableScope};
@@ -19,8 +20,6 @@ use crate::outcome::Outcome;
 use crate::ports::ActionId;
 use crate::registry::{Enablement, RegistryBuilder, check_hand_off_route};
 use crate::testkit::correlation;
-
-use super::{ConformanceCheck, ConformanceFixture, ConformanceReport};
 
 /// The table every probe event is filed under.
 pub(super) const PROBE_TABLE: TableId = TableId::new(1);
@@ -333,9 +332,8 @@ fn hand_off_ask(
         [Ok(first), Ok(_), Ok(_)] => {
             report.fail(
                 ConformanceCheck::HandOffAsk,
-                format!(
-                    "{label}: the ask for a hand-off changed between calls, so a refusal strands the table"
-                ),
+                format!("{label}: the ask for a hand-off changed between calls, \
+                        so a refusal strands the table",),
             );
             Some(first)
         }

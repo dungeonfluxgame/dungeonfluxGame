@@ -131,8 +131,16 @@ async fn canonical_analysis_admission_has_no_publication_and_refuses_mixed_media
             .unwrap()
             .is_none()
     );
-    let counts=client.query_one("SELECT (SELECT count(*) FROM media.asset),(SELECT count(*) FROM imagery.image_publication_allocation), \
-        (SELECT count(*) FROM imagery.image_dispatch_attempt),(SELECT count(*) FROM finance.provider_attempt)",&[]).await.unwrap();
+    let counts = client
+        .query_one(
+            "SELECT (SELECT count(*) FROM media.asset),\
+        (SELECT count(*) FROM imagery.image_publication_allocation), \
+        (SELECT count(*) FROM imagery.image_dispatch_attempt),\
+        (SELECT count(*) FROM finance.provider_attempt)",
+            &[],
+        )
+        .await
+        .unwrap();
     for index in 0..4 {
         assert_eq!(counts.get::<_, i64>(index), 0);
     }
@@ -170,8 +178,14 @@ async fn canonical_analysis_admission_has_no_publication_and_refuses_mixed_media
         .unwrap_err();
     assert_eq!(partial.code().map(|c| c.code()), Some("23514"));
     drop(tx);
-    let row=client.query_one("SELECT planned_publication_asset IS NULL AND planned_publication_attempt IS NULL FROM imagery.image_job WHERE job_id=$1",
-        &[&accepted.job.as_bytes().as_slice()]).await.unwrap();
+    let row = client
+        .query_one(
+            "SELECT planned_publication_asset IS NULL AND planned_publication_attempt IS NULL \
+            FROM imagery.image_job WHERE job_id=$1",
+            &[&accepted.job.as_bytes().as_slice()],
+        )
+        .await
+        .unwrap();
     assert!(row.get::<_, bool>(0));
     drop(service);
     drop(journal);

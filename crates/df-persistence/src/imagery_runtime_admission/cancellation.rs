@@ -1,5 +1,7 @@
 //! An exact terminal seal and independent never-sent money state authorize unused release.
-use super::{FundedImageAdmission, RuntimeImageAuthority, draft_error, finance_error, records};
+use serde_json::json;
+use tokio_postgres::Transaction;
+
 use df_commerce::draft_image::{StageCall, StageRoute};
 use df_finance::draft_image::{Error, Settlement, StageCancellationPort, StoredStageQuote};
 use df_finance::ports::{FencePort, MediaPort, MemberPort};
@@ -9,8 +11,8 @@ use df_imagery::execution::{DispatchId, DispatchSettlement, ExecutionScope, Fina
 use df_imagery::publication::{NoDeliveryReceipt, NoDeliveryStage};
 use df_imagery::runtime::{ImageDispatchAdmission, RuntimeError};
 use df_imagery::{ImageJob, owner_scope_bytes};
-use serde_json::json;
-use tokio_postgres::Transaction;
+
+use super::{FundedImageAdmission, RuntimeImageAuthority, draft_error, finance_error, records};
 
 struct CanonicalCancellation<'a> {
     job: &'a ImageJob,
@@ -73,8 +75,20 @@ impl CanonicalCancellation<'_> {
         )
         .await
         .map_err(database)?;
-        let job = tx.query_opt("SELECT state,revision,intent_bytes,config_bytes FROM imagery.image_job WHERE owner_scope=$1 AND job_id=$2 FOR UPDATE",
-            &[&owner_scope_bytes(&self.job.owner), &self.job.job.as_bytes().as_slice()]).await.map_err(database)?.ok_or(Error::LinkConflict)?;
+        let job = tx
+            .query_opt(
+                concat!(
+                    "SELECT state,revision,intent_bytes,config_bytes ",
+                    "FROM imagery.image_job WHERE owner_scope=$1 AND job_id=$2 FOR UPDATE",
+                ),
+                &[
+                    &owner_scope_bytes(&self.job.owner),
+                    &self.job.job.as_bytes().as_slice(),
+                ],
+            )
+            .await
+            .map_err(database)?
+            .ok_or(Error::LinkConflict)?;
         if job.get::<_, String>("state") != "retired"
             || u64::try_from(job.get::<_, i64>("revision")).map_err(|_| Error::InvalidRecord)?
                 < self.receipt.job_revision
@@ -101,33 +115,78 @@ impl CanonicalCancellation<'_> {
         } else {
             "exposure_released"
         };
-        let row = tx.query_opt("SELECT 1 FROM imagery.image_finance_admission_binding b \
-            JOIN imagery.image_dispatch_attempt d ON d.dispatch_id=b.dispatch_id \
-            JOIN imagery.image_execution_stage s ON s.job_id=d.job_id AND s.stage_id=d.stage_id \
-            JOIN imagery.image_stage_cursor c ON c.job_id=d.job_id AND c.stage_id=d.stage_id \
-            JOIN finance.provider_attempt a ON a.attempt_id=b.finance_attempt \
-            JOIN finance.reservation r ON r.reservation_id=a.reservation_id \
-            WHERE b.owner_scope=$1 AND b.job_id=$2 AND b.execution_stage_id=$3 AND b.dispatch_id=$4 \
-            AND b.finance_attempt=$5 AND b.operation_id=$6 AND b.effect_id=$7 \
-            AND b.stage_call=$8::text::jsonb AND b.cost_route=$9::text::jsonb AND b.route_key=$10 \
-            AND b.account_id IS NOT DISTINCT FROM $11 AND b.campaign_id IS NOT DISTINCT FROM $12 \
-            AND ($13::bytea IS NULL OR b.receipt_fingerprint=$13) \
-            AND d.job_id=b.job_id AND d.stage_id=b.execution_stage_id AND d.finance_attempt=b.finance_attempt \
-            AND d.finance_operation=b.operation_id AND d.finance_effect=b.effect_id AND NOT d.local_accounting \
-            AND d.dispatch_state='released' AND d.usage_revision=0 AND d.settlement=$14 \
-            AND s.owner_scope=b.owner_scope AND s.stage_state='released' AND NOT s.capacity_reserved \
-            AND c.current_dispatch=d.dispatch_id AND a.effect_id=b.effect_id AND r.operation_id=b.operation_id \
-            AND a.account_id IS NOT DISTINCT FROM b.account_id AND a.campaign_id IS NOT DISTINCT FROM b.campaign_id \
-            AND a.tenant_id IS NOT DISTINCT FROM b.tenant_id AND r.session_id IS NOT DISTINCT FROM b.session_id \
-            AND a.provider=$17 AND a.model=$18 AND r.price_version_id=$19 \
-            AND a.supplier_state=$15 AND ((r.state='held' AND a.customer_state='held' AND a.dispatch_state IN ('reserved','dispatch_prepared') AND $16) \
-                OR (r.state='released' AND a.dispatch_state='cancelled_unsent' AND a.customer_state='released' AND NOT $16)) \
-            AND NOT EXISTS(SELECT 1 FROM imagery.image_dispatch_usage u WHERE u.dispatch_id=d.dispatch_id) FOR UPDATE OF d",
-            &[&owner_scope_bytes(&self.job.owner), &scope.job.as_bytes().as_slice(), &scope.stage.as_bytes().as_slice(),
-              &scope.dispatch.as_bytes().as_slice(), &link.finance.attempt.as_slice(), &link.finance.operation.as_slice(), &link.finance.effect.as_slice(),
-              &json!(link.call).to_string(), &json!(link.route).to_string(), &link.route.key.as_slice(), &link.account, &link.campaign,
-              &link.fingerprint.map(|value|value.to_vec()), &settlement, &finance_state, &(phase==ImageStagePhase::New), &link.route.provider, &link.route.model, &link.route.price_version.as_slice()])
-            .await.map_err(database)?;
+        let call_json = json!(link.call).to_string();
+        let route_json = json!(link.route).to_string();
+        let fingerprint = link.fingerprint.map(|value| value.to_vec());
+        let is_new = phase == ImageStagePhase::New;
+        let row = tx
+            .query_opt(
+                concat!(
+                    "SELECT 1 FROM imagery.image_finance_admission_binding b ",
+                    "JOIN imagery.image_dispatch_attempt d ON d.dispatch_id=b.dispatch_id ",
+                    "JOIN imagery.image_execution_stage s ",
+                    "ON s.job_id=d.job_id AND s.stage_id=d.stage_id ",
+                    "JOIN imagery.image_stage_cursor c ",
+                    "ON c.job_id=d.job_id AND c.stage_id=d.stage_id ",
+                    "JOIN finance.provider_attempt a ON a.attempt_id=b.finance_attempt ",
+                    "JOIN finance.reservation r ON r.reservation_id=a.reservation_id ",
+                    "WHERE b.owner_scope=$1 AND b.job_id=$2 ",
+                    "AND b.execution_stage_id=$3 AND b.dispatch_id=$4 ",
+                    "AND b.finance_attempt=$5 AND b.operation_id=$6 AND b.effect_id=$7 ",
+                    "AND b.stage_call=$8::text::jsonb ",
+                    "AND b.cost_route=$9::text::jsonb AND b.route_key=$10 ",
+                    "AND b.account_id IS NOT DISTINCT FROM $11 ",
+                    "AND b.campaign_id IS NOT DISTINCT FROM $12 ",
+                    "AND ($13::bytea IS NULL OR b.receipt_fingerprint=$13) ",
+                    "AND d.job_id=b.job_id AND d.stage_id=b.execution_stage_id ",
+                    "AND d.finance_attempt=b.finance_attempt ",
+                    "AND d.finance_operation=b.operation_id ",
+                    "AND d.finance_effect=b.effect_id AND NOT d.local_accounting ",
+                    "AND d.dispatch_state='released' ",
+                    "AND d.usage_revision=0 AND d.settlement=$14 ",
+                    "AND s.owner_scope=b.owner_scope ",
+                    "AND s.stage_state='released' AND NOT s.capacity_reserved ",
+                    "AND c.current_dispatch=d.dispatch_id ",
+                    "AND a.effect_id=b.effect_id AND r.operation_id=b.operation_id ",
+                    "AND a.account_id IS NOT DISTINCT FROM b.account_id ",
+                    "AND a.campaign_id IS NOT DISTINCT FROM b.campaign_id ",
+                    "AND a.tenant_id IS NOT DISTINCT FROM b.tenant_id ",
+                    "AND r.session_id IS NOT DISTINCT FROM b.session_id ",
+                    "AND a.provider=$17 AND a.model=$18 AND r.price_version_id=$19 ",
+                    "AND a.supplier_state=$15 ",
+                    "AND ((r.state='held' AND a.customer_state='held' ",
+                    "AND a.dispatch_state IN ('reserved','dispatch_prepared') AND $16) ",
+                    "OR (r.state='released' AND a.dispatch_state='cancelled_unsent' ",
+                    "AND a.customer_state='released' AND NOT $16)) ",
+                    "AND NOT EXISTS(",
+                    "SELECT 1 FROM imagery.image_dispatch_usage u ",
+                    "WHERE u.dispatch_id=d.dispatch_id",
+                    ") FOR UPDATE OF d",
+                ),
+                &[
+                    &owner_scope_bytes(&self.job.owner),
+                    &scope.job.as_bytes().as_slice(),
+                    &scope.stage.as_bytes().as_slice(),
+                    &scope.dispatch.as_bytes().as_slice(),
+                    &link.finance.attempt.as_slice(),
+                    &link.finance.operation.as_slice(),
+                    &link.finance.effect.as_slice(),
+                    &call_json,
+                    &route_json,
+                    &link.route.key.as_slice(),
+                    &link.account,
+                    &link.campaign,
+                    &fingerprint,
+                    &settlement,
+                    &finance_state,
+                    &is_new,
+                    &link.route.provider,
+                    &link.route.model,
+                    &link.route.price_version.as_slice(),
+                ],
+            )
+            .await
+            .map_err(database)?;
         row.map(|_| ()).ok_or(Error::LinkConflict)
     }
     async fn mirror(
@@ -138,8 +197,28 @@ impl CanonicalCancellation<'_> {
         replay: bool,
     ) -> Result<(), Error> {
         let scope = self.scope(call)?;
-        if tx.query_opt("SELECT 1 FROM finance.provider_attempt a JOIN finance.reservation r USING(reservation_id) WHERE a.attempt_id=$1 AND a.effect_id=$2 AND r.operation_id=$3 AND a.dispatch_state='cancelled_unsent' AND a.customer_state='released' AND a.supplier_state='exposure_released' AND r.state='released'",
-            &[&finance.attempt.as_slice(), &finance.effect.as_slice(), &finance.operation.as_slice()]).await.map_err(database)?.is_none() { return Err(Error::LinkConflict) }
+        if tx
+            .query_opt(
+                concat!(
+                    "SELECT 1 FROM finance.provider_attempt a ",
+                    "JOIN finance.reservation r USING(reservation_id) ",
+                    "WHERE a.attempt_id=$1 AND a.effect_id=$2 AND r.operation_id=$3 ",
+                    "AND a.dispatch_state='cancelled_unsent' ",
+                    "AND a.customer_state='released' ",
+                    "AND a.supplier_state='exposure_released' AND r.state='released'",
+                ),
+                &[
+                    &finance.attempt.as_slice(),
+                    &finance.effect.as_slice(),
+                    &finance.operation.as_slice(),
+                ],
+            )
+            .await
+            .map_err(database)?
+            .is_none()
+        {
+            return Err(Error::LinkConflict);
+        }
         if replay {
             let current =
                 crate::imagery_execution::read_dispatch_in(tx, &self.job.owner, &scope.dispatch)

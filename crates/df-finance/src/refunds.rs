@@ -2,6 +2,8 @@
 //! processor dispatch is leased durably under the refund locks before any external call.
 //! Paid observations survive intervening disputes as reconciliation receipts (REF-02).
 
+use serde_json::json;
+
 use df_commerce::digest::business_key;
 use df_commerce::dispute::{
     DisputeCloseRequest, DisputeOpenRequest, DisputeOutcome, DisputeRefusal, plan_dispute_close,
@@ -20,7 +22,6 @@ use df_commerce::refund::{
     RefundPaidRequest, RefundRefusal, RefundRequest, plan_refund_observed, plan_refund_paid,
     plan_refund_request, plan_refund_returned,
 };
-use serde_json::json;
 
 use crate::ports::{FencePort, MediaPort, MemberPort, RefundCall, RefundProcessor};
 use crate::service::{Committed, FinanceError, FinanceService, bad_sql};
@@ -227,7 +228,8 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
         let Some(remaining_ms) = remaining_ms else {
             return Ok(RefundPayOutcome::Unknown);
         };
-        // Cancellation leaves the durable unknown claim. Expiry permits only the same processor key.
+        // Cancellation leaves the durable unknown claim. Expiry permits only the same processor
+        // key.
         let call = tokio::time::timeout(
             std::time::Duration::from_millis(self.config.port_deadline_ms.min(remaining_ms)),
             processor.refund(&refund_lot.hex(), amount_micro_dollars),
@@ -702,7 +704,11 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
         let document = Self::lock(
             transaction,
             "dispute_open",
-            json!({"lot": lot.hex(), "processor": request.processor, "dispute_ref": request.dispute_ref}),
+            json!({
+                "lot": lot.hex(),
+                "processor": request.processor,
+                "dispute_ref": request.dispute_ref,
+            }),
         )
         .await?;
         let Some(snapshot) = parse_dispute_snapshot(&document)? else {
@@ -731,7 +737,11 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
         let document = Self::lock(
             transaction,
             "dispute_open",
-            json!({"lot": lot.hex(), "processor": request.processor, "dispute_ref": request.refund_ref}),
+            json!({
+                "lot": lot.hex(),
+                "processor": request.processor,
+                "dispute_ref": request.refund_ref,
+            }),
         )
         .await?;
         let booked = transaction
@@ -774,7 +784,11 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
         let document = Self::lock(
             transaction,
             "dispute_close",
-            json!({"lot": lot.hex(), "processor": request.processor, "dispute_ref": request.dispute_ref}),
+            json!({
+                "lot": lot.hex(),
+                "processor": request.processor,
+                "dispute_ref": request.dispute_ref,
+            }),
         )
         .await?;
         let booked = transaction
@@ -807,7 +821,11 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
         let document = Self::lock(
             transaction,
             "dispute_close",
-            json!({"lot": lot.hex(), "processor": request.processor, "dispute_ref": request.dispute_ref}),
+            json!({
+                "lot": lot.hex(),
+                "processor": request.processor,
+                "dispute_ref": request.dispute_ref,
+            }),
         )
         .await?;
         let Some(snapshot) = parse_dispute_snapshot(&document)? else {
@@ -909,7 +927,8 @@ fn paid_receipt(
     processor_refund_ref: &str,
     now_ms: i64,
 ) -> RowChange {
-    // A matching paid journal entry resolves this immutable observation; until then it needs review.
+    // A matching paid journal entry resolves this immutable observation; until then it needs
+    // review.
     let outcome = json!({"processor_refund_ref": processor_refund_ref,
         "principal_micro_dollars": principal_micro_dollars,
         "state": "awaiting_posting", "reconciliation_required": true});

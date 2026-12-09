@@ -1,11 +1,5 @@
 //! Native OAuth navigation; the browser receives only fixed local outcomes and opaque cookies.
 
-use super::{
-    guard::{self, ApiFailure, SameSite, Visitor},
-    ports::Ports,
-    state::AppApiState,
-};
-use crate::security::{self, ClientInfo, PRESESSION_COOKIE, SESSION_COOKIE};
 use axum::{
     extract::{
         Form, Path, Query, Request, State,
@@ -15,11 +9,19 @@ use axum::{
     middleware::Next,
     response::{Html, IntoResponse, Redirect, Response},
 };
+use serde::Deserialize;
+
 use df_account_app::wire::CSRF_FORM;
 use df_customer::{
     AccountStore, EmailSender, OAuthIntent, OAuthOutcome, OAuthRefusal, OAuthStartForm,
 };
-use serde::Deserialize;
+
+use super::{
+    guard::{self, ApiFailure, SameSite, Visitor},
+    ports::Ports,
+    state::AppApiState,
+};
+use crate::security::{self, ClientInfo, PRESESSION_COOKIE, SESSION_COOKIE};
 
 const ATTEMPT_COOKIE: &str = "__Host-df_oauth";
 
@@ -257,25 +259,29 @@ pub(super) async fn unlink<S: AccountStore, M: EmailSender, P: Ports>(
 pub(super) async fn error(Path(reason): Path<String>) -> Response {
     let message = match reason.as_str() {
         "canceled" => "Google sign-in was canceled. Try again or return to sign in.",
-        "email_not_verified" => {
-            "Google could not verify your email. Verify it with Google and try again, or use your password."
-        }
+        "email_not_verified" => concat!(
+            "Google could not verify your email. Verify it with Google and try again, ",
+            "or use your password."
+        ),
         "password_sign_in_required" => {
             "Sign in with your password first, then link Google in Settings > Sign-in methods."
         }
         "no_account" => "Create an account first, or sign in using your existing sign-in method.",
-        "consent_required" => {
-            "Return to sign up and confirm that you are 18 or older and accept the current terms and privacy notice."
-        }
-        "account_unavailable" => {
-            "This account is closing, closed or unavailable. Use your existing account recovery options."
-        }
+        "consent_required" => concat!(
+            "Return to sign up and confirm that you are 18 or older and accept ",
+            "the current terms and privacy notice."
+        ),
+        "account_unavailable" => concat!(
+            "This account is closing, closed or unavailable. ",
+            "Use your existing account recovery options."
+        ),
         "conflict" => {
             "Google could not be linked. Use your existing sign-in method or contact support."
         }
-        "reauthentication_required" => {
-            "Confirm it is you again with Google before continuing. A fresh authentication within five minutes is required."
-        }
+        "reauthentication_required" => concat!(
+            "Confirm it is you again with Google before continuing. ",
+            "A fresh authentication within five minutes is required."
+        ),
         "last_sign_in_method" => "Google is your only sign-in method, so it cannot be removed.",
         "account_suspended" => "This account is suspended. Contact support.",
         "unavailable" | "disabled" | "throttled" => {
@@ -283,10 +289,22 @@ pub(super) async fn error(Path(reason): Path<String>) -> Response {
         }
         _ => "This sign-in link expired or was already used. Start again.",
     };
-    let mut response = Html(format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Google sign-in | DungeonFlux</title><link rel=\"stylesheet\" href=\"/app/assets/app.css\"></head><body><main class=\"page\"><h1>Google sign-in</h1><p role=\"alert\">{message}</p><p><a href=\"/app/sign-in\">Return to sign in</a> <a href=\"/app/sign-up\">Return to sign up</a> <a href=\"/app/settings\">Settings</a></p></main></body></html>"
-    )).into_response();
-    response.headers_mut().insert(header::CONTENT_SECURITY_POLICY,
-        axum::http::HeaderValue::from_static("default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"));
+    let mut response = Html(format!("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+                        <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+                        <title>Google sign-in | DungeonFlux</title>\
+                        <link rel=\"stylesheet\" href=\"/app/assets/app.css\"></head>\
+                        <body><main class=\"page\"><h1>Google sign-in</h1>\
+                        <p role=\"alert\">{message}</p><p>\
+                        <a href=\"/app/sign-in\">Return to sign in</a> \
+                        <a href=\"/app/sign-up\">Return to sign up</a> \
+                        <a href=\"/app/settings\">Settings</a></p></main></body></html>"))
+    .into_response();
+    response.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        axum::http::HeaderValue::from_static(concat!(
+            "default-src 'none'; style-src 'self'; form-action 'self'; ",
+            "frame-ancestors 'none'; base-uri 'none'"
+        )),
+    );
     response
 }

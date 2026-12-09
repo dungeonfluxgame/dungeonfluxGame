@@ -6,6 +6,8 @@ mod placed_frame;
 
 use std::sync::{Arc, Mutex};
 
+use tokio::net::TcpListener;
+
 use df_campaign::clock::{FakeClock, FakeMonotonicClock};
 use df_campaign::table_link::callback::ControlNonceCache;
 use df_campaign::table_link::descriptor::SessionPhase;
@@ -19,7 +21,6 @@ use df_table_host::descriptor::PlacedStart;
 use df_table_host::options::PlacedOptions;
 use df_table_host::player::StopSignals;
 use df_table_host::release::ReleaseSeal;
-use tokio::net::TcpListener;
 
 use self::placed_frame::{PortalFake, expected, frame};
 

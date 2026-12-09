@@ -10,7 +10,7 @@ impl std::fmt::Debug for SecretReveal {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersonalTokenView {
     pub token_id: String,
     pub label: String,
@@ -21,7 +21,7 @@ pub struct PersonalTokenView {
     pub last_used_at_ms: Option<u64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreatePersonalToken {
     pub label: String,
@@ -30,13 +30,13 @@ pub struct CreatePersonalToken {
     pub password: Option<SecretReveal>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersonalTokenIssued {
     pub token: PersonalTokenView,
     pub secret: SecretReveal,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RevokePersonalToken {
     pub password: Option<SecretReveal>,

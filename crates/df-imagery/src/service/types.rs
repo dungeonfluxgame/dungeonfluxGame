@@ -4,15 +4,16 @@
 //! carry snapshots, prompts, account handles, provider names, URLs or fabricated results,
 //! so their `Debug` forms are safe for diagnostics.
 
+use df_types::OperationId;
+
 use crate::journal::{ImageInterestId, ImageJobId, InterestState, JobState};
 use crate::listed::listed_enum;
 use crate::policy::Refusal;
 use crate::request::{ImageOwner, RequestError};
-use df_types::OperationId;
 
 /// The caller-supplied lookup key: owner scope plus stable operation identity.
 /// It carries no bearer authority; the service resolves the stored receipt from it.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OperationHandle {
     /// The scope the demand was recorded under.
     pub owner: ImageOwner,
@@ -21,7 +22,7 @@ pub struct OperationHandle {
 }
 
 /// The projected safe view of one demand: identifiers, revisions, states, deadline.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageDemandView {
     /// The handle this view was read through.
     pub handle: OperationHandle,
@@ -61,7 +62,7 @@ pub struct ImageDemandView {
 
 /// What one `request` call decided: recorded demand, an exact replay, or a refusal.
 /// Recording means Planning demand only; it never promises a provider launch.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RequestOutcome {
     /// Current-authorized immutable shared artwork, with no foreign operation or usage.
     ReusedArtifact(crate::publication::ReadyArtifact),
@@ -78,7 +79,7 @@ pub enum RequestOutcome {
 
 /// One coherent watch observation: new state, or the still-current revision.
 /// This is a single authenticated read, not a push subscription.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WatchObservation {
     /// The job moved past `after_revision`; the view is current as of this read.
     Changed(Box<ImageDemandView>),
@@ -89,7 +90,7 @@ pub enum WatchObservation {
 /// The receipt of one withdrawal: the post-withdrawal view plus the worker count.
 /// The count stays crate-visible and out of `Debug` so public formatting
 /// never exposes the shared-interest aggregate.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct CancelReceipt {
     /// The demand as reread after the withdrawal.
     pub view: ImageDemandView,
@@ -107,7 +108,7 @@ impl std::fmt::Debug for CancelReceipt {
 }
 
 /// Withdrawing twice is idempotent: the second call changes and revives nothing.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CancelOutcome {
     /// This call moved the interest to withdrawn.
     Withdrawn(CancelReceipt),
@@ -117,7 +118,7 @@ pub enum CancelOutcome {
 
 /// Closed reason a request was refused before any mutation. Variants carry no
 /// prompt text, snapshots or counts that could leak private input.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestCause {
     /// The prompt was empty.
     EmptyPrompt,
@@ -183,7 +184,7 @@ impl std::fmt::Display for RequestCause {
 
 /// Every way a service call can fail. Denial and absence share one variant so a
 /// wrong owner learns nothing; `Unknown` keeps its handle for lookup recovery.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImageServiceError {
     /// The request or its fingerprint was invalid; nothing was mutated.
     InvalidRequest { cause: RequestCause },
@@ -217,7 +218,7 @@ impl std::fmt::Display for ImageServiceError {
 impl std::error::Error for ImageServiceError {}
 
 /// Safe execution outcomes without supplier identities, prompts or private aggregate counts.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageExecutionState {
     Completed,
     Planning,
@@ -236,7 +237,7 @@ pub enum ImageExecutionState {
 }
 
 /// One coherent execution observation at the journal job revision that produced it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImageProgress {
     pub revision: u64,
     pub state: ImageExecutionState,
@@ -246,7 +247,7 @@ pub struct ImageProgress {
 }
 
 /// Closed creator routing evidence; no original appearance, prompt or model response is exposed.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CreatorAssessment {
     pub category: CreatorCategory,
     pub route: CreatorRoute,
@@ -256,7 +257,7 @@ pub struct CreatorAssessment {
 listed_enum! {
     keyed
     /// The closed creator-content categories a classification answer may choose.
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum CreatorCategory {
         General,
         AdultNonsexualAnatomyDetail,
@@ -285,7 +286,7 @@ listed_enum! {
     keyed
     /// Where a classified creator request goes next: the general route, the BFL route, back for
     /// revision, or held as uncertain.
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum CreatorRoute {
         General,
         Bfl,
@@ -305,14 +306,14 @@ impl CreatorRoute {
 }
 
 /// A revision-coherent authorized usage summary from existing journals and Book receipts.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageUsageObservation {
     pub job_revision: u64,
     pub summary: crate::runtime::ImageUsageSummary,
 }
 
 /// An authorized audience-safe inspection assessment and the job revision it was read at.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageInspectionObservation {
     pub job_revision: u64,
     pub assessment: super::PhotoInspectionAssessment,
@@ -320,7 +321,7 @@ pub struct ImageInspectionObservation {
 
 /// What an operator revoke changed in one owner scope. Revoke withdraws demand only: work already
 /// dispatched to a supplier keeps its uncertainty rules and is never reported as cancelled.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RevokeReport {
     /// Attached interests withdrawn by this call.
     pub withdrawn: u64,

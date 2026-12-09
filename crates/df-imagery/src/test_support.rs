@@ -6,15 +6,17 @@ mod journal;
 mod ports;
 mod state;
 
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::task::JoinHandle;
+
 use crate::runtime::{NativeImageRuntime, RuntimeError, RuntimeHandle, RuntimeSettings};
 use crate::{
     AssetId, Audience, GlobalMode, ImageAuthorizer, ImageConfig, ImageOwner, ImageService,
     ImageServiceApi, SourceRef,
 };
 use state::{FixtureClock, FixtureIds, Store};
-use std::sync::Arc;
-use std::time::Duration;
-use tokio::task::JoinHandle;
 
 /// Fixture setup, exact source admission, or owned worker failure.
 #[derive(Debug)]

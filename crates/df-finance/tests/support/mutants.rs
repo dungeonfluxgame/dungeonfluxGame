@@ -6,7 +6,7 @@
 
 use tokio_postgres::Client;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mutant {
     /// The deferred check that an entry's lines sum to zero, and the event-level check beside it.
     NoBalanceCheck,
@@ -83,7 +83,8 @@ async fn noop(admin: &Client, signature: &str, arguments: &str, returns: &str, b
     run(
         admin,
         &format!(
-            "CREATE OR REPLACE FUNCTION {signature}({arguments}) RETURNS {returns} LANGUAGE plpgsql AS $$ BEGIN {body} END $$"
+            "CREATE OR REPLACE FUNCTION {signature}({arguments}) RETURNS {returns} \
+             LANGUAGE plpgsql AS $$ BEGIN {body} END $$"
         ),
     )
     .await;
@@ -112,8 +113,10 @@ pub async fn apply(admin: &Client, mutant: Mutant) {
                 admin,
                 "DO $$ DECLARE c record; BEGIN \
                    FOR c IN SELECT conname FROM pg_constraint \
-                             WHERE conrelid = 'finance.account_balance'::regclass AND contype = 'c' LOOP \
-                     EXECUTE format('ALTER TABLE finance.account_balance DROP CONSTRAINT %I', c.conname); \
+                             WHERE conrelid = 'finance.account_balance'::regclass \
+                             AND contype = 'c' LOOP \
+                     EXECUTE format(\
+                         'ALTER TABLE finance.account_balance DROP CONSTRAINT %I', c.conname); \
                    END LOOP; END $$",
             )
             .await;
@@ -186,8 +189,9 @@ pub async fn apply(admin: &Client, mutant: Mutant) {
         Mutant::MemoInSessionSettings => {
             run(
                 admin,
-                "CREATE OR REPLACE FUNCTION finance.already_checked(p_tag text) RETURNS boolean LANGUAGE sql STABLE \
-                 AS $$ SELECT coalesce(current_setting('finance.checked_' || p_tag, true), '') = '1' $$",
+                "CREATE OR REPLACE FUNCTION finance.already_checked(p_tag text) \
+                 RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT coalesce(\
+                 current_setting('finance.checked_' || p_tag, true), '') = '1' $$",
             )
             .await;
             noop(
@@ -202,7 +206,8 @@ pub async fn apply(admin: &Client, mutant: Mutant) {
         Mutant::NoWriteGuard => {
             run(
                 admin,
-                "CREATE OR REPLACE FUNCTION finance.write_guard() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$",
+                "CREATE OR REPLACE FUNCTION finance.write_guard() RETURNS trigger \
+                 LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$",
             )
             .await;
         }
@@ -216,7 +221,8 @@ pub async fn apply(admin: &Client, mutant: Mutant) {
             run(
                 admin,
                 "INSERT INTO finance.entry_kind_rule (kind, code, side) \
-                 SELECT k.kind, a.code, s.side FROM finance.entry_kind k, finance.ledger_account a, (VALUES (1::smallint), (-1::smallint)) s(side)",
+                 SELECT k.kind, a.code, s.side FROM finance.entry_kind k, \
+                 finance.ledger_account a, (VALUES (1::smallint), (-1::smallint)) s(side)",
             )
             .await;
         }
@@ -231,7 +237,8 @@ pub async fn apply(admin: &Client, mutant: Mutant) {
             .await;
             run(
                 admin,
-                "CREATE OR REPLACE FUNCTION finance.derived_business_key(p_kind text, p_entry jsonb) RETURNS bytea \
+                "CREATE OR REPLACE FUNCTION finance.derived_business_key(\
+                 p_kind text, p_entry jsonb) RETURNS bytea \
                  LANGUAGE sql IMMUTABLE AS $$ SELECT NULL::bytea $$",
             )
             .await;
@@ -275,7 +282,8 @@ pub async fn apply(admin: &Client, mutant: Mutant) {
         Mutant::NoAnchorExpectations => {
             run(
                 admin,
-                "CREATE OR REPLACE FUNCTION finance.anchor_expectation(p_anchor text, p_entry jsonb, p_event jsonb) RETURNS jsonb \
+                "CREATE OR REPLACE FUNCTION finance.anchor_expectation(\
+                 p_anchor text, p_entry jsonb, p_event jsonb) RETURNS jsonb \
                  LANGUAGE sql STABLE AS $$ SELECT '{}'::jsonb $$",
             )
             .await;
@@ -303,7 +311,8 @@ pub async fn apply(admin: &Client, mutant: Mutant) {
                    FOR c IN SELECT conname FROM pg_constraint \
                              WHERE conrelid = 'finance.journal_entry'::regclass AND contype = 'c' \
                                AND pg_get_constraintdef(oid) LIKE '%<> ''system''%' LOOP \
-                     EXECUTE format('ALTER TABLE finance.journal_entry DROP CONSTRAINT %I', c.conname); \
+                     EXECUTE format(\
+                         'ALTER TABLE finance.journal_entry DROP CONSTRAINT %I', c.conname); \
                    END LOOP; END $$",
             )
             .await;
@@ -312,7 +321,8 @@ pub async fn apply(admin: &Client, mutant: Mutant) {
             replace_in_function(
                 admin,
                 "finance.check_entry(jsonb,jsonb,text[],bigint,integer)",
-                "IF NOT EXISTS (SELECT 1 FROM finance.entry_reason WHERE code = p_entry ->> 'reason') THEN",
+                "IF NOT EXISTS (\
+                 SELECT 1 FROM finance.entry_reason WHERE code = p_entry ->> 'reason') THEN",
                 "IF false THEN",
             )
             .await;
@@ -326,7 +336,8 @@ pub async fn apply(admin: &Client, mutant: Mutant) {
             run(
                 admin,
                 "ALTER TABLE finance.change_kind DISABLE TRIGGER change_kind_append_only; \
-                 UPDATE finance.change_kind SET journal_cols = journal_cols || 'billing_region'::text WHERE kind = 'funding_lot_insert'; \
+                 UPDATE finance.change_kind SET journal_cols = journal_cols || 'billing_region'\
+                 ::text WHERE kind = 'funding_lot_insert'; \
                  ALTER TABLE finance.change_kind ENABLE TRIGGER change_kind_append_only",
             )
             .await;

@@ -27,7 +27,7 @@ const MAXIMUM_CHUNKS: usize = 65_536;
 const MODEL: &str = "jev-latest";
 
 /// A closed failure vocabulary that never includes credentials, URLs or payloads.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SystemOneError {
     Timeout,
     InvalidAnswer,

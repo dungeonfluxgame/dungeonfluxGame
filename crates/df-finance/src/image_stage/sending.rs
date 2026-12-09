@@ -1,14 +1,17 @@
 //! Campaign first-send authorization using existing lifecycle plans and a mandatory source port.
-use super::ProviderStageBinding;
-use crate::ports::{FencePort, MediaPort, MemberPort};
-use crate::service::{FinanceError, FinanceService};
+use std::future::Future;
+use std::time::Duration;
+
+use serde_json::json;
+use tokio_postgres::Transaction;
+
 use df_commerce::finance_ids::EventId;
 use df_commerce::lifecycle::{Deadlines, plan_mark_sent, plan_prepare_dispatch};
 use df_commerce::snapshot::DispatchState;
-use serde_json::json;
-use std::future::Future;
-use std::time::Duration;
-use tokio_postgres::Transaction;
+
+use super::ProviderStageBinding;
+use crate::ports::{FencePort, MediaPort, MemberPort};
+use crate::service::{FinanceError, FinanceService};
 
 /// Same-tx source and current-dispatch verification; replay never permits another send.
 pub trait ProviderSendPort: Send + Sync {
@@ -50,8 +53,13 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
         }
         let new_send = match attempt.dispatch {
             DispatchState::Sent => {
-                let row=tx.query_one("SELECT dispatcher_instance_id FROM finance.provider_attempt WHERE attempt_id=$1",
-                    &[&binding.attempt.as_bytes().as_slice()]).await?;
+                let row = tx
+                    .query_one(
+                        "SELECT dispatcher_instance_id FROM finance.provider_attempt \
+                         WHERE attempt_id=$1",
+                        &[&binding.attempt.as_bytes().as_slice()],
+                    )
+                    .await?;
                 let stored: Option<Vec<u8>> = row.get(0);
                 if stored.as_deref() != Some(dispatcher.as_slice()) {
                     return Err(FinanceError::ImageStageConflict);

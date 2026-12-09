@@ -1,9 +1,10 @@
 //! Faithful in-memory directories for the tests of this crate and its consumers (feature
 //! `test-fakes`). Each stands in for another owner's port; the real adapters are theirs.
 //!
-//! TODO(S1-02): the account directory reads B's account tables. TODO(S1-03): the session directory calls
-//! O1's `open_session`, `campaign_of` and the phase read. TODO(S1-04): the funding consumer reads the
-//! feed through its own cursor; the notification here records exactly what the facade sends.
+//! TODO(S1-02): the account directory reads B's account tables.
+//! TODO(S1-03): the session directory calls O1's `open_session`, `campaign_of` and the phase read.
+//! TODO(S1-04): the funding consumer reads the feed through its own cursor; the notification here
+//! records exactly what the facade sends.
 
 use std::{
     collections::HashMap,

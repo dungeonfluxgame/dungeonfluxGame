@@ -21,9 +21,10 @@ use df_account_app::{
         StatementsView, TableAction, TableDetailView, TableHealth, TableListView,
     },
     wire_campaign::{
-        CampaignDraft, CampaignOverview, DashboardView, FundingState, InvitationCreated,
-        InvitationKind, InvitePreview, JoinRequested, LauncherSettings, LauncherSettingsView,
-        LobbyView, PlacementKind, PlacementView, PolicyDenial, Reason, StartView,
+        CampaignDraft, CampaignOverview, CampaignSettingsView, DashboardView, FundingState,
+        HostCreditView, InvitationCreated, InvitationKind, InvitePreview, JoinRequested,
+        LauncherSettings, LauncherSettingsView, LobbyView, PlacementKind, PlacementView,
+        PolicyDenial, Reason, StartView,
     },
 };
 use df_customer::{
@@ -32,7 +33,7 @@ use df_customer::{
 use df_types::{AccountId, CampaignId, CheckoutId, OperationId, SessionId};
 
 /// Why a port call did not produce its value. Maps one to one onto the API envelope.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PortError {
     /// Missing, or someone else's: the same answer for both.
     NotFound,
@@ -93,7 +94,7 @@ pub type PortResult<T> = Result<T, PortError>;
 
 /// Which account review rows the operator's list reads (#1974): every account's, not only the
 /// recent ones, filtered and paged by the finance owner.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AccountReviewSearch {
     /// Only this account's rows.
     pub account: Option<AccountId>,
@@ -109,7 +110,7 @@ pub struct AccountReviewSearch {
 
 /// A campaign the caller can see, with what funding needs to know about it (S1 owns membership,
 /// F owns the money).
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FundingTarget {
     pub campaign: CampaignId,
     pub name: String,
@@ -120,7 +121,7 @@ pub struct FundingTarget {
 }
 
 /// The signed-in person as the campaign directory needs to know them.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Actor {
     pub account: AccountId,
     pub display_name: String,
@@ -128,7 +129,7 @@ pub struct Actor {
 }
 
 /// A host's one live table: the campaign, its non-ended session and whether play has started.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HostedTable {
     pub campaign: CampaignId,
     pub session: SessionId,
@@ -137,7 +138,7 @@ pub struct HostedTable {
 }
 
 /// What a Play now replacement is bound to: the campaign it made and, once opened, its lobby.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReplacementBinding {
     /// The campaign the replacement created; its retry opens this campaign, never another.
     pub campaign: CampaignId,
@@ -149,7 +150,7 @@ pub struct ReplacementBinding {
 }
 
 /// The finance owner's headline numbers for the operator console.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FinanceSummary {
     pub customer_liability_micro_dollars: u64,
     pub open_disputes: u64,
@@ -158,7 +159,7 @@ pub struct FinanceSummary {
 }
 
 /// Who is acting, why, and under which idempotency key.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OperatorAct {
     pub operator: AccountId,
     pub reason: String,
@@ -166,7 +167,7 @@ pub struct OperatorAct {
 }
 
 /// What an earlier `allocate` with the same operation did.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AllocationReplay {
     /// No request with this operation was applied.
     NotApplied,
@@ -220,7 +221,7 @@ pub trait FinancePort: Send + Sync + 'static {
         &self,
         account: AccountId,
         session: SessionId,
-    ) -> impl Future<Output = PortResult<Option<df_account_app::wire_campaign::HostCreditView>>> + Send;
+    ) -> impl Future<Output = PortResult<Option<HostCreditView>>> + Send;
 
     /// Records explicit consent without allocating credit. The session's host is rechecked.
     fn consent_host_credit(
@@ -283,10 +284,10 @@ pub trait FinancePort: Send + Sync + 'static {
         async { Ok(AllocationReplay::NotApplied) }
     }
 
-    /// Statements with a direction filter and the union of instant ranges (empty: every line); the
-    /// totals, the per-month summary and per-campaign spend cover exactly the lines in those ranges,
-    /// not just the page. The ranges are the exact UTC instants of the local days the person chose
-    /// (see `InstantRange`), so an adapter bounds by them and never widens them.
+    /// Statements with a direction filter and the union of instant ranges (empty: every line);
+    /// the totals, the per-month summary and per-campaign spend cover exactly the lines in those
+    /// ranges, not just the page. The ranges are the exact UTC instants of the local days the
+    /// person chose (see `InstantRange`), so an adapter bounds by them and never widens them.
     fn statements_filtered(
         &self,
         account: AccountId,
@@ -383,7 +384,8 @@ pub trait FinancePort: Send + Sync + 'static {
 pub trait CheckoutPort: Send + Sync + 'static {
     /// The amounts offered and whether checkouts run in the processor's test mode; the amount
     /// bounds are what `create` accepts. While the effective published price version is a proposed
-    /// pilot (not approved), `methods` is empty: checkout is unavailable and the account app says so.
+    /// pilot (not approved), `methods` is empty: checkout is unavailable and the account app says
+    /// so.
     fn offers(&self) -> CreditOffers;
 
     /// Starts the checkout `operation` names for `amount_cents` with the offered `method` the
@@ -394,9 +396,9 @@ pub trait CheckoutPort: Send + Sync + 'static {
     /// at the account's creation limit, `Refused(CheckoutEnded)` when the attempt is over (its page
     /// expired, was closed or paid, or was never issued and its window passed; start again with a
     /// fresh operation) and `UnknownOutcome` when the processor's answer is unknown (retry replays
-    /// it). A request with no receipt yet is `Forbidden` while the effective published price version is
-    /// a proposed pilot; a request that already has a receipt, even one whose payment page was never
-    /// stored, is still replayed or recovered.
+    /// it). A request with no receipt yet is `Forbidden` while the effective published price
+    /// version is a proposed pilot; a request that already has a receipt, even one whose payment
+    /// page was never stored, is still replayed or recovered.
     fn create(
         &self,
         account: AccountId,
@@ -414,7 +416,7 @@ pub trait CheckoutPort: Send + Sync + 'static {
 }
 
 /// How far a session has got, as the table page needs to know it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TablePhase {
     /// Open for members to gather; the table needs the host's lobby reservation.
     Lobby,
@@ -440,7 +442,7 @@ impl TablePhase {
 /// What a session's page needs besides the table: the campaign's name, how far the session has got
 /// and what this person may do now. The placement port reads it once, in the same step as the
 /// table, so one reply never mixes two moments' authority.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableScope {
     /// The session's campaign: the game launcher loads and saves its settings by it.
     pub campaign: CampaignId,
@@ -452,7 +454,7 @@ pub struct TableScope {
 }
 
 /// The links a table has once it is up. Each carries a credential; `Debug` prints none of them.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct TableLinks {
     /// The television link, a `display_boot` credential: `Some` only when the port found the
     /// caller able to manage the table when it made the link.
@@ -474,7 +476,7 @@ impl std::fmt::Debug for TableLinks {
 }
 
 /// One read of a table from its placement owner.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableSnapshot {
     /// The table's compare-and-set revision, globally unique and monotonic; an action is applied
     /// only against the revision it was offered under.
@@ -576,7 +578,7 @@ pub trait TablePlacement: Send + Sync + 'static {
 }
 
 /// A host's answer to a room-code request.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestDecision {
     Approve(InvitationKind),
     Deny,
@@ -652,14 +654,14 @@ pub trait CampaignDirectory: Send + Sync + 'static {
         &self,
         who: &Actor,
         campaign: CampaignId,
-    ) -> impl Future<Output = PortResult<df_account_app::wire_campaign::CampaignSettingsView>> + Send;
+    ) -> impl Future<Output = PortResult<CampaignSettingsView>> + Send;
 
     fn save_campaign_settings(
         &self,
         who: &Actor,
         campaign: CampaignId,
         draft: CampaignDraft,
-    ) -> impl Future<Output = PortResult<df_account_app::wire_campaign::CampaignSettingsView>> + Send;
+    ) -> impl Future<Output = PortResult<CampaignSettingsView>> + Send;
 
     /// The game launcher's own settings for a campaign (#2021), for any member; only the host may
     /// change them (`can_edit`). An implementation that does not keep them yet answers
@@ -825,7 +827,7 @@ pub trait CampaignDirectory: Send + Sync + 'static {
 }
 
 /// What an account may do in the operator console.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OperatorGrant {
     pub capabilities: Vec<OperatorCapability>,
     /// Whether the operator passed the second factor for this sign-in.
@@ -834,7 +836,7 @@ pub struct OperatorGrant {
 
 /// One console action to record (`planning/admin-controls.md` section 3): who, on their live
 /// second step, did what to which target, why, under which operation id.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditEntry {
     pub caller: df_customer::staff::StaffCaller,
     pub operator_label: String,
@@ -953,7 +955,7 @@ pub trait AssetsPort: Send + Sync + 'static {
 }
 
 /// A request for a copy of an account's data, as the store recorded it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExportJob {
     /// Where the copy stands: `Requested` until it is prepared, `Ready` when it can be downloaded.
     pub status: ExportStatus,
@@ -966,7 +968,7 @@ pub struct ExportJob {
 pub const EXPORT_PAGE_LIMIT: usize = 200;
 
 /// One reserved download slot, named by the row the reservation created.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportReservation {
     /// An id unique to the reservation within its account.
     pub id: String,
@@ -987,7 +989,7 @@ pub const MAXIMUM_DOWNLOAD_REPLAYS: u32 = 2;
 pub const EXPORT_BUILD_DEADLINE_MS: u64 = 120_000;
 
 /// The answer to asking, atomically, for one download.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DownloadAdmission {
     /// A data action was spent for this operation id and the reservation names it. The caller
     /// confirms it with `confirm_export_download` once the copy is ready, or gives it back with
@@ -1008,7 +1010,7 @@ pub enum DownloadAdmission {
 }
 
 /// The answer to asking, atomically, for a copy of an account's data.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExportAdmission {
     /// The job did not exist and the quota had room: both were recorded together.
     Created(ExportJob),
@@ -1148,9 +1150,10 @@ pub trait AccountExtrasPort: Send + Sync + 'static {
     /// One page of the campaigns the account belongs to, each with the entries of its record that
     /// the account's own audience may read: never other people's private notes, hidden
     /// game-master state or anything operator-only. Ordered by campaign, then entry; `limit`
-    /// counts entries (a campaign with none counts one), and `request.max_bytes` bounds the estimated bytes of the entries read, so a campaign with many entries spans
-    /// pages, appearing again on the next page with the following entries, and the caller joins
-    /// them. An adapter that cannot filter by audience must refuse.
+    /// counts entries (a campaign with none counts one), and `request.max_bytes` bounds the
+    /// estimated bytes of the entries read, so a campaign with many entries spans pages, appearing
+    /// again on the next page with the following entries, and the caller joins them. An adapter
+    /// that cannot filter by audience must refuse.
     fn campaign_excerpts(
         &self,
         _account: AccountId,
@@ -1159,8 +1162,8 @@ pub trait AccountExtrasPort: Send + Sync + 'static {
         async { Err(PortError::Unavailable) }
     }
 
-    /// One page of the files the account uploaded, in a stable order, bounded by `request` (see `ExportPageRequest`). Generated
-    /// media is not an upload (see `AssetsPort`).
+    /// One page of the files the account uploaded, in a stable order, bounded by `request` (see
+    /// `ExportPageRequest`). Generated media is not an upload (see `AssetsPort`).
     fn owned_uploads(
         &self,
         _account: AccountId,

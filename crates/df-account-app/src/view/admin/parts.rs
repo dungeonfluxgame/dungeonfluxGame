@@ -23,7 +23,7 @@ pub(super) fn can(operator: &OperatorView, capability: OperatorCapability) -> bo
     operator.capabilities.contains(&capability)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Tone {
     Plain,
     Ok,
@@ -134,7 +134,7 @@ pub(super) fn data_table(caption: &str, columns: &[Column], rows: Vec<Vec<Node>>
 }
 
 /// The fields a form's amount and reason problems belong to.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub(super) struct FormFields {
     pub amount: Option<Field>,
     pub reason: Field,
@@ -261,7 +261,8 @@ pub(super) fn input(spec: Input<'_>, refused: &Refused) -> Node {
     wrapper.child(control).into()
 }
 
-/// The reason rule and how much room is left: `1 to 500 characters, kept in the audit log. 480 left.`
+/// The reason rule and how much room is left, e.g.
+/// `1 to 500 characters, kept in the audit log. 480 left.`
 pub(super) fn reason_hint(reason: &str) -> String {
     let used = reason.trim().chars().count();
     let rule = format!("1 to {MAXIMUM_REASON_CHARS} characters, kept in the audit log.");

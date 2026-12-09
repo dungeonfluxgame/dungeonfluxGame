@@ -1,5 +1,14 @@
 //! Legacy photo-check cases relocated to the actual private photographic adapter.
 //! No public provider executor or consumer-side policy implementation is retained.
+use std::{io::Cursor, time::Duration};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+};
+
 use crate::backends::analysis::{InspectionInput, PreparedInspection, photo, testing};
 use crate::runtime::inspection_policy::{
     self, InspectionAssessment, InspectionError, InspectionVerdict, PhotoCheckCause,
@@ -9,17 +18,10 @@ use crate::{
     config::AnalysisPreparationLimits,
     request::{AnalysisRoute, PrivateImageText},
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD};
-use serde_json::{Value, json};
-use std::{io::Cursor, time::Duration};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpListener,
-};
 type PhotoCheckKind = InspectionKind;
 type PhotoCheckOutcome = InspectionVerdict;
 type ImageFormat = crate::backends::api::ImageFormat;
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 enum PhotoCheckError {
     Judge(InspectionError),
 }
@@ -301,7 +303,10 @@ async fn fake_judgments_endpoint(
             });
             let body = outer.to_string();
             let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                concat!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n",
+                    "Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+                ),
                 body.len(),
                 body
             );
@@ -755,8 +760,9 @@ async fn scene_photo_rejects_unrecorded_drawn_weapons_with_a_typed_reason() {
             .unwrap();
         assert!(instruction.contains(prompt));
         assert!(instruction.contains("bare sword pointed down still counts as drawn"));
+        let properties = &request["response_format"]["json_schema"]["schema"]["properties"];
         assert_eq!(
-            request["response_format"]["json_schema"]["schema"]["properties"]["weapon_custody"]["enum"],
+            properties["weapon_custody"]["enum"],
             json!(["matches_custody", "unexpected_drawn_weapon"])
         );
     }
@@ -835,8 +841,7 @@ async fn scene_photo_uses_compact_hand_facts_within_the_judge_instruction_limit(
 }
 
 #[tokio::test]
-async fn photo_publication_gate_preserves_features_and_public_record_ids_without_an_extra_judgement()
- {
+async fn photo_publication_gate_keeps_features_and_public_record_ids_without_extra_judgement() {
     let mut answer = scene_answer(2);
     answer["visible_features"] = json!([{
         "name":"fruit stand", "look":"Baskets of red apples under canvas.",
@@ -861,13 +866,24 @@ async fn photo_publication_gate_preserves_features_and_public_record_ids_without
 }
 #[tokio::test]
 async fn photo_feature_public_catalog_keeps_quality_and_custody_within_the_instruction_limit() {
-    let records=(0..256).map(|index|json!({"id":format!("market-item-{index}"),"name":format!("recorded object {index}")})).collect::<Vec<_>>();
+    let records = (0..256)
+        .map(|index| {
+            json!({
+                "id": format!("market-item-{index}"),
+                "name": format!("recorded object {index}"),
+            })
+        })
+        .collect::<Vec<_>>();
     let custody =
         json!({"hands":"Pip: both hands empty; sword sheathed.","public_records":records})
             .to_string();
     let mut answer = scene_answer(6);
-    answer["visible_features"] = json!([{"name":"recorded object 255","look":"An already recorded public object.",
-        "region":[100,200,300,400],"recorded_id":"market-item-255"}]);
+    answer["visible_features"] = json!([{
+        "name": "recorded object 255",
+        "look": "An already recorded public object.",
+        "region": [100, 200, 300, 400],
+        "recorded_id": "market-item-255",
+    }]);
     let (judge, sent) = fake_judge(answer).await;
     let sheet = ReferenceImage::new(ImageFormat::Jpeg, image_jpeg());
     let result = read_scene_photo(
@@ -892,9 +908,11 @@ async fn photo_feature_public_catalog_keeps_quality_and_custody_within_the_instr
         result.visible_features[0].recorded_id.as_deref(),
         Some("market-item-255")
     );
-    assert!(request["response_format"]["json_schema"]["schema"]["properties"]["visible_features"]["items"]["properties"]["recorded_id"]["enum"]
+    assert!(request["response_format"]["json_schema"]["schema"]["properties"]["visible_features"]
+            ["items"]["properties"]["recorded_id"]["enum"]
         .as_array().unwrap().contains(&json!("market-item-255")));
-    assert!(request["response_format"]["json_schema"]["schema"]["properties"]["visible_features"]["description"]
+    assert!(request["response_format"]["json_schema"]["schema"]["properties"]["visible_features"]
+            ["description"]
         .as_str().unwrap().contains("market-item-255"));
 }
 
@@ -926,7 +944,8 @@ async fn each_kind_matches_the_frozen_legacy_json_and_independent_opaque_jpeg80_
             .unwrap(),
             InspectionVerdict::Pass
         );
-        // This legacy fixture is an opaque2x2JPEG: matte is the identity and resizing is unnecessary.
+        // This legacy fixture is an opaque2x2JPEG: matte is the identity and resizing is
+        // unnecessary.
         let rgb = image::load_from_memory(&bytes).unwrap().into_rgb8();
         assert_eq!(rgb.dimensions(), (2, 2));
         let mut encoded = Vec::new();

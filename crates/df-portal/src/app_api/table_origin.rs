@@ -8,7 +8,7 @@
 //! (`planning/placement-slices/P0-session-page.md` section 4).
 
 /// Why the table origin could not be configured.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TableOriginError {
     /// A host name with a character outside ASCII (write it as punycode), or an empty label.
     NotAscii,
@@ -37,7 +37,7 @@ impl std::fmt::Display for TableOriginError {
 impl std::error::Error for TableOriginError {}
 
 /// Why a link was refused; the audit line carries the key, never the link.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkRefusal {
     Scheme,
     Host,
@@ -59,13 +59,13 @@ impl LinkRefusal {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Scheme {
     Https,
     Http,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Configured {
     scheme: Scheme,
     domain: String,
@@ -75,7 +75,7 @@ struct Configured {
 
 /// The origin tables are served from: `none` (no link validates, so no table is ever ready) or
 /// the configured table domain.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableOrigin(Option<Configured>);
 
 /// The one registrable domain of a host, by the Public Suffix List. Nothing of `psl` leaves here.

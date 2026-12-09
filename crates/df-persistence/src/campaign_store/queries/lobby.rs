@@ -23,7 +23,8 @@ pub(in super::super) async fn lobby_member_row(
     member: MemberId,
 ) -> StoreResult<Option<LobbyMemberRow>> {
     let sql = format!(
-        "SELECT {LOBBY_COLUMNS} FROM campaigns.lobby_member WHERE session_id = $1 AND member_id = $2"
+        "SELECT {LOBBY_COLUMNS} FROM campaigns.lobby_member \
+         WHERE session_id = $1 AND member_id = $2"
     );
     tx.query_opt(
         &sql,

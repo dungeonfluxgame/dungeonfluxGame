@@ -2,6 +2,8 @@
 //! and the plate timer the page reads counts the frames in flight, so the toolbar's "generating"
 //! never counts a frame that is over (the owner's "the timer is broken").
 
+use df_playground::controls::PlateTimer;
+
 use super::frame::{
     DeclaredTiming, DroppedWhy, FrameMoment, FrameReason, FrameTimingReply, FrameTimingRequest,
     PERSONA_FRAME_SCHEDULE, PERSONA_FRAME_TIMING,
@@ -10,7 +12,6 @@ use super::plate::{RoomTurn, SharedScreen, begin_declaration, claim_room, not_sh
 use crate::dev_client::post_json;
 use crate::dev_http::DevReply;
 use crate::test_support::{Running, STARTER_FILES, start};
-use df_playground::controls::PlateTimer;
 
 async fn moment(
     running: &Running,

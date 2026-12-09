@@ -43,8 +43,9 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, PoisonError};
 
-use df_playground::seat::wire::DayEnd;
 use tokio::sync::Mutex;
+
+use df_playground::seat::wire::DayEnd;
 
 use super::adventure::AdventureMode;
 use super::book::{Book, HeroRecord, SeatRecord};
@@ -80,6 +81,7 @@ struct Running {
     task: tokio::task::JoinHandle<()>,
     pid: Option<u32>,
     party: Vec<(u64, String)>,
+    heroes: Vec<super::saves::SavedHero>,
     /// The run's token (`DF_RUN_TOKEN`): the runner sends it with its seat calls.
     #[cfg_attr(
         not(feature = "dev-surfaces"),
@@ -302,6 +304,7 @@ impl Scenario {
             task: tokio::spawn(std::future::pending()),
             pid: None,
             party,
+            heroes: Vec::new(),
             token: token.to_owned(),
         });
     }
@@ -314,6 +317,17 @@ impl Scenario {
             .as_ref()
             .filter(|running| !running.task.is_finished())
             .map(|running| running.party.iter().map(|(seat, _)| *seat).collect())
+            .unwrap_or_default()
+    }
+
+    /// The heroes playing in the running day, for saving the adventure.
+    pub(crate) async fn running_heroes(&self) -> Vec<super::saves::SavedHero> {
+        self.running
+            .lock()
+            .await
+            .as_ref()
+            .filter(|running| !running.task.is_finished())
+            .map(|running| running.heroes.clone())
             .unwrap_or_default()
     }
 
@@ -330,6 +344,85 @@ impl Scenario {
             app.record_line(format!("SCENARIO stopped tree={tree}"));
         }
     }
+}
+
+/// Pauses the running story adventure, saves its full state and history to disk, stops the runner
+/// cleanly, unbinds the party and returns the table to the lobby with `DayEnd::Paused`.
+pub(crate) async fn pause_save(
+    app: &Arc<AppState>,
+    scenario: &Scenario,
+) -> Result<super::saves::SavedAdventure, SeatError> {
+    let heroes = scenario.running_heroes().await;
+    let active_id = app.seats().active_save_id().unwrap_or_else(|| {
+        super::saves::new_save_id(df_table::ports::Clock::now_ms(&crate::observe::WallClock))
+    });
+    let runner_state = app.seats().runner_state().unwrap_or_default();
+    let save = super::saves::capture_live(app, active_id, heroes, runner_state, true).await?;
+    let stopped = scenario.running.lock().await.take();
+    let party = match stopped {
+        Some(running) if !running.task.is_finished() => {
+            let tree = match running.pid {
+                Some(pid) => kill_tree(pid).await,
+                None => "unknown",
+            };
+            running.task.abort();
+            app.record_line_and_echo(format!("SCENARIO paused save={} tree={tree}", save.id));
+            running.party
+        }
+        _ => Vec::new(),
+    };
+    app.seats().set_active_save_id(None);
+    app.seats().set_runner_state(None);
+    if !party.is_empty() {
+        scenario.set_ended(Some(Ended {
+            end: DayEnd::Paused,
+            cause: None,
+            party: party
+                .iter()
+                .map(|(seat, persona)| (*seat, Some(persona.clone())))
+                .collect(),
+        }));
+        for (seat, persona) in &party {
+            unbind(app, *seat, persona).await;
+            let _ = app.seats().talk().drop_talk(*seat);
+        }
+        clear_paused_screen(app).await;
+        if let Some((first, _)) = party.first() {
+            back_to_lobby(app, *first).await;
+        }
+    }
+    Ok(save)
+}
+
+/// Clears live-story chrome (story mark, clue tray, inventory, turn/updating title, party strip)
+/// when pausing back to the lobby.
+async fn clear_paused_screen(app: &AppState) {
+    let _ = crate::playground::apply_scene_changes(
+        app,
+        vec![
+            df_playground::scene::SceneChange::ClearStory {},
+            df_playground::scene::SceneChange::ClearClues {},
+            df_playground::scene::SceneChange::ClearInventory {},
+        ],
+    )
+    .await;
+    let _ = crate::playground::apply_scene_changes(
+        app,
+        vec![df_playground::scene::SceneChange::Screen {
+            edit: df_playground::lobby::change::ScreenEdit::RoleplaySet {
+                roleplay: df_playground::lobby::change::RoleplayEdit {
+                    title_remove: true,
+                    ..df_playground::lobby::change::RoleplayEdit::default()
+                },
+            },
+        }],
+    )
+    .await;
+    let _ = crate::playground::apply_scene_changes(
+        app,
+        vec![df_playground::scene::SceneChange::PartyClear {}],
+    )
+    .await;
 }
 
 /// Kills the runner's process tree (its curl and CLI children too); how it went.
@@ -563,11 +656,11 @@ fn prepare(stamp: u128) -> std::io::Result<(PathBuf, std::fs::File, PathBuf)> {
     Ok((runner, log, log_path))
 }
 
-/// Gives hero `hero` its bag for the day, a fresh journey (`planning/town-to-tomb.md` part C): its
-/// starting kit and coins through creation's one hand-out, given again (which empties the bag first,
-/// through the inventory's one reset). Starting twice gives the same bag. One `SCENARIO kit hero=
-/// given|waits` line (`waits` with its reason); `Err` with the cause key `no_bag` when either step
-/// fails.
+/// Gives hero `hero` its bag for the day, a fresh journey (`planning/town-to-tomb.md` part C):
+/// its starting kit and coins through creation's one hand-out, given again (which empties the bag
+/// first, through the inventory's one reset). Starting twice gives the same bag. One `SCENARIO kit
+/// hero= given|waits` line (`waits` with its reason); `Err` with the cause key `no_bag` when either
+/// step fails.
 pub(crate) async fn kit_for_day(app: &Arc<AppState>, hero: u64) -> Result<(), &'static str> {
     use crate::creation::KitOutcome;
     let given = crate::creation::give_kit_again(app, hero)
@@ -653,13 +746,16 @@ pub(crate) async fn launch(
             }
         }
     }
-    // A Start is a fresh journey: the scenario's quests start unoffered, and each hero carries its
-    // starting kit and coins alone before the runner reads its bag.
-    crate::world::clear_quests(app).await;
-    for hero in &prepared {
-        if let Err(cause) = kit_for_day(app, hero.launch.hero.id).await {
-            not_started(app, &party, cause).await;
-            return false;
+    let resuming = matches!(adventure, AdventureMode::Resume(_));
+    if !resuming {
+        // A fresh Start is a fresh journey: the scenario's quests start unoffered, and each hero
+        // carries its starting kit and coins alone before the runner reads its bag.
+        crate::world::clear_quests(app).await;
+        for hero in &prepared {
+            if let Err(cause) = kit_for_day(app, hero.launch.hero.id).await {
+                not_started(app, &party, cause).await;
+                return false;
+            }
         }
     }
     let Some(first) = prepared.first() else {
@@ -668,9 +764,19 @@ pub(crate) async fn launch(
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis());
-    let beats = match adventure {
-        AdventureMode::FreeRoam => scenario.beats.clone(),
+    let mut resume_file: Option<PathBuf> = None;
+    let mut save_id_for_run: Option<String> = None;
+    let beats = match &adventure {
+        AdventureMode::FreeRoam => {
+            app.seats().set_active_save_id(None);
+            app.seats().set_runner_state(None);
+            scenario.beats.clone()
+        }
         AdventureMode::Story => {
+            let new_id = super::saves::new_save_id(u64::try_from(stamp).unwrap_or(0));
+            app.seats().set_active_save_id(Some(new_id.clone()));
+            app.seats().set_runner_state(None);
+            save_id_for_run = Some(new_id);
             let heroes = prepared
                 .iter()
                 .map(|hero| super::story_scenario::StoryHero {
@@ -681,6 +787,53 @@ pub(crate) async fn launch(
                 .collect();
             match super::story_scenario::write(app, heroes, stamp).await {
                 Ok(beats) => beats,
+                Err(cause) => {
+                    not_started(app, &party, cause).await;
+                    return false;
+                }
+            }
+        }
+        AdventureMode::Resume(save_id) => {
+            let dir = super::saves::saves_directory(app);
+            let lookup = save_id.clone();
+            let loaded = crate::blocking::run_blocking(
+                move || super::saves::read_save(&dir, &lookup),
+                SeatError::Storage {
+                    cause: IoCause::Other,
+                },
+            )
+            .await;
+            let save = match loaded {
+                Ok(save) => save,
+                Err(_) => {
+                    not_started(app, &party, super::story_scenario::NO_STORY).await;
+                    return false;
+                }
+            };
+            let seats: Vec<u64> = prepared.iter().map(|hero| hero.launch.seat).collect();
+            if super::saves::restore_live(app, &save, &seats)
+                .await
+                .is_err()
+            {
+                not_started(app, &party, super::story_scenario::NO_STORY).await;
+                return false;
+            }
+            app.seats().set_active_save_id(Some(save.id.clone()));
+            app.seats().set_runner_state(Some(save.runner.clone()));
+            save_id_for_run = Some(save.id.clone());
+            let heroes = prepared
+                .iter()
+                .map(|hero| super::story_scenario::StoryHero {
+                    persona: hero.persona.clone(),
+                    name: hero.launch.hero.name.clone(),
+                    look_key: look_key(&hero.sheet, &hero.look),
+                })
+                .collect();
+            match super::story_scenario::write_resume(app, &save, heroes, stamp).await {
+                Ok((beats, resume_json)) => {
+                    resume_file = Some(resume_json);
+                    beats
+                }
                 Err(cause) => {
                     not_started(app, &party, cause).await;
                     return false;
@@ -735,6 +888,16 @@ pub(crate) async fn launch(
     if let Ok(exe) = std::env::current_exe() {
         command.env("DF_TABLE_EXE", exe);
     }
+    if let Some(save_id) = &save_id_for_run {
+        command.env("DF_RUN_SAVE_ID", save_id);
+    } else {
+        command.env_remove("DF_RUN_SAVE_ID");
+    }
+    if let Some(resume) = &resume_file {
+        command.env("DF_RUN_RESUME", resume);
+    } else {
+        command.env_remove("DF_RUN_RESUME");
+    }
     let started = log.try_clone().and_then(|errors| {
         command.stdout(log).stderr(errors);
         command.spawn()
@@ -765,6 +928,24 @@ pub(crate) async fn launch(
         .iter()
         .map(|hero| (hero.launch.seat, hero.persona.clone()))
         .collect();
+    let saved_heroes: Vec<super::saves::SavedHero> = prepared
+        .iter()
+        .map(|hero| super::saves::SavedHero {
+            hero_id: hero.launch.hero.id,
+            persona: hero.persona.clone(),
+            name: hero.launch.hero.name.clone(),
+            species: hero.launch.hero.species.clone(),
+            class: hero.launch.hero.class.clone(),
+            look_key: look_key(&hero.sheet, &hero.look),
+            portrait: hero.launch.hero.portrait.clone(),
+            reference_sheet: (!hero.sheet.is_empty()).then(|| hero.sheet.clone()),
+            vitals: None,
+            backstory: hero.launch.hero.backstory.clone(),
+            base_backstory: hero.launch.hero.base_backstory.clone(),
+            base_picks: hero.launch.hero.base_picks.clone(),
+            hero_revision: hero.launch.hero.revision,
+        })
+        .collect();
     let ending = played.clone();
     let task = tokio::spawn(async move {
         // The child is killed when this task is aborted (`kill_on_drop`).
@@ -789,10 +970,25 @@ pub(crate) async fn launch(
             "SCENARIO ended status={status} seat={first} seats={}",
             seats_text(ending.iter().map(|(seat, _)| *seat))
         ));
+        if end == DayEnd::Finished {
+            // A finished story removes its in-progress save so Continue lists only unfinished runs.
+            if let Some(save_id) = watcher.seats().active_save_id() {
+                let dir = super::saves::saves_directory(&watcher);
+                let _ = crate::blocking::run_blocking(
+                    move || super::saves::delete_save(&dir, &save_id),
+                    SeatError::Storage {
+                        cause: IoCause::Other,
+                    },
+                )
+                .await;
+            }
+            watcher.seats().set_active_save_id(None);
+            watcher.seats().set_runner_state(None);
+        }
         if let Some(scenario) = watcher.seats().scenario() {
             // A day that did not start says why on every seat of the party, in words.
             let cause = (end == DayEnd::NotStarted).then(|| match adventure {
-                AdventureMode::Story => STORY_NOT_READY.to_owned(),
+                AdventureMode::Story | AdventureMode::Resume(_) => STORY_NOT_READY.to_owned(),
                 AdventureMode::FreeRoam => DAY_NOT_READY.to_owned(),
             });
             if let Some(cause) = &cause {
@@ -824,6 +1020,7 @@ pub(crate) async fn launch(
         task,
         pid,
         party: played,
+        heroes: saved_heroes,
         token,
     });
     true
@@ -832,8 +1029,7 @@ pub(crate) async fn launch(
 #[cfg(all(test, feature = "dev-surfaces"))]
 mod text_only_tests {
     use super::hero_looks;
-    use crate::seat::book::HeroOwner;
-    use crate::seat::book::HeroRecord;
+    use crate::seat::book::{HeroOwner, HeroRecord};
     use crate::test_support::{STARTER_FILES, start};
 
     #[tokio::test]

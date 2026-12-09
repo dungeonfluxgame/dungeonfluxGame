@@ -1,7 +1,7 @@
-//! The expected next scenes of the look-ahead and the ranked candidates made from them (SB-LA, idea 1
-//! of "Ideas to come"): why a scene is expected (`Expectation`), the machine's statement of it
-//! (`Expected`), the candidate with the stamp of the facts a build would use, the typed error of the
-//! planner, and `lookahead_candidates`, which ranks them. The planner that builds them is in
+//! The expected next scenes of the look-ahead and the ranked candidates made from them (SB-LA,
+//! idea 1 of "Ideas to come"): why a scene is expected (`Expectation`), the machine's statement of
+//! it (`Expected`), the candidate with the stamp of the facts a build would use, the typed error of
+//! the planner, and `lookahead_candidates`, which ranks them. The planner that builds them is in
 //! `lookahead`, which re-exports everything here.
 
 use std::cmp::Reverse;
@@ -131,11 +131,13 @@ impl fmt::Display for LookaheadError {
         match self {
             Self::LikelihoodOutOfRange { scene, permille } => write!(
                 formatter,
-                "the likelihood of scene {scene} is 0 to {CERTAIN_PERMILLE} thousandths, not {permille}"
+                "the likelihood of scene {scene} is 0 to \
+                 {CERTAIN_PERMILLE} thousandths, not {permille}"
             ),
             Self::TooManyExpected { given } => write!(
                 formatter,
-                "{given} expected scenes is more than the {MAXIMUM_EXPECTED_SCENES} the worker holds"
+                "{given} expected scenes is more than the \
+                 {MAXIMUM_EXPECTED_SCENES} the worker holds"
             ),
             Self::NoBuildOf { scene } => write!(formatter, "no build of scene {scene} is running"),
             Self::StaleBuild { scene } => write!(
@@ -158,9 +160,9 @@ impl fmt::Display for LookaheadError {
 
 impl std::error::Error for LookaheadError {}
 
-/// Turns what the story expects into ranked candidates: the current scene is left out, a scene named
-/// twice keeps its more certain entry, and the order is certain first, then by likelihood, then by
-/// scene id. Each candidate is stamped with the facts a build would use.
+/// Turns what the story expects into ranked candidates: the current scene is left out, a scene
+/// named twice keeps its more certain entry, and the order is certain first, then by likelihood,
+/// then by scene id. Each candidate is stamped with the facts a build would use.
 pub fn lookahead_candidates(
     snapshot: &TableSnapshot,
     current: Option<SceneId>,

@@ -1,7 +1,8 @@
-//! The camera: `scene camera` and `scene camera-reset`, parsed, checked against the stage, applied by
-//! the host, and run back to back from a script with two avatars on the canvas.
+//! The camera: `scene camera` and `scene camera-reset`, parsed, checked against the stage,
+//! applied by the host, and run back to back from a script with two avatars on the canvas.
 
 use axum::http::StatusCode;
+
 use df_playground::fixture::Camera;
 use df_playground::limits::{MAXIMUM_CAMERA_MS, MAXIMUM_ZOOM_PERCENT, MINIMUM_ZOOM_PERCENT};
 use df_playground::scene::SceneChange;
@@ -36,8 +37,7 @@ fn look(target: Option<&str>, zoom_percent: u16, duration_ms: u64) -> SceneChang
 }
 
 #[test]
-fn the_camera_looks_at_an_element_twice_as_large_over_a_little_over_a_second_when_nothing_else_is_said()
- {
+fn camera_looks_at_element_twice_as_large_over_default_duration() {
     assert_eq!(
         scene("scene camera finn"),
         Ok(look(Some("finn"), DEFAULT_ZOOM_PERCENT, DEFAULT_CAMERA_MS))
@@ -237,8 +237,7 @@ async fn the_camera_zooms_into_each_avatar_back_to_back_and_each_move_is_its_own
 }
 
 #[tokio::test]
-async fn a_camera_aimed_at_something_that_is_not_there_is_refused_and_the_camera_stays_where_it_was()
- {
+async fn camera_aimed_at_missing_element_is_refused_and_stays_put() {
     let running = with_the_camera_scene().await;
     with_two_avatars(&running).await;
     run(&running, "scene camera finn")
@@ -261,7 +260,10 @@ async fn a_zoom_out_of_range_that_slips_past_the_command_line_is_refused_by_the_
     let running = with_the_camera_scene().await;
     with_two_avatars(&running).await;
     let body = serde_json::json!({
-        "change": "camera", "target": "finn", "zoom_percent": MAXIMUM_ZOOM_PERCENT + 1, "duration_ms": 10
+        "change": "camera",
+        "target": "finn",
+        "zoom_percent": MAXIMUM_ZOOM_PERCENT + 1,
+        "duration_ms": 10,
     });
     let response =
         crate::client::post_json(running.port, "/dev/playground/scene", &body.to_string())

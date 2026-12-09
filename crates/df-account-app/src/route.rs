@@ -1,13 +1,13 @@
 //! The app's URLs: the only place a path is parsed or built.
 //!
-//! Emailed tokens arrive in the fragment (`#token=`, never sent to a server or a `Referer`) or, from
-//! older links, the query. `path` never writes a token back, so the app replaces the address with
-//! the token-free path before it posts the token.
+//! Emailed tokens arrive in the fragment (`#token=`, never sent to a server or a `Referer`) or,
+//! from older links, the query. `path` never writes a token back, so the app replaces the address
+//! with the token-free path before it posts the token.
 
 /// Where every app path lives (B mounts the bundle here).
 pub const APP_BASE: &str = "/app";
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
     Landing,
     SignUp,
@@ -66,7 +66,7 @@ pub enum Route {
 }
 
 /// The press a launcher tab makes (`Route::LauncherNew`), boxed so every route stays small.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LauncherPress {
     /// The catalog adventure to start; the catalog default when absent.
     pub adventure: Option<String>,
@@ -91,7 +91,7 @@ impl Route {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdminRoute {
     Summary,
     Accounts,
@@ -116,7 +116,7 @@ pub enum AdminRoute {
 }
 
 /// Who a route is for; the server decides access, this only picks the screen to show.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Audience {
     Anyone,
     /// Screens for people who are not signed in (a signed-in person goes to the dashboard).

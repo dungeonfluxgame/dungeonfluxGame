@@ -1,18 +1,20 @@
 //! Source-admitted escalation and reuse over an immutable canonical world.
 
-use crate::challenge::{
-    AuthoredChallengeReference, EncounterDirector, EncounterError, EncounterPlan, EncounterRequest,
-    EncounterSourceOwner,
-};
+use std::mem::size_of;
+
 use df_model::checkpoint::{
     AudienceScope, Basis, Checkpoint, CheckpointError, CheckpointPins, ContentReference,
     EncounterState, EntityId, FactId, ReferenceInventory,
 };
 use df_types::RevisionLabel;
-use std::mem::size_of;
+
+use crate::challenge::{
+    AuthoredChallengeReference, EncounterDirector, EncounterError, EncounterPlan, EncounterRequest,
+    EncounterSourceOwner,
+};
 
 /// Existing encounters carry no inferred lifecycle or completion flag.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EncounterPurpose<'a> {
     New,
     Escalate(&'a EncounterState),
@@ -35,7 +37,7 @@ pub struct EscalationCandidate<'a> {
 }
 
 /// Lifecycle admission is evaluated from current canonical committed evidence.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EscalationAdmission {
     Eligible,
     NotEligible,
@@ -72,7 +74,7 @@ pub struct EscalationLimits {
     pub maximum_output_bytes: usize,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum EscalationError<OwnerError> {
     Snapshot(CheckpointError),
     Capacity,

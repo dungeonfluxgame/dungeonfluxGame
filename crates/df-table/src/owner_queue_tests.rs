@@ -771,10 +771,12 @@ fn an_admitted_input_is_recorded_received_and_later_served_with_its_lane_and_wai
         lines(&sink),
         [
             format!(
-                "INPUT received table=1 operation_id={id} turn_seq=0 epoch=1 revision=1 length=empty"
+                "INPUT received table=1 operation_id={id} \
+                 turn_seq=0 epoch=1 revision=1 length=empty"
             ),
             format!(
-                "INPUT served table=1 operation_id={id} turn_seq=1 epoch=1 revision=1 lane=player ms=250"
+                "INPUT served table=1 operation_id={id} \
+                 turn_seq=1 epoch=1 revision=1 lane=player ms=250"
             ),
         ]
     );

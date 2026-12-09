@@ -16,7 +16,7 @@ use df_provider_api::{
 };
 
 /// Why an expression request could not be prepared or is no longer current.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum ExpressionRequestError {
     /// The speech permission changed or was refused.
     Speech(SpeechError),
@@ -46,7 +46,7 @@ impl fmt::Display for ExpressionRequestError {
 impl std::error::Error for ExpressionRequestError {}
 
 /// Why a conversation expression request could not be prepared or is no longer current.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum ConversationExpressionError {
     Conversation(ConversationError),
     Request(ExpressionRequestError),
@@ -324,14 +324,14 @@ pub fn prepare_conversation_expression_request<'a>(
 }
 
 /// One rendered slot value, compared exactly with the permitted claim's slot.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct GroundedValue {
     pub kind: SlotKind,
     pub value: String,
 }
 
 /// A candidate clause that claims to render one permitted claim exactly. Debug withholds its text.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct GroundedClause {
     pub claim_id: RecordId,
     pub holder: EntityId,
@@ -377,7 +377,7 @@ impl fmt::Debug for SpeechEnvelope {
 }
 
 /// Caller-chosen bounds on one candidate envelope; exceeding any refuses the whole envelope.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct QualificationLimits {
     pub maximum_clauses: usize,
     pub maximum_output_bytes: usize,
@@ -385,7 +385,7 @@ pub struct QualificationLimits {
 }
 
 /// Why a candidate envelope did not qualify. Any refusal discards the whole envelope.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum QualificationError {
     /// The prepared request is no longer current.
     Current(ExpressionRequestError),
@@ -429,7 +429,7 @@ impl std::error::Error for QualificationError {
 }
 
 /// Why a conversation candidate envelope did not qualify.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum ConversationQualificationError {
     Current(ConversationExpressionError),
     Expression(QualificationError),

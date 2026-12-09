@@ -188,30 +188,42 @@ fn invariant_available_funds_never_go_negative_and_principal_always_balances() {
 }
 
 blocked_scenario! {
-    fn invariant_available_funds_cannot_become_negative_under_simultaneous_requests_on_the_production_path,
-    blocked_on: "blocked on F API: the admission transaction on PostgreSQL with six real connections, and the enforced nonnegative balances (finance design 11.2, 17.1, 26.3)",
+    fn invariant_available_funds_never_negative_under_simultaneous_requests,
+    blocked_on: "blocked on F API: the admission transaction on PostgreSQL with six real \
+        connections, and the enforced nonnegative balances (finance design 11.2, 17.1, 26.3)",
     setup: [
-        "PostgreSQL schema with the finance migrations; payers with purchased and promotional lots and allocations to two sessions",
+        "PostgreSQL schema with the finance migrations; payers with purchased and promotional \
+        lots and allocations to two sessions",
     ],
     steps: [
-        "run random_finance_sequences_never_leave_an_enforced_balance_negative over seeded sequences, each step with a second connection racing the first",
-        "assert: no enforced balance (available, allocated, reserved) is ever negative at any step, and a statement that would make one negative fails at commit",
-        "assert: six_concurrent_admissions_against_a_small_pot_never_overdraw_or_reserve_more_than_it_holds holds on every run",
+        "run random_finance_sequences_never_leave_an_enforced_balance_negative over seeded \
+        sequences, each step with a second connection racing the first",
+        "assert: no enforced balance (available, allocated, reserved) is ever negative at any \
+        step, and a statement that would make one negative fails at commit",
+        "assert: \
+        six_concurrent_admissions_against_a_small_pot_never_overdraw_or_reserve_more_than_it_holds \
+        holds on every run",
     ],
     outcome: "Available funds cannot become negative under simultaneous requests.",
 }
 
 blocked_scenario! {
     fn invariant_every_settled_customer_charge_maps_to_one_approved_quote_or_active_time_policy,
-    blocked_on: "blocked on F API: settlement records linked to a quote or a meter segment (finance design 12, 13, 26.3 random_finance_sequences_map_every_charge_to_one_attempt_or_one_meter_segment)",
+    blocked_on: "blocked on F API: settlement records linked to a quote or a meter segment \
+        (finance design 12, 13, 26.3 \
+        random_finance_sequences_map_every_charge_to_one_attempt_or_one_meter_segment)",
     setup: [
-        "session S with price version PV1; payers fund it; one image quote Q1 ($0.90) approved, one active-time segment of 10 minutes",
+        "session S with price version PV1; payers fund it; one image quote Q1 ($0.90) approved, \
+        one active-time segment of 10 minutes",
     ],
     steps: [
-        "run a mixed session of quoted jobs and metered time, including a refused job and a released hold",
+        "run a mixed session of quoted jobs and metered time, including a refused job and a \
+        released hold",
         "query every settled customer charge in the ledger",
-        "assert: each charge references exactly one approved quote id or exactly one meter segment, and that quote's ceiling is not exceeded",
-        "assert: no charge exists for a refused or released operation, and no quote backs two charges",
+        "assert: each charge references exactly one approved quote id or exactly one meter \
+        segment, and that quote's ceiling is not exceeded",
+        "assert: no charge exists for a refused or released operation, and no quote backs two \
+        charges",
     ],
     outcome: "Every settled customer charge maps to one approved quote or active-time policy.",
 }
@@ -293,13 +305,18 @@ fn invariant_a_settlement_below_the_maximum_releases_the_surplus_from_every_scop
 
 blocked_scenario! {
     fn invariant_every_sent_supplier_attempt_maps_to_one_durable_exposure_record,
-    blocked_on: "blocked on F and O1 API: mark_attempt_sent after the admission commit, and the dispatcher's sent-attempt log (finance design 18.2, 26.3 random_finance_sequences_map_every_sent_attempt_to_one_exposure_record)",
+    blocked_on: "blocked on F and O1 API: mark_attempt_sent after the admission commit, and the \
+        dispatcher's sent-attempt log (finance design 18.2, 26.3 \
+        random_finance_sequences_map_every_sent_attempt_to_one_exposure_record)",
     setup: [
-        "fake provider that records each received request with the provider idempotency key; the production dispatch path on PostgreSQL",
+        "fake provider that records each received request with the provider idempotency key; the \
+        production dispatch path on PostgreSQL",
     ],
     steps: [
-        "run 200 mixed jobs with crashes injected before DispatchPrepared, after it, and after Sent",
-        "assert: for every request the provider received, exactly one exposure record existed and was committed before the request left the process",
+        "run 200 mixed jobs with crashes injected before DispatchPrepared, after it, and after \
+        Sent",
+        "assert: for every request the provider received, exactly one exposure record existed and \
+        was committed before the request left the process",
         "assert: a job that crashed before DispatchPrepared produced no provider request",
     ],
     outcome: "Every sent supplier attempt maps to one durable exposure record.",
@@ -307,14 +324,18 @@ blocked_scenario! {
 
 blocked_scenario! {
     fn invariant_every_monetary_journal_transaction_balances_in_its_currency,
-    blocked_on: "blocked on F API: the append-only double-entry journal with the deferred balance constraint and reversing entries (finance design 17.1, 26.2)",
+    blocked_on: "blocked on F API: the append-only double-entry journal with the deferred balance \
+        constraint and reversing entries (finance design 17.1, 26.2)",
     setup: [
-        "the full finance fixture run: purchase, fee, payout, allocation, consumption, supplier charge, refund, dispute, rounding and a corrective reversing entry",
+        "the full finance fixture run: purchase, fee, payout, allocation, consumption, supplier \
+        charge, refund, dispute, rounding and a corrective reversing entry",
     ],
     steps: [
         "read every journal entry through the read model",
-        "assert: debits equal credits per entry, book and currency (random_finance_sequences_balance_every_entry_in_every_book_and_currency)",
-        "assert: an unbalanced entry cannot commit and a line cannot be updated or deleted after posting; correction is only by a reversing entry",
+        "assert: debits equal credits per entry, book and currency \
+        (random_finance_sequences_balance_every_entry_in_every_book_and_currency)",
+        "assert: an unbalanced entry cannot commit and a line cannot be updated or deleted after \
+        posting; correction is only by a reversing entry",
         "assert: external-event uniqueness rejects a second posting for the same business effect",
     ],
     outcome: "Every monetary journal transaction balances in its currency.",
@@ -322,14 +343,18 @@ blocked_scenario! {
 
 blocked_scenario! {
     fn invariant_a_stale_job_completion_cannot_settle_a_newer_generation_of_the_same_resource,
-    blocked_on: "blocked on F and O2 API: one AttemptId across the catalog, the hub and settlement, with decide_settlement for a superseded attempt (see JOB-02)",
+    blocked_on: "blocked on F and O2 API: one AttemptId across the catalog, the hub and \
+        settlement, with decide_settlement for a superseded attempt (see JOB-02)",
     setup: [
-        "resource R at generation 2 with attempt A2; an in-flight completion for generation 1 (attempt A1, a different operation id) arrives afterwards",
+        "resource R at generation 2 with attempt A2; an in-flight completion for generation 1 \
+        (attempt A1, a different operation id) arrives afterwards",
     ],
     steps: [
         "deliver A1's completion for settlement and for publication",
-        "assert: the completion is rejected as stale, nothing is settled or published for R, and the audit line records a stale result",
-        "assert: the customer is charged nothing for A1 (a_settlement_for_a_superseded_attempt_charges_the_customer_nothing)",
+        "assert: the completion is rejected as stale, nothing is settled or published for R, and \
+        the audit line records a stale result",
+        "assert: the customer is charged nothing for A1 \
+        (a_settlement_for_a_superseded_attempt_charges_the_customer_nothing)",
     ],
     outcome: "A stale job completion cannot settle a newer generation of the same resource.",
 }
@@ -391,59 +416,80 @@ fn invariant_membership_fails_closed_when_the_source_is_down_or_the_grant_has_ex
 
 blocked_scenario! {
     fn invariant_every_acknowledged_game_decision_survives_an_ordinary_process_restart,
-    blocked_on: "blocked on O1 API: the runner over PostgreSQL with the fenced decision commit and save points (hosted runtime design 9); the df-persistence owned-PostgreSQL suites are the nearest evidence",
+    blocked_on: "blocked on O1 API: the runner over PostgreSQL with the fenced decision commit \
+        and save points (hosted runtime design 9); the df-persistence owned-PostgreSQL suites are \
+        the nearest evidence",
     setup: [
-        "campaign with six players on the production composition and a PostgreSQL instance the test owns",
+        "campaign with six players on the production composition and a PostgreSQL instance the \
+        test owns",
     ],
     steps: [
-        "submit 100 decisions, recording which ones were acknowledged as Saved before each of 20 forced process kills at random points",
+        "submit 100 decisions, recording which ones were acknowledged as Saved before each of 20 \
+        forced process kills at random points",
         "restart the runner, resume, and read the authoritative state",
-        "assert: every acknowledged decision is present exactly once and in order; an unacknowledged one is either absent or committed once, never duplicated",
+        "assert: every acknowledged decision is present exactly once and in order; an \
+        unacknowledged one is either absent or committed once, never duplicated",
     ],
     outcome: "Every acknowledged game decision survives ordinary process restart.",
 }
 
 blocked_scenario! {
     fn invariant_a_save_branch_or_restore_cannot_replay_payment_refund_or_supplier_dispatch,
-    blocked_on: "blocked on O1 and F API: branch and restore as operations that take no financial input, and the per-campaign freeze after a restore (finance design 22.2, 26.1 no_finance_operation_accepts_a_game_revision_and_a_branch_creates_no_funding)",
+    blocked_on: "blocked on O1 and F API: branch and restore as operations that take no financial \
+        input, and the per-campaign freeze after a restore (finance design 22.2, 26.1 \
+        no_finance_operation_accepts_a_game_revision_and_a_branch_creates_no_funding)",
     setup: [
-        "campaign C with save point 5 and later ones; between them payer A purchased credit, was refunded part of it, and a paid image was dispatched",
+        "campaign C with save point 5 and later ones; between them payer A purchased credit, was \
+        refunded part of it, and a paid image was dispatched",
         "the finance store and the game store are separate databases or schemas, as designed",
     ],
     steps: [
-        "restore save point 5 in the game store and create a branch from it; replay the game events",
-        "assert: A's balance, the refund and the dispatched image are unchanged; the restore reopened no consumed authorization",
-        "assert: replay used the recorded image and made no provider request and no processor call (the replay-mode half is checked in provider_outcome.rs)",
-        "restore the finance store to before the purchase and assert paid work stays frozen until the journal tail is replayed",
+        "restore save point 5 in the game store and create a branch from it; replay the game \
+        events",
+        "assert: A's balance, the refund and the dispatched image are unchanged; the restore \
+        reopened no consumed authorization",
+        "assert: replay used the recorded image and made no provider request and no processor \
+        call (the replay-mode half is checked in provider_outcome.rs)",
+        "restore the finance store to before the purchase and assert paid work stays frozen until \
+        the journal tail is replayed",
     ],
     outcome: "A save branch or restore cannot replay payment, refund, or supplier dispatch.",
 }
 
 blocked_scenario! {
-    fn invariant_telemetry_failure_keeps_game_state_while_financial_admission_failure_blocks_paid_work,
-    blocked_on: "blocked on O1 and F API: the production composition with an injectable telemetry sink and an injectable admission endpoint (hosted runtime design 10, finance design 18.1)",
+    fn invariant_telemetry_failure_keeps_game_state_while_admission_failure_blocks_paid_work,
+    blocked_on: "blocked on O1 and F API: the production composition with an injectable telemetry \
+        sink and an injectable admission endpoint (hosted runtime design 10, finance design 18.1)",
     setup: [
-        "production composition with a telemetry exporter that can fail and a finance admission endpoint that can be made unavailable",
+        "production composition with a telemetry exporter that can fail and a finance admission \
+        endpoint that can be made unavailable",
     ],
     steps: [
         "fail telemetry export during play and commit five decisions",
         "assert: all five decisions are durable and the game continues",
         "make the finance admission endpoint unavailable and request a paid picture",
-        "assert: no provider request is sent, the table sees the paused-media notice, and free play and saving continue",
+        "assert: no provider request is sent, the table sees the paused-media notice, and free \
+        play and saving continue",
     ],
-    outcome: "Failure of telemetry does not erase game state, while failure of durable financial admission blocks new paid work.",
+    outcome: "Failure of telemetry does not erase game state, while failure of durable financial \
+        admission blocks new paid work.",
 }
 
 blocked_scenario! {
     fn invariant_a_saved_or_paid_message_corresponds_to_a_durable_authoritative_outcome,
-    blocked_on: "blocked on S1, B, F and O1 API: customer-facing Saved and Paid statuses sourced only from committed records (PurchaseStatusView, the Saved acknowledgement)",
+    blocked_on: "blocked on S1, B, F and O1 API: customer-facing Saved and Paid statuses sourced \
+        only from committed records (PurchaseStatusView, the Saved acknowledgement)",
     setup: [
-        "fault injection that fails the database commit after the handler has computed its response, for a game decision and for a purchase",
+        "fault injection that fails the database commit after the handler has computed its \
+        response, for a game decision and for a purchase",
     ],
     steps: [
-        "perform each action with the commit failing, then with the commit succeeding but the response lost",
+        "perform each action with the commit failing, then with the commit succeeding but the \
+        response lost",
         "assert: with a failed commit neither Saved nor Paid is shown and a retry shows the truth",
-        "assert: with a lost response a retry with the same idempotency key returns the original result and the message appears once",
+        "assert: with a lost response a retry with the same idempotency key returns the original \
+        result and the message appears once",
     ],
-    outcome: "A customer-visible saved or paid message corresponds to a durable authoritative outcome.",
+    outcome: "A customer-visible saved or paid message corresponds to a durable authoritative \
+        outcome.",
 }

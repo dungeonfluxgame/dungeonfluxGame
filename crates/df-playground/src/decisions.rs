@@ -6,7 +6,7 @@
 //! transitions and animations changed, so a regression there would not have been caught.
 
 /// What taking a new set of controls changed.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ControlsEffect {
     /// The scenario to show is another file (or the first), so it must be read.
     pub fixture_changed: bool,

@@ -1,16 +1,19 @@
-use super::*;
+use std::sync::{Arc, Mutex};
+
 use axum::{
     Extension, Router,
     http::{Request, StatusCode},
     middleware::from_fn_with_state,
     routing::{any, get, post},
 };
+use http_body_util::BodyExt;
+use tower::ServiceExt;
+
 use df_observe::{
     Durability, IngestReceipt, PendingReceipt, Signal, TelemetryError, TelemetryIngress,
 };
-use http_body_util::BodyExt;
-use std::sync::{Arc, Mutex};
-use tower::ServiceExt;
+
+use super::*;
 const TRACE: &str = "11111111111111111111111111111111";
 const TRACEPARENT: &str = "00-11111111111111111111111111111111-2222222222222222-01";
 
@@ -213,7 +216,12 @@ async fn metrics_export_only_route_templates_fixed_unmatched_and_bounded_methods
 async fn audit_redaction_fails_closed_for_emails_tokens_queries_and_unknown_text_fields() {
     let ingress = Arc::new(Collected::default());
     let telemetry = pipeline(ingress.clone());
-    telemetry.record_audit("test.audit", "AUTH email=person@example.com authorization=Bearer abc token=short url=/reset/abc?token=secret arbitrary=opaque_credential elapsed_ms=17", None);
+    telemetry.record_audit(
+        "test.audit",
+        "AUTH email=person@example.com authorization=Bearer abc token=short \
+         url=/reset/abc?token=secret arbitrary=opaque_credential elapsed_ms=17",
+        None,
+    );
     let bytes = ingress.bytes.lock().unwrap();
     assert_eq!(bytes.len(), 1);
     assert!(contains(&bytes[0], "test.audit"));
@@ -340,7 +348,7 @@ async fn payment_and_webhook_measurements_are_exported_from_authoritative_events
 }
 
 /// One attribute value of an exported log record.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 enum Attribute {
     Text(String),
     Bool(bool),

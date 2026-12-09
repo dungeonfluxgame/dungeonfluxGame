@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
-use df_content::persona::PersonaState;
 use serde_json::json;
+
+use df_content::persona::PersonaState;
 
 use super::document::{
     DOCUMENT_SCHEMA, GallerySidecar, MAXIMUM_GALLERIES, MAXIMUM_NAMES, SEGMENT_INVENTORY,

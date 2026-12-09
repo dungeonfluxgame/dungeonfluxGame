@@ -26,7 +26,7 @@ fn check_transform_pixels(width_px: u32, height_px: u32) -> Result<(), Transform
 /// Source of a transform: a caller-claimed image pin, an explicitly sized
 /// canvas, or coverage rasterized from bounded run data. Pins are claims
 /// pending service authorization, never proof of access.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum TransformSource {
     Image(SourceRef),
     Canvas(CanvasSpec),
@@ -42,7 +42,7 @@ pub enum TransformSource {
 }
 
 /// Explicitly sized and filled canvas; sheets need no fake file or upload.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CanvasSpec {
     width_px: u32,
     height_px: u32,
@@ -76,7 +76,7 @@ impl CanvasSpec {
 /// Identifiable immutable coverage data bound to the analyzed source and the
 /// analysis revision that produced it: the coverage bytes, what they were
 /// derived from, and which derivation.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CoverageRef {
     pub coverage: SourceRef,
     pub analyzed: SourceRef,
@@ -84,7 +84,7 @@ pub struct CoverageRef {
 }
 
 /// Integer pixel rectangle in the current oriented raster.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PixelRect {
     x_px: u32,
     y_px: u32,
@@ -128,7 +128,7 @@ impl PixelRect {
 }
 
 /// One anchor axis; explicit, never a magic coordinate.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Anchor1D {
     Start,
     Center,
@@ -136,7 +136,7 @@ pub enum Anchor1D {
 }
 
 /// Crop and resize anchor with an explicit neutral default.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AlignAnchor {
     pub x: Anchor1D,
     pub y: Anchor1D,
@@ -154,7 +154,7 @@ impl AlignAnchor {
 
 /// Resize semantics: `Cover` fills exact bounds via the anchor, `Pad` keeps
 /// all content on an explicit background, `Stretch` changes aspect ratio.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResizeMode {
     Contain,
     Cover,
@@ -163,7 +163,7 @@ pub enum ResizeMode {
 }
 
 /// Frozen named resampling set; no backend-dependent filter names.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Interpolation {
     Nearest,
     Bilinear,
@@ -173,7 +173,7 @@ pub enum Interpolation {
 
 /// Target bounds plus how content reaches them; upscaling is opt-in. `Pad`
 /// mode requires an explicit fill; other modes must not carry one.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ResizeSpec {
     width_px: u32,
     height_px: u32,
@@ -245,7 +245,7 @@ impl ResizeSpec {
 
 /// Exact right angles first; arbitrary angles name canvas and fill behavior
 /// plus the interpolation used for resampling.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RotateSpec {
     QuarterTurns(u8),
     Arbitrary {
@@ -280,18 +280,18 @@ impl RotateSpec {
 }
 
 /// Mirror axis.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlipAxis {
     Horizontal,
     Vertical,
 }
 
 /// Signed normalized offset in the declared working RGB space; neutral zero.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BrightnessOffset(f32);
 
 /// Stops of exposure in linear light (`2^stops`); neutral zero, alpha kept.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ExposureStops(f32);
 
 impl BrightnessOffset {
@@ -337,7 +337,7 @@ impl ExposureStops {
 /// One color adjustment; alpha is unchanged unless the operation targets it.
 /// Bounds below are mathematical: finite inputs, positive gain, a normalized
 /// pivot, and nonnegative saturation. No arbitrary magnitude caps.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ColorEffect {
     Contrast { gain: f32, pivot: f32 },
     Saturation { factor: f32 },
@@ -397,7 +397,7 @@ impl ColorEffect {
 }
 
 /// Named blur kernel; radius is in current-raster pixels.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum BlurAlgorithm {
     Box,
     Gaussian,
@@ -405,7 +405,7 @@ pub enum BlurAlgorithm {
 
 /// Blur radius in current-raster pixels with its named kernel. Any positive
 /// finite radius is representable; resource bounds belong to configuration.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BlurSpec {
     radius_px: f32,
     algorithm: BlurAlgorithm,
@@ -440,7 +440,7 @@ impl BlurSpec {
 }
 
 /// Sharpen radius, strength factor and noise threshold.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SharpenSpec {
     radius_px: f32,
     amount_factor: f32,
@@ -485,14 +485,14 @@ impl SharpenSpec {
 }
 
 /// Which channel feeds the mask; semantic segmentation is never implied.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MaskChannel {
     Alpha,
     Luminance,
 }
 
 /// Multiply keeps content; Replace writes coverage as alpha.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MaskMode {
     Multiply,
     Replace,
@@ -500,7 +500,7 @@ pub enum MaskMode {
 
 /// Where mask coverage comes from: a claimed immutable asset or claimed
 /// coverage data bound to its analyzed source. Claims pending authorization.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum MaskSource {
     Asset(SourceRef),
     Coverage(CoverageRef),
@@ -508,7 +508,7 @@ pub enum MaskSource {
 
 /// Scalar coverage application with explicit alignment, sizing and channel
 /// policy; never semantic segmentation.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MaskSpec {
     source: MaskSource,
     dimensions: Dimensions,
@@ -589,14 +589,14 @@ impl MaskSpec {
 }
 
 /// Only source-over until another mode ships defined equations plus fixtures.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlendMode {
     SourceOver,
 }
 
 /// One ordered layer over the current raster; opacity is permille. The layer
 /// extent is the layer asset's decoded extent applied at the position.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CompositeLayer {
     source: SourceRef,
     x_px: i32,
@@ -650,7 +650,7 @@ impl CompositeLayer {
 }
 
 /// Padding to explicit canvas dimensions on an explicit background color.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PadSpec {
     width_px: u32,
     height_px: u32,
@@ -694,14 +694,14 @@ impl PadSpec {
 
 /// Encoded-byte filters pinned to image 0.25.10 for existing raster consumers.
 /// These preserve straight-alpha channels, including RGB hidden by zero alpha.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EncodedFilter {
     Triangle,
     Lanczos3,
 }
 
 /// Existing encoded-byte alpha equations; distinct from standard linear-light matte.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EncodedAlphaBlend {
     /// Per-channel integer floor `(source * alpha + fill * (255 - alpha)) / 255`.
     IntegerFloor,
@@ -710,7 +710,7 @@ pub enum EncodedAlphaBlend {
 }
 
 /// One ordered step of a local recipe.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ImageTransform {
     Resize(ResizeSpec),
     Crop(PixelRect),
@@ -742,7 +742,7 @@ pub enum ImageTransform {
 
 /// Ordered local recipe: source plus ordered local steps. Delivery is owned
 /// by the outer request output; an empty step list is a valid no-op recipe.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TransformSpec {
     pub source: TransformSource,
     pub steps: Vec<ImageTransform>,
@@ -785,7 +785,7 @@ impl TransformSpec {
 }
 
 /// Why a transform recipe was refused before any pixel work.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransformError {
     TooManySteps,
     EmptyLayers,
@@ -825,7 +825,7 @@ impl std::error::Error for TransformError {}
 listed_enum! {
     keyed
     /// Which recipe value a refusal names; never the value itself.
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum TransformField {
         Rotation,
         Brightness,

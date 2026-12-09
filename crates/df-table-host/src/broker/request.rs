@@ -8,11 +8,12 @@
 
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 use df_table::event::FailureCause;
 use df_table::identity::Correlation;
 use df_table::ports::{PurposeName, Readiness, ResourceHandle};
 use df_table::private_data::Narration;
-use serde::{Deserialize, Serialize};
 
 use super::purpose::QueueClass;
 

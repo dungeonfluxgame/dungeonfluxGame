@@ -1,8 +1,9 @@
 //! Creator-account portrait funding policy (owner decision 2026-10-28).
 //! Authentication supplies the account separately; no seat, campaign, or session is a payer.
 
-use df_types::AccountId;
 use serde::{Deserialize, Serialize};
+
+use df_types::AccountId;
 
 use crate::digest::business_key;
 use crate::finance_ids::PriceVersionId;
@@ -26,7 +27,7 @@ pub const MAXIMUM_LABEL_BYTES: usize = 120;
 
 macro_rules! funding_id {
     ($name:ident) => {
-        #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
         pub struct $name(pub [u8; 16]);
     };
 }
@@ -38,7 +39,7 @@ funding_id!(AssetId);
 funding_id!(PublicationId);
 
 /// All values the creator explicitly consents to. New terms require a new consent id.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Scope {
     #[serde(with = "account_serde")]
@@ -56,7 +57,7 @@ pub struct Scope {
 }
 
 /// One immutable quote and admission mapping inside the consented job.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
     pub scope: Scope,
@@ -69,7 +70,7 @@ pub struct Binding {
     pub payload_digest: [u8; 32],
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
     WrongAccount,
     InvalidConsent,
@@ -178,7 +179,7 @@ impl Binding {
 }
 
 /// Pinned supplier and retail bounds, calculated by the existing price-version authority.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Maximums {
     pub retail_micro_dollars: u64,
     pub supplier_micro_dollars: u64,
@@ -205,8 +206,9 @@ pub fn price_maximum(scope: &Scope, version: &PriceVersion) -> Result<Maximums, 
 }
 
 mod account_serde {
-    use df_types::AccountId;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use df_types::AccountId;
 
     pub fn serialize<S: Serializer>(account: &AccountId, serializer: S) -> Result<S::Ok, S::Error> {
         account.as_bytes().serialize(serializer)

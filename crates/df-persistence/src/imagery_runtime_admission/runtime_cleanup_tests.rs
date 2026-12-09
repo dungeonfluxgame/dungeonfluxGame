@@ -1,13 +1,15 @@
 //! The real native cleanup producer seals terminal authority before canonical unused release.
-use super::*;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
 use df_assets::IdSource;
 use df_finance::ports::Clock as _;
 use df_imagery::cost::*;
 use df_imagery::execution::DispatchId;
 use df_imagery::runtime::*;
 use df_imagery::{AccountHandle, BackendId, ImageJob, SourceRef};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+
+use super::*;
 #[derive(Clone)]
 struct Ids(Arc<AtomicU64>);
 impl IdSource for Ids {
@@ -404,7 +406,10 @@ fn native_cleanup_preserves_missing_book_ack_after_exact_money_release_and_resta
                 .unwrap();
             assert!(
                 pending.iter().any(|entry| entry.scope.dispatch == dispatch),
-                "without an authoritative Book seal the released supplier obligation remains discoverable"
+                concat!(
+                    "without an authoritative Book seal the released supplier obligation ",
+                    "remains discoverable",
+                )
             );
             drop(runtime);
             let receipt = publication
@@ -430,7 +435,24 @@ fn native_cleanup_preserves_missing_book_ack_after_exact_money_release_and_resta
             assert_eq!(receipt.job_revision, withdrawn.revision + 1);
             assert_eq!(world.natural(2150, Some(payer(1)), None, None).await, 0);
             assert_eq!(world.line_sum(9100).await, 0);
-            let row=world.admin.query_one("SELECT d.dispatch_state,d.settlement,a.dispatch_state,r.charged_micro_dollars,r.released_micro_dollars,(SELECT count(*) FROM imagery.image_dispatch_usage WHERE dispatch_id=d.dispatch_id),d.cost_unsent_ack FROM imagery.image_dispatch_attempt d JOIN finance.provider_attempt a ON a.attempt_id=d.finance_attempt JOIN finance.reservation r USING(reservation_id) WHERE d.dispatch_id=$1",&[&dispatch.as_bytes().as_slice()]).await.unwrap();
+            let row = world
+                .admin
+                .query_one(
+                    concat!(
+                        "SELECT d.dispatch_state,d.settlement,a.dispatch_state,",
+                        "r.charged_micro_dollars,r.released_micro_dollars,",
+                        "(SELECT count(*) FROM imagery.image_dispatch_usage ",
+                        "WHERE dispatch_id=d.dispatch_id),",
+                        "d.cost_unsent_ack ",
+                        "FROM imagery.image_dispatch_attempt d ",
+                        "JOIN finance.provider_attempt a ON a.attempt_id=d.finance_attempt ",
+                        "JOIN finance.reservation r USING(reservation_id) ",
+                        "WHERE d.dispatch_id=$1",
+                    ),
+                    &[&dispatch.as_bytes().as_slice()],
+                )
+                .await
+                .unwrap();
             assert_eq!(row.get::<_, String>(0), "released");
             assert_eq!(row.get::<_, String>(1), "released");
             assert_eq!(row.get::<_, String>(2), "cancelled_unsent");

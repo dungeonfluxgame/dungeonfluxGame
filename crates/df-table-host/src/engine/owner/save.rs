@@ -20,15 +20,14 @@ use std::sync::Arc;
 use df_table::identity::{Correlation, RecoveryEpoch, SessionRevision, TurnSeq};
 use df_table::pipeline::PipelineTable;
 
+use super::Owner;
+use super::wait::Awaited;
 use crate::engine::audit::{EngineAudit, FaultDetail};
 use crate::engine::commit::{CheckpointError, CommitId, CommitOutcome, Parent, StoreCause};
 use crate::engine::committer::{Answer, CommitJob};
 use crate::engine::fence::{FenceClaim, FenceVerdict};
 use crate::engine::report::{CheckpointDocument, FaultClass};
 use crate::world::document::WorldDocument;
-
-use super::Owner;
-use super::wait::Awaited;
 
 /// What a successful commit reports.
 #[derive(Debug, Clone, Copy)]

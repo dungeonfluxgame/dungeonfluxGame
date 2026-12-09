@@ -18,7 +18,7 @@ use crate::{
 /// Identity tuple supplied by a native owner after authentication, used only to bind a
 /// repository lookup or commit. The referenced values remain generic because these
 /// roles do not have canonical `df-types` IDs; this tuple does not mint their authority.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CommerceScope<'a, AccountId, TenantId, PayerId, CampaignId> {
     pub account: &'a AccountId,
     pub tenant: &'a TenantId,
@@ -30,7 +30,7 @@ pub struct CommerceScope<'a, AccountId, TenantId, PayerId, CampaignId> {
 /// or permission to dispatch. The repository must revalidate its source revisions and
 /// identities while atomically committing all corresponding ledger/grant/reservation
 /// rows and the protected recovery-journal boundary.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommerceCommit {
     Subscription(SubscriptionTransition),
     Allowance(AllowanceTransition),
@@ -44,7 +44,7 @@ pub enum CommerceCommit {
 /// `OperationId` is reconciled. Cancellation, timeout, restore, or owner loss cannot
 /// convert it into `NotCommitted`. `Failed` is reserved for a failure known to have
 /// made no durable change.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommerceMutation<Receipt, Refusal, Failure> {
     Committed { receipt: Receipt, replayed: bool },
     Refused(Refusal),
@@ -55,7 +55,7 @@ pub enum CommerceMutation<Receipt, Refusal, Failure> {
 
 /// Read-back of the same operation after a timeout, lost acknowledgement, or restore.
 /// `NotCommitted` is valid only after complete same-key and protected-journal lookup.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommerceCommitOutcome<Receipt> {
     Committed { receipt: Receipt, replayed: bool },
     NotCommitted,
@@ -65,7 +65,7 @@ pub enum CommerceCommitOutcome<Receipt> {
 
 /// Result of an authorized read, keeping absence, scope refusal, and storage failure
 /// distinct so callers never infer that a request-supplied identity established scope.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommerceReadOutcome<View, Refusal, Failure> {
     Found(View),
     Missing,
@@ -125,7 +125,7 @@ pub trait CommerceRepository {
 /// and selected commercial terms; changing it under one operation key is a conflict.
 /// The request deliberately excludes credentials, card data, and private customer
 /// payloads; native adapters acquire secrets separately and never return them here.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GatewayOperation<'a, PayerId> {
     pub payer: &'a PayerId,
     pub operation: OperationId,
@@ -133,7 +133,7 @@ pub struct GatewayOperation<'a, PayerId> {
 }
 
 /// Supplier-facing actions supported by this narrow contract.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GatewayOperationKind {
     CreateCheckout {
         subscription: SubscriptionId,
@@ -152,7 +152,7 @@ pub enum GatewayOperationKind {
 
 /// A supplier observation is input to pure policy only. `VerifiedLatest` is a
 /// provenance assertion for the native verifier, not proof supplied by this enum.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GatewayPaymentObservation {
     pub invoice: Option<PaidInvoiceId>,
     pub object_revision: u64,
@@ -163,7 +163,7 @@ pub struct GatewayPaymentObservation {
 /// pending and unknown outcomes retain the operation and any maximum liability.
 /// `Failed` is valid only when the adapter knows the supplier did not apply the action.
 /// A timeout after a possible send must be `Unknown`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GatewayMutation<Receipt, Refusal, Failure> {
     Completed { receipt: Receipt, replayed: bool },
     Refused(Refusal),
@@ -173,7 +173,7 @@ pub enum GatewayMutation<Receipt, Refusal, Failure> {
 }
 
 /// Reconciliation facts for one gateway operation; absence is not proof of failure.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GatewayOperationOutcome<Receipt> {
     Completed { receipt: Receipt, replayed: bool },
     KnownNotApplied,
@@ -260,7 +260,7 @@ pub trait PaymentGateway<PayerId> {
 }
 
 /// Latest-object provenance and policy outcome as observed by an adapter.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GatewayObservation {
     VerifiedLatest(GatewayPaymentObservation),
     WebhookOnly,
@@ -269,7 +269,7 @@ pub enum GatewayObservation {
 
 /// Same-key gateway lookup result. `KnownNotApplied` must be supported by conclusive
 /// supplier evidence; unsupported status lookup remains `Unknown`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GatewayReconciliation<Receipt> {
     pub operation: OperationId,
     pub outcome: GatewayOperationOutcome<Receipt>,

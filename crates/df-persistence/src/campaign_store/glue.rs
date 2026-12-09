@@ -6,6 +6,8 @@
 
 use std::sync::Arc;
 
+use tokio_postgres::Transaction;
+
 use df_campaign::{
     audit::{AuditLine, failure_word},
     clock::Clock,
@@ -19,7 +21,6 @@ use df_customer::{
     StoreResult as CustomerResult,
 };
 use df_types::{AccountId, CampaignId};
-use tokio_postgres::Transaction;
 
 use super::{closure, conn::Tx};
 use crate::account_closure::{ClosureParticipant, ParticipantCall};
@@ -59,7 +60,8 @@ impl PgClosureParticipant {
 
     /// One chunk of `leave_all` with the full report: B's statement that takes the account row
     /// begins the transaction, and the chunk returns `Aborted` if the account is no longer
-    /// `closing`. B's `leave_chunk` below wraps it. The late-host and skipped-hand-over cases are audited here, the latter as an alert.
+    /// `closing`. B's `leave_chunk` below wraps it. The late-host and skipped-hand-over cases are
+    /// audited here, the latter as an alert.
     pub async fn leave_all_chunk(
         &self,
         transaction: &Transaction<'_>,

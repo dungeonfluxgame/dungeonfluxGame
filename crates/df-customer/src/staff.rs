@@ -1,7 +1,7 @@
 //! Staff two-step sign-in and role grants (`planning/staff-access.md` sections 4 and 5): the
 //! service checks codes and seals secrets; the `OperatorStore` keeps the rows and audit. Commands
-//! (`begin_enrolment`, `reset_enrolment`, `grant_capabilities`, `revoke_all`, `staff`) are for the server
-//! command only; the web calls `reveal_enrolment`, `confirm_enrolment`, `prove_session` and
+//! (`begin_enrolment`, `reset_enrolment`, `grant_capabilities`, `revoke_all`, `staff`) are for the
+//! server command only; the web calls `reveal_enrolment`, `confirm_enrolment`, `prove_session` and
 //! `session_grant`.
 
 use sha2::{Digest, Sha256};
@@ -46,7 +46,7 @@ impl std::fmt::Debug for StaffEnrolmentSecret {
 }
 
 /// Who is asking, from their signed-in session.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StaffCaller {
     pub account: AccountId,
     pub session: WebSessionId,

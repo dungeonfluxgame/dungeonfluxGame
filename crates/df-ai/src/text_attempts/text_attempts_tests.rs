@@ -1,7 +1,3 @@
-use super::*;
-use crate::text::{TextEvent, TextLimits, TextReceipt, UnavailableReason};
-use crate::text_fixture::{FixedAuthority, MemoryAttemptStore, ScriptedBackend};
-use serde_json::json;
 use std::{
     pin::pin,
     sync::{
@@ -11,6 +7,12 @@ use std::{
     task::{Context, Waker},
     time::Duration,
 };
+
+use serde_json::json;
+
+use super::*;
+use crate::text::{TextEvent, TextLimits, TextReceipt, UnavailableReason};
+use crate::text_fixture::{FixedAuthority, MemoryAttemptStore, ScriptedBackend};
 
 const BASIS: Basis = [7; 32];
 const MOVED: Basis = [9; 32];

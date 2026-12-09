@@ -1,6 +1,9 @@
 //! Atomic catalog Ready plus durable imagery result. Lock quota/asset before job/stage/dispatch.
 //! Bytes are decoded before this transaction; no provider, object-store or finance work runs here.
 
+use sha2::{Digest, Sha256};
+use tokio_postgres::Transaction;
+
 use df_assets::{
     AssetKind, AssetState, Audience, FinalizeRequest, FinalizeResult, HeldStep, ImageProof,
     Provenance,
@@ -8,8 +11,6 @@ use df_assets::{
 use df_imagery::execution::{ClaimToken, DispatchId, ExecutionStageId};
 use df_imagery::publication::{FrozenOutput, PublicationError, PublishedImage, recipe_digest};
 use df_imagery::{ImageJobId, ImageOwner, VersionedSnapshot, owner_scope_bytes};
-use sha2::{Digest, Sha256};
-use tokio_postgres::Transaction;
 
 mod artifact;
 mod decision_binding;
@@ -42,7 +43,8 @@ pub const IMAGERY_PUBLICATION_MIGRATION_VERSION: i32 = 42;
 pub const IMAGERY_PUBLICATION_MIGRATION_SQL: &str =
     include_str!("../migrations/0042_imagery_publication.sql");
 
-/// Exact execution and catalog identities of one publication; unrelated inspection touches cannot route it.
+/// Exact execution and catalog identities of one publication; unrelated inspection touches cannot
+/// route it.
 pub struct PublicationCommand<'a> {
     pub owner: &'a ImageOwner,
     pub job: ImageJobId,
@@ -60,7 +62,7 @@ pub struct PublicationCommand<'a> {
 }
 
 /// The catalog outcome remains authoritative when no result could be recorded.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PublicationOutcome {
     Recorded(PublishedImage),
     Existing(PublishedImage),
@@ -213,14 +215,28 @@ pub async fn read_result_in(
         .map(|(result, _)| result))
 }
 
-/// Cache reuse is Ready-only, exact-owner and exact-audience; private reconciliations never enter it.
+/// Cache reuse is Ready-only, exact-owner and exact-audience; private reconciliations never enter
+/// it.
 pub async fn read_recipe_result_in(
     tx: &Transaction<'_>,
     owner: &ImageOwner,
     digest: &[u8; 32],
     audience: &Audience,
 ) -> Result<Option<PublishedImage>, PublicationError> {
-    let rows = tx.query("SELECT r.job_id FROM imagery.image_job_result r JOIN imagery.image_job j USING(job_id) JOIN media.asset a ON a.asset_id=r.asset_id WHERE r.owner_scope=$1 AND r.recipe_digest=$2 AND NOT r.private_reconciliation AND a.state='ready' AND j.state='recipe_frozen' AND EXISTS(SELECT 1 FROM imagery.image_interest i WHERE i.job_id=j.job_id AND i.state='attached') ORDER BY r.published_at_ms DESC LIMIT 32", &[&owner_scope_bytes(owner), &digest.as_slice()]).await.map_err(rows::database_error)?;
+    let rows = tx
+        .query(
+            "SELECT r.job_id FROM imagery.image_job_result r \
+             JOIN imagery.image_job j USING(job_id) \
+             JOIN media.asset a ON a.asset_id=r.asset_id \
+             WHERE r.owner_scope=$1 AND r.recipe_digest=$2 AND NOT r.private_reconciliation \
+             AND a.state='ready' AND j.state='recipe_frozen' \
+             AND EXISTS(SELECT 1 FROM imagery.image_interest i \
+             WHERE i.job_id=j.job_id AND i.state='attached') \
+             ORDER BY r.published_at_ms DESC LIMIT 32",
+            &[&owner_scope_bytes(owner), &digest.as_slice()],
+        )
+        .await
+        .map_err(rows::database_error)?;
     for row in rows {
         let job = ImageJobId::from_bytes(&row.get::<_, Vec<u8>>(0))
             .map_err(|_| PublicationError::InvalidRecord)?;
@@ -237,7 +253,8 @@ pub async fn read_recipe_result_in(
     Ok(None)
 }
 
-/// Only failed commit acknowledgements map to Unknown; caller must reconnect and reread the same ids.
+/// Only failed commit acknowledgements map to Unknown; caller must reconnect and reread the same
+/// ids.
 pub async fn commit_publication(tx: Transaction<'_>) -> Result<(), PublicationError> {
     tx.commit().await.map_err(|error| {
         rows::record_failure(&error);
@@ -245,8 +262,9 @@ pub async fn commit_publication(tx: Transaction<'_>) -> Result<(), PublicationEr
     })
 }
 
-/// Recovery always follows the immutable allocation and its current dispatch, including hosted checkpoints.
-#[derive(Clone, Debug, PartialEq)]
+/// Recovery always follows the immutable allocation and its current dispatch, including hosted
+/// checkpoints.
+#[derive(Debug, Clone, PartialEq)]
 pub struct PublicationRecovery {
     pub execution: df_imagery::execution::ResolvedExecution,
     pub output: Option<df_imagery::execution::OutputCheckpoint>,
@@ -259,7 +277,19 @@ pub async fn resolve_publication_in(
     asset: df_assets::AssetId,
     attempt: df_assets::AttemptId,
 ) -> Result<PublicationRecovery, PublicationError> {
-    let allocation = tx.query_opt("SELECT job_id,stage_id FROM imagery.image_publication_allocation WHERE asset_id=$1 AND publication_attempt=$2 AND owner_scope=$3", &[&asset.as_bytes().as_slice(), &attempt.as_bytes().as_slice(), &owner_scope_bytes(owner)]).await.map_err(rows::database_error)?.ok_or(PublicationError::NotFound)?;
+    let allocation = tx
+        .query_opt(
+            "SELECT job_id,stage_id FROM imagery.image_publication_allocation \
+             WHERE asset_id=$1 AND publication_attempt=$2 AND owner_scope=$3",
+            &[
+                &asset.as_bytes().as_slice(),
+                &attempt.as_bytes().as_slice(),
+                &owner_scope_bytes(owner),
+            ],
+        )
+        .await
+        .map_err(rows::database_error)?
+        .ok_or(PublicationError::NotFound)?;
     let job = ImageJobId::from_bytes(&allocation.get::<_, Vec<u8>>("job_id"))
         .map_err(|_| PublicationError::InvalidRecord)?;
     if let Some(selected) = selection::read_in(tx, owner, &job).await? {
@@ -282,7 +312,22 @@ pub async fn resolve_publication_in(
         )
         .await
         .map_err(PublicationError::Execution)?;
-        let refetch=tx.query_one("SELECT refetch_dispatch FROM imagery.image_stage_cursor WHERE job_id=$1 AND stage_id=$2", &[&job.as_bytes().as_slice(),&selected.final_stage.as_bytes().as_slice()]).await.map_err(rows::database_error)?.get::<_,Option<Vec<u8>>>(0).map(|bytes|DispatchId::from_bytes(&bytes).map_err(|_|PublicationError::InvalidRecord)).transpose()?;
+        let refetch = tx
+            .query_one(
+                "SELECT refetch_dispatch FROM imagery.image_stage_cursor \
+                 WHERE job_id=$1 AND stage_id=$2",
+                &[
+                    &job.as_bytes().as_slice(),
+                    &selected.final_stage.as_bytes().as_slice(),
+                ],
+            )
+            .await
+            .map_err(rows::database_error)?
+            .get::<_, Option<Vec<u8>>>(0)
+            .map(|bytes| {
+                DispatchId::from_bytes(&bytes).map_err(|_| PublicationError::InvalidRecord)
+            })
+            .transpose()?;
         return Ok(PublicationRecovery {
             execution: df_imagery::execution::ResolvedExecution {
                 job,

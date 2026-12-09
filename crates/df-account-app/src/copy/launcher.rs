@@ -2,9 +2,10 @@
 //! (`planning/i18n-account-app.md`): `[English, Spanish, German, French]` per line, English the
 //! source.
 
+use std::fmt::Display;
+
 use super::{Lang, Tr};
 use crate::wire_campaign::{PlacementFailureKey, StartReasonKey, StartStage};
-use std::fmt::Display;
 
 pub const BACK_TO_GAMES: Tr = Tr::new([
     "Back to your games",

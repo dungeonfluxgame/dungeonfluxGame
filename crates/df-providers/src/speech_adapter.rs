@@ -7,6 +7,8 @@
 
 use std::{collections::BTreeMap, fmt, future::Future, io::Write, net::SocketAddr, time::Duration};
 
+use serde_json::{Map, Value};
+
 use df_model::checkpoint::ExecutionMode;
 use df_provider_api::{
     CheckedRequest, ProviderEvent, ProviderRequestId as EventId, RequestBasis, RequestError,
@@ -14,7 +16,6 @@ use df_provider_api::{
     SttRequest, SttSemantics, TtsEvent, TtsEventKind, TtsRequest, TtsSemantics,
 };
 use df_types::{LocaleTag, Usage, UsageUnit};
-use serde_json::{Map, Value};
 
 use crate::http_contract::{encode_path_segment, lowercase_hex};
 use crate::native_http::{
@@ -70,20 +71,20 @@ const VOICE_LIST_JSON_LIMITS: TextSchemaLimits = TextSchemaLimits {
 const MAXIMUM_VOICE_TEXT_BYTES: usize = 65_536;
 
 /// Only raw signed little-endian 16-bit mono PCM at 16 kHz is admitted.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpeechInputFormat {
     PcmS16Le16Mono,
     Other,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpeechTranscriptProfile {
     FinalWords,
     Characters,
 }
 
 /// The PCM variant is explicitly unsupported by this encoded-only adapter.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpeechOutputFormat {
     Mp3At22050Hz32Kbps,
     PcmAt16000Hz,
@@ -107,7 +108,7 @@ pub type ElevenSpeechRequest =
 pub type ElevenSpeechBasis =
     RequestBasis<TtsSemantics<String, String, SpeechOutputFormat, Option<()>, Option<()>>>;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpeechAdapterCause {
     UnregisteredRoute,
     InvalidCredential,
@@ -247,7 +248,7 @@ fn error(cause: SpeechAdapterCause) -> SpeechAdapterError {
 /// One voice of the account's library as `GET /v1/voices` lists it: the id a speech request
 /// names, the voice's name, the supplier's descriptive labels (such as `gender`, `age`, `accent`,
 /// `descriptive` and `use_case`, each when the supplier gives it) and its description.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SupplierVoice {
     voice_id: String,
     name: String,
@@ -305,7 +306,7 @@ impl SupplierVoice {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TranscriptWordKind {
     Word,
     Spacing,

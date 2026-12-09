@@ -23,7 +23,7 @@ pub struct AuthoredObjectiveTransition<'a> {
 }
 
 /// Source qualification and current permissions remain separate from record presence.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ObjectivePolicyError {
     UnqualifiedSource,
     PolicyMismatch,
@@ -64,7 +64,7 @@ pub trait ObjectivePolicyOwner {
 }
 
 /// Explicit decision bounds; none has an unlimited default.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ObjectiveProposalLimits {
     pub maximum_changes: usize,
     pub maximum_records: usize,
@@ -84,7 +84,7 @@ pub struct ObjectiveProposalRequest<'a> {
 }
 
 /// Safe refusals contain no source text, private identities or cause payloads.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ObjectiveProposalError {
     Snapshot(CheckpointError),
     Policy(ObjectivePolicyError),

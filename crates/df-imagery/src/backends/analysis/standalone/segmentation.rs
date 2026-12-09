@@ -1,18 +1,24 @@
 //! One admitted SAM submit and a separately resumable GET-only queue exchange.
+use std::time::{Duration, Instant};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
+
+use df_providers::{
+    HttpMethod, HttpRequest, NativeHttp, NativeHttpCause, NativeHttpResponse, ProviderLimits,
+};
+
 use super::{chat::verify, pictures};
 use crate::backends::api::{check_credential, check_endpoint_url};
 use crate::{
     config::{AnalysisPreparationLimits, SegmentationProvider, SegmentationRoute},
     request::SourceRef,
     runtime::RuntimeError,
-    service::analysis_types::*,
+    service::analysis_types::{
+        AnalysisMask, AnalysisMaskRun, AnalysisMaskSet, AnalysisUnit, SegmentationPreparation,
+        SegmentationPrompt,
+    },
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD};
-use df_providers::{
-    HttpMethod, HttpRequest, NativeHttp, NativeHttpCause, NativeHttpResponse, ProviderLimits,
-};
-use serde_json::{Value, json};
-use std::time::{Duration, Instant};
 const MAXIMUM_CHECKPOINT_BYTES: usize = 24_576;
 const MAXIMUM_LOCATOR_BYTES: usize = 8192;
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
@@ -45,7 +51,7 @@ pub(crate) struct SegmentationInput<'a> {
     pub(crate) maximum_response_bytes: usize,
 }
 /// Validated supplier correlation bound to source, recipe and configured credential destination.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct SegmentationCheckpoint {
     base: String,
     model: String,

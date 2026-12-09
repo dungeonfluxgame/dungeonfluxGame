@@ -1,10 +1,11 @@
 //! What a handler works with: the request context, path parameters and body parsing, and the
 //! conversions between wire types and domain types.
 
-use df_campaign_wire as wire;
-use df_types::{AccountId, CampaignId, MemberId, OperationId, SessionId};
 use http::StatusCode;
 use serde::de::DeserializeOwned;
+
+use df_campaign_wire as wire;
+use df_types::{AccountId, CampaignId, MemberId, OperationId, SessionId};
 
 use super::{
     App,

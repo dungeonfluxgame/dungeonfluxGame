@@ -8,9 +8,12 @@
 //! `DUNGEONFLUX_MEDIA_PG_USER`, default postgres) and drops only that database at the end. Without
 //! the variable every test reports SKIPPED.
 
-use df_assets::catalog_contract as contract;
 use std::sync::Arc;
 
+use tokio::task::JoinHandle;
+use tokio_postgres::{Client, Config, NoTls};
+
+use df_assets::catalog_contract as contract;
 use df_assets::{
     Admission, AdmitOutcome, Advance, AssetKind, AssetState, AssetVariant, Audience, CatalogConfig,
     CatalogPorts, CatalogService, CatalogStore, ChunkedBytes, ClaimOutcome, DedupeScope,
@@ -20,8 +23,6 @@ use df_assets::{
     SequentialIds, StagingOutcome, StorageDomain, TombstoneReason, TombstoneResult,
 };
 use df_types::CampaignId;
-use tokio::task::JoinHandle;
-use tokio_postgres::{Client, Config, NoTls};
 
 use crate::media_catalog::PostgresMediaCatalog;
 use crate::media_catalog_sql as sql;
@@ -1223,10 +1224,15 @@ async fn foreign_privileges(client: &Client) -> Vec<String> {
         .query(
             "SELECT r.rolname, n.nspname || '.' || c.relname FROM pg_roles r \
              CROSS JOIN pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
-             WHERE n.nspname IN ('media', 'library', 'journal') AND c.relkind IN ('r', 'S', 'v', 'm', 'p') \
-             AND NOT r.rolsuper AND r.rolname NOT LIKE 'pg\\_%' AND r.rolname <> 'df_control' AND r.oid <> c.relowner \
-             AND CASE WHEN c.relkind = 'S' THEN has_sequence_privilege(r.oid, c.oid, 'USAGE,SELECT,UPDATE') \
-             ELSE has_table_privilege(r.oid, c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') END",
+             WHERE n.nspname IN ('media', 'library', 'journal') \
+             AND c.relkind IN ('r', 'S', 'v', 'm', 'p') \
+             AND NOT r.rolsuper AND r.rolname NOT LIKE 'pg\\_%' \
+             AND r.rolname <> 'df_control' AND r.oid <> c.relowner \
+             AND CASE WHEN c.relkind = 'S' \
+             THEN has_sequence_privilege(r.oid, c.oid, 'USAGE,SELECT,UPDATE') \
+             ELSE has_table_privilege(\
+                 r.oid, c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'\
+             ) END",
             &[],
         )
         .await
@@ -1239,7 +1245,8 @@ async fn foreign_privileges(client: &Client) -> Vec<String> {
     let schemas = client
         .query(
             "SELECT r.rolname, n.nspname FROM pg_roles r CROSS JOIN pg_namespace n \
-             WHERE n.nspname IN ('media', 'library', 'journal') AND NOT r.rolsuper AND r.rolname NOT LIKE 'pg\\_%' \
+             WHERE n.nspname IN ('media', 'library', 'journal') \
+             AND NOT r.rolsuper AND r.rolname NOT LIKE 'pg\\_%' \
              AND r.rolname <> 'df_control' AND r.oid <> n.nspowner \
              AND has_schema_privilege(r.oid, n.oid, 'USAGE,CREATE')",
             &[],
@@ -1257,7 +1264,8 @@ async fn foreign_privileges(client: &Client) -> Vec<String> {
         .query(
             "SELECT r.rolname, n.nspname || '.' || p.proname FROM pg_roles r \
              CROSS JOIN pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
-             WHERE n.nspname IN ('media', 'library', 'journal') AND NOT r.rolsuper AND r.rolname NOT LIKE 'pg\\_%' \
+             WHERE n.nspname IN ('media', 'library', 'journal') \
+             AND NOT r.rolsuper AND r.rolname NOT LIKE 'pg\\_%' \
              AND r.rolname <> 'df_control' AND r.oid <> p.proowner \
              AND has_function_privilege(r.oid, p.oid, 'EXECUTE')",
             &[],
@@ -1273,8 +1281,13 @@ async fn foreign_privileges(client: &Client) -> Vec<String> {
     }));
     let public = client
         .query(
-            "SELECT n.nspname || '.' || c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace, \
-             LATERAL aclexplode(c.relacl) a WHERE n.nspname IN ('media', 'library', 'journal') AND a.grantee = 0              UNION ALL SELECT 'schema ' || n.nspname FROM pg_namespace n, LATERAL aclexplode(n.nspacl) a              WHERE n.nspname IN ('media', 'library', 'journal') AND a.grantee = 0",
+            "SELECT n.nspname || '.' || c.relname FROM pg_class c \
+             JOIN pg_namespace n ON n.oid = c.relnamespace, \
+             LATERAL aclexplode(c.relacl) a \
+             WHERE n.nspname IN ('media', 'library', 'journal') AND a.grantee = 0 \
+             UNION ALL SELECT 'schema ' || n.nspname \
+             FROM pg_namespace n, LATERAL aclexplode(n.nspacl) a \
+             WHERE n.nspname IN ('media', 'library', 'journal') AND a.grantee = 0",
             &[],
         )
         .await
@@ -1297,7 +1310,9 @@ fn no_role_but_the_owner_and_the_control_plane_holds_any_privilege_on_the_media_
         assert_eq!(foreign_privileges(&client).await, Vec::<String>::new());
         let control_can: bool = client
             .query_one(
-                "SELECT has_table_privilege('df_control', 'media.asset', 'SELECT,INSERT,UPDATE,DELETE') \
+                "SELECT has_table_privilege(\
+                     'df_control', 'media.asset', 'SELECT,INSERT,UPDATE,DELETE'\
+                 ) \
                  AND has_schema_privilege('df_control', 'media', 'USAGE')",
                 &[],
             )
@@ -1318,7 +1333,9 @@ fn no_role_but_the_owner_and_the_control_plane_holds_any_privilege_on_the_media_
             .unwrap();
         let found = foreign_privileges(&client).await;
         client
-            .batch_execute(&format!("REVOKE ALL ON media.asset FROM {probe}; DROP ROLE {probe}"))
+            .batch_execute(&format!(
+                "REVOKE ALL ON media.asset FROM {probe}; DROP ROLE {probe}"
+            ))
             .await
             .unwrap();
         assert_eq!(found, vec![format!("{probe} on media.asset")]);
@@ -1326,7 +1343,10 @@ fn no_role_but_the_owner_and_the_control_plane_holds_any_privilege_on_the_media_
             .batch_execute("GRANT USAGE ON SCHEMA media TO PUBLIC")
             .await
             .unwrap();
-        assert!(!foreign_privileges(&client).await.is_empty(), "PUBLIC access must be seen");
+        assert!(
+            !foreign_privileges(&client).await.is_empty(),
+            "PUBLIC access must be seen"
+        );
         fixture.finish().await;
     });
 }

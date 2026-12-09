@@ -1,9 +1,11 @@
 //! Fixed legacy spatial preparation recipes, bounded by the frozen operator snapshot.
+use std::io::{Cursor, Write};
+
+use image::{RgbImage, RgbaImage};
+
 use super::candidate_label;
 use super::geometry::SegmentedPerson;
 use crate::{config::AnalysisPreparationLimits, runtime::RuntimeError};
-use image::{RgbImage, RgbaImage};
-use std::io::{Cursor, Write};
 /// Covers simultaneous full-source RGB, crop, f32 resize and destination pixel buffers.
 const MAXIMUM_WORKING_BYTES_PER_PIXEL: u64 = 24;
 

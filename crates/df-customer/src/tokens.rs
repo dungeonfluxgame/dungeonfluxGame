@@ -12,7 +12,7 @@ use df_types::{AccountId, OperationId, WebSessionId};
 type HmacSha256 = Hmac<Sha256>;
 
 /// The operating system's random source failed; nothing secret was issued.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RandomUnavailable;
 
 pub(crate) fn random_bytes<const N: usize>() -> Result<[u8; N], RandomUnavailable> {
@@ -88,7 +88,7 @@ fn parse_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
 }
 
 /// SHA-256 of a token: what stores keep and look up.
-#[derive(Clone, Copy, Eq, PartialEq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TokenDigest([u8; 32]);
 
 impl TokenDigest {

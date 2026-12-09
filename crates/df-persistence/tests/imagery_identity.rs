@@ -6,6 +6,8 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use tokio_postgres::{Client, Config, NoTls};
+
 use df_commerce::finance_ids::{
     AttemptId as FinanceAttemptId, CampaignKey, EffectId, OperationKey, PriceVersionId,
     ReservationId, SessionKey, TenantKey,
@@ -22,7 +24,6 @@ use df_persistence::imagery_identity::{
 };
 use df_persistence::{RunSessionAuthority, RunSessionError};
 use df_types::{CampaignId, RunId};
-use tokio_postgres::{Client, Config, NoTls};
 
 const NOW_MS: i64 = 1_700_000_000_000;
 
@@ -106,15 +107,23 @@ impl Scratch {
             .batch_execute(include_str!("../migrations/0001_game_decisions.sql"))
             .await
             .unwrap();
-        client.batch_execute("CREATE SCHEMA df_local_demo;
-            CREATE TABLE df_local_demo.grants (credential bytea PRIMARY KEY CHECK(octet_length(credential)=32),
-            tenant_id bytea NOT NULL, principal_id bytea NOT NULL, campaign_id bytea NOT NULL,
-            effective_role bytea NOT NULL, access_revision bytea NOT NULL, session_id bytea NOT NULL,
-            active boolean NOT NULL, expires_at timestamptz NOT NULL);
-            CREATE TABLE df_local_demo.room_grants (operation_id bytea PRIMARY KEY CHECK(octet_length(operation_id)=16),
-            canonical_fingerprint bytea NOT NULL CHECK(octet_length(canonical_fingerprint)=32),
-            principal_id bytea NOT NULL UNIQUE CHECK(octet_length(principal_id)=16),
-            credential bytea NOT NULL UNIQUE REFERENCES df_local_demo.grants);").await.unwrap();
+        client
+            .batch_execute(
+                "CREATE SCHEMA df_local_demo;
+            CREATE TABLE df_local_demo.grants (\
+                credential bytea PRIMARY KEY CHECK(octet_length(credential)=32),
+                tenant_id bytea NOT NULL, principal_id bytea NOT NULL, \
+                campaign_id bytea NOT NULL, effective_role bytea NOT NULL, \
+                access_revision bytea NOT NULL, session_id bytea NOT NULL,
+                active boolean NOT NULL, expires_at timestamptz NOT NULL);
+            CREATE TABLE df_local_demo.room_grants (\
+                operation_id bytea PRIMARY KEY CHECK(octet_length(operation_id)=16),
+                canonical_fingerprint bytea NOT NULL CHECK(octet_length(canonical_fingerprint)=32),
+                principal_id bytea NOT NULL UNIQUE CHECK(octet_length(principal_id)=16),
+                credential bytea NOT NULL UNIQUE REFERENCES df_local_demo.grants);",
+            )
+            .await
+            .unwrap();
         if !hosted {
             client
                 .batch_execute(IDENTITY_MIGRATION)
@@ -126,12 +135,20 @@ impl Scratch {
                 .expect("local authority evidence migration");
             return;
         }
-        client.batch_execute("CREATE SCHEMA accounts; SET search_path=accounts,public;
+        client
+            .batch_execute(
+                "CREATE SCHEMA accounts; SET search_path=accounts,public;
             DO $$ BEGIN
-            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='df_accounts') THEN CREATE ROLE df_accounts NOLOGIN; END IF;
-            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='df_imagery_admission') THEN CREATE ROLE df_imagery_admission NOLOGIN; END IF;
-            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='df_runtime_definer') THEN CREATE ROLE df_runtime_definer NOLOGIN; END IF;
-            END $$;").await.unwrap();
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='df_accounts') THEN \
+                CREATE ROLE df_accounts NOLOGIN; END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='df_imagery_admission') THEN \
+                CREATE ROLE df_imagery_admission NOLOGIN; END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='df_runtime_definer') THEN \
+                CREATE ROLE df_runtime_definer NOLOGIN; END IF;
+            END $$;",
+            )
+            .await
+            .unwrap();
         client
             .batch_execute(include_str!("../migrations/0005_accounts.sql"))
             .await
@@ -158,9 +175,16 @@ impl Scratch {
             )
             .await
             .unwrap();
-        client.batch_execute("GRANT USAGE ON SCHEMA df_game,df_runtime TO df_runtime_definer;
-            GRANT SELECT,UPDATE ON df_game.sessions,df_runtime.table_sessions TO df_runtime_definer;
-            CREATE POLICY identity_definer ON df_game.sessions TO df_runtime_definer USING(true) WITH CHECK(true);").await.unwrap();
+        client
+            .batch_execute(
+                "GRANT USAGE ON SCHEMA df_game,df_runtime TO df_runtime_definer;
+            GRANT SELECT,UPDATE ON df_game.sessions,df_runtime.table_sessions \
+                TO df_runtime_definer;
+            CREATE POLICY identity_definer ON df_game.sessions \
+                TO df_runtime_definer USING(true) WITH CHECK(true);",
+            )
+            .await
+            .unwrap();
         client
             .batch_execute(IDENTITY_MIGRATION)
             .await
@@ -291,30 +315,107 @@ async fn seed(scratch: &Scratch) {
     let client = scratch.connect().await;
     let run = run_binding();
     let seat = seat_binding(1);
-    client.execute("INSERT INTO accounts.account (account_id,email_normalized,email_display,status,
-        credential_generation,created_at_ms) VALUES ($1::bytea,'seat@example.invalid','seat@example.invalid','active',1,0)",
-        &[&seat.account.as_slice()]).await.unwrap();
-    client.execute("INSERT INTO accounts.web_session (session_id,token_digest,account_id,credential_generation,
-        created_at_ms,last_seen_at_ms,absolute_expires_at_ms,csrf_secret,device_label)
-        VALUES ($1::bytea,$2::bytea,$3::bytea,1,(extract(epoch from clock_timestamp())*1000)::bigint,(extract(epoch from clock_timestamp())*1000)::bigint,4102444800000,$2::bytea,'phone')",
-        &[&id(0x81).as_slice(), &[0x82u8; 32].as_slice(), &seat.account.as_slice()]).await.unwrap();
-    client.execute("INSERT INTO campaigns.campaign (campaign_id,tenant_id,owner_account_id,name,seat_count,status,feed_epoch,created_at_ms)
-        VALUES ($1::bytea,$2::bytea,$3::bytea,'Identity fixture',2,'active',$4::bytea,0)",
-        &[&run.campaign.as_slice(), &run.tenant.as_slice(), &seat.account.as_slice(), &id(0x83).as_slice()]).await.unwrap();
-    client.execute("INSERT INTO campaigns.campaign_member (member_id,campaign_id,account_id,role,holds_seat,status,joined_at_ms)
-        VALUES ($1::bytea,$2::bytea,$3::bytea,'host',true,'active',0)",
-        &[&seat.member.as_slice(), &seat.campaign.as_slice(), &seat.account.as_slice()]).await.unwrap();
-    client.execute("INSERT INTO df_runtime.table_sessions VALUES ($1::bytea,$2::bytea,$3::bytea,'active',clock_timestamp(),NULL)",
-        &[&run.tenant.as_slice(), &run.campaign.as_slice(), &run.hosted_session.as_slice()]).await.unwrap();
-    client.execute("INSERT INTO df_game.sessions VALUES ($1::bytea,$2::bytea,$3::bytea,1,0,$4::bytea,clock_timestamp()+interval '1 hour')",
-        &[&run.gameplay_tenant.as_slice(), &run.gameplay_session.as_slice(), &run.run.as_slice(), &run.fence.as_slice()]).await.unwrap();
+    client
+        .execute(
+            "INSERT INTO accounts.account \
+             (account_id,email_normalized,email_display,status,\
+              credential_generation,created_at_ms) \
+             VALUES ($1::bytea,'seat@example.invalid','seat@example.invalid','active',1,0)",
+            &[&seat.account.as_slice()],
+        )
+        .await
+        .unwrap();
+    client
+        .execute(
+            "INSERT INTO accounts.web_session \
+             (session_id,token_digest,account_id,credential_generation,\
+              created_at_ms,last_seen_at_ms,absolute_expires_at_ms,csrf_secret,device_label) \
+             VALUES ($1::bytea,$2::bytea,$3::bytea,1,\
+              (extract(epoch from clock_timestamp())*1000)::bigint,\
+              (extract(epoch from clock_timestamp())*1000)::bigint,\
+              4102444800000,$2::bytea,'phone')",
+            &[
+                &id(0x81).as_slice(),
+                &[0x82u8; 32].as_slice(),
+                &seat.account.as_slice(),
+            ],
+        )
+        .await
+        .unwrap();
+    client
+        .execute(
+            "INSERT INTO campaigns.campaign \
+             (campaign_id,tenant_id,owner_account_id,name,seat_count,status,\
+              feed_epoch,created_at_ms) \
+             VALUES ($1::bytea,$2::bytea,$3::bytea,'Identity fixture',2,'active',$4::bytea,0)",
+            &[
+                &run.campaign.as_slice(),
+                &run.tenant.as_slice(),
+                &seat.account.as_slice(),
+                &id(0x83).as_slice(),
+            ],
+        )
+        .await
+        .unwrap();
+    client
+        .execute(
+            "INSERT INTO campaigns.campaign_member \
+             (member_id,campaign_id,account_id,role,holds_seat,status,joined_at_ms) \
+             VALUES ($1::bytea,$2::bytea,$3::bytea,'host',true,'active',0)",
+            &[
+                &seat.member.as_slice(),
+                &seat.campaign.as_slice(),
+                &seat.account.as_slice(),
+            ],
+        )
+        .await
+        .unwrap();
+    client
+        .execute(
+            "INSERT INTO df_runtime.table_sessions \
+             VALUES ($1::bytea,$2::bytea,$3::bytea,'active',clock_timestamp(),NULL)",
+            &[
+                &run.tenant.as_slice(),
+                &run.campaign.as_slice(),
+                &run.hosted_session.as_slice(),
+            ],
+        )
+        .await
+        .unwrap();
+    client
+        .execute(
+            "INSERT INTO df_game.sessions VALUES \
+             ($1::bytea,$2::bytea,$3::bytea,1,0,$4::bytea,clock_timestamp()+interval '1 hour')",
+            &[
+                &run.gameplay_tenant.as_slice(),
+                &run.gameplay_session.as_slice(),
+                &run.run.as_slice(),
+                &run.fence.as_slice(),
+            ],
+        )
+        .await
+        .unwrap();
     grant(&client, seat.gameplay_member, [0x91u8; 32]).await;
 }
 
 async fn grant(client: &Client, member: [u8; 16], credential: [u8; 32]) {
-    client.execute("INSERT INTO df_local_demo.grants VALUES ($1::bytea,$2::bytea,$3::bytea,$4::bytea,$5::bytea,$6::bytea,$7::bytea,true,clock_timestamp()+interval '1 hour')",
-        &[&credential.as_slice(), &id(0x31).as_slice(), &member.as_slice(), &id(0x32).as_slice(),
-          &b"player".as_slice(), &id(1).as_slice(), &id(0x54).as_slice()]).await.unwrap();
+    client
+        .execute(
+            "INSERT INTO df_local_demo.grants VALUES \
+             ($1::bytea,$2::bytea,$3::bytea,$4::bytea,$5::bytea,$6::bytea,$7::bytea,\
+              true,clock_timestamp()+interval '1 hour')",
+            &[
+                &credential.as_slice(),
+                &id(0x31).as_slice(),
+                &member.as_slice(),
+                &id(0x32).as_slice(),
+                &b"player".as_slice(),
+                &id(1).as_slice(),
+                &id(0x54).as_slice(),
+            ],
+        )
+        .await
+        .unwrap();
 }
 
 async fn bound(scratch: &Scratch) {
@@ -832,8 +933,19 @@ fn local_run_grant() -> imagery_identity::LocalRunGrant {
 async fn seed_local_run(scratch: &Scratch) {
     let client = scratch.connect().await;
     let run = run_binding();
-    client.execute("INSERT INTO df_game.sessions VALUES ($1::bytea,$2::bytea,$3::bytea,1,0,$4::bytea,clock_timestamp()+interval '1 hour')",
-        &[&run.gameplay_tenant.as_slice(),&run.gameplay_session.as_slice(),&run.run.as_slice(),&run.fence.as_slice()]).await.unwrap();
+    client
+        .execute(
+            "INSERT INTO df_game.sessions VALUES \
+             ($1::bytea,$2::bytea,$3::bytea,1,0,$4::bytea,clock_timestamp()+interval '1 hour')",
+            &[
+                &run.gameplay_tenant.as_slice(),
+                &run.gameplay_session.as_slice(),
+                &run.run.as_slice(),
+                &run.fence.as_slice(),
+            ],
+        )
+        .await
+        .unwrap();
     grant(
         &client,
         df_persistence::local_demo_scope::PLAYER,
@@ -846,18 +958,42 @@ async fn seed_local_run(scratch: &Scratch) {
 #[test]
 fn local_run_uses_only_existing_local_authority_without_hosted_or_account_rows() {
     runtime().block_on(async {
-        let Some(scratch)=Scratch::open_local().await else {return;};
+        let Some(scratch) = Scratch::open_local().await else {
+            return;
+        };
         seed_local_run(&scratch).await;
-        let mut client=scratch.connect().await;
-        let tx=client.transaction().await.unwrap();
-        let authority=imagery_identity::resolve_local_run(&tx,&local_run_grant()).await.unwrap();
-        assert_eq!(authority.tenant,df_persistence::local_demo_scope::TENANT);
-        assert_eq!(authority.campaign,df_persistence::local_demo_scope::CAMPAIGN);
-        assert_eq!(authority.run,run_binding().run);
-        assert_eq!(imagery_identity::require_hosted_identity_schema(&tx).await,Err(IdentityError::Refused));
-        let absent=tx.query_one("SELECT to_regclass('accounts.account') IS NULL AND to_regclass('campaigns.campaign') IS NULL AND to_regclass('df_runtime.table_sessions') IS NULL",&[]).await.unwrap();
-        assert!(absent.get::<_,bool>(0));
-        assert_eq!(tx.query_one("SELECT COUNT(*) FROM imagery.image_host_run_binding",&[]).await.unwrap().get::<_,i64>(0),0);
+        let mut client = scratch.connect().await;
+        let tx = client.transaction().await.unwrap();
+        let authority = imagery_identity::resolve_local_run(&tx, &local_run_grant())
+            .await
+            .unwrap();
+        assert_eq!(authority.tenant, df_persistence::local_demo_scope::TENANT);
+        assert_eq!(
+            authority.campaign,
+            df_persistence::local_demo_scope::CAMPAIGN
+        );
+        assert_eq!(authority.run, run_binding().run);
+        assert_eq!(
+            imagery_identity::require_hosted_identity_schema(&tx).await,
+            Err(IdentityError::Refused)
+        );
+        let absent = tx
+            .query_one(
+                "SELECT to_regclass('accounts.account') IS NULL \
+                 AND to_regclass('campaigns.campaign') IS NULL \
+                 AND to_regclass('df_runtime.table_sessions') IS NULL",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(absent.get::<_, bool>(0));
+        assert_eq!(
+            tx.query_one("SELECT COUNT(*) FROM imagery.image_host_run_binding", &[])
+                .await
+                .unwrap()
+                .get::<_, i64>(0),
+            0
+        );
         tx.commit().await.unwrap();
         scratch.finish().await;
     });
@@ -866,21 +1002,42 @@ fn local_run_uses_only_existing_local_authority_without_hosted_or_account_rows()
 #[test]
 fn local_run_refuses_regular_guests_and_changed_run_session_fence_or_bootstrap_role() {
     runtime().block_on(async {
-        let Some(scratch)=Scratch::open_local().await else {return;};
+        let Some(scratch) = Scratch::open_local().await else {
+            return;
+        };
         seed_local_run(&scratch).await;
-        let mut client=scratch.connect().await;
+        let mut client = scratch.connect().await;
         for field in 0..4 {
-            let mut proof=local_run_grant();
-            match field {0=>proof.bootstrap_credential=[0x91;32],1=>proof.run=id(0x88),
-                2=>proof.session=id(0x89),_=>proof.fence=id(0x90)}
-            let tx=client.transaction().await.unwrap();
-            assert_eq!(imagery_identity::resolve_local_run(&tx,&proof).await,Err(IdentityError::Refused));
+            let mut proof = local_run_grant();
+            match field {
+                0 => proof.bootstrap_credential = [0x91; 32],
+                1 => proof.run = id(0x88),
+                2 => proof.session = id(0x89),
+                _ => proof.fence = id(0x90),
+            }
+            let tx = client.transaction().await.unwrap();
+            assert_eq!(
+                imagery_identity::resolve_local_run(&tx, &proof).await,
+                Err(IdentityError::Refused)
+            );
             tx.rollback().await.unwrap();
         }
-        client.execute("UPDATE df_local_demo.grants SET effective_role=$1::bytea WHERE principal_id=$2::bytea",
-            &[&b"display".as_slice(),&df_persistence::local_demo_scope::PLAYER.as_slice()]).await.unwrap();
-        let tx=client.transaction().await.unwrap();
-        assert_eq!(imagery_identity::resolve_local_run(&tx,&local_run_grant()).await,Err(IdentityError::Refused));
+        client
+            .execute(
+                "UPDATE df_local_demo.grants SET effective_role=$1::bytea \
+                 WHERE principal_id=$2::bytea",
+                &[
+                    &b"display".as_slice(),
+                    &df_persistence::local_demo_scope::PLAYER.as_slice(),
+                ],
+            )
+            .await
+            .unwrap();
+        let tx = client.transaction().await.unwrap();
+        assert_eq!(
+            imagery_identity::resolve_local_run(&tx, &local_run_grant()).await,
+            Err(IdentityError::Refused)
+        );
         tx.rollback().await.unwrap();
         scratch.finish().await;
     });
@@ -889,31 +1046,86 @@ fn local_run_refuses_regular_guests_and_changed_run_session_fence_or_bootstrap_r
 #[test]
 fn local_run_refuses_expired_owner_and_revoked_bootstrap_and_rebinds_only_current_owner() {
     runtime().block_on(async {
-        let Some(scratch)=Scratch::open_local().await else {return;};
+        let Some(scratch) = Scratch::open_local().await else {
+            return;
+        };
         seed_local_run(&scratch).await;
-        let mut client=scratch.connect().await;
-        client.execute("UPDATE df_game.sessions SET lease_until=clock_timestamp()-interval '1 second'",&[]).await.unwrap();
-        let tx=client.transaction().await.unwrap();
-        assert_eq!(imagery_identity::resolve_local_run(&tx,&local_run_grant()).await,Err(IdentityError::Refused));
+        let mut client = scratch.connect().await;
+        client
+            .execute(
+                "UPDATE df_game.sessions SET lease_until=clock_timestamp()-interval '1 second'",
+                &[],
+            )
+            .await
+            .unwrap();
+        let tx = client.transaction().await.unwrap();
+        assert_eq!(
+            imagery_identity::resolve_local_run(&tx, &local_run_grant()).await,
+            Err(IdentityError::Refused)
+        );
         tx.rollback().await.unwrap();
-        client.execute("UPDATE df_game.sessions SET lease_until=clock_timestamp()+interval '1 hour',owner_fence=$1::bytea",&[&id(0xa1).as_slice()]).await.unwrap();
-        let mut current=local_run_grant();current.fence=id(0xa1);
-        let tx=client.transaction().await.unwrap();
-        assert_eq!(imagery_identity::resolve_local_run(&tx,&local_run_grant()).await,Err(IdentityError::Refused));
-        assert!(imagery_identity::resolve_local_run(&tx,&current).await.is_ok());
+        client
+            .execute(
+                "UPDATE df_game.sessions \
+                 SET lease_until=clock_timestamp()+interval '1 hour',owner_fence=$1::bytea",
+                &[&id(0xa1).as_slice()],
+            )
+            .await
+            .unwrap();
+        let mut current = local_run_grant();
+        current.fence = id(0xa1);
+        let tx = client.transaction().await.unwrap();
+        assert_eq!(
+            imagery_identity::resolve_local_run(&tx, &local_run_grant()).await,
+            Err(IdentityError::Refused)
+        );
+        assert!(
+            imagery_identity::resolve_local_run(&tx, &current)
+                .await
+                .is_ok()
+        );
         tx.commit().await.unwrap();
-        client.execute("UPDATE df_local_demo.grants SET active=false WHERE credential=$1::bytea",&[&[0x94u8;32].as_slice()]).await.unwrap();
-        let tx=client.transaction().await.unwrap();
-        assert_eq!(imagery_identity::resolve_local_run(&tx,&current).await,Err(IdentityError::Refused));
+        client
+            .execute(
+                "UPDATE df_local_demo.grants SET active=false WHERE credential=$1::bytea",
+                &[&[0x94u8; 32].as_slice()],
+            )
+            .await
+            .unwrap();
+        let tx = client.transaction().await.unwrap();
+        assert_eq!(
+            imagery_identity::resolve_local_run(&tx, &current).await,
+            Err(IdentityError::Refused)
+        );
         tx.rollback().await.unwrap();
-        grant(&client,df_persistence::local_demo_scope::PLAYER,[0x95;32]).await;
-        let mut rotated=current.clone();rotated.bootstrap_credential=[0x95;32];
-        let tx=client.transaction().await.unwrap();
-        assert!(imagery_identity::resolve_local_run(&tx,&rotated).await.is_ok());
+        grant(
+            &client,
+            df_persistence::local_demo_scope::PLAYER,
+            [0x95; 32],
+        )
+        .await;
+        let mut rotated = current.clone();
+        rotated.bootstrap_credential = [0x95; 32];
+        let tx = client.transaction().await.unwrap();
+        assert!(
+            imagery_identity::resolve_local_run(&tx, &rotated)
+                .await
+                .is_ok()
+        );
         tx.commit().await.unwrap();
-        client.execute("UPDATE df_local_demo.grants SET expires_at=clock_timestamp()-interval '1 second' WHERE credential=$1::bytea",&[&[0x95u8;32].as_slice()]).await.unwrap();
-        let tx=client.transaction().await.unwrap();
-        assert_eq!(imagery_identity::resolve_local_run(&tx,&rotated).await,Err(IdentityError::Refused));
+        client
+            .execute(
+                "UPDATE df_local_demo.grants \
+                 SET expires_at=clock_timestamp()-interval '1 second' WHERE credential=$1::bytea",
+                &[&[0x95u8; 32].as_slice()],
+            )
+            .await
+            .unwrap();
+        let tx = client.transaction().await.unwrap();
+        assert_eq!(
+            imagery_identity::resolve_local_run(&tx, &rotated).await,
+            Err(IdentityError::Refused)
+        );
         tx.rollback().await.unwrap();
         scratch.finish().await;
     });
@@ -951,14 +1163,29 @@ fn local_run_holds_owner_and_bootstrap_rows_until_operation_commit() {
 #[test]
 fn hosted_mode_requires_installed_identity_definer_and_admission_privileges() {
     runtime().block_on(async {
-        let Some(scratch)=Scratch::open().await else {return;};
-        let mut client=scratch.connect().await;
-        let tx=client.transaction().await.unwrap();
-        assert_eq!(imagery_identity::require_hosted_identity_schema(&tx).await,Ok(()));
+        let Some(scratch) = Scratch::open().await else {
+            return;
+        };
+        let mut client = scratch.connect().await;
+        let tx = client.transaction().await.unwrap();
+        assert_eq!(
+            imagery_identity::require_hosted_identity_schema(&tx).await,
+            Ok(())
+        );
         tx.commit().await.unwrap();
-        client.batch_execute("REVOKE EXECUTE ON FUNCTION imagery.current_run(bytea,bytea,bytea,bytea,bytea,bytea,bytea) FROM df_imagery_admission").await.unwrap();
-        let tx=client.transaction().await.unwrap();
-        assert_eq!(imagery_identity::require_hosted_identity_schema(&tx).await,Err(IdentityError::Refused));
+        client
+            .batch_execute(
+                "REVOKE EXECUTE ON FUNCTION \
+                 imagery.current_run(bytea,bytea,bytea,bytea,bytea,bytea,bytea) \
+                 FROM df_imagery_admission",
+            )
+            .await
+            .unwrap();
+        let tx = client.transaction().await.unwrap();
+        assert_eq!(
+            imagery_identity::require_hosted_identity_schema(&tx).await,
+            Err(IdentityError::Refused)
+        );
         tx.rollback().await.unwrap();
         scratch.finish().await;
     });

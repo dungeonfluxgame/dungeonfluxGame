@@ -11,17 +11,16 @@
 //! below, which every change of an inventory takes, is what keeps that from happening between two
 //! changes of this host.
 
-use crate::blocking::WriteLock;
-use crate::engine::fence::FenceClaim;
-use crate::state::AppState;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::world::book::{WorldBook, WorldCommitError};
-use crate::world::document::{OperationKey, Replay, WorldDelta};
-
 use super::request::{InventoryError, OwnerSummary};
 use super::{Inventory, check_owner};
+use crate::blocking::WriteLock;
+use crate::engine::fence::FenceClaim;
+use crate::state::AppState;
+use crate::world::book::{WorldBook, WorldCommitError};
+use crate::world::document::{OperationKey, Replay, WorldDelta};
 
 /// Held around every transaction, so two changes never plan from the same snapshot.
 static INVENTORY_WRITES: WriteLock = WriteLock::new();

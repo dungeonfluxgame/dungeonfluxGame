@@ -24,15 +24,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use df_rules::roll::RollRequest;
-
-use crate::adapters::dev_check::RulesCheckRequest;
-use crate::adapters::dev_check::{
-    RULES_CHECK_USAGE, RULES_ROLL_USAGE, parse as parse_rules_check,
-    parse_roll as parse_rules_roll, run as run_rules_check, run_roll as run_rules_roll,
-};
-use crate::command::CommandError;
-use crate::dev::DevError;
-use crate::dev_client;
+use df_table::identity::SeatId;
+use df_table::inspect::InspectAudience;
 
 use self::observe::{
     CONFIG_USAGE, HISTORY_USAGE, REPLAY_USAGE, TRACE_USAGE, parse_config, parse_history,
@@ -42,9 +35,6 @@ use self::play::{
     LOBBY_USAGE, PLAY_USAGE, PlayCommand, SCENE_START_USAGE, WIRE_USAGE, parse as parse_play,
     run as run_play,
 };
-use df_table::identity::SeatId;
-use df_table::inspect::InspectAudience;
-
 use super::format::{
     format_broker_ledger, format_broker_queues, format_chaos, format_chaos_standing, format_clock,
     format_description, format_dice, format_force, format_health, format_inspect, format_queue,
@@ -58,6 +48,13 @@ use super::request::{
     ProposalSource, QueueControl, ReplayRequest, TraceOperation, inspect_audience_word,
 };
 use super::routes::{AUDIENCE_PARAMETER, MACHINE_PARAMETER, SEAT_PARAMETER, path};
+use crate::adapters::dev_check::{
+    RULES_CHECK_USAGE, RULES_ROLL_USAGE, RulesCheckRequest, parse as parse_rules_check,
+    parse_roll as parse_rules_roll, run as run_rules_check, run_roll as run_rules_roll,
+};
+use crate::command::CommandError;
+use crate::dev::DevError;
+use crate::dev_client;
 
 pub const INPUT_USAGE: &str = "input <seat> <text> | input <seat> --tap <action> | --say <text> \
     | --private <seat> <text> | --pause | input engine --timer <name> \

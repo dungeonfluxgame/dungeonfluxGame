@@ -677,8 +677,9 @@ fn test_of(
 
 #[test]
 fn a_scripted_check_the_judge_finds_no_stakes_for_is_called_by_the_dungeon_master() {
-    use super::request::{CheckKind, CheckReason, DcBand, ModeGround};
     use df_rules::roll::{Ability, RollMode, Skill};
+
+    use super::request::{CheckKind, CheckReason, DcBand, ModeGround};
     let request = authored(
         test_of(CheckKind::AbilityCheck, Some(Skill::Persuasion)),
         Some(DcBand::Easy),
@@ -698,8 +699,9 @@ fn a_scripted_check_the_judge_finds_no_stakes_for_is_called_by_the_dungeon_maste
 
 #[test]
 fn the_dungeon_masters_stealth_call_keeps_the_armours_disadvantage() {
-    use super::request::{CheckKind, DcBand, ModeGround};
     use df_rules::roll::{RollMode, Skill};
+
+    use super::request::{CheckKind, DcBand, ModeGround};
     // The fixture's warrior wears chain mail, which hinders Stealth (SRD 5.2.1 p. 92).
     let request = authored(
         test_of(CheckKind::AbilityCheck, Some(Skill::Stealth)),
@@ -716,8 +718,9 @@ fn the_dungeon_masters_stealth_call_keeps_the_armours_disadvantage() {
 
 #[test]
 fn the_dungeon_master_calls_nothing_unauthored_or_already_called() {
-    use super::request::{CheckKind, DcBand};
     use df_rules::roll::Skill;
+
+    use super::request::{CheckKind, DcBand};
     let persuasion = test_of(CheckKind::AbilityCheck, Some(Skill::Persuasion));
     // No difficulty set: the judge's word stands.
     assert!(super::flow::dm_called(&no_roll(), &authored(persuasion.clone(), None)).is_none());
@@ -736,8 +739,9 @@ fn the_dungeon_master_calls_nothing_unauthored_or_already_called() {
 
 #[test]
 fn the_dungeon_master_calls_the_lock_with_the_tool_the_scenario_names() {
-    use super::request::{CheckKind, CheckTest, DcBand, ModeGround};
     use df_rules::roll::{Ability, RollMode, Skill};
+
+    use super::request::{CheckKind, CheckTest, DcBand, ModeGround};
     let lock = CheckTest {
         kind: CheckKind::ToolCheck,
         ability: Some(Ability::Dexterity),

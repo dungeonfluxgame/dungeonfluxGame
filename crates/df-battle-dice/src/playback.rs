@@ -1,9 +1,10 @@
 //! Playing a die's track back: its pose at any moment, blended between the sent frames.
+
 use crate::wire::{DieTrackView, QUATERNION_SCALE, TRACK_FRAME_MS};
 
 /// Where a die is and how it is turned, in the tray's metres (y up from the felt) and a unit
 /// quaternion `[x, y, z, w]`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pose {
     pub position_m: [f32; 3],
     pub rotation: [f32; 4],

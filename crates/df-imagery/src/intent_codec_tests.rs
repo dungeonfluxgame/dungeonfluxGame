@@ -4,6 +4,8 @@
 
 use sha2::{Digest, Sha256};
 
+use df_types::{AccountId, CampaignId, MemberId, OperationId, RunId};
+
 use crate::config::{
     AccountHandle, AccountingMode, ApiEndpoint, BackendId, CliProfileRevision, CodexExecutable,
     GlobalMode, ImageConfig, JobWorkDir, ModelName, NamedOutputProfile, OutputProfileName,
@@ -25,7 +27,6 @@ use crate::transform::{
     ResizeSpec, RotateSpec, SharpenSpec, TransformError, TransformSource, TransformSpec,
 };
 use crate::{AssetId, Audience, MemberSet};
-use df_types::{AccountId, CampaignId, MemberId, OperationId, RunId};
 
 const MAX_BYTES: usize = 1_048_576;
 

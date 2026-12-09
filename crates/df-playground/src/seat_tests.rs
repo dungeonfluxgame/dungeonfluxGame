@@ -371,6 +371,7 @@ mod screens {
                 player("Vix", false, false, false),
             ],
             ask: None,
+            active_hero: None,
             story: None,
             day_end: None,
             start_problem: None,
@@ -387,6 +388,8 @@ mod screens {
             host_step: Default::default(),
             story_offers: None,
             story_state: Default::default(),
+            story_draft: None,
+            saved_adventures: Vec::new(),
         }
     }
 
@@ -648,6 +651,7 @@ mod play {
             can_start: true,
             players: Vec::new(),
             ask,
+            active_hero: None,
             story: Some(Box::new(SeatStory {
                 hero: "Danny".to_owned(),
                 place: Some("The Mill Ford".to_owned()),
@@ -687,6 +691,8 @@ mod play {
             host_step: Default::default(),
             story_offers: None,
             story_state: Default::default(),
+            story_draft: None,
+            saved_adventures: Vec::new(),
         }
     }
 
@@ -705,14 +711,26 @@ mod play {
     }
 
     #[test]
-    fn while_nothing_is_asked_the_composer_waits_and_the_act_page_is_empty() {
+    fn while_nothing_is_asked_the_composer_waits_and_names_the_active_player_or_scene() {
         let play = play_of(&view(None)).expect("in play");
         assert_eq!(
             crate::copy::status_copy(&play.phone.status).as_deref(),
-            Some("Waiting for your move to play out"),
-            "the player's own hero acting is said from the player's side"
+            Some("Waiting for the scene to play out"),
         );
-        assert_eq!(play.act.prompt, None);
+        assert_eq!(
+            play.act.prompt.as_deref(),
+            Some("Playing out on the shared screen")
+        );
+
+        let mut other_turn = view(None);
+        other_turn.active_hero = Some("Vex".to_owned());
+        let waiting = play_of(&other_turn).expect("in play");
+        assert_eq!(
+            crate::copy::status_copy(&waiting.phone.status).as_deref(),
+            Some("Waiting for Vex to take their turn"),
+        );
+        assert_eq!(waiting.act.prompt.as_deref(), Some("Vex's turn"));
+        assert!(waiting.act.note.is_some());
     }
 
     #[test]
@@ -925,6 +943,7 @@ mod hero_header {
                 }),
             }],
             ask: None,
+            active_hero: None,
             story: None,
             day_end: None,
             start_problem: None,
@@ -941,6 +960,8 @@ mod hero_header {
             host_step: Default::default(),
             story_offers: None,
             story_state: Default::default(),
+            story_draft: None,
+            saved_adventures: Vec::new(),
         }
     }
 

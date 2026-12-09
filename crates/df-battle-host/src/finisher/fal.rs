@@ -9,6 +9,9 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use base64::Engine;
+use sha2::{Digest, Sha256};
+use tokio::time::Instant;
+
 use df_model::checkpoint::{AssetKind, AssetReference, Basis, ContentDigest, ExecutionMode, JobId};
 use df_provider_api::{
     RequestBasis, RequestBinding, RequestIdentity, RequestLimits, RequestModality,
@@ -22,8 +25,6 @@ use df_providers::{
 use df_types::{
     OperationId, RecoveryEpoch, RevisionLabel, RunId, SessionId, SessionRevision, Usage, UsageUnit,
 };
-use sha2::{Digest, Sha256};
-use tokio::time::Instant;
 
 use super::settings::FinisherProvider;
 use super::video::{
@@ -80,7 +81,7 @@ impl fmt::Debug for FalSeedanceVideo {
 }
 
 /// Why the live video could not be set up.
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FalSetupError {
     /// The endpoint is not one the adapter can request and check.
     InvalidModel,

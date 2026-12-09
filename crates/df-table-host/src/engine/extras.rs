@@ -10,12 +10,11 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use super::replay::{PendingReplay, Replayer};
+use super::setup::EngineStartError;
 use crate::event_log::EventLog;
 use crate::observe::{EVENT_SPOOL_VARIABLE, FileSpool, HostEventSink, SPOOL_FILE_NAME, WallClock};
 use crate::world::book::WorldBook;
-
-use super::replay::{PendingReplay, Replayer};
-use super::setup::EngineStartError;
 
 /// The sink and the replayer an owner is started with.
 pub struct Extras {

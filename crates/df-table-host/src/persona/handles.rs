@@ -6,8 +6,9 @@
 //! back to the id in code. Run 59: Haldor, who knew no one, said "Mara" from the ids and the
 //! scene's words alone. Names are learned, never given (owner rule; `known_names` in the state).
 
-use df_content::persona::{Appraisal, PersonaBrief, PersonaState, PublicPersona};
 use serde_json::Value;
+
+use df_content::persona::{Appraisal, PersonaBrief, PersonaState, PublicPersona};
 
 /// The prefix of a handle; a handle is `person-<n>`.
 const HANDLE_PREFIX: &str = "person-";

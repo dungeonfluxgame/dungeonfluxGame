@@ -6,12 +6,13 @@
 //! exactly this, so a playtest can measure when the camera moved and why.
 
 use axum::http::HeaderMap;
+use serde::{Deserialize, Serialize};
+
 use df_playground::controls::ControlsChange;
 use df_playground::fixture::{PlateKind, Slide};
 use df_playground::path::CLIENT_HEADER;
 use df_playground::scene::{ImageSlot, SceneChange, SceneOverlay, Target};
 use df_table::event::RejectionCause;
-use serde::{Deserialize, Serialize};
 
 use super::check_client_name;
 
@@ -47,7 +48,7 @@ const PAGE_CLIENT_PREFIX: &str = "page-";
 
 /// Who asked for a change: `source=page client=page-..`, `source=cli client=-`, or `-` for both
 /// when the header is missing or is not a name the host accepts (it is never written as given).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct ChangeOrigin {
     source: Option<ChangeSource>,
     client: Option<String>,
@@ -354,6 +355,11 @@ fn scene_fields(
             ],
         ),
         SceneChange::ClearRoll {} => ("roll_clear", Vec::new()),
+        SceneChange::RollWait { wait } => (
+            "roll_wait",
+            vec![("id", value(&wait.roll_id)), ("hero", value(&wait.hero))],
+        ),
+        SceneChange::ClearRollWait {} => ("roll_wait_clear", Vec::new()),
         SceneChange::ShowClue { clue } => ("clue_shown", vec![("clue", value(clue))]),
         SceneChange::ClearShownClue {} => ("clue_shown_clear", Vec::new()),
         SceneChange::TitleCard { card } => (

@@ -1,6 +1,8 @@
 //! Bounded token and account windows. In-flight permits live through the response projection.
 use std::{collections::BTreeMap, sync::Arc};
+
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
 const MAXIMUM_WINDOWS: usize = 4096;
 
 #[derive(Clone, Copy)]
@@ -9,7 +11,7 @@ pub struct RatePolicy {
     account_per_minute: u32,
     concurrency: usize,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InvalidRatePolicy;
 impl RatePolicy {
     pub fn new(

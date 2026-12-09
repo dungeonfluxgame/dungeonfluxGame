@@ -12,6 +12,9 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use serde_json::{Value, json};
+use tokio_postgres::{Client, Config, NoTls};
+
 use df_ai::{
     text::{
         TextOutcome, TextProfile, TextPurpose, TextReceipt, TextRequest, TextRequestError,
@@ -25,8 +28,6 @@ use df_ai::{
     text_fixture::{FixedAuthority, ScriptedBackend},
 };
 use df_persistence::text_attempts::PostgresTextAttempts;
-use serde_json::{Value, json};
-use tokio_postgres::{Client, Config, NoTls};
 
 type Service = DurableTextService<ScriptedBackend, PostgresTextAttempts, FixedAuthority>;
 

@@ -6,12 +6,6 @@ use std::{
     task::{Context, Poll},
 };
 
-use df_protocol::transport_fixture::{
-    Sample,
-    sample::Behavior,
-    transport_fixture_client::TransportFixtureClient,
-    transport_fixture_server::{TransportFixture, TransportFixtureServer},
-};
 use futures::{Stream, stream};
 use prost::Message;
 use prost_types::FileDescriptorSet;
@@ -19,6 +13,13 @@ use tonic::{
     Code, Request, Response, Status, Streaming,
     codegen::{Service, http},
     metadata::MetadataMap,
+};
+
+use df_protocol::transport_fixture::{
+    Sample,
+    sample::Behavior,
+    transport_fixture_client::TransportFixtureClient,
+    transport_fixture_server::{TransportFixture, TransportFixtureServer},
 };
 
 // This finite test consumer checks generated bindings, not a production game service.

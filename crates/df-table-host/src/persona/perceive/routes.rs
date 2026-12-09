@@ -22,12 +22,13 @@ use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, State};
 use axum::response::Response;
 use axum::routing::{get, post};
-use df_ai::text::TextImage;
-use df_content::persona::{Appraisal, EmotionDelta, PersonaId};
 use futures_util::future::join_all;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
+
+use df_ai::text::TextImage;
+use df_content::persona::{Appraisal, EmotionDelta, PersonaId};
 
 use super::super::generate::{load_persona, personas_named, text_request};
 use super::super::judge_route::{ask_request, judge_route};

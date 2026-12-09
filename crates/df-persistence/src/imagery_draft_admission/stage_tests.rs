@@ -1,9 +1,3 @@
-use super::super::{
-    CanonicalStagePort, CanonicalStageSend, CanonicalStageSettlement, StageAllocation,
-    StageAuthority, StageConfig, StagePayer,
-};
-use super::*;
-use crate::imagery_execution as execution;
 use df_commerce::draft_image::{JobConsent, JobScope, PaidStageKind, StageCall, StageRoute};
 use df_finance::draft_image::{
     StageQuoteCommand, StageSendPort, StageSettlementCommand, StageUsageEvidence, StoredStageQuote,
@@ -15,6 +9,13 @@ use df_imagery::runtime::{
     ImageUsageJournal, PublicationDecisionEvidence, QualifiedDecision, RuntimeUsage,
     qualify_economic_decision,
 };
+
+use super::super::{
+    CanonicalStagePort, CanonicalStageSend, CanonicalStageSettlement, StageAllocation,
+    StageAuthority, StageConfig, StagePayer,
+};
+use super::*;
+use crate::imagery_execution as execution;
 #[path = "../../tests/imagery_publication/intent_fixture.rs"]
 mod intent_fixture;
 #[path = "stage_tests/native_source.rs"]
@@ -1019,11 +1020,19 @@ fn generation_inspection_and_correction_share_one_actual_catalog_allocation() {
             )
             .await;
         pipeline.admit(&correction).await;
-        let row=pipeline.world.admin.query_one("SELECT (SELECT count(*) FROM media.asset), \
+        let row = pipeline
+            .world
+            .admin
+            .query_one(
+                "SELECT (SELECT count(*) FROM media.asset), \
         (SELECT count(*) FROM imagery.image_publication_allocation), \
         (SELECT count(*) FROM media.quota_reservation), \
-        (SELECT count(*) FROM imagery.image_finance_admission_binding WHERE asset_id IS NOT NULL AND stage_id=$1 AND execution_stage_id<>$1)",
-        &[&generation.claim.scope.stage.as_bytes().as_slice()]).await.unwrap();
+        (SELECT count(*) FROM imagery.image_finance_admission_binding \
+        WHERE asset_id IS NOT NULL AND stage_id=$1 AND execution_stage_id<>$1)",
+                &[&generation.claim.scope.stage.as_bytes().as_slice()],
+            )
+            .await
+            .unwrap();
         assert_eq!(
             (
                 row.get::<_, i64>(0),
@@ -1195,7 +1204,16 @@ fn successful_decision_with_unknown_billing_retains_all_financial_liability() {
             90
         );
         assert_eq!(pipeline.world.line_sum(9100).await, 60);
-        let row=pipeline.world.admin.query_one("SELECT dispatch_state,settlement FROM imagery.image_dispatch_attempt WHERE dispatch_id=$1",&[&stage.quote.call().dispatch.as_slice()]).await.unwrap();
+        let row = pipeline
+            .world
+            .admin
+            .query_one(
+                "SELECT dispatch_state,settlement FROM imagery.image_dispatch_attempt \
+                WHERE dispatch_id=$1",
+                &[&stage.quote.call().dispatch.as_slice()],
+            )
+            .await
+            .unwrap();
         assert_eq!(
             (row.get::<_, String>(0), row.get::<_, String>(1)),
             ("succeeded".into(), "unknown_outstanding".into())
@@ -1206,24 +1224,50 @@ fn successful_decision_with_unknown_billing_retains_all_financial_liability() {
 }
 
 fn decision_raw(kind: StageKind) -> Vec<u8> {
-    let body=match kind {
-        StageKind::Classification=>serde_json::json!({"answers":{"q1":{"type":"choice","choice":"o1"}}}),
-        StageKind::Inspection=>{
-            let answer=serde_json::json!({"frame":"single_photograph","medium":"photograph","text":"none","dress":"no_people","setting":"period","people_present":"none"});
+    let body = match kind {
+        StageKind::Classification => serde_json::json!({
+            "answers": { "q1": { "type": "choice", "choice": "o1" } }
+        }),
+        StageKind::Inspection => {
+            let answer = serde_json::json!({
+                "frame": "single_photograph",
+                "medium": "photograph",
+                "text": "none",
+                "dress": "no_people",
+                "setting": "period",
+                "people_present": "none"
+            });
             serde_json::json!({"choices":[{"message":{"content":answer.to_string()}}]})
         }
-        _=>panic!("not a decision stage"),
-    }.to_string().into_bytes();
+        _ => panic!("not a decision stage"),
+    }
+    .to_string()
+    .into_bytes();
     serde_json::json!({"schema_revision":1,"status":200,"body":body})
         .to_string()
         .into_bytes()
 }
 fn decision_payload(kind: StageKind) -> Vec<u8> {
     match kind {
-        StageKind::Classification=>serde_json::json!({"schema_revision":1,"contract_revision":1,"category":"general","route":"general"}),
-        StageKind::Inspection=>serde_json::json!({"schema_revision":1,"contract_revision":1,"verdict":"pass","failure":null,"unjudged_reason":null,"visible_features":[],"source_binding":null}),
-        _=>panic!("not a decision stage"),
-    }.to_string().into_bytes()
+        StageKind::Classification => serde_json::json!({
+            "schema_revision": 1,
+            "contract_revision": 1,
+            "category": "general",
+            "route": "general"
+        }),
+        StageKind::Inspection => serde_json::json!({
+            "schema_revision": 1,
+            "contract_revision": 1,
+            "verdict": "pass",
+            "failure": null,
+            "unjudged_reason": null,
+            "visible_features": [],
+            "source_binding": null
+        }),
+        _ => panic!("not a decision stage"),
+    }
+    .to_string()
+    .into_bytes()
 }
 
 #[test]

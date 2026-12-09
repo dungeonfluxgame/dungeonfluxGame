@@ -26,13 +26,17 @@ header { padding: 12px 20px; border-bottom: 1px solid #2a3140; }
 h1 { margin: 0; font-size: 18px; }
 h2 { margin: 18px 0 6px; font-size: 14px; color: #9fb0c8; }
 header p { margin: 2px 0 0; color: #9fb0c8; }
-main { display: grid; grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr); gap: 20px; padding: 16px 20px; }
+main { display: grid; grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr); \
+       gap: 20px; padding: 16px 20px; }
 @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
-svg { width: 100%; height: auto; background: #181e29; border: 1px solid #2a3140; border-radius: 6px; }
+svg { width: 100%; height: auto; background: #181e29; border: 1px solid #2a3140; \
+      border-radius: 6px; }
 table { border-collapse: collapse; width: 100%; }
-th, td { text-align: left; padding: 3px 8px 3px 0; border-bottom: 1px solid #232a38; vertical-align: top; }
+th, td { text-align: left; padding: 3px 8px 3px 0; border-bottom: 1px solid #232a38; \
+         vertical-align: top; }
 code, pre { font: 12px/1.4 ui-monospace, Consolas, monospace; }
-pre { margin: 0; padding: 10px; background: #0d1117; border-radius: 6px; max-height: 260px; overflow: auto; }
+pre { margin: 0; padding: 10px; background: #0d1117; border-radius: 6px; max-height: 260px; \
+      overflow: auto; }
 .problem { color: #ff8585; }
 .empty { color: #9fb0c8; }
 section.log { padding: 0 20px 20px; }
@@ -73,14 +77,16 @@ fn grid() -> String {
     let mut at = GRID_STEP_UNITS;
     while at < CANVAS_WIDTH_UNITS {
         lines.push_str(&format!(
-            r##"<line x1="{at}" y1="0" x2="{at}" y2="{CANVAS_HEIGHT_UNITS}" stroke="#222a38" stroke-width="0.15"/>"##
+            "<line x1=\"{at}\" y1=\"0\" x2=\"{at}\" y2=\"{CANVAS_HEIGHT_UNITS}\" \
+             stroke=\"#222a38\" stroke-width=\"0.15\"/>",
         ));
         at += GRID_STEP_UNITS;
     }
     at = GRID_STEP_UNITS;
     while at < CANVAS_HEIGHT_UNITS {
         lines.push_str(&format!(
-            r##"<line x1="0" y1="{at}" x2="{CANVAS_WIDTH_UNITS}" y2="{at}" stroke="#222a38" stroke-width="0.15"/>"##
+            "<line x1=\"0\" y1=\"{at}\" x2=\"{CANVAS_WIDTH_UNITS}\" y2=\"{at}\" \
+             stroke=\"#222a38\" stroke-width=\"0.15\"/>",
         ));
         at += GRID_STEP_UNITS;
     }
@@ -104,7 +110,8 @@ fn element_svg(element: &ElementView) -> String {
             escape(fill)
         ),
         ElementShape::Rect => format!(
-            r#"<rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" rx="0.6" fill="{}" {stroke}/>"#,
+            "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" \
+             rx=\"0.6\" fill=\"{}\" {stroke}/>",
             element.x - element.width_units / 2.0,
             element.y - element.height_units / 2.0,
             element.width_units,
@@ -116,7 +123,8 @@ fn element_svg(element: &ElementView) -> String {
     let label_y = (element.y + element.height_units.max(element.width_units) / 2.0 + 2.4)
         .min(CANVAS_HEIGHT_UNITS - 0.5);
     format!(
-        r##"<g><title>{tooltip}</title>{shape}<text x="{:.2}" y="{label_y:.2}" font-size="1.9" text-anchor="middle" fill="#dfe6f0">{}</text></g>"##,
+        "<g><title>{tooltip}</title>{shape}<text x=\"{:.2}\" y=\"{label_y:.2}\" \
+         font-size=\"1.9\" text-anchor=\"middle\" fill=\"#dfe6f0\">{}</text></g>",
         element.x,
         escape(&shorten_label(&element.label))
     )
@@ -124,7 +132,9 @@ fn element_svg(element: &ElementView) -> String {
 
 fn canvas_svg(view: &CanvasView) -> String {
     let mut svg = format!(
-        r#"<svg viewBox="0 0 {CANVAS_WIDTH_UNITS} {CANVAS_HEIGHT_UNITS}" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="The canvas with {} elements">"#,
+        "<svg viewBox=\"0 0 {CANVAS_WIDTH_UNITS} {CANVAS_HEIGHT_UNITS}\" \
+         xmlns=\"http://www.w3.org/2000/svg\" role=\"img\" \
+         aria-label=\"The canvas with {} elements\">",
         view.elements.len()
     );
     svg.push_str(&grid());
@@ -138,7 +148,8 @@ fn canvas_svg(view: &CanvasView) -> String {
 fn element_table(view: &CanvasView) -> String {
     if view.elements.is_empty() {
         return "<p class=\"empty\">Nothing here yet. Spawn something with \
-                <code>df-table dev spawn &lt;kind&gt; &lt;id&gt;</code> (see <code>df-table dev kinds</code>).</p>"
+                <code>df-table dev spawn &lt;kind&gt; &lt;id&gt;</code> \
+                (see <code>df-table dev kinds</code>).</p>"
             .to_owned();
     }
     let mut table =
@@ -157,7 +168,8 @@ fn element_table(view: &CanvasView) -> String {
                 format!(r#"<div class="problem">{}</div>"#, escape(problem))
             });
         table.push_str(&format!(
-            "<tr><td><code>{}</code></td><td>{}</td><td>{:.1}, {:.1}</td><td><code>{}</code>{problem}</td></tr>",
+            "<tr><td><code>{}</code></td><td>{}</td><td>{:.1}, {:.1}</td>\
+             <td><code>{}</code>{problem}</td></tr>",
             escape(&element.id),
             escape(&element.kind),
             element.x,
@@ -238,7 +250,6 @@ pub fn page(view: &CanvasView, events: &[LoggedLine]) -> String {
         "<section class=\"log\"><h2>Newest events first</h2><pre>{}</pre></section>",
         log_text(events)
     );
-    format!(
-        "<!doctype html><html lang=\"en\"><head>{head}</head><body>{header}{main}{log}</body></html>"
-    )
+    format!("<!doctype html><html lang=\"en\"><head>{head}</head>\
+                        <body>{header}{main}{log}</body></html>")
 }

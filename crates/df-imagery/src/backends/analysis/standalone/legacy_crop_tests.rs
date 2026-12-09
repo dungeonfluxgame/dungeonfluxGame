@@ -1,17 +1,19 @@
 //! Original plate/crop golden assertions, relocated to the private preparation boundary.
+use std::io::Cursor;
+
+use image::{DynamicImage, RgbImage};
+
 use super::{
     geometry::{SegmentedPerson, people_from_segments},
     pictures,
 };
 use crate::config::AnalysisPreparationLimits;
-use image::{DynamicImage, RgbImage};
-use std::io::Cursor;
 const CROP_SIDE: u32 = 448;
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 enum CropError {
     Decode,
 }
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 struct PreparedPlate {
     jpeg: Vec<u8>,
     width: u32,

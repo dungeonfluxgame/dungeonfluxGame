@@ -3,8 +3,9 @@
 
 use std::fmt::Write;
 
-use df_content::persona::{Attitude, PersonaState};
 use serde::{Deserialize, Serialize};
+
+use df_content::persona::{Attitude, PersonaState};
 
 /// The persona a state request is about: the query of `GET /dev/persona/state` and the body of
 /// `POST /dev/persona/state/reset`.

@@ -1,8 +1,12 @@
 //! Paid admission (planning/finance-ledger-research.md 11.2): one transaction that takes the
-//! admission locks, decides, posts the reservation entry, and only then asks the fence and the media
-//! catalog, so a refusal there rolls the entry back (lock order finance, then O1, then media).
+//! admission locks, decides, posts the reservation entry, and only then asks the fence and
+//! the media catalog, so a refusal there rolls the entry back (lock order finance, then O1,
+//! then media).
 
 use std::time::Duration;
+
+use serde_json::json;
+use tokio_postgres::Transaction;
 
 use df_commerce::admission::{
     AdmissionDecision, AdmissionRequest, Metering, Route, WorkClass, decide_admission,
@@ -12,8 +16,6 @@ use df_commerce::finance_ids::{
     ReservationId, SessionKey,
 };
 use df_commerce::views::customer::{AdmissionView, MoneyView, price_version_label};
-use serde_json::json;
-use tokio_postgres::Transaction;
 
 use crate::ports::{
     FencePort, FenceRequest, FenceVerdict, MediaPort, MediaRequest, MediaVerdict, MemberPort,
@@ -96,8 +98,8 @@ pub fn priced_route(provider: &str, model: &str, name: &str, categories: &[&str]
 }
 
 impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
-    /// 11.2: one paid admission. Identical requests serialize on the session lock, so the second sees
-    /// the first one's receipt and answers `AlreadyAdmitted`; a refused one writes nothing.
+    /// 11.2: one paid admission. Identical requests serialize on the session lock, so the second
+    /// sees the first one's receipt and answers `AlreadyAdmitted`; a refused one writes nothing.
     pub async fn admit(
         &mut self,
         command: &AdmitCommand,

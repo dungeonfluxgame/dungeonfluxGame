@@ -1,13 +1,14 @@
 //! The account's own pages: profile, security history, data export and closure
 //! (commerce-service "Account and tenant lifecycle"; plan 7.5).
 
-use df_types::saturating_millis;
 use serde_json::{Value, json};
 
-use crate::export::{DataProofResult, DataQuota, ExportSections, SectionError, VerifiedDataProof};
+use df_types::saturating_millis;
+
 use crate::{
     access::Authenticated,
     closure::{CloseOutcome, ClosureCheck, ScheduledDeletion},
+    export::{DataProofResult, DataQuota, ExportSections, SectionError, VerifiedDataProof},
     ports::{AccountStore, EmailSender},
     records::{
         AccountEvent, AccountRecord, AccountsSummary, DisplayName, DisplayNameRefusal, EventKind,
@@ -25,7 +26,7 @@ pub const RECENT_SIGN_IN_MS: u64 = 10 * 60 * 1000;
 pub const CLOSURE_REAUTHENTICATION_MS: u64 = 5 * 60 * 1000;
 
 /// How a person re-proves who they are before a sensitive action (export, closure).
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub enum Reauthentication<'a> {
     /// The current password, typed again (checked locally, or by the identity provider).
     Password(&'a str),
@@ -39,7 +40,7 @@ pub const SHOWN_EVENTS: u32 = 20;
 /// The export never exceeds this many bytes (plan 7.5).
 pub const MAXIMUM_EXPORT_BYTES: usize = 8 * 1024 * 1024;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProfileResult {
     Saved,
     Refused(DisplayNameRefusal),
@@ -66,7 +67,7 @@ pub enum ExportResult {
     Throttled,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CloseResult {
     /// Closed; logging in before `delete_after_ms` reopens it.
     Closed {
@@ -402,7 +403,9 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
                 audit(
                     "account.closing",
                     format!(
-                        "ACCOUNT closing account={} delete_after_ms={delete_after_ms}                          scheduled_deletions={}",
+                        "ACCOUNT closing account={} \
+                         delete_after_ms={delete_after_ms}                          \
+                         scheduled_deletions={}",
                         account_label(caller.account.id),
                         scheduled.len()
                     ),

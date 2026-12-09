@@ -1,4 +1,6 @@
 //! Terminal output disposition uses protected semantic evidence and a fenced actual graph tail.
+use std::collections::BTreeSet;
+
 use super::{
     PublicationDecisionEvidence, PublicationEvidence, ports::*, worker::NativeImageRuntime,
 };
@@ -6,7 +8,6 @@ use crate::cost::{ImageCostProjection, UsageRevision};
 use crate::execution::*;
 use crate::publication::{NoDeliveryCause, NoDeliveryRequest};
 use crate::{ImageJob, ImageJournal, ServiceClock};
-use std::collections::BTreeSet;
 
 impl<J, E, S, P, F, C, I, K, B, T, Q, U> NativeImageRuntime<J, E, S, P, F, C, I, K, B, T, Q, U>
 where

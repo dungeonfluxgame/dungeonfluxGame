@@ -2,11 +2,32 @@
 //! Jolt type and call stays in this module. Each throw builds its own small physics system (a felt
 //! floor, four walls and a lid) and steps it on the calling thread with no worker threads, so the
 //! same launches always give the same tumble.
+
 use std::ffi::{CStr, c_uint, c_void};
 use std::ptr;
 use std::sync::OnceLock;
 
-use joltc_sys::*;
+use joltc_sys::{
+    JPC_ACTIVATION_ACTIVATE, JPC_ACTIVATION_DONT_ACTIVATE, JPC_BodyCreationSettings, JPC_BodyID,
+    JPC_BodyInterface, JPC_BodyInterface_CreateAndAddBody, JPC_BodyInterface_DestroyBody,
+    JPC_BodyInterface_GetAngularVelocity, JPC_BodyInterface_GetLinearVelocity,
+    JPC_BodyInterface_GetPositionAndRotation, JPC_BodyInterface_IsActive,
+    JPC_BodyInterface_RemoveBody, JPC_BoxShapeSettings, JPC_BoxShapeSettings_Create,
+    JPC_BroadPhaseLayer, JPC_BroadPhaseLayerInterface, JPC_BroadPhaseLayerInterface_delete,
+    JPC_BroadPhaseLayerInterface_new, JPC_BroadPhaseLayerInterfaceFns, JPC_ConvexHullShapeSettings,
+    JPC_ConvexHullShapeSettings_Create, JPC_FactoryInit, JPC_JobSystemThreadPool,
+    JPC_JobSystemThreadPool_delete, JPC_JobSystemThreadPool_new3, JPC_MAX_PHYSICS_BARRIERS,
+    JPC_MAX_PHYSICS_JOBS, JPC_MOTION_QUALITY_LINEAR_CAST, JPC_MOTION_TYPE_DYNAMIC,
+    JPC_MOTION_TYPE_STATIC, JPC_ObjectLayer, JPC_ObjectLayerPairFilter,
+    JPC_ObjectLayerPairFilter_delete, JPC_ObjectLayerPairFilter_new, JPC_ObjectLayerPairFilterFns,
+    JPC_ObjectVsBroadPhaseLayerFilter, JPC_ObjectVsBroadPhaseLayerFilter_delete,
+    JPC_ObjectVsBroadPhaseLayerFilter_new, JPC_ObjectVsBroadPhaseLayerFilterFns, JPC_PhysicsSystem,
+    JPC_PhysicsSystem_GetBodyInterface, JPC_PhysicsSystem_Init, JPC_PhysicsSystem_Update,
+    JPC_PhysicsSystem_delete, JPC_PhysicsSystem_new, JPC_Quat, JPC_RVec3,
+    JPC_RegisterDefaultAllocator, JPC_RegisterTypes, JPC_Shape, JPC_Shape_Release, JPC_String,
+    JPC_String_c_str, JPC_String_delete, JPC_TempAllocatorImpl, JPC_TempAllocatorImpl_delete,
+    JPC_TempAllocatorImpl_new, JPC_Vec3,
+};
 
 use crate::playback::Pose;
 use crate::solids::Solid;

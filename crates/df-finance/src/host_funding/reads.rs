@@ -1,11 +1,13 @@
 //! Read-only host authority, published customer price and funding projections.
-use super::{CONSENT_TERMS_VERSION, Error};
-use crate::service::FinanceError;
-use df_commerce::finance_ids::{CampaignKey, PayerId, PriceVersionId, SessionKey, TenantKey};
 use tokio_postgres::{Client, GenericClient};
 
+use df_commerce::finance_ids::{CampaignKey, PayerId, PriceVersionId, SessionKey, TenantKey};
+
+use super::{CONSENT_TERMS_VERSION, Error};
+use crate::service::FinanceError;
+
 /// Customer-safe first-hour quote. No supplier cost, fee or markup is exposed.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Quote {
     pub price_version: PriceVersionId,
     pub hourly_micro_dollars: u64,
@@ -72,8 +74,8 @@ pub(super) async fn context(
             .try_into()
             .map_err(|_| invalid())?,
     );
-    // New funding is admitted only against an approved price version: one published as a proposed pilot
-    // is refused. Funding already open keeps the version it was opened with.
+    // New funding is admitted only against an approved price version: one published as a proposed
+    // pilot is refused. Funding already open keeps the version it was opened with.
     if pinned.is_none() {
         let proposed = client
             .query_opt(
@@ -102,9 +104,22 @@ pub(super) async fn context(
     };
     let available: i64 = row.try_get("available_micro_dollars")?;
     let available_micro_dollars = u64::try_from(available).map_err(|_| invalid())?;
-    let balances = client.query_one(
-        "SELECT coalesce(sum(b.natural_micro_dollars),0)::bigint,          EXISTS (SELECT 1 FROM finance.session_funding WHERE session_id=$1)          FROM finance.account_balance b JOIN finance.account_key k USING(key_id)          JOIN finance.allocation a ON a.allocation_id=k.allocation_id          JOIN finance.session_funding s ON s.session_id=a.session_id          WHERE a.session_id=$1 AND a.payer_account_id=$2 AND a.status='active'          AND s.status='open' AND k.code IN (2120,2220)",
-        &[&session.as_bytes().as_slice(), &account.as_bytes().as_slice()])
+    let balances = client
+        .query_one(
+            concat!(
+                "SELECT coalesce(sum(b.natural_micro_dollars),0)::bigint,          ",
+                "EXISTS (SELECT 1 FROM finance.session_funding WHERE session_id=$1)          ",
+                "FROM finance.account_balance b JOIN finance.account_key k USING(key_id)          ",
+                "JOIN finance.allocation a ON a.allocation_id=k.allocation_id          ",
+                "JOIN finance.session_funding s ON s.session_id=a.session_id          ",
+                "WHERE a.session_id=$1 AND a.payer_account_id=$2 AND a.status='active'          ",
+                "AND s.status='open' AND k.code IN (2120,2220)",
+            ),
+            &[
+                &session.as_bytes().as_slice(),
+                &account.as_bytes().as_slice(),
+            ],
+        )
         .await?;
     let allocated: i64 = balances.try_get(0)?;
     let is_opened: bool = balances.try_get(1)?;
@@ -117,9 +132,12 @@ pub(super) async fn context(
     };
     let consent = client
         .query_opt(
-            "SELECT consented_at_ms, cap_micro_dollars FROM finance.host_session_consent \
-         WHERE session_id=$1 AND account_id=$2 AND price_version_id=$3 \
-         AND hourly_micro_dollars=$4 AND terms_version=$5 ORDER BY consented_at_ms DESC, operation_id DESC LIMIT 1",
+            concat!(
+                "SELECT consented_at_ms, cap_micro_dollars FROM finance.host_session_consent ",
+                "WHERE session_id=$1 AND account_id=$2 AND price_version_id=$3 ",
+                "AND hourly_micro_dollars=$4 AND terms_version=$5 ",
+                "ORDER BY consented_at_ms DESC, operation_id DESC LIMIT 1",
+            ),
             &[
                 &session.as_bytes().as_slice(),
                 &account.as_bytes().as_slice(),

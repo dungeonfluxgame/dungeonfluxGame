@@ -15,11 +15,13 @@
 
 use std::collections::BTreeMap;
 
-use df_ai::text::TextRequest;
-use df_ai::text_attempts::OperationKey;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::time::Instant;
+
+use df_ai::text::TextRequest;
+use df_ai::text_attempts::OperationKey;
+use df_rules::coins::Denomination;
 
 use super::generate::{compact, operation_key, text_request};
 use super::handles::Handles;
@@ -27,13 +29,11 @@ use super::line::{millis, nullable};
 use super::request::{LineError, PersonaError};
 use crate::state::AppState;
 use crate::text::{TextAskError, TextRoute};
-use crate::world::DealState;
 use crate::world::inventory::{CoinAmount, coin_of};
 use crate::world::{
-    DealRecord, GainSource, InventoryDelta, InventoryItem, InventoryReason, ItemCount, ItemUse,
-    without_deal,
+    DealRecord, DealState, GainSource, InventoryDelta, InventoryItem, InventoryReason, ItemCount,
+    ItemUse, without_deal,
 };
-use df_rules::coins::Denomination;
 
 /// How many times a judge is asked about one line, the first asking included: a model that keeps
 /// misjudging must not hold a line (and the day) up.

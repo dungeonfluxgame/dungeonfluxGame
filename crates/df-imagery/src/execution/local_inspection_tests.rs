@@ -1,9 +1,10 @@
 //! Canonical retained-policy proof construction is independent of caller assertions.
+use df_assets::Audience;
+use df_types::{AccountId, OperationId};
+
 use super::*;
 use crate::execution::*;
 use crate::*;
-use df_assets::Audience;
-use df_types::{AccountId, OperationId};
 
 fn retained(requirement: InspectionRequirement) -> ImageJob {
     let account = AccountId::from_bytes(&[3; 16]).expect("account");

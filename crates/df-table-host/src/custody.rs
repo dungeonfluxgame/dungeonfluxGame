@@ -15,15 +15,14 @@
 //!
 //! The refusal exits `StartExit::CustodyRefused` (74); the cause rides in the host's last line.
 
-use std::fmt;
-use std::fs;
 use std::path::{Path, PathBuf};
+use std::{fmt, fs};
 
 /// The `core_pattern` that discards every dump.
 pub const DISCARD_CORE_PATTERN: &str = "|/bin/false";
 
 /// Whether the checks are enforced or relaxed for a local run.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CustodyMode {
     /// Every fact must be as required.
     Enforced,
@@ -32,7 +31,7 @@ pub enum CustodyMode {
 }
 
 /// What the check found.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CustodyOutcome {
     /// Every fact was read and as required.
     Verified,
@@ -51,7 +50,7 @@ impl CustodyOutcome {
 }
 
 /// The fact that failed, whether it was wrong or could not be read.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CustodyCause {
     /// A swap area is active, or the list is empty or could not be read.
     Swap,
@@ -82,7 +81,7 @@ impl CustodyCause {
 }
 
 /// A refused custody check. Carries the failed fact's name and never a value read.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CustodyRefusal {
     /// The first fact that failed.
     pub cause: CustodyCause,
@@ -101,7 +100,7 @@ impl fmt::Display for CustodyRefusal {
 impl std::error::Error for CustodyRefusal {}
 
 /// The files the facts are read from.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CustodyPaths {
     /// `/proc/swaps`.
     pub swaps: PathBuf,
@@ -149,7 +148,7 @@ impl CustodyPaths {
 }
 
 /// The facts as read; `None` is a fact that could not be read.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CustodyFacts {
     /// Whether any swap area is active.
     pub swap_active: Option<bool>,

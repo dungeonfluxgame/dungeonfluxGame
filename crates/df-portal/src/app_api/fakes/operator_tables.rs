@@ -20,7 +20,7 @@ use crate::app_api::{
     ports::{OperatorAct, OperatorTables, PortError, PortResult},
 };
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct SeededTable {
     pub session_id: SessionId,
     pub campaign_id: String,

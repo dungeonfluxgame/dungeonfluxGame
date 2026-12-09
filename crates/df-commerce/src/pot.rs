@@ -10,7 +10,7 @@
 use std::cmp::Reverse;
 
 /// Why an amount could not be split.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SplitRefusal {
     /// No weights, or every weight is zero.
     NoWeight,

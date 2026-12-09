@@ -6,8 +6,9 @@
 
 use std::fmt;
 
-use df_providers::{FORGE_DEFAULT_ORIGIN, ForgeClient, ForgeConfig};
 use serde::{Deserialize, Serialize};
+
+use df_providers::{FORGE_DEFAULT_ORIGIN, ForgeClient, ForgeConfig};
 
 use crate::environment;
 
@@ -19,7 +20,7 @@ pub const URL_VARIABLE: &str = "DF_FORGE_URL";
 pub const PROJECT_VARIABLE: &str = "DF_FORGE_PROJECT";
 
 /// Why the host has no Forge client.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ForgeSetupCause {
     /// `DF_FORGE_PROJECT` is not set.
@@ -38,7 +39,7 @@ impl ForgeSetupCause {
 }
 
 /// Why the host has no Forge client, and what to set.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ForgeSetupError {
     pub cause: ForgeSetupCause,
 }

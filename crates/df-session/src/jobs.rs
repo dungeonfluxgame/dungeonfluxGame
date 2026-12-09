@@ -6,40 +6,41 @@ use std::future::Future;
 use std::mem::{size_of, size_of_val};
 use std::pin::Pin;
 
+use tokio::task::{AbortHandle, Id, JoinSet};
+use tokio::time::{Instant, timeout_at};
+
 use df_model::checkpoint::{Basis, DurableIntent, DurableStatus, EffectId, EffectKind};
 use df_observe::OperationContext;
 use df_types::{RunId, SessionId};
-use tokio::task::{AbortHandle, Id, JoinSet};
-use tokio::time::{Instant, timeout_at};
 
 use crate::effects::EffectCompletion;
 use crate::inbox::ActorInput;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JobOwner {
     pub session: SessionId,
     pub run: RunId,
     pub generation: u64,
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JobLimits {
     pub maximum_items: usize,
     /// Owned registration/context/future capacities, excluding opaque Tokio allocator overhead.
     pub maximum_retained_bytes: usize,
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JobIdentity {
     pub effect: EffectId,
     pub basis: Basis,
     pub completion: EffectCompletion,
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobFailure {
     Unavailable,
     InvalidResult,
     Capacity,
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobRefusal {
     Closed,
     InvalidOwner,
@@ -55,7 +56,7 @@ pub enum JobRefusal {
     LifecycleMismatch,
     Preparation(JobFailure),
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobOutcome {
     Completed,
     Failed(JobFailure),
@@ -63,7 +64,7 @@ pub enum JobOutcome {
     Cancelled,
     Panicked,
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JobTerminal {
     pub identity: JobIdentity,
     pub outcome: JobOutcome,

@@ -4,15 +4,17 @@
 //! dice the rules owner prepared are drawn first, then it resolves; if it needs more dice (a stage
 //! only a hit reaches) it says so and they are drawn and it is asked again with every die so far,
 //! up to `maximum_draw_rounds` and never past `decide_deadline_s` on the clock, because the rules
-//! owner is a call-out and a count alone cannot bound a loop that calls out. A resolution that awaits answers (a window, the roller's choice, a
-//! roll) ends the stage as `Await`; everything drawn so far is kept so that a restart resumes with
-//! it and never draws again. A ruling that applies is passed to the rules owner with the resume
-//! call, which validates it (RES48).
+//! owner is a call-out and a count alone cannot bound a loop that calls out. A resolution that
+//! awaits answers (a window, the roller's choice, a roll) ends the stage as `Await`; everything
+//! drawn so far is kept so that a restart resumes with it and never draws again. A ruling that
+//! applies is passed to the rules owner with the resume call, which validates it (RES48).
 //!
 //! It never opens a pending itself (the action runner does, with the machine's report) and never
 //! changes state. A port that fails is recorded once and ends the input declined
 //! `not_supported_yet`: the dice already drawn are lost with the input, and nothing is committed.
 
+use super::events::PipelineEvent;
+use super::turn::Turn;
 use crate::event::{FailureCause, PipelineStep};
 use crate::identity::SeatId;
 use crate::outcome::{Decline, DeclineCode, OutcomeKind};
@@ -21,9 +23,6 @@ use crate::ports::{
     ActionId, Awaiting, Draw, DrawRequest, PortName, Resolution, Resolved, Resumption,
     RulingAnswer, WindowAnswer,
 };
-
-use super::events::PipelineEvent;
-use super::turn::Turn;
 
 /// What DECIDE settled.
 pub(super) enum Decided {

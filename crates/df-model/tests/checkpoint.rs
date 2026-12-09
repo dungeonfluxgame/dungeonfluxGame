@@ -1541,9 +1541,16 @@ fn pending_roll_request_retains_only_the_current_resolution_and_window() {
         command: GameCommand::SubmitRoll { resolution, window },
     });
     assert_eq!(input.retained_heap_bytes(), Some(0));
-    assert!(matches!(input, GameInput::Game(CommandInput {
-        command: GameCommand::SubmitRoll { resolution: observed_resolution, window: observed_window }, ..
-    }) if observed_resolution == resolution && observed_window == window));
+    assert!(matches!(
+        input,
+        GameInput::Game(CommandInput {
+            command: GameCommand::SubmitRoll {
+                resolution: observed_resolution,
+                window: observed_window,
+            },
+            ..
+        }) if observed_resolution == resolution && observed_window == window
+    ));
 }
 
 #[test]

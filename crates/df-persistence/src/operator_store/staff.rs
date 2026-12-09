@@ -2,10 +2,11 @@
 //! (`operator_mfa`, `operator_enrolment_ticket`, `operator_session_proof`), each method one
 //! transaction with its audit row. Codes and secrets are the service's; nothing here unseals.
 
+use tokio_postgres::{GenericClient, Row};
+
 use df_customer::TokenDigest;
 use df_customer::operator_contract::*;
 use df_types::{AccountId, WebSessionId};
-use tokio_postgres::{GenericClient, Row};
 
 use super::{
     GRANT_COLUMNS, append_operator_audit, decode_grant, operation_id, signed, storage_error,

@@ -5,6 +5,9 @@
 //! (`seat::key::DEV_SEAT_HEADER`). A draft is the phone's JSON
 //! (`df_playground::look::wire::LookDraft`), given as the last words.
 
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
 use df_playground::look::wire::{
     BodyFrame, HeroPack, LockState, LookAgainAsk, LookControls, LookDetails, LookDetailsAsk,
     LookDraft, LookLockAsk, LookPackAsk, LookRefineAsk, LookRollAsk, LookStartAsk,
@@ -14,8 +17,6 @@ use df_playground::path::{
     PLAY_LOOK, PLAY_LOOK_AGAIN, PLAY_LOOK_CONTROLS, PLAY_LOOK_DETAILS, PLAY_LOOK_DISCARD,
     PLAY_LOOK_KEEP, PLAY_LOOK_LOCK, PLAY_LOOK_REFINE, PLAY_LOOK_ROLL, PLAY_LOOK_START,
 };
-use serde::Serialize;
-use serde::de::DeserializeOwned;
 
 use super::request::{
     HeroBind, HeroLook, LookReply, PoseCandidates, PoseCandidatesAsk, PoseChoose, PoseView,

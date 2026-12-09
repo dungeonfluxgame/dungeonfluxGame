@@ -7,12 +7,14 @@
 
 mod support;
 
+use tokio_postgres::{Config, NoTls};
+
 use df_finance::fakes::{FakeFence, FakeMedia, FakeMembers, SeededIds, SystemClock};
 use df_finance::ports::{FenceVerdict, MediaVerdict};
 use df_finance::service::{FinanceConfig, FinanceService};
+
 use support::sqlstate;
 use support::world::{CURRENCY, World, operation, payer, purchase};
-use tokio_postgres::{Config, NoTls};
 
 #[test]
 fn a_real_login_that_is_only_a_member_of_the_service_role_runs_the_flows_and_nothing_else() {
@@ -20,7 +22,8 @@ fn a_real_login_that_is_only_a_member_of_the_service_role_runs_the_flows_and_not
         let Some(world) = World::open().await else {
             return;
         };
-        // S2 gives the provisioned service role its credential; the harness only turns the login on.
+        // S2 gives the provisioned service role its credential; the harness only turns the
+        // login on.
         let login = "df_finance_service".to_owned();
         world
             .admin
@@ -232,7 +235,11 @@ fn the_replay_role_cannot_log_in_and_a_later_function_starts_with_nothing_for_pu
             !login,
             "S2 enables the login when it provisions the credential"
         );
-        const EXPOSED: &str = "SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'finance'::regnamespace                           AND (p.proacl IS NULL OR EXISTS (SELECT 1 FROM aclexplode(p.proacl) a                                 WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE'))";
+        const EXPOSED: &str = concat!(
+            "SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'finance'::regnamespace ",
+            "AND (p.proacl IS NULL OR EXISTS (SELECT 1 FROM aclexplode(p.proacl) a ",
+            "WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE'))",
+        );
         assert_eq!(
             world
                 .admin
@@ -246,7 +253,10 @@ fn the_replay_role_cannot_log_in_and_a_later_function_starts_with_nothing_for_pu
         // The scan finds the one a careless later migration would add.
         world
             .admin
-            .batch_execute("CREATE FUNCTION finance.a_later_migrations_function() RETURNS int LANGUAGE sql AS 'SELECT 1'")
+            .batch_execute(
+                "CREATE FUNCTION finance.a_later_migrations_function() RETURNS int LANGUAGE sql \
+                 AS 'SELECT 1'",
+            )
             .await
             .expect("create");
         assert_eq!(
@@ -321,7 +331,16 @@ fn the_definer_holds_exactly_the_writes_the_registry_names() {
         let granted: Vec<(String, String)> = world
             .admin
             .query(
-                "SELECT c.relname::text, a.attname::text FROM pg_class c                    JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'finance'                    JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped                   WHERE c.relkind IN ('r', 'p')                     AND has_column_privilege('df_finance_definer', c.oid, a.attnum, 'UPDATE')                     AND NOT has_table_privilege('df_finance_definer', c.oid, 'UPDATE')                   ORDER BY 1, 2",
+                concat!(
+                    "SELECT c.relname::text, a.attname::text FROM pg_class c ",
+                    "JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'finance' ",
+                    "JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 ",
+                    "AND NOT a.attisdropped ",
+                    "WHERE c.relkind IN ('r', 'p') ",
+                    "AND has_column_privilege('df_finance_definer', c.oid, a.attnum, 'UPDATE') ",
+                    "AND NOT has_table_privilege('df_finance_definer', c.oid, 'UPDATE') ",
+                    "ORDER BY 1, 2",
+                ),
                 &[],
             )
             .await
@@ -332,7 +351,14 @@ fn the_definer_holds_exactly_the_writes_the_registry_names() {
         let mut registry: Vec<(String, String)> = world
             .admin
             .query(
-                "SELECT DISTINCT k.table_name::text, c FROM finance.change_kind k, unnest(k.updatable_cols || ARRAY['revision']) c                   WHERE k.op = 'update'                  UNION SELECT t, 'revision' FROM unnest(ARRAY['payer', 'processor_payment_state']) t                  ORDER BY 1, 2",
+                concat!(
+                    "SELECT DISTINCT k.table_name::text, c ",
+                    "FROM finance.change_kind k, unnest(k.updatable_cols || ARRAY['revision']) c ",
+                    "WHERE k.op = 'update' ",
+                    "UNION SELECT t, 'revision' ",
+                    "FROM unnest(ARRAY['payer', 'processor_payment_state']) t ",
+                    "ORDER BY 1, 2",
+                ),
                 &[],
             )
             .await

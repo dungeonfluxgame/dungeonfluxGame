@@ -1,9 +1,10 @@
 //! Exact legacy head locator question and plausible-box interpretation.
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
+
 use super::ReadError;
 use crate::request::PrivateImageText;
 use crate::service::analysis_types::{AnalysisLocatedHead, AnalysisTarget, NormalizedImageBox};
-use base64::{Engine as _, engine::general_purpose::STANDARD};
-use serde_json::{Value, json};
 const HEAD_INSTRUCTION: &str = concat!(
     "The first picture is a film still.{second} Find the head of each of these people in the ",
     "still: {people}. ",

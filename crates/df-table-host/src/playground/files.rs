@@ -113,10 +113,11 @@ impl PlaygroundFiles {
     }
 
     /// The world bible file: the one the host was told (`with_world_bible`), else the one the
-    /// content manifest of the assets (`content.json`, `{"world_bible": "<path under the assets>"}`)
-    /// names. None when there is no manifest or it names none (the bible is then empty); a
-    /// manifest that is not one, or an entry that leaves the assets, is `InvalidData`. Blocks on
-    /// the manifest, so callers run it off the async workers.
+    /// content manifest of the assets (`content.json`,
+    /// `{"world_bible": "<path under the assets>"}`) names. None when there is no manifest or it
+    /// names none (the bible is then empty); a manifest that is not one, or an entry that leaves
+    /// the assets, is `InvalidData`. Blocks on the manifest, so callers run it off the async
+    /// workers.
     pub fn world_bible(&self) -> Result<Option<PathBuf>, ErrorKind> {
         if let Some(file) = &self.world_bible {
             return Ok(Some(file.clone()));

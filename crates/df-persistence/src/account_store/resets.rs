@@ -46,7 +46,8 @@ impl PostgresAccountStore {
             let status: String = row.try_get(7).map_err(unavailable)?;
             let mut snapshot = ResetSnapshot {
                 account,
-                purpose_is_reset: TokenPurpose::parse(&purpose) == Some(TokenPurpose::PasswordReset),
+                purpose_is_reset: TokenPurpose::parse(&purpose)
+                    == Some(TokenPurpose::PasswordReset),
                 expires_at_ms: to_u64(row.try_get(2).map_err(unavailable)?)?,
                 attempts: u32::try_from(attempts).map_err(|_| StoreError::InvalidRecord)?,
                 attempt_limit: u32::try_from(attempt_limit).map_err(|_| StoreError::InvalidRecord)?,

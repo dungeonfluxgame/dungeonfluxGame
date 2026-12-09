@@ -7,12 +7,6 @@
 
 use std::collections::BTreeMap;
 
-use crate::config::{
-    AccountHandle, AccountingMode, ApiEndpoint, BackendId, CliProfileRevision, CodexExecutable,
-    ImageConfig, JobWorkDir, ModelName, OutputProfileName, PriceFileRef,
-};
-use crate::request::Purpose;
-
 use super::parse::{
     parse_backend_id, parse_backend_section, parse_file_values, parse_global_mode, take_count,
     take_flag, take_text,
@@ -22,6 +16,11 @@ use super::shared::{
     merge_pick, merge_profile_body, note, profile_body, push_ignored, seed_profile_body,
 };
 use super::{OverlayError, OverlaySource, Provenance};
+use crate::config::{
+    AccountHandle, AccountingMode, ApiEndpoint, BackendId, CliProfileRevision, CodexExecutable,
+    ImageConfig, JobWorkDir, ModelName, OutputProfileName, PriceFileRef,
+};
+use crate::request::Purpose;
 
 /// Scene-art purposes gated by the legacy master `scene_pictures` switch.
 /// Creator portraits keep their own switch; animation frames keep the video

@@ -7,10 +7,12 @@
 
 mod support;
 
+use serde_json::json;
+
 use df_commerce::finance_ids::{EntryId, EventId, LotId};
 use df_commerce::funding_flows::{PurchaseRequest, PurchaseSnapshot, plan_purchase};
 use df_finance::wire::event_json;
-use serde_json::json;
+
 use support::attack::{now_ms, run_event};
 use support::mutants::{self, Mutant};
 use support::world::{CURRENCY, World, payer};
@@ -22,7 +24,8 @@ async fn allowlist(world: &World) -> String {
     world
         .admin
         .query(
-            "SELECT rtrim(kind || ' ' || array_to_string(journal_cols, ',')) FROM finance.change_kind ORDER BY kind",
+            "SELECT rtrim(kind || ' ' || array_to_string(journal_cols, ',')) \
+             FROM finance.change_kind ORDER BY kind",
             &[],
         )
         .await

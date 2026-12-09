@@ -3,8 +3,10 @@
 //! writes one audit line that names what it did.
 
 use axum::http::StatusCode;
+
 use df_playground::controls::{ControlsChange, Device, TransitionStyle};
 use df_playground::fixture::Fixture;
+use df_playground::frame::Frame;
 use df_playground::scene::SceneChange;
 
 use crate::client::{get, post_json};
@@ -16,7 +18,6 @@ use crate::playground::{
 };
 use crate::test_support::{Running, STARTER_FILES, start};
 use crate::wire::{ControlsBatch, ControlsReply, EventsReply};
-use df_playground::frame::Frame;
 
 const SCENE: &str = r#"{
     "name": "A scene",

@@ -1,11 +1,12 @@
 //! Synthetic inspection contracts and pixels shared by this private boundary's tests.
 
+use sha2::{Digest, Sha256};
+
 use crate::request::{AnalysisRoute, AssetDigest, SourceRef};
 use crate::{
     AccountHandle, ApiEndpoint, ImageInspection, InspectionKind, InspectionRequirement, ModelName,
     PrivateImageText,
 };
-use sha2::{Digest, Sha256};
 
 pub(crate) fn spec(kind: InspectionKind, party: bool) -> ImageInspection {
     ImageInspection {

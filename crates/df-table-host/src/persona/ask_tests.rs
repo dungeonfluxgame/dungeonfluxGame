@@ -5,9 +5,10 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use serde_json::{Value, json};
+
 use df_ai::text::{TextOutcome, UnavailableReason};
 use df_ai::text_fixture::ScriptedBackend;
-use serde_json::{Value, json};
 
 use super::generate::{operation_key, persona_route, text_request};
 use crate::text::{

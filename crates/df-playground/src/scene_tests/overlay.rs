@@ -341,9 +341,10 @@ fn the_logo_is_switched_on_and_off_and_a_reset_returns_the_fixture() {
 
 #[test]
 fn the_changes_cross_the_wire_as_json_and_a_misspelt_field_is_refused() {
-    let change: SceneChange = serde_json::from_str(
-        r#"{"change":"narration","text":"Hello","speaker":{"set":"Garrick"},"badge":"clear","placement":"right"}"#,
-    )
+    let change: SceneChange = serde_json::from_str(concat!(
+        r#"{"change":"narration","text":"Hello","speaker":{"set":"Garrick"},"#,
+        r#""badge":"clear","placement":"right"}"#,
+    ))
     .expect("reads");
     let SceneChange::Narration {
         text,

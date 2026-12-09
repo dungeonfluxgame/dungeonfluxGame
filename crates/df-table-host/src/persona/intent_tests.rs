@@ -1454,3 +1454,31 @@ fn the_printed_reading_is_one_line_a_field_whatever_the_judges_words_hold() {
             .any(|line| line.starts_with("because=x step=0 spoken=Hello"))
     );
 }
+
+#[test]
+fn words_an_earlier_step_already_says_are_said_once() {
+    // Live run 7: a deed with the whole speech, then a talk for each of its sentences, said the
+    // speech three times and had it answered three times.
+    let spoken = "Hello, anyone home? then say Good day to you";
+    let once = judged(
+        json!({"intent": "act", "target": "well", "spoken": spoken, "then": [
+            answer(json!({"intent": "talk", "target": "guard", "spoken": "Hello, anyone home?"})),
+            answer(json!({"intent": "talk", "target": "guard", "spoken": "Good day to you"}))
+        ]}),
+        &[],
+    )
+    .expect("the deed and its words stand");
+    assert_eq!(once.spoken.as_deref(), Some(spoken));
+    assert!(once.then.is_empty(), "{:?}", once.then);
+    assert!(once.dropped.iter().any(|field| field == "spoken"));
+    // Words of their own are still a step of their own.
+    let two = judged(
+        json!({"intent": "talk", "target": "baker", "spoken": "Hello, anyone home?", "then": [
+            answer(json!({"intent": "talk", "target": "guard", "spoken": "Good day to you"}))
+        ]}),
+        &[],
+    )
+    .expect("two speeches stand");
+    assert_eq!(two.then.len(), 1);
+    assert_eq!(two.then[0].spoken.as_deref(), Some("Good day to you"));
+}

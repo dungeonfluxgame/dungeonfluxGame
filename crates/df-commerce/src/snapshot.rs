@@ -11,7 +11,7 @@ use crate::ledger::CurrencyTag;
 use crate::returns::AllocationStatus;
 
 /// A session's funding row.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionState {
     pub session: SessionKey,
     pub tenant: TenantKey,
@@ -28,7 +28,7 @@ pub struct SessionState {
 }
 
 /// One payer's lot as an allocation sees it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AllocationLotState {
     pub lot: LotId,
     pub class: LotClass,
@@ -39,7 +39,7 @@ pub struct AllocationLotState {
 }
 
 /// One allocation of the epoch, with its payer's standing and lots.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AllocationState {
     pub allocation: AllocationId,
     pub payer: PayerId,
@@ -58,7 +58,7 @@ pub struct AllocationState {
 }
 
 /// A lot row with the totals a flow updates.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LotRow {
     pub lot: LotId,
     pub payer: PayerId,
@@ -81,7 +81,7 @@ pub struct LotRow {
 }
 
 /// A quote's state (9.3).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuoteStatus {
     Open,
     Approved,
@@ -114,7 +114,7 @@ impl QuoteStatus {
 }
 
 /// A stored quote.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuoteRow {
     pub quote: QuoteId,
     pub session: SessionKey,
@@ -127,7 +127,7 @@ pub struct QuoteRow {
 }
 
 /// A stored receipt of an admitted operation (11.2 step 2).
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReceiptRow {
     pub fingerprint: [u8; 32],
     pub reservation: ReservationId,
@@ -138,7 +138,7 @@ pub struct ReceiptRow {
 }
 
 /// A reservation share as stored.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShareRow {
     pub reservation: ReservationId,
     pub allocation: AllocationId,
@@ -152,7 +152,7 @@ pub struct ShareRow {
 }
 
 /// A reservation as stored.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReservationRow {
     pub reservation: ReservationId,
     pub session: SessionKey,
@@ -163,7 +163,7 @@ pub struct ReservationRow {
 }
 
 /// The dispatch dimension of an attempt (11.3).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DispatchState {
     Reserved,
     DispatchPrepared,
@@ -213,7 +213,7 @@ impl DispatchState {
 }
 
 /// A provider attempt as stored.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttemptRow {
     pub attempt: AttemptId,
     pub reservation: ReservationId,
@@ -229,7 +229,7 @@ pub struct AttemptRow {
 }
 
 /// A usage event as stored.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageRow {
     pub usage_event: UsageEventId,
     pub attempt: AttemptId,
@@ -241,7 +241,7 @@ pub struct UsageRow {
 }
 
 /// An allocation row with the totals a settlement updates.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AllocationRow {
     pub allocation: AllocationId,
     pub payer: PayerId,

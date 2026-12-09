@@ -111,6 +111,25 @@ thread_local! {
     static UNSETTLED_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Whether this phone currently holds the host seat.
+pub(crate) fn is_host() -> bool {
+    SEAT.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .is_some_and(|page| page.machine.is_host() || page.host_key.is_some())
+    })
+}
+
+fn saved_adventure_id(index: usize) -> Option<String> {
+    SEAT.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .and_then(|page| page.machine.view())
+            .and_then(|view| view.saved_adventures.get(index))
+            .map(|save| save.id.clone())
+    })
+}
+
 /// Where a seat keeps its unsettled actions in the session storage: one entry for each seat, so a
 /// reload of the tab sends an action that was not answered with the `said` it had.
 fn unsettled_storage_key() -> Option<String> {
@@ -241,10 +260,16 @@ fn on_key(event: &Event) {
     if key_event.key() != "Enter" {
         return;
     }
-    let field = event
+    let target = event
         .target()
-        .and_then(|target| target.dyn_into::<Element>().ok())
-        .map(|target| target.id());
+        .and_then(|target| target.dyn_into::<Element>().ok());
+    if target
+        .as_ref()
+        .is_some_and(|el| el.tag_name().eq_ignore_ascii_case("textarea"))
+    {
+        return;
+    }
+    let field = target.map(|target| target.id());
     match field.as_deref() {
         Some(NAME_FIELD_ID) => spawn_local(on_tap(SeatTap::JoinGuest)),
         Some(CODE_FIELD_ID) => spawn_local(on_tap(SeatTap::EnterCode)),
@@ -323,7 +348,7 @@ fn with_seat<T>(act: impl FnOnce(&mut SeatPage) -> T) -> Option<T> {
 
 /// The value of the name field now, if it is shown.
 fn typed_name() -> Option<String> {
-    input_by_id(NAME_FIELD_ID).map(|field| field.value())
+    field_value_by_id(NAME_FIELD_ID)
 }
 
 /// Whether the screen of `page` asks for the room code first: a new way in is chosen (or about to
@@ -464,8 +489,8 @@ fn draw() {
         log_error(ErrorSource::Draw, &js_message(&error));
     }
     let kept_name = with_seat(|page| page.name.clone()).flatten();
-    if let (Some(name), Some(field)) = (kept_name, input_by_id(NAME_FIELD_ID)) {
-        field.set_value(&name);
+    if let Some(name) = kept_name {
+        set_field_value_by_id(NAME_FIELD_ID, &name);
     }
     if let (Some(code), Some(field)) = (typed_code, input_by_id(CODE_FIELD_ID)) {
         field.set_value(&code);
@@ -478,6 +503,30 @@ fn input_by_id(id: &str) -> Option<HtmlInputElement> {
         .get_element_by_id(id)?
         .dyn_into::<HtmlInputElement>()
         .ok()
+}
+
+fn field_value_by_id(id: &str) -> Option<String> {
+    let element = web_sys::window()?.document()?.get_element_by_id(id)?;
+    if let Ok(input) = element.clone().dyn_into::<HtmlInputElement>() {
+        return Some(input.value());
+    }
+    js_sys::Reflect::get(&element, &"value".into())
+        .ok()
+        .and_then(|value| value.as_string())
+}
+
+fn set_field_value_by_id(id: &str, value: &str) {
+    let Some(element) = web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.get_element_by_id(id))
+    else {
+        return;
+    };
+    if let Ok(input) = element.clone().dyn_into::<HtmlInputElement>() {
+        input.set_value(value);
+    } else {
+        let _ = js_sys::Reflect::set(&element, &"value".into(), &value.into());
+    }
 }
 
 /// Takes the code typed in the code field when the host says it is the table's
@@ -685,9 +734,9 @@ pub async fn say(
 /// An action that did not reach the host, whose answer was lost on the way, or that the host is
 /// still doing (`in_flight`) is sent again with the same id after the backoff's wait, or at once
 /// when the link is back (`frames::wake`), until the host answers it: a tap made while the link is
-/// down is never dropped, and the link line says why it waits. Done or refused (but for the table's own refusal, `settles`), it is settled; an
-/// answer that cannot be read, or a request that cannot be made, is returned as it is and the
-/// action stays unsettled for a tap again.
+/// down is never dropped, and the link line says why it waits. Done or refused (but for the
+/// table's own refusal, `settles`), it is settled; an answer that cannot be read, or a request
+/// that cannot be made, is returned as it is and the action stays unsettled for a tap again.
 pub(super) async fn act(
     action: SeatAction,
     timeout_ms: Option<u64>,
@@ -1079,6 +1128,54 @@ async fn on_tap(tap: SeatTap) {
                 }
             }
             poll_once().await;
+        }
+        SeatTap::ResumeSave(index) => {
+            if let Some(id) = saved_adventure_id(index) {
+                let answer = act(
+                    SeatAction::Host {
+                        said: 0,
+                        choice: HostChoice::ResumeSave,
+                        text: Some(id),
+                    },
+                    None,
+                )
+                .await;
+                let done = outcome(answer, |done| match done {
+                    SeatOutcome::Hosted { choice } => Some(choice),
+                    _ => None,
+                });
+                if let Err(CallError::Refused(rejection)) = done.map_err(seat_error) {
+                    apply(SeatEvent::Refused {
+                        kind: rejection.kind,
+                        message: refusal_words(rejection.kind),
+                    });
+                }
+                poll_once().await;
+            }
+        }
+        SeatTap::DeleteSave(index) => {
+            if let Some(id) = saved_adventure_id(index) {
+                let answer = act(
+                    SeatAction::Host {
+                        said: 0,
+                        choice: HostChoice::DeleteSave,
+                        text: Some(id),
+                    },
+                    None,
+                )
+                .await;
+                let done = outcome(answer, |done| match done {
+                    SeatOutcome::Hosted { choice } => Some(choice),
+                    _ => None,
+                });
+                if let Err(CallError::Refused(rejection)) = done.map_err(seat_error) {
+                    apply(SeatEvent::Refused {
+                        kind: rejection.kind,
+                        message: refusal_words(rejection.kind),
+                    });
+                }
+                poll_once().await;
+            }
         }
         SeatTap::PlayHero(hero) => {
             let answer = act(SeatAction::Hero { said: 0, hero }, None).await;

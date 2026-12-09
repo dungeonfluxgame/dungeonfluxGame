@@ -6,7 +6,7 @@ use df_knowledge::ranking::{
 };
 use df_types::{MemberId, OperationId, RecoveryEpoch, SessionRevision};
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 enum PolicyError {
     StaleBasis,
     StaleSource,
@@ -283,9 +283,10 @@ fn stale_basis_access_source_and_index_refuse_before_candidate_inspection() {
             }
         };
         let policy = Policy::default();
-        assert!(
-            matches!(rank_candidates(&policy, &request, &basis, &batch, limits()), Err(RankingError::Owner(error)) if error == expected)
-        );
+        assert!(matches!(
+            rank_candidates(&policy, &request, &basis, &batch, limits()),
+            Err(RankingError::Owner(error)) if error == expected
+        ));
         assert_eq!(policy.authorized.get(), 0);
         assert_eq!(policy.compared.get(), 0);
         assert_eq!(policy.costed.get(), 0);

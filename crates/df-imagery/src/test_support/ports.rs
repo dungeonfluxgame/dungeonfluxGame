@@ -1,4 +1,6 @@
 //! Exact in-memory source/publication edges; every paid capability refuses.
+use df_assets::{AssetVariant, ImageAlpha};
+
 use super::state::{MAXIMUM_BYTES, MAXIMUM_RECORDS, Store};
 use crate::cost::{
     CostError, CostFuture, CostRoute, ImageCostProjection, PinnedCorrection, PinnedStart,
@@ -13,7 +15,6 @@ use crate::{
     ImageExecutionState, ImageJobId, ImageObservations, ImageOwner, ImageProgress, JobState,
     JournalError, SourceRef,
 };
-use df_assets::{AssetVariant, ImageAlpha};
 
 impl ImageSources for Store {
     async fn read_source(

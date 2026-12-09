@@ -1,23 +1,82 @@
-use super::*;
 use df_account_app::wire_share::{CreateShare, ShareConsent, ShareDraft, SharePerson};
 use df_portal::share::{LinkToken, ShareFailure};
+
+use super::*;
 
 const SESSION: &str = "09090909090909090909090909090909";
 async fn seed_session(f: &Fixture) {
     seed_account(&f.accounts, 2).await;
-    f.data.client.execute("INSERT INTO \
-                    campaigns.campaign(campaign_id,tenant_id,owner_account_id,name,seat_count,status,feed_epoch,created_at_ms) VALUES($1,$2,$3,'Synthetic campaign',4,'active',$4,0)",&[&[8_u8;16].as_slice(),&[44_u8;16].as_slice(),&[1_u8;16].as_slice(),&[11_u8;16].as_slice()]).await.unwrap();
+    f.data
+        .client
+        .execute(
+            concat!(
+                "INSERT INTO campaigns.campaign(campaign_id,tenant_id,owner_account_id,",
+                "name,seat_count,status,feed_epoch,created_at_ms) ",
+                "VALUES($1,$2,$3,'Synthetic campaign',4,'active',$4,0)",
+            ),
+            &[
+                &[8_u8; 16].as_slice(),
+                &[44_u8; 16].as_slice(),
+                &[1_u8; 16].as_slice(),
+                &[11_u8; 16].as_slice(),
+            ],
+        )
+        .await
+        .unwrap();
     for (key, role) in [(1_u8, "host"), (2, "player")] {
-        f.data.client.execute("INSERT INTO \
-                    campaigns.campaign_member(member_id,campaign_id,account_id,role,holds_seat,status,joined_at_ms) VALUES($1,$2,$3,$4,true,'active',0)",&[&[key;16].as_slice(),&[8_u8;16].as_slice(),&[key;16].as_slice(),&role]).await.unwrap();
+        f.data
+            .client
+            .execute(
+                concat!(
+                    "INSERT INTO campaigns.campaign_member(member_id,campaign_id,account_id,",
+                    "role,holds_seat,status,joined_at_ms) VALUES($1,$2,$3,$4,true,'active',0)",
+                ),
+                &[
+                    &[key; 16].as_slice(),
+                    &[8_u8; 16].as_slice(),
+                    &[key; 16].as_slice(),
+                    &role,
+                ],
+            )
+            .await
+            .unwrap();
     }
-    for key in [1_u8,2] {
-        f.data.client.execute("INSERT INTO campaigns.lobby_member(session_id,member_id,campaign_id,character_choice,ready,updated_at_ms,frozen_at_ms) VALUES($1,$2,$3,'template',true,0,(extract(epoch FROM clock_timestamp()-interval '2 hours')*1000)::bigint)",&[&[9_u8;16].as_slice(),&[key;16].as_slice(),&[8_u8;16].as_slice()]).await.unwrap();
+    for key in [1_u8, 2] {
+        f.data
+            .client
+            .execute(
+                concat!(
+                    "INSERT INTO campaigns.lobby_member(session_id,member_id,campaign_id,",
+                    "character_choice,ready,updated_at_ms,frozen_at_ms) ",
+                    "VALUES($1,$2,$3,'template',true,0,(extract(epoch FROM ",
+                    "clock_timestamp()-interval '2 hours')*1000)::bigint)",
+                ),
+                &[
+                    &[9_u8; 16].as_slice(),
+                    &[key; 16].as_slice(),
+                    &[8_u8; 16].as_slice(),
+                ],
+            )
+            .await
+            .unwrap();
     }
-    f.data.client.execute("INSERT INTO \
-                    df_runtime.table_sessions(tenant_id,campaign_id,session_id,phase,created_at,ended_at) \
-                    VALUES($1,$2,$3,'ended',clock_timestamp()-interval '2 \
-                    hours',clock_timestamp()-interval '1 hour')",&[&[44_u8;16].as_slice(),&[8_u8;16].as_slice(),&[9_u8;16].as_slice()]).await.unwrap();
+    f.data
+        .client
+        .execute(
+            concat!(
+                "INSERT INTO df_runtime.table_sessions(tenant_id,campaign_id,session_id,",
+                "phase,created_at,ended_at) ",
+                "VALUES($1,$2,$3,'ended',clock_timestamp()-interval '2 ",
+                "hours',clock_timestamp()-interval '1 hour')",
+            ),
+            &[
+                &[44_u8; 16].as_slice(),
+                &[8_u8; 16].as_slice(),
+                &[9_u8; 16].as_slice(),
+            ],
+        )
+        .await
+        .unwrap();
 }
 fn draft(include_person: bool) -> ShareDraft {
     ShareDraft {
@@ -190,9 +249,19 @@ async fn share_expiry_revocation_and_preview_edit_all_invalidate_old_links() {
         )
         .await
         .unwrap();
-    f.data.client.execute("UPDATE campaigns.share_link SET created_at_ms=(extract(epoch FROM \
-                    clock_timestamp())*1000)::bigint-8*86400000::bigint,expires_at_ms=(extract(epoch FROM \
-                    clock_timestamp())*1000)::bigint-86400000 WHERE token_digest=$1",&[&expired.digest().as_slice()]).await.unwrap();
+    f.data
+        .client
+        .execute(
+            concat!(
+                "UPDATE campaigns.share_link SET created_at_ms=(extract(epoch FROM ",
+                "clock_timestamp())*1000)::bigint-8*86400000::bigint,",
+                "expires_at_ms=(extract(epoch FROM ",
+                "clock_timestamp())*1000)::bigint-86400000 WHERE token_digest=$1",
+            ),
+            &[&expired.digest().as_slice()],
+        )
+        .await
+        .unwrap();
     assert_eq!(
         public(f.router(), &format!("/s/{}", expired.text()))
             .await
@@ -316,13 +385,41 @@ async fn share_publishing_requires_current_host_and_an_ended_session() {
 }
 
 #[tokio::test]
-async fn share_cleanup_is_bounded_and_purges_old_public_fields_only_after_the_last_link(){
-    let f=Fixture::open().await;seed_session(&f).await;let preview=f.shares.save_preview(f.caller.account.id,SESSION,draft(false)).await.unwrap();
-    f.data.client.execute("INSERT INTO campaigns.share_link(link_id,token_digest,session_id,creator_account_id,revision,created_at_ms,expires_at_ms) \
-        SELECT uuid_send(gen_random_uuid()),sha256(uuid_send(gen_random_uuid())),$1,$2,$3,0,604800000 \
-        FROM generate_series(1,101)",&[&[9_u8;16].as_slice(),&f.caller.account.id.as_bytes().as_slice(),&preview.revision]).await.unwrap();
-    f.data.client.execute("UPDATE campaigns.share_preview SET updated_at_ms=0 WHERE session_id=$1",&[&[9_u8;16].as_slice()]).await.unwrap();
-    assert_eq!(f.shares.cleanup(30).await.unwrap(),(100,0));
-    assert_eq!(f.shares.cleanup(30).await.unwrap(),(1,1));
-    assert_eq!(f.shares.cleanup(30).await.unwrap(),(0,0));f.finish().await;
+async fn share_cleanup_is_bounded_and_purges_old_public_fields_only_after_the_last_link() {
+    let f = Fixture::open().await;
+    seed_session(&f).await;
+    let preview = f
+        .shares
+        .save_preview(f.caller.account.id, SESSION, draft(false))
+        .await
+        .unwrap();
+    f.data
+        .client
+        .execute(
+            concat!(
+                "INSERT INTO campaigns.share_link(link_id,token_digest,session_id,",
+                "creator_account_id,revision,created_at_ms,expires_at_ms) SELECT ",
+                "uuid_send(gen_random_uuid()),sha256(uuid_send(gen_random_uuid())),$1,$2,",
+                "$3,0,604800000 FROM generate_series(1,101)",
+            ),
+            &[
+                &[9_u8; 16].as_slice(),
+                &f.caller.account.id.as_bytes().as_slice(),
+                &preview.revision,
+            ],
+        )
+        .await
+        .unwrap();
+    f.data
+        .client
+        .execute(
+            "UPDATE campaigns.share_preview SET updated_at_ms=0 WHERE session_id=$1",
+            &[&[9_u8; 16].as_slice()],
+        )
+        .await
+        .unwrap();
+    assert_eq!(f.shares.cleanup(30).await.unwrap(), (100, 0));
+    assert_eq!(f.shares.cleanup(30).await.unwrap(), (1, 1));
+    assert_eq!(f.shares.cleanup(30).await.unwrap(), (0, 0));
+    f.finish().await;
 }

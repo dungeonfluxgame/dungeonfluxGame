@@ -2,7 +2,7 @@
 //! Units are permille and milliseconds. Numeric coefficients are tuning, never rules mechanics.
 use df_model::checkpoint::TempoState;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TempoPhase {
     Calm,
     Build,
@@ -11,7 +11,7 @@ pub enum TempoPhase {
     Release,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PresentationPolicy {
     pub inertia_half_life_millis: u32,
     pub decay_half_life_millis: u32,
@@ -24,20 +24,20 @@ pub struct PresentationPolicy {
 
 /// Producer supplies only a public target and named, bounded presentation impulse.
 /// No canonical fact, entity statistics, rules expiry, or secret can cross this boundary.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PresentationInput {
     pub target_permille: u16,
     pub impulse_permille: i16,
     pub release: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TempoFrame {
     pub state: TempoState,
     pub phase: TempoPhase,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PresentationError {
     InvalidPolicy,
     InvalidState,
@@ -183,8 +183,9 @@ fn classify_phase(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use df_model::checkpoint::ContentReference;
+
+    use super::*;
     fn state() -> TempoState {
         let policy = ContentReference {
             package: df_types::RevisionLabel::new(Some("tempo")).unwrap(),

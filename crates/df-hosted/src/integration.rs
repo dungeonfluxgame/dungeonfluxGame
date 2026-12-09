@@ -8,4 +8,4 @@ pub(crate) use shares::{Cleanup, Shares};
 mod tests;
 
 mod settings;
-pub(crate) use settings::{Settings,share_tombstone_days,share_public_policy};
+pub(crate) use settings::{Settings, share_public_policy, share_tombstone_days};

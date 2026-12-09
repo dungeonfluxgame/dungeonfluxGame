@@ -357,7 +357,7 @@ pub struct ShownCamera {
 
 /// What the shared screen shows now, as timeline ids. Only the shared screen is followed: it is
 /// what the table reads across the room.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Showing {
     /// The scenario file shown.
     pub scene: Option<String>,
@@ -821,7 +821,7 @@ pub struct ClientTimeline {
 }
 
 /// The query of a timeline read: one kind, and entries after a sequence number.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TimelineQuery {
     pub kind: Option<TimelineKind>,
@@ -837,7 +837,7 @@ pub struct ViewportPx {
 }
 
 /// Whether the page can reach the host.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LinkState {
     #[default]

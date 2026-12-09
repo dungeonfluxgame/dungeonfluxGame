@@ -1,4 +1,5 @@
 //! Private loopback launch protocol. Identifiers locate; only the shared secret authorizes.
+
 use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
@@ -16,14 +17,14 @@ pub const ENTRY_LIFETIME_SECONDS: u64 = 30;
 const MAXIMUM_TOKEN_BYTES: usize = 2048;
 type HmacSha256 = Hmac<Sha256>;
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Seat {
     pub account: [u8; 16],
     pub member: [u8; 16],
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Allocation {
     pub session: [u8; 16],
@@ -52,7 +53,7 @@ impl From<&Placement> for Allocation {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Allocated {
     pub code: String,
@@ -62,7 +63,7 @@ pub struct Allocated {
 }
 
 /// Local development handoff to the actual launcher and its game process.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LocalLinks {
     pub launcher_url: String,
@@ -70,7 +71,7 @@ pub struct LocalLinks {
     pub player_url: String,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Refusal {
     Occupied,
@@ -78,14 +79,14 @@ pub enum Refusal {
     Unavailable,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "principal", rename_all = "snake_case")]
 pub enum EntryAudience {
     Player([u8; 16]),
     Display([u8; 16]),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Entry {
     pub session: [u8; 16],
@@ -99,7 +100,7 @@ pub struct Entry {
 #[derive(Clone)]
 pub struct LaunchSecret(Vec<u8>);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InvalidSecret;
 
 impl LaunchSecret {

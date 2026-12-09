@@ -10,6 +10,8 @@
 use std::fmt;
 
 use axum::http::StatusCode;
+use serde::{Deserialize, Serialize};
+
 use df_table::event::FailureCause;
 use df_table::lookahead::settings::LookaheadSettingError;
 use df_table::lookahead::{CERTAIN_PERMILLE, Expectation, Take};
@@ -19,7 +21,6 @@ use df_table::plate::scheduler::{JobEnd, SchedulerReport};
 use df_table::plate::timing::{TimingError, TimingSetting};
 use df_table::scene_plan::SceneStage;
 use df_table::table_state::DisplayName;
-use serde::{Deserialize, Serialize};
 
 use super::limits::MAXIMUM_MINIMUM_ON_SCREEN_MS;
 use super::lookahead::request::LookaheadSettingName;

@@ -385,8 +385,7 @@ impl Browser {
 }
 
 #[tokio::test]
-async fn journey_01_through_campaign_creation_and_restart_uses_the_verified_accounts_personal_tenant()
- {
+async fn journey_01_campaign_creation_and_restart_uses_verified_account_personal_tenant() {
     with_fixture(async |fixture| {
         let hosted = Hosted::open(fixture.config()).await.unwrap();
         let mut browser = Browser::new(hosted.router());
@@ -430,7 +429,7 @@ async fn journey_01_through_campaign_creation_and_restart_uses_the_verified_acco
 }
 
 #[tokio::test]
-#[ignore = "JOURNEY-01 campaign detail after restart awaits S1 CampaignDirectory::campaign projection"]
+#[ignore = "JOURNEY-01 campaign detail after restart awaits S1 campaign projection"]
 async fn journey_01_campaign_detail_after_creation_and_restart_restores_balance() {
     with_fixture(async |fixture| {
         let hosted = Hosted::open(fixture.config()).await.unwrap();
@@ -472,97 +471,143 @@ async fn journey_01_campaign_detail_after_creation_and_restart_restores_balance(
 #[ignore = "JOURNEY-01 opening the table awaits the placement owner (A1)"]
 async fn journey_01_signup_verify_signin_topup_create_campaign_open_lobby_start_session() {
     with_fixture(async |fixture| {
-    let hosted = Hosted::open(fixture.config()).await.unwrap();
-    let mut browser = Browser::new(hosted.router());
-    browser.verified(fixture).await;
-    browser.top_up().await;
-    let (status, draft) = browser
-        .request("POST", "/app/api/campaigns/drafts", json!({}))
-        .await;
-    assert_eq!(status, StatusCode::OK, "JOURNEY-01 tenant binding: {draft}");
-    let id = draft["draft_id"].as_str().unwrap();
-    let draft = json!({"name":"Lantern Road","adventure_id":"explore","content_rating":"mature","seat_count":1,"hero_choice":"in_lobby","has_voice":false,"pictures":"existing_art_only","pace":"story","custom_ceiling_cents_per_hour":null,"co_hosts_can_invite":false,"co_hosts_can_start":false,"co_hosts_can_export":false,"join_mode":"link_only","funding":"sponsor"});
-    for step in 1..=5 {
+        let hosted = Hosted::open(fixture.config()).await.unwrap();
+        let mut browser = Browser::new(hosted.router());
+        browser.verified(fixture).await;
+        browser.top_up().await;
+        let (status, draft) = browser
+            .request("POST", "/app/api/campaigns/drafts", json!({}))
+            .await;
+        assert_eq!(status, StatusCode::OK, "JOURNEY-01 tenant binding: {draft}");
+        let id = draft["draft_id"].as_str().unwrap();
+        let draft = json!({
+            "name": "Lantern Road",
+            "adventure_id": "explore",
+            "content_rating": "mature",
+            "seat_count": 1,
+            "hero_choice": "in_lobby",
+            "has_voice": false,
+            "pictures": "existing_art_only",
+            "pace": "story",
+            "custom_ceiling_cents_per_hour": null,
+            "co_hosts_can_invite": false,
+            "co_hosts_can_start": false,
+            "co_hosts_can_export": false,
+            "join_mode": "link_only",
+            "funding": "sponsor"
+        });
+        for step in 1..=5 {
+            assert_eq!(
+                browser
+                    .request(
+                        "PUT",
+                        &format!("/app/api/campaigns/drafts/{id}/steps/{step}"),
+                        json!({"draft":draft})
+                    )
+                    .await
+                    .0,
+                StatusCode::OK
+            );
+        }
+        let operation = browser.operation().await;
+        let (status, campaign) = browser
+            .request(
+                "POST",
+                &format!("/app/api/campaigns/drafts/{id}/finish"),
+                json!({"operation":operation}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{campaign}");
+        let campaign = campaign["campaign_id"].as_str().unwrap();
+        let operation = browser.operation().await;
+        let (status, lobby) = browser
+            .request(
+                "POST",
+                &format!("/app/api/campaigns/{campaign}/lobby"),
+                json!({"operation":operation}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{lobby}");
+        let session = lobby["session_id"].as_str().unwrap();
+        let (status, view) = browser
+            .request(
+                "GET",
+                &format!("/app/api/sessions/{session}/lobby"),
+                Value::Null,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{view}");
+        let quote = &view["funding_note"]["host_credit"];
+        let operation = browser.operation().await;
+        let (status, consented) = browser
+            .request(
+                "POST",
+                &format!("/app/api/sessions/{session}/lobby/funding/consent"),
+                json!({
+                    "price_version": quote["price_version"],
+                    "hourly_micro_dollars": quote["hourly_micro_dollars"],
+                    "cap_micro_dollars": quote["cap_micro_dollars"],
+                    "terms_version": quote["terms_version"],
+                    "operation": operation,
+                }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{consented}");
+        assert_eq!(
+            consented["funding_note"]["host_credit"]["is_fundable"],
+            true
+        );
+        let operation = browser.operation().await;
+        let (status, chosen) = browser
+            .request(
+                "POST",
+                &format!("/app/api/sessions/{session}/lobby/character"),
+                json!({
+                    "choice": "template",
+                    "reference": "12".repeat(16),
+                    "operation": operation
+                }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{chosen}");
+        let operation = browser.operation().await;
         assert_eq!(
             browser
                 .request(
-                    "PUT",
-                    &format!("/app/api/campaigns/drafts/{id}/steps/{step}"),
-                    json!({"draft":draft})
+                    "POST",
+                    &format!("/app/api/sessions/{session}/lobby/microphone"),
+                    json!({"prefers_typing":true,"permission":null,"operation":operation})
                 )
                 .await
                 .0,
             StatusCode::OK
         );
-    }
-    let operation = browser.operation().await;
-    let (status, campaign) = browser
-        .request(
-            "POST",
-            &format!("/app/api/campaigns/drafts/{id}/finish"),
-            json!({"operation":operation}),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{campaign}");
-    let campaign = campaign["campaign_id"].as_str().unwrap();
-    let operation = browser.operation().await;
-    let (status, lobby) = browser
-        .request(
-            "POST",
-            &format!("/app/api/campaigns/{campaign}/lobby"),
-            json!({"operation":operation}),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{lobby}");
-    let session = lobby["session_id"].as_str().unwrap();
-    let (status, view) = browser.request("GET", &format!("/app/api/sessions/{session}/lobby"), Value::Null).await;
-    assert_eq!(status, StatusCode::OK, "{view}");
-    let quote = &view["funding_note"]["host_credit"];
-    let operation = browser.operation().await;
-    let (status, consented) = browser.request("POST", &format!("/app/api/sessions/{session}/lobby/funding/consent"), json!({
-        "price_version":quote["price_version"], "hourly_micro_dollars":quote["hourly_micro_dollars"],
-        "cap_micro_dollars":quote["cap_micro_dollars"],
-        "terms_version":quote["terms_version"], "operation":operation,
-    })).await;
-    assert_eq!(status, StatusCode::OK, "{consented}");
-    assert_eq!(consented["funding_note"]["host_credit"]["is_fundable"], true);
-    let operation = browser.operation().await;
-    let (status, chosen) = browser.request("POST", &format!("/app/api/sessions/{session}/lobby/character"),
-        json!({"choice":"template", "reference":"12".repeat(16), "operation":operation})).await;
-    assert_eq!(status, StatusCode::OK, "{chosen}");
-    let operation = browser.operation().await;
-    assert_eq!(
-        browser
+        let operation = browser.operation().await;
+        assert_eq!(
+            browser
+                .request(
+                    "POST",
+                    &format!("/app/api/sessions/{session}/lobby/ready"),
+                    json!({"operation":operation})
+                )
+                .await
+                .0,
+            StatusCode::OK
+        );
+        // The Start route is gone: the session page shows the table that is not open yet.
+        let (status, game) = browser
             .request(
-                "POST",
-                &format!("/app/api/sessions/{session}/lobby/microphone"),
-                json!({"prefers_typing":true,"permission":null,"operation":operation})
+                "GET",
+                &format!("/app/api/sessions/{session}/game"),
+                json!(null),
             )
-            .await
-            .0,
-        StatusCode::OK
-    );
-    let operation = browser.operation().await;
-    assert_eq!(
-        browser
-            .request(
-                "POST",
-                &format!("/app/api/sessions/{session}/lobby/ready"),
-                json!({"operation":operation})
-            )
-            .await
-            .0,
-        StatusCode::OK
-    );
-    // The Start route is gone: the session page shows the table that is not open yet.
-    let (status, game) = browser
-        .request("GET", &format!("/app/api/sessions/{session}/game"), json!(null))
-        .await;
-    assert_eq!(status, StatusCode::OK, "{game}");
-    assert_eq!(game["table"]["state"], "not_opened");
-    drop(browser);
-    hosted.shutdown().await;
-    }).await;
+            .await;
+        assert_eq!(status, StatusCode::OK, "{game}");
+        assert_eq!(game["table"]["state"], "not_opened");
+        drop(browser);
+        hosted.shutdown().await;
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -620,28 +665,90 @@ async fn with_fixture(test: impl for<'a> AsyncFnOnce(&'a Fixture)) {
 }
 
 #[tokio::test]
-async fn personal_tenant_migration_backfills_only_verified_accounts_with_random_ids_and_scoped_grants()
- {
+async fn personal_tenant_migration_backfills_only_verified_accounts_with_scoped_grants() {
     with_fixture(async |fixture| {
         let connection = Connection::open(
             &fixture.url.parse().unwrap(),
             &df_persistence::postgres_tls::PostgresTransport::PlaintextLoopbackOnly,
-        ).await.unwrap();
-        connection.client.batch_execute("CREATE SCHEMA accounts; SET search_path TO accounts; CREATE TABLE schema_migration (version integer PRIMARY KEY)").await.unwrap();
-        connection.client.batch_execute(include_str!("../../df-persistence/migrations/0005_accounts.sql")).await.unwrap();
-        connection.client.batch_execute(include_str!("../../df-persistence/migrations/0006_account_closure.sql")).await.unwrap();
-        connection.client.batch_execute("INSERT INTO accounts.account (account_id, email_normalized, email_display, status, credential_generation, created_at_ms, email_verified_at_ms) VALUES (decode(repeat('01',16),'hex'),'verified@example.test','verified@example.test','active',1,1,2), (decode(repeat('02',16),'hex'),'unverified@example.test','unverified@example.test','active',1,1,NULL)").await.unwrap();
-        connection.client.batch_execute(include_str!("../../df-persistence/migrations/0030_personal_tenants.sql")).await.unwrap();
-        let row = connection.client.query_one("SELECT count(*), bool_and(tenant_id <> owner_account_id AND octet_length(tenant_id) = 16 AND standing = 'active' AND restriction_reason IS NULL AND created_at IS NOT NULL) FROM accounts.tenant", &[]).await.unwrap();
+        )
+        .await
+        .unwrap();
+        connection
+            .client
+            .batch_execute(
+                "CREATE SCHEMA accounts; SET search_path TO accounts; \
+                 CREATE TABLE schema_migration (version integer PRIMARY KEY)",
+            )
+            .await
+            .unwrap();
+        connection
+            .client
+            .batch_execute(include_str!(
+                "../../df-persistence/migrations/0005_accounts.sql"
+            ))
+            .await
+            .unwrap();
+        connection
+            .client
+            .batch_execute(include_str!(
+                "../../df-persistence/migrations/0006_account_closure.sql"
+            ))
+            .await
+            .unwrap();
+        connection
+            .client
+            .batch_execute(
+                "INSERT INTO accounts.account \
+                 (account_id, email_normalized, email_display, status, credential_generation, \
+                  created_at_ms, email_verified_at_ms) \
+                 VALUES \
+                 (decode(repeat('01',16),'hex'),'verified@example.test','verified@example.test',\
+                  'active',1,1,2), \
+                 (decode(repeat('02',16),'hex'),'unverified@example.test',\
+                  'unverified@example.test','active',1,1,NULL)",
+            )
+            .await
+            .unwrap();
+        connection
+            .client
+            .batch_execute(include_str!(
+                "../../df-persistence/migrations/0030_personal_tenants.sql"
+            ))
+            .await
+            .unwrap();
+        let row = connection
+            .client
+            .query_one(
+                "SELECT count(*), bool_and(tenant_id <> owner_account_id \
+                 AND octet_length(tenant_id) = 16 AND standing = 'active' \
+                 AND restriction_reason IS NULL AND created_at IS NOT NULL) \
+                 FROM accounts.tenant",
+                &[],
+            )
+            .await
+            .unwrap();
         assert_eq!(row.get::<_, i64>(0), 1);
         assert!(row.get::<_, bool>(1));
-        let row = connection.client.query_one("SELECT has_table_privilege('df_accounts','accounts.tenant','SELECT') AND has_table_privilege('df_accounts','accounts.tenant','INSERT') AND has_table_privilege('df_accounts','accounts.tenant','UPDATE'), has_table_privilege('df_campaigns','accounts.tenant','SELECT'), has_table_privilege('df_campaigns','accounts.tenant','INSERT'), has_table_privilege('df_campaigns','accounts.tenant','UPDATE')", &[]).await.unwrap();
+        let row = connection
+            .client
+            .query_one(
+                "SELECT has_table_privilege('df_accounts','accounts.tenant','SELECT') \
+                 AND has_table_privilege('df_accounts','accounts.tenant','INSERT') \
+                 AND has_table_privilege('df_accounts','accounts.tenant','UPDATE'), \
+                 has_table_privilege('df_campaigns','accounts.tenant','SELECT'), \
+                 has_table_privilege('df_campaigns','accounts.tenant','INSERT'), \
+                 has_table_privilege('df_campaigns','accounts.tenant','UPDATE')",
+                &[],
+            )
+            .await
+            .unwrap();
         assert!(row.get::<_, bool>(0));
         assert!(row.get::<_, bool>(1));
         assert!(!row.get::<_, bool>(2));
         assert!(!row.get::<_, bool>(3));
         drop(connection);
-    }).await;
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -653,15 +760,37 @@ async fn verification_replay_preserves_one_tenant_and_restriction_blocks_campaig
         let connection = Connection::open(
             &fixture.url.parse().unwrap(),
             &df_persistence::postgres_tls::PostgresTransport::PlaintextLoopbackOnly,
-        ).await.unwrap();
-        let row = connection.client.query_one("SELECT tenant_id, owner_account_id FROM accounts.tenant", &[]).await.unwrap();
+        )
+        .await
+        .unwrap();
+        let row = connection
+            .client
+            .query_one(
+                "SELECT tenant_id, owner_account_id FROM accounts.tenant",
+                &[],
+            )
+            .await
+            .unwrap();
         let tenant: Vec<u8> = row.get(0);
         let account: Vec<u8> = row.get(1);
         assert_ne!(tenant, account);
         let token = fixture.token().await;
-        let (status, body) = browser.request("POST", "/app/api/verify-email", json!({"token":token,"password":PASSWORD,"confirmation":PASSWORD})).await;
+        let (status, body) = browser
+            .request(
+                "POST",
+                "/app/api/verify-email",
+                json!({"token": token, "password": PASSWORD, "confirmation": PASSWORD}),
+            )
+            .await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        let rows = connection.client.query("SELECT tenant_id FROM accounts.tenant WHERE owner_account_id = $1", &[&account]).await.unwrap();
+        let rows = connection
+            .client
+            .query(
+                "SELECT tenant_id FROM accounts.tenant WHERE owner_account_id = $1",
+                &[&account],
+            )
+            .await
+            .unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].get::<_, Vec<u8>>(0), tenant);
         let play = async |browser: &mut Browser, adventure: &str, replacing: Value| {
@@ -679,12 +808,22 @@ async fn verification_replay_preserves_one_tenant_and_restriction_blocks_campaig
         let (status, first) = play(&mut browser, "town-to-tomb", Value::Null).await;
         assert_eq!(status, StatusCode::OK, "{first}");
         let offered = first["lobby"]["session_id"].clone();
-        connection.client.execute("UPDATE accounts.tenant SET standing = 'restricted', restriction_reason = 'operator' WHERE owner_account_id = $1", &[&account]).await.unwrap();
+        connection
+            .client
+            .execute(
+                "UPDATE accounts.tenant SET standing = 'restricted', \
+                 restriction_reason = 'operator' WHERE owner_account_id = $1",
+                &[&account],
+            )
+            .await
+            .unwrap();
         // Asking to replace the open table with another adventure is refused for a restricted host,
         // and the original lobby is left open (the new table is checked before the old one closes).
         let (status, _) = play(&mut browser, "painters-day", offered.clone()).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
-        let (_, dashboard) = browser.request("GET", "/app/api/campaigns", Value::Null).await;
+        let (_, dashboard) = browser
+            .request("GET", "/app/api/campaigns", Value::Null)
+            .await;
         let open_tables = dashboard["campaigns"]
             .as_array()
             .unwrap()
@@ -692,31 +831,74 @@ async fn verification_replay_preserves_one_tenant_and_restriction_blocks_campaig
             .filter(|campaign| campaign["live_session_id"].is_string())
             .count();
         assert_eq!(open_tables, 1, "{dashboard}");
-        connection.client.execute("UPDATE accounts.tenant SET standing = 'active', restriction_reason = NULL WHERE owner_account_id = $1", &[&account]).await.unwrap();
-        assert_eq!(play(&mut browser, "town-to-tomb", Value::Null).await.0, StatusCode::OK);
+        connection
+            .client
+            .execute(
+                "UPDATE accounts.tenant SET standing = 'active', restriction_reason = NULL \
+                 WHERE owner_account_id = $1",
+                &[&account],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            play(&mut browser, "town-to-tomb", Value::Null).await.0,
+            StatusCode::OK
+        );
         let store = df_persistence::account_store::PostgresAccountStore::open(
             fixture.url.parse().unwrap(),
             df_persistence::postgres_tls::PostgresTransport::PlaintextLoopbackOnly,
             1,
             df_persistence::account_closure::TimeoutPolicy::NotChecked,
-        ).await.unwrap().with_email_grant_key(std::sync::Arc::new(df_customer::EmailGrantKey::new([7; 32])));
-        let directory = crate::campaign_accounts::Accounts::new(store, Connection::open(
-            &fixture.url.parse().unwrap(),
-            &df_persistence::postgres_tls::PostgresTransport::PlaintextLoopbackOnly,
-        ).await.unwrap());
+        )
+        .await
+        .unwrap()
+        .with_email_grant_key(std::sync::Arc::new(df_customer::EmailGrantKey::new(
+            [7; 32],
+        )));
+        let directory = crate::campaign_accounts::Accounts::new(
+            store,
+            Connection::open(
+                &fixture.url.parse().unwrap(),
+                &df_persistence::postgres_tls::PostgresTransport::PlaintextLoopbackOnly,
+            )
+            .await
+            .unwrap(),
+        );
         let account_id = df_types::AccountId::from_bytes(&account).unwrap();
         for status in ["closing", "closed"] {
-            connection.client.execute("UPDATE accounts.account SET status = $2, email_normalized = CASE WHEN $2 = 'closed' THEN NULL ELSE email_normalized END, email_display = CASE WHEN $2 = 'closed' THEN NULL ELSE email_display END WHERE account_id = $1", &[&account, &status]).await.unwrap();
-            let profile = df_campaign::store::AccountDirectory::profile(&directory, account_id).await.unwrap().unwrap();
+            connection
+                .client
+                .execute(
+                    "UPDATE accounts.account SET status = $2, \
+                     email_normalized = CASE WHEN $2 = 'closed' THEN NULL \
+                     ELSE email_normalized END, \
+                     email_display = CASE WHEN $2 = 'closed' THEN NULL ELSE email_display END \
+                     WHERE account_id = $1",
+                    &[&account, &status],
+                )
+                .await
+                .unwrap();
+            let profile = df_campaign::store::AccountDirectory::profile(&directory, account_id)
+                .await
+                .unwrap()
+                .unwrap();
             assert_eq!(profile.tenant, None);
-            let row = connection.client.query_one("SELECT tenant_id FROM accounts.tenant WHERE owner_account_id = $1", &[&account]).await.unwrap();
+            let row = connection
+                .client
+                .query_one(
+                    "SELECT tenant_id FROM accounts.tenant WHERE owner_account_id = $1",
+                    &[&account],
+                )
+                .await
+                .unwrap();
             assert_eq!(row.get::<_, Vec<u8>>(0), tenant);
         }
         drop(directory);
         drop(connection);
         drop(browser);
         hosted.shutdown().await;
-    }).await;
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -724,39 +906,98 @@ async fn failed_tenant_insert_rolls_back_verification_password_and_token_consump
     with_fixture(async |fixture| {
         let hosted = Hosted::open(fixture.config()).await.unwrap();
         let mut browser = Browser::new(hosted.router());
-        browser.request("GET", "/app/api/session", Value::Null).await;
+        browser
+            .request("GET", "/app/api/session", Value::Null)
+            .await;
         let operation = browser.operation().await;
-        let (status, body) = browser.request("POST", "/app/api/sign-up", json!({"email":"journey@example.test","password":PASSWORD,"is_adult":true,"accepts_terms":true,"terms_version":"terms-2026-10","operation":operation})).await;
+        let (status, body) = browser
+            .request(
+                "POST",
+                "/app/api/sign-up",
+                json!({
+                    "email": "journey@example.test",
+                    "password": PASSWORD,
+                    "is_adult": true,
+                    "accepts_terms": true,
+                    "terms_version": "terms-2026-10",
+                    "operation": operation
+                }),
+            )
+            .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let connection = Connection::open(
             &fixture.url.parse().unwrap(),
             &df_persistence::postgres_tls::PostgresTransport::PlaintextLoopbackOnly,
-        ).await.unwrap();
-        let before: String = connection.client.query_one("SELECT phc_hash FROM accounts.password_credential", &[]).await.unwrap().get(0);
-        connection.client.batch_execute("ALTER TABLE accounts.tenant ADD CONSTRAINT reject_tenant CHECK (false) NOT VALID").await.unwrap();
+        )
+        .await
+        .unwrap();
+        let before: String = connection
+            .client
+            .query_one("SELECT phc_hash FROM accounts.password_credential", &[])
+            .await
+            .unwrap()
+            .get(0);
+        connection
+            .client
+            .batch_execute(
+                "ALTER TABLE accounts.tenant ADD CONSTRAINT reject_tenant CHECK (false) NOT VALID",
+            )
+            .await
+            .unwrap();
         let token = fixture.token().await;
-        let request = json!({"token":token,"password":"the miller keeps a second key","confirmation":"the miller keeps a second key"});
-        let (status, body) = browser.request("POST", "/app/api/verify-email", request.clone()).await;
+        let request = json!({
+            "token": token,
+            "password": "the miller keeps a second key",
+            "confirmation": "the miller keeps a second key"
+        });
+        let (status, body) = browser
+            .request("POST", "/app/api/verify-email", request.clone())
+            .await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
-        let row = connection.client.query_one("SELECT a.email_verified_at_ms IS NULL, a.credential_generation, p.phc_hash, t.consumed_at_ms IS NULL, (SELECT count(*) FROM accounts.tenant) FROM accounts.account a JOIN accounts.password_credential p USING(account_id) JOIN accounts.account_token t USING(account_id) WHERE t.purpose = 'verify_email'", &[]).await.unwrap();
+        let row = connection
+            .client
+            .query_one(
+                "SELECT a.email_verified_at_ms IS NULL, a.credential_generation, p.phc_hash, \
+                 t.consumed_at_ms IS NULL, (SELECT count(*) FROM accounts.tenant) \
+                 FROM accounts.account a JOIN accounts.password_credential p USING(account_id) \
+                 JOIN accounts.account_token t USING(account_id) WHERE t.purpose = 'verify_email'",
+                &[],
+            )
+            .await
+            .unwrap();
         assert!(row.get::<_, bool>(0));
         assert_eq!(row.get::<_, i64>(1), 1);
         assert_eq!(row.get::<_, String>(2), before);
         assert!(row.get::<_, bool>(3));
         assert_eq!(row.get::<_, i64>(4), 0);
-        connection.client.batch_execute("ALTER TABLE accounts.tenant DROP CONSTRAINT reject_tenant").await.unwrap();
-        let (status, body) = browser.request("POST", "/app/api/verify-email", request).await;
+        connection
+            .client
+            .batch_execute("ALTER TABLE accounts.tenant DROP CONSTRAINT reject_tenant")
+            .await
+            .unwrap();
+        let (status, body) = browser
+            .request("POST", "/app/api/verify-email", request)
+            .await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(connection.client.query_one("SELECT count(*) FROM accounts.tenant", &[]).await.unwrap().get::<_, i64>(0), 1);
+        assert_eq!(
+            connection
+                .client
+                .query_one("SELECT count(*) FROM accounts.tenant", &[])
+                .await
+                .unwrap()
+                .get::<_, i64>(0),
+            1
+        );
         drop(connection);
         drop(browser);
         hosted.shutdown().await;
-    }).await;
+    })
+    .await;
 }
 
-/// A campaign for the signed-in host through Play now (the drafts API was retired in 5f020176, "Portal:
-/// remove the campaign wizard's endpoints"). Without a seen quote it opens the table and its lobby and
-/// consents nothing; a repeat with the same operation returns the same campaign.
+/// A campaign for the signed-in host through Play now (the drafts API was retired in 5f020176,
+/// "Portal: remove the campaign wizard's endpoints"). Without a seen quote it opens the table and
+/// its lobby and consents nothing; a repeat with the same operation returns the same campaign.
 async fn create_bound_campaign(browser: &mut Browser) -> String {
     let operation = browser.operation().await;
     let request = json!({"operation": operation});
@@ -800,9 +1041,15 @@ async fn a_bound_tenants_lobby_quote_and_start_blockers_persist_across_a_restart
         let (status, ready) = browser.request("GET", &path, Value::Null).await;
         assert_eq!(status, StatusCode::OK, "{ready}");
         assert_eq!(ready["members"][0]["is_me"], true);
-        assert_eq!(ready["funding_note"]["host_credit"]["available_micro_dollars"], 30_000_000);
+        assert_eq!(
+            ready["funding_note"]["host_credit"]["available_micro_dollars"],
+            30_000_000
+        );
         assert_eq!(ready["funding_note"]["host_credit"]["is_fundable"], false);
-        assert_eq!(ready["funding_note"]["host_credit"]["consented_at_ms"], Value::Null);
+        assert_eq!(
+            ready["funding_note"]["host_credit"]["consented_at_ms"],
+            Value::Null
+        );
         assert!(
             ready["start_blockers"]
                 .as_array()
@@ -818,8 +1065,24 @@ async fn a_bound_tenants_lobby_quote_and_start_blockers_persist_across_a_restart
         let (status, view) = browser.request("GET", &path, Value::Null).await;
         assert_eq!(status, StatusCode::OK, "{view}");
         assert_eq!(view["members"][0]["is_me"], true);
-        let connection = Connection::open(&fixture.url.parse().unwrap(), &df_persistence::postgres_tls::PostgresTransport::PlaintextLoopbackOnly).await.unwrap();
-        let consumed = connection.client.query_one("SELECT f.last_event_seq = c.event_seq AND (SELECT count(*) FROM finance.funding_effect e WHERE e.campaign_id = c.campaign_id) = c.event_seq FROM finance.funding_feed_position f JOIN campaigns.campaign c USING (campaign_id)", &[]).await.unwrap();
+        let connection = Connection::open(
+            &fixture.url.parse().unwrap(),
+            &df_persistence::postgres_tls::PostgresTransport::PlaintextLoopbackOnly,
+        )
+        .await
+        .unwrap();
+        let consumed = connection
+            .client
+            .query_one(
+                "SELECT f.last_event_seq = c.event_seq \
+                 AND (SELECT count(*) FROM finance.funding_effect e \
+                      WHERE e.campaign_id = c.campaign_id) = c.event_seq \
+                 FROM finance.funding_feed_position f \
+                 JOIN campaigns.campaign c USING (campaign_id)",
+                &[],
+            )
+            .await
+            .unwrap();
         assert!(consumed.get::<_, bool>(0));
         drop(connection);
         drop(browser);
@@ -839,29 +1102,90 @@ async fn session_start_requires_a_live_owner_fence_and_freezes_the_ready_roster(
         let campaign = create_bound_campaign(&mut browser).await;
         let campaign = df_types::CampaignId::from_hex(&campaign).unwrap();
         let transport = df_persistence::postgres_tls::PostgresTransport::PlaintextLoopbackOnly;
-        let connection = Connection::open(&fixture.url.parse().unwrap(), &transport).await.unwrap();
+        let connection = Connection::open(&fixture.url.parse().unwrap(), &transport)
+            .await
+            .unwrap();
         let sessions = crate::campaign_sessions::Sessions::new(connection);
         let (session, phase) = sessions.open_session(campaign).await.unwrap();
         assert_eq!(phase, SessionPhase::Lobby);
-        let db = Connection::open(&fixture.url.parse().unwrap(), &transport).await.unwrap();
-        let row = db.client.query_one("SELECT member_id, account_id FROM campaigns.campaign_member WHERE campaign_id = $1", &[&campaign.as_bytes().as_slice()]).await.unwrap();
+        let db = Connection::open(&fixture.url.parse().unwrap(), &transport)
+            .await
+            .unwrap();
+        let row = db
+            .client
+            .query_one(
+                "SELECT member_id, account_id FROM campaigns.campaign_member \
+                 WHERE campaign_id = $1",
+                &[&campaign.as_bytes().as_slice()],
+            )
+            .await
+            .unwrap();
         let member = df_types::MemberId::from_bytes(&row.get::<_, Vec<u8>>(0)).unwrap();
         let account = df_types::AccountId::from_bytes(&row.get::<_, Vec<u8>>(1)).unwrap();
-        db.client.execute("INSERT INTO campaigns.lobby_member (session_id, member_id, campaign_id, character_choice, character_ref, ready, updated_at_ms) VALUES ($1, $2, $3, 'template', $4, true, 1)", &[&session.as_bytes().as_slice(), &member.as_bytes().as_slice(), &campaign.as_bytes().as_slice(), &vec![12_u8; 16]]).await.unwrap();
+        db.client
+            .execute(
+                "INSERT INTO campaigns.lobby_member \
+                 (session_id, member_id, campaign_id, character_choice, character_ref, ready, \
+                  updated_at_ms) \
+                 VALUES ($1, $2, $3, 'template', $4, true, 1)",
+                &[
+                    &session.as_bytes().as_slice(),
+                    &member.as_bytes().as_slice(),
+                    &campaign.as_bytes().as_slice(),
+                    &vec![12_u8; 16],
+                ],
+            )
+            .await
+            .unwrap();
         let roster = [SeatedMember { member, account }];
-        assert_eq!(sessions.start_session(session, campaign, &roster).await, Err(df_campaign::errors::StoreError::FenceStale));
-        assert_eq!(sessions.session(session).await.unwrap().unwrap().phase, SessionPhase::Lobby);
+        assert_eq!(
+            sessions.start_session(session, campaign, &roster).await,
+            Err(df_campaign::errors::StoreError::FenceStale)
+        );
+        assert_eq!(
+            sessions.session(session).await.unwrap().unwrap().phase,
+            SessionPhase::Lobby
+        );
         // Fixture-only O1 owner. The production adapter never inserts or renews this fence.
-        db.client.execute("INSERT INTO df_runtime.campaign_owners (tenant_id, campaign_id, recovery_epoch, claim_seq, state, placement_id, lease_until) SELECT tenant_id, campaign_id, 1, 1, 'serving', $2, clock_timestamp() + interval '1 hour' FROM campaigns.campaign WHERE campaign_id = $1", &[&campaign.as_bytes().as_slice(), &vec![13_u8; 16]]).await.unwrap();
-        sessions.start_session(session, campaign, &roster).await.unwrap();
-        assert_eq!(sessions.session(session).await.unwrap().unwrap().phase, SessionPhase::PreparingFundingOpen);
-        let row = db.client.query_one("SELECT frozen_at_ms IS NOT NULL FROM campaigns.lobby_member WHERE session_id = $1 AND member_id = $2", &[&session.as_bytes().as_slice(), &member.as_bytes().as_slice()]).await.unwrap();
+        db.client
+            .execute(
+                "INSERT INTO df_runtime.campaign_owners \
+                 (tenant_id, campaign_id, recovery_epoch, claim_seq, state, placement_id, \
+                  lease_until) \
+                 SELECT tenant_id, campaign_id, 1, 1, 'serving', $2, \
+                        clock_timestamp() + interval '1 hour' \
+                 FROM campaigns.campaign WHERE campaign_id = $1",
+                &[&campaign.as_bytes().as_slice(), &vec![13_u8; 16]],
+            )
+            .await
+            .unwrap();
+        sessions
+            .start_session(session, campaign, &roster)
+            .await
+            .unwrap();
+        assert_eq!(
+            sessions.session(session).await.unwrap().unwrap().phase,
+            SessionPhase::PreparingFundingOpen
+        );
+        let row = db
+            .client
+            .query_one(
+                "SELECT frozen_at_ms IS NOT NULL FROM campaigns.lobby_member \
+                 WHERE session_id = $1 AND member_id = $2",
+                &[
+                    &session.as_bytes().as_slice(),
+                    &member.as_bytes().as_slice(),
+                ],
+            )
+            .await
+            .unwrap();
         assert!(row.get::<_, bool>(0));
         drop(sessions);
         drop(db);
         drop(browser);
         hosted.shutdown().await;
-    }).await;
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -1095,7 +1419,8 @@ async fn play_now_open_never_reopens_a_campaign_whose_table_ended() {
             .unwrap();
         db.client
             .execute(
-                "UPDATE df_runtime.table_sessions SET phase = 'ended', ended_at = clock_timestamp() \
+                "UPDATE df_runtime.table_sessions \
+                 SET phase = 'ended', ended_at = clock_timestamp() \
                  WHERE session_id = $1",
                 &[&session.as_bytes().as_slice()],
             )
@@ -1133,7 +1458,13 @@ async fn fundingwire_journey_01_through_consent_and_cancel_before_start() {
         browser.top_up().await;
         let campaign = create_bound_campaign(&mut browser).await;
         let operation = browser.operation().await;
-        let (status, opened) = browser.request("POST", &format!("/app/api/campaigns/{campaign}/lobby"), json!({"operation":operation})).await;
+        let (status, opened) = browser
+            .request(
+                "POST",
+                &format!("/app/api/campaigns/{campaign}/lobby"),
+                json!({"operation":operation}),
+            )
+            .await;
         assert_eq!(status, StatusCode::OK, "{opened}");
         let session = opened["session_id"].as_str().unwrap();
         let path = format!("/app/api/sessions/{session}/lobby");
@@ -1143,22 +1474,47 @@ async fn fundingwire_journey_01_through_consent_and_cancel_before_start() {
         assert_eq!(quote["hourly_micro_dollars"], 3_000_000);
         assert_eq!(quote["is_fundable"], false);
         let operation = browser.operation().await;
-        let (status, consented) = browser.request("POST", &format!("{path}/funding/consent"), json!({
-            "price_version":quote["price_version"], "hourly_micro_dollars":quote["hourly_micro_dollars"],
-            "cap_micro_dollars":quote["cap_micro_dollars"],
-            "terms_version":quote["terms_version"], "operation":operation,
-        })).await;
+        let (status, consented) = browser
+            .request(
+                "POST",
+                &format!("{path}/funding/consent"),
+                json!({
+                    "price_version": quote["price_version"],
+                    "hourly_micro_dollars": quote["hourly_micro_dollars"],
+                    "cap_micro_dollars": quote["cap_micro_dollars"],
+                    "terms_version": quote["terms_version"],
+                    "operation": operation,
+                }),
+            )
+            .await;
         assert_eq!(status, StatusCode::OK, "{consented}");
-        assert_eq!(consented["funding_note"]["host_credit"]["is_fundable"], true);
-        let (status, balance) = browser.request("GET", "/app/api/overview", Value::Null).await;
+        assert_eq!(
+            consented["funding_note"]["host_credit"]["is_fundable"],
+            true
+        );
+        let (status, balance) = browser
+            .request("GET", "/app/api/overview", Value::Null)
+            .await;
         assert_eq!(status, StatusCode::OK, "{balance}");
         assert_eq!(balance["balance"]["allocated_micro_dollars"], 0);
-        assert_eq!(balance["balance"]["purchased_available_micro_dollars"], 20_000_000);
-        assert_eq!(balance["balance"]["promotional_available_micro_dollars"], 10_000_000);
+        assert_eq!(
+            balance["balance"]["purchased_available_micro_dollars"],
+            20_000_000
+        );
+        assert_eq!(
+            balance["balance"]["promotional_available_micro_dollars"],
+            10_000_000
+        );
         // The Start route is gone: the table opens from the session page, and until placement
         // (A1) lands the page says tables are not open for play yet and offers nothing.
         let operation = browser.operation().await;
-        let (status, started) = browser.request("POST", &format!("{path}/start"), json!({"operation":operation})).await;
+        let (status, started) = browser
+            .request(
+                "POST",
+                &format!("{path}/start"),
+                json!({"operation":operation}),
+            )
+            .await;
         assert_eq!(status, StatusCode::CONFLICT, "{started}");
         assert_eq!(started["reason"], "not_openable");
         let (status, game) = browser
@@ -1172,24 +1528,53 @@ async fn fundingwire_journey_01_through_consent_and_cancel_before_start() {
         assert_eq!(game["table"]["state"], "not_opened");
         assert_eq!(game["offered_action"], Value::Null);
         assert_eq!(game["can_manage"], true);
-        let (status, allocated) = browser.request("GET", "/app/api/overview", Value::Null).await;
+        let (status, allocated) = browser
+            .request("GET", "/app/api/overview", Value::Null)
+            .await;
         assert_eq!(status, StatusCode::OK, "{allocated}");
         assert_eq!(allocated["balance"]["allocated_micro_dollars"], 0);
         let operation = browser.operation().await;
-        let (status, cancelled) = browser.request("POST", &format!("{path}/cancel"), json!({"operation":operation})).await;
+        let (status, cancelled) = browser
+            .request(
+                "POST",
+                &format!("{path}/cancel"),
+                json!({"operation":operation}),
+            )
+            .await;
         assert_eq!(status, StatusCode::OK, "{cancelled}");
-        let (status, released) = browser.request("GET", "/app/api/overview", Value::Null).await;
+        let (status, released) = browser
+            .request("GET", "/app/api/overview", Value::Null)
+            .await;
         assert_eq!(status, StatusCode::OK, "{released}");
         assert_eq!(released["balance"]["allocated_micro_dollars"], 0);
-        assert_eq!(released["balance"]["purchased_available_micro_dollars"], 20_000_000);
-        assert_eq!(released["balance"]["promotional_available_micro_dollars"], 10_000_000);
+        assert_eq!(
+            released["balance"]["purchased_available_micro_dollars"],
+            20_000_000
+        );
+        assert_eq!(
+            released["balance"]["promotional_available_micro_dollars"],
+            10_000_000
+        );
         let operation = browser.operation().await;
-        let (status, replay) = browser.request("POST", &format!("{path}/cancel"), json!({"operation":operation})).await;
+        let (status, replay) = browser
+            .request(
+                "POST",
+                &format!("{path}/cancel"),
+                json!({"operation":operation}),
+            )
+            .await;
         assert_eq!(status, StatusCode::OK, "{replay}");
-        assert_eq!(browser.request("GET", "/app/api/overview", Value::Null).await.1["balance"], released["balance"]);
+        assert_eq!(
+            browser
+                .request("GET", "/app/api/overview", Value::Null)
+                .await
+                .1["balance"],
+            released["balance"]
+        );
         drop(browser);
         hosted.shutdown().await;
-    }).await;
+    })
+    .await;
 }
 
 /// Play now over the real Postgres path: the dashboard lists the catalog, a named Play now creates
@@ -1409,7 +1794,9 @@ async fn two_concurrent_lobby_opens_for_one_host_leave_exactly_one_open_table() 
         let mut browser = Browser::new(hosted.router());
         browser.verified(fixture).await;
         let transport = df_persistence::postgres_tls::PostgresTransport::PlaintextLoopbackOnly;
-        let db = Connection::open(&fixture.url.parse().unwrap(), &transport).await.unwrap();
+        let db = Connection::open(&fixture.url.parse().unwrap(), &transport)
+            .await
+            .unwrap();
         let owner: Vec<u8> = db
             .client
             .query_one("SELECT owner_account_id FROM accounts.tenant LIMIT 1", &[])
@@ -1427,14 +1814,19 @@ async fn two_concurrent_lobby_opens_for_one_host_leave_exactly_one_open_table() 
             let id = [number; 16];
             db.client
                 .execute(
-                    "INSERT INTO campaigns.campaign (campaign_id,tenant_id,owner_account_id,name,seat_count,status,created_at_ms,last_event_at_ms,feed_epoch) VALUES ($1,$2,$3,'Table',1,'active',1,1,$1)",
+                    "INSERT INTO campaigns.campaign \
+                     (campaign_id,tenant_id,owner_account_id,name,seat_count,status,\
+                      created_at_ms,last_event_at_ms,feed_epoch) \
+                     VALUES ($1,$2,$3,'Table',1,'active',1,1,$1)",
                     &[&id.as_slice(), &tenant, &owner],
                 )
                 .await
                 .unwrap();
             db.client
                 .execute(
-                    "INSERT INTO campaigns.campaign_member (member_id,campaign_id,account_id,role,holds_seat,status,joined_at_ms) VALUES ($1,$1,$2,'host',true,'active',1)",
+                    "INSERT INTO campaigns.campaign_member \
+                     (member_id,campaign_id,account_id,role,holds_seat,status,joined_at_ms) \
+                     VALUES ($1,$1,$2,'host',true,'active',1)",
                     &[&id.as_slice(), &owner],
                 )
                 .await
@@ -1442,10 +1834,14 @@ async fn two_concurrent_lobby_opens_for_one_host_leave_exactly_one_open_table() 
             campaigns.push(df_types::CampaignId::from_bytes(&id).unwrap());
         }
         let first = crate::campaign_sessions::Sessions::new(
-            Connection::open(&fixture.url.parse().unwrap(), &transport).await.unwrap(),
+            Connection::open(&fixture.url.parse().unwrap(), &transport)
+                .await
+                .unwrap(),
         );
         let second = crate::campaign_sessions::Sessions::new(
-            Connection::open(&fixture.url.parse().unwrap(), &transport).await.unwrap(),
+            Connection::open(&fixture.url.parse().unwrap(), &transport)
+                .await
+                .unwrap(),
         );
         let (one, two) = tokio::join!(
             first.open_session(campaigns[0]),
@@ -1459,7 +1855,10 @@ async fn two_concurrent_lobby_opens_for_one_host_leave_exactly_one_open_table() 
         assert_eq!((opened, refused), (1, 1), "{one:?} {two:?}");
         let open: i64 = db
             .client
-            .query_one("SELECT count(*) FROM df_runtime.table_sessions WHERE phase <> 'ended'", &[])
+            .query_one(
+                "SELECT count(*) FROM df_runtime.table_sessions WHERE phase <> 'ended'",
+                &[],
+            )
             .await
             .unwrap()
             .get(0);
@@ -1494,13 +1893,18 @@ async fn concurrent_play_nows_leave_one_campaign_and_one_table_on_the_dashboard(
         );
         let statuses = [one.0, two.0];
         assert_eq!(
-            statuses.iter().filter(|status| **status == StatusCode::OK).count(),
+            statuses
+                .iter()
+                .filter(|status| **status == StatusCode::OK)
+                .count(),
             1,
             "{one:?} {two:?}"
         );
         let loser = if one.0 == StatusCode::OK { &two } else { &one };
         assert_eq!(loser.1["refusal"], "table_already_open", "{loser:?}");
-        let (_, dashboard) = first.request("GET", "/app/api/campaigns", Value::Null).await;
+        let (_, dashboard) = first
+            .request("GET", "/app/api/campaigns", Value::Null)
+            .await;
         let campaigns = dashboard["campaigns"].as_array().unwrap();
         assert_eq!(campaigns.len(), 1, "{dashboard}");
         // The loser's operation replays as the same refusal, never as the withdrawn campaign.
@@ -1530,7 +1934,8 @@ async fn concurrent_play_nows_leave_one_campaign_and_one_table_on_the_dashboard(
         .unwrap();
         db.client
             .execute(
-                "UPDATE df_runtime.table_sessions SET phase = 'ended', ended_at = clock_timestamp()",
+                "UPDATE df_runtime.table_sessions \
+                 SET phase = 'ended', ended_at = clock_timestamp()",
                 &[],
             )
             .await
@@ -1564,7 +1969,9 @@ async fn settings_saves_and_lobby_inserts_on_one_campaign_never_deadlock() {
         let mut browser = Browser::new(hosted.router());
         browser.verified(fixture).await;
         let transport = df_persistence::postgres_tls::PostgresTransport::PlaintextLoopbackOnly;
-        let db = Connection::open(&fixture.url.parse().unwrap(), &transport).await.unwrap();
+        let db = Connection::open(&fixture.url.parse().unwrap(), &transport)
+            .await
+            .unwrap();
         let owner: Vec<u8> = db
             .client
             .query_one("SELECT owner_account_id FROM accounts.tenant LIMIT 1", &[])
@@ -1578,26 +1985,36 @@ async fn settings_saves_and_lobby_inserts_on_one_campaign_never_deadlock() {
             .unwrap()
             .get(0);
         let sessions = crate::campaign_sessions::Sessions::new(
-            Connection::open(&fixture.url.parse().unwrap(), &transport).await.unwrap(),
+            Connection::open(&fixture.url.parse().unwrap(), &transport)
+                .await
+                .unwrap(),
         );
         for round in 0..8_u8 {
             let id = [40 + round; 16];
             db.client
                 .execute(
-                    "INSERT INTO campaigns.campaign (campaign_id,tenant_id,owner_account_id,name,seat_count,status,created_at_ms,last_event_at_ms,feed_epoch) VALUES ($1,$2,$3,'Table',1,'active',1,1,$1)",
+                    "INSERT INTO campaigns.campaign \
+                     (campaign_id,tenant_id,owner_account_id,name,seat_count,status,\
+                      created_at_ms,last_event_at_ms,feed_epoch) \
+                     VALUES ($1,$2,$3,'Table',1,'active',1,1,$1)",
                     &[&id.as_slice(), &tenant, &owner],
                 )
                 .await
                 .unwrap();
             db.client
                 .execute(
-                    "INSERT INTO campaigns.campaign_member (member_id,campaign_id,account_id,role,holds_seat,status,joined_at_ms) VALUES ($1,$1,$2,'host',true,'active',1)",
+                    "INSERT INTO campaigns.campaign_member \
+                     (member_id,campaign_id,account_id,role,holds_seat,status,joined_at_ms) \
+                     VALUES ($1,$1,$2,'host',true,'active',1)",
                     &[&id.as_slice(), &owner],
                 )
                 .await
                 .unwrap();
             let campaign = df_types::CampaignId::from_bytes(&id).unwrap();
-            let path = format!("/app/api/campaigns/{}/settings", df_commerce::finance_ids::hex(&id));
+            let path = format!(
+                "/app/api/campaigns/{}/settings",
+                df_commerce::finance_ids::hex(&id)
+            );
             let (status, settings) = browser.request("GET", &path, Value::Null).await;
             assert_eq!(status, StatusCode::OK, "round {round}: {settings}");
             let mut draft = settings["draft"].clone();
@@ -1614,7 +2031,8 @@ async fn settings_saves_and_lobby_inserts_on_one_campaign_never_deadlock() {
             // under the one-table rule.
             db.client
                 .execute(
-                    "UPDATE df_runtime.table_sessions SET phase = 'ended', ended_at = clock_timestamp() WHERE campaign_id = $1",
+                    "UPDATE df_runtime.table_sessions \
+                     SET phase = 'ended', ended_at = clock_timestamp() WHERE campaign_id = $1",
                     &[&id.as_slice()],
                 )
                 .await

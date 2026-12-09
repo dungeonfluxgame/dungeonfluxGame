@@ -12,6 +12,8 @@
 
 mod support;
 
+use serde_json::{Value, json};
+
 use df_commerce::dispute::DisputeOutcome;
 use df_commerce::external_refund::{ExternalRefundRequest, plan_external_refund};
 use df_commerce::finance_ids::{EntryId, EventId, LotId, OperationKey};
@@ -24,7 +26,7 @@ use df_finance::refunds::{ReviewQuery, ReviewResolution, ReviewResolutionOutcome
 use df_finance::service::{FinanceConfig, FinanceService};
 use df_finance::settlement::{DisputeFact, DisputeStage, PaymentFacts, RefundFact};
 use df_finance::wire::{event_json, parse_dispute_snapshot};
-use serde_json::{Value, json};
+
 use support::attack::run_event;
 use support::world::{CURRENCY, World, operation, payer, purchase};
 
@@ -1210,7 +1212,8 @@ fn a_correction_reopens_only_what_its_own_dispute_settled_never_an_operator_reso
             return;
         };
         let lot = world.lots_of(payer(1)).await[0];
-        // re_a absorbs $1 (review A), re_b absorbs $4 (review B); the table frees $15: $5 held back.
+        // re_a absorbs $1 (review A), re_b absorbs $4 (review B); the table frees $15: $5
+        // held back.
         let refunds = [refund("re_a", 6_000_000), refund("re_b", 4_000_000)];
         service
             .settle_payment(None, &refund_facts(&refunds))
@@ -1533,9 +1536,10 @@ fn the_upgrade_from_round_4_merges_per_booking_legacy_reviews_into_the_payment_s
             .seed(&format!(
                 "UPDATE finance.account_review SET refund_ref = 'legacy:' || repeat('ab', 16), \
                         shortfall_micro_dollars = 3000000; \
-                 INSERT INTO finance.account_review (processor, refund_ref, payer_account_id, lot_id, \
-                        reason, shortfall_micro_dollars, raised_at_ms) \
-                 SELECT processor, 'legacy:' || repeat('cd', 16), payer_account_id, lot_id, reason, \
+                 INSERT INTO finance.account_review (processor, refund_ref, payer_account_id, \
+                        lot_id, reason, shortfall_micro_dollars, raised_at_ms) \
+                 SELECT processor, 'legacy:' || repeat('cd', 16), payer_account_id, lot_id, \
+                        reason, \
                         4000000, raised_at_ms FROM finance.account_review WHERE lot_id = '\\x{}'",
                 lot.hex()
             ))
@@ -2090,8 +2094,11 @@ fn the_upgrade_moves_a_round_4_correction_to_the_review_its_own_dispute_settled(
         // though D2 settled A and D1 settled B.
         run_event(&world, flow("dispute_close", "dp_1"), |snapshot| {
             let mut document = before_0085(snapshot);
-            document["dispute_settlements"] =
-                json!([{"processor": "fake", "refund_ref": "pay_1:re_a", "micro_dollars": 3_000_000}]);
+            document["dispute_settlements"] = json!([{
+                "processor": "fake",
+                "refund_ref": "pay_1:re_a",
+                "micro_dollars": 3_000_000,
+            }]);
             let snapshot = parse_dispute_snapshot(&document)
                 .expect("snapshot")
                 .expect("lot");

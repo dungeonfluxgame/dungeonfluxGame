@@ -18,7 +18,7 @@ use crate::{
 };
 
 /// What a creator supplies.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct CreateCampaign {
     pub name: String,
     /// An adventure of the catalog that allows `content_rating` and `seat_count`.

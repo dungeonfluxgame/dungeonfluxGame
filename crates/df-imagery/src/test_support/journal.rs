@@ -1,9 +1,10 @@
 //! Atomic fixture receipt and recipe records, shared with the execution fake.
+use df_types::OperationId;
+
 use super::state::{Job, MAXIMUM_RECORDS, Store};
 use crate::execution::*;
 use crate::runtime::reservation_for;
 use crate::*;
-use df_types::OperationId;
 
 impl ImageJournal for Store {
     async fn accept(&self, command: &AcceptCommand) -> Result<AcceptOutcome, JournalError> {

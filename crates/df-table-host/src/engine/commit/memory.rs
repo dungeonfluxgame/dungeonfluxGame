@@ -12,14 +12,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-use crate::engine::limits::MAXIMUM_COMMIT_RECORDS;
-
 use super::file::FileCommitStore;
 use super::fs::{FsOp, IoKind, MemFs};
 use super::{
     Checkpoint, CommitId, CommitOutcome, CommitStep, CommitStore, ENGINE_SEGMENT, Head, Opened,
     Parent, PinOutcome, RestoreError, StoreCause, SweepOutcome,
 };
+use crate::engine::limits::MAXIMUM_COMMIT_RECORDS;
 
 /// One write the store kept.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -7,7 +7,7 @@ use crate::{
 };
 
 /// One analysis of an existing source, recorded and replayed like an image request.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageAnalysisRequest {
     pub identity: OperationIdentity,
     pub purpose: PurposedUse,
@@ -19,7 +19,7 @@ pub struct ImageAnalysisRequest {
     pub expected_source_revision: u64,
 }
 /// The closed set of analyses; each names its source and its dependencies.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImageAnalysisOperation {
     PhotoInspection(PhotoInspectionSpec),
     HeadLocations(HeadLocationsSpec),
@@ -28,19 +28,19 @@ pub enum ImageAnalysisOperation {
     StagingFacing(StagingFacingSpec),
 }
 /// One named thing to look for, described in private text that never reaches logs.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnalysisTarget {
     pub id: PrivateImageText,
     pub description: PrivateImageText,
 }
 /// A reference picture of one named person for identity matching.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnalysisReference {
     pub id: PrivateImageText,
     pub source: SourceRef,
 }
 /// Locate the heads of named targets in one source, optionally guided by a face picture.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeadLocationsSpec {
     pub source: SourceRef,
     pub face: Option<SourceRef>,
@@ -50,7 +50,7 @@ pub struct HeadLocationsSpec {
 listed_enum! {
     keyed
     /// The one noun a segmentation looks for.
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum SegmentationPrompt {
         Person,
         Head,
@@ -65,13 +65,13 @@ impl SegmentationPrompt {
     }
 }
 /// How the source is prepared before segmentation: a figure cut-out or a whole plate.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SegmentationPreparation {
     FigureMask,
     ScenePlate,
 }
 /// Segment one source into instance masks, one mask set per prompt.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SegmentationSpec {
     pub preparation: SegmentationPreparation,
     pub source: SourceRef,
@@ -80,7 +80,7 @@ pub struct SegmentationSpec {
     pub contract_revision: u32,
 }
 /// Match the instances of a finished segmentation to reference pictures of named people.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StagingIdentitySpec {
     pub source: SourceRef,
     pub segmentation: OperationHandle,
@@ -89,7 +89,7 @@ pub struct StagingIdentitySpec {
     pub contract_revision: u32,
 }
 /// Judge which way each identified instance of a segmentation faces.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StagingFacingSpec {
     pub source: SourceRef,
     pub segmentation: OperationHandle,
@@ -99,7 +99,7 @@ pub struct StagingFacingSpec {
 
 /// Finite unit-interval values retain exact source float bits; no geometry quantization is
 /// introduced.
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct AnalysisUnit(u32);
 impl AnalysisUnit {
     pub fn new(value: f32) -> Result<Self, AnalysisValueError> {
@@ -118,7 +118,7 @@ impl std::fmt::Debug for AnalysisUnit {
     }
 }
 /// Why an analysis value was refused: a coordinate, a box or a mask out of contract.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnalysisValueError {
     Coordinate,
     Box,
@@ -137,7 +137,7 @@ impl std::fmt::Display for AnalysisValueError {
 
 impl std::error::Error for AnalysisValueError {}
 /// A box in unit coordinates of its picture: `left < right` and `top < bottom`, each 0 to 1.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NormalizedImageBox {
     left: AnalysisUnit,
     top: AnalysisUnit,
@@ -166,26 +166,26 @@ impl NormalizedImageBox {
     }
 }
 /// The head box of one named target.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnalysisLocatedHead {
     pub id: PrivateImageText,
     pub head: NormalizedImageBox,
 }
 /// A run of `length` mask pixels from zero-based row-major pixel `start`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AnalysisMaskRun {
     pub start: u32,
     pub length: u32,
 }
 /// One instance's mask: its supplier index, score and ordered, non-overlapping runs.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnalysisMask {
     pub index: u32,
     pub score: AnalysisUnit,
     pub runs: Vec<AnalysisMaskRun>,
 }
 /// The instance masks one prompt found, over a picture of `width_px` by `height_px`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnalysisMaskSet {
     pub prompt: SegmentationPrompt,
     pub width_px: u32,
@@ -218,13 +218,13 @@ impl AnalysisMaskSet {
     }
 }
 /// The candidate instance (numbered from 1) matched to one reference, or none.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnalysisIdentityMatch {
     pub reference_id: PrivateImageText,
     pub candidate: Option<u32>,
 }
 /// Which way an instance faces in the picture.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnalysisFacingDirection {
     Left,
     Right,
@@ -232,14 +232,14 @@ pub enum AnalysisFacingDirection {
     AwayFromCamera,
 }
 /// The facing of one candidate instance, or none when it could not be judged.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AnalysisFacing {
     pub candidate: u32,
     pub facing: Option<AnalysisFacingDirection>,
 }
 
 /// These are observations over an existing source, never catalog image publication.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImageAnalysisResult {
     PhotoInspection {
         source: SourceRef,
@@ -268,7 +268,7 @@ pub enum ImageAnalysisResult {
 }
 
 /// Stored analytical authority facts decoded from the immutable canonical envelope.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct StoredAnalysisAuthorization<'a> {
     pub handle: &'a OperationHandle,
     pub owner: &'a crate::ImageOwner,
@@ -280,7 +280,7 @@ pub struct StoredAnalysisAuthorization<'a> {
     pub expected_source_revision: u64,
 }
 /// An authorized, finally selected analysis result and the job revision it was read at.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageAnalysisObservation {
     pub job_revision: u64,
     /// Actual durable final selection time; read time does not expire a timely result.
@@ -289,14 +289,14 @@ pub struct ImageAnalysisObservation {
 }
 
 /// Inspect one generated photograph against references under a closed inspection policy.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PhotoInspectionSpec {
     pub source: SourceRef,
     pub references: Vec<SourceRef>,
     pub inspection: crate::ImageInspection,
 }
 /// The closed photographic defects an inspection can find.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PhotoInspectionCause {
     GridOrCollage,
     CutoutComposite,
@@ -311,7 +311,7 @@ pub enum PhotoInspectionCause {
     UnexpectedDrawnWeapon,
 }
 /// Why an inspection gave no judgement; an unjudged photograph is never a pass.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PhotoInspectionUnjudgedReason {
     Preparation,
     Transport,
@@ -322,14 +322,14 @@ pub enum PhotoInspectionUnjudgedReason {
     Cancelled,
 }
 /// The outcome of one photo inspection.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PhotoInspectionVerdict {
     Pass,
     Failed(PhotoInspectionCause),
     Unjudged(PhotoInspectionUnjudgedReason),
 }
 /// One visible feature the inspection recorded, with its region in permille of the picture.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PhotoVisibleFeature {
     pub name: PrivateImageText,
     pub look: PrivateImageText,
@@ -337,13 +337,13 @@ pub struct PhotoVisibleFeature {
     pub recorded_id: Option<PrivateImageText>,
 }
 /// The place and source hash the recorded features belong to.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PhotoFeatureBinding {
     pub place: PrivateImageText,
     pub source_hash: PrivateImageText,
 }
 /// A photo inspection's verdict and the visible features it recorded.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PhotoInspectionAssessment {
     pub contract_revision: u32,
     pub verdict: PhotoInspectionVerdict,

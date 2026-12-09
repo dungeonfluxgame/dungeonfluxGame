@@ -36,7 +36,7 @@ pub fn pinned_call_id(dispatch: &[u8; 16]) -> String {
 }
 
 /// One durable dispatch attempt, by its 16-byte journal identity.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DispatchId([u8; 16]);
 
 impl DispatchId {
@@ -58,14 +58,14 @@ impl DispatchId {
 
 /// The journal's monotonic usage revision for one dispatch: each new supplier report advances
 /// it, and the book refuses anything older than what it already holds.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct UsageRevision(pub u64);
 
 listed_enum! {
     keyed
     /// Where the quantities of one usage report came from. `Unknown` is outstanding exposure at
     /// the call's maxima, never a zero.
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum UsageEvidence {
         /// The supplier's own usage report.
         Reported,
@@ -89,7 +89,7 @@ impl UsageEvidence {
 
 /// One quantity of one category: a category name and an integer quantity. A name the book
 /// does not price stays visible as unpriced; it never zeroes the priced lines.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CostUnits {
     /// The category name (`text_input`, `image_output`, `credits`, ...).
     pub category: String,
@@ -98,7 +98,7 @@ pub struct CostUnits {
 }
 
 /// The route of a call to project: names only, checked against the book's vocabularies.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CostRoute {
     /// Who bills the call (`openai`, `fal`, `bfl`, ...).
     pub provider: String,
@@ -114,7 +114,7 @@ pub struct CostRoute {
 
 /// One usage report for a pinned call: the revision, its evidence, the quantities, whether
 /// the billed output was usable, and the caller's clock.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageReport<'a> {
     /// The journal's revision for this report.
     pub revision: UsageRevision,
@@ -131,7 +131,7 @@ pub struct UsageReport<'a> {
 }
 
 /// Opening a pinned call: started, an exact replay, or already settled under this id.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PinnedStart {
     /// The call is now open under this id.
     Opened,
@@ -142,7 +142,7 @@ pub enum PinnedStart {
 }
 
 /// Applying a usage report: replaced the stored revision, or an exact replay.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PinnedCorrection {
     /// The newer revision replaced the stored one under the same call id.
     Applied,
@@ -151,7 +151,7 @@ pub enum PinnedCorrection {
 }
 
 /// Recording proven-unsent work: settled without a record, or an exact replay.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PinnedUnsent {
     /// Proven never sent: nothing was recorded and nothing can settle it later.
     Recorded,
@@ -160,7 +160,7 @@ pub enum PinnedUnsent {
 }
 
 /// One coherent read of the existing Book; no quote, reserve or customer refund authority.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PinnedCostReceipt {
     pub call_id: String,
     /// The usage revision the Book holds for this call.
@@ -190,7 +190,7 @@ impl std::fmt::Debug for PinnedCostReceipt {
 }
 
 /// Whether the existing cost log has durably stored a no-delivery tombstone.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnsentDurability {
     /// Sealed in memory only; not an acknowledgement, so the caller retries the same seal.
     Pending,
@@ -199,7 +199,7 @@ pub enum UnsentDurability {
 }
 
 /// Trusted infrastructure response from the actual Book seal command, never a client request.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PinnedUnsentSeal {
     pub call_id: String,
     pub durability: UnsentDurability,
@@ -214,7 +214,7 @@ impl std::fmt::Debug for PinnedUnsentSeal {
 }
 
 /// A runtime-verified same-call durable seal. Infrastructure consumers cannot mint this proof.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct DurableUnsentReceipt {
     call_id: String,
 }
@@ -251,7 +251,7 @@ impl std::fmt::Debug for DurableUnsentReceipt {
 
 /// Why a pinned projection was refused. Redacted by construction: revisions only, never
 /// prompts, prices, credentials or payloads.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CostError {
     /// The installed port has no authoritative no-delivery sealer; no acknowledgement is safe.
     UnsentSealUnavailable,

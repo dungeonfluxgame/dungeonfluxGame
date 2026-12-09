@@ -1,3 +1,11 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+
+use df_assets::{
+    AssetId, AttemptId, Audience, ImageAlpha, ImageIntent, MediaRequestKey, ObjectVersion, WriteId,
+};
+use df_types::{AccountId, OperationId};
+
 use super::*;
 use crate::config::{CliProfileRevision, ImageConfig, ModelName};
 use crate::intent_codec::{CONFIG_CODEC_VERSION, encode_intent};
@@ -12,12 +20,6 @@ use crate::request::{
     Urgency, VariantRole,
 };
 use crate::service::ports::{AuthDenied, ServiceIdError, StoredImageAuthorization};
-use df_assets::{
-    AssetId, AttemptId, Audience, ImageAlpha, ImageIntent, MediaRequestKey, ObjectVersion, WriteId,
-};
-use df_types::{AccountId, OperationId};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 
 const NOW_MS: i64 = 1_700_000_000_000;
 

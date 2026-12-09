@@ -32,13 +32,12 @@ use df_table::ports::{
 use df_table::private_data::{Narration, PlayerText, Secret};
 use df_types::saturating_millis;
 
+use super::commit::ScriptControl;
+use super::limits::{DEV_IMAGE_LATENCY_MS, DEV_TEXT_LATENCY_MS};
 use crate::broker::providers::{FakeProvider, FakeWorker};
 use crate::broker::request::WorkerId;
 use crate::broker::scheduler::BrokerLimits;
 use crate::broker::{BrokerAudit, BrokerHub, PurposeTable, ResourceKind};
-
-use super::commit::ScriptControl;
-use super::limits::{DEV_IMAGE_LATENCY_MS, DEV_TEXT_LATENCY_MS};
 
 /// The die the dev rules owner asks for to make the explore check: 20 sides (the smallest
 /// non-zero number, plus 19).
@@ -300,7 +299,7 @@ impl RulesOwner for DevRulesOwner {
 }
 
 /// A narrator that states the committed outcome in one structured line, with no model.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct DevNarrator;
 
 impl Narrator for DevNarrator {
@@ -320,7 +319,7 @@ impl Narrator for DevNarrator {
 
 /// A knowledge view that holds no facts: the dev table has no secrets, so every audience may know
 /// nothing beyond what the table's own state shows (`None` is "may not know", not a failure).
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct DevKnowledge;
 
 impl KnowledgeView for DevKnowledge {

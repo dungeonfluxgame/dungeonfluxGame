@@ -1,12 +1,12 @@
-//! Storage quotas (plan 13.8; planning/asset-storage-research.md 10, 3.13). One usage row per scope;
-//! every quota-changing transition locks the affected rows in [`QuotaScope`] order (accounts before
-//! campaigns, then by id) before any asset row (D25), so two transactions can never wait on each
-//! other's quota rows. A quota is a storage limit, not a spend cap (D10).
+//! Storage quotas (plan 13.8; planning/asset-storage-research.md 10, 3.13). One usage row per
+//! scope; every quota-changing transition locks the affected rows in [`QuotaScope`] order
+//! (accounts before campaigns, then by id) before any asset row (D25), so two transactions can
+//! never wait on each other's quota rows. A quota is a storage limit, not a spend cap (D10).
 
 use df_types::{AccountId, CampaignId};
 
 /// The owner of one usage row. `Ord` is the lock order: `Account` sorts before `Campaign`.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum QuotaScope {
     Account(AccountId),
     Campaign(CampaignId),
@@ -37,7 +37,7 @@ pub fn lock_order(scopes: &[QuotaScope]) -> Vec<QuotaScope> {
 }
 
 /// Plan 13.8 defaults; the values are configuration (`content/storage.json`).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QuotaPolicy {
     pub account_bytes: u64,
     pub account_templates: u32,
@@ -66,7 +66,7 @@ impl QuotaPolicy {
 }
 
 /// Space a request needed that the scope does not have. Clears when space frees.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QuotaRefusal {
     pub scope: QuotaScope,
     pub needed_bytes: u64,

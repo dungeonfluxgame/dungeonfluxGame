@@ -58,7 +58,7 @@ pub const IMPROVED_CRITICAL_SOURCE: &str = "SRD-5.2.1:page-49:Champion:Improved-
 pub const PERCENTILE_SOURCE: &str = "SRD-5.2.1:page-27:Trinkets:1d100";
 
 /// One roll to resolve.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "roll", rename_all = "snake_case")]
 pub enum RollRequest {
     D20(D20Request),
@@ -139,7 +139,7 @@ impl<'a> Faces<'a> {
 }
 
 /// Why a request could not be planned or resolved.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RollError {
     /// The ability modifier is outside -5 to 10 (page 5).

@@ -43,13 +43,15 @@ fn a_release_file_is_read_strictly_and_its_faults_are_typed() {
     write("not json");
     assert_eq!(read(&file).err(), Some(ReleaseError::Malformed));
     // An entry with a field of its own is refused; other top-level fields (the portal's) are not.
-    write(
-        r#"{"revision":"r","assets_digest":"d","entries":[{"id":"boot","path":"b","sha256":"s","x":1}]}"#,
-    );
+    write(concat!(
+        r#"{"revision":"r","assets_digest":"d","#,
+        r#""entries":[{"id":"boot","path":"b","sha256":"s","x":1}]}"#,
+    ));
     assert_eq!(read(&file).err(), Some(ReleaseError::Malformed));
-    write(
-        r#"{"revision":"r","assets_digest":"d","entries":[{"id":"other","path":"b","sha256":"s"}]}"#,
-    );
+    write(concat!(
+        r#"{"revision":"r","assets_digest":"d","#,
+        r#""entries":[{"id":"other","path":"b","sha256":"s"}]}"#,
+    ));
     assert_eq!(read(&file).err(), Some(ReleaseError::Malformed));
     write(r#"{"revision":"r","assets_digest":"d","catalog_digest":"c","entries":[]}"#);
     assert_eq!(read(&file).expect("read").revision, "r");

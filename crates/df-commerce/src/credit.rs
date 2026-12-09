@@ -5,7 +5,7 @@ use crate::ObservationAuthority;
 /// Caller-bound credit principal projection, not physical cash, profit or an issued wallet.
 /// All values use one currency. Topup principal equals deferred + earned + refunded principal;
 /// refund holds are a subset of deferred principal. Taxes, fees and supplier ledgers are separate.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CreditState {
     pub currency: Currency,
     pub revision: u64,
@@ -17,7 +17,7 @@ pub struct CreditState {
 }
 
 /// An outstanding refund keeps its entire hold until conclusive same-key reconciliation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefundStatus {
     Pending,
     Unknown,
@@ -25,7 +25,7 @@ pub enum RefundStatus {
 
 /// Supplied current obligation for the exact refund operation, not a gateway receipt.
 /// Object revisions come from authoritative latest-object refresh, never webhook order.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RefundObligation {
     pub operation: OperationId,
     pub held: Money,
@@ -34,7 +34,7 @@ pub struct RefundObligation {
 }
 
 /// Known failure means verified conclusive nonpayment, never timeout or missing evidence.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefundOutcome {
     KnownSuccess,
     KnownFailure,
@@ -43,7 +43,7 @@ pub enum RefundOutcome {
 
 /// Supplied eligible actions. Amounts, payment verification, refund eligibility and
 /// consumption/reversal terms remain native-owned; no expiry or refund rate is selected here.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CreditEvent {
     SettledTopup {
         amount: Money,
@@ -69,14 +69,14 @@ pub enum CreditEvent {
 
 /// Exact credit command and fingerprint for supplied durable lookup.
 /// OperationId identifies this command, not a tenant, payment, invoice or ledger row.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CreditReceipt {
     pub operation: OperationId,
     pub event: CreditEvent,
 }
 
 /// Remaining reversible principal of the exact original consumption operation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OriginalCharge {
     pub operation: OperationId,
     pub remaining_reversible: Money,
@@ -87,7 +87,7 @@ pub struct OriginalCharge {
 /// reconciliation. An omitted receipt after timeout/restore is not evidence of freshness.
 /// The native owner binds tenant, source payment, original charge, refund, approved terms
 /// and source uniqueness; a second command key cannot make one payment credit twice.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CreditObservation {
     pub authority: ObservationAuthority,
     pub expected_revision: u64,
@@ -97,7 +97,7 @@ pub struct CreditObservation {
 }
 
 /// Typed refusal produces no credit, refund, income, state mutation or external send.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CreditRefusal {
     Unverified,
     NeedsAuthoritativeRefresh,
@@ -127,7 +127,7 @@ impl From<MoneyError> for CreditRefusal {
 
 /// One append-only semantic adjustment; this is not a canonical persisted LedgerEntry.
 /// Successful/failed refunds retire the named outstanding obligation in the native commit.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CreditAdjustment {
     TopupDeferred {
         amount: Money,
@@ -155,7 +155,7 @@ pub enum CreditAdjustment {
 /// uniqueness and exact obligation/original-charge facts, appends ledger adjustments and
 /// confirms protected recovery journal publication before exposing credit or sending refunds.
 /// This proposal never changes supplier spend, reservations or Unknown supplier liabilities.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CreditTransition {
     pub before_revision: u64,
     pub next: CreditState,

@@ -123,7 +123,7 @@ pub struct GoldenStep {
 }
 
 /// What a run found.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct GoldenReport {
     pub records: Vec<TurnRecord>,
     pub failures: Vec<String>,

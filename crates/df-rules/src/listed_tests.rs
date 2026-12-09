@@ -1,5 +1,11 @@
 //! Every closed key set of the crate: `key()` is exactly the serde name, `from_key` inverts it, and
 //! no two variants share a key.
+use std::fmt::Debug;
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
 use crate::local_journey::{ChallengeRating, HeroSpecies, JourneyRuleError, SpeciesSize};
 use crate::species::{
     Ancestry, DraconicAncestry, ElvenLineage, FiendishLegacy, GiantAncestry, GnomishLineage,
@@ -7,10 +13,6 @@ use crate::species::{
 use crate::tactical::{
     Cover, CreatureKind, DamageType, Lighting, Mastery, Side, Size, SpeciesReaction, Weapon,
 };
-use serde::Serialize;
-use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
-use std::fmt::Debug;
 
 /// Asserts the key contract for a set that is only written.
 fn assert_written_keys<T>(all: &[T], key: fn(T) -> &'static str, from_key: fn(&str) -> Option<T>)

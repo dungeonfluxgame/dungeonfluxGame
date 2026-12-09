@@ -6,8 +6,10 @@ use serde_json::json;
 use crate::effects::{EffectCause, TableEffectKind};
 use crate::element::NameError;
 use crate::event::{AUDIT_LINE_CAPACITY_BYTES, EventClass, TableEvent};
-use crate::identity::{Correlation, MachineId, OperationId, SceneId, SeatId, TableId, TableScope};
-use crate::identity::{RecoveryEpoch, SessionRevision, TurnSeq};
+use crate::identity::{
+    Correlation, MachineId, OperationId, RecoveryEpoch, SceneId, SeatId, SessionRevision, TableId,
+    TableScope, TurnSeq,
+};
 use crate::limits::MAXIMUM_CARRY_ITEMS;
 use crate::machine::slot::{ErrorClass, LoadCause, LoadError, MachineSlot, RecordKind, SlotError};
 use crate::machine::{
@@ -314,8 +316,7 @@ fn a_saved_record_round_trips_through_json_and_rejects_unknown_fields() {
 }
 
 #[test]
-fn every_load_fault_has_a_distinct_key_and_a_refusal_event_names_the_table_the_record_and_both_versions()
- {
+fn every_load_fault_has_distinct_key_and_refusal_event_names_table_record_and_versions() {
     let keys: BTreeSet<_> = LoadCause::ALL.iter().map(|fault| fault.key()).collect();
     assert_eq!(keys.len(), LoadCause::ALL.len());
     let kinds: BTreeSet<_> = RecordKind::ALL.iter().map(|kind| kind.key()).collect();

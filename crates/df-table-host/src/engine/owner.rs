@@ -47,6 +47,8 @@ use std::num::NonZeroU128;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError};
 
+use tokio::sync::{oneshot, watch};
+
 use df_protocol::common as wire;
 use df_table::identity::{Correlation, OperationId, RecoveryEpoch, SeatId, SessionRevision};
 use df_table::inspect::InspectAudience;
@@ -54,12 +56,6 @@ use df_table::owner_queue::{Lane, OwnerQueue};
 use df_table::pipeline::PipelineTable;
 use df_table::ports::EventSink;
 use df_table::registry::Registry;
-use tokio::sync::{oneshot, watch};
-
-use crate::broker::report::LedgerReport;
-use crate::observe::HostEventSink;
-use crate::world::book::{WorldBook, WorldCommitError};
-use crate::world::document::{WorldDelta, WorldDocument};
 
 use super::adapters::Adapters;
 use super::audit::{EngineAudit, FaultDetail};
@@ -86,6 +82,10 @@ use super::request::{
     HistoryRequest, InputRequest, InspectName, QueueControl, ReplayRequest,
 };
 use super::setup::{ActionCatalog, EngineConfig, EngineStartError, machines_for, starting_world};
+use crate::broker::report::LedgerReport;
+use crate::observe::HostEventSink;
+use crate::world::book::{WorldBook, WorldCommitError};
+use crate::world::document::{WorldDelta, WorldDocument};
 
 /// How an operation that has not finished is worded in a duplicate's `first_status`: the words
 /// a wire intent reads to tell "not served yet" from "finished and forgotten".
@@ -293,7 +293,7 @@ pub(super) struct Wiring {
 }
 
 /// How commits have gone, for `queue show`.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub(super) struct CommitStats {
     pub(super) commits: u64,
     pub(super) failures: u64,

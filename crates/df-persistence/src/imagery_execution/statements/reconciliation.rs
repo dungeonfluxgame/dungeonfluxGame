@@ -1,15 +1,18 @@
 //! Recovery-authorized LOCAL finalization of an exact already-paid candidate.
 //! No demand, finance admission, supplier routing or audience grant is created here.
-use super::common::{
-    bump_job_revision, invalid, locked_job, map_db, move_pending_to_active_in, planned_pair,
-    read_dispatch_view, require_read_committed, reserve_active_in,
-};
+
+use tokio_postgres::Transaction;
+
 use df_imagery::execution::{
     DispatchState, EnqueueCommand, EnqueueOutcome, ExecutionError, ExecutionIdentity,
     ReconciliationCommand, ReconciliationDispatch, RecoveryLease, StageBasis, StageClaim,
     StageKind, StageScope,
 };
-use tokio_postgres::Transaction;
+
+use super::common::{
+    bump_job_revision, invalid, locked_job, map_db, move_pending_to_active_in, planned_pair,
+    read_dispatch_view, require_read_committed, reserve_active_in,
+};
 
 /// Prepares or joins one canonical local child while preserving all paid-attempt identities.
 pub(crate) async fn prepare_reconciliation_in(
@@ -25,8 +28,12 @@ pub(crate) async fn prepare_reconciliation_in(
     super::terminal::check_output_open_in(tx, &parent.stage.owner, &parent.stage.job).await?;
     let authority = tx
         .query_one(
-            "SELECT r.lease_until_ms,d.claim_token FROM imagery.image_dispatch_recovery r \
-                JOIN imagery.image_dispatch_attempt d USING(dispatch_id) WHERE r.dispatch_id=$1",
+            concat!(
+                "SELECT r.lease_until_ms,d.claim_token FROM ",
+                "imagery.image_dispatch_recovery r JOIN ",
+                "imagery.image_dispatch_attempt d USING(dispatch_id) WHERE ",
+                "r.dispatch_id=$1",
+            ),
             &[&parent.stage.current.dispatch.as_bytes().as_slice()],
         )
         .await
@@ -67,9 +74,13 @@ pub(crate) async fn prepare_reconciliation_in(
     };
     let row = tx
         .query_one(
-            "SELECT claim_token,claim_generation,lease_until_ms,capacity_reserved,stage_state, \
-        reconciliation_dispatch,reconciliation_token,reconciliation_generation \
-        FROM imagery.image_execution_stage WHERE job_id=$1 AND stage_id=$2 FOR UPDATE",
+            concat!(
+                "SELECT claim_token,claim_generation,lease_until_ms,",
+                "capacity_reserved,stage_state, reconciliation_dispatch,",
+                "reconciliation_token,reconciliation_generation FROM ",
+                "imagery.image_execution_stage WHERE job_id=$1 AND stage_id=$2 FOR ",
+                "UPDATE",
+            ),
             &[
                 &job.as_bytes().as_slice(),
                 &stage.stage.as_bytes().as_slice(),
@@ -95,8 +106,19 @@ pub(crate) async fn prepare_reconciliation_in(
     if lease_until > command.now_ms && old_claim != command.claim && !same_authority {
         return Err(ExecutionError::LostClaim);
     }
-    let current=tx.query_opt("SELECT current_dispatch FROM imagery.image_stage_cursor WHERE job_id=$1 AND stage_id=$2 FOR UPDATE",
-        &[&job.as_bytes().as_slice(),&stage.stage.as_bytes().as_slice()]).await.map_err(map_db)?;
+    let current = tx
+        .query_opt(
+            concat!(
+                "SELECT current_dispatch FROM imagery.image_stage_cursor WHERE ",
+                "job_id=$1 AND stage_id=$2 FOR UPDATE",
+            ),
+            &[
+                &job.as_bytes().as_slice(),
+                &stage.stage.as_bytes().as_slice(),
+            ],
+        )
+        .await
+        .map_err(map_db)?;
     let current = if let Some(row) = current {
         let id = invalid(df_imagery::execution::DispatchId::from_bytes(
             &row.get::<_, Vec<u8>>("current_dispatch"),
@@ -158,14 +180,29 @@ pub(crate) async fn prepare_reconciliation_in(
             reserve_active_in(tx, command.capacity.as_str(), command.now_ms).await?;
         }
     }
-    tx.execute("UPDATE imagery.image_execution_stage SET claim_token=$3,claim_generation=$4,lease_until_ms=$5, \
-        claim_lease_ms=$6,stage_state='admitted',capacity_reserved=true,updated_at_ms=$7, \
-        reconciliation_dispatch=$8,reconciliation_token=$9,reconciliation_generation=$10 \
-        WHERE job_id=$1 AND stage_id=$2",
-        &[&job.as_bytes().as_slice(),&stage.stage.as_bytes().as_slice(),&command.claim.as_bytes().as_slice(),
-        &invalid(i64::try_from(generation))?,&parent_lease_until,&(parent_lease_until-command.now_ms),&command.now_ms,
-        &parent.stage.current.dispatch.as_bytes().as_slice(),&parent.token.as_bytes().as_slice(),
-        &invalid(i64::try_from(parent.generation))?]).await.map_err(map_db)?;
+    tx.execute(
+        concat!(
+            "UPDATE imagery.image_execution_stage SET claim_token=$3,",
+            "claim_generation=$4,lease_until_ms=$5, claim_lease_ms=$6,",
+            "stage_state='admitted',capacity_reserved=true,updated_at_ms=$7, ",
+            "reconciliation_dispatch=$8,reconciliation_token=$9,",
+            "reconciliation_generation=$10 WHERE job_id=$1 AND stage_id=$2",
+        ),
+        &[
+            &job.as_bytes().as_slice(),
+            &stage.stage.as_bytes().as_slice(),
+            &command.claim.as_bytes().as_slice(),
+            &invalid(i64::try_from(generation))?,
+            &parent_lease_until,
+            &(parent_lease_until - command.now_ms),
+            &command.now_ms,
+            &parent.stage.current.dispatch.as_bytes().as_slice(),
+            &parent.token.as_bytes().as_slice(),
+            &invalid(i64::try_from(parent.generation))?,
+        ],
+    )
+    .await
+    .map_err(map_db)?;
     let id = if let Some(current) = current.as_ref().filter(|current| {
         matches!(
             current.state,
@@ -185,20 +222,51 @@ pub(crate) async fn prepare_reconciliation_in(
         let parent = current
             .as_ref()
             .map(|current| current.dispatch.as_bytes().to_vec());
-        let changed=tx.execute("INSERT INTO imagery.image_dispatch_attempt(dispatch_id,job_id,stage_id,dispatch_seq, \
-            dispatch_state,settlement,usage_revision,book_call_id,lineage_parent,claim_token,claim_generation, \
-            local_accounting,created_at_ms,updated_at_ms,claim_lease_until_ms) VALUES($1,$2,$3,$4,'prepared','held',0,$5,$6,$7,$8,true,$9,$9,$10) \
-            ON CONFLICT DO NOTHING",&[&command.dispatch.as_bytes().as_slice(),&job.as_bytes().as_slice(),
-            &stage.stage.as_bytes().as_slice(),&invalid(i32::try_from(sequence))?,
-            &df_imagery::execution::book_call_id_for(&command.dispatch),&parent,&command.claim.as_bytes().as_slice(),
-            &invalid(i64::try_from(generation))?,&command.now_ms,&parent_lease_until]).await.map_err(map_db)?;
+        let changed = tx
+            .execute(
+                concat!(
+                    "INSERT INTO imagery.image_dispatch_attempt(dispatch_id,job_id,",
+                    "stage_id,dispatch_seq, dispatch_state,settlement,usage_revision,",
+                    "book_call_id,lineage_parent,claim_token,claim_generation, ",
+                    "local_accounting,created_at_ms,updated_at_ms,",
+                    "claim_lease_until_ms) VALUES($1,$2,$3,$4,'prepared','held',0,$5,",
+                    "$6,$7,$8,true,$9,$9,$10) ON CONFLICT DO NOTHING",
+                ),
+                &[
+                    &command.dispatch.as_bytes().as_slice(),
+                    &job.as_bytes().as_slice(),
+                    &stage.stage.as_bytes().as_slice(),
+                    &invalid(i32::try_from(sequence))?,
+                    &df_imagery::execution::book_call_id_for(&command.dispatch),
+                    &parent,
+                    &command.claim.as_bytes().as_slice(),
+                    &invalid(i64::try_from(generation))?,
+                    &command.now_ms,
+                    &parent_lease_until,
+                ],
+            )
+            .await
+            .map_err(map_db)?;
         if changed != 1 {
             return Err(ExecutionError::IdentityConflict);
         }
-        tx.execute("INSERT INTO imagery.image_stage_cursor(job_id,stage_id,current_dispatch,updated_at_ms) VALUES($1,$2,$3,$4) \
-            ON CONFLICT(job_id,stage_id) DO UPDATE SET current_dispatch=EXCLUDED.current_dispatch,updated_at_ms=EXCLUDED.updated_at_ms",
-            &[&job.as_bytes().as_slice(),&stage.stage.as_bytes().as_slice(),&command.dispatch.as_bytes().as_slice(),&command.now_ms])
-            .await.map_err(map_db)?;
+        tx.execute(
+            concat!(
+                "INSERT INTO imagery.image_stage_cursor(job_id,stage_id,",
+                "current_dispatch,updated_at_ms) VALUES($1,$2,$3,$4) ON ",
+                "CONFLICT(job_id,stage_id) DO UPDATE SET ",
+                "current_dispatch=EXCLUDED.current_dispatch,",
+                "updated_at_ms=EXCLUDED.updated_at_ms",
+            ),
+            &[
+                &job.as_bytes().as_slice(),
+                &stage.stage.as_bytes().as_slice(),
+                &command.dispatch.as_bytes().as_slice(),
+                &command.now_ms,
+            ],
+        )
+        .await
+        .map_err(map_db)?;
         command.dispatch
     };
     bump_job_revision(tx, job, command.now_ms).await?;

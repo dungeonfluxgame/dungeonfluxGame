@@ -7,9 +7,10 @@ use std::fmt;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
-use df_ai::text::TextRequest;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use df_ai::text::TextRequest;
 
 use super::generate::operation_key;
 use crate::dev_http::{BodyError, QueryError, RouteError};

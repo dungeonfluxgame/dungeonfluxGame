@@ -1,7 +1,8 @@
 //! Selected SRD 5.2.1 creation and normal adjacent melee mechanics.
 //! This is an explicitly bounded playable subset, not full 2024 rules coverage.
-use crate::listed::listed_enum;
 use serde::{Deserialize, Serialize};
+
+use crate::listed::listed_enum;
 
 /// Most heroes in one party; encounter staging admits up to this many heroes plus one foe.
 pub const MAXIMUM_PARTY: usize = 6;
@@ -32,7 +33,7 @@ pub const SOURCE: &str = "Wizards of the Coast LLC SRD 5.2.1 English; \
 listed_enum! {
     keyed
     /// Why a creation, melee, healing or rest request was refused.
-    #[derive(Serialize, Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
     #[serde(rename_all = "snake_case")]
     pub enum JourneyRuleError {
         MissingChoice,
@@ -101,7 +102,7 @@ listed_enum! {
     keyed
     /// The nine SRD 5.2.1 species a hero may have (pp. 84-86), in listing order. The key is also
     /// the creation choice id of the species.
-    #[derive(Deserialize, Serialize, Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum HeroSpecies {
         Dragonborn,
@@ -119,7 +120,7 @@ listed_enum! {
 listed_enum! {
     keyed
     /// The size a species grants or a Human or Tiefling chooses.
-    #[derive(Deserialize, Serialize, Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum SpeciesSize {
         Small,
@@ -138,7 +139,7 @@ impl SpeciesSize {
 }
 
 /// The species traits combat reads, after any lineage or size choice.
-#[derive(Deserialize, Serialize, Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpeciesCombatTraits {
     pub size: SpeciesSize,
     pub speed_ft: u16,
@@ -265,7 +266,7 @@ listed_enum! {
     keyed
     /// The Origin feats of SRD 5.2.1 (p. 87): a background grants one (p. 83) and the Human's
     /// Versatile trait grants one of the player's choice (p. 86).
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum OriginFeat {
         Alert,
         MagicInitiate,
@@ -308,7 +309,7 @@ pub fn background_origin_feat(background: &str) -> Option<OriginFeat> {
 }
 
 /// A monster Challenge Rating: the three fractions or a whole number.
-#[derive(Deserialize, Serialize, Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChallengeRating {
     Zero,
@@ -337,7 +338,7 @@ pub fn experience_points_for_challenge_rating(cr: ChallengeRating) -> Option<u32
     })
 }
 /// A hero admitted by `validate_character`, with its derived sheet numbers.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LegalCharacter {
     pub name: String,
     pub abilities: [u8; 6],
@@ -357,7 +358,7 @@ impl LegalCharacter {
 }
 /// Fixed supported Fighter/Champion progression (SRD 5.2.1 pp. 23, 47-49, 87).
 /// Level 4 selects +2 STR for melee or +2 DEX for archers; later HP use fixed 6.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FighterProgression {
     level: u8,
 }
@@ -525,20 +526,20 @@ pub const BUILD_GROUPS: &[&str] = &[
 ];
 
 /// A compiled supported array identifier and its unmodified STR/DEX/CON/INT/WIS/CHA scores.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AbilityArray<'a> {
     pub id: &'a str,
     pub scores: [u8; 6],
 }
 /// The background's ability score increases to Strength and Constitution.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BackgroundBonus {
     pub strength: u8,
     pub constitution: u8,
 }
 /// Creation numbers; array IDs remain within the compiled supported offer set. Valid by
 /// construction: `srd_521` or `new`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CreationRules<'a> {
     ability_arrays: &'a [AbilityArray<'a>],
     background_bonus: BackgroundBonus,
@@ -622,7 +623,7 @@ impl<'a> CreationRules<'a> {
 }
 /// Combat numbers shared with the native caller; d20 and dice-doubling mechanics stay fixed.
 /// Valid by construction: `srd_521` or `new`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CombatRules {
     critical_threshold: u8,
     round_ticks: u32,
@@ -666,7 +667,7 @@ impl CombatRules {
     }
 }
 /// Second Wind numbers shared with the native caller. Valid by construction: `srd_521` or `new`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SecondWindRules {
     uses_max: u8,
     die_sides: u8,
@@ -719,7 +720,7 @@ impl SecondWindRules {
 }
 /// Rest duration in seconds of admitted campaign time, never wall-clock time. Valid by
 /// construction: `srd_521` or `new`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RestRules {
     short_rest_seconds: u32,
 }
@@ -764,13 +765,13 @@ pub fn heal_hit_point_die(
     Ok((current + healed, healed))
 }
 /// A weapon's damage dice: how many and how many sides.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WeaponRules {
     pub damage_dice: u8,
     pub damage_sides: u8,
 }
 /// The stat-block numbers a single-opponent encounter reads for one creature.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BanditRules {
     pub hit_points: u8,
     pub armor_class: u8,
@@ -781,7 +782,7 @@ pub struct BanditRules {
 }
 /// Compiled defaults for every standard-sensitive tuning/pack field (§3).
 /// A loader compares against these values; input data cannot declare itself standard.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Srd521Baseline {
     pub creation: CreationRules<'static>,
     pub combat: CombatRules,
@@ -1033,7 +1034,7 @@ pub fn initiative_order<const N: usize>(
 }
 
 /// Which of the turn's action and Bonus Action are spent.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ActionEconomy {
     pub action_used: bool,
     pub bonus_action_used: bool,
@@ -1062,7 +1063,7 @@ impl ActionEconomy {
     }
 }
 /// Everything one resolved melee attack decided, for the table and the log.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttackOutcome {
     pub die: u32,
     pub modifier: i32,
@@ -1077,7 +1078,7 @@ pub struct AttackOutcome {
     pub grazed: bool,
 }
 /// The supplied faces and numbers of one normal melee attack.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct NormalMeleeAttack<'a> {
     pub critical_threshold: u8,
     pub damage_sides: u8,
@@ -1208,7 +1209,7 @@ pub fn short_rest_due(
         .ok_or(JourneyRuleError::InvalidRest)
 }
 /// One Short Rest request in admitted campaign ticks, without Hit Point Dice.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NoHitDiceShortRest {
     pub started: u64,
     pub finished: u64,
@@ -1219,7 +1220,7 @@ pub struct NoHitDiceShortRest {
     pub knockout_unconscious: bool,
 }
 /// What a completed no-Hit-Dice Short Rest grants.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShortRestBenefits {
     pub hit_points: u32,
     pub fighter_second_wind_uses: Option<u32>,

@@ -1,5 +1,15 @@
 //! Bounded typed decision serialization; no publication identity is inferred.
-use super::*;
+
+use super::super::analysis_types::{
+    AnalysisFacing, AnalysisFacingDirection, AnalysisIdentityMatch, AnalysisLocatedHead,
+    AnalysisMask, AnalysisMaskRun, AnalysisMaskSet, AnalysisUnit, ImageAnalysisResult,
+    NormalizedImageBox, PhotoFeatureBinding, PhotoInspectionAssessment, PhotoInspectionCause,
+    PhotoInspectionUnjudgedReason, PhotoInspectionVerdict, PhotoVisibleFeature,
+};
+use super::{
+    CodecError, RESULT_VERSION, Reader, Writer, count, decode, encode, prompt_tag, read_prompt,
+    read_text, text,
+};
 
 pub(crate) fn encode_result(
     value: &ImageAnalysisResult,

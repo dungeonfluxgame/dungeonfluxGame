@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use axum::http::StatusCode;
+
 use df_playground::controls::{Controls, ControlsChange, ControlsError, ControlsReply, PlateTimer};
 use df_playground::fixture::{Camera, Fixture, ImageRef};
 use df_playground::limits::MINIMUM_ZOOM_PERCENT;
@@ -161,7 +162,8 @@ struct Shown {
     /// Rises whenever the fixture shown, or any fixture file, changes. A change that was checked
     /// against the files names the generation it read them at.
     generation: u64,
-    /// Optional runtime override for the scheduled scene-update timer (`POST /dev/persona/frame/every`).
+    /// Optional runtime override for the scheduled scene-update timer
+    /// (`POST /dev/persona/frame/every`).
     plate_every_override_ms: Option<u64>,
 }
 

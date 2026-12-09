@@ -5,7 +5,7 @@ use crate::{
     revisions::{ViewAcceptance, ViewStore},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectionViewAcceptance {
     View(ViewAcceptance),
     ObsoleteGeneration,

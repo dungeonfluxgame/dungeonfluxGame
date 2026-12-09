@@ -31,7 +31,7 @@ struct Question {
     schema_name: &'static str,
     schema: Value,
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReadError {
     Shape,
     OutsideChoices,

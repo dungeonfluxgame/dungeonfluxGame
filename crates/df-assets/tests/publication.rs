@@ -1,18 +1,20 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-use df_assets::{
-    AssetManifest, AssetMetadataStore, AssetStore, DurableObject, MetadataFailure, NativeFileStore,
-    Publication, PublicationError, PublicationStatus, PublishedBinding, StoreError, publish,
-};
-use df_observe::OperationContext;
-use df_types::OperationId;
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+
+use sha2::{Digest, Sha256};
+
+use df_assets::{
+    AssetManifest, AssetMetadataStore, AssetStore, DurableObject, MetadataFailure, NativeFileStore,
+    Publication, PublicationError, PublicationStatus, PublishedBinding, StoreError, publish,
+};
+use df_observe::OperationContext;
+use df_types::OperationId;
 
 static TEST_ROOT: AtomicUsize = AtomicUsize::new(0);
 

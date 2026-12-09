@@ -31,7 +31,7 @@ pub struct ServiceKeys {
     code_key: [u8; 32],
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeysRefusal {
     /// A key is not 64 lowercase hexadecimal digits.
     Malformed,
@@ -77,7 +77,7 @@ impl ServiceKeys {
 
 /// The tight and loose keys of one address: an IPv6 source is keyed by its /64 and by its /48,
 /// an IPv4 source by the address and by its /24, so one allocation cannot fill the tight map.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IpKeys {
     pub tight: [u8; 32],
     pub loose: [u8; 32],
@@ -107,7 +107,7 @@ pub fn ip_keys(key: &[u8; 32], ip: IpAddr) -> IpKeys {
 }
 
 /// Why a throttle layer refused.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GateRefusal {
     Throttled,
     /// The layer's map is full of live windows and the key is new.

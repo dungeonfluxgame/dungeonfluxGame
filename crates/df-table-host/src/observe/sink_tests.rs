@@ -3,8 +3,6 @@ use std::sync::{Arc, OnceLock};
 use df_table::ports::{Clock, EventSink};
 use df_table::testkit::ManualClock;
 
-use crate::event_log::EventLog;
-
 use super::fixtures::{
     boundary_failed, dice_drawn, operation_of, received, spawned, step_finished,
 };
@@ -12,6 +10,7 @@ use super::{
     DegradedNotice, EventLevel, HistoryFilter, HostEventSink, LossCause, Losses, MemoryOutlet,
     ObservedRecord, OutletError, OutletStatus, RecordClass, RecordOutlet,
 };
+use crate::event_log::EventLog;
 
 fn sink() -> (HostEventSink, Arc<EventLog>, Arc<ManualClock>) {
     let log = Arc::new(EventLog::default());

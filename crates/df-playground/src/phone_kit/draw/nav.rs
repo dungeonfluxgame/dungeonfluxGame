@@ -39,25 +39,32 @@ enum Bar {
 /// close look at what is in sight and the paintings. The demo's are its sample pages: the
 /// creator, the look studio and a fight.
 fn more_links(bar: Bar) -> Vec<MoreLink> {
-    let links: &[(&str, &str)] = match bar {
-        Bar::Live if crate::app::pages::has_paintings() => &[
+    let mut out: Vec<MoreLink> = match bar {
+        Bar::Live if crate::app::pages::has_paintings() => vec![
             ("Look closer", crate::pages::screens::LOOK_PAGE),
             ("Paintings", crate::pages::screens::GALLERY_PAGE),
         ],
-        Bar::Live => &[("Look closer", crate::pages::screens::LOOK_PAGE)],
-        Bar::Demo => &[
+        Bar::Live => vec![("Look closer", crate::pages::screens::LOOK_PAGE)],
+        Bar::Demo => vec![
             ("Make a hero", "create"),
             ("Look studio", "studio"),
             ("Battle mode", "battle"),
         ],
-    };
-    links
-        .iter()
-        .map(|(label, page)| MoreLink {
-            label: (*label).to_owned(),
-            action: page_action(page),
-        })
-        .collect()
+    }
+    .into_iter()
+    .map(|(label, page)| MoreLink {
+        label: label.to_owned(),
+        action: page_action(page),
+    })
+    .collect();
+    if bar == Bar::Live && crate::app::seat::is_host() {
+        out.push(MoreLink {
+            label: crate::seat::wire::HostChoice::PauseSave.label().to_owned(),
+            action: crate::seat::screen::SeatTap::Host(crate::seat::wire::HostChoice::PauseSave)
+                .action(),
+        });
+    }
+    out
 }
 
 fn current() -> PhoneNav {

@@ -25,8 +25,9 @@ pub(crate) use artifact_semantics::encode as encode_artifact_semantics;
 pub(crate) use decode::{decode_config, decode_intent};
 pub(crate) use encode::{encode_config, encode_intent};
 
-use df_assets::Audience;
 use std::fmt;
+
+use df_assets::Audience;
 
 use crate::config::ConfigError;
 use crate::output::{OutputError, OutputProfile};
@@ -64,7 +65,7 @@ pub(crate) const CONFIG_CODEC_VERSION: u8 = 12;
 
 /// Why an intent or config snapshot was refused before any work starts. The
 /// variants carry lengths and tags only; prompt text never appears here.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CodecError {
     Request(RequestError),
     Output(OutputError),

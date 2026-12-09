@@ -107,6 +107,7 @@ fn seated_view(ready: bool) -> SeatView {
             player("Mara Vell", true, ready, true),
         ],
         ask: None,
+        active_hero: None,
         story: None,
         day_end: None,
         start_problem: None,
@@ -123,6 +124,8 @@ fn seated_view(ready: bool) -> SeatView {
         host_step: Default::default(),
         story_offers: None,
         story_state: Default::default(),
+        story_draft: None,
+        saved_adventures: Vec::new(),
     }
 }
 

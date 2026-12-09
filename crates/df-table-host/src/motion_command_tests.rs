@@ -4,6 +4,8 @@
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
+
+use df_playground::frame::Frame;
 use df_table::event::RejectionCause;
 
 use crate::client::get;
@@ -13,7 +15,6 @@ use crate::server::request::HostError;
 use crate::test_support::{Running, STARTER_FILES, start};
 use crate::view::CanvasView;
 use crate::wire::{EffectRequest, EventsReply};
-use df_playground::frame::Frame;
 
 fn words(line: &str) -> Vec<String> {
     split_words(line).expect("the line splits")

@@ -1,9 +1,4 @@
 //! Canonical current-response agreement through registered source and dependency guards.
-use crate::command_handler::{InvocationError, RulesCommandHandler, RulesCommandInput};
-use crate::dispatch::DispatchRegistry;
-use crate::preconditions::{
-    CurrentRuleContext, PreconditionedCommandHandler, PreconditionedRejection,
-};
 use df_model::checkpoint::{
     Basis, Checkpoint, CheckpointError, CheckpointPins, CommandInput, GameCommand, GameInput,
     HostCommand, OfferedResponse, PendingInput, PendingResolution, ReferenceInventory,
@@ -12,8 +7,14 @@ use df_model::checkpoint::{
 use df_model::commands::{CommandError, CommandLimits, validate_client_command};
 use df_types::RevisionLabel;
 
+use crate::command_handler::{InvocationError, RulesCommandHandler, RulesCommandInput};
+use crate::dispatch::DispatchRegistry;
+use crate::preconditions::{
+    CurrentRuleContext, PreconditionedCommandHandler, PreconditionedRejection,
+};
+
 /// Why a current Choice/Reaction query or submission was refused before any handler ran.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResponseError {
     Snapshot(CheckpointError),
     Admission(CommandError),
@@ -197,7 +198,7 @@ fn with_offered_option(
 }
 
 /// Classified refusal from the exact current registry/dependency/handler pipeline.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResponsePreparationError<R> {
     Response(ResponseError),
     HandlerSourceMismatch,

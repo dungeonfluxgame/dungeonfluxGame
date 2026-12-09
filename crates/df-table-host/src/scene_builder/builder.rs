@@ -17,9 +17,9 @@
 //! are not built; `open_scene` with `Lookahead` stays the seam for them.
 //!
 //! Waiting for art is never a gate (K.2): after the build's budget with no plate on screen the
-//! builder reports the card due and the projection shows the establishing card, while the build goes
-//! on to its deadlines. A scene that moved on is retired with its open requests cancelled, and a
-//! result for it is never stored (D.2).
+//! builder reports the card due and the projection shows the establishing card, while the build
+//! goes on to its deadlines. A scene that moved on is retired with its open requests cancelled,
+//! and a result for it is never stored (D.2).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -409,8 +409,8 @@ impl SceneBuilder {
         }
     }
 
-    /// The establishing card of `scene` and its timing at `now_ms`. `plate_on_screen` is whether the
-    /// playout buffer shows a plate of the scene, which retires the card.
+    /// The establishing card of `scene` and its timing at `now_ms`. `plate_on_screen` is whether
+    /// the playout buffer shows a plate of the scene, which retires the card.
     pub fn card(
         &self,
         scene: SceneId,

@@ -1,9 +1,11 @@
+use std::sync::Mutex;
+use std::time::Duration;
+
+use df_observe::TelemetryError;
+
 use super::*;
 use crate::text::{TextProfile, TextPurpose, TextRequestError, UnavailableReason};
 use crate::text_attempts::AttemptStoreError;
-use df_observe::TelemetryError;
-use std::sync::Mutex;
-use std::time::Duration;
 
 #[derive(Default)]
 struct Recording(Mutex<Vec<DiagnosticRecord>>, bool);

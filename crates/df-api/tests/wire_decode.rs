@@ -1,3 +1,7 @@
+use std::mem::size_of;
+
+use prost::Message;
+
 use df_api::{
     EncodedCommandFields, RequestError, RequestField, WireDecodeError, WireDecodeLimits,
     decode_build_identity, decode_client_binding_id, decode_member_id, decode_operation_id,
@@ -10,8 +14,6 @@ use df_types::{
     BuildIdentity, BuildRevision, IdentityError, MemberId, OperationId, RecoveryEpoch,
     RevisionError, RevisionLabelError, RunId, SessionId, SessionRevision,
 };
-use prost::Message;
-use std::mem::size_of;
 
 fn limits() -> WireDecodeLimits {
     WireDecodeLimits {

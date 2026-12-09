@@ -1,6 +1,7 @@
 //! REF-046: local PC identity library, separate from campaign state.
 //! Opaque identity records are versioned by their transport owner; no mechanics are stored here.
 use std::{fmt, time::Duration};
+
 use tokio_postgres::{Client, Config, NoTls, Row};
 
 pub const DATABASE: &str = "df_gameplay_demo_library";
@@ -50,7 +51,7 @@ pub struct IdentityRecord {
     pub portrait_thumbnail: Vec<u8>,
     pub portrait_media_type: String,
 }
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RevisionRef {
     pub hero_id: i64,
     pub revision: i64,
@@ -79,16 +80,19 @@ CREATE TABLE IF NOT EXISTS profiles (
  key_sha256 bytea NOT NULL UNIQUE CHECK(octet_length(key_sha256)=32),
  created timestamptz NOT NULL DEFAULT now(), last_seen timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS heroes (
- id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, profile bigint NOT NULL REFERENCES profiles(id),
+ id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, \
+ profile bigint NOT NULL REFERENCES profiles(id),
  created timestamptz NOT NULL DEFAULT now(), deleted boolean NOT NULL DEFAULT false);
 CREATE INDEX IF NOT EXISTS heroes_profile ON heroes(profile,id);
 CREATE TABLE IF NOT EXISTS hero_revisions (
  hero bigint NOT NULL REFERENCES heroes(id), revision bigint NOT NULL CHECK(revision>0),
  created timestamptz NOT NULL DEFAULT now(), name text NOT NULL, species text NOT NULL,
- character_class text NOT NULL, identity_record bytea NOT NULL CHECK(octet_length(identity_record)<=24576),
+ character_class text NOT NULL, \
+ identity_record bytea NOT NULL CHECK(octet_length(identity_record)<=24576),
  identity_digest bytea NOT NULL CHECK(octet_length(identity_digest)=32),
  portrait bytea NOT NULL CHECK(octet_length(portrait)<=6291456),
- portrait_sha256 bytea NOT NULL CHECK(octet_length(portrait_sha256)=32), portrait_media_type text NOT NULL,
+ portrait_sha256 bytea NOT NULL CHECK(octet_length(portrait_sha256)=32), \
+ portrait_media_type text NOT NULL,
  portrait_thumbnail bytea NOT NULL CHECK(octet_length(portrait_thumbnail)<=32768),
  PRIMARY KEY(hero,revision), UNIQUE(hero,identity_digest));
 CREATE TABLE IF NOT EXISTS hero_sources (
@@ -153,7 +157,12 @@ impl HeroLibrary {
             client,
             driver: tokio::spawn(connection),
         };
-        db.client.batch_execute("SET statement_timeout='5s'; SET lock_timeout='5s'; SET idle_in_transaction_session_timeout='5s'").await?;
+        db.client
+            .batch_execute(
+                "SET statement_timeout='5s'; SET lock_timeout='5s'; \
+                 SET idle_in_transaction_session_timeout='5s'",
+            )
+            .await?;
         Ok(db)
     }
     pub async fn list(&self, key: &PhoneKey) -> Result<Vec<HeroRevision>, LibraryError> {
@@ -170,10 +179,27 @@ impl HeroLibrary {
                 &[&&key.0[..]],
             )
             .await?;
-        self.rows("SELECT r.hero,r.revision,r.name,r.species,r.character_class,r.identity_record,r.portrait_thumbnail AS portrait,r.portrait_thumbnail,r.portrait_sha256,r.portrait_media_type FROM heroes h JOIN profiles p ON p.id=h.profile JOIN LATERAL (SELECT * FROM hero_revisions WHERE hero=h.id ORDER BY revision DESC LIMIT 1) r ON true WHERE p.key_sha256=sha256($1) AND NOT h.deleted AND h.id>$2 ORDER BY h.id LIMIT 100", &[&&key.0[..],&after]).await
+        self.rows(
+            "SELECT r.hero,r.revision,r.name,r.species,r.character_class,r.identity_record,\
+             r.portrait_thumbnail AS portrait,r.portrait_thumbnail,r.portrait_sha256,\
+             r.portrait_media_type FROM heroes h JOIN profiles p ON p.id=h.profile \
+             JOIN LATERAL (SELECT * FROM hero_revisions WHERE hero=h.id \
+             ORDER BY revision DESC LIMIT 1) r ON true \
+             WHERE p.key_sha256=sha256($1) AND NOT h.deleted AND h.id>$2 ORDER BY h.id LIMIT 100",
+            &[&&key.0[..], &after],
+        )
+        .await
     }
     pub async fn load(&self, key: &PhoneKey, hero: i64) -> Result<HeroRevision, LibraryError> {
-        self.rows("SELECT r.* FROM heroes h JOIN profiles p ON p.id=h.profile JOIN hero_revisions r ON r.hero=h.id WHERE p.key_sha256=sha256($1) AND h.id=$2 AND NOT h.deleted ORDER BY r.revision DESC LIMIT 1", &[&&key.0[..], &hero]).await?.pop().ok_or(LibraryError::NotFound)
+        self.rows(
+            "SELECT r.* FROM heroes h JOIN profiles p ON p.id=h.profile \
+             JOIN hero_revisions r ON r.hero=h.id WHERE p.key_sha256=sha256($1) AND h.id=$2 \
+             AND NOT h.deleted ORDER BY r.revision DESC LIMIT 1",
+            &[&&key.0[..], &hero],
+        )
+        .await?
+        .pop()
+        .ok_or(LibraryError::NotFound)
     }
     /// A phone may name only an existing revision of one of its own active heroes.
     pub async fn load_revision(
@@ -181,14 +207,31 @@ impl HeroLibrary {
         key: &PhoneKey,
         reference: &RevisionRef,
     ) -> Result<HeroRevision, LibraryError> {
-        self.rows("SELECT r.* FROM heroes h JOIN profiles p ON p.id=h.profile JOIN hero_revisions r ON r.hero=h.id WHERE p.key_sha256=sha256($1) AND h.id=$2 AND r.revision=$3 AND NOT h.deleted", &[&&key.0[..], &reference.hero_id, &reference.revision]).await?.pop().ok_or(LibraryError::NotFound)
+        self.rows(
+            "SELECT r.* FROM heroes h JOIN profiles p ON p.id=h.profile \
+             JOIN hero_revisions r ON r.hero=h.id WHERE p.key_sha256=sha256($1) AND h.id=$2 \
+             AND r.revision=$3 AND NOT h.deleted",
+            &[&&key.0[..], &reference.hero_id, &reference.revision],
+        )
+        .await?
+        .pop()
+        .ok_or(LibraryError::NotFound)
     }
     /// Content-addressed portrait route; no process-local loaded-hero registry is needed.
     pub async fn portrait_by_digest(
         &self,
         digest: &[u8; 32],
     ) -> Result<Option<Vec<u8>>, LibraryError> {
-        Ok(self.client.query_opt("SELECT r.portrait FROM hero_revisions r JOIN heroes h ON h.id=r.hero WHERE r.portrait_sha256=$1 AND r.portrait_media_type='image/jpeg' AND NOT h.deleted LIMIT 1", &[&&digest[..]]).await?.map(|row| row.get(0)))
+        Ok(self
+            .client
+            .query_opt(
+                "SELECT r.portrait FROM hero_revisions r JOIN heroes h ON h.id=r.hero \
+                 WHERE r.portrait_sha256=$1 AND r.portrait_media_type='image/jpeg' \
+                 AND NOT h.deleted LIMIT 1",
+                &[&&digest[..]],
+            )
+            .await?
+            .map(|row| row.get(0)))
     }
     /// Serializes saves per profile. Canonical identity + portrait digest deduplicates across
     /// retries; a receipt pins the exact source campaign/seat/digest even after later edits.
@@ -228,11 +271,25 @@ impl HeroLibrary {
             return Err(LibraryError::InvalidRecord);
         }
         let transaction = self.client.transaction().await?;
-        let profile: i64 = transaction.query_one("INSERT INTO profiles(key_sha256) VALUES(sha256($1)) ON CONFLICT(key_sha256) DO UPDATE SET last_seen=now() RETURNING id", &[&&key.0[..]]).await?.get(0);
+        let profile: i64 = transaction
+            .query_one(
+                "INSERT INTO profiles(key_sha256) VALUES(sha256($1)) \
+                 ON CONFLICT(key_sha256) DO UPDATE SET last_seen=now() RETURNING id",
+                &[&&key.0[..]],
+            )
+            .await?
+            .get(0);
         // Untrusted hints never expose another profile or make an otherwise valid save fail.
         let has_origin_hint = origin.is_some();
         let origin = if let Some(origin) = origin {
-            transaction.query_opt("SELECT h.id FROM heroes h JOIN hero_revisions r ON r.hero=h.id WHERE h.id=$1 AND h.profile=$2 AND r.revision=$3 AND NOT h.deleted", &[&origin.hero_id, &profile, &origin.revision]).await?.map(|row| row.get::<_, i64>(0))
+            transaction
+                .query_opt(
+                    "SELECT h.id FROM heroes h JOIN hero_revisions r ON r.hero=h.id \
+                     WHERE h.id=$1 AND h.profile=$2 AND r.revision=$3 AND NOT h.deleted",
+                    &[&origin.hero_id, &profile, &origin.revision],
+                )
+                .await?
+                .map(|row| row.get::<_, i64>(0))
         } else {
             None
         };
@@ -247,25 +304,73 @@ impl HeroLibrary {
             )
             .await?
             .get(0);
-        if let Some(row) = transaction.query_opt("SELECT hero,revision FROM hero_save_receipts WHERE profile=$1 AND campaign=$2 AND seat=$3 AND identity_digest=$4", &[&profile,&campaign,&seat,&digest]).await? {
-            let reference=RevisionRef{hero_id:row.get(0),revision:row.get(1)};
+        if let Some(row) = transaction
+            .query_opt(
+                "SELECT hero,revision FROM hero_save_receipts \
+                 WHERE profile=$1 AND campaign=$2 AND seat=$3 AND identity_digest=$4",
+                &[&profile, &campaign, &seat, &digest],
+            )
+            .await?
+        {
+            let reference = RevisionRef {
+                hero_id: row.get(0),
+                revision: row.get(1),
+            };
             transaction.commit().await?;
             return Ok(reference);
         }
-        if !has_origin_hint && let Some(row) = transaction.query_opt("SELECT r.hero,r.revision FROM hero_revisions r JOIN heroes h ON h.id=r.hero WHERE h.profile=$1 AND NOT h.deleted AND r.identity_digest=$2 ORDER BY r.hero,r.revision LIMIT 1", &[&profile,&digest]).await? {
-            let hero: i64=row.get(0);let revision:i64=row.get(1);
-            transaction.execute("INSERT INTO hero_sources(profile,campaign,seat,hero) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING", &[&profile,&campaign,&seat,&hero]).await?;
-            transaction.execute("INSERT INTO hero_save_receipts(profile,campaign,seat,identity_digest,hero,revision) VALUES($1,$2,$3,$4,$5,$6)", &[&profile,&campaign,&seat,&digest,&hero,&revision]).await?;
+        if !has_origin_hint
+            && let Some(row) = transaction
+                .query_opt(
+                    "SELECT r.hero,r.revision FROM hero_revisions r \
+                     JOIN heroes h ON h.id=r.hero WHERE h.profile=$1 AND NOT h.deleted \
+                     AND r.identity_digest=$2 ORDER BY r.hero,r.revision LIMIT 1",
+                    &[&profile, &digest],
+                )
+                .await?
+        {
+            let hero: i64 = row.get(0);
+            let revision: i64 = row.get(1);
+            transaction
+                .execute(
+                    "INSERT INTO hero_sources(profile,campaign,seat,hero) VALUES($1,$2,$3,$4) \
+                     ON CONFLICT DO NOTHING",
+                    &[&profile, &campaign, &seat, &hero],
+                )
+                .await?;
+            transaction
+                .execute(
+                    "INSERT INTO hero_save_receipts\
+                     (profile,campaign,seat,identity_digest,hero,revision) \
+                     VALUES($1,$2,$3,$4,$5,$6)",
+                    &[&profile, &campaign, &seat, &digest, &hero, &revision],
+                )
+                .await?;
             transaction.commit().await?;
-            return Ok(RevisionRef{hero_id:hero,revision});
+            return Ok(RevisionRef {
+                hero_id: hero,
+                revision,
+            });
         }
         if let Some(origin) = origin {
-            transaction.execute("INSERT INTO hero_sources(profile,campaign,seat,hero) VALUES($1,$2,$3,$4) ON CONFLICT(profile,campaign,seat) DO UPDATE SET hero=excluded.hero", &[&profile,&campaign,&seat,&origin]).await?;
+            transaction
+                .execute(
+                    "INSERT INTO hero_sources(profile,campaign,seat,hero) VALUES($1,$2,$3,$4) \
+                     ON CONFLICT(profile,campaign,seat) DO UPDATE SET hero=excluded.hero",
+                    &[&profile, &campaign, &seat, &origin],
+                )
+                .await?;
         }
         let existing = if has_origin_hint && origin.is_none() {
             None
         } else {
-            transaction.query_opt("SELECT s.hero FROM hero_sources s JOIN heroes h ON h.id=s.hero WHERE s.profile=$1 AND s.campaign=$2 AND s.seat=$3 AND NOT h.deleted", &[&profile,&campaign,&seat]).await?
+            transaction
+                .query_opt(
+                    "SELECT s.hero FROM hero_sources s JOIN heroes h ON h.id=s.hero \
+                     WHERE s.profile=$1 AND s.campaign=$2 AND s.seat=$3 AND NOT h.deleted",
+                    &[&profile, &campaign, &seat],
+                )
+                .await?
         };
         let hero: i64 = if let Some(row) = existing {
             row.get(0)
@@ -277,7 +382,13 @@ impl HeroLibrary {
                 )
                 .await?
                 .get(0);
-            transaction.execute("INSERT INTO hero_sources(profile,campaign,seat,hero) VALUES($1,$2,$3,$4) ON CONFLICT(profile,campaign,seat) DO UPDATE SET hero=excluded.hero", &[&profile,&campaign,&seat,&hero]).await?;
+            transaction
+                .execute(
+                    "INSERT INTO hero_sources(profile,campaign,seat,hero) VALUES($1,$2,$3,$4) \
+                     ON CONFLICT(profile,campaign,seat) DO UPDATE SET hero=excluded.hero",
+                    &[&profile, &campaign, &seat, &hero],
+                )
+                .await?;
             hero
         };
         let revision: i64 = if let Some(row) = transaction
@@ -296,10 +407,36 @@ impl HeroLibrary {
                 )
                 .await?
                 .get(0);
-            transaction.execute("INSERT INTO hero_revisions(hero,revision,name,species,character_class,identity_record,identity_digest,portrait,portrait_sha256,portrait_media_type,portrait_thumbnail) VALUES($1,$2,$3,$4,$5,$6,$7,$8,sha256($8),$9,$10)", &[&hero,&revision,&record.name,&record.species,&record.character_class,&record.encoded,&digest,&record.portrait,&record.portrait_media_type,&record.portrait_thumbnail]).await?;
+            transaction
+                .execute(
+                    "INSERT INTO hero_revisions(hero,revision,name,species,character_class,\
+                     identity_record,identity_digest,portrait,portrait_sha256,\
+                     portrait_media_type,portrait_thumbnail) \
+                     VALUES($1,$2,$3,$4,$5,$6,$7,$8,sha256($8),$9,$10)",
+                    &[
+                        &hero,
+                        &revision,
+                        &record.name,
+                        &record.species,
+                        &record.character_class,
+                        &record.encoded,
+                        &digest,
+                        &record.portrait,
+                        &record.portrait_media_type,
+                        &record.portrait_thumbnail,
+                    ],
+                )
+                .await?;
             revision
         };
-        transaction.execute("INSERT INTO hero_save_receipts(profile,campaign,seat,identity_digest,hero,revision) VALUES($1,$2,$3,$4,$5,$6)", &[&profile,&campaign,&seat,&digest,&hero,&revision]).await?;
+        transaction
+            .execute(
+                "INSERT INTO hero_save_receipts\
+                 (profile,campaign,seat,identity_digest,hero,revision) \
+                 VALUES($1,$2,$3,$4,$5,$6)",
+                &[&profile, &campaign, &seat, &digest, &hero, &revision],
+            )
+            .await?;
         transaction.commit().await?;
         Ok(RevisionRef {
             hero_id: hero,
@@ -319,7 +456,13 @@ impl HeroLibrary {
             .collect()
     }
     pub async fn admin_list(&self) -> Result<Vec<HeroRevision>, LibraryError> {
-        self.rows("SELECT r.* FROM heroes h JOIN LATERAL (SELECT * FROM hero_revisions WHERE hero=h.id ORDER BY revision DESC LIMIT 1) r ON true WHERE NOT h.deleted ORDER BY h.id LIMIT 100", &[]).await
+        self.rows(
+            "SELECT r.* FROM heroes h JOIN LATERAL (SELECT * FROM hero_revisions \
+             WHERE hero=h.id ORDER BY revision DESC LIMIT 1) r ON true \
+             WHERE NOT h.deleted ORDER BY h.id LIMIT 100",
+            &[],
+        )
+        .await
     }
     pub async fn revisions(&self, hero: i64) -> Result<Vec<HeroRevision>, LibraryError> {
         self.rows(
@@ -346,8 +489,20 @@ impl HeroLibrary {
         reference: &RevisionRef,
     ) -> Result<(), LibraryError> {
         let db = Self::connect(config).await?;
-        db.client.batch_execute("CREATE TABLE IF NOT EXISTS df_hero_library_origins(seat bytea PRIMARY KEY,hero bigint NOT NULL,revision bigint NOT NULL,created timestamptz NOT NULL DEFAULT now())").await?;
-        db.client.execute("INSERT INTO df_hero_library_origins(seat,hero,revision) VALUES($1,$2,$3) ON CONFLICT DO NOTHING", &[&seat,&reference.hero_id,&reference.revision]).await?;
+        db.client
+            .batch_execute(
+                "CREATE TABLE IF NOT EXISTS df_hero_library_origins\
+                 (seat bytea PRIMARY KEY,hero bigint NOT NULL,revision bigint NOT NULL,\
+                 created timestamptz NOT NULL DEFAULT now())",
+            )
+            .await?;
+        db.client
+            .execute(
+                "INSERT INTO df_hero_library_origins(seat,hero,revision) VALUES($1,$2,$3) \
+                 ON CONFLICT DO NOTHING",
+                &[&seat, &reference.hero_id, &reference.revision],
+            )
+            .await?;
         Ok(())
     }
     pub async fn record_campaign_link(
@@ -356,8 +511,20 @@ impl HeroLibrary {
         reference: &RevisionRef,
     ) -> Result<(), LibraryError> {
         let db = Self::connect(config).await?;
-        db.client.batch_execute("CREATE TABLE IF NOT EXISTS df_hero_library_links(seat bytea NOT NULL, hero bigint NOT NULL, revision bigint NOT NULL, created timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(seat,hero,revision))").await?;
-        db.client.execute("INSERT INTO df_hero_library_links(seat,hero,revision) VALUES($1,$2,$3) ON CONFLICT DO NOTHING", &[&seat,&reference.hero_id,&reference.revision]).await?;
+        db.client
+            .batch_execute(
+                "CREATE TABLE IF NOT EXISTS df_hero_library_links\
+                 (seat bytea NOT NULL, hero bigint NOT NULL, revision bigint NOT NULL, \
+                 created timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(seat,hero,revision))",
+            )
+            .await?;
+        db.client
+            .execute(
+                "INSERT INTO df_hero_library_links(seat,hero,revision) VALUES($1,$2,$3) \
+                 ON CONFLICT DO NOTHING",
+                &[&seat, &reference.hero_id, &reference.revision],
+            )
+            .await?;
         Ok(())
     }
 }

@@ -111,7 +111,7 @@ mod world_tests;
 
 /// What the persona prompts take from the bible: the facts of the active place, and the voice
 /// packs a character belongs to. Both are plain JSON the prompt builders embed as data.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct WorldContext {
     pub facts: serde_json::Value,
     pub voice_packs: Vec<serde_json::Value>,

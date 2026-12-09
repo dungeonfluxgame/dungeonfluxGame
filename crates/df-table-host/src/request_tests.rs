@@ -1,9 +1,10 @@
+use serde_json::json;
+
 use df_table::canvas::{Canvas, CanvasEffect, CanvasError};
 use df_table::element::{ElementId, FieldName, FieldValue, Position};
 use df_table::event::{EffectKind, RejectionCause};
 use df_table::field_type::{FieldType, ValueError};
 use df_table::testkit::{CHARACTER_KIND, registry_from};
-use serde_json::json;
 
 use crate::request::{NameKind, RequestError, parse_text_value};
 use crate::wire::EffectRequest;
@@ -54,7 +55,10 @@ fn a_spawn_with_no_position_lands_in_the_middle_of_the_canvas() {
 #[test]
 fn json_values_must_already_have_the_right_shape_but_text_values_are_parsed() {
     let wrong = request(json!({
-        "op": "spawn", "id": "pip", "kind": "character", "fields": {"name": "Pip", "hit_points": "7"}
+        "op": "spawn",
+        "id": "pip",
+        "kind": "character",
+        "fields": {"name": "Pip", "hit_points": "7"},
     }))
     .into_effect(&canvas());
     assert!(matches!(wrong, Err(RequestError::Value { .. })));

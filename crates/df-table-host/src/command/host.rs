@@ -12,7 +12,7 @@ use crate::playground::check_client_name;
 use crate::server::request::LineArea;
 
 /// The query of a plain `events` read: lines after a sequence, of one area, at most a number.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct EventsRead {
     pub after: Option<u64>,
     pub area: Option<LineArea>,

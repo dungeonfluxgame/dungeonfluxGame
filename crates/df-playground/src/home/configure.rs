@@ -174,7 +174,7 @@ impl From<ConfigureError> for SceneError {
 }
 
 /// Which of the four components a card is.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CardKind {
     /// A banner picture, a title and one dropdown (the first row).
@@ -228,7 +228,7 @@ impl CardKind {
 }
 
 /// How the panel lays its cards out.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PanelLayout {
     /// Three columns of cards, each with its banner, its heading and up to `shown_rows` rows: the
@@ -258,7 +258,7 @@ impl PanelLayout {
 }
 
 /// The colour of a card's rim and glow.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Accent {
     #[default]
@@ -286,7 +286,7 @@ impl Accent {
 }
 
 /// How a slider reads its value.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SliderUnit {
     /// The value and a percent sign: 80%.
@@ -314,7 +314,7 @@ impl SliderUnit {
 }
 
 /// A dropdown: the chosen value and what it could be.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SelectRow {
     pub key: String,
@@ -324,7 +324,7 @@ pub struct SelectRow {
 }
 
 /// A slider: a value from 0 to 100 along the track, read as a percent or as a named step.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SliderRow {
     pub key: String,
@@ -405,7 +405,7 @@ impl StatValue {
 }
 
 /// A labelled amount, drawn only when it has a value.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct StatRow {
     pub key: String,

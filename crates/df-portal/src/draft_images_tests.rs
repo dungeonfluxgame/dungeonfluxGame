@@ -17,6 +17,9 @@ use axum::{
     body::Body,
     http::{HeaderMap, HeaderValue, Method, Request, StatusCode, header},
 };
+use http_body_util::BodyExt;
+use tower::ServiceExt;
+
 use df_assets::{
     AssetId, AttemptId, Deadline, DeliveryBasis, DraftDeliveryError, DraftImageCandidate,
     DraftImageVariant, WriteId,
@@ -29,8 +32,6 @@ use df_customer::{
     fakes::{MemoryAccountStore, RecordingMail},
 };
 use df_types::{AccountId, WebSessionId};
-use http_body_util::BodyExt;
-use tower::ServiceExt;
 
 use crate::SESSION_COOKIE;
 use crate::draft_images::{DraftImagePolicy, DraftImageSource, router};

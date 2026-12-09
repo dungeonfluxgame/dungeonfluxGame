@@ -1,6 +1,6 @@
 //! Bearer-only, customer read API. No cookie fallback, CORS, writes or operator authority.
-mod limits;
-mod reads;
+use std::sync::{Arc, Mutex};
+
 use axum::{
     Router,
     extract::{Query, State},
@@ -8,18 +8,23 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
+use serde::Deserialize;
+use serde_json::{Value, json};
+
 use df_customer::{
     AccountStore, CustomerService, EmailSender,
     integration::{IntegrationPrincipal, Peppers, PersonalTokenStore, Scope, TokenId},
 };
+
 use limits::Limits;
+
+mod limits;
+mod reads;
+
 pub use limits::{InvalidRatePolicy, RatePolicy};
 pub use reads::{
     CampaignSummary, FundingSummary, IntegrationReads, Page, ReadFailure, SessionSummary,
 };
-use serde::Deserialize;
-use serde_json::{Value, json};
-use std::sync::{Arc, Mutex};
 
 struct ApiState<S, M, R> {
     service: CustomerService<S, M>,
@@ -44,7 +49,7 @@ pub fn router<S: AccountStore + PersonalTokenStore, M: EmailSender, R: Integrati
     reads: Arc<R>,
     policy: RatePolicy,
 ) -> Router {
-    let api=Router::new()
+    let api = Router::new()
         .route("/account", get(account::<S, M, R>))
         .route("/auth-sessions", get(auth_sessions::<S, M, R>))
         .route("/campaigns", get(reads::campaigns::<S, M, R>))
@@ -59,19 +64,29 @@ pub fn router<S: AccountStore + PersonalTokenStore, M: EmailSender, R: Integrati
             reads,
             limits: Arc::new(Mutex::new(Limits::new(policy))),
         });
-    Router::new().nest("/api/v1",api)
+    Router::new().nest("/api/v1", api)
 }
 
-async fn not_found()->Failure{Failure::new(StatusCode::NOT_FOUND,"not_found",&request_id())}
-async fn method_not_allowed()->Response{
-    let mut response=Failure::new(StatusCode::METHOD_NOT_ALLOWED,"invalid_request",&request_id()).into_response();
-    response.headers_mut().insert(header::ALLOW,HeaderValue::from_static("GET, HEAD"));response
+async fn not_found() -> Failure {
+    Failure::new(StatusCode::NOT_FOUND, "not_found", &request_id())
+}
+async fn method_not_allowed() -> Response {
+    let mut response = Failure::new(
+        StatusCode::METHOD_NOT_ALLOWED,
+        "invalid_request",
+        &request_id(),
+    )
+    .into_response();
+    response
+        .headers_mut()
+        .insert(header::ALLOW, HeaderValue::from_static("GET, HEAD"));
+    response
 }
 
-async fn deadline(request:axum::extract::Request,next:axum::middleware::Next)->Response{
-    match tokio::time::timeout(std::time::Duration::from_secs(30),next.run(request)).await{
-        Ok(response)=>response,
-        Err(_)=>Failure::unavailable(&request_id()).into_response(),
+async fn deadline(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    match tokio::time::timeout(std::time::Duration::from_secs(30), next.run(request)).await {
+        Ok(response) => response,
+        Err(_) => Failure::unavailable(&request_id()).into_response(),
     }
 }
 
@@ -99,7 +114,11 @@ impl Failure {
 }
 impl IntoResponse for Failure {
     fn into_response(self) -> Response {
-        let mut error = json!({"code":self.code,"message":self.code.replace('_'," "),"request_id":self.request});
+        let mut error = json!({
+            "code": self.code,
+            "message": self.code.replace('_', " "),
+            "request_id": self.request,
+        });
         if let Some(scope) = self.scope {
             error["required_scope"] = json!(scope.name());
         }
@@ -137,9 +156,11 @@ fn headers(h: &mut HeaderMap) {
 
 fn request_id() -> String {
     use opentelemetry::trace::TraceContextExt;
-    let context=opentelemetry::Context::current();
-    let span=context.span();
-    if span.span_context().is_valid(){return span.span_context().trace_id().to_string();}
+    let context = opentelemetry::Context::current();
+    let span = context.span();
+    if span.span_context().is_valid() {
+        return span.span_context().trace_id().to_string();
+    }
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     format!(
         "api-{}-{}",
@@ -306,7 +327,13 @@ async fn account<S: AccountStore + PersonalTokenStore, M: EmailSender, R: Integr
     let request = request_id();
     let principal = authorize(&state, &h, Scope::Account, &request).await?;
     let account = &principal.account;
-    let mut data = json!({"account_id":TokenId(*account.id.as_bytes()).text(),"display_name":account.display_name.as_ref().map(|n| n.as_str()),"verified":account.is_verified,"standing":"active","created_at":timestamp(account.created_at_ms)});
+    let mut data = json!({
+        "account_id": TokenId(*account.id.as_bytes()).text(),
+        "display_name": account.display_name.as_ref().map(|n| n.as_str()),
+        "verified": account.is_verified,
+        "standing": "active",
+        "created_at": timestamp(account.created_at_ms),
+    });
     if principal.token.scopes.contains(&Scope::Email) && account.is_verified {
         data["email"] = json!(account.email.as_ref().map(|e| e.display()));
     }
@@ -349,7 +376,19 @@ async fn auth_sessions<
     } else {
         None
     };
-    let data = rows.into_iter().map(|r| json!({"session_id":r.id.text(),"device_label":r.device_label,"created_at":timestamp(r.created_at_ms),"last_seen_at":timestamp(r.last_seen_at_ms),"expires_at":timestamp(r.expires_at_ms),"revoked":r.revoked})).collect::<Vec<_>>();
+    let data = rows
+        .into_iter()
+        .map(|r| {
+            json!({
+                "session_id": r.id.text(),
+                "device_label": r.device_label,
+                "created_at": timestamp(r.created_at_ms),
+                "last_seen_at": timestamp(r.last_seen_at_ms),
+                "expires_at": timestamp(r.expires_at_ms),
+                "revoked": r.revoked,
+            })
+        })
+        .collect::<Vec<_>>();
     Ok(respond(json!(data), &request, Some(next), &h, true))
 }
 

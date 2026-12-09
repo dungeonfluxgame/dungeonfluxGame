@@ -1,7 +1,9 @@
 //! Demand journal composition: accepted demand and durable queue reservation commit together.
 
-use crate::media_pool::Pool;
-use crate::postgres_tls::PostgresTransport;
+use std::sync::Arc;
+
+use tokio_postgres::Config;
+
 use df_imagery::execution::{CapacityScope, ExecutionError};
 use df_imagery::runtime::RuntimeIds;
 use df_imagery::{
@@ -9,8 +11,9 @@ use df_imagery::{
     ImageJobId, ImageJournal, ImageOwner, JournalError, OperationView, WithdrawOutcome,
 };
 use df_types::OperationId;
-use std::sync::Arc;
-use tokio_postgres::Config;
+
+use crate::media_pool::Pool;
+use crate::postgres_tls::PostgresTransport;
 
 /// Runtime journal opened against an already migrated image/catalog database.
 #[derive(Clone)]
@@ -120,7 +123,9 @@ impl<I: RuntimeIds> ImageJournal for PostgresRuntimeJournal<I> {
         config: &df_imagery::VersionedSnapshot,
         after: Option<df_imagery::CompatibleCursor>,
     ) -> Result<Vec<OperationView>, JournalError> {
-        transaction!(self,tx=>crate::imagery_sql::compatible_candidates_in(&tx,owner,intent,config,after).await?)
+        transaction!(self, tx => {
+            crate::imagery_sql::compatible_candidates_in(&tx, owner, intent, config, after).await?
+        })
     }
     async fn accept(&self, command: &AcceptCommand) -> Result<AcceptOutcome, JournalError> {
         self.accept_scheduled(command, df_imagery::Urgency::Present)
@@ -134,38 +139,103 @@ impl<I: RuntimeIds> ImageJournal for PostgresRuntimeJournal<I> {
         transaction!(self, tx => {
             if let Some(view) = crate::imagery_store::lookup_in(&tx, &command.identity.owner,
                 command.identity.operation).await? {
-                // Exact replay remains the journal's responsibility, without minting reservation ids.
-                if view.receipt.fingerprint != command.identity.fingerprint || view.job.intent != command.intent {
+                // Exact replay remains the journal's responsibility, without minting reservation
+                // ids.
+                if view.receipt.fingerprint != command.identity.fingerprint
+                    || view.job.intent != command.intent
+                {
                     return Err(JournalError::OperationConflict);
                 }
-                crate::imagery_execution::record_urgency_in(&tx,&command.identity.owner,&view.job.job,
-                    &view.interest.interest,urgency,command.now_ms).await.map_err(execution_error)?;
+                crate::imagery_execution::record_urgency_in(
+                    &tx,
+                    &command.identity.owner,
+                    &view.job.job,
+                    &view.interest.interest,
+                    urgency,
+                    command.now_ms,
+                )
+                .await
+                .map_err(execution_error)?;
                 AcceptOutcome::Replayed(view)
             } else {
-                if matches!(command.target,df_imagery::AcceptTarget::Join{..}|df_imagery::AcceptTarget::JoinReady{..}) {
-                    let outcome=crate::imagery_store::accept_in(&tx,command).await?;
-                    if matches!(command.target,df_imagery::AcceptTarget::Join{..}) {
-                        let job=outcome.view().job.job;
-                        let active=tx.query_one("SELECT NOT EXISTS(SELECT 1 FROM imagery.image_no_delivery n WHERE n.job_id=$1) AND NOT EXISTS(SELECT 1 FROM imagery.image_job_result r WHERE r.job_id=$1) AND (EXISTS(SELECT 1 FROM imagery.image_execution_stage s WHERE s.job_id=$1 AND s.stage_state IN ('planned','admitted')) OR EXISTS(SELECT 1 FROM imagery.image_dispatch_attempt d JOIN imagery.image_stage_cursor c ON c.current_dispatch=d.dispatch_id WHERE d.job_id=$1 AND (d.dispatch_state IN ('sent','unknown') OR d.settlement IN ('held','unknown_outstanding'))))",
-                            &[&job.as_bytes().as_slice()]).await.map_err(|_|JournalError::Unavailable)?.get::<_,bool>(0);
-                        if !active {return Err(JournalError::JoinRefused(df_imagery::JoinRefusal::IntentMismatch));}
-                        crate::imagery_execution::record_urgency_in(&tx,&command.identity.owner,&job,&outcome.view().interest.interest,urgency,command.now_ms).await.map_err(execution_error)?;
+                if matches!(
+                    command.target,
+                    df_imagery::AcceptTarget::Join { .. }
+                        | df_imagery::AcceptTarget::JoinReady { .. }
+                ) {
+                    let outcome = crate::imagery_store::accept_in(&tx, command).await?;
+                    if matches!(command.target, df_imagery::AcceptTarget::Join { .. }) {
+                        let job = outcome.view().job.job;
+                        let active = tx
+                            .query_one(
+                                "SELECT NOT EXISTS(SELECT 1 FROM imagery.image_no_delivery n \
+                                 WHERE n.job_id=$1) \
+                                 AND NOT EXISTS(SELECT 1 FROM imagery.image_job_result r \
+                                 WHERE r.job_id=$1) \
+                                 AND (EXISTS(SELECT 1 FROM imagery.image_execution_stage s \
+                                 WHERE s.job_id=$1 AND s.stage_state IN ('planned','admitted')) \
+                                 OR EXISTS(SELECT 1 FROM imagery.image_dispatch_attempt d \
+                                 JOIN imagery.image_stage_cursor c \
+                                 ON c.current_dispatch=d.dispatch_id \
+                                 WHERE d.job_id=$1 \
+                                 AND (d.dispatch_state IN ('sent','unknown') \
+                                 OR d.settlement IN ('held','unknown_outstanding'))))",
+                                &[&job.as_bytes().as_slice()],
+                            )
+                            .await
+                            .map_err(|_| JournalError::Unavailable)?
+                            .get::<_, bool>(0);
+                        if !active {
+                            return Err(JournalError::JoinRefused(
+                                df_imagery::JoinRefusal::IntentMismatch,
+                            ));
+                        }
+                        crate::imagery_execution::record_urgency_in(
+                            &tx,
+                            &command.identity.owner,
+                            &job,
+                            &outcome.view().interest.interest,
+                            urgency,
+                            command.now_ms,
+                        )
+                        .await
+                        .map_err(execution_error)?;
                     }
                     outcome
                 } else {
-                let enqueue = df_imagery::runtime::reservation_for(command, self.scope.clone(),
-                    self.active_config_revision, self.local_accounting, self.ids.as_ref())?;
-                let (outcome, _) = crate::imagery_execution::accept_with_execution_in(&tx, command, &enqueue).await
+                    let enqueue = df_imagery::runtime::reservation_for(
+                        command,
+                        self.scope.clone(),
+                        self.active_config_revision,
+                        self.local_accounting,
+                        self.ids.as_ref(),
+                    )?;
+                    let (outcome, _) =
+                        crate::imagery_execution::accept_with_execution_in(&tx, command, &enqueue)
+                            .await
+                            .map_err(execution_error)?;
+                    let current = crate::imagery_store::lookup_in(
+                        &tx,
+                        &command.identity.owner,
+                        command.identity.operation,
+                    )
+                    .await?
+                    .ok_or(JournalError::InvalidRecord)?;
+                    crate::imagery_execution::record_urgency_in(
+                        &tx,
+                        &command.identity.owner,
+                        &current.job.job,
+                        &current.interest.interest,
+                        urgency,
+                        command.now_ms,
+                    )
+                    .await
                     .map_err(execution_error)?;
-                let current = crate::imagery_store::lookup_in(&tx, &command.identity.owner,
-                    command.identity.operation).await?.ok_or(JournalError::InvalidRecord)?;
-                crate::imagery_execution::record_urgency_in(&tx,&command.identity.owner,&current.job.job,
-                    &current.interest.interest,urgency,command.now_ms).await.map_err(execution_error)?;
-                match outcome {
-                    AcceptOutcome::Created(_) => AcceptOutcome::Created(current),
-                    AcceptOutcome::Joined(_) => AcceptOutcome::Joined(current),
-                    AcceptOutcome::Replayed(_) => AcceptOutcome::Replayed(current),
-                }
+                    match outcome {
+                        AcceptOutcome::Created(_) => AcceptOutcome::Created(current),
+                        AcceptOutcome::Joined(_) => AcceptOutcome::Joined(current),
+                        AcceptOutcome::Replayed(_) => AcceptOutcome::Replayed(current),
+                    }
                 }
             }
         })
@@ -193,7 +263,9 @@ impl<I: RuntimeIds> ImageJournal for PostgresRuntimeJournal<I> {
         interest: ImageInterestId,
         now_ms: i64,
     ) -> Result<WithdrawOutcome, JournalError> {
-        transaction!(self, tx => crate::imagery_store::withdraw_in(&tx, owner, interest, now_ms).await?)
+        transaction!(self, tx => {
+            crate::imagery_store::withdraw_in(&tx, owner, interest, now_ms).await?
+        })
     }
     async fn withdraw_owner_interests(
         &self,

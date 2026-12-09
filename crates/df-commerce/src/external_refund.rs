@@ -26,7 +26,7 @@ use crate::ledger::{
 use crate::plan::{ChangeKind, EventKind, FinancePlan, Row, RowChange};
 
 /// One observation of a processor refund: `refund_ref` names it uniquely for the processor.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct ExternalRefundRequest {
     pub event_id: EventId,
     pub entry_id: EntryId,

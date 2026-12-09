@@ -1,6 +1,5 @@
 //! Invitations, room codes, join requests, removal, readmission, seats and roles.
 
-use df_campaign::store::{NewInvitation, NewProposal};
 use std::sync::Arc;
 
 use df_campaign::{
@@ -9,7 +8,7 @@ use df_campaign::{
     join_invitation::{JoinFailure, JoinRole},
     records::{CampaignStatus, EventKind, MemberStatus},
     roles::{CampaignRole, Delegation, Delegations},
-    store::{CampaignStore, Decision},
+    store::{CampaignStore, Decision, NewInvitation, NewProposal},
 };
 
 use crate::fixture::{World, digest_of, operation_id, token_digest};

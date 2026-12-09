@@ -4,7 +4,6 @@
 //! database boundary cannot drift apart.
 
 use crate::ledger::{AccountCode, EntryKind, EntryRefusal, JournalEntry, StreamKind};
-
 use AccountCode::{
     AbsorbedSupplierCost as Absorbed, BankOperating as Bank, ChargebackLoss,
     CostOfServices as Cost, CostOfServicesPromotional as CostPromo,
@@ -21,7 +20,7 @@ use AccountCode::{
 };
 
 /// One kind's row of the allowlist.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct KindRule {
     pub kind: EntryKind,
     /// The stream the kind posts to; `None` means the stream of the entry it reverses.
@@ -496,7 +495,8 @@ mod tests {
                 .chain(row.credits)
                 .any(|code| code.book() == crate::ledger::Book::Exposure);
             if promo && exposure {
-                // Only the reservation, release, settlement and company-loss kinds touch both, and each book balances alone.
+                // Only the reservation, release, settlement and company-loss kinds touch both, and
+                // each book balances alone.
                 assert!(
                     matches!(
                         row.kind,

@@ -6,8 +6,9 @@
 use std::fmt;
 
 use axum::http::StatusCode;
-use df_scene_layout::{CastMember, CharacterCue, Shot};
 use serde::{Deserialize, Serialize};
+
+use df_scene_layout::{CastMember, CharacterCue, Shot};
 
 use crate::dev_http::{BodyError, DevReply, RouteError};
 use crate::persona::PersonaSummary;

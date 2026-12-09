@@ -3,16 +3,17 @@
 //!
 //! It owns the result shape one typed request resolves to. A display or a narrator reads it; it
 //! decides nothing and holds no wire format of a client.
+use serde::{Deserialize, Serialize};
+
 use super::abilities::{Ability, Skill};
 use super::dice::{DieRole, RolledDie};
 use crate::influence::RollMode;
 use crate::listed::listed_enum;
-use serde::{Deserialize, Serialize};
 
 listed_enum! {
     keyed
     /// Where a modifier of a total comes from.
-    #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum ModifierLabel {
         /// The 10 a passive score starts from (page 22).
@@ -69,7 +70,7 @@ impl ModifierLabel {
 }
 
 /// One labelled number added to the dice.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Modifier {
     pub label: ModifierLabel,
     pub value: i16,
@@ -78,7 +79,7 @@ pub struct Modifier {
 listed_enum! {
     keyed
     /// What a target number is.
-    #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum TargetLabel {
         /// A Difficulty Class (page 6), also a save DC.
@@ -104,7 +105,7 @@ impl TargetLabel {
 }
 
 /// The number a D20 Test total must equal or exceed.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Target {
     pub label: TargetLabel,
     pub value: i16,
@@ -114,7 +115,7 @@ listed_enum! {
     keyed
     /// A rolled face only where the source gives a natural 1 or natural 20 an effect for that
     /// test: attack rolls (page 7) and Death Saving Throws (page 18).
-    #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum Natural {
         One,
@@ -136,7 +137,7 @@ impl Natural {
 listed_enum! {
     keyed
     /// How a roll came out.
-    #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum RollOutcome {
         Success,
@@ -178,7 +179,7 @@ impl RollOutcome {
 }
 
 /// What a roll tested, enough to title it and to find its source clause.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RollSubject {
     AbilityCheck(Ability),
@@ -194,7 +195,7 @@ pub enum RollSubject {
 listed_enum! {
     keyed
     /// Melee or ranged (Attack Roll Abilities table, page 7).
-    #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum AttackKind {
         Melee,
@@ -234,7 +235,7 @@ impl RollSubject {
 }
 
 /// A resolved roll: every die, the modifiers, the total and what it meant.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RollResult {
     pub subject: RollSubject,
     pub mode: RollMode,

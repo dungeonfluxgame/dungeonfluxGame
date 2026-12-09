@@ -43,7 +43,7 @@ const AMBIENCE_MAXIMUM_CHARACTERS: usize = 1_000;
 const AMBIENCE_PROMPT_INFLUENCE: f64 = 0.5;
 
 /// Why a call produced no audio. Never carries a prompt, audio or the supplier's text.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ElevenMusicError {
     /// The request failed local validation and nothing was sent.
     InvalidRequest,

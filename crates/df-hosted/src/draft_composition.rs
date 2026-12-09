@@ -3,6 +3,7 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use axum::Router;
+
 use df_assets::{DeliveryBudget, DraftDeliveryLimits, NativeFileStore};
 use df_auth::web_session_policy::SessionLifetimes;
 use df_customer::{AccountStore, CustomerService, EmailSender};
@@ -109,7 +110,7 @@ impl Settings {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OpenError {
     Objects,
     Catalog,

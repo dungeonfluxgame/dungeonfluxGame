@@ -25,7 +25,7 @@ use crate::returns::AllocationStatus;
 use crate::snapshot::{AllocationState, QuoteRow, QuoteStatus, ReceiptRow, SessionState};
 
 /// How a route's cost reaches the book (15.2).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Metering {
     Priced,
     /// Metered but not priced from the table: only company-paid work may use it.
@@ -35,7 +35,7 @@ pub enum Metering {
 }
 
 /// A provider route as the admission sees it.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Route {
     pub provider: String,
     pub model: String,
@@ -46,7 +46,7 @@ pub struct Route {
 }
 
 /// Essential work bypasses pacing; optional work may be deferred; premium needs a quote.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkClass {
     Essential,
     Optional,
@@ -64,7 +64,7 @@ impl WorkClass {
 }
 
 /// An admission request from the runtime's finance endpoint.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct AdmissionRequest {
     pub event_id: EventId,
     pub entry_id: EntryId,
@@ -89,7 +89,7 @@ pub struct AdmissionRequest {
 }
 
 /// What the admission read under its locks.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct AdmissionSnapshot {
     pub session: SessionState,
     pub price_version: PriceVersion,
@@ -102,14 +102,14 @@ pub struct AdmissionSnapshot {
 }
 
 /// The ceilings of 10 that can be reached.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ceiling {
     Hourly,
     Session,
 }
 
 /// Why an admission was refused. None of these holds anything or writes anything.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdmissionRefusal {
     SessionNotOpen,
     PriceVersionMismatch,
@@ -157,13 +157,13 @@ impl From<UnitsRefusal> for AdmissionRefusal {
 }
 
 /// An admitted operation: the plan and what the caller is told.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct Admitted {
     pub plan: FinancePlan,
     pub receipt: ReceiptRow,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub enum AdmissionDecision {
     Admitted(Box<Admitted>),
     /// The operation was admitted before: the stored outcome (SAVE-02).
@@ -597,7 +597,8 @@ pub fn decide_admission(
 /// The receipt outcome stored as JSON text.
 pub fn receipt_json(receipt: &ReceiptRow) -> String {
     format!(
-        "{{\"reservation\":\"{}\",\"attempt\":\"{}\",\"retail_maximum\":{},\"supplier_maximum\":{},\"price_version\":\"{}\"}}",
+        "{{\"reservation\":\"{}\",\"attempt\":\"{}\",\
+         \"retail_maximum\":{},\"supplier_maximum\":{},\"price_version\":\"{}\"}}",
         receipt.reservation.hex(),
         receipt.attempt.hex(),
         receipt.retail_maximum_micro_dollars,
@@ -640,8 +641,7 @@ mod tests {
     }
 
     #[test]
-    fn two_different_unit_lists_never_share_a_fingerprint_even_when_a_category_holds_the_separators()
-     {
+    fn two_different_unit_lists_never_share_a_fingerprint_when_a_category_holds_separators() {
         let split = request(vec![("a".into(), 1), ("b".into(), 2)]);
         let joined = request(vec![("a=1;b".into(), 2)]);
         assert_ne!(fingerprint(&split), fingerprint(&joined));

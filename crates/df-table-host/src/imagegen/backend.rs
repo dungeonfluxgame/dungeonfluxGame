@@ -19,6 +19,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::StatusCode;
+use futures_util::future::BoxFuture;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
 use df_imagery::oneshot::{self, OneShotConfig, OneShotError, OneShotRequest};
 use df_providers::{
     FORGE_IMAGE_MAXIMUM_DESCRIPTION_CHARACTERS, FORGE_IMAGE_MAXIMUM_NEGATIVE_CHARACTERS,
@@ -28,9 +32,6 @@ use df_providers::{
     OPENAI_IMAGE_DEFAULT_BASE_URL, OPENAI_IMAGE_DEFAULT_MODEL, OpenAiImageCause, OpenAiImageClient,
     OpenAiImageConfig, OpenAiImageError, OpenAiImageInput, OpenAiImageRequest,
 };
-use futures_util::future::BoxFuture;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use super::limits::{CODEX_MAXIMUM_PICTURES, MAXIMUM_PICTURES};
 use super::model::{BackendRequest, GeneratedImage, InferenceSteps, PictureSize, Priority};
@@ -309,7 +310,7 @@ impl std::error::Error for BackendError {}
 /// What a runtime switch set on a backend beyond its limits: the size and steps of every picture
 /// it makes, in place of the request's shape and the supplier's own steps. Only the Forge backend
 /// takes either; nothing set is the default of every backend.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct BackendTuning {
     /// The width and height of every picture, whatever shape the request had.
     pub size: Option<PictureSize>,

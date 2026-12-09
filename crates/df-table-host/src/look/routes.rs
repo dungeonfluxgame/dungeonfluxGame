@@ -17,29 +17,30 @@ use axum::extract::{Query, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::{get, post};
-use df_playground::look::wire::LookPackAsk;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
 use df_playground::look::wire::{
-    LookAgainAsk, LookDetailsAsk, LookLockAsk, LookRefineAsk, LookReopenAsk, LookRollAsk,
-    LookStartAsk, LookVersionAsk,
+    LookAgainAsk, LookDetailsAsk, LookLockAsk, LookPackAsk, LookRefineAsk, LookReopenAsk,
+    LookRollAsk, LookStartAsk, LookVersionAsk,
 };
 use df_playground::path::{
     PLAY_LOOK, PLAY_LOOK_AGAIN, PLAY_LOOK_CONTROLS, PLAY_LOOK_DETAILS, PLAY_LOOK_DISCARD,
     PLAY_LOOK_KEEP, PLAY_LOOK_LOCK, PLAY_LOOK_PACK, PLAY_LOOK_REFINE, PLAY_LOOK_REOPEN,
     PLAY_LOOK_ROLL, PLAY_LOOK_START,
 };
-use serde::Serialize;
-use serde::de::DeserializeOwned;
 
 use super::LookStudio;
-use super::request::LookError;
 use super::request::{
-    CharacterSheet, HeroBind, HeroQuery, PoseCandidatesAsk, PoseChoose, ReferenceQuery,
+    CharacterSheet, HeroBind, HeroQuery, LookError, PoseCandidatesAsk, PoseChoose, ReferenceQuery,
 };
 use crate::blocking::run_tracked;
 use crate::dev_http::{parse_body, read_query, reply};
 use crate::imagegen::ImageGenerator;
-use crate::seat::key::{KeyHash, SeatCaller, dev_wait};
-use crate::seat::routes::still_holds;
+use crate::seat::{
+    key::{KeyHash, SeatCaller, dev_wait},
+    routes::still_holds,
+};
 use crate::state::AppState;
 use crate::text::TextRuntime;
 

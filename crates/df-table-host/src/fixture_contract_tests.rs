@@ -14,11 +14,12 @@
 
 use std::collections::BTreeSet;
 
+use serde_json::{Value, json};
+
 use df_playground::copy::STATUS_KEYS;
 use df_playground::fixture::{ElementSource, Fixture, Status};
 use df_table::projection::{Attachments, ProjectionStatus, StatusKind};
 use df_table::table_state::TableSnapshot;
-use serde_json::{Value, json};
 
 use crate::projection_samples::{
     PIP_SEAT, VEX_SEAT, busy_table, empty_table, paused_table, projection_of, published, seat,

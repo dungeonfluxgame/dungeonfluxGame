@@ -10,12 +10,13 @@
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
+use serde::Deserialize;
+use serde_json::Value;
+
 use df_rules::hero::Tool;
 use df_rules::roll::{
     Ability, AttackKind, AttackStyle, DiceExpression, DieSize, ModifierLabel, Skill,
 };
-use serde::Deserialize;
-use serde_json::Value;
 
 use super::request::{
     CheckKind, CheckSheet, CheckStation, SheetAttack, SheetFeature, SheetHealing,

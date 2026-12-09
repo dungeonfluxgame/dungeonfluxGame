@@ -26,7 +26,12 @@ const FIXTURE: &str = r##"{
                 {"label": "Campaigns", "glyph": "campaigns"}
             ]},
             "actions": {"buttons": [
-                {"label": "Continue Campaign", "subtitle": "The Ashen Citadel", "glyph": "play", "variant": "primary"},
+                {
+                    "label": "Continue Campaign",
+                    "subtitle": "The Ashen Citadel",
+                    "glyph": "play",
+                    "variant": "primary"
+                },
                 {"label": "Quick Launch", "glyph": "bolt"}
             ]}
         }
@@ -60,9 +65,10 @@ fn action_edit(number: usize, button: ButtonEdit) -> HomeEdit {
 
 #[test]
 fn a_scene_without_a_home_reads_as_before_and_one_with_it_keeps_every_part() {
-    let plain = Fixture::parse(
-        r#"{"name":"x","tv":{"place":"","status":{"kind":"ok"},"elements":[],"caption":null},"phone":{"hero":"P","status":{"kind":"ok"}}}"#,
-    )
+    let plain = Fixture::parse(concat!(
+        r#"{"name":"x","tv":{"place":"","status":{"kind":"ok"},"elements":[],"caption":null},"#,
+        r#""phone":{"hero":"P","status":{"kind":"ok"}}}"#,
+    ))
     .expect("reads");
     assert_eq!(plain.tv.home, None);
     let home = base().tv.home.expect("home");
@@ -395,9 +401,10 @@ fn removing_a_part_and_clearing_the_page_work_and_a_missing_part_is_said() {
     let mut fixture = base();
     overlay.apply_to(&mut fixture);
     assert_eq!(fixture.tv.home, None);
-    let empty = Fixture::parse(
-        r#"{"name":"x","tv":{"place":"","status":{"kind":"ok"},"elements":[],"caption":null},"phone":{"hero":"P","status":{"kind":"ok"}}}"#,
-    )
+    let empty = Fixture::parse(concat!(
+        r#"{"name":"x","tv":{"place":"","status":{"kind":"ok"},"elements":[],"caption":null},"#,
+        r#""phone":{"hero":"P","status":{"kind":"ok"}}}"#,
+    ))
     .expect("reads");
     let mut overlay = SceneOverlay::default();
     let result = overlay.apply(

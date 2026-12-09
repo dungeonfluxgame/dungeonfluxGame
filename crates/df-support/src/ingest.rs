@@ -7,7 +7,7 @@ use thiserror::Error;
 use crate::contracts::Urgency;
 
 /// Durable ownership token and opaque continuation for one mailbox slice.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MailboxLease {
     pub fence: i64,
     pub cursor: Option<String>,
@@ -22,7 +22,7 @@ pub const REVIEW_CONFIDENCE: f64 = 0.8;
 
 /// One inbound message as delivered by a mail source, before queue persistence.
 /// `provider_message_id` is the idempotency key; the RFC Message-ID is never used for dedupe.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InboundMail {
     pub provider_message_id: String,
     pub provider_thread_id: String,
@@ -39,13 +39,13 @@ pub struct InboundMail {
 
 /// A bounded page from a mail source. `next_cursor` is opaque and only advances
 /// after every message in the page is durably represented in the queue.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MailPage {
     pub messages: Vec<InboundMail>,
     pub next_cursor: Option<String>,
 }
 
-#[derive(Clone, Debug, Eq, Error, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum MailSourceError {
     #[error("mail source is unavailable; the batch may be retried")]
     Unavailable,
@@ -69,7 +69,7 @@ pub trait MailSource: Send + Sync {
     ) -> Result<MailPage, MailSourceError>;
 }
 
-#[derive(Clone, Debug, Eq, Error, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum JudgeError {
     #[error("classification judge is unavailable; queue for manual triage")]
     Unavailable,
@@ -100,7 +100,7 @@ pub trait ClassificationJudge: Send + Sync {
 }
 
 /// Coarse triage category for the ingest queue (design section 5, brief-scoped set).
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SupportCategory {
     Billing,
@@ -112,7 +112,7 @@ pub enum SupportCategory {
 
 /// LLM-drafted suggested next action. A draft only; operators approve or reject it.
 /// No variant executes an effect and none sends a reply.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SuggestedAction {
     RefundReview {
@@ -141,7 +141,7 @@ pub enum SuggestedAction {
 }
 
 /// Closed model output for one ingested message, validated before storage.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClassificationDraft {
     pub category: SupportCategory,
@@ -151,7 +151,7 @@ pub struct ClassificationDraft {
 }
 
 /// Closed failure reasons for model output; no untrusted text is included.
-#[derive(Clone, Debug, Eq, Error, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum DraftError {
     #[error("model output does not match the schema")]
     Schema,
@@ -275,12 +275,18 @@ pub fn classification_schema() -> serde_json::Value {
     })
     .chain(std::iter::once(json!({"type":"null"})))
     .collect();
-    json!({"title":"dungeonflux.support-ingest-classification/1","type":"object",
-        "additionalProperties":false,"required":["category","urgency","confidence","suggested_action"],
-        "properties":{"category":{"enum":["billing","bug","legal","account","other"]},
-        "urgency":{"enum":["critical","high","normal","low","undetermined"]},
-        "confidence":{"type":"number","minimum":0,"maximum":1},
-        "suggested_action":{"anyOf":variants}}})
+    json!({
+        "title": "dungeonflux.support-ingest-classification/1",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["category", "urgency", "confidence", "suggested_action"],
+        "properties": {
+            "category": {"enum": ["billing", "bug", "legal", "account", "other"]},
+            "urgency": {"enum": ["critical", "high", "normal", "low", "undetermined"]},
+            "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+            "suggested_action": {"anyOf": variants}
+        }
+    })
 }
 
 /// Truncates untrusted body text to the retained bound without splitting a char boundary.
@@ -299,17 +305,26 @@ mod tests {
     #[test]
     fn classification_draft_rejects_malformed_and_out_of_range_output() {
         assert!(ClassificationDraft::parse("not json").is_err());
-        assert!(ClassificationDraft::parse(
-            r#"{"category":"billing","urgency":"high","confidence":1.5,"suggested_action":{"kind":"manual_review","summary":"x"}}"#
-        )
-        .is_err());
-        assert!(ClassificationDraft::parse(
-            r#"{"category":"billing","urgency":"high","confidence":0.9,"suggested_action":{"kind":"teleport","summary":"x"}}"#
-        )
-        .is_err());
-        let ok = ClassificationDraft::parse(
-            r#"{"category":"bug","urgency":"normal","confidence":0.9,"suggested_action":{"kind":"bug_issue_draft","title":"Crash","summary":"It crashes","redacted_repro":"Load","expected":"Loaded","observed":"Crash","build_ref":null}}"#,
-        )
+        assert!(
+            ClassificationDraft::parse(concat!(
+                r#"{"category":"billing","urgency":"high","confidence":1.5,"#,
+                r#""suggested_action":{"kind":"manual_review","summary":"x"}}"#
+            ))
+            .is_err()
+        );
+        assert!(
+            ClassificationDraft::parse(concat!(
+                r#"{"category":"billing","urgency":"high","confidence":0.9,"#,
+                r#""suggested_action":{"kind":"teleport","summary":"x"}}"#
+            ))
+            .is_err()
+        );
+        let ok = ClassificationDraft::parse(concat!(
+            r#"{"category":"bug","urgency":"normal","confidence":0.9,"#,
+            r#""suggested_action":{"kind":"bug_issue_draft","title":"Crash","#,
+            r#""summary":"It crashes","redacted_repro":"Load","expected":"Loaded","#,
+            r#""observed":"Crash","build_ref":null}}"#
+        ))
         .unwrap();
         assert_eq!(ok.category, SupportCategory::Bug);
         assert!(!ok.needs_review());
@@ -324,9 +339,10 @@ mod tests {
 
     #[test]
     fn low_confidence_is_flagged_for_review() {
-        let draft = ClassificationDraft::parse(
-            r#"{"category":"other","urgency":"low","confidence":0.5,"suggested_action":{"kind":"manual_review","summary":"Unsure"}}"#,
-        )
+        let draft = ClassificationDraft::parse(concat!(
+            r#"{"category":"other","urgency":"low","confidence":0.5,"#,
+            r#""suggested_action":{"kind":"manual_review","summary":"Unsure"}}"#
+        ))
         .unwrap();
         assert!(draft.needs_review());
     }

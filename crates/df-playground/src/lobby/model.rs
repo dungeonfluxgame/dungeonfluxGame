@@ -11,12 +11,12 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::overlay::Glyph;
-
 // The QR modules and the room code live in `df_campaign_wire`, shared with the portal.
 pub use df_campaign_wire::{
     QR_MOST_MODULES, QrModules, ROOM_CODE_ALPHABET, ROOM_CODE_CHARACTERS, room_code,
 };
+
+use crate::overlay::Glyph;
 
 /// The three steps of making a character, in the order the seat card's dots show them.
 pub const CHARACTER_STEPS: [&str; 3] = ["Class", "Race", "Finalize"];
@@ -152,7 +152,7 @@ impl SummaryIcon {
 }
 
 /// How a phone joins: the game code, the link it belongs to and the words over the code.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct JoinCode {
     /// The words over the code; "Game code" when left out.

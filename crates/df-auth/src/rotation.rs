@@ -2,13 +2,13 @@ use df_types::{ClientBindingId, SessionId};
 
 /// A single credential's fence, owned by its authoritative credential record.
 /// Possessing this value does not authenticate a principal or grant an audience.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CredentialFence<G> {
     generation: G,
     active: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RotationRefusal {
     Revoked,
     NonIncreasingGeneration,
@@ -52,7 +52,7 @@ impl<G: Ord> CredentialFence<G> {
 
 /// Nonsecret scope captured by the authorized subscription owner.
 /// Caller-owned principal/credential identities are not replaced by trace IDs.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PublicationScope<P, C, U> {
     pub audience: U,
     pub principal: P,
@@ -104,7 +104,7 @@ pub struct CurrentPublicationState<'a, A: PublicationAuthority> {
     pub audience_authorized: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PublicationRefusal {
     MissingAuthority,
     ScopeChanged,
@@ -140,7 +140,7 @@ pub trait PublicationAuthority: Sized {
     ) -> Result<R, Self::Error>;
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum PublicationError<A, P> {
     Authority(A),
     Refused(PublicationRefusal),

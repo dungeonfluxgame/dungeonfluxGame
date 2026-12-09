@@ -14,6 +14,7 @@
 
 use serde_json::{Value, json};
 
+use super::{audience_word, fetch, send, whole_number, with_query};
 use crate::command::CommandError;
 use crate::dev::{DevError, read_change_reply};
 use crate::dev_client::{self, request_body};
@@ -27,8 +28,6 @@ use crate::engine::request::{AudienceSpec, InputBody, InputRequest};
 use crate::engine::routes::{AUDIENCE_PARAMETER, path};
 use crate::playground::PlaygroundChangeError;
 use crate::wire::{FixtureRemove, FixtureWrite, route};
-
-use super::{audience_word, fetch, send, whole_number, with_query};
 
 pub const LOBBY_USAGE: &str =
     "lobby show | join <seat> | leave <seat> | ready <seat> | unready <seat> | start <seat>";

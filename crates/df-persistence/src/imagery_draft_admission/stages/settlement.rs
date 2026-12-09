@@ -1,6 +1,7 @@
 //! Durable selected usage is the only input to stage settlement.
-use super::{database_error, execution_error};
-use crate::imagery_publication::StageEconomicUse;
+use serde_json::{Value, json};
+use tokio_postgres::Transaction;
+
 use df_commerce::draft_image::{StageCall, StageRoute};
 use df_finance::draft_image::{
     Error, Settlement, StageSettlementCommand, StageSettlementPort, StageUsageEvidence, Usability,
@@ -10,8 +11,9 @@ use df_finance::{ImageStagePhase, ProviderSettlementPort, ProviderStageSettlemen
 use df_imagery::execution::{DispatchId, DispatchSettlement, ExecutionStageId, FinanceTuple};
 use df_imagery::runtime::{DecisionValidity, QualifiedDecision, QualifiedNoOutput};
 use df_imagery::{ImageJobId, ImageOwner, owner_scope_bytes};
-use serde_json::{Value, json};
-use tokio_postgres::Transaction;
+
+use super::{database_error, execution_error};
+use crate::imagery_publication::StageEconomicUse;
 
 /// Holds authority/clock context only; the command names the durable raw usage revision.
 pub struct CanonicalStageSettlement {
@@ -91,40 +93,80 @@ impl CanonicalStageSettlement {
         )
         .await
         .map_err(database_error)?;
-        let row=tx.query_opt("SELECT u.usable AS raw_valid,u.raw_output_sha256,octet_length(u.raw_output)::bigint AS raw_bytes,d.dispatch_state FROM imagery.image_dispatch_usage u \
+        let row = tx
+            .query_opt(
+                "SELECT u.usable AS raw_valid,u.raw_output_sha256,\
+            octet_length(u.raw_output)::bigint AS raw_bytes,d.dispatch_state \
+            FROM imagery.image_dispatch_usage u \
             JOIN imagery.image_finance_admission_binding b ON b.dispatch_id=u.dispatch_id \
             JOIN imagery.image_dispatch_attempt d ON d.dispatch_id=u.dispatch_id \
-            WHERE u.dispatch_id=$1 AND u.owner_scope=$2 AND u.job_id=$3 AND u.stage_id=$4 AND u.revision=$5 \
-            AND u.provider=$6 AND u.model=$7 AND u.cause=$8 AND u.detail=$9 \
-            AND (SELECT jsonb_agg(v ORDER BY (v->>'category') COLLATE \"C\") FROM jsonb_array_elements(u.maxima)v)=$10::text::jsonb \
-            AND (SELECT count(*)=count(DISTINCT v->>'category') FROM jsonb_array_elements(u.maxima)v) \
+            WHERE u.dispatch_id=$1 AND u.owner_scope=$2 AND u.job_id=$3 AND u.stage_id=$4 \
+            AND u.revision=$5 AND u.provider=$6 AND u.model=$7 AND u.cause=$8 AND u.detail=$9 \
+            AND (SELECT jsonb_agg(v ORDER BY (v->>'category') COLLATE \"C\") \
+                FROM jsonb_array_elements(u.maxima)v)=$10::text::jsonb \
+            AND (SELECT count(*)=count(DISTINCT v->>'category') \
+                FROM jsonb_array_elements(u.maxima)v) \
             AND u.evidence=$11 \
-            AND (SELECT jsonb_agg(v ORDER BY (v->>'category') COLLATE \"C\") FROM jsonb_array_elements(CASE WHEN u.evidence='unknown' OR jsonb_array_length(u.units)=0 THEN u.maxima ELSE u.units END)v)=$12::text::jsonb \
-            AND (SELECT count(*)=count(DISTINCT v->>'category') FROM jsonb_array_elements(u.units)v) \
-            AND b.finance_attempt=$13 AND b.operation_id=$14 AND b.effect_id=$15 AND b.account_id IS NOT DISTINCT FROM $16 \
-            AND b.stage_call=$17::text::jsonb AND b.route_key=$18 AND b.campaign_id IS NOT DISTINCT FROM $19 AND b.cost_route=$20::text::jsonb \
-            AND b.owner_scope=u.owner_scope AND b.job_id=u.job_id AND b.execution_stage_id=u.stage_id \
-            AND d.finance_attempt=b.finance_attempt AND d.finance_operation=b.operation_id AND d.finance_effect=b.effect_id \
-            AND (($21 AND u.evidence<>'unknown' AND d.dispatch_state='unknown' AND d.settlement='held' \
-              AND d.usage_revision IN(0,u.revision) \
-              AND EXISTS(SELECT 1 FROM finance.provider_attempt a JOIN finance.reservation r USING(reservation_id) \
+            AND (SELECT jsonb_agg(v ORDER BY (v->>'category') COLLATE \"C\") \
+                FROM jsonb_array_elements(CASE WHEN u.evidence='unknown' \
+                    OR jsonb_array_length(u.units)=0 THEN u.maxima ELSE u.units END)v)\
+                =$12::text::jsonb \
+            AND (SELECT count(*)=count(DISTINCT v->>'category') \
+                FROM jsonb_array_elements(u.units)v) \
+            AND b.finance_attempt=$13 AND b.operation_id=$14 AND b.effect_id=$15 \
+            AND b.account_id IS NOT DISTINCT FROM $16 AND b.stage_call=$17::text::jsonb \
+            AND b.route_key=$18 AND b.campaign_id IS NOT DISTINCT FROM $19 \
+            AND b.cost_route=$20::text::jsonb AND b.owner_scope=u.owner_scope \
+            AND b.job_id=u.job_id AND b.execution_stage_id=u.stage_id \
+            AND d.finance_attempt=b.finance_attempt AND d.finance_operation=b.operation_id \
+            AND d.finance_effect=b.effect_id \
+            AND (($21 AND u.evidence<>'unknown' AND d.dispatch_state='unknown' \
+              AND d.settlement='held' AND d.usage_revision IN(0,u.revision) \
+              AND EXISTS(SELECT 1 FROM finance.provider_attempt a \
+                JOIN finance.reservation r USING(reservation_id) \
                 WHERE a.attempt_id=b.finance_attempt AND a.reservation_id=b.reservation_id \
-                AND a.account_id IS NOT DISTINCT FROM b.account_id AND a.campaign_id IS NOT DISTINCT FROM b.campaign_id \
-                AND a.customer_state='held' AND a.supplier_state='exposure_open' AND r.state='held' \
-                AND r.charged_micro_dollars=0 AND r.released_micro_dollars=0 \
+                AND a.account_id IS NOT DISTINCT FROM b.account_id \
+                AND a.campaign_id IS NOT DISTINCT FROM b.campaign_id \
+                AND a.customer_state='held' AND a.supplier_state='exposure_open' \
+                AND r.state='held' AND r.charged_micro_dollars=0 AND r.released_micro_dollars=0 \
                 AND a.supplier_exposure_micro_dollars=a.supplier_maximum_micro_dollars \
                 AND a.dispatch_state IN('sent','outcome_unknown','failed_unknown')) \
-              AND EXISTS(SELECT 1 FROM imagery.image_dispatch_sources consumed WHERE consumed.dispatch_id=d.dispatch_id \
-                AND consumed.owner_scope=u.owner_scope AND consumed.job_id=u.job_id AND consumed.stage_id=u.stage_id)) \
-              OR (NOT $21 AND (u.evidence='unknown' AND (d.dispatch_state='unknown' OR (d.dispatch_state IN('succeeded','declined') AND d.usage_revision=u.revision)) OR u.evidence<>'unknown' \
-                AND d.usage_revision=u.revision AND (u.usable AND d.dispatch_state='succeeded' OR NOT u.usable AND d.dispatch_state IN ('failed','succeeded'))))) \
-            AND NOT EXISTS(SELECT 1 FROM imagery.image_dispatch_usage later WHERE later.dispatch_id=u.dispatch_id AND later.revision>u.revision)",
-            &[&call.dispatch.as_slice(),&owner_scope_bytes(&self.owner),&call.job.0.as_slice(),&call.stage.0.as_slice(),
-              &i64::from(usage.revision),&route.provider,&route.model,&route.cause,&route.detail,
-              &units(&route.maximum_units),&usage.evidence.label(),&units(usage.units),
-              &usage.finance.attempt.as_slice(),&usage.finance.operation.as_slice(),&usage.finance.effect.as_slice(),
-              &usage.account,&json!(call).to_string(),&route.key.as_slice(),&usage.campaign,&json!(route).to_string(),&pending])
-            .await.map_err(database_error)?;
+              AND EXISTS(SELECT 1 FROM imagery.image_dispatch_sources consumed \
+                WHERE consumed.dispatch_id=d.dispatch_id AND consumed.owner_scope=u.owner_scope \
+                AND consumed.job_id=u.job_id AND consumed.stage_id=u.stage_id)) \
+              OR (NOT $21 AND (u.evidence='unknown' AND (d.dispatch_state='unknown' \
+                OR (d.dispatch_state IN('succeeded','declined') AND d.usage_revision=u.revision)) \
+                OR u.evidence<>'unknown' AND d.usage_revision=u.revision \
+                AND (u.usable AND d.dispatch_state='succeeded' \
+                  OR NOT u.usable AND d.dispatch_state IN ('failed','succeeded'))))) \
+            AND NOT EXISTS(SELECT 1 FROM imagery.image_dispatch_usage later \
+              WHERE later.dispatch_id=u.dispatch_id AND later.revision>u.revision)",
+                &[
+                    &call.dispatch.as_slice(),
+                    &owner_scope_bytes(&self.owner),
+                    &call.job.0.as_slice(),
+                    &call.stage.0.as_slice(),
+                    &i64::from(usage.revision),
+                    &route.provider,
+                    &route.model,
+                    &route.cause,
+                    &route.detail,
+                    &units(&route.maximum_units),
+                    &usage.evidence.label(),
+                    &units(usage.units),
+                    &usage.finance.attempt.as_slice(),
+                    &usage.finance.operation.as_slice(),
+                    &usage.finance.effect.as_slice(),
+                    &usage.account,
+                    &json!(call).to_string(),
+                    &route.key.as_slice(),
+                    &usage.campaign,
+                    &json!(route).to_string(),
+                    &pending,
+                ],
+            )
+            .await
+            .map_err(database_error)?;
         let row = row.ok_or(Error::LinkConflict)?;
         if usage.evidence == StageUsageEvidence::Unknown {
             if row.get::<_, String>("dispatch_state") == "declined" {
@@ -152,8 +194,14 @@ impl CanonicalStageSettlement {
             return Err(Error::EconomicProofPending);
         }
         if let EconomicEvidence::NoOutput(proof) = usage.proof {
-            let metadata=tx.query_one("SELECT intent_digest,config_digest FROM imagery.image_job WHERE job_id=$1 AND owner_scope=$2",
-                &[&job.as_bytes().as_slice(),&owner_scope_bytes(&self.owner)]).await.map_err(database_error)?;
+            let metadata = tx
+                .query_one(
+                    "SELECT intent_digest,config_digest FROM imagery.image_job \
+                WHERE job_id=$1 AND owner_scope=$2",
+                    &[&job.as_bytes().as_slice(), &owner_scope_bytes(&self.owner)],
+                )
+                .await
+                .map_err(database_error)?;
             let intent: [u8; 32] = metadata
                 .get::<_, Vec<u8>>("intent_digest")
                 .try_into()
@@ -375,7 +423,11 @@ impl CanonicalStageSettlement {
     ) -> Result<(), FinanceError> {
         let binding = &command.binding;
         if binding.owner_scope.as_bytes() != owner_scope_bytes(&self.owner)
-            || !matches!(&self.owner,ImageOwner::Run{campaign,..} if campaign.as_bytes()==binding.campaign.as_bytes())
+            || !matches!(
+                &self.owner,
+                ImageOwner::Run { campaign, .. }
+                    if campaign.as_bytes() == binding.campaign.as_bytes()
+            )
         {
             return Err(FinanceError::ImageStageConflict);
         }
@@ -459,7 +511,8 @@ impl ProviderSettlementPort for CanonicalDecisionSettlement<'_> {
     }
 }
 
-/// Authorizes only definitive failed standalone analytical output; image failures still need NoDelivery.
+/// Authorizes only definitive failed standalone analytical output; image failures still need
+/// NoDelivery.
 pub struct CanonicalNoOutputSettlement<'a> {
     settlement: &'a CanonicalStageSettlement,
     proof: &'a QualifiedNoOutput,

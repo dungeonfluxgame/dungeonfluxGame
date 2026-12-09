@@ -6,7 +6,7 @@ use crate::{
 };
 
 /// Caller-supplied half-open paid period in authoritative UTC seconds.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PaidPeriod {
     pub start: u64,
     pub end: u64,
@@ -24,7 +24,7 @@ pub struct PaidPeriod {
 /// let _ = AllowanceGrantId { subscription: invoice, invoice: subscription,
 ///     period: PaidPeriod { start: 1, end: 2 }, price_version: price };
 /// ```
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AllowanceGrantId {
     pub subscription: SubscriptionId,
     pub invoice: PaidInvoiceId,
@@ -33,14 +33,14 @@ pub struct AllowanceGrantId {
 }
 
 /// Selected disclosed terms. The exact supplier ceiling is neither cash nor a price.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AllowanceTerms {
     pub price_version: PriceVersion,
     pub supplier_allowance: Money,
 }
 
 /// A supplied version change effective at the current paid-through boundary.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScheduledDowngrade {
     pub effective_from: u64,
     pub terms: AllowanceTerms,
@@ -48,7 +48,7 @@ pub struct ScheduledDowngrade {
 
 /// Caller-bound current state. Old ledger grants and reservations remain native-owned;
 /// replacing `current_grant` never erases their usage or Reserved/Unknown exposure.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AllowanceState {
     pub subscription: SubscriptionId,
     pub revision: u64,
@@ -59,21 +59,21 @@ pub struct AllowanceState {
 }
 
 /// Request and verified lookup identity are checked separately to reject wrong receipts.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AllowanceRenewal {
     pub expected_revision: u64,
     pub grant: AllowanceGrantId,
 }
 
 /// Provenance remains the native owner's assertion; this policy performs no verification.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AllowancePaymentObservation {
     pub grant: AllowanceGrantId,
     pub subscription: SubscriptionObservation,
 }
 
 /// Typed refusal with no state, allowance, or supplier-exposure mutation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AllowanceRefusal {
     StaleRevision,
     WrongSubscription,
@@ -91,7 +91,7 @@ pub enum AllowanceRefusal {
 }
 
 /// Exact proposed allowance addition; native commit and uniqueness issue the grant.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AllowanceGrant {
     pub id: AllowanceGrantId,
     pub supplier_allowance: Money,
@@ -99,7 +99,7 @@ pub struct AllowanceGrant {
 
 /// Native owners commit both revisions and grant uniqueness atomically with the ledger
 /// and protected journal. Unknown commit is not success or permission to credit again.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AllowanceTransition {
     pub before_revision: u64,
     pub next: AllowanceState,

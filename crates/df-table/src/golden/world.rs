@@ -12,6 +12,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use super::scene_machine::{Leaves, SceneMachine};
 use crate::config::Settings;
 use crate::effects::{TableEffect, TableState};
 use crate::envelope::{EngineInput, InputEnvelope, PlayerInput, ViewStamp};
@@ -35,8 +36,6 @@ use crate::testkit::{
     FixedKnowledgeView, ManualClock, QueuedDice, RecordingSink, ScriptedBroker,
     ScriptedInterpreter, ScriptedRulesOwner, correlation,
 };
-
-use super::scene_machine::{Leaves, SceneMachine};
 
 /// The table every world runs.
 pub const TABLE: TableId = TableId::new(1);
@@ -470,7 +469,13 @@ impl World {
         self.events()
             .iter()
             .filter(|event| {
-                matches!(event, TableEvent::StepFinished { outcome: Some(found), .. } if *found == kind)
+                matches!(
+                    event,
+                    TableEvent::StepFinished {
+                        outcome: Some(found),
+                        ..
+                    } if *found == kind
+                )
             })
             .count()
     }

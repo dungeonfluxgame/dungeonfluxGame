@@ -203,7 +203,7 @@ pub(super) async fn admit(
 }
 
 /// What a member's role and delegations let them do about links and displays.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub(super) struct Standing {
     pub invites: bool,
     pub pairs: bool,

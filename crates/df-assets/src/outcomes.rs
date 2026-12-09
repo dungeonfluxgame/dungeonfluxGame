@@ -1,14 +1,16 @@
+use std::fs::File;
+
+use df_model::checkpoint::{AssetKind, AssetReference, AssetRequestKey};
+use df_observe::OperationContext;
+use df_types::RevisionLabel;
+
 use crate::{
     AccessFailure, AssetReadAuthority, AssetResolver, AuthorizedRange, ByteRange, ChunkOutcome,
     NativeFileStore, RangeError, StoreError,
 };
-use df_model::checkpoint::{AssetKind, AssetReference, AssetRequestKey};
-use df_observe::OperationContext;
-use df_types::RevisionLabel;
-use std::fs::File;
 
 /// Missing publication, backing or current rights facts never produce substitute media.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AssetUnavailable {
     NotPublished,
     BackingMissing,
@@ -16,7 +18,7 @@ pub enum AssetUnavailable {
 }
 
 /// A retained request, reference or access basis cannot silently acquire newer meaning.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StaleAsset {
     Source,
     Identity,
@@ -76,7 +78,8 @@ where
     /// The session supplies the current key and the reference associated with that demand.
     /// `expected_basis` is the captured authority token; it is rechecked, never treated as a grant.
     /// The owner serializes current source selection and final disclosure against source changes,
-    /// just as the I02 authority owner serializes its revocation fence. A copied key is not authority.
+    /// just as the I02 authority owner serializes its revocation fence. A copied key is not
+    /// authority.
     pub fn new(
         captured: &'a AssetRequestKey,
         current: &AssetRequestKey,

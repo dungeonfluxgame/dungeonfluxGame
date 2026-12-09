@@ -123,7 +123,7 @@ const START_FAILURES: [&str; 4] = ["missing", "failed", "port_in_use", "recovery
 const MAXIMUM_REASON_CHARACTERS: usize = 500;
 
 /// Why Forge gave no answer. It never carries text, audio, a picture, a path or a Forge id.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ForgeCause {
     /// The origin, the project or the limits are not usable; nothing was sent.
     InvalidConfiguration,
@@ -193,7 +193,7 @@ impl ForgeCause {
 }
 
 /// Why a Forge call gave no answer.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForgeError {
     pub cause: ForgeCause,
     /// Forge's own sentence for a refusal (`{"error": ...}` of a 4xx answer), when it gave one:
@@ -252,7 +252,7 @@ impl fmt::Display for ForgeError {
 impl std::error::Error for ForgeError {}
 
 /// One Forge engine the client may start.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ForgeEngine {
     Tts,
     Asr,
@@ -273,7 +273,7 @@ impl ForgeEngine {
 }
 
 /// One kind of render the client queues.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ForgeJobKind {
     Voices,
     Segmentation,
@@ -301,7 +301,7 @@ impl ForgeJobKind {
 }
 
 /// The media type of an output the client reads.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ForgeMedia {
     Wav,
     Png,
@@ -317,7 +317,7 @@ impl ForgeMedia {
 }
 
 /// Where Forge runs and which of its projects the renders go to. It has no secrets.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForgeConfig {
     origin: String,
     project: String,
@@ -369,7 +369,7 @@ fn is_project_id(project: &str) -> bool {
 }
 
 /// A staged picture, by the id Forge gave it.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForgeReference(String);
 
 impl ForgeReference {
@@ -380,7 +380,7 @@ impl ForgeReference {
 
 /// What a segmentation found: how many matches, how many the output kept, and their scores, best
 /// first (at most 20, as Forge reports them).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ForgeMatches {
     pub found: u32,
     pub used: u32,
@@ -388,7 +388,7 @@ pub struct ForgeMatches {
 }
 
 /// A finished render: its output in the project, and how long it waited and ran.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ForgeRender {
     /// The output's project-relative path.
     pub output: String,
@@ -402,7 +402,7 @@ pub struct ForgeRender {
 
 /// How urgent a render is. An emergency render is put first in Forge's waiting line once it is
 /// queued (`ForgeClient::render_with`); a normal one waits its turn.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ForgePriority {
     #[default]
     Normal,
@@ -410,7 +410,7 @@ pub enum ForgePriority {
 }
 
 /// The status of a Forge job (`runtime/jobs.js`).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum JobStatus {
     Queued,
     WaitingEngine,

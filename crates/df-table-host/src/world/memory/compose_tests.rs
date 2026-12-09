@@ -24,8 +24,7 @@ fn prepared(name: &str, picture: &str) -> Prepared {
 }
 
 #[test]
-fn the_sidecar_is_committed_only_over_a_picture_that_exists_and_the_loser_never_touches_the_winners()
- {
+fn sidecar_commits_only_over_existing_picture_and_loser_leaves_winner() {
     let media = tempfile::tempdir().expect("a library");
     let book = WorldBook::in_memory();
     // Each picture is stored under the name its bytes give it, before anything is committed.
@@ -96,11 +95,11 @@ fn a_sheet_that_was_not_saved_leaves_no_picture_at_all() {
 /// head that did take it names a file that is there.
 #[cfg(feature = "dev-surfaces")]
 #[tokio::test]
-async fn a_sheet_whose_save_was_not_confirmed_keeps_its_picture_and_the_head_names_a_file_that_is_there()
- {
+async fn unconfirmed_save_keeps_picture_and_head_names_existing_file() {
+    use std::time::Duration;
+
     use crate::engine::commit::ScriptedCommit;
     use crate::engine::fixtures::{RigOptions, rig_with, story_rig_on};
-    use std::time::Duration;
 
     let rig = rig_with(RigOptions {
         script: vec![ScriptedCommit::Lands],

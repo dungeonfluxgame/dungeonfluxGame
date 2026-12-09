@@ -1,10 +1,11 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-//! Latency of the hot path against the 10 ms budget (planning/finance-ledger-research.md 19.4), on a
-//! database that already holds 100,000 account keys, 300,000 usage events and 100,000 reservations
-//! (the scale at which a missing index or a whole-table sum shows). The figures go to stdout
-//! (`--nocapture`). `DUNGEONFLUX_FINANCE_STRICT_LATENCY` holds the three flows to the budget (median)
-//! and twice it (95th percentile) on a quiet machine; without it the test holds them to a
+//! Latency of the hot path against the 10 ms budget (planning/finance-ledger-research.md
+//! 19.4), on a database that already holds 100,000 account keys, 300,000 usage events and 100,000
+//! reservations (the scale at which a missing index or a whole-table sum shows). The figures go
+//! to stdout (`--nocapture`). `DUNGEONFLUX_FINANCE_STRICT_LATENCY` holds the three flows to the
+//! budget (median) and twice it (95th percentile) on a quiet machine; without it the test holds
+//! them to a
 //! regression ceiling, because the test database shares a machine with other work.
 
 mod support;
@@ -14,6 +15,7 @@ use std::time::{Duration, Instant};
 use df_commerce::finance_ids::{AttemptId, EffectId, OperationKey};
 use df_commerce::lifecycle::Deadlines;
 use df_commerce::settlement::UsageSource;
+
 use support::world::{World, operation, payer, purchase};
 
 const BUDGET: Duration = Duration::from_millis(10);
@@ -41,20 +43,29 @@ async fn seed_history(world: &World) {
     let price_version = format!("\\x{}", world.version.id.hex());
     world
         .seed(&format!(
-            "INSERT INTO finance.account_key (code, currency, payer_account_id, lot_id, dimension_key) \
-             SELECT 2110, 'USD', p, l, finance.dimension_key(2110, 'USD', p, l, NULL, NULL, NULL, NULL, NULL, NULL) \
-               FROM (SELECT decode(lpad(to_hex(g), 32, '0'), 'hex') AS p, decode(lpad(to_hex(g + 10000000), 32, '0'), 'hex') AS l \
+            "INSERT INTO finance.account_key \
+             (code, currency, payer_account_id, lot_id, dimension_key) \
+             SELECT 2110, 'USD', p, l, finance.dimension_key(2110, 'USD', p, l, \
+                    NULL, NULL, NULL, NULL, NULL, NULL) \
+               FROM (SELECT decode(lpad(to_hex(g), 32, '0'), 'hex') AS p, \
+                            decode(lpad(to_hex(g + 10000000), 32, '0'), 'hex') AS l \
                        FROM generate_series(1, 100000) g) q; \
-             INSERT INTO finance.usage_event (usage_event_id, meter_session_id, meter_segment_seq, session_id, category, \
-                    quantity_text, retail_micro_dollars, supplier_micro_dollars, price_version_id, settled_at_ms) \
-             SELECT decode(lpad(to_hex(g + 20000000), 32, '0'), 'hex'), decode(lpad(to_hex(g % 50), 32, '0'), 'hex'), g, \
-                    CASE WHEN g % 3 = 0 THEN decode('{session}', 'hex') ELSE decode(lpad(to_hex(g % 997), 32, '0'), 'hex') END, \
+             INSERT INTO finance.usage_event (usage_event_id, meter_session_id, \
+                    meter_segment_seq, session_id, category, quantity_text, retail_micro_dollars, \
+                    supplier_micro_dollars, price_version_id, settled_at_ms) \
+             SELECT decode(lpad(to_hex(g + 20000000), 32, '0'), 'hex'), \
+                    decode(lpad(to_hex(g % 50), 32, '0'), 'hex'), g, \
+                    CASE WHEN g % 3 = 0 THEN decode('{session}', 'hex') \
+                         ELSE decode(lpad(to_hex(g % 997), 32, '0'), 'hex') END, \
                     'ai_usage', 'usage', 1000, 600, '{price_version}'::bytea, 1000000000000 + g \
                FROM generate_series(1, 300000) g; \
-             INSERT INTO finance.reservation (reservation_id, session_id, payer_kind, kind, operation_id, price_version_id, \
-                    retail_maximum_micro_dollars, admitted_at_ms, state, charged_micro_dollars) \
-             SELECT decode(lpad(to_hex(g + 30000000), 32, '0'), 'hex'), decode('{session}', 'hex'), 'table', 'provider', \
-                    decode(lpad(to_hex(g + 40000000), 32, '0'), 'hex'), '{price_version}'::bytea, 2000, 1000000000000 + g, 'charged', 2000 \
+             INSERT INTO finance.reservation (reservation_id, session_id, payer_kind, kind, \
+                    operation_id, price_version_id, retail_maximum_micro_dollars, admitted_at_ms, \
+                    state, charged_micro_dollars) \
+             SELECT decode(lpad(to_hex(g + 30000000), 32, '0'), 'hex'), \
+                    decode('{session}', 'hex'), 'table', 'provider', \
+                    decode(lpad(to_hex(g + 40000000), 32, '0'), 'hex'), \
+                    '{price_version}'::bytea, 2000, 1000000000000 + g, 'charged', 2000 \
                FROM generate_series(1, 100000) g; \
              ANALYZE finance.account_key; ANALYZE finance.usage_event; ANALYZE finance.reservation",
             session = world.session.hex(),
@@ -72,7 +83,10 @@ fn lock_flow_and_admission_and_settlement_stay_within_the_budget() {
         if profile {
             world
                 .admin
-                .batch_execute("DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET track_functions = %L', current_database(), 'all'); END $$")
+                .batch_execute(
+                    "DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET track_functions = %L', \
+                     current_database(), 'all'); END $$",
+                )
                 .await
                 .expect("track functions");
         }
@@ -158,7 +172,9 @@ fn lock_flow_and_admission_and_settlement_stay_within_the_budget() {
             let rows = world
                 .admin
                 .query(
-                    "SELECT funcname, calls, round(total_time::numeric, 1)::float8, round(self_time::numeric, 1)::float8                      FROM pg_stat_user_functions ORDER BY self_time DESC LIMIT 22",
+                    "SELECT funcname, calls, round(total_time::numeric, 1)::float8, \
+                     round(self_time::numeric, 1)::float8 FROM pg_stat_user_functions \
+                     ORDER BY self_time DESC LIMIT 22",
                     &[],
                 )
                 .await

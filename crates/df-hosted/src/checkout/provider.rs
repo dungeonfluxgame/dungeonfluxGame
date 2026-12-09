@@ -37,8 +37,8 @@ pub(super) enum Error {
 
 impl Error {
     /// The failure of a processor reply that was not a success, by its typed status. A refusal of
-    /// our own credentials (401, 403) or a timeout (408) is as unavailable as a 5xx: the cause is on
-    /// our side or the processor's, not in what the caller sent, so the call is retried.
+    /// our own credentials (401, 403) or a timeout (408) is as unavailable as a 5xx: the cause is
+    /// on our side or the processor's, not in what the caller sent, so the call is retried.
     pub(super) fn from_status(status: reqwest::StatusCode) -> Self {
         if matches!(
             status,

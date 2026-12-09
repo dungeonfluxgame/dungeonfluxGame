@@ -172,7 +172,8 @@ impl fmt::Display for CanvasError {
             Self::InvalidSpeed(error) => write!(formatter, "{error}"),
             Self::PivotChangeWhileTurned { element, rotation } => write!(
                 formatter,
-                "'{element}' is turned {rotation} degrees, so its pivot cannot change without a jump: turn it back to 0 first (rotate {element} 0), then give the new pivot"
+                "'{element}' is turned {rotation} degrees, so its pivot cannot change without a \
+                 jump: turn it back to 0 first (rotate {element} 0), then give the new pivot"
             ),
         }
     }
@@ -239,7 +240,7 @@ fn check_element(registry: &KindRegistry, element: &Element) -> Result<(), Canva
 }
 
 /// What a tick of travel did.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TickReport {
     /// Elements whose position changed.
     pub moved: usize,

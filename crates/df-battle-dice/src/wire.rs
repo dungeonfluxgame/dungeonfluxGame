@@ -1,6 +1,7 @@
 //! What the page is sent of a throw: each die's kind, the numbers on its faces after the throw and
 //! its path through the tray, frame by frame until it rests. It builds on every target; the page
 //! never links the physics.
+
 use serde::{Deserialize, Serialize};
 
 /// The time between two frames of a track, in milliseconds (60 frames a second).
@@ -16,7 +17,7 @@ pub const TRAY_WALL_MM: f32 = 1200.0;
 pub const DIE_RADIUS_MM: f32 = 330.0;
 
 /// A kind of die. The percentile die is the d10 that reads tens (00 to 90) beside a d10 for d100.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq, Hash, Ord, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DieKind {
     D4,
@@ -69,7 +70,7 @@ impl DieKind {
 }
 
 /// One die of a throw as the page draws it.
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DieTrackView {
     pub kind: DieKind,
@@ -85,7 +86,7 @@ pub struct DieTrackView {
 }
 
 /// The dice of one throw, tumbling together in one tray.
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DiceThrowView {
     pub dice: Vec<DieTrackView>,

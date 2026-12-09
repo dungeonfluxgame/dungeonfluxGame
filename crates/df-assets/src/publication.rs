@@ -1,16 +1,17 @@
-use df_observe::OperationContext;
-use df_types::OperationId;
 use std::io::Read;
 
+use df_observe::OperationContext;
+use df_types::OperationId;
+
 /// Expected identity of one complete, unmodified byte sequence.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AssetManifest {
     pub byte_len: u64,
     pub sha256: [u8; 32],
 }
 
 /// One publication attempt. The metadata owner supplies its own version and metadata types.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct Publication<V, M> {
     pub operation: OperationId,
     pub version: V,
@@ -19,7 +20,7 @@ pub struct Publication<V, M> {
 }
 
 /// A byte object confirmed by the byte store. Its digest is a private storage key, not access.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DurableObject {
     digest: [u8; 32],
     byte_len: u64,
@@ -45,7 +46,7 @@ impl DurableObject {
 }
 
 /// Exact metadata binding returned by the visibility authority.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct PublishedBinding<M> {
     pub metadata: M,
     pub bytes: AssetManifest,
@@ -53,7 +54,7 @@ pub struct PublishedBinding<M> {
 }
 
 /// Result of the metadata owner's atomic immutable-version comparison and commit.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PublicationStatus {
     Published,
     AlreadyPublished,
@@ -61,7 +62,7 @@ pub enum PublicationStatus {
 }
 
 /// The metadata owner must preserve an ambiguous commit as unknown.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MetadataFailure {
     Unavailable,
     Unknown,
@@ -101,7 +102,7 @@ impl From<StoreError> for PublicationError {
 }
 
 /// Receipt for one metadata-confirmed immutable version.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublicationReceipt<V> {
     pub version: V,
     pub status: PublicationStatus,

@@ -8,9 +8,10 @@ use axum::{
     response::{Html, IntoResponse, Response},
     routing::get,
 };
-use df_types::SessionId;
 use futures::future::BoxFuture;
 use http::{HeaderValue, StatusCode, header};
+
+use df_types::SessionId;
 
 use super::{Audience, Placement, RuntimeLauncher, SessionLauncher, Surface};
 use crate::{
@@ -23,7 +24,7 @@ use crate::{
 };
 
 /// Current authority for a relay; outages and revocation both close it without forwarding data.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TunnelAuthorization {
     Authorized,
     Revoked,
@@ -397,9 +398,21 @@ fn concealed() -> Response {
 }
 
 fn waiting() -> Response {
-    private((StatusCode::SERVICE_UNAVAILABLE, [(header::RETRY_AFTER, "3")], Html(
-        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>DungeonFlux - getting ready</title><main><h1>The table is getting ready</h1><p>Your session has started. The game is not ready yet.</p><p><a href=\"\">Retry</a></p></main></html>"
-    )).into_response())
+    private(
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(header::RETRY_AFTER, "3")],
+            Html(concat!(
+                "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">",
+                "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">",
+                "<title>DungeonFlux - getting ready</title>",
+                "<main><h1>The table is getting ready</h1>",
+                "<p>Your session has started. The game is not ready yet.</p>",
+                "<p><a href=\"\">Retry</a></p></main></html>",
+            )),
+        )
+            .into_response(),
+    )
 }
 
 fn private(mut response: Response) -> Response {

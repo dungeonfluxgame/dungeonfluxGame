@@ -1,25 +1,26 @@
+use sha2::{Digest, Sha256};
+
 use df_ai::admission::{
     CompleteRecord, RecordAdmissionError, RecordEvent, RecordIdentity, RecordIdentityField,
     RecordInputError, RecordLimit, RecordLimits, RecordLimitsError, RecordingPublisher,
     admit_complete_record,
 };
 use df_types::{LocaleTag, OperationId, RevisionLabel};
-use sha2::{Digest, Sha256};
 
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Key {
     locale: LocaleTag,
     schema: RevisionLabel,
     context: RevisionLabel,
 }
 
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Basis {
     access_generation: u64,
     source: RevisionLabel,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 enum PublicationError {
     Stale,
     StorageUnavailable,

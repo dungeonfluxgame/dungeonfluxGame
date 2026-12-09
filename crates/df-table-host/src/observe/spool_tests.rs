@@ -1,14 +1,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use df_table::ports::EventSink;
-use df_table::testkit::ManualClock;
 use tempfile::TempDir;
 
-use crate::event_log::EventLog;
+use df_table::ports::EventSink;
+use df_table::testkit::ManualClock;
 
 use super::fixtures::{operation_of, received, step_finished};
 use super::{FileSpool, HostEventSink, ObservedRecord, OutletError, RecordDraft, RecordOutlet};
+use crate::event_log::EventLog;
 
 const SETTLE: Duration = Duration::from_secs(10);
 

@@ -1,15 +1,20 @@
 //! Admission (reserving quota and inserting the row) and the lookups the hub reads.
 
-use super::locks::*;
-use super::rows::*;
-use df_assets::{
-    Admission, AdmitOutcome, AssetId, AssetRecord, CatalogError, CatalogLookup, DedupeScope,
-    MediaRequestKey, NotAdmitted, QuotaRefusal, VariantRecord,
-};
 // Root wires the shared `df_assets` re-exports for these two helpers; the SQL adapter
 // calls them by their final exported paths once `lib.rs` gains them.
 // Expected `df_assets` additions: `admission_owner`, `record_owner`, `StorageOwner`.
 use tokio_postgres::{Row, Transaction};
+
+use df_assets::{
+    Admission, AdmitOutcome, AssetId, AssetRecord, CatalogError, CatalogLookup, DedupeScope,
+    MediaRequestKey, NotAdmitted, QuotaRefusal, VariantRecord,
+};
+
+use super::locks::{adjust_usage, lock_quota};
+use super::rows::{
+    ASSET_COLUMNS, LIVE_STATES, VARIANT_COLUMNS, asset_of, attempt_of, audience_columns, record_of,
+    scope_columns, to_i64, unavailable, variant_of,
+};
 
 /// Reserves quota and inserts the row, inside the caller's transaction (F's admission calls this
 /// after its own locks). A key conflict adds nothing and aborts nothing.

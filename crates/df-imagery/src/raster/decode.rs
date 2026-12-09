@@ -47,14 +47,14 @@ pub(crate) fn sniff_format(bytes: &[u8]) -> Result<ImageFormat, RasterError> {
 }
 
 /// Readonly header facts after the same JPEG-only orientation policy used by the executor.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SourceHeader {
     pub dimensions: crate::Dimensions,
     pub has_alpha: bool,
 }
 
 /// Why a source header could not be read; no variant carries bytes.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceHeaderError {
     UnsupportedFormat,
     UnsupportedColorProfile,

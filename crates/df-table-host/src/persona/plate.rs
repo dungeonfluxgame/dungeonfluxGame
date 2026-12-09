@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
+
+use df_content::world_bible::Thing;
 use df_playground::fixture::PlateKind;
 use df_playground::lobby::change::{RoleplayEdit, ScreenEdit};
 use df_playground::lobby::model::SceneTitle;
@@ -40,7 +42,6 @@ use crate::playground::ChangeReply;
 use crate::services::request::{ServicesReply, ServicesReport};
 use crate::services::routes::path as services_path;
 use crate::wire::{ControlsReply, route};
-use df_content::world_bible::Thing;
 
 // TODO(DEV-12): tests for the prompt, the title put back after a failed step and the `plate=`
 // option, and a live plate run once a dedicated signed-in Codex home exists (the image service

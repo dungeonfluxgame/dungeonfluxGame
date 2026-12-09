@@ -24,7 +24,7 @@ use tokio_postgres::{
 };
 
 /// How a store reaches PostgreSQL.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PostgresTransport {
     /// TLS verified against the CA certificates in this PEM file (a managed database's CA).
     VerifiedTls { ca_file: PathBuf },
@@ -33,7 +33,7 @@ pub enum PostgresTransport {
 }
 
 /// Why a transport was refused before any connection was attempted.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransportRefusal {
     /// Plaintext was requested for a host that is not loopback.
     PlaintextToRemoteHost,

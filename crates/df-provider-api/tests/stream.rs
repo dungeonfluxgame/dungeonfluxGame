@@ -197,7 +197,7 @@ impl Drop for OwnedEvents<'_> {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PublicationError {
     Owner(RequestError),
     Storage,

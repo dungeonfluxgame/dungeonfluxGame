@@ -12,15 +12,15 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use df_playground::seat::wire::{AskKind, SuggestedLine};
+use df_playground::fixture::RollView;
 use df_playground::seat::wire::{
-    SayKind, SeatAction, SeatAsk, SeatIntentReply, SeatOutcome, SeatThought, StoryLine,
+    AskKind, SayKind, SeatAction, SeatAsk, SeatIntentReply, SeatOutcome, SeatThought, StoryLine,
+    SuggestedLine,
 };
 
 use super::key::KeyHash;
 use super::request::SeatError;
 use crate::limits::{MAXIMUM_INBOX_LINES, MAXIMUM_SAID_IDS, MAXIMUM_STORY_LINES};
-use df_playground::fixture::RollView;
 
 /// A line a seat said, waiting for the runner.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,6 +107,16 @@ pub(crate) struct Answered {
     pub(crate) ask: u64,
     pub(crate) seat: u64,
     pub(crate) said: String,
+}
+
+/// One line of the table's heard transcript, saved beside a paused adventure and replayed on
+/// resume.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SavedLine {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) speaker: Option<String>,
+    pub(crate) text: String,
 }
 
 /// A line the table heard: by a character (its id) or the narrator.
@@ -262,6 +272,16 @@ impl SeatTalk {
     /// `seat`'s party ask answered from another seat, until its next ask.
     pub(crate) fn answered_of(&self, seat: u64) -> Option<&Answered> {
         self.answered.get(&seat)
+    }
+
+    /// The seat currently holding an open ask when exactly one seat is being asked (a single
+    /// player's turn), so waiting seats can name whose turn it is.
+    pub(crate) fn single_asked_seat(&self) -> Option<u64> {
+        if self.asks.len() == 1 {
+            self.asks.keys().next().copied()
+        } else {
+            None
+        }
     }
 
     /// Forgets what `seat` was asked and the lines it said that no runner took: the seat changed
@@ -601,6 +621,32 @@ impl SeatTalk {
             self.notices.remove(seat);
         }
         forgotten
+    }
+
+    /// A snapshot of the lines heard, oldest first, for saving an adventure in progress.
+    pub(crate) fn snapshot_heard(&self) -> Vec<SavedLine> {
+        self.heard
+            .iter()
+            .map(|heard| SavedLine {
+                speaker: heard.speaker.clone(),
+                text: heard.text.clone(),
+            })
+            .collect()
+    }
+
+    /// Replaces the lines heard with `lines` from a saved adventure and clears `seats`' notices,
+    /// keeping line ids monotonically increasing so phones render the restored history cleanly.
+    pub(crate) fn restore_heard(&mut self, seats: &[u64], lines: &[SavedLine]) -> usize {
+        self.heard.clear();
+        for seat in seats {
+            self.notices.remove(seat);
+        }
+        let keep = lines.len().min(MAXIMUM_STORY_LINES);
+        let start = lines.len() - keep;
+        for line in &lines[start..] {
+            self.hear(line.speaker.as_deref(), &line.text);
+        }
+        keep
     }
 
     /// The lines heard, oldest first, as the seat whose character is `persona` reads them.

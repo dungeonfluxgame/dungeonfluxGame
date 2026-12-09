@@ -261,7 +261,7 @@ pub struct LookDetail {
 }
 
 /// The phone's draft: a value per control (a control left out has its default) and the details.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LookDraft {
     #[serde(default)]
@@ -398,7 +398,7 @@ pub enum NoPicture {
 
 /// The seat's studio: the kept version, every version (oldest first), the lock-in and whether a
 /// picture can be made at all.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct LookStudioView {
     /// Whether this seat already has a hero in the studio (so the phone knows whether to load
     /// controls or open the new-hero start form without a speculative 409).
@@ -677,7 +677,7 @@ impl PackItem {
 }
 
 /// How one item of a pack stands, tagged `"state"`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum PackStatus {
     /// Not made yet (a hero locked in before the item existed).
@@ -713,7 +713,7 @@ impl PackStatus {
 }
 
 /// A locked-in hero's asset pack.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct HeroPack {
     pub sheet: PackStatus,

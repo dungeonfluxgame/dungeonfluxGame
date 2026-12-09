@@ -136,17 +136,27 @@ fn settlement_policy_a_second_completion_for_a_settled_operation_is_rejected() {
 
 blocked_scenario! {
     fn job_01_a_timeout_after_the_supplier_may_have_accepted_retains_exposure_and_never_resends,
-    blocked_on: "blocked on O1 and F API: the egress dispatcher's send sequence and record_transport_outcome (OutcomeUnknown), with a fake provider that accepts then drops the reply",
+    blocked_on: "blocked on O1 and F API: the egress dispatcher's send sequence and \
+        record_transport_outcome (OutcomeUnknown), with a fake provider that accepts then drops \
+        the reply",
     setup: [
-        "fake provider that records every request, accepts the request, then drops the connection before replying",
-        "payer A funds a $0.90 retail quote with a $0.60 supplier maximum; the admission is committed and the attempt is DispatchPrepared",
+        "fake provider that records every request, accepts the request, then drops the connection \
+        before replying",
+        "payer A funds a $0.90 retail quote with a $0.60 supplier maximum; the admission is \
+        committed and the attempt is DispatchPrepared",
     ],
     steps: [
-        "the dispatcher sends the request and observes the timeout; record_transport_outcome moves the attempt to OutcomeUnknown",
-        "run the settlement worker for ten more rounds, restart the runner, and recover the owner fence",
-        "assert: the provider recorded exactly one request (no blind resend); a second admission for the attempt is refused",
-        "assert: supplier exposure stays at the $0.60 maximum in 9100 and the retail hold is shown as unresolved, not as a charge",
-        "assert: after hold.unresolved_release_minutes the customer hold is released while supplier exposure stays open (the_customer_hold_is_released_after_fifteen_minutes_while_supplier_exposure_stays_open)",
+        "the dispatcher sends the request and observes the timeout; record_transport_outcome \
+        moves the attempt to OutcomeUnknown",
+        "run the settlement worker for ten more rounds, restart the runner, and recover the owner \
+        fence",
+        "assert: the provider recorded exactly one request (no blind resend); a second admission \
+        for the attempt is refused",
+        "assert: supplier exposure stays at the $0.60 maximum in 9100 and the retail hold is \
+        shown as unresolved, not as a charge",
+        "assert: after hold.unresolved_release_minutes the customer hold is released while \
+        supplier exposure stays open \
+        (the_customer_hold_is_released_after_fifteen_minutes_while_supplier_exposure_stays_open)",
         "assert: only a same-key reconciliation lookup may change the outcome",
     ],
     outcome: "Unknown exposure retained; no blind resend",
@@ -154,34 +164,48 @@ blocked_scenario! {
 
 blocked_scenario! {
     fn job_02_an_old_completion_after_invalidation_or_replacement_is_rejected,
-    blocked_on: "blocked on F and O2 API: one AttemptId spanning the catalog, the hub and settlement, and decide_settlement for a superseded attempt (finance design 12.2, asset design 7)",
+    blocked_on: "blocked on F and O2 API: one AttemptId spanning the catalog, the hub and \
+        settlement, and decide_settlement for a superseded attempt (finance design 12.2, asset \
+        design 7)",
     setup: [
-        "resource R requested as generation 1 (attempt A1, operation O1), then invalidated and regenerated as generation 2 (attempt A2, operation O2); the two attempts have different attempt and operation ids",
+        "resource R requested as generation 1 (attempt A1, operation O1), then invalidated and \
+        regenerated as generation 2 (attempt A2, operation O2); the two attempts have different \
+        attempt and operation ids",
         "the fake provider can complete either attempt at a time the test chooses",
     ],
     steps: [
         "complete A2 first and let it settle and publish",
         "then deliver A1's completion, which is old and carries a valid payload",
-        "assert: A1's completion is rejected as stale at staging and at settlement, and logged; R still shows A2's output",
-        "assert: the customer is charged nothing for A1 and O2's settlement is unchanged (a_settlement_for_a_superseded_attempt_charges_the_customer_nothing)",
-        "repeat with the owner fence advanced between dispatch and completion: the completion from the old fence is rejected too",
+        "assert: A1's completion is rejected as stale at staging and at settlement, and logged; R \
+        still shows A2's output",
+        "assert: the customer is charged nothing for A1 and O2's settlement is unchanged \
+        (a_settlement_for_a_superseded_attempt_charges_the_customer_nothing)",
+        "repeat with the owner fence advanced between dispatch and completion: the completion \
+        from the old fence is rejected too",
     ],
     outcome: "Stale attempt rejected",
 }
 
 blocked_scenario! {
     fn job_03_an_exhausted_provider_quota_opens_a_circuit_breaker_without_a_retry_storm,
-    blocked_on: "blocked on O1 API: the provider circuit breaker and the customer notice in the production admission path (the classifier's retry bound is checked in provider_outcome.rs)",
+    blocked_on: "blocked on O1 API: the provider circuit breaker and the customer notice in the \
+        production admission path (the classifier's retry bound is checked in provider_outcome.rs)",
     setup: [
-        "fake provider that answers quota exhausted (HTTP 429 with no retry-after) for every request",
+        "fake provider that answers quota exhausted (HTTP 429 with no retry-after) for every \
+        request",
         "a table with six players generating pictures at the Immersive preset",
     ],
     steps: [
-        "request pictures until the breaker opens; keep requesting for five more minutes of controlled time",
-        "assert: the provider saw no more than the breaker's configured number of requests (no retry storm)",
-        "assert: a refused admission holds nothing and writes no attempt (a_refused_admission_holds_nothing_and_writes_no_attempt) and no customer charge was made",
-        "assert: the table sees an actionable notice (optional pictures paused, essential narration continues) and the status is visible to the operator",
-        "advance the controlled clock past the half-open interval: exactly one probe request is sent",
+        "request pictures until the breaker opens; keep requesting for five more minutes of \
+        controlled time",
+        "assert: the provider saw no more than the breaker's configured number of requests (no \
+        retry storm)",
+        "assert: a refused admission holds nothing and writes no attempt \
+        (a_refused_admission_holds_nothing_and_writes_no_attempt) and no customer charge was made",
+        "assert: the table sees an actionable notice (optional pictures paused, essential \
+        narration continues) and the status is visible to the operator",
+        "advance the controlled clock past the half-open interval: exactly one probe request is \
+        sent",
     ],
     outcome: "Circuit breaker; actionable notice; no retry storm",
 }
@@ -260,18 +284,24 @@ fn job_04_a_credit_cannot_exceed_or_invent_the_original_charge() {
 
 blocked_scenario! {
     fn job_04_invalid_or_duplicate_output_is_credited_or_not_charged_by_the_documented_policy,
-    blocked_on: "blocked on F and O2 API: decide_settlement over SupplierOutcome and Usability, with O2's FinalizeOutcome for the media (finance design 12.2, 12.5)",
+    blocked_on: "blocked on F and O2 API: decide_settlement over SupplierOutcome and Usability, \
+        with O2's FinalizeOutcome for the media (finance design 12.2, 12.5)",
     setup: [
-        "fake provider returning, in turn: a valid image, an empty file, a corrupt image, and the same image bytes for a second distinct request",
+        "fake provider returning, in turn: a valid image, an empty file, a corrupt image, and the \
+        same image bytes for a second distinct request",
         "payer A with $5.00 funded to session S; each request is quoted at $0.90 retail",
     ],
     steps: [
         "settle each of the four requests",
         "assert: the valid image is charged at or below its quote and the surplus is released",
-        "assert: invalid output is not charged and its supplier cost is company loss (invalid_output_is_not_charged_and_its_supplier_cost_is_company_loss); output lost after provider success is not charged",
+        "assert: invalid output is not charged and its supplier cost is company loss \
+        (invalid_output_is_not_charged_and_its_supplier_cost_is_company_loss); output lost after \
+        provider success is not charged",
         "assert: the duplicate is charged once (duplicate_output_is_charged_once)",
-        "assert: a technical failure credit returns the charge once to the original lots (a_technical_failure_credit_returns_the_charge_once_to_the_original_lots)",
-        "assert: every charge or credit references the quote and the usage event, and the journal balances",
+        "assert: a technical failure credit returns the charge once to the original lots \
+        (a_technical_failure_credit_returns_the_charge_once_to_the_original_lots)",
+        "assert: every charge or credit references the quote and the usage event, and the journal \
+        balances",
     ],
     outcome: "Correct no-charge/credit policy",
 }
@@ -316,17 +346,23 @@ fn job_05_a_supplier_overrun_is_company_loss_and_never_raises_customer_exposure(
 
 blocked_scenario! {
     fn job_05_a_late_result_after_the_customer_hold_is_released_is_company_funded,
-    blocked_on: "blocked on F API: the deadline worker (hold.unresolved_release_minutes) and the late_result_after_release loss class 5200 (finance design 12.3, 15.1)",
+    blocked_on: "blocked on F API: the deadline worker (hold.unresolved_release_minutes) and the \
+        late_result_after_release loss class 5200 (finance design 12.3, 15.1)",
     setup: [
-        "fake provider that completes a $0.60-maximum job 20 minutes after dispatch, with a controlled clock",
+        "fake provider that completes a $0.60-maximum job 20 minutes after dispatch, with a \
+        controlled clock",
         "the job is Sent with an unknown outcome; payer A did not elect to wait",
     ],
     steps: [
-        "advance the clock past the disclosed 15 minute deadline; the customer hold is released and A's available credit is restored",
+        "advance the clock past the disclosed 15 minute deadline; the customer hold is released \
+        and A's available credit is restored",
         "deliver the late result and settle it",
-        "assert: A is charged nothing; the supplier cost is recorded as company expense (5200 late_result_after_release) against the retained supplier liability",
-        "assert: A's statement shows released_not_charged and no new line, and the output is delivered or archived by the documented policy",
-        "assert: this is the finance design's a_late_result_after_the_customer_hold_was_released_is_company_funded",
+        "assert: A is charged nothing; the supplier cost is recorded as company expense (5200 \
+        late_result_after_release) against the retained supplier liability",
+        "assert: A's statement shows released_not_charged and no new line, and the output is \
+        delivered or archived by the documented policy",
+        "assert: this is the finance design's \
+        a_late_result_after_the_customer_hold_was_released_is_company_funded",
     ],
     outcome: "No surprise retroactive charge",
 }

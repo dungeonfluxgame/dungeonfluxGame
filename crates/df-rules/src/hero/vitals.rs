@@ -32,7 +32,7 @@ pub const ARCANE_RECOVERY: &str = "arcane_recovery";
 const ARCANE_RECOVERY_LEVEL_LIMIT: u8 = 6;
 
 /// The spell slots of one level: how many are left and how many at most.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SpellSlots {
     pub level: u8,
@@ -41,7 +41,7 @@ pub struct SpellSlots {
 }
 
 /// One limited feature: its id, its uses left and its uses at most.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FeatureUses {
     pub feature: String,
@@ -50,7 +50,7 @@ pub struct FeatureUses {
 }
 
 /// A hero's live vitals.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HeroVitals {
     pub max_hp: u32,
@@ -75,7 +75,7 @@ pub struct HeroVitals {
 }
 
 /// One change to a hero's vitals.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "change", rename_all = "snake_case", deny_unknown_fields)]
 pub enum VitalsChange {
     Damage {
@@ -126,7 +126,7 @@ impl VitalsChange {
 }
 
 /// Why a change was refused.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "cause", rename_all = "snake_case")]
 pub enum VitalsError {
     /// A damage, healing or grant of 0.

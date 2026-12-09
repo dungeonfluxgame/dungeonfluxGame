@@ -10,6 +10,21 @@
 //! What it never does: streaming or ranges, MIME sniffing, public caching, or allocating from
 //! an unbounded manifest. A `Range` request receives the full bounded 200 response upstream.
 
+use std::convert::Infallible;
+use std::pin::Pin;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use bytes::Bytes;
+use http_body::{Body as HttpBody, Frame, SizeHint};
+use sha2::{Digest, Sha256};
+
+use df_types::AccountId;
+
 use crate::audience::Audience;
 use crate::catalog_record::{AssetKind, Provenance};
 use crate::catalog_store::{CatalogError, CatalogStore};
@@ -22,22 +37,10 @@ use crate::{
     AssetManifest, AssetState, CatalogConfig, StorageOwner, VariantRecord, VariantState,
     record_owner,
 };
-use bytes::Bytes;
-use df_types::AccountId;
-use http_body::{Body as HttpBody, Frame, SizeHint};
-use sha2::{Digest, Sha256};
-use std::convert::Infallible;
-use std::pin::Pin;
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
-};
-use std::task::{Context, Poll};
-use std::time::Duration;
 
 /// The closed image variant selector. Display is the portal default; master exists for exact
 /// owner review. No other variant can be named.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DraftImageVariant {
     Display,
     Master,
@@ -72,7 +75,7 @@ impl DraftImageVariant {
 pub const ALLOWED_IMAGE_MIMES: [&str; 3] = ["image/png", "image/jpeg", "image/webp"];
 
 /// The configured byte bound for one delivered draft image.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DraftDeliveryLimits {
     pub max_image_bytes: u64,
 }
@@ -87,7 +90,7 @@ impl DraftDeliveryLimits {
 
 /// One delivery request: the authenticated owner, the asset, and the closed selector. The owner
 /// always arrives from the account authority, never from the request.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DraftDeliveryRequest<'a> {
     pub owner: &'a AccountId,
     pub asset: AssetId,
@@ -99,7 +102,7 @@ pub struct DraftDeliveryRequest<'a> {
 /// The concurrency bound for buffered draft delivery. One permit is acquired before the first
 /// catalog read and held inside the candidate until the response is constructed, so the bound
 /// covers the entire buffered handoff.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct DeliveryBudget {
     remaining: Arc<AtomicUsize>,
 }
@@ -150,7 +153,7 @@ impl Drop for DeliveryPermit {
 /// every disclosure check compares these values, never caller text. The selected variant
 /// manifest (`digest`/`byte_len`/`version`) proves the bytes; the frozen aggregate
 /// (`mime`/`published_byte_len`/`published_digest`) proves the publication facts did not move.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeliveryBasis {
     asset: AssetId,
     owner: AccountId,
@@ -349,7 +352,7 @@ impl DraftImageCandidate {
 
 /// Why no candidate is disclosed. `NotFound`, `TooLarge`, `UnsupportedMedia` and
 /// `IntegrityMismatch` are concealed as 404 upstream; the rest are 503 authority failures.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DraftDeliveryError {
     /// Missing, forbidden, stale, mismatched or tombstoned: one answer for all.
     NotFound,
@@ -373,7 +376,7 @@ pub enum DraftDeliveryError {
 }
 
 /// Why the disclosure authority snapshot could not be read or decoded.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnapshotCause {
     /// The snapshot statement failed or the connection dropped.
     Query,

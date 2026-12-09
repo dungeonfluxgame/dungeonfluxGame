@@ -100,7 +100,7 @@ pub struct HeroStart {
 
 /// A seat's picks: each choice slot and the option id picked for it, and the slots the player took
 /// back. Ids only, never a number the rules derive.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct BuildDraft {
     picks: BTreeMap<String, String>,
     /// The slots the player cleared: "random unless chosen" never fills them again; they stay

@@ -17,8 +17,8 @@ use std::{
 };
 
 use df_account_app::wire_campaign::{
-    FundingState, PlacementAction, PlacementCause, PlacementInput, PlacementKind, PlacementView,
-    QueueEnd, StartReasonKey, StartStage, StartView, StopReason, offer, project,
+    FundingState, OfferInput, PlacementAction, PlacementCause, PlacementInput, PlacementKind,
+    PlacementView, QueueEnd, StartReasonKey, StartStage, StartView, StopReason, offer, project,
 };
 use df_customer::Clock;
 use df_types::{AccountId, OperationId, SessionId};
@@ -32,7 +32,6 @@ use crate::app_api::{
     },
     table_origin::TableOrigin,
 };
-use df_account_app::wire_campaign::OfferInput;
 
 /// Revisions come from one process-wide counter: a value is never given twice, so a revision a
 /// page holds can never match a later table state.
@@ -57,7 +56,7 @@ const MAXIMUM_FAILED_READS: u32 = 20;
 const MAXIMUM_SKIPPED_NOTES: usize = 32;
 
 /// A scripted table.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlacementScenario {
     Intro,
     ReadyQuickly,
@@ -134,13 +133,13 @@ impl PlacementScenario {
 
 /// Where a lost reply is lost, for the tests and the preview: before the action commits (nothing
 /// happened) or after (it applied and the answer never came).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LossPoint {
     BeforeCommit,
     AfterCommit,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 struct Step {
     input: PlacementInput,
     start: StartView,
@@ -458,7 +457,7 @@ impl State {
 }
 
 /// What the preview control reports about one table.
-#[derive(Clone, Debug, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct SessionReport {
     pub session: String,
     pub scenario: &'static str,
@@ -471,7 +470,7 @@ pub struct SessionReport {
 }
 
 /// What the preview control reports: every table, the barrier settings and who was skipped.
-#[derive(Clone, Debug, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct PlacementReport {
     pub scenarios: Vec<&'static str>,
     pub sessions: Vec<SessionReport>,
@@ -482,7 +481,7 @@ pub struct PlacementReport {
 }
 
 /// How an `advance` ended.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Advance {
     Moved,
     /// The table has no next step in its phase.

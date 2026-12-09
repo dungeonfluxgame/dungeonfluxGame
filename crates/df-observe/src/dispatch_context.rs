@@ -1,9 +1,10 @@
 //! Spans for owned asynchronous work, causally linked to the request that dispatched it.
-use crate::{OperationContext, OperationSpan, parent};
 use opentelemetry::{
     global,
     trace::{Link, Span, TraceContextExt, Tracer},
 };
+
+use crate::{OperationContext, OperationSpan, parent};
 
 /// Begin owned asynchronous work with a causal link to its dispatch snapshot.
 /// Capture with `OperationSpan::capture_context` before transferring work to its owner.

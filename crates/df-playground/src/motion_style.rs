@@ -21,7 +21,11 @@ pub fn slide_style(slide: &Slide, elapsed_ms: f64) -> String {
         return format!("left: {}%;", slide.to_percent);
     }
     format!(
-        "left: {to}%; --slide-from: {from}%; --slide-to: {to}%; animation: card-slide {duration}ms linear forwards; animation-delay: -{elapsed:.0}ms;",
+        concat!(
+            "left: {to}%; --slide-from: {from}%; --slide-to: {to}%; ",
+            "animation: card-slide {duration}ms linear forwards; ",
+            "animation-delay: -{elapsed:.0}ms;",
+        ),
         to = slide.to_percent,
         from = slide.from_percent,
         duration = slide.duration_ms,

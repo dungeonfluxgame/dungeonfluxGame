@@ -7,13 +7,14 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use df_types::{CampaignId, SessionId};
+
 use super::descriptor::SessionPhase;
 use super::{PlacementId, SecretText, WireId};
-use df_types::{CampaignId, SessionId};
 
 /// Why a host did not start or stopped starting (2.4). The process exit code is [`Self::code`];
 /// once the listener exists the same value rides in `StatusReport::fault`.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StartExit {
     /// The stdin frame was missing, over its bound, malformed or disagreed with the arguments.
@@ -117,7 +118,7 @@ impl fmt::Display for StartExit {
 
 /// How a run ended: by the session's own End, a Start that was aborted (the session stays open),
 /// or an abandonment.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EndKind {
     /// The session ended.
@@ -129,7 +130,7 @@ pub enum EndKind {
 }
 
 /// Why a run ended (the first recorded cause wins, 6.3).
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EndCause {
     /// The story finished.
@@ -145,7 +146,7 @@ pub enum EndCause {
 }
 
 /// A reason a live run is paused (`in-host-runner.md` A7).
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PauseCause {
     /// The host paused.
@@ -161,7 +162,7 @@ pub enum PauseCause {
 }
 
 /// Where the host's run stands. `AwaitingClaim` is never `ready`.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RunState {
     /// Booted; the portal has not delivered the owner fence.
@@ -223,7 +224,7 @@ impl RunState {
 }
 
 /// The host's start progress (S5).
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StartPhase {
     /// No Start has been requested.
@@ -240,7 +241,7 @@ pub enum StartPhase {
 ///
 /// The room code is a guest admission factor: it is a [`SecretText`], so no `Debug` of the report
 /// prints it, and the report has no `Clone`.
-#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StatusReport {
     /// The placement the host was started for.

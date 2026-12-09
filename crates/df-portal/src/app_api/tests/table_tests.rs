@@ -2,11 +2,12 @@
 //! reply builder (`P0-session-page.md` section 8).
 
 use axum::http::{Method, StatusCode};
+use serde_json::{Value, json};
+
 use df_account_app::wire_campaign::{
     CampaignRole, FundingState, PlacementFailureKey, PlacementView, StartView, StopReason,
 };
 use df_types::{CampaignId, SessionId};
-use serde_json::{Value, json};
 
 use super::fixtures::{Browser, Harness, Req, TABLE_DOMAIN, TABLE_PORT, table_origin};
 use crate::app_api::{

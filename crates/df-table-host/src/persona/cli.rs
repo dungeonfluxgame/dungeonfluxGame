@@ -14,11 +14,12 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use serde::Deserialize;
+
 use df_content::persona::backfill::{FILLABLE, Gap, NarrativeGuidance};
 use df_content::persona::{
     MAXIMUM_ID_CHARS, Persona, PersonaEdit, PersonaField, PersonaId, PublicPersona,
 };
-use serde::Deserialize;
 
 use super::converse::{ConverseRequest, DEFAULT_TURNS, MAXIMUM_TURNS, converse};
 use super::edit_verbs::{
@@ -2151,6 +2152,7 @@ pub async fn run(port: u16, command: PersonaCommand) -> Result<String, DevError>
                 cast,
                 scenes,
                 seated: false,
+                two_pass: false,
                 model,
             };
             super::story::plot_story(port, request).await

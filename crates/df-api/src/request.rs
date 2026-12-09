@@ -9,7 +9,7 @@ use df_types::{
 };
 
 /// Names absent or invalid fields without retaining request bytes or text.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestField {
     Session,
     Member,
@@ -24,7 +24,7 @@ pub enum RequestField {
 
 /// Malformed common fields remain distinct from structural domain refusals.
 /// Neither outcome is a durable game decision or an RPC receipt.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestError {
     /// A required field is absent.
     Missing(RequestField),

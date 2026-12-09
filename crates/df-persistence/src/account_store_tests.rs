@@ -3,10 +3,11 @@
 //! by `DUNGEONFLUX_ACCOUNTS_PG_PORT` (host `DUNGEONFLUX_ACCOUNTS_PG_HOST`, default 127.0.0.1; user
 //! `DUNGEONFLUX_ACCOUNTS_PG_USER`, default postgres), dropped at the end.
 
-use df_customer::contract::{Fixture, Harness};
+use std::sync::Arc;
+
 use tokio_postgres::{Config, NoTls};
 
-use std::sync::Arc;
+use df_customer::contract::{Fixture, Harness};
 
 use super::PostgresAccountStore;
 use crate::{
@@ -1785,7 +1786,8 @@ fn only_a_confirmed_deletion_ends_the_fence_which_stays_as_a_tombstone_until_swe
         let claims = async || -> (i64, i64) {
             let row = admin
                 .query_one(
-                    "SELECT count(*), count(*) FILTER (WHERE confirmed_at_ms IS NOT NULL)                      FROM accounts.identity_deletion_claim",
+                    "SELECT count(*), count(*) FILTER (WHERE confirmed_at_ms IS NOT NULL) \
+                     FROM accounts.identity_deletion_claim",
                     &[],
                 )
                 .await
@@ -1798,7 +1800,11 @@ fn only_a_confirmed_deletion_ends_the_fence_which_stays_as_a_tombstone_until_swe
         harness.service.run_retention_pass().await;
         assert_eq!(claims().await, (1, 0));
         harness.service.run_retention_pass().await;
-        assert_eq!(claims().await, (1, 0), "within the lease no other pass proceeds");
+        assert_eq!(
+            claims().await,
+            (1, 0),
+            "within the lease no other pass proceeds"
+        );
         assert!(provider.has_user("robin@example.test"));
         harness
             .clock

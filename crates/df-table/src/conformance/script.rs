@@ -11,6 +11,11 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+use super::probes::{self, Context, PROBE_TABLE};
+use super::{
+    ConformanceCheck, ConformanceFixture, ConformanceReport, Expectation, ExpectedResult,
+    ScriptedInput, ScriptedStep, guarded,
+};
 use crate::effects::{ApplyOutcome, TableState};
 use crate::envelope::PendingId;
 use crate::event::TableEvent;
@@ -25,12 +30,6 @@ use crate::ports::{
     ActionId, Broker, Clock, Dice, Draw, DrawRequest, Preparation, Resolution, RulesOwner,
 };
 use crate::testkit::{ManualClock, QueuedDice, ScriptedBroker, ScriptedRulesOwner, correlation};
-
-use super::probes::{self, Context, PROBE_TABLE};
-use super::{
-    ConformanceCheck, ConformanceFixture, ConformanceReport, Expectation, ExpectedResult,
-    ScriptedInput, ScriptedStep, guarded,
-};
 
 /// How far the clock moves before each step, so a machine that reads the time would show it.
 const STEP_INTERVAL_MS: u64 = 100;

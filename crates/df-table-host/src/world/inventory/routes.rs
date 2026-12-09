@@ -19,10 +19,9 @@ use serde::Serialize;
 
 use super::operations::{change_keyed, get as get_owner, history, list, move_between, price, set};
 use super::request::{
-    AddRequest, BatchRequest, HistoryQuery, OwnerQuery, PayRequest, PriceRequest, TakeRequest,
-    TillRequest, TransferRequest,
+    AddRequest, BatchRequest, Changed, HistoryQuery, InventoryError, OwnerQuery, PayRequest,
+    PriceRequest, SetRequest, TakeRequest, TillRequest, TransferRequest,
 };
-use super::request::{Changed, InventoryError, SetRequest};
 use super::screen::{self, ShowRequest, follow};
 use super::store::inventory_book;
 use super::{InventoryChange, InventoryItem, OwnerKind};

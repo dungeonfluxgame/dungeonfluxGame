@@ -2,11 +2,11 @@ use df_content::graph::{
     GraphAlternative, GraphBeat, GraphError, GraphLimit, GraphLimits, GraphView, validate_graph,
 };
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct BeatId(u32);
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct FactId(u32);
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct AlternativeId(u32);
 
 const ONE: BeatId = BeatId(1);

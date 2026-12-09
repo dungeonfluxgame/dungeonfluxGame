@@ -147,6 +147,17 @@ impl SceneOverlay {
                 self.roll = Edit::Clear;
                 Ok(())
             }
+            SceneChange::RollWait { mut wait } => {
+                wait.check()?;
+                wait.began_ms = now_ms;
+                wait.elapsed_ms = 0;
+                self.roll_wait = Edit::Set(wait);
+                Ok(())
+            }
+            SceneChange::ClearRollWait {} => {
+                self.roll_wait = Edit::Clear;
+                Ok(())
+            }
             SceneChange::ShowClue { clue } => {
                 let on_board = self
                     .clues

@@ -1,7 +1,7 @@
-//! D26 (18.9): the customer views match their allowlist golden schema, show no price that belongs to
-//! the supplier or the table, build `quantity_text` and the price version label only through their
-//! closed producers, and import nothing from the operator module. Each check has a mutant that it
-//! must catch.
+//! D26 (18.9): the customer views match their allowlist golden schema, show no price that belongs
+//! to the supplier or the table, build `quantity_text` and the price version label only through
+//! their closed producers, and import nothing from the operator module. Each check has a mutant
+//! that it must catch.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,9 +20,9 @@ const ID_A: &str = "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a";
 const ID_B: &str = "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b";
 
 /// One value of every view, with every closed vocabulary covered across the set. The amounts are
-/// the table's retail amounts; the supplier side of the fixtures (markup 7/4, platform rate $2.37 an
-/// hour, tariff digits 8123, supplier cost 7319, provider "zephyr-ai", model "zephyr-9-ultra") is
-/// deliberately absent from every view.
+/// the table's retail amounts; the supplier side of the fixtures (markup 7/4, platform rate $2.37
+/// an hour, tariff digits 8123, supplier cost 7319, provider "zephyr-ai", model "zephyr-9-ultra")
+/// is deliberately absent from every view.
 fn fixtures() -> Vec<Value> {
     let label = price_version_label(PriceVersionId::from_array([9; 16]));
     let allocation = OwnAllocationView {
@@ -420,7 +420,8 @@ fn scan_violations(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// A number outside the money, timestamp and count fields would be a rate or a cost by another name.
+/// A number outside the money, timestamp and count fields would be a rate or a cost by another
+/// name.
 fn stray_numbers(values: &[Value]) -> Vec<String> {
     let mut all = BTreeMap::new();
     for value in values {

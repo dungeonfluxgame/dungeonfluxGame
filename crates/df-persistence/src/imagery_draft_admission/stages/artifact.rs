@@ -1,6 +1,7 @@
 //! Off-lock campaign semantics are pinned to the actual immutable job before catalog election.
-use super::{Error, StageAllocation, StageConfig};
 use df_imagery::{CampaignArtifactRecipe, ImageJob, ImageOwner};
+
+use super::{Error, StageAllocation, StageConfig};
 
 pub(super) struct CampaignAllocation {
     pub(super) intent_revision: u32,

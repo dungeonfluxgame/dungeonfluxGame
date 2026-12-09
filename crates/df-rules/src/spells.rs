@@ -16,7 +16,7 @@ pub const RITUAL_EXTRA_MINUTES: u16 = 10;
 listed_enum! {
     keyed
     /// The eight schools of magic (SRD p. 103).
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum SpellSchool {
         Abjuration,
         Conjuration,
@@ -59,7 +59,7 @@ impl SpellSchool {
 
 /// One spell's facts. `level` 0 is a cantrip. `casting_time` is the normal casting time; a spell
 /// with `ritual` may also be cast as a Ritual.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpellFacts {
     /// The kebab-case id a build picks and a cast names (`magic-missile`).
     pub id: &'static str,
@@ -113,7 +113,7 @@ pub fn cantrips() -> impl Iterator<Item = &'static SpellFacts> {
 }
 
 /// Why a spell content file is refused.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SpellContentError {
     /// The text is not the content file's JSON shape.
     Unreadable { detail: String },

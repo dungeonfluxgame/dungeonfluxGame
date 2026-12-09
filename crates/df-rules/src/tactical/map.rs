@@ -1,9 +1,10 @@
-use super::{RuleError, Size};
-use crate::listed::listed_enum;
-use serde::{Deserialize, Serialize, de::IgnoredAny};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use serde::{Deserialize, Serialize, de::IgnoredAny};
+
 use super::state::{MAXIMUM_COMBATANTS, MAXIMUM_OCCUPIED_CELLS};
+use super::{RuleError, Size};
+use crate::listed::listed_enum;
 
 /// Largest authored scene file `BattleMap::from_json` parses, in bytes; generous for development.
 const MAXIMUM_SCENE_BYTES: usize = 16 * 1024 * 1024;
@@ -16,7 +17,7 @@ const MAXIMUM_LAYOUTS: usize = 256;
 const MAXIMUM_OBSTACLES_PER_LAYOUT: usize = 8192;
 
 /// Column/row of a five-foot square. Coordinates are zero based.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Cell(pub u16, pub u16);
 impl Cell {
     /// SRD Playing on a Grid: every square, including diagonals, counts as five feet.
@@ -31,7 +32,7 @@ listed_enum! {
     /// Disadvantage on ability checks and attack rolls. The painted scenes are night or interior;
     /// the photographic scan scenes are daylight. The fact is typed and carried by the map, never
     /// inferred from a scene name inside the rules.
-    #[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum Lighting {
         Sunlight,
@@ -55,7 +56,7 @@ listed_enum! {
     /// Authored obstacle coverage, interpreted by the disclosed centre-line convention. The
     /// authored scene files spell three-quarters cover "three-quarters" (the renderer reads the
     /// same files), so that spelling is still read.
-    #[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum Cover {
         None,
@@ -139,7 +140,7 @@ pub struct SpawnData {
 }
 
 /// Validated mechanics map. Rendering scale never changes the five-foot rules grid.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BattleMap {
     id: String,
     cols: u16,

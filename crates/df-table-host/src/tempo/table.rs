@@ -11,10 +11,11 @@
 
 use std::collections::HashSet;
 
+use serde::{Deserialize, Serialize};
+
 use df_playground::limits::MAXIMUM_VOLUME_PERCENT;
 use df_playground::scene::Target;
 use df_tempo::presentation::PresentationPolicy;
-use serde::{Deserialize, Serialize};
 
 use super::limits::{
     MAXIMUM_CROSSFADE_MS, MAXIMUM_DWELL_MS, MAXIMUM_ID_CHARACTERS, MAXIMUM_IMPULSE_KINDS,
@@ -108,7 +109,7 @@ pub struct ImpulseRule {
 }
 
 /// When a profile applies: every field that is present must hold.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Condition {
     /// The engine's phase is one of these.

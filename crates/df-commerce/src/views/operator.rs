@@ -4,13 +4,13 @@
 use serde::Serialize;
 
 /// An amount in micro-dollars; signed because a margin can be negative.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct SignedMoney {
     pub micro_dollars: i64,
 }
 
 /// The three states of an attempt, as stored.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AttemptStatesView {
     pub dispatch: String,
     pub customer: String,
@@ -18,7 +18,7 @@ pub struct AttemptStatesView {
 }
 
 /// One payer's share of a charge.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PayerShareView {
     pub payer: String,
     pub allocation: String,
@@ -30,14 +30,14 @@ pub struct PayerShareView {
 }
 
 /// A company loss on an attempt and its class.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CompanyLossView {
     pub loss_class: String,
     pub amount: SignedMoney,
 }
 
 /// Where one attempt's money went: retail, supplier, margin, shares and states.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct OperatorBreakdown {
     pub attempt: String,
     pub session: String,
@@ -69,7 +69,7 @@ impl OperatorBreakdown {
 }
 
 /// The five balances of plan 6, in the general book and the promotional memo book.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FiveBalancesView {
     pub currency: String,
     pub purchased_available: SignedMoney,
@@ -80,7 +80,7 @@ pub struct FiveBalancesView {
 }
 
 /// One difference a reconciliation run found.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReconciliationDifferenceView {
     pub run: String,
     pub kind: String,

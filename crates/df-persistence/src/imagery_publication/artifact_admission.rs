@@ -1,11 +1,13 @@
 //! One catalog election precedes dispatch. A loser retains only its own unsent dependency.
 //! Current authority and catalog locks precede sorted producer/consumer jobs and E capacity.
-use super::{PublicationSourceAuthority, rows, sources};
+use tokio_postgres::Transaction;
+
 use df_assets::{Admission, AdmitOutcome, AssetId, AssetRecord, AssetState, AttemptId};
 use df_imagery::execution::{ReleaseCommand, StageClaim, StageScope};
 use df_imagery::runtime::{DispatchAdmission, RuntimeError};
 use df_imagery::{CampaignArtifactRecipe, ImageOwner, owner_of_bytes, owner_scope_bytes};
-use tokio_postgres::Transaction;
+
+use super::{PublicationSourceAuthority, rows, sources};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) struct Candidate {
@@ -41,7 +43,23 @@ pub(super) async fn candidate_in(
     tx: &Transaction<'_>,
     admission: &Admission,
 ) -> Result<Option<Candidate>, RuntimeError> {
-    let row = tx.query_opt("SELECT asset_id,attempt FROM media.asset WHERE dedupe_scope=$1 AND request_key=$2 AND state IN ('uploading','quarantined','validated','ready')", &[&admission.dedupe_scope.as_bytes().as_slice(), &admission.request_key.ok_or_else(conflict)?.as_bytes().as_slice()]).await.map_err(database)?;
+    let row = tx
+        .query_opt(
+            concat!(
+                "SELECT asset_id,attempt FROM media.asset WHERE dedupe_scope=$1 AND ",
+                "request_key=$2 AND state IN ('uploading','quarantined','validated','ready')",
+            ),
+            &[
+                &admission.dedupe_scope.as_bytes().as_slice(),
+                &admission
+                    .request_key
+                    .ok_or_else(conflict)?
+                    .as_bytes()
+                    .as_slice(),
+            ],
+        )
+        .await
+        .map_err(database)?;
     row.map(|row| {
         Ok(Candidate {
             asset: AssetId::from_bytes(&row.get::<_, Vec<u8>>(0)).map_err(|_| conflict())?,
@@ -137,7 +155,21 @@ pub(super) async fn check_claim_in(
         .await
         .map_err(database)?
         .ok_or_else(conflict)?;
-    let stage = tx.query_opt("SELECT * FROM imagery.image_execution_stage WHERE owner_scope=$1 AND job_id=$2 AND stage_id=$3 FOR UPDATE", &[&owner_scope_bytes(&input.job.owner), &input.job.job.as_bytes().as_slice(), &input.stage.stage.as_bytes().as_slice()]).await.map_err(database)?.ok_or_else(conflict)?;
+    let stage = tx
+        .query_opt(
+            concat!(
+                "SELECT * FROM imagery.image_execution_stage WHERE owner_scope=$1 AND job_id=$2 ",
+                "AND stage_id=$3 FOR UPDATE",
+            ),
+            &[
+                &owner_scope_bytes(&input.job.owner),
+                &input.job.job.as_bytes().as_slice(),
+                &input.stage.stage.as_bytes().as_slice(),
+            ],
+        )
+        .await
+        .map_err(database)?
+        .ok_or_else(conflict)?;
     if job.get::<_, Vec<u8>>("intent_bytes") != input.job.intent.bytes()
         || job.get::<_, i64>("intent_revision") != i64::from(input.job.intent.revision())
         || job.get::<_, Vec<u8>>("config_bytes") != input.job.config.bytes()
@@ -172,7 +204,29 @@ pub(super) async fn check_claim_in(
     {
         return Err(conflict());
     }
-    let valid: bool = tx.query_one("SELECT EXISTS(SELECT 1 FROM imagery.image_interest WHERE owner_scope=$1 AND job_id=$2 AND state='attached') AND NOT EXISTS(SELECT 1 FROM imagery.image_dispatch_attempt WHERE job_id=$2) AND NOT EXISTS(SELECT 1 FROM imagery.image_job_result WHERE owner_scope=$1 AND job_id=$2) AND NOT EXISTS(SELECT 1 FROM imagery.image_no_delivery WHERE owner_scope=$1 AND job_id=$2) AND NOT EXISTS(SELECT 1 FROM imagery.image_execution_stage s WHERE s.owner_scope=$1 AND s.job_id=$2 AND imagery.stage_has_finance($1,$2,s.stage_id) IS DISTINCT FROM false) AND ($3 OR NOT EXISTS(SELECT 1 FROM imagery.image_publication_allocation WHERE owner_scope=$1 AND job_id=$2))", &[&owner_scope_bytes(&input.job.owner), &input.job.job.as_bytes().as_slice(), &allow_allocation]).await.map_err(database)?.get(0);
+    let valid: bool = tx
+        .query_one(
+            concat!(
+                "SELECT EXISTS(SELECT 1 FROM imagery.image_interest WHERE owner_scope=$1 AND ",
+                "job_id=$2 AND state='attached') AND NOT EXISTS(SELECT 1 FROM ",
+                "imagery.image_dispatch_attempt WHERE job_id=$2) AND NOT EXISTS(SELECT 1 FROM ",
+                "imagery.image_job_result WHERE owner_scope=$1 AND job_id=$2) AND NOT ",
+                "EXISTS(SELECT 1 FROM imagery.image_no_delivery WHERE owner_scope=$1 AND ",
+                "job_id=$2) AND NOT EXISTS(SELECT 1 FROM imagery.image_execution_stage s WHERE ",
+                "s.owner_scope=$1 AND s.job_id=$2 AND ",
+                "imagery.stage_has_finance($1,$2,s.stage_id) IS DISTINCT FROM false) AND ($3 OR ",
+                "NOT EXISTS(SELECT 1 FROM imagery.image_publication_allocation WHERE ",
+                "owner_scope=$1 AND job_id=$2))",
+            ),
+            &[
+                &owner_scope_bytes(&input.job.owner),
+                &input.job.job.as_bytes().as_slice(),
+                &allow_allocation,
+            ],
+        )
+        .await
+        .map_err(database)?
+        .get(0);
     if !valid {
         return Err(conflict());
     }
@@ -192,7 +246,21 @@ async fn producer_in(
         })?
         .ok_or_else(conflict)?;
     check_catalog(&record, candidate, admission)?;
-    let row = tx.query_opt("SELECT owner_scope,job_id,original_recipe_key,semantic_recipe_revision,semantic_recipe_bytes FROM imagery.image_publication_allocation WHERE asset_id=$1 AND publication_attempt=$2", &[&candidate.asset.as_bytes().as_slice(), &candidate.attempt.as_bytes().as_slice()]).await.map_err(database)?.ok_or(RuntimeError::UnsupportedCapability)?;
+    let row = tx
+        .query_opt(
+            concat!(
+                "SELECT owner_scope,job_id,original_recipe_key,semantic_recipe_revision,",
+                "semantic_recipe_bytes FROM imagery.image_publication_allocation WHERE ",
+                "asset_id=$1 AND publication_attempt=$2",
+            ),
+            &[
+                &candidate.asset.as_bytes().as_slice(),
+                &candidate.attempt.as_bytes().as_slice(),
+            ],
+        )
+        .await
+        .map_err(database)?
+        .ok_or(RuntimeError::UnsupportedCapability)?;
     if row.get::<_, Vec<u8>>("original_recipe_key") != recipe.key.as_bytes()
         || row.get::<_, Option<i64>>("semantic_recipe_revision")
             != Some(i64::from(recipe.semantic.revision()))

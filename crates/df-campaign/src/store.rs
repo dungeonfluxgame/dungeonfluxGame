@@ -4,7 +4,7 @@
 //! mutating method is one transaction that also appends its events, and every method takes the
 //! locks in the order of launch decision 29 (accounts, then O1 rows, then `campaigns.campaign`,
 //! then campaign child rows). Other owners sit behind their own small ports below, each with a
-//! faithful fake in `fakes` (feature `test-fakes`) and a tracked TODO where the real adapter
+//! faithful fake in `fakes` (feature `test-fakes`) and a tracked item where the real adapter
 //! belongs to that owner.
 
 use std::future::Future;
@@ -30,12 +30,13 @@ use crate::{
     roles::Delegations,
 };
 
-// ---- Typed ports to other owners ------------------------------------------------------------
+// Typed ports to other owners
 
 /// What B's accounts know about an account, for names and creation checks.
 ///
-/// TODO(S1-02): the real adapter reads B's account tables. `status` mirrors `accounts.account_status`.
-#[derive(Clone, Debug)]
+/// TODO(S1-02): the real adapter reads B's account tables. `status` mirrors
+/// `accounts.account_status`.
+#[derive(Debug, Clone)]
 pub struct AccountProfile {
     pub display_name: Option<String>,
     pub verified: bool,
@@ -52,7 +53,7 @@ pub trait AccountDirectory: Send + Sync + 'static {
 
 /// Where a campaign's session stands, as O1 reports it. Only the distinctions the campaign
 /// service needs: whether it is still a lobby, whether paid work may run, whether it has ended.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionPhase {
     Lobby,
     PreparingFundingClosed,
@@ -73,7 +74,7 @@ impl SessionPhase {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionFacts {
     pub campaign: CampaignId,
     pub phase: SessionPhase,
@@ -81,7 +82,7 @@ pub struct SessionFacts {
 
 /// What a Play now replacement is bound to: the campaign it created and, once opened, the lobby it
 /// opened. The operation closes one old lobby for one adventure and opens at most one new lobby.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReplacementBinding {
     /// The campaign the replacement created; its retry opens this campaign, never another.
     pub campaign: CampaignId,
@@ -94,7 +95,7 @@ pub struct ReplacementBinding {
 }
 
 /// A host's one live table: the campaign they host, its non-ended session and where it stands.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HostTable {
     pub campaign: CampaignId,
     pub session: SessionId,
@@ -196,7 +197,7 @@ pub trait FundingDirectory: Send + Sync + 'static {
 }
 
 /// O1's three-part owner fence, as the caller presents it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OwnerFence {
     pub recovery_epoch: i64,
     pub claim_seq: i64,
@@ -220,7 +221,7 @@ impl OwnerFence {
 /// This check is the enforced behaviour today; the runtime's `leased_sessions` come from
 /// `df_runtime.leased_table_sessions()`. TODO(S1-05): add row security on `display_ticket` as a
 /// second layer in a migration after O1's 0015.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub enum RevocationCaller {
     ControlPlane,
     Runtime { leased_sessions: Vec<SessionId> },
@@ -235,30 +236,30 @@ impl RevocationCaller {
     }
 }
 
-// ---- Values the store returns ---------------------------------------------------------------
+// Values the store returns
 
 /// What an invitation preview is built from. The service reads the host's display name from B.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct PreviewFacts {
     pub campaign: CampaignRow,
     pub host_account: AccountId,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Accepted {
     pub campaign: CampaignId,
     pub member: MemberId,
     pub rejoined: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
     Approve(JoinRole),
     Deny,
 }
 
 /// What an invitation is created with: its role, life, uses and the digest of its token.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct NewInvitation {
     pub joins_as: JoinRole,
     pub lifetime_ms: u64,
@@ -267,14 +268,14 @@ pub struct NewInvitation {
 }
 
 /// A transfer proposal: the kind, the target member, and what the old host becomes (host kind).
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct NewProposal {
     pub kind: TransferKind,
     pub to_member: MemberId,
     pub old_host_becomes: Option<OldHostBecomes>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct NewPairing {
     pub device_digest: [u8; 32],
     pub device_label: DeviceLabel,
@@ -285,32 +286,32 @@ pub struct NewPairing {
     pub user_code: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct Redeemed {
     pub ticket: TicketRow,
     pub reissued: bool,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RetentionReport {
     pub deletions_started: u32,
     pub pairings_expired: u32,
 }
 
 /// The values a ticket verification returns.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct VerifiedTicket {
     pub ticket: TicketRow,
 }
 
 /// An exclusive keyset position for the discovery hint read.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChangeKey {
     pub last_event_at_ms: u64,
     pub campaign: CampaignId,
 }
 
-// ---- The store ------------------------------------------------------------------------------
+// The store
 
 /// Lock order. Every transaction that takes more than one of these takes them in this order, so
 /// two paths can wait on each other but never deadlock: (1) the account's status row, shared
@@ -488,8 +489,8 @@ pub trait CampaignStore: Send + Sync + 'static {
         now_ms: u64,
     ) -> impl Future<Output = Outcome<LobbyMemberRow>> + Send;
 
-    // The create wizard (8.1). A draft is a campaign row in the `draft` state with no members and no
-    // events; only its owner reaches it, and every other caller sees it as missing.
+    // The create wizard (8.1). A draft is a campaign row in the `draft` state with no members and
+    // no events; only its owner reaches it, and every other caller sees it as missing.
     fn start_draft(
         &self,
         owner: AccountId,

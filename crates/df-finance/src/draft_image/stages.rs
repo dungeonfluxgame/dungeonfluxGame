@@ -1,22 +1,25 @@
 //! Stage grants and durable quote identity on the existing account money workflow.
 
-use super::commands::Settlement;
-use super::{Error, Receipt, Usability, rows};
-use crate::ports::{FencePort, MediaPort, MemberPort};
-use crate::service::FinanceService;
+use std::future::Future;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio_postgres::Transaction;
+
 use df_commerce::digest::business_key;
 use df_commerce::draft_image::{
     ConsentId, JobConsent, JobScope, Maximums, Refusal, StageBinding, StageCall, StageRoute,
 };
 use df_commerce::finance_ids::{AttemptId, EffectId, OperationKey, QuoteId, hex};
 use df_types::AccountId;
-use serde_json::{Value, json};
-use std::future::Future;
-use std::time::Duration;
-use tokio_postgres::Transaction;
+
+use super::commands::Settlement;
+use super::{Error, Receipt, Usability, rows};
+use crate::ports::{FencePort, MediaPort, MemberPort};
+use crate::service::FinanceService;
 
 /// Pins the actual frozen cost route under an explicitly consented route envelope.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct StageQuoteCommand {
     pub consent: ConsentId,
     pub consent_revision: u64,
@@ -45,7 +48,7 @@ impl StageQuoteCommand {
 }
 
 /// Returned ids and expiry are immutable; an exact quote retry recovers this same tuple.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct StoredStageQuote {
     binding: StageBinding,
     call: StageCall,
@@ -95,17 +98,32 @@ impl StoredStageQuote {
         let mut binding = json!(self.binding);
         binding["call"] = json!(self.call);
         binding["stage_route"] = json!(self.route);
-        json!({"action":action,"consent":hex(&self.consent.0),"consent_revision":self.consent_revision,
-            "quote":self.quote.hex(),"binding":binding,"fingerprint":hex(&self.fingerprint),
-            "price_version":hex(&self.route.price_version),"operation":hex(&self.binding.operation),
-            "attempt":hex(&self.binding.attempt),"effect":hex(&self.binding.effect),
-            "asset":if self.call.kind==df_commerce::draft_image::PaidStageKind::Classification {
-                Value::Null } else {self.binding.planned_publication.map_or(Value::Null,|p|json!(hex(&p.asset.0)))}})
+        json!({
+            "action": action,
+            "consent": hex(&self.consent.0),
+            "consent_revision": self.consent_revision,
+            "quote": self.quote.hex(),
+            "binding": binding,
+            "fingerprint": hex(&self.fingerprint),
+            "price_version": hex(&self.route.price_version),
+            "operation": hex(&self.binding.operation),
+            "attempt": hex(&self.binding.attempt),
+            "effect": hex(&self.binding.effect),
+            "asset": if self.call.kind
+                == df_commerce::draft_image::PaidStageKind::Classification
+            {
+                Value::Null
+            } else {
+                self.binding
+                    .planned_publication
+                    .map_or(Value::Null, |p| json!(hex(&p.asset.0)))
+            }
+        })
     }
 }
 
 /// The money receipt and stored execution/cost identity share a single transaction.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct StageReceipt {
     pub quote: StoredStageQuote,
     pub money: Receipt,
@@ -121,7 +139,7 @@ pub trait StageAdmissionPort: Send + Sync {
 }
 
 /// Evidence strength is part of settlement identity; unknown never releases a hold.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StageUsageEvidence {
     Reported,
     Estimated,
@@ -138,7 +156,7 @@ impl StageUsageEvidence {
 }
 
 /// The host supplies the exact durable usage revision, never an unaudited usage guess.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct StageSettlementCommand {
     pub quote: StoredStageQuote,
     pub usage_revision: u32,
@@ -212,9 +230,15 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
         let mut bound = json!(binding);
         bound["call"] = json!(command.call);
         bound["stage_route"] = json!(command.route);
-        let mut document = json!({"action":"stage_quote","consent":hex(&command.consent.0),
-            "consent_revision":command.consent_revision,"quote":hex(&self.id()),"binding":bound,
-            "stage_fingerprint":hex(&command.fingerprint()),"quote_lifetime_ms":command.quote_lifetime_ms});
+        let mut document = json!({
+            "action": "stage_quote",
+            "consent": hex(&command.consent.0),
+            "consent_revision": command.consent_revision,
+            "quote": hex(&self.id()),
+            "binding": bound,
+            "stage_fingerprint": hex(&command.fingerprint()),
+            "quote_lifetime_ms": command.quote_lifetime_ms,
+        });
         self.stamp_draft_document(&mut document);
         let transaction = Self::start(&mut self.client)
             .await
@@ -285,7 +309,8 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
         let mut locked = document.clone();
         locked["action"] = json!("lock");
         rows::execute_stage(&transaction, account, &locked).await?;
-        // This is a durable read, not a provider call, and keeps the reservation untouched on refusal.
+        // This is a durable read, not a provider call, and keeps the reservation untouched on
+        // refusal.
         tokio::time::timeout(deadline, port.verify(&transaction, command))
             .await
             .map_err(|_| Error::PortUnavailable)??;
@@ -385,8 +410,19 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
         let mut prepared = document.clone();
         prepared["action"] = json!("prepare");
         prepared["event"] = json!(prepared_event);
-        let state=tx.query_one("SELECT dispatch_state FROM finance.provider_attempt WHERE attempt_id=$1 AND account_id=$2",
-            &[&quote.binding.attempt.as_slice(),&account.as_bytes().as_slice()]).await.map_err(|e|Error::Finance(e.into()))?;
+        let state = tx
+            .query_one(
+                concat!(
+                    "SELECT dispatch_state FROM finance.provider_attempt ",
+                    "WHERE attempt_id=$1 AND account_id=$2",
+                ),
+                &[
+                    &quote.binding.attempt.as_slice(),
+                    &account.as_bytes().as_slice(),
+                ],
+            )
+            .await
+            .map_err(|e| Error::Finance(e.into()))?;
         if state.get::<_, String>(0) == "reserved" {
             rows::execute_stage(&tx, account, &prepared).await?;
         }
@@ -407,14 +443,31 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
         account: AccountId,
         call: &StageCall,
     ) -> Result<Option<StoredStageQuote>, Error> {
-        let row=self.client.query_opt("SELECT jsonb_build_object('quote',encode(q.quote_id,'hex'), \
-            'consent',encode(q.consent_id,'hex'),'consent_revision',q.consent_revision,'binding',q.draft_binding, \
-            'fingerprint',encode(q.request_digest,'hex'),'retail',q.retail_maximum_micro_dollars, \
-            'supplier',q.supplier_maximum_micro_dollars,'expires_at_ms',q.expires_at_ms)::text \
-            FROM finance.quote q WHERE q.account_id=$1 AND q.draft_binding->'call'->'job'=$2::text::jsonb \
-            AND q.draft_binding->'call'->'stage'=$3::text::jsonb AND q.draft_binding->'call'->'dispatch'=$4::text::jsonb",
-            &[&account.as_bytes().as_slice(),&json!(call.job).to_string(),&json!(call.stage).to_string(),&json!(call.dispatch).to_string()])
-            .await.map_err(|error|Error::Finance(error.into()))?;
+        let row = self
+            .client
+            .query_opt(
+                concat!(
+                    "SELECT jsonb_build_object('quote',encode(q.quote_id,'hex'), ",
+                    "'consent',encode(q.consent_id,'hex'),'consent_revision',q.consent_revision,",
+                    "'binding',q.draft_binding, ",
+                    "'fingerprint',encode(q.request_digest,'hex'),",
+                    "'retail',q.retail_maximum_micro_dollars, ",
+                    "'supplier',q.supplier_maximum_micro_dollars,",
+                    "'expires_at_ms',q.expires_at_ms)::text ",
+                    "FROM finance.quote q WHERE q.account_id=$1 ",
+                    "AND q.draft_binding->'call'->'job'=$2::text::jsonb ",
+                    "AND q.draft_binding->'call'->'stage'=$3::text::jsonb ",
+                    "AND q.draft_binding->'call'->'dispatch'=$4::text::jsonb",
+                ),
+                &[
+                    &account.as_bytes().as_slice(),
+                    &json!(call.job).to_string(),
+                    &json!(call.stage).to_string(),
+                    &json!(call.dispatch).to_string(),
+                ],
+            )
+            .await
+            .map_err(|error| Error::Finance(error.into()))?;
         let Some(row) = row else { return Ok(None) };
         let value: Value = serde_json::from_str(
             &row.try_get::<_, String>(0)

@@ -31,7 +31,7 @@ const CEILING_FACTS_BYTES: usize = 256 * 1024 * 1024;
 const CEILING_DEADLINE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Request budgets. Built once by the composition root and fixed for the service's lifetime.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextLimits {
     maximum_instruction_bytes: usize,
     maximum_facts_bytes: usize,
@@ -39,7 +39,7 @@ pub struct TextLimits {
 }
 
 /// Why a set of limits was refused.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextLimitsError {
     ZeroBudget,
     AboveCeiling,
@@ -105,7 +105,7 @@ impl Default for TextLimits {
 
 /// Which caller asked for text. Feature owners keep their prompt wording; this names the slot.
 /// New purposes are added here as features adopt the service.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TextPurpose {
     /// The storyteller: wording and creation for the game.
@@ -156,7 +156,7 @@ impl TextPurpose {
 pub const MAXIMUM_LABEL_BYTES: usize = 128;
 
 /// Why a label (scope, profile, operation id or output name) was refused.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LabelError {
     Empty,
     TooLong,
@@ -193,7 +193,7 @@ pub(crate) fn checked_label(value: &str) -> Result<String, LabelError> {
 
 /// The operator-defined name of the backend, model and mode a request runs under. Reusing an
 /// operation under a different profile is a conflict, never a replay of another model's answer.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TextProfile(String);
 
 impl TextProfile {
@@ -208,7 +208,7 @@ impl TextProfile {
 }
 
 /// One text request. `output_schema` is a JSON Schema object the answer must satisfy.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TextRequest {
     pub purpose: TextPurpose,
     pub profile: TextProfile,
@@ -228,7 +228,7 @@ pub const MAXIMUM_IMAGES: usize = 1_024;
 pub const MAXIMUM_IMAGE_BYTES: usize = 128 * 1024 * 1024;
 
 /// The media type of a picture part.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextImageType {
     Jpeg,
     Png,
@@ -267,7 +267,7 @@ impl std::fmt::Debug for TextImage {
 }
 
 /// Why a request could not be served. Labels are stable and carry no request content.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UnavailableReason {
     Configuration,
@@ -335,7 +335,7 @@ impl std::fmt::Debug for TextOutcome {
 }
 
 /// A request the service refuses before any backend call.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextRequestError {
     EmptyInstructions,
     InstructionsTooLarge,
@@ -380,7 +380,7 @@ impl std::error::Error for TextRequestError {}
 /// Token evidence for one supplier attempt, as the supplier reported it. `total_tokens` is the
 /// supplier total. Every other category is optional: a supplier that does not report it leaves it
 /// unknown, never zero. Subset categories (cached input, reasoning) are not added to the total.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextUsage {
     pub total_tokens: u64,
     pub input_tokens: Option<u64>,
@@ -392,7 +392,7 @@ pub struct TextUsage {
 
 /// What a backend returns: the outcome and any usage the supplier reported. Usage can exist for an
 /// outcome that is not an answer (a rejected or discarded result was still paid for).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TextReceipt {
     pub outcome: TextOutcome,
     pub usage: Option<TextUsage>,
@@ -414,7 +414,7 @@ pub trait TextBackend: Send + Sync {
 }
 
 /// What happened to one request, as a log line would describe it. Carries no prompt or answer.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextEventKind {
     Refused(TextRequestError),
     Answered,
@@ -483,7 +483,7 @@ impl TextEventKind {
 }
 
 /// One record per request, passed to the observer exactly once.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TextEvent {
     pub purpose: TextPurpose,
     pub profile: TextProfile,
@@ -654,7 +654,7 @@ impl<B: TextBackend, O: TextObserver> TextService<B, O> {
 
 /// What an event says about its call beyond its kind: the usage this request's call reported and
 /// which submit of the operation it is (see [`TextEvent`]).
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct EventFacts {
     pub(crate) usage: Option<TextUsage>,
     pub(crate) attempt: u32,

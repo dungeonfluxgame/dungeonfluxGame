@@ -872,7 +872,11 @@ async fn a_data_export_is_admitted_once_prepared_and_downloaded_with_every_secti
                 owner.clone(),
                 "{\"name\":\"Brindle\",\"species\":\"gnome\"}",
             ),
-            (vec![0x72_u8; 16], vec![0x44_u8; 16], "{\"name\":\"Someone else\"}"),
+            (
+                vec![0x72_u8; 16],
+                vec![0x44_u8; 16],
+                "{\"name\":\"Someone else\"}",
+            ),
         ] {
             connection
                 .client
@@ -889,7 +893,8 @@ async fn a_data_export_is_admitted_once_prepared_and_downloaded_with_every_secti
                     "INSERT INTO library.template_revision (template_id, revision, \
                      identity_record, identity_digest, rules_version, content_version, \
                      provenance, created_at_ms) \
-                     VALUES ($1, 1, convert_to($3, 'UTF8'), $2, 'srd-5.2.1', 'c1', 'created', 1000)",
+                     VALUES ($1, 1, convert_to($3, 'UTF8'), $2, 'srd-5.2.1', 'c1', 'created', \
+                     1000)",
                     &[&template, &vec![0x01_u8; 32], &record],
                 )
                 .await
@@ -1036,7 +1041,11 @@ async fn a_data_export_is_admitted_once_prepared_and_downloaded_with_every_secti
         )
         .await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{refused}");
-        assert_eq!(count("data_action").await, 3, "a refused download spends nothing");
+        assert_eq!(
+            count("data_action").await,
+            3,
+            "a refused download spends nothing"
+        );
         connection
             .client
             .execute("DELETE FROM hosted.data_export_request", &[])
@@ -1050,7 +1059,11 @@ async fn a_data_export_is_admitted_once_prepared_and_downloaded_with_every_secti
         )
         .await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{throttled}");
-        assert_eq!(count("data_export_request").await, 0, "a refused request leaves no job");
+        assert_eq!(
+            count("data_export_request").await,
+            0,
+            "a refused request leaves no job"
+        );
         assert_eq!(count("data_action").await, 3);
         drop(connection);
         drop(tab);
@@ -1082,7 +1095,8 @@ async fn provision_portal_roles() {
                  DO $$ BEGIN \
                    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'df_portal_owner') THEN \
                      CREATE ROLE df_portal_owner NOLOGIN; END IF; \
-                   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'df_portal_migrator') THEN \
+                   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'df_portal_migrator') \
+                   THEN \
                      CREATE ROLE df_portal_migrator LOGIN; END IF; \
                    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'df_portal_runtime') THEN \
                      CREATE ROLE df_portal_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE \
@@ -1115,7 +1129,8 @@ const PORTAL_RUNTIME_GRANTS: &str = "DO $$ DECLARE v_schema text; BEGIN \
                       TO df_portal_runtime', v_schema); \
       EXECUTE format('GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA %I \
                       TO df_portal_runtime', v_schema); \
-      EXECUTE format('GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA %I TO df_portal_runtime', v_schema); \
+      EXECUTE format('GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA %I \
+                      TO df_portal_runtime', v_schema); \
     END LOOP; \
     GRANT USAGE ON SCHEMA media TO df_portal_runtime; \
     GRANT SELECT ON ALL TABLES IN SCHEMA media TO df_portal_runtime; \

@@ -165,10 +165,14 @@ pub(super) fn observe_registered_recovery_lease(
                 .prepare(PROBED_VERIFIER)
                 .await
                 .map_err(|_| RepositoryError::Unavailable)?;
-            let activity_row = client.query_one(
-            "SELECT pg_backend_pid(), backend_start::text FROM pg_stat_activity WHERE pid=pg_backend_pid()",
-            &[],
-        ).await.map_err(|_| RepositoryError::Unavailable)?;
+            let activity_row = client
+                .query_one(
+                    "SELECT pg_backend_pid(), backend_start::text \
+                     FROM pg_stat_activity WHERE pid=pg_backend_pid()",
+                    &[],
+                )
+                .await
+                .map_err(|_| RepositoryError::Unavailable)?;
             let backend_pid: i32 = activity_row
                 .try_get(0)
                 .map_err(|_| RepositoryError::Unavailable)?;
@@ -216,7 +220,8 @@ pub(super) fn observe_registered_recovery_lease(
             handle,
             admin,
             deadline,
-            "SELECT lease_until::text FROM df_game.sessions WHERE tenant_id=$1::bytea AND session_id=$2::bytea",
+            "SELECT lease_until::text FROM df_game.sessions \
+             WHERE tenant_id=$1::bytea AND session_id=$2::bytea",
             &[&tenant.as_slice(), &session.as_bytes().as_slice()],
         )?;
         let before = snapshot(handle, admin, &tenant, session, deadline)?;
@@ -254,7 +259,8 @@ pub(super) fn observe_registered_recovery_lease(
             &tenant,
             session,
             deadline,
-            "UPDATE df_game.sessions SET lease_until=clock_timestamp() WHERE tenant_id=$1::bytea AND session_id=$2::bytea",
+            "UPDATE df_game.sessions SET lease_until=clock_timestamp() \
+             WHERE tenant_id=$1::bytea AND session_id=$2::bytea",
             &[],
         )?;
         let expired = snapshot(handle, admin, &tenant, session, deadline)?;
@@ -273,7 +279,8 @@ pub(super) fn observe_registered_recovery_lease(
             &tenant,
             session,
             deadline,
-            "UPDATE df_game.sessions SET lease_until=$3::text::timestamptz WHERE tenant_id=$1::bytea AND session_id=$2::bytea",
+            "UPDATE df_game.sessions SET lease_until=$3::text::timestamptz \
+             WHERE tenant_id=$1::bytea AND session_id=$2::bytea",
             &[&original_lease],
         )?;
 
@@ -284,7 +291,8 @@ pub(super) fn observe_registered_recovery_lease(
             &tenant,
             session,
             deadline,
-            "UPDATE df_game.sessions SET owner_fence=$3::bytea WHERE tenant_id=$1::bytea AND session_id=$2::bytea",
+            "UPDATE df_game.sessions SET owner_fence=$3::bytea \
+             WHERE tenant_id=$1::bytea AND session_id=$2::bytea",
             &[&[125_u8; 16].as_slice()],
         )?;
         let fenced = snapshot(handle, admin, &tenant, session, deadline)?;
@@ -303,7 +311,8 @@ pub(super) fn observe_registered_recovery_lease(
             &tenant,
             session,
             deadline,
-            "UPDATE df_game.sessions SET owner_fence=$3::bytea WHERE tenant_id=$1::bytea AND session_id=$2::bytea",
+            "UPDATE df_game.sessions SET owner_fence=$3::bytea \
+             WHERE tenant_id=$1::bytea AND session_id=$2::bytea",
             &[&fence.as_slice()],
         )?;
         require_snapshot(handle, admin, &tenant, session, deadline, &before)?;
@@ -324,7 +333,8 @@ pub(super) fn observe_registered_recovery_lease(
             &tenant,
             session,
             deadline,
-            "UPDATE df_game.sessions SET lease_until=clock_timestamp() WHERE tenant_id=$1::bytea AND session_id=$2::bytea",
+            "UPDATE df_game.sessions SET lease_until=clock_timestamp() \
+             WHERE tenant_id=$1::bytea AND session_id=$2::bytea",
             &[],
         )?;
         let committed_expired = snapshot(handle, admin, &tenant, session, deadline)?;
@@ -401,7 +411,8 @@ pub(super) fn observe_registered_recovery_lease(
             &tenant,
             session,
             deadline,
-            "UPDATE df_game.sessions SET lease_until=$3::text::timestamptz WHERE tenant_id=$1::bytea AND session_id=$2::bytea",
+            "UPDATE df_game.sessions SET lease_until=$3::text::timestamptz \
+             WHERE tenant_id=$1::bytea AND session_id=$2::bytea",
             &[&original_lease],
         )?;
         configure_probe(handle, admin, 0, deadline)?;
@@ -421,17 +432,29 @@ pub(super) fn observe_registered_recovery_lease(
         .first_close
         .and(closed.retry_close.unwrap_or(Ok(())))
         .and(closed.final_cleanup.unwrap_or(Ok(())));
-    let absent = actor_block_on(handle, within_deadline(deadline, async {
-        loop {
-            let present: bool = admin.query_one(
-                "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1::integer AND backend_start::text=$2::text AND datname=current_database())",
-                &[&backend_pid, &backend_start],
-            ).await.map_err(|_| RepositoryError::Unavailable)?
-                .try_get(0).map_err(|_| RepositoryError::Unavailable)?;
-            if !present { return Ok::<_, RepositoryError>(()); }
-            tokio::task::yield_now().await;
-        }
-    }))?.map_err(|_| RepositoryError::Unavailable)?;
+    let absent = actor_block_on(
+        handle,
+        within_deadline(deadline, async {
+            loop {
+                let present: bool = admin
+                    .query_one(
+                        "SELECT EXISTS(SELECT 1 FROM pg_stat_activity \
+                 WHERE pid=$1::integer AND backend_start::text=$2::text \
+                 AND datname=current_database())",
+                        &[&backend_pid, &backend_start],
+                    )
+                    .await
+                    .map_err(|_| RepositoryError::Unavailable)?
+                    .try_get(0)
+                    .map_err(|_| RepositoryError::Unavailable)?;
+                if !present {
+                    return Ok::<_, RepositoryError>(());
+                }
+                tokio::task::yield_now().await;
+            }
+        }),
+    )?
+    .map_err(|_| RepositoryError::Unavailable)?;
     let removed = actor_block_on(
         handle,
         within_deadline(deadline, admin.batch_execute(REMOVE_PROBE)),
@@ -442,9 +465,15 @@ pub(super) fn observe_registered_recovery_lease(
     joined?;
     absent?;
     removed?;
-    stage.set("recovery lease verified second-grant expiry refusal, retained lookup, full physical rollback and joined backend absence");
+    stage.set(
+        "recovery lease verified second-grant expiry refusal, retained lookup, full physical \
+         rollback and joined backend absence",
+    );
     eprintln!(
-        "registered recovery lease PASS: normal; second-verifier expiry and same-connection retry; initial expiry; stale fence; committed retained lookup and duplicate; revoked membership; full stored families unchanged at every refusal; driver joined; exact backend absent; probe removed"
+        "registered recovery lease PASS: normal; second-verifier expiry and same-connection retry; \
+         initial expiry; stale fence; committed retained lookup and duplicate; revoked membership; \
+         full stored families unchanged at every refusal; driver joined; exact backend absent; \
+         probe removed"
     );
     Ok(())
 }
@@ -455,15 +484,26 @@ fn configure_probe(
     expire_on_call: i32,
     deadline: Instant,
 ) -> Result<(), RepositoryError> {
-    actor_block_on(handle, within_deadline(deadline, async {
-        let changed = admin.execute(
-            "UPDATE df_fixture_authority.recovery_lease_probe SET expire_on_call=$1::integer WHERE singleton",
+    actor_block_on(
+        handle,
+        within_deadline(deadline, async {
+            let changed = admin.execute(
+            "UPDATE df_fixture_authority.recovery_lease_probe SET expire_on_call=$1::integer \
+             WHERE singleton",
             &[&expire_on_call],
         ).await.map_err(|_| RepositoryError::Unavailable)?;
-        if changed != 1 { return Err(RepositoryError::InvalidReceipt); }
-        admin.batch_execute("ALTER SEQUENCE df_fixture_authority.recovery_lease_calls RESTART WITH 1")
-            .await.map_err(|_| RepositoryError::Unavailable)
-    }))?.map_err(|_| RepositoryError::Unavailable)?
+            if changed != 1 {
+                return Err(RepositoryError::InvalidReceipt);
+            }
+            admin
+                .batch_execute(
+                    "ALTER SEQUENCE df_fixture_authority.recovery_lease_calls RESTART WITH 1",
+                )
+                .await
+                .map_err(|_| RepositoryError::Unavailable)
+        }),
+    )?
+    .map_err(|_| RepositoryError::Unavailable)?
 }
 
 fn verify_calls(
@@ -476,7 +516,8 @@ fn verify_calls(
         handle,
         admin,
         deadline,
-        "SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM df_fixture_authority.recovery_lease_calls",
+        "SELECT CASE WHEN is_called THEN last_value ELSE 0 END \
+         FROM df_fixture_authority.recovery_lease_calls",
         &[],
     )?;
     if calls != expected {
@@ -536,12 +577,20 @@ fn set_grant(
     active: bool,
     deadline: Instant,
 ) -> Result<(), RepositoryError> {
-    let changed = actor_block_on(handle, within_deadline(deadline, admin.execute(
-        "UPDATE df_fixture_authority.grants SET active=$3::boolean
-         WHERE tenant_id=$1::bytea AND principal_id=$2::bytea AND service_role='df_persistence_fixture_runtime_a'",
-        &[&tenant.as_slice(), &principal.as_slice(), &active],
-    )))?.map_err(|_| RepositoryError::Unavailable)?
-        .map_err(|_| RepositoryError::Unavailable)?;
+    let changed = actor_block_on(
+        handle,
+        within_deadline(
+            deadline,
+            admin.execute(
+                "UPDATE df_fixture_authority.grants SET active=$3::boolean
+         WHERE tenant_id=$1::bytea AND principal_id=$2::bytea \
+         AND service_role='df_persistence_fixture_runtime_a'",
+                &[&tenant.as_slice(), &principal.as_slice(), &active],
+            ),
+        ),
+    )?
+    .map_err(|_| RepositoryError::Unavailable)?
+    .map_err(|_| RepositoryError::Unavailable)?;
     if changed != 1 {
         return Err(RepositoryError::InvalidReceipt);
     }
@@ -560,7 +609,8 @@ fn snapshot(
         handle,
         admin,
         deadline,
-        "SELECT to_jsonb(s)::text FROM df_game.sessions s WHERE tenant_id=$1::bytea AND session_id=$2::bytea",
+        "SELECT to_jsonb(s)::text FROM df_game.sessions s \
+         WHERE tenant_id=$1::bytea AND session_id=$2::bytea",
         &[&tenant.as_slice(), &session.as_bytes().as_slice()],
     )?;
     rows.push(owner);

@@ -74,7 +74,7 @@ impl KindDefinition {
 }
 
 /// The checked kinds a canvas can spawn.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct KindRegistry {
     kinds: BTreeMap<KindName, KindDefinition>,
 }

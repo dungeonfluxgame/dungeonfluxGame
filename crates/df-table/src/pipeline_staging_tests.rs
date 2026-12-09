@@ -91,9 +91,7 @@ fn shield_world(dice: &[u16]) -> World {
     world
 }
 
-// ---------------------------------------------------------------------------------------------
 // Staged and released with the commit (#1692, #1722)
-// ---------------------------------------------------------------------------------------------
 
 #[test]
 fn nothing_but_a_stage_timing_is_recorded_before_the_host_releases_a_turn() {
@@ -360,9 +358,7 @@ fn a_failed_die_on_an_answer_releases_nothing_and_leaves_the_pending_open() {
     assert_eq!(world.table.pending().len(), 1, "the roll is still waiting");
 }
 
-// ---------------------------------------------------------------------------------------------
 // A duplicate delivery gets the first answer and writes nothing (#1723, #1732)
-// ---------------------------------------------------------------------------------------------
 
 #[test]
 fn a_duplicate_of_an_applied_input_changes_neither_the_views_nor_the_story() {
@@ -472,9 +468,7 @@ fn a_duplicate_of_a_clarified_input_does_not_ask_the_interpreter_again() {
     assert_eq!(world.rules.calls().len(), legal_asked);
 }
 
-// ---------------------------------------------------------------------------------------------
 // One story line per turn (#1724) and one memory of operations (#1731)
-// ---------------------------------------------------------------------------------------------
 
 #[test]
 fn a_narrated_two_step_plan_leaves_one_story_line_that_keeps_its_readout() {
@@ -524,7 +518,10 @@ fn a_narrated_two_step_plan_leaves_one_story_line_that_keeps_its_readout() {
             "The moment passes.",
             "Seat 1: bow done."
         ],
-        "the narrated turn is one story entry: its readout, then the storyteller's words, and the          next turn follows; the readout is not shown a second time"
+        concat!(
+            "the narrated turn is one story entry: its readout, then the storyteller's words, ",
+            "and the          next turn follows; the readout is not shown a second time",
+        )
     );
 }
 
@@ -603,9 +600,7 @@ fn a_host_commit_stamp_is_never_an_operation_and_never_pushes_one_out_of_memory(
     );
 }
 
-// ---------------------------------------------------------------------------------------------
 // Copies that do not grow with history (#1702)
-// ---------------------------------------------------------------------------------------------
 
 #[test]
 fn a_checkpoint_copies_no_entry_and_the_first_change_after_it_copies_a_bucket_not_the_history() {
@@ -692,9 +687,7 @@ fn wave_rules() -> ScriptedRulesOwner {
     )
 }
 
-// ---------------------------------------------------------------------------------------------
 // A pending holds the machine and cannot stack (#1725), and its exits release it
-// ---------------------------------------------------------------------------------------------
 
 fn stab_world() -> World {
     let rules = allows(
@@ -787,9 +780,7 @@ fn every_exit_of_a_confirmation_or_a_ruling_returns_the_machine_to_its_normal_st
     }
 }
 
-// ---------------------------------------------------------------------------------------------
 // Ambiguity buttons are the seat's legal choices (#1726)
-// ---------------------------------------------------------------------------------------------
 
 #[test]
 fn an_ambiguity_offers_only_the_candidates_the_seat_may_take_now() {
@@ -844,9 +835,7 @@ fn an_ambiguity_offers_only_the_candidates_the_seat_may_take_now() {
     );
 }
 
-// ---------------------------------------------------------------------------------------------
 // Requests carry the correlation of the input that asked (#1730)
-// ---------------------------------------------------------------------------------------------
 
 #[test]
 fn each_resource_request_is_issued_under_the_input_that_asked_for_it() {
@@ -884,9 +873,7 @@ fn each_resource_request_is_issued_under_the_input_that_asked_for_it() {
     );
 }
 
-// ---------------------------------------------------------------------------------------------
 // A restart does not blank the views (#1734), and offers are rebuilt by pending id (#1721)
-// ---------------------------------------------------------------------------------------------
 
 type Shown = Vec<(Viewer, String, Option<String>, Vec<String>)>;
 
@@ -1023,9 +1010,7 @@ fn a_seat_that_drops_and_comes_back_holds_the_same_buttons() {
     );
 }
 
-// ---------------------------------------------------------------------------------------------
 // Failures that were swallowed are typed events (#1733)
-// ---------------------------------------------------------------------------------------------
 
 #[test]
 fn a_machine_that_cannot_say_whether_it_is_finished_is_recorded_once_and_asks_for_no_hand_off() {
@@ -1118,7 +1103,10 @@ fn a_rules_owner_that_asks_for_no_dice_at_all_is_an_invalid_answer_not_a_loop() 
             crate::ports::PortName::RulesOwner,
             crate::event::FailureCause::InvalidAnswer
         )],
-        "an empty request is no progress: it is recorded once and not asked again until the deadline"
+        concat!(
+            "an empty request is no progress: ",
+            "it is recorded once and not asked again until the deadline",
+        )
     );
     assert_eq!(
         world

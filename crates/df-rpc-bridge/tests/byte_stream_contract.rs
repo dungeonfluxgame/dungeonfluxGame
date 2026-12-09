@@ -466,7 +466,10 @@ async fn run_http2_exchange(write_limit: usize, coalesce_writes: bool) {
             });
             assert!(
                 coalesced_http2_data,
-                "one binary WebSocket message must contain separated payload bytes spanning multiple HTTP/2 DATA frames"
+                concat!(
+                    "one binary WebSocket message must contain separated payload bytes ",
+                    "spanning multiple HTTP/2 DATA frames",
+                )
             );
         } else {
             assert!(observed_messages.len() > 4);

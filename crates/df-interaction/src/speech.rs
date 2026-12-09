@@ -9,20 +9,20 @@ use df_model::checkpoint::{
 };
 use df_types::{LocaleTag, RevisionLabel};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpeechIntent {
     Claim,
     ApprovedDeceit,
     FalseBelief,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeclaredUncertainty {
     NoneDeclared,
     Explicit,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotKind {
     Outcome,
     Name,
@@ -30,14 +30,14 @@ pub enum SlotKind {
 }
 
 /// Source-reviewed spans in the canonical claim text, never caller-provided slot values.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GroundedSlot {
     pub kind: SlotKind,
     pub start: usize,
     pub end: usize,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlannedClaim {
     pub claim: RecordId,
     pub intent: SpeechIntent,
@@ -58,7 +58,7 @@ impl fmt::Debug for SpeechProposal {
 }
 
 /// Explicit source/access/output identities. Equality never grants those rights.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SpeechVersions {
     pub access: RevisionLabel,
     pub contract: RevisionLabel,
@@ -76,7 +76,7 @@ impl fmt::Debug for SpeechVersions {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpeechSourceError {
     AccessDenied,
     Unsupported,
@@ -95,7 +95,7 @@ pub trait SpeechSourceOwner {
     ) -> Result<(), SpeechSourceError>;
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct SpeechLimits {
     pub maximum_plan_claims: usize,
     pub maximum_slots: usize,
@@ -120,7 +120,7 @@ pub struct SpeechObservation<'a> {
     pub limits: SpeechLimits,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum SpeechError {
     Checkpoint(CheckpointError),
     Perception(PerceptionError),
@@ -242,14 +242,14 @@ pub fn admit_speech(
     })
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExpressionSlot<'a> {
     pub kind: SlotKind,
     pub value: &'a str,
 }
 
 /// All fields are derived from an audience-permitted canonical claim, not private reasoning.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ExpressionClaim<'a> {
     pub id: RecordId,
     pub holder: EntityId,
@@ -269,7 +269,7 @@ impl fmt::Debug for ExpressionClaim<'_> {
 }
 
 /// Internal request identity. Native egress must not serialize this private binding as prompt data.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ExpressionBasis {
     basis: Basis,
     pins: CheckpointPins,
@@ -286,7 +286,7 @@ impl fmt::Debug for ExpressionBasis {
 }
 
 /// Owned public metadata actually mapped by the expression adapter.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExpressionMetadata<'a> {
     pub schema: u16,
     pub locale: &'a str,

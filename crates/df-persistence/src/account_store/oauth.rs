@@ -1,12 +1,13 @@
 //! Google links and single-use OIDC attempts in the account store's existing bounded pool.
 
+use tokio_postgres::Transaction;
+
 use df_customer::{
     AccountRecord, AccountStatus, GoogleResolution, GoogleResolved, GoogleSession, GoogleStore,
     GoogleStoreCall, OAuthAttempt, OAuthIntent, OAuthRefusal, OAuthSecret, StoreError, StoreResult,
     TokenDigest,
 };
 use df_types::{AccountId, WebSessionId};
-use tokio_postgres::Transaction;
 
 use super::{
     PostgresAccountStore,
@@ -60,10 +61,17 @@ async fn account_for_id(
     transaction: &Transaction<'_>,
     account: AccountId,
 ) -> StoreResult<Option<AccountRecord>> {
-    transaction.query_opt(&format!(
-        "SELECT {ACCOUNT_COLUMNS} FROM account a LEFT JOIN password_credential p USING (account_id) \
-         WHERE a.account_id = $1 FOR UPDATE OF a"
-    ), &[&&account.as_bytes()[..]]).await.map_err(unavailable)?.map(|row| account_from_row(&row,0)).transpose()
+    transaction
+        .query_opt(
+            &format!("SELECT {ACCOUNT_COLUMNS} FROM account a \
+                        LEFT JOIN password_credential p USING (account_id) \
+                        WHERE a.account_id = $1 FOR UPDATE OF a"),
+            &[&&account.as_bytes()[..]],
+        )
+        .await
+        .map_err(unavailable)?
+        .map(|row| account_from_row(&row, 0))
+        .transpose()
 }
 
 async fn origin_is_live(
@@ -170,10 +178,20 @@ async fn resolve_identity(
                     OAuthRefusal::ReauthenticationRequired,
                 ));
             }
-            let inserted = transaction.execute(
-                "INSERT INTO google_identity(subject,account_id,linked_at_ms) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING",
-                &[&request.subject,&&id.as_bytes()[..],&to_i64(request.now_ms)?],
-            ).await.map_err(unavailable)?;
+            let inserted = transaction
+                .execute(
+                    concat!(
+                        "INSERT INTO google_identity(subject,account_id,linked_at_ms) ",
+                        "VALUES ($1,$2,$3) ON CONFLICT DO NOTHING",
+                    ),
+                    &[
+                        &request.subject,
+                        &&id.as_bytes()[..],
+                        &to_i64(request.now_ms)?,
+                    ],
+                )
+                .await
+                .map_err(unavailable)?;
             if inserted == 0 {
                 return Ok(GoogleResolved::Refused(OAuthRefusal::Conflict));
             }
@@ -184,13 +202,26 @@ async fn resolve_identity(
                 .terms_version
                 .as_deref()
                 .ok_or(StoreError::InvalidRecord)?;
-            let inserted = transaction.execute(
-                "INSERT INTO account(account_id,email_normalized,email_display,email_verified_at_ms, \
-                 status,credential_generation,created_at_ms,adult_attested_at,terms_version,terms_accepted_at) \
-                 VALUES ($1,$2,$3,$4,'active',1,$4,$5,$6,$5) ON CONFLICT (email_normalized) DO NOTHING",
-                &[&&request.new_account.as_bytes()[..],&request.email.normalized(),&request.email.display(),
-                  &to_i64(request.now_ms)?,&to_i64(request.accepted_at_ms)?,&terms],
-            ).await.map_err(unavailable)?;
+            let inserted = transaction
+                .execute(
+                    concat!(
+                        "INSERT INTO account(account_id,email_normalized,email_display,",
+                        "email_verified_at_ms,status,credential_generation,created_at_ms,",
+                        "adult_attested_at,terms_version,terms_accepted_at) ",
+                        "VALUES ($1,$2,$3,$4,'active',1,$4,$5,$6,$5) ",
+                        "ON CONFLICT (email_normalized) DO NOTHING",
+                    ),
+                    &[
+                        &&request.new_account.as_bytes()[..],
+                        &request.email.normalized(),
+                        &request.email.display(),
+                        &to_i64(request.now_ms)?,
+                        &to_i64(request.accepted_at_ms)?,
+                        &terms,
+                    ],
+                )
+                .await
+                .map_err(unavailable)?;
             if inserted == 0 {
                 return Ok(GoogleResolved::Refused(
                     OAuthRefusal::PasswordSignInRequired,
@@ -206,9 +237,20 @@ async fn resolve_identity(
                 super::pool::OnlyIfUnset::No,
             )
             .await?;
-            transaction.execute("INSERT INTO google_identity(subject,account_id,linked_at_ms) VALUES ($1,$2,$3)",
-                &[&request.subject,&&request.new_account.as_bytes()[..],&to_i64(request.now_ms)?],
-            ).await.map_err(unavailable)?;
+            transaction
+                .execute(
+                    concat!(
+                        "INSERT INTO google_identity(subject,account_id,linked_at_ms) ",
+                        "VALUES ($1,$2,$3)",
+                    ),
+                    &[
+                        &request.subject,
+                        &&request.new_account.as_bytes()[..],
+                        &to_i64(request.now_ms)?,
+                    ],
+                )
+                .await
+                .map_err(unavailable)?;
             insert_event(
                 transaction,
                 request.new_account,
@@ -232,28 +274,55 @@ impl GoogleStore for PostgresAccountStore {
         Box::pin(async move {
             with_client!(self, client => {
                 let transaction = begin_transaction(client).await.map_err(unavailable)?;
-                transaction.query_one("SELECT pg_advisory_xact_lock(70000291)",&[]).await.map_err(unavailable)?;
-                purge_expired(&transaction,attempt.created_at_ms).await?;
-                let row = transaction.query_one(
-                    "SELECT count(*), count(*) FILTER (WHERE client_digest = $1) FROM oauth_attempt",
-                    &[&&attempt.client_digest[..]],
-                ).await.map_err(unavailable)?;
-                let total:i64=row.try_get(0).map_err(unavailable)?;
-                let client_count:i64=row.try_get(1).map_err(unavailable)?;
+                transaction
+                    .query_one("SELECT pg_advisory_xact_lock(70000291)", &[])
+                    .await
+                    .map_err(unavailable)?;
+                purge_expired(&transaction, attempt.created_at_ms).await?;
+                let row = transaction
+                    .query_one(
+                        concat!(
+                            "SELECT count(*), count(*) FILTER (WHERE client_digest = $1) ",
+                            "FROM oauth_attempt",
+                        ),
+                        &[&&attempt.client_digest[..]],
+                    )
+                    .await
+                    .map_err(unavailable)?;
+                let total: i64 = row.try_get(0).map_err(unavailable)?;
+                let client_count: i64 = row.try_get(1).map_err(unavailable)?;
                 if total >= MAXIMUM_ATTEMPTS || client_count >= MAXIMUM_CLIENT_ATTEMPTS {
-                    commit(transaction).await?; return Ok(false);
+                    commit(transaction).await?;
+                    return Ok(false);
                 }
-                transaction.execute(
-                    "INSERT INTO oauth_attempt(state_digest,cookie_digest,client_digest,nonce,verifier,intent, \
-                 account_id,session_id,credential_generation,terms_version,created_at_ms,expires_at_ms,redirect_uri) \
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
-                    &[&&attempt.state_digest.as_bytes()[..],&&attempt.cookie_digest.as_bytes()[..],&&attempt.client_digest[..],
-                      &attempt.nonce.expose(),&attempt.verifier.expose(),&attempt.intent.label(),
-                      &attempt.account.map(|id| id.as_bytes().to_vec()),&attempt.session.map(|id| id.as_bytes().to_vec()),
-                      &attempt.credential_generation.map(to_i64).transpose()?,&attempt.terms_version,
-                  &to_i64(attempt.created_at_ms)?,&to_i64(attempt.expires_at_ms)?,&attempt.redirect_uri],
-                ).await.map_err(unavailable)?;
-                commit(transaction).await?; Ok(true)
+                transaction
+                    .execute(
+                        concat!(
+                            "INSERT INTO oauth_attempt(state_digest,cookie_digest,client_digest,",
+                            "nonce,verifier,intent,account_id,session_id,credential_generation,",
+                            "terms_version,created_at_ms,expires_at_ms,redirect_uri) ",
+                            "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
+                        ),
+                        &[
+                            &&attempt.state_digest.as_bytes()[..],
+                            &&attempt.cookie_digest.as_bytes()[..],
+                            &&attempt.client_digest[..],
+                            &attempt.nonce.expose(),
+                            &attempt.verifier.expose(),
+                            &attempt.intent.label(),
+                            &attempt.account.map(|id| id.as_bytes().to_vec()),
+                            &attempt.session.map(|id| id.as_bytes().to_vec()),
+                            &attempt.credential_generation.map(to_i64).transpose()?,
+                            &attempt.terms_version,
+                            &to_i64(attempt.created_at_ms)?,
+                            &to_i64(attempt.expires_at_ms)?,
+                            &attempt.redirect_uri,
+                        ],
+                    )
+                    .await
+                    .map_err(unavailable)?;
+                commit(transaction).await?;
+                Ok(true)
             })
         })
     }
@@ -266,33 +335,49 @@ impl GoogleStore for PostgresAccountStore {
     ) -> GoogleStoreCall<'_, Option<OAuthAttempt>> {
         Box::pin(async move {
             with_client!(self, client => {
-                let transaction=begin_transaction(client).await.map_err(unavailable)?;
-                let Some(row)=transaction.query_opt(
-                    "DELETE FROM oauth_attempt WHERE state_digest = $1 AND cookie_digest = $2 \
-                     AND expires_at_ms > $3 RETURNING client_digest,nonce,verifier,intent,account_id, \
-                 session_id,credential_generation,terms_version,created_at_ms,expires_at_ms,redirect_uri",
-                    &[&&state.as_bytes()[..],&&cookie.as_bytes()[..],&to_i64(now_ms)?],
-                ).await.map_err(unavailable)? else { return Ok(None); };
-                let client:Vec<u8>=row.try_get(0).map_err(unavailable)?;
-                let account:Option<Vec<u8>>=row.try_get(4).map_err(unavailable)?;
-                let session:Option<Vec<u8>>=row.try_get(5).map_err(unavailable)?;
-                let generation:Option<i64>=row.try_get(6).map_err(unavailable)?;
-                let intent:String=row.try_get(3).map_err(unavailable)?;
-                let attempt=OAuthAttempt {
-                redirect_uri:row.try_get(10).map_err(unavailable)?,
-                    state_digest:state,cookie_digest:cookie,
-                    client_digest:client.try_into().map_err(|_| StoreError::InvalidRecord)?,
-                    nonce:OAuthSecret::new(row.try_get(1).map_err(unavailable)?),
-                    verifier:OAuthSecret::new(row.try_get(2).map_err(unavailable)?),
-                    intent:OAuthIntent::parse(&intent).ok_or(StoreError::InvalidRecord)?,
-                    account:account.as_deref().map(account_id).transpose()?,
-                    session:session.as_deref().map(session_id).transpose()?,
-                    credential_generation:generation.map(to_u64).transpose()?,
-                    terms_version:row.try_get(7).map_err(unavailable)?,
-                    created_at_ms:to_u64(row.try_get(8).map_err(unavailable)?)?,
-                    expires_at_ms:to_u64(row.try_get(9).map_err(unavailable)?)?,
+                let transaction = begin_transaction(client).await.map_err(unavailable)?;
+                let Some(row) = transaction
+                    .query_opt(
+                        concat!(
+                            "DELETE FROM oauth_attempt ",
+                            "WHERE state_digest = $1 AND cookie_digest = $2 ",
+                            "AND expires_at_ms > $3 RETURNING client_digest,nonce,verifier,",
+                            "intent,account_id,session_id,credential_generation,terms_version,",
+                            "created_at_ms,expires_at_ms,redirect_uri",
+                        ),
+                        &[
+                            &&state.as_bytes()[..],
+                            &&cookie.as_bytes()[..],
+                            &to_i64(now_ms)?,
+                        ],
+                    )
+                    .await
+                    .map_err(unavailable)?
+                else {
+                    return Ok(None);
                 };
-                commit(transaction).await?; Ok(Some(attempt))
+                let client: Vec<u8> = row.try_get(0).map_err(unavailable)?;
+                let account: Option<Vec<u8>> = row.try_get(4).map_err(unavailable)?;
+                let session: Option<Vec<u8>> = row.try_get(5).map_err(unavailable)?;
+                let generation: Option<i64> = row.try_get(6).map_err(unavailable)?;
+                let intent: String = row.try_get(3).map_err(unavailable)?;
+                let attempt = OAuthAttempt {
+                    redirect_uri: row.try_get(10).map_err(unavailable)?,
+                    state_digest: state,
+                    cookie_digest: cookie,
+                    client_digest: client.try_into().map_err(|_| StoreError::InvalidRecord)?,
+                    nonce: OAuthSecret::new(row.try_get(1).map_err(unavailable)?),
+                    verifier: OAuthSecret::new(row.try_get(2).map_err(unavailable)?),
+                    intent: OAuthIntent::parse(&intent).ok_or(StoreError::InvalidRecord)?,
+                    account: account.as_deref().map(account_id).transpose()?,
+                    session: session.as_deref().map(session_id).transpose()?,
+                    credential_generation: generation.map(to_u64).transpose()?,
+                    terms_version: row.try_get(7).map_err(unavailable)?,
+                    created_at_ms: to_u64(row.try_get(8).map_err(unavailable)?)?,
+                    expires_at_ms: to_u64(row.try_get(9).map_err(unavailable)?)?,
+                };
+                commit(transaction).await?;
+                Ok(Some(attempt))
             })
         })
     }
@@ -303,9 +388,10 @@ impl GoogleStore for PostgresAccountStore {
                 .then(|| self.grant_key_of(request.email.normalized()))
                 .transpose()?;
             with_client!(self, client => {
-                let transaction=begin_transaction(client).await.map_err(unavailable)?;
-                let outcome=resolve_identity(&transaction,request,tombstone).await?;
-                commit(transaction).await?; Ok(outcome)
+                let transaction = begin_transaction(client).await.map_err(unavailable)?;
+                let outcome = resolve_identity(&transaction, request, tombstone).await?;
+                commit(transaction).await?;
+                Ok(outcome)
             })
         })
     }
@@ -313,7 +399,14 @@ impl GoogleStore for PostgresAccountStore {
     fn is_linked(&self, account: AccountId) -> GoogleStoreCall<'_, bool> {
         Box::pin(async move {
             with_client!(self, client => {
-                Ok(client.query_opt("SELECT 1 FROM google_identity WHERE account_id = $1",&[&&account.as_bytes()[..]]).await.map_err(unavailable)?.is_some())
+                Ok(client
+                    .query_opt(
+                        "SELECT 1 FROM google_identity WHERE account_id = $1",
+                        &[&&account.as_bytes()[..]],
+                    )
+                    .await
+                    .map_err(unavailable)?
+                    .is_some())
             })
         })
     }
@@ -325,14 +418,37 @@ impl GoogleStore for PostgresAccountStore {
     ) -> GoogleStoreCall<'_, Result<(), OAuthRefusal>> {
         Box::pin(async move {
             with_client!(self, client => {
-                let transaction=begin_transaction(client).await.map_err(unavailable)?;
+                let transaction = begin_transaction(client).await.map_err(unavailable)?;
                 lock_links(&transaction).await?;
-                let Some(row)=account_for_id(&transaction,account).await? else { return Ok(Err(OAuthRefusal::Conflict)); };
-                if row.status != AccountStatus::Active || row.credential_generation != generation { return Ok(Err(OAuthRefusal::Conflict)); }
-                let password_provider=transaction.query_opt("SELECT 1 FROM identity_link WHERE account_id = $1 AND provider = 'workos'",&[&&account.as_bytes()[..]]).await.map_err(unavailable)?.is_some();
-                if row.password_hash.is_none() && !password_provider { return Ok(Err(OAuthRefusal::LastSignInMethod)); }
-                transaction.execute("DELETE FROM google_identity WHERE account_id = $1",&[&&account.as_bytes()[..]]).await.map_err(unavailable)?;
-                commit(transaction).await?; Ok(Ok(()))
+                let Some(row) = account_for_id(&transaction, account).await? else {
+                    return Ok(Err(OAuthRefusal::Conflict));
+                };
+                if row.status != AccountStatus::Active || row.credential_generation != generation {
+                    return Ok(Err(OAuthRefusal::Conflict));
+                }
+                let password_provider = transaction
+                    .query_opt(
+                        concat!(
+                            "SELECT 1 FROM identity_link ",
+                            "WHERE account_id = $1 AND provider = 'workos'",
+                        ),
+                        &[&&account.as_bytes()[..]],
+                    )
+                    .await
+                    .map_err(unavailable)?
+                    .is_some();
+                if row.password_hash.is_none() && !password_provider {
+                    return Ok(Err(OAuthRefusal::LastSignInMethod));
+                }
+                transaction
+                    .execute(
+                        "DELETE FROM google_identity WHERE account_id = $1",
+                        &[&&account.as_bytes()[..]],
+                    )
+                    .await
+                    .map_err(unavailable)?;
+                commit(transaction).await?;
+                Ok(Ok(()))
             })
         })
     }
@@ -340,20 +456,60 @@ impl GoogleStore for PostgresAccountStore {
     fn create_google_session(&self, request: GoogleSession) -> GoogleStoreCall<'_, bool> {
         Box::pin(async move {
             with_client!(self, client => {
-                let transaction=begin_transaction(client).await.map_err(unavailable)?;
+                let transaction = begin_transaction(client).await.map_err(unavailable)?;
                 lock_links(&transaction).await?;
-                let session=request.session;
-                let Some(account)=account_for_id(&transaction,session.account).await? else { return Ok(false); };
-                if transaction.query_opt("SELECT 1 FROM google_identity WHERE subject = $1 AND account_id = $2", &[&request.subject,&&session.account.as_bytes()[..]]).await.map_err(unavailable)?.is_none() { return Ok(false); }
-                if account.status != AccountStatus::Active || account.credential_generation != session.credential_generation
-                    || !origin_is_live(&transaction,request.originating_session,account.id,account.credential_generation,session.created_at_ms,request.idle_before_ms).await?
-                { return Ok(false); }
-                insert_session(&transaction,&session).await?;
-                transaction.execute("INSERT INTO google_session_proof(session_id,reauthentication_expires_at_ms) VALUES ($1,$2)",
-                    &[&&session.id.as_bytes()[..],&request.reauthentication_expires_at_ms.map(to_i64).transpose()?],
-                ).await.map_err(unavailable)?;
-                insert_event(&transaction,session.account,request.event).await?;
-                commit(transaction).await?; Ok(true)
+                let session = request.session;
+                let Some(account) = account_for_id(&transaction, session.account).await? else {
+                    return Ok(false);
+                };
+                if transaction
+                    .query_opt(
+                        concat!(
+                            "SELECT 1 FROM google_identity ",
+                            "WHERE subject = $1 AND account_id = $2",
+                        ),
+                        &[&request.subject, &&session.account.as_bytes()[..]],
+                    )
+                    .await
+                    .map_err(unavailable)?
+                    .is_none()
+                {
+                    return Ok(false);
+                }
+                if account.status != AccountStatus::Active
+                    || account.credential_generation != session.credential_generation
+                    || !origin_is_live(
+                        &transaction,
+                        request.originating_session,
+                        account.id,
+                        account.credential_generation,
+                        session.created_at_ms,
+                        request.idle_before_ms,
+                    )
+                    .await?
+                {
+                    return Ok(false);
+                }
+                insert_session(&transaction, &session).await?;
+                transaction
+                    .execute(
+                        concat!(
+                            "INSERT INTO google_session_proof(",
+                            "session_id,reauthentication_expires_at_ms) VALUES ($1,$2)",
+                        ),
+                        &[
+                            &&session.id.as_bytes()[..],
+                            &request
+                                .reauthentication_expires_at_ms
+                                .map(to_i64)
+                                .transpose()?,
+                        ],
+                    )
+                    .await
+                    .map_err(unavailable)?;
+                insert_event(&transaction, session.account, request.event).await?;
+                commit(transaction).await?;
+                Ok(true)
             })
         })
     }
@@ -361,8 +517,23 @@ impl GoogleStore for PostgresAccountStore {
     fn session_proof(&self, session: WebSessionId) -> GoogleStoreCall<'_, Option<Option<u64>>> {
         Box::pin(async move {
             with_client!(self, client => {
-                client.query_opt("SELECT reauthentication_expires_at_ms FROM google_session_proof WHERE session_id = $1",&[&&session.as_bytes()[..]]).await.map_err(unavailable)?
-                    .map(|row| row.try_get::<_,Option<i64>>(0).map_err(unavailable)?.map(to_u64).transpose()).transpose()
+                client
+                    .query_opt(
+                        concat!(
+                            "SELECT reauthentication_expires_at_ms ",
+                            "FROM google_session_proof WHERE session_id = $1",
+                        ),
+                        &[&&session.as_bytes()[..]],
+                    )
+                    .await
+                    .map_err(unavailable)?
+                    .map(|row| {
+                        row.try_get::<_, Option<i64>>(0)
+                            .map_err(unavailable)?
+                            .map(to_u64)
+                            .transpose()
+                    })
+                    .transpose()
             })
         })
     }

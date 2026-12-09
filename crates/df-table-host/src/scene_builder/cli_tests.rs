@@ -1,4 +1,4 @@
-use crate::command::{Command, CommandError, parse, split_words};
+use df_table::plate::timing::PlateTiming;
 
 use super::cli::{
     BUFFER_USAGE, BUILD_USAGE, PLATES_USAGE, SHOW_USAGE, SceneBuilderCommand, TIMING_USAGE,
@@ -12,7 +12,7 @@ use super::request::{
     BuildRequest, DevMoment, DevStage, PlateTimingSetting, RunRequest, SlowStage, TimingRequest,
 };
 use super::workbench::Workbench;
-use df_table::plate::timing::PlateTiming;
+use crate::command::{Command, CommandError, parse, split_words};
 
 fn command(line: &str) -> Result<SceneBuilderCommand, CommandError> {
     let words = split_words(line).expect("the line splits");

@@ -5,6 +5,11 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
+use df_content::world_bible::Thing;
+use df_providers::{
+    FORGE_IMAGE_MAXIMUM_DESCRIPTION_CHARACTERS, FORGE_IMAGE_MAXIMUM_NEGATIVE_CHARACTERS,
+};
+
 use super::cli::{PersonaCommand, parse};
 use super::converse::Speaker;
 use super::fixtures::scripted_host;
@@ -30,10 +35,6 @@ use crate::imagegen::{Aspect, BackendLimits, ThingReference};
 use crate::locate::request::CharacterRequest;
 use crate::movement::brief::BriefStyle;
 use crate::world::{InventoryItem, PlaceItem};
-use df_content::world_bible::Thing;
-use df_providers::{
-    FORGE_IMAGE_MAXIMUM_DESCRIPTION_CHARACTERS, FORGE_IMAGE_MAXIMUM_NEGATIVE_CHARACTERS,
-};
 
 fn speakers() -> Vec<Speaker> {
     vec![Speaker {

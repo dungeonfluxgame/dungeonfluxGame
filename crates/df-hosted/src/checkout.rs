@@ -38,7 +38,7 @@ mod webhook;
 /// Its receipt table has the columns every receipt table has (`operation_id`, `account_id`,
 /// `request_id`, `amount_cents`, `redirect_url`, `is_test_mode`, `created_at`) and a generated
 /// `status` column; selection, claims, replays and status read nothing else.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Processor {
     name: &'static str,
     /// What the customer reads on the payment form.
@@ -112,8 +112,8 @@ impl Checkout {
         open
     }
 
-    /// Runs [`Self::sweep`] every `interval` until the handle is dropped, so an approved order whose
-    /// capture hit a transient error is captured without the customer or a webhook returning.
+    /// Runs [`Self::sweep`] every `interval` until the handle is dropped, so an approved order
+    /// whose capture hit a transient error is captured without the customer or a webhook returning.
     pub(crate) fn spawn_sweep(&self, interval: std::time::Duration) -> SweepWorker {
         let checkout = self.clone();
         SweepWorker(tokio::spawn(async move {
@@ -145,8 +145,9 @@ pub(crate) struct Checkout {
     paypal: Option<Arc<paypal::Paypal>>,
     finance: Finance,
     creation_limit: Arc<creation_limit::CreationLimit>,
-    /// Whether new purchases are open (the effective published price version is approved), as last read.
-    /// `offers` reports it; `create` re-reads it for every new request and the sweep refreshes it.
+    /// Whether new purchases are open (the effective published price version is approved), as last
+    /// read. `offers` reports it; `create` re-reads it for every new request and the sweep
+    /// refreshes it.
     purchases_open: Arc<std::sync::atomic::AtomicBool>,
     /// The configured processors behind the owned `CheckoutProcessor` port, in dispatch order.
     processors: Vec<Arc<dyn processor::CheckoutProcessor>>,
@@ -279,19 +280,30 @@ impl Checkout {
             .ok_or(PortError::Unavailable)?
             .lock()
             .await;
-        let row = connection.client.query_opt(
-            "SELECT amount_cents FROM hosted.development_receipt WHERE account_id = $1 AND operation_id = $2",
-            &[&&account.as_bytes()[..], &&checkout.as_bytes()[..]],
-        ).await.map_err(|_| PortError::Unavailable)?.ok_or(PortError::NotFound)?;
+        let row = connection
+            .client
+            .query_opt(
+                "SELECT amount_cents FROM hosted.development_receipt \
+                 WHERE account_id = $1 AND operation_id = $2",
+                &[&&account.as_bytes()[..], &&checkout.as_bytes()[..]],
+            )
+            .await
+            .map_err(|_| PortError::Unavailable)?
+            .ok_or(PortError::NotFound)?;
         let cents: i32 = row.try_get(0).map_err(|_| PortError::Unavailable)?;
         let cents = u32::try_from(cents).map_err(|_| PortError::Unavailable)?;
         let reference = df_commerce::finance_ids::hex(checkout.as_bytes());
         // A lost acknowledgement is safely replayed under the finance processor/payment key.
         self.finance.purchase(account, cents, &reference).await?;
-        connection.client.execute(
-            "UPDATE hosted.development_receipt SET paid = true WHERE account_id = $1 AND operation_id = $2",
-            &[&&account.as_bytes()[..], &&checkout.as_bytes()[..]],
-        ).await.map_err(|_| PortError::UnknownOutcome)?;
+        connection
+            .client
+            .execute(
+                "UPDATE hosted.development_receipt SET paid = true \
+                 WHERE account_id = $1 AND operation_id = $2",
+                &[&&account.as_bytes()[..], &&checkout.as_bytes()[..]],
+            )
+            .await
+            .map_err(|_| PortError::UnknownOutcome)?;
         Ok(())
     }
 }
@@ -336,8 +348,8 @@ impl CheckoutPort for Checkout {
             .purchases_open
             .load(std::sync::atomic::Ordering::Relaxed)
         {
-            // No method while the price version is unapproved: the customer sees checkout as unavailable
-            // instead of choosing a method and being refused.
+            // No method while the price version is unapproved: the customer sees checkout as
+            // unavailable instead of choosing a method and being refused.
             Vec::new()
         } else {
             self.processors
@@ -387,10 +399,11 @@ impl CheckoutPort for Checkout {
                 }
                 return Ok(created);
             }
-            // A new purchase waits for an approved price version that is in effect. A request that already
-            // has a receipt (even one whose provider page was never stored) is a retry the adapter recovers
-            // under its idempotency key, and the settlement of issued checkouts never waits; the adapters
-            // re-check approval inside the receipt transaction for a request that has none.
+            // A new purchase waits for an approved price version that is in effect. A request that
+            // already has a receipt (even one whose provider page was never stored) is a retry the
+            // adapter recovers under its idempotency key, and the settlement of issued checkouts
+            // never waits; the adapters re-check approval inside the receipt transaction for a
+            // request that has none.
             if !processor::receipt_exists(&connection, account, operation).await?
                 && !self.refresh_purchases_open().await
             {
@@ -471,9 +484,17 @@ impl CheckoutPort for Checkout {
                 let redirect = format!("/app/dev/checkouts/{}", df_commerce::finance_ids::hex(id));
                 transaction
                     .query_one(
-                        "INSERT INTO hosted.development_receipt(operation_id,account_id,request_id,amount_cents,redirect_url) \
-                         VALUES($1,$2,$3,$4,$5) RETURNING operation_id,amount_cents,redirect_url,is_test_mode,true",
-                        &[&id, &&account.as_bytes()[..], &&operation.as_bytes()[..], &cents, &redirect],
+                        "INSERT INTO hosted.development_receipt\
+                         (operation_id,account_id,request_id,amount_cents,redirect_url) \
+                         VALUES($1,$2,$3,$4,$5) \
+                         RETURNING operation_id,amount_cents,redirect_url,is_test_mode,true",
+                        &[
+                            &id,
+                            &&account.as_bytes()[..],
+                            &&operation.as_bytes()[..],
+                            &cents,
+                            &redirect,
+                        ],
                     )
                     .await
                     .map_err(unknown)?

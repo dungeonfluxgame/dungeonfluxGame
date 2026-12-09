@@ -12,6 +12,10 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
+use futures::Stream;
+use tokio::sync::watch;
+use tonic::{Request, Response as RpcResponse, Status};
+
 use df_api::machine::{
     AdmittedMachineIntent, AdmittedPayload, RpcStatusClass, admit_machine_intent,
     check_machine_response, check_machine_view, sample,
@@ -25,9 +29,6 @@ use df_rpc_bridge::{
     CONCURRENT_STREAMS, ConnectionMetrics, FRAME_BYTES, MESSAGE_BYTES, NativeAdmission,
     NativeIncoming, RECEIVE_BYTES, RPC_MESSAGE_BYTES,
 };
-use futures::Stream;
-use tokio::sync::watch;
-use tonic::{Request, Response as RpcResponse, Status};
 
 type ViewStream = Pin<Box<dyn Stream<Item = Result<wire::MachineView, Status>> + Send>>;
 
@@ -53,8 +54,7 @@ impl SampleMachineService {
     }
 
     /// The shared screen's machine: the view the TV gets, which has no choices.
-    // The round-trip test serves it; the example server shows a seat.
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "used by round-trip test; example server shows a seat")]
     pub fn shared_screen() -> Self {
         Self::showing(sample::shared_screen_view())
     }
@@ -67,8 +67,7 @@ impl SampleMachineService {
     }
 
     /// The intents that passed admission, in order.
-    // The round-trip test reads it; the example server shares this file and does not.
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "used by round-trip test; example server does not read it")]
     pub fn admitted(&self) -> Vec<AdmittedMachineIntent> {
         match self.admitted.lock() {
             Ok(admitted) => admitted.clone(),

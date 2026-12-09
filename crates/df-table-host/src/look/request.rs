@@ -6,8 +6,9 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use axum::http::StatusCode;
-use df_playground::look::wire::{BodyFrame, LookErrorKind, VersionState};
 use serde::{Deserialize, Serialize};
+
+use df_playground::look::wire::{BodyFrame, LookErrorKind, VersionState};
 
 use crate::dev_http::{BodyError, DevReply, QueryError, RouteError};
 use crate::imagegen::GenerateError;
@@ -599,7 +600,7 @@ pub struct PoseChoose {
 
 /// One frame's chosen pictures (as stored in the media library), what each was chosen from, and
 /// the next candidate numbers.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FramePoses {
     pub base: Option<String>,
@@ -611,7 +612,7 @@ pub struct FramePoses {
 }
 
 /// `path::POSES`: every frame's chosen pictures, the poses file as it stands.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PosesView {
     pub frames: BTreeMap<BodyFrame, FramePoses>,

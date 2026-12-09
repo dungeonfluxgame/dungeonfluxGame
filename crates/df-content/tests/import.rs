@@ -5,7 +5,7 @@ use df_content::import::{
     ImportLimits, ImportLocation, ImportSource, ImportSpec, validate_import,
 };
 
-#[derive(Eq, PartialEq)]
+#[derive(PartialEq, Eq)]
 enum Format {
     CatalogGraph,
     Script,
@@ -13,7 +13,7 @@ enum Format {
     Unknown,
 }
 
-#[derive(Eq, PartialEq)]
+#[derive(PartialEq, Eq)]
 struct Pins {
     schema: u64,
     source_checksum: u64,

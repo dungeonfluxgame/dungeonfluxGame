@@ -11,8 +11,9 @@
 use std::collections::BTreeSet;
 use std::future::Future;
 
-use df_commerce::finance_ids::{AttemptId, CampaignKey, PayerId, TenantKey};
 use tokio_postgres::Transaction;
+
+use df_commerce::finance_ids::{AttemptId, CampaignKey, PayerId, TenantKey};
 
 /// Time and identity sources, injected so tests are deterministic.
 pub trait Clock: Send + Sync {

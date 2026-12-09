@@ -5,17 +5,18 @@
 //! Content admission, permitted recommendation production, durable deduplication and commit remain
 //! caller-owned. This boundary emits no one-shot cue and performs no I/O or hidden-state inference.
 
-use crate::elapsed::{
-    ElapsedDisposition, TempoAdvanceError, TempoAdvanceRequest, TempoElapsedLimits,
-    TempoElapsedPolicy, advance_elapsed,
-};
 use df_model::checkpoint::{
     AudienceScope, Basis, Checkpoint, CheckpointPins, ContentReference, FactId, FactValue,
     TempoState,
 };
 
+use crate::elapsed::{
+    ElapsedDisposition, TempoAdvanceError, TempoAdvanceRequest, TempoElapsedLimits,
+    TempoElapsedPolicy, advance_elapsed,
+};
+
 /// Already source-admitted named event policy. Rates use intensity units per presentation tick.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NamedImpulseRule {
     pub event: ContentReference,
     pub inertia_units: i64,
@@ -25,7 +26,7 @@ pub struct NamedImpulseRule {
 
 /// Immutable source-qualified coefficients, bound to the checkpoint's exact tempo policy.
 /// Checking these values does not authenticate their source or establish production calibration.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImpulsePolicy {
     pub definition: ContentReference,
     pub minimum_intensity: i64,
@@ -40,7 +41,7 @@ pub struct ImpulsePolicy {
 
 /// A current canonical public event, supplied by the admitted server input producer.
 /// The presentation anchor prevents an old impulse request being reused after staging.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImpulseEvent {
     pub fact: FactId,
     pub at_presentation_ticks: u64,
@@ -48,20 +49,20 @@ pub struct ImpulseEvent {
 
 /// The producer must qualify the target from permitted facts/recommendations before this call.
 /// Basis equality proves freshness, not authorization. Only Shared named events are supported.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PermittedTempoInput {
     pub expected_basis: Basis,
     pub target_intensity: i64,
     pub impulse: Option<ImpulseEvent>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImpulseLimits {
     pub elapsed: TempoElapsedLimits,
     pub maximum_named_impulses: usize,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImpulseError {
     Elapsed(TempoAdvanceError),
     PolicyUnavailable,
@@ -83,7 +84,7 @@ pub enum ImpulseError {
 
 /// Convex linear interpolation between admitted bounded endpoints, with whole-tick sampling.
 /// Private fields preserve monotonic timestamps and the nonzero span. No extrapolation occurs.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImpulseCurve {
     from_ticks: u64,
     through_ticks: u64,
@@ -124,7 +125,7 @@ impl ImpulseCurve {
 }
 
 /// Detached candidate for the engine working copy; no checkpoint, publication or commit mutation.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImpulseAdvance {
     pub basis: Basis,
     pub state: TempoState,

@@ -329,7 +329,11 @@ fn no_validated_frame_pair_reports_gap_as_unobserved() {
 fn publication_failure_preserves_measured_build_and_cleanup_before_observer() {
     let observation = observed();
     let measured = callback_progress::PressureReport {
-        text: "Build: exact-build\nPost-close: closed=true callback_bytes=0 callback_items=0 retained_capacity=0".into(),
+        text: concat!(
+            "Build: exact-build\nPost-close: closed=true ",
+            "callback_bytes=0 callback_items=0 retained_capacity=0",
+        )
+        .into(),
         retained_in_failure: false,
     };
     let report = callback_progress::terminal_report(

@@ -34,7 +34,7 @@ pub trait PreparedRead {
 }
 
 /// Honest outcomes when a stored artifact cannot satisfy this admitted lookup.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum LookupError<Failure> {
     Missing,
     Stale,
@@ -123,7 +123,7 @@ pub trait ReadAuthority: PreparedRead {
 }
 
 /// A current authorization refusal does not disclose a stale/missing entry.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum AuthorizedLookupError<Failure, AuthorizationFailure> {
     Authority(AuthorizationFailure),
     Lookup(LookupError<Failure>),

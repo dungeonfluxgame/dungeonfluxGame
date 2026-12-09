@@ -128,7 +128,7 @@ pub struct VoicePack {
 }
 
 /// The whole bible.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorldBible {
     /// The coins prices are said in; amounts are always kept in copper.

@@ -8,12 +8,11 @@ use crate::envelope::PendingId;
 use crate::explore::{AuthoredBeat, ExploreMachine};
 use crate::identity::{SeatId, TableId, TableScope};
 use crate::lobby::LobbyMachine;
+use crate::lobby_tests::{FIRST_SCENE, action, seat};
 use crate::machine::slot::{MachineSlot, decodes_on_this_thread};
 use crate::machine::{CarryItem, Decision, Entry, Machine, MachineError, MachineInput, StepInput};
 use crate::ports::{ActionId, Resolution, Resolved};
 use crate::testkit::correlation;
-
-use crate::lobby_tests::{FIRST_SCENE, action, seat};
 
 const SEATS: u64 = 6;
 
@@ -198,7 +197,8 @@ fn every_standing_offer_of_every_seat_in_every_scripted_state_is_accepted_by_the
                 for offered in actions {
                     assert!(
                         accepts(scripted.machine.as_ref(), &table, slot, *who, offered),
-                        "{name} {state}: seat {who} is offered {offered:?} and the machine declines it"
+                        "{name} {state}: seat {who} is offered {offered:?} \
+                         and the machine declines it"
                     );
                 }
             }

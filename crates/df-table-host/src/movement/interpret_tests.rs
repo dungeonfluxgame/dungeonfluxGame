@@ -1,12 +1,13 @@
 //! Tests of `interpret`.
 
+use serde_json::{Value, json};
+
 use crate::movement::interpret::{
     InterpretError, jev_facts, jev_schema, parse_reading, retry_after,
 };
 use crate::movement::types::{
     Clarification, Declared, Interpreted, MoveIntent, MoveKind, PartyMember, Unclear,
 };
-use serde_json::{Value, json};
 
 fn member(id: &str, display_name: &str) -> PartyMember {
     PartyMember {

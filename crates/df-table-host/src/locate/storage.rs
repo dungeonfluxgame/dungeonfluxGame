@@ -3,10 +3,11 @@
 
 use std::path::Path;
 
+use serde::Deserialize;
+
 use df_imagery::oneshot_segment;
 use df_playground::fixture::{Fixture, PlateKind};
 use df_scene_layout::{SCHEMA_VERSION, SceneLayout};
-use serde::Deserialize;
 
 use super::request::LocateError;
 use super::validate::check_picture_name;

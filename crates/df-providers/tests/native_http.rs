@@ -1,11 +1,12 @@
 #![cfg(not(target_arch = "wasm32"))]
 
+use std::{net::SocketAddr, time::Duration};
+
 use df_providers::{
     CandidateRouteId, NativeHttp, NativeHttpCause, NativeHttpLimits, ProviderFailureClass,
     TextOutputSchema, TextProviderConfig, TextResponseError, TextSchemaLimits,
     registered_text_provider,
 };
-use std::{net::SocketAddr, time::Duration};
 
 fn config() -> TextProviderConfig {
     let schema = TextOutputSchema::new(

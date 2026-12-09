@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tunables {
     pub maximum_seats: u32,
     pub default_seats: u32,
@@ -146,7 +146,7 @@ impl Default for Tunables {
 }
 
 /// A combination of values that cannot work. Loading refuses it instead of falling back.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TunablesRefusal {
     /// The overlap must exceed the transaction timeout, or a late commit could be read past.
     OverlapNotAboveTimeout,
@@ -167,7 +167,7 @@ pub const MINIMUM_PREFIXES_TO_FILL: u64 = 256;
 /// loose multiplier, and the loose key is checked first, so a prefix cannot create more tight
 /// keys than that. An IPv4 /24 holds only 256 addresses, so for IPv4 the count is never lower
 /// than this; the IPv6 figure is the worst case and the one reported.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LayerSizing {
     pub layer: &'static str,
     pub tight_limit: u32,
@@ -190,7 +190,8 @@ impl Tunables {
         ]
     }
 
-    /// The sizing of every address layer: the numbers the design note quotes and the dev view shows.
+    /// The sizing of every address layer: the numbers the design note quotes and the dev view
+    /// shows.
     pub fn throttle_sizing(&self) -> Vec<LayerSizing> {
         self.address_layers()
             .into_iter()

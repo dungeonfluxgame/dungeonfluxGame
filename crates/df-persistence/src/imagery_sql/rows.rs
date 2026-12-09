@@ -2,13 +2,14 @@
 //! values, and the one place a database error is recorded. Statement text and payload bytes
 //! never reach diagnostics; only the SQLSTATE is recorded.
 
+use tokio_postgres::Row;
+
 use df_assets::MediaRequestKey;
 use df_imagery::{
     ImageInterest, ImageJob, ImageJobId, InterestState, JobState, JournalError, SharingIdentity,
     VersionedSnapshot, owner_of_bytes,
 };
 use df_types::OperationId;
-use tokio_postgres::Row;
 
 /// The one place a pre-commit database error becomes a journal error: the SQLSTATE is recorded
 /// so a constraint violation or a deadlock is not mistaken for an outage. A unique violation

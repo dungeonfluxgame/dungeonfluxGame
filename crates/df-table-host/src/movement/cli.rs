@@ -1,22 +1,24 @@
 //! The `move` verbs of the dev command line for a scene transition: `move say` runs the whole path
 //! from a line to the brief, and `move interpret`, `move design` and `move brief` stop after one
-//! stage. Every stage runs on its fake, so no provider is called, except the plate step: `plate=NAME`
-//! makes the new backdrop through `deliver_plate`, and the designed place, with the things in sight
-//! there, becomes the world's active place (`POST /dev/world/arrive`, its id the plate's name), so
-//! a frame judge can name one of them for a close look. `move act` has a character say a line
-//! through `persona say` and runs that line as a move: Jev is told the line was said toward going
-//! somewhere (`declared: move`), and a first answer that finds no destination in it is read once
-//! more with its own reason, as a `retry` record in the trace. `walk=N` asks the design for up to N
-//! sights on the way, which are made with the place and shown before it (`walk`), `town=` is the
-//! move's role in its town, `hold=` how long each sight is up and `impulse=` the tempo impulse
-//! each posts.
+//! stage. Every stage runs on its fake, so no provider is called, except the plate step:
+//! `plate=NAME` makes the new backdrop through `deliver_plate`, and the designed place, with the
+//! things in sight there, becomes the world's active place (`POST /dev/world/arrive`, its id the
+//! plate's name), so a frame judge can name one of them for a close look. `move act` has a
+//! character say a line through `persona say` and runs that line as a move: Jev is told the line
+//! was said toward going somewhere (`declared: move`), and a first answer that finds no
+//! destination in it is read once more with its own reason, as a `retry` record in the trace.
+//! `walk=N` asks the design for up to N sights on the way, which are made with the place and shown
+//! before it (`walk`), `town=` is the move's role in its town, `hold=` how long each sight is up
+//! and `impulse=` the tempo impulse each posts.
 //!
 //! The party is the shown scene's characters that have a stored persona, read from the host's cast
-//! route exactly as `persona converse` reads them. Each stage either advances the transition with a
-//! record or fails it with its typed key, and the old scene stays up.
+//! route exactly as `persona converse` reads them. Each stage either advances the transition with
+//! a record or fails it with its typed key, and the old scene stays up.
 
 use std::fmt;
 use std::time::{Duration, Instant};
+
+use df_content::world_bible::{Place, Thing};
 
 use super::brief::{BriefCharacter, LookSheets, build_brief, scene_words};
 use super::interpret::retry_after;
@@ -25,10 +27,9 @@ use super::routes::{
     path as move_path,
 };
 use super::transition::{Deadlines, Transition, format_trace};
-use super::types::{Clarification, Interpreted};
 use super::types::{
-    Declared, MoveIntent, MoveKind, PartyMember, PlateBrief, Resident, SceneDesign, TownRole,
-    TransitionStage, Unclear,
+    Clarification, Declared, Interpreted, MoveIntent, MoveKind, PartyMember, PlateBrief, Resident,
+    SceneDesign, TownRole, TransitionStage, Unclear,
 };
 use super::walk::{Impulse, MINIMUM_HOLD, Through, WalkOptions, walk_through};
 use crate::cast::request::{CastList, CastReply};
@@ -56,7 +57,6 @@ use crate::world::names::{NameGiven, NamesGiven};
 use crate::world::request::{ArriveRequest, PlaceSet, WorldReply};
 use crate::world::routes::path as world_path;
 use crate::world::{InventoryItem, ShopStock};
-use df_content::world_bible::{Place, Thing};
 
 /// Every `move` stage verb, for the unknown-verb refusal and the help.
 pub const MOVEMENT_USAGE: &str = concat!(
@@ -101,7 +101,7 @@ pub enum MoveCommand {
 
 /// The options before a move's text: the plate to make (`plate=NAME`) and what the move asks of
 /// its walk (`walk=`, `town=`, `hold=`, `impulse=`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MoveOptions {
     pub plate: Option<String>,
     pub walk: WalkOptions,

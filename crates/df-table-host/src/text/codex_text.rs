@@ -31,13 +31,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use df_ai::text::{
-    TextBackend, TextOutcome, TextReceipt, TextRequest, TextUsage, UnavailableReason,
-};
 use serde_json::Value;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Notify;
 use tokio::time::Instant;
+
+use df_ai::text::{
+    TextBackend, TextOutcome, TextReceipt, TextRequest, TextUsage, UnavailableReason,
+};
 
 use super::limits::{DEFAULT_CODEX_PARALLEL_RUNS, MAXIMUM_CODEX_OUTPUT_BYTES};
 use super::{facts_text, usage_from};

@@ -17,6 +17,13 @@
 //! leaves the views at what they showed with a `degraded` status; the turn is not failed by it. It
 //! never searches the words of a line and writes no rules text.
 
+use super::events::{ClarifyCause, PipelineEvent, ViewPart};
+use super::offers::{MachineSurfaceError, OffersError};
+use super::record::{self, applied_line, routed_line, separated_words};
+use super::stored::stored_outcome;
+use super::table_access::PipelineTable;
+use super::turn::Turn;
+use super::{Clarification, Pipeline, Readout, TurnRecord, TurnResult, offers};
 use crate::envelope::PendingId;
 use crate::event::{PipelineStep, TableEvent};
 use crate::identity::{SeatId, SessionRevision};
@@ -27,14 +34,6 @@ use crate::projection::{
     project,
 };
 use crate::table_state::TableSnapshot;
-
-use super::events::{ClarifyCause, PipelineEvent, ViewPart};
-use super::offers::{MachineSurfaceError, OffersError};
-use super::record::{self, applied_line, routed_line, separated_words};
-use super::stored::stored_outcome;
-use super::table_access::PipelineTable;
-use super::turn::Turn;
-use super::{Clarification, Pipeline, Readout, TurnRecord, TurnResult, offers};
 
 impl Pipeline<'_> {
     /// PROJECT: the structured readout, the projections, the lines that explain the end, and the

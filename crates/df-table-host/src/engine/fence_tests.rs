@@ -296,11 +296,10 @@ mod on_the_owner {
     use df_table::pipeline::PipelineTable;
 
     use super::*;
-    use crate::engine::fence::{HeldWork, Rebuilt, WorkEnd};
-    use crate::engine::limits::{MAXIMUM_PARKED, MAXIMUM_PARKED_BYTES};
-
     use crate::engine::commit::{CommitOutcome, ScriptedCommit};
+    use crate::engine::fence::{HeldWork, Rebuilt, WorkEnd};
     use crate::engine::fixtures::{RigOptions, rig, rig_with, tap};
+    use crate::engine::limits::{MAXIMUM_PARKED, MAXIMUM_PARKED_BYTES};
     use crate::engine::report::EngineError;
     use crate::engine::request::AudienceSpec;
 

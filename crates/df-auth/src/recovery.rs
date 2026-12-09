@@ -91,7 +91,7 @@ pub enum AccountReceipt<P> {
     },
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountRefusal {
     WrongScope,
     WrongChallenge,
@@ -131,7 +131,7 @@ pub enum AccountOutcome<P, E> {
 }
 
 /// Safe classification excludes account existence, identities and error payloads.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountObservation {
     Committed,
     Replayed,
@@ -155,7 +155,7 @@ impl<P, E> AccountOutcome<P, E> {
 }
 
 /// Identical public start response: no promise of existence or channel delivery.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecoveryRequested;
 
 /// Serialized account-command boundary, consistent with GuestBootstrapStore.

@@ -24,6 +24,9 @@ fn cue(kind: CueKind) -> CueView {
         condition: None,
         from: None,
         to: None,
+        thrown: false,
+        heavy: false,
+        feature: None,
     }
 }
 
@@ -49,30 +52,7 @@ fn the_manifest_names_every_form_and_fits_the_shader_table() {
     assert!(manifest.family_order().len() <= MAX_FAMILIES);
     for key in manifest.forms.keys() {
         assert!(
-            [
-                Form::Bolt,
-                Form::Beam,
-                Form::Darts,
-                Form::Spit,
-                Form::Missile,
-                Form::Slash,
-                Form::Burst,
-                Form::Cone,
-                Form::Line,
-                Form::Column,
-                Form::Cube,
-                Form::Aura,
-                Form::Wall,
-                Form::Zone,
-                Form::Pillar,
-                Form::Glow,
-                Form::Rise,
-                Form::Mark,
-                Form::Teleport,
-                Form::Summon,
-            ]
-            .iter()
-            .any(|form| form.key() == key),
+            Form::ALL.iter().any(|form| form.key() == key),
             "forms.{key} is no form"
         );
     }
@@ -135,7 +115,7 @@ fn an_area_takes_its_shape_and_a_spell_without_an_entry_falls_back_to_its_damage
     };
     assert_eq!(
         manifest.look(&breath, Some("cone")).recipe,
-        "attack:fire_breath/cone/fire"
+        "attack:fire_breath/breath/fire"
     );
 }
 
@@ -147,7 +127,7 @@ fn a_weapon_flies_as_its_model_and_a_magical_shot_as_a_bolt_of_its_damage() {
         (arrow.form, arrow.model),
         (Form::Missile, Some(Model::Arrow))
     );
-    assert_eq!(arrow.family, "physical");
+    assert_eq!(arrow.family, "steel");
     let axe = manifest.look(&attack("handaxe", "slashing"), None);
     assert_eq!(axe.model, Some(Model::Handaxe));
     let unknown = manifest.look(&attack("thrown_rock_of_a_new_monster", "bludgeoning"), None);
@@ -167,7 +147,7 @@ fn a_weapon_flies_as_its_model_and_a_magical_shot_as_a_bolt_of_its_damage() {
     };
     assert_eq!(
         manifest.look(&blow, None).recipe,
-        "attack:longsword/slash/physical"
+        "attack:longsword/slash/steel"
     );
 }
 
@@ -384,6 +364,103 @@ fn every_spell_in_the_rules_data_has_a_look() {
     }
 }
 
+/// The rules' `.lua` files under `directory`, read, in name order.
+fn lua_texts(directory: &std::path::Path) -> Vec<String> {
+    let mut texts = Vec::new();
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(directory)
+        .expect("the rules folder is readable")
+        .map(|entry| entry.expect("a rules entry").path())
+        .collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            texts.extend(lua_texts(&path));
+        } else if path.extension().is_some_and(|extension| extension == "lua") {
+            texts.push(std::fs::read_to_string(&path).expect("a rules file is readable"));
+        }
+    }
+    texts
+}
+
+/// Each id written `<before><id><after>` in `text`, an id being lowercase letters, digits and
+/// underscores.
+fn ids_between(text: &str, before: &str, after: &str) -> Vec<String> {
+    text.match_indices(before)
+        .filter_map(|(at, _)| {
+            let rest = &text[at + before.len()..];
+            let (id, _) = rest.split_once(after)?;
+            let plain = !id.is_empty()
+                && id.chars().all(|character| {
+                    character.is_ascii_lowercase() || character.is_ascii_digit() || character == '_'
+                });
+            plain.then(|| id.to_owned())
+        })
+        .collect()
+}
+
+#[test]
+fn every_spell_weapon_monster_action_and_feature_has_its_own_look() {
+    let manifest = manifest();
+    // Every spell names its family and a form for each cue it makes, so none falls back.
+    for spell in data_spells() {
+        let entry = manifest
+            .spells
+            .get(&spell.id)
+            .unwrap_or_else(|| panic!("spell {} has no entry", spell.id));
+        assert!(entry.family.is_some(), "spell {} names no family", spell.id);
+        for kind in [cue_of(&spell).kind, CueKind::Target, CueKind::Caster] {
+            assert!(
+                entry.forms.contains_key(kind.key()),
+                "spell {} has no {} form",
+                spell.id,
+                kind.key()
+            );
+        }
+    }
+    // Every weapon and every stat block's action has its own entry with a target form.
+    let weapons = std::fs::read_to_string(assets().join("data/weapons.lua"))
+        .expect("the weapon data is readable");
+    let weapon_ids = ids_between(&weapons, "\n    ", " = weapon(");
+    assert!(weapon_ids.len() >= 30, "the weapons read whole");
+    let action_ids: Vec<String> = lua_texts(&assets().join("data/monsters"))
+        .iter()
+        .flat_map(|text| ids_between(text, "{ id = \"", "\", name = \""))
+        .collect();
+    assert!(action_ids.len() >= 300, "the stat blocks read whole");
+    for id in weapon_ids.iter().chain(&action_ids) {
+        let entry = manifest
+            .attacks
+            .get(id)
+            .unwrap_or_else(|| panic!("attack {id} has no entry"));
+        assert!(
+            entry.forms.contains_key(CueKind::Target.key()),
+            "attack {id} has no target form"
+        );
+    }
+    for id in manifest.attacks.keys() {
+        assert!(
+            id == "unarmed_strike" || weapon_ids.contains(id) || action_ids.contains(id),
+            "the manifest names attack {id}, which the rules lack"
+        );
+    }
+    // Every feature's look is for an event the rules emit.
+    let emitted: Vec<String> = lua_texts(&assets().join("rules"))
+        .iter()
+        .flat_map(|text| ids_between(text, "ctx, \"", "\""))
+        .collect();
+    assert!(!manifest.features.is_empty());
+    for (id, entry) in &manifest.features {
+        assert!(
+            emitted.contains(id),
+            "feature {id} is no event the rules emit"
+        );
+        assert!(
+            entry.forms.contains_key(CueKind::Target.key()),
+            "feature {id} has no target form"
+        );
+    }
+}
+
 #[test]
 fn the_host_serves_only_the_manifest_and_its_pictures() {
     let manifest = manifest();
@@ -403,6 +480,7 @@ fn an_effect_log_line_carries_its_part_timing_and_outcome_and_nothing_else() {
         at_ms: 1234.4,
         duration_ms: 600.2,
         hit: Some(false),
+        play_ms: None,
     };
     assert_eq!(
         log_line("barn", &entry),

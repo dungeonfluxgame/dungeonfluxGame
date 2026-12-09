@@ -3,12 +3,15 @@
 //! tracker shows, and the presentation hold. While the battle shows its opening (a new battle, a
 //! restart, a replay sought back to its start) the arena's paced ticks wait for the opening to
 //! play: until a page reports its end or skip, or on their own after the opening's length and a
-//! margin, so a closed TV never stalls the fight. The hold is presentation only: the rules, the
-//! dice and the recording are untouched, and a dev step still plays at once.
+//! margin, so a closed TV never stalls the fight. The hold stands still while the battle is
+//! paused, as the page's opening does (`HoldClock`). The hold is presentation only: the rules,
+//! the dice and the recording are untouched, and a dev step still plays at once.
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+
+use serde_json::Value;
 
 use df_battle_script::BattleSnapshot;
 use df_battlefield::intro::{
@@ -17,14 +20,16 @@ use df_battlefield::intro::{
 };
 use df_battlefield::turn_order::TurnSlot;
 use df_battlefield::wire::{CombatantView, Side, VfxLogEntry, VfxLogReport};
-use serde_json::Value;
 
+use crate::dice::{DicePoll, HoldClock};
 use crate::feed::title_words;
 use crate::routes::BattleHost;
 use crate::view::{combatant_view, number_shared_names};
 
-/// The rules' event of one combatant's initiative roll, and of the battle's start.
+/// The rules' event of one combatant's initiative roll, of a feature changing the order after
+/// it, and of the battle's start.
 const INITIATIVE_EVENT: &str = "initiative";
+const ORDER_EVENT: &str = "initiative_order";
 const START_EVENT: &str = "battle_start";
 
 fn record(line: String) {
@@ -32,7 +37,7 @@ fn record(line: String) {
 }
 
 /// Why a hold ended, as its log line says.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HoldEnd {
     /// A page played the opening out.
     Page,
@@ -81,6 +86,7 @@ pub fn opening_of(snapshot: &BattleSnapshot) -> Option<OpeningView> {
         return None;
     }
     rolls.sort_by_key(|roll| roll.position);
+    note_ties(&mut rolls);
     let cards = cards_of(snapshot);
     let hold = hold_ms(&cards, THROW_MS);
     Some(OpeningView {
@@ -93,7 +99,86 @@ pub fn opening_of(snapshot: &BattleSnapshot) -> Option<OpeningView> {
             .map(str::to_owned),
         hold_ms: hold,
         played_ms: None,
+        order_note: order_note(snapshot),
     })
+}
+
+/// The words of the rules' `initiative_order` event (`rules/words.lua`), with the features that
+/// changed the order; `None` when no feature changed it.
+fn order_note(snapshot: &BattleSnapshot) -> Option<String> {
+    let payload = &snapshot
+        .feed
+        .iter()
+        .rfind(|event| event.name == ORDER_EVENT)?
+        .payload;
+    let text = payload.get("text").and_then(Value::as_str)?.to_owned();
+    let features: Vec<String> = payload
+        .get("notes")
+        .and_then(Value::as_array)
+        .map(|notes| {
+            notes
+                .iter()
+                .filter_map(Value::as_str)
+                .map(title_words)
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(if features.is_empty() {
+        text
+    } else {
+        format!("{text} ({})", features.join(", "))
+    })
+}
+
+/// Notes each roll whose total another roll (not its own group's) shares: the tie keeps the
+/// encounter's order (`rules/initiative.lua`). `rolls` are in turn order.
+fn note_ties(rolls: &mut [InitiativeThrow]) {
+    let tied: Vec<bool> = rolls
+        .iter()
+        .map(|roll| {
+            rolls
+                .iter()
+                .any(|other| other.id != roll.id && other.total == roll.total && !other.shared)
+                && !roll.shared
+        })
+        .collect();
+    for (roll, tied) in rolls.iter_mut().zip(tied) {
+        if tied {
+            roll.notes.push(format!(
+                "Tied at {}: the encounter's order breaks it",
+                roll.total
+            ));
+        }
+    }
+}
+
+/// The words of a roll's Advantage or Disadvantage and why (`mode` and its reasons), and of a
+/// roll shared with alike foes.
+fn roll_notes(payload: &Value) -> Vec<String> {
+    let reasons = |key: &str| -> Vec<String> {
+        payload
+            .get(key)
+            .and_then(Value::as_array)
+            .map(|reasons| {
+                reasons
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(title_words)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut notes = Vec::new();
+    for (key, label) in [("advantage", "Advantage"), ("disadvantage", "Disadvantage")] {
+        let why = reasons(key);
+        if !why.is_empty() {
+            notes.push(format!("{label}: {}", why.join(", ")));
+        }
+    }
+    if payload.get("shared_roll").and_then(Value::as_bool) == Some(true) {
+        notes.push("One roll for the group".to_owned());
+    }
+    notes
 }
 
 /// The turn order's ids, in order.
@@ -135,6 +220,7 @@ fn throw_of(payload: &Value, order: &[String]) -> Option<InitiativeThrow> {
         position,
         shared: flag("shared_roll"),
         surprised: flag("surprised"),
+        notes: roll_notes(payload),
         id,
     })
 }
@@ -285,6 +371,31 @@ struct Held {
     played_at: Option<Instant>,
     /// The throw was measured by its dice moment ([`OpeningClock::measure_throw`]).
     throw_measured: bool,
+    /// The hold's end, frozen while the battle is paused.
+    clock: HoldClock,
+    /// When the battle was paused, while it is, and how long it stood paused since the page
+    /// started the opening: the page's opening stands still as long.
+    paused_at: Option<Instant>,
+    paused_for: Duration,
+}
+
+impl Held {
+    /// Holds for the opening and the margin from `from` (its showing or a page's start).
+    fn hold_from(&mut self, from: Instant, now: Instant) {
+        let length = u64::from(self.view.hold_ms) + u64::from(HOLD_MARGIN_MS);
+        self.clock
+            .hold_until(from + Duration::from_millis(length), now);
+    }
+
+    /// How far into the opening the page is at `now`, its pauses left out.
+    fn played_ms(&self, now: Instant) -> Option<u32> {
+        let played_at = self.played_at?;
+        let until = self.paused_at.unwrap_or(now);
+        let played = until
+            .saturating_duration_since(played_at)
+            .saturating_sub(self.paused_for);
+        Some(u32::try_from(played.as_millis()).unwrap_or(u32::MAX))
+    }
 }
 
 /// Numbers the openings every battle of the host shows, so a page tells a new one from one it
@@ -314,12 +425,53 @@ impl OpeningClock {
             view.rolls.len(),
             view.first.as_deref().unwrap_or("none")
         ));
-        self.held = Some(Held {
+        let mut held = Held {
             view,
             shown_at: now,
             played_at: None,
             throw_measured: false,
-        });
+            clock: HoldClock::default(),
+            paused_at: None,
+            paused_for: Duration::ZERO,
+        };
+        held.hold_from(now, now);
+        self.held = Some(held);
+    }
+
+    /// Stops the hold at `now`, the battle paused: the page's opening stands still with it.
+    pub fn freeze(&mut self, level: &str, now: Instant) {
+        let Some(held) = &mut self.held else {
+            return;
+        };
+        if held.paused_at.is_some() {
+            return;
+        }
+        held.paused_at = Some(now);
+        held.clock.freeze(now);
+        record(format!(
+            "BATTLE intro hold frozen level={level} number={} played_ms={}",
+            held.view.number,
+            held.played_ms(now).unwrap_or(0)
+        ));
+    }
+
+    /// Starts the hold again at `now`, keeping the time it had left.
+    pub fn thaw(&mut self, level: &str, now: Instant) {
+        let Some(held) = &mut self.held else {
+            return;
+        };
+        let Some(paused_at) = held.paused_at.take() else {
+            return;
+        };
+        if held.played_at.is_some() {
+            held.paused_for += now.saturating_duration_since(paused_at);
+        }
+        let by = held.clock.thaw(now);
+        record(format!(
+            "BATTLE intro hold thawed level={level} number={} paused_ms={}",
+            held.view.number,
+            by.as_millis()
+        ));
     }
 
     /// Ends the hold for `reason`, logging how long it held.
@@ -347,6 +499,8 @@ impl OpeningClock {
         }
         held.throw_measured = true;
         held.view.hold_ms = hold_ms(&held.view.cards, throw_ms);
+        let shown_at = held.shown_at;
+        held.hold_from(shown_at, shown_at);
         record(format!(
             "BATTLE intro throw_measured level={level} number={} throw_ms={throw_ms} hold_ms={}",
             held.view.number, held.view.hold_ms
@@ -355,12 +509,10 @@ impl OpeningClock {
 
     /// Whether the paced ticks wait at `now`; a hold past its deadline ends here.
     pub fn holds(&mut self, level: &str, now: Instant) -> bool {
-        let Some(held) = &self.held else {
+        let Some(held) = &mut self.held else {
             return false;
         };
-        let deadline = held.played_at.unwrap_or(held.shown_at)
-            + Duration::from_millis(u64::from(held.view.hold_ms) + u64::from(HOLD_MARGIN_MS));
-        if now < deadline {
+        if held.clock.poll(now) == DicePoll::Held {
             return true;
         }
         self.end(level, HoldEnd::Timeout, now);
@@ -374,9 +526,7 @@ impl OpeningClock {
         }
         let held = self.held.as_ref()?;
         let mut view = held.view.clone();
-        view.played_ms = held
-            .played_at
-            .map(|at| u32::try_from(now.duration_since(at).as_millis()).unwrap_or(u32::MAX));
+        view.played_ms = held.played_ms(now);
         Some(view)
     }
 
@@ -390,8 +540,9 @@ impl OpeningClock {
             return;
         }
         match part {
-            INTRO_START_PART => {
-                held.played_at.get_or_insert(now);
+            INTRO_START_PART if held.played_at.is_none() => {
+                held.played_at = Some(now);
+                held.hold_from(now, now);
             }
             INTRO_END_PART => self.end(level, HoldEnd::Page, now),
             INTRO_SKIP_PART => self.end(level, HoldEnd::Skip, now),

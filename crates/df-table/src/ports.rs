@@ -9,8 +9,8 @@
 //! `testkit`, and the shared ones are `Send + Sync`.
 //!
 //! A port never panics and never fabricates an answer. When it cannot answer it returns a
-//! `PortError` naming which port failed and a closed `FailureCause`; the pipeline records that once,
-//! at the boundary that handles it. `EventSink` is the exception: a sink that cannot record drops
+//! `PortError` naming which port failed and a closed `FailureCause`; the pipeline records that
+//! once, at the boundary that handles it. `EventSink` is the exception: a sink that cannot record
 //! the event and counts the loss itself. `Clock` and `EventSink` take no `Correlation`: time
 //! belongs to no input, and an event carries its own correlation.
 //!
@@ -159,7 +159,7 @@ pub struct ResultFact {
 /// What a resolved action did: the table effects the rules owner produced (RES18: mechanical
 /// effects come only from the rules owner) and the typed facts of the result. APPLY commits the
 /// effects with the machine's own, and the readout names the facts.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Resolved {
     pub effects: Vec<TableEffect>,
     pub facts: Vec<ResultFact>,

@@ -4,7 +4,7 @@ use std::{fmt, sync::mpsc, time::Duration};
 use crate::{Signal, TelemetryError, limits::MINIMUM_SQLITE_BYTES};
 
 /// Finite qualification limits. Smaller boundary fixtures may select smaller limits.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct TelemetryLimits {
     /// Largest encoded single-record OTLP request.
     pub record_bytes: usize,
@@ -85,13 +85,13 @@ impl PendingReceipt {
     }
 }
 /// How far an admitted batch got before its receipt was sent.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Durability {
     Spooled,
     Committed,
 }
 /// Final answer for one admission; watermarks are observations, not completeness claims.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IngestReceipt {
     pub durability: Durability,
     /// Spool frame that holds the batch.

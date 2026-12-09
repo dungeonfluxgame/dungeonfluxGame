@@ -68,7 +68,7 @@ pub const REPLAY_NEEDS: &str =
     "C7's replay in df-table (inspect and replay) and a turn log the host can load";
 
 /// The stand-in behind the seam until C7's replay exists.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct PendingReplay;
 
 impl Replayer for PendingReplay {

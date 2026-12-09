@@ -14,8 +14,7 @@ use crate::dom::{append, element, set_style, text_element};
 use crate::lobby::model::{LobbySeat, SeatState, seat_view};
 use crate::overlay::Glyph;
 use crate::view::icons::{Icon, icon};
-use crate::view::kit::glyph;
-use crate::view::kit::photo;
+use crate::view::kit::{glyph, photo};
 
 /// The card of the seat at `index` (counted from 0), as a list item.
 pub fn seat(document: &Document, seat: &LobbySeat, index: usize) -> Result<Element, JsValue> {

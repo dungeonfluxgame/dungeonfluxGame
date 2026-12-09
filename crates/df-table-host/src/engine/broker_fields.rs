@@ -11,11 +11,10 @@
 
 use std::sync::Arc;
 
+use super::audit_fields::{text, whole};
 use crate::broker::purpose::Price;
 use crate::broker::{BrokerAudit, BrokerEvent};
 use crate::observe::{AttributeValue, HostEventSink, RecordClass, RecordDraft, RecordSeverity};
-
-use super::audit_fields::{text, whole};
 
 /// What one broker event contributes to its record, beyond its line.
 struct Parts {

@@ -21,6 +21,8 @@ use std::sync::Arc;
 
 use df_table::identity::SeatId;
 
+use super::save::WriteEnd;
+use super::{Command, Owner, WorldChange, WorldReply};
 use crate::engine::audit::EngineAudit;
 use crate::engine::fence::{
     DeliveryFilter, FenceClaim, FenceKey, FenceVerdict, HoldKey, Recipient,
@@ -28,9 +30,6 @@ use crate::engine::fence::{
 use crate::engine::report::EngineError;
 use crate::world::book::WorldCommitError;
 use crate::world::document::MAXIMUM_WORLD_BYTES;
-
-use super::save::WriteEnd;
-use super::{Command, Owner, WorldChange, WorldReply};
 
 impl Owner {
     /// The claim of a change made for `seat`: its membership counter now and the holds that would

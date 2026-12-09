@@ -1,13 +1,16 @@
-use super::*;
-use crate::KeySource;
+use std::sync::Arc;
+
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use serde_json::{Value, json};
+
 use df_customer::{
     HostConfig, OAuthAuthorize, OAuthExchange, OAuthFailure, OAuthProvider, OAuthSecret,
     pkce_challenge,
 };
-use fake_keys::{FakeKeys, TestKey};
-use serde_json::{Value, json};
-use std::sync::Arc;
+
+use super::*;
+use crate::KeySource;
+use crate::fake_keys::{FakeKeys, TestKey};
 
 const KID: &str = "kid-a";
 

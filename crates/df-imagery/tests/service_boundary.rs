@@ -10,18 +10,15 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
 use df_imagery::{
-    AcceptCommand, AcceptOutcome, AcceptTarget, AuthDenied, CancelOutcome, FreezeCommand,
-    FreezeOutcome, ImageAuthorizer, ImageConfig, ImageDemandView, ImageInterest, ImageInterestId,
-    ImageJob, ImageJobId, ImageJournal, ImageOwner, ImageRequest, ImageService, ImageServiceError,
-    InterestState, JobState, JournalError, OperationHandle, OperationIdentity, OperationView,
+    AcceptCommand, AcceptOutcome, AcceptTarget, AlphaHandling, Audience, AuthDenied, CancelOutcome,
+    Dimensions, Encoding, ExecutionMode, FreezeCommand, FreezeOutcome, Freshness, GenerateSpec,
+    ImageAuthorizer, ImageConfig, ImageDemandView, ImageInterest, ImageInterestId, ImageJob,
+    ImageJobId, ImageJournal, ImageOperation, ImageOwner, ImageRequest, ImageService,
+    ImageServiceError, InterestState, JobState, JournalError, LossyQuality, OperationHandle,
+    OperationIdentity, OperationView, OutputProfile, Purpose, PurposedUse, RasterOutputSpec,
     RequestOutcome, ServiceAction, ServiceClock, ServiceIdError, ServiceIds,
-    StoredImageAuthorization,
+    StoredImageAuthorization, TextPrompt, Urgency, VariantRole,
 };
-use df_imagery::{
-    AlphaHandling, Dimensions, Encoding, GenerateSpec, ImageOperation, LossyQuality, OutputProfile,
-    Purpose, PurposedUse, RasterOutputSpec, TextPrompt, Urgency, VariantRole,
-};
-use df_imagery::{Audience, ExecutionMode, Freshness};
 use df_types::{AccountId, OperationId};
 
 fn account_id(byte: u8) -> AccountId {

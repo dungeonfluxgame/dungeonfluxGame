@@ -1,4 +1,6 @@
 //! Support inbox contracts and ports; provider effects and persistence stay with their owners.
+#![forbid(unsafe_code)]
+
 pub mod classification;
 pub mod contracts;
 #[cfg(feature = "fakes")]

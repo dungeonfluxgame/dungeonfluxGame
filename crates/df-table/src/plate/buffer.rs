@@ -190,7 +190,7 @@ pub struct Step {
 }
 
 /// Counts for the dev view.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct BufferStats {
     pub accepted: u64,
     pub rejected_wrong_scene: u64,

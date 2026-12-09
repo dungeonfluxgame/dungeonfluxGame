@@ -8,6 +8,8 @@
 //!
 //! Contested rolls: the SRD has no opposed-check rule. Its two opposed-looking cases are plain
 //! tests against a target number, so they use `TargetLabel::EscapeDc` and `StealthTotal`.
+use serde::{Deserialize, Serialize};
+
 use super::abilities::{Ability, Skill};
 use super::dice::{DiePlace, DieRole, DieSize, RolledDie};
 use super::result::{
@@ -16,7 +18,6 @@ use super::result::{
 };
 use super::{Faces, RollError};
 use crate::influence::RollMode;
-use serde::{Deserialize, Serialize};
 
 /// The lowest ability modifier of a score (page 5, score 1).
 pub const MINIMUM_ABILITY_MODIFIER: i8 = -5;
@@ -38,7 +39,7 @@ pub const PASSIVE_MODE_STEP: i16 = 5;
 pub const PASSIVE_BASE: i16 = 10;
 
 /// How the Proficiency Bonus applies to a test (pages 8 and 182).
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Proficiency {
     None,
@@ -52,7 +53,7 @@ pub enum Proficiency {
 }
 
 /// The test a D20 roll is, with what only that test needs.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum D20Test {
     AbilityCheck(Ability),
@@ -71,7 +72,7 @@ pub enum D20Test {
 
 /// Heroic Inspiration spent to reroll one die of the roll (pages 8 and 183). Which die is the
 /// player's choice; the replacement face is the last face supplied.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HeroicInspiration {
     /// The place of the replaced die among the dice of the roll, from 0.
@@ -79,7 +80,7 @@ pub struct HeroicInspiration {
 }
 
 /// One D20 Test to resolve.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct D20Request {
     pub test: D20Test,
@@ -93,7 +94,7 @@ pub struct D20Request {
 }
 
 /// One passive Wisdom (Perception) score (pages 22 and 186).
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PassivePerceptionRequest {
     pub ability_modifier: i8,

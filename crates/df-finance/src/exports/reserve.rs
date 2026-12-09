@@ -4,7 +4,7 @@ use tokio_postgres::Client;
 
 use crate::service::FinanceError;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 /// Liability totals as of an explicitly supplied UTC millisecond instant.
 pub struct ReserveReport {
     pub as_of_ms: i64,
@@ -23,9 +23,11 @@ pub async fn report_as_of(client: &Client, as_of_ms: i64) -> Result<ReserveRepor
     let row = client
         .query_one(
             "SELECT \
-                coalesce(-sum(l.amount_micro_dollars) FILTER (WHERE a.code BETWEEN 2110 AND 2140 OR a.code = 2160), 0)::bigint, \
+                coalesce(-sum(l.amount_micro_dollars) \
+                    FILTER (WHERE a.code BETWEEN 2110 AND 2140 OR a.code = 2160), 0)::bigint, \
                 coalesce(-sum(l.amount_micro_dollars) FILTER (WHERE a.code = 2500), 0)::bigint, \
-                coalesce(-sum(l.amount_micro_dollars) FILTER (WHERE a.code BETWEEN 2210 AND 2230), 0)::bigint, \
+                coalesce(-sum(l.amount_micro_dollars) \
+                    FILTER (WHERE a.code BETWEEN 2210 AND 2230), 0)::bigint, \
                 coalesce(-sum(l.amount_micro_dollars) FILTER (WHERE a.code = 2130), 0)::bigint, \
                 coalesce(-sum(l.amount_micro_dollars) FILTER (WHERE a.code = 2230), 0)::bigint, \
                 coalesce(sum(l.amount_micro_dollars) FILTER (WHERE a.code = 9100 AND EXISTS ( \

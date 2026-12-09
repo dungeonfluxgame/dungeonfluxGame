@@ -1,7 +1,4 @@
 //! Private whole-Original contract ledger. These candidates grant no application authority.
-use df_observe::{
-    CaptureKey, OperationContext, ProducerId, RecordId, SourceSequence, TelemetryError,
-};
 use opentelemetry_proto::tonic::{
     collector::metrics::v1::{
         ExportMetricsPartialSuccess, ExportMetricsServiceRequest, ExportMetricsServiceResponse,
@@ -16,6 +13,10 @@ use opentelemetry_proto::tonic::{
     resource::v1::Resource,
 };
 use prost::Message;
+
+use df_observe::{
+    CaptureKey, OperationContext, ProducerId, RecordId, SourceSequence, TelemetryError,
+};
 
 // One fixed ledger for this aggregate; no public schema, runtime registry, or new graph owner.
 // Columns: Original role, canonical shape, owner, exact consumer hook, limit/authority.
@@ -94,8 +95,14 @@ const CONTRACT: &[(&str, &str, &str, &str, &str)] = &[
         "normal/failure/rights/privacy/recovery",
         "existing caller policy and typed telemetry outcomes",
         "service/auth/rights caller; native storage owner",
-        "commercial-validation.md: Offer, activation and launch evidence; Rights-complete launch gate; Reproducible economics and cash; Joint offer-cost qualification; D01-D04",
-        "caller owns consent/audience/rights and guest recovery; no trace authentication, clearance, private content or market claim",
+        concat!(
+            "commercial-validation.md: Offer, activation and launch evidence; Rights-complete ",
+            "launch gate; Reproducible economics and cash; Joint offer-cost qualification; D01-D04",
+        ),
+        concat!(
+            "caller owns consent/audience/rights and guest recovery; no trace authentication, ",
+            "clearance, private content or market claim",
+        ),
     ),
 ];
 
@@ -232,7 +239,8 @@ fn canonical_otlp_metric_candidates_preserve_typed_values_causality_and_aggregat
             metrics: variants
                 .into_iter()
                 .map(|data| Metric {
-                    // Application metric names, units, labels and catalog remain deliberately unselected.
+                    // Application metric names, units, labels and catalog remain deliberately
+                    // unselected.
                     data: Some(data),
                     ..Default::default()
                 })

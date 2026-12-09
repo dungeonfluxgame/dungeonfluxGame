@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 
 /// Explicit admission and selected-output limits chosen by the owning caller.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RankingLimits {
     pub candidates: usize,
     pub selected: usize,
@@ -10,7 +10,7 @@ pub struct RankingLimits {
 }
 
 /// Selected-candidate costs in the caller's canonical projection.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CandidateCost {
     pub bytes: usize,
     pub tokens: usize,
@@ -67,7 +67,7 @@ pub trait RankingOwner {
     ) -> Result<Ordering, Self::Error>;
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum RankingError<E> {
     CandidateCapacity,
     ByteCapacity,

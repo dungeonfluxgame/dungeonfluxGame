@@ -14,7 +14,7 @@ use std::{sync::Arc, time::Instant};
 use df_types::AccountId;
 
 use crate::{
-    access::{Authenticated, LoginOutcome},
+    access::{Authenticated, LoginOutcome, VERIFICATION_TOKEN_LIFETIME_MS},
     credentials::ResetConfirmOutcome,
     ports::{AccountStore, EmailSender},
     provider::{
@@ -33,9 +33,6 @@ use crate::{
     },
     tokens::{SecretToken, TokenDigest, new_account_id, new_record_id, tagged_digest},
 };
-
-/// A verification link's lifetime (the same as local passwords).
-use crate::access::VERIFICATION_TOKEN_LIFETIME_MS;
 
 /// What a provider password check meant for the person.
 pub(crate) enum PasswordCheck {

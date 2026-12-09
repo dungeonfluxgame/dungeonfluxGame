@@ -1,19 +1,19 @@
 //! Private, test-mounted policy example; no production authorization issuer.
 //! A modeled server role is not a credential or method/tenant capability proof.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Operation {
     DebugInspect,
     TelemetryQuery,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ServerRole {
     Operator,
     Player,
     Unauthenticated,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ResultKind {
     ForwardToOwningService,
     PermissionDenied,

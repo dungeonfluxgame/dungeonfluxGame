@@ -26,7 +26,7 @@ impl<Key, Contract> std::fmt::Debug for RecordingManifest<Key, Contract> {
 }
 
 /// Bounded caller paging request; zero or excessive limits are rejected by owners.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecordingPage {
     after: Option<u64>,
     limit: u16,
@@ -51,13 +51,13 @@ impl RecordingPage {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecordingPageError {
     InvalidLimit,
 }
 
 /// Storage boundary failures retain denial, outage, and ambiguous commit distinctly.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecordingError<Denied, Unavailable, Unknown> {
     Denied(Denied),
     Unavailable(Unavailable),

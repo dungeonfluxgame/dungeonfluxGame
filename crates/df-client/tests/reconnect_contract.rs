@@ -4,16 +4,17 @@ const _: &str = include_str!("reconnect_contract.json");
 #[path = "support/reconnect_contract.rs"]
 mod contract;
 
-use contract::{
-    ClientContract, FixtureAuthority, FixtureCredential, MemberReference, MemberState,
-    PermittedPayload, Refusal, Role, Stamp,
-};
 use df_client::{
     connection::RpcConnection,
     connection_views::{ConnectionViewAcceptance, ConnectionViews},
     revisions::ViewAcceptance,
 };
 use df_types::{ClientBindingId, MemberId, RecoveryEpoch, SessionId, SessionRevision};
+
+use contract::{
+    ClientContract, FixtureAuthority, FixtureCredential, MemberReference, MemberState,
+    PermittedPayload, Refusal, Role, Stamp,
+};
 
 fn revision(epoch: u64, sequence: u64) -> SessionRevision {
     SessionRevision::new(RecoveryEpoch::new(epoch).unwrap(), sequence)
@@ -108,7 +109,8 @@ fn both_roles_resume_the_same_member_without_join_seat_allocation_or_readiness_r
         assert_eq!(client.current(), Some(&resumed));
         assert_eq!(client.binding_generation, 8);
         println!(
-            "observed {role:?}: Resume same member; Bind generation8; Join0; allocations0; seats1; readiness preserved; current snapshot retained"
+            "observed {role:?}: Resume same member; Bind generation8; Join0; allocations0; \
+             seats1; readiness preserved; current snapshot retained"
         );
     }
 }

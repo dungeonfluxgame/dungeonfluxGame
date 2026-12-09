@@ -33,7 +33,7 @@ use crate::{
 pub type Path = Vec<usize>;
 
 /// A live-element property, as opposed to an attribute.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Property {
     Value(String),
     Checked(bool),
@@ -41,7 +41,7 @@ pub enum Property {
     Disabled(bool),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Op {
     /// Build `node` and put it where the node at `path` is (the root when `path` is empty).
     Replace {
@@ -93,8 +93,9 @@ fn diff_node(old: &Node, new: &Node, path: &mut Path, ops: &mut Vec<Op>) {
                 });
             }
         }
-        // A changed `data-df-key` means "a different thing in the same place": rebuilt, so live state
-        // such as an open `details` does not carry over (the mobile menu closes on navigation).
+        // A changed `data-df-key` means "a different thing in the same place": rebuilt, so live
+        // state such as an open `details` does not carry over (the mobile menu closes on
+        // navigation).
         (Node::Element(before), Node::Element(after))
             if before.tag == after.tag
                 && attribute_value(before, "data-df-key")
@@ -331,7 +332,7 @@ pub fn field_target<'a>(root: &'a Node, path: &[usize]) -> Option<Hit<'a, Field>
 }
 
 /// How a bound control's value is read from the live element.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Control {
     /// A text-like input or textarea: its text.
     Text,
@@ -351,7 +352,7 @@ pub fn control(element: &Element) -> Control {
 }
 
 /// Which modes of the app a checkout host may be reached in.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckoutModes {
     Live,
     Test,

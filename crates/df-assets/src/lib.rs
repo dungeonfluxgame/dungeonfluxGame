@@ -193,7 +193,9 @@ mod catalog_delivery_tests;
 #[cfg(not(target_arch = "wasm32"))]
 mod image_proof;
 #[cfg(not(target_arch = "wasm32"))]
-pub use image_proof::{ImageAlpha, ImageAlphaRequirement, ImageIntent, ImageProof, ImageProofError, ImageProofLimits};
+pub use image_proof::{
+    ImageAlpha, ImageAlphaRequirement, ImageIntent, ImageProof, ImageProofError, ImageProofLimits,
+};
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod image_proof_tests;

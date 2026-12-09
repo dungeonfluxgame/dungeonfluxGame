@@ -1,11 +1,14 @@
 //! Observed canonical Rust receive allocation and credit facts; no browser platform proof.
+
+use std::{io, sync::Arc};
+
 use df_rpc_bridge::{
     CONCURRENT_STREAMS, FRAME_BYTES, MESSAGE_BYTES, RECEIVE_BYTES, RPC_MESSAGE_BYTES,
 };
-use std::{io, sync::Arc};
+
 #[expect(
     dead_code,
-    reason = "Unchanged private owner is imported; sibling transport adapters are outside this focused test."
+    reason = "shared private owner imported; sibling adapters are outside this test"
 )]
 #[path = "../src/resources.rs"]
 mod resources;
@@ -65,7 +68,10 @@ fn receive_allocation_retains_original_vec_until_last_alias() {
     assert_eq!(settled.browser_callback_vec_capacity.total, capacity);
     assert!(!settled.rejected);
     println!(
-        "receive_allocation native Rust Vec capacity={capacity}; split_length={}; queue_empty_capacity={}; final_alias_drop_capacity={}",
+        concat!(
+            "receive_allocation native Rust Vec capacity={capacity}; ",
+            "split_length={}; queue_empty_capacity={}; final_alias_drop_capacity={}",
+        ),
         FRAME_BYTES - 3,
         closed.browser_callback_vec_capacity.current,
         settled.browser_callback_vec_capacity.current
@@ -126,7 +132,10 @@ fn receive_allocation_failure_releases_only_dropped_backing() {
         first_capacity + second_capacity
     );
     println!(
-        "receive_allocation two native Rust Vec capacities={first_capacity}+{second_capacity}; failure_retained={}; settled={}",
+        concat!(
+            "receive_allocation two native Rust Vec capacities=",
+            "{first_capacity}+{second_capacity}; failure_retained={}; settled={}",
+        ),
         failed.browser_callback_vec_capacity.current, settled.browser_callback_vec_capacity.current
     );
 }
@@ -165,7 +174,11 @@ fn receive_allocation_credit_changes_only_with_data_and_window_update() {
         assert_eq!(granted.sent_frames, 1);
         assert!(!granted.rejected);
         println!(
-            "receive_allocation passive wire browser_orientation={browser}; DATA=13; available_before={original}; after_DATA={}; after_opposite_WINDOW_UPDATE={}",
+            concat!(
+                "receive_allocation passive wire browser_orientation={browser}; ",
+                "DATA=13; available_before={original}; after_DATA={}; ",
+                "after_opposite_WINDOW_UPDATE={}",
+            ),
             received.receive_credit.available, granted.receive_credit.available
         );
     }
@@ -233,7 +246,11 @@ fn receive_allocation_reservations_are_distinct_from_observed_vec_capacity() {
         0
     );
     println!(
-        "receive_allocation conservative native_reservation={}; browser_reservation={}; actual_Rust_Vec_capacity={capacity}; browser_engine_pre_callback=UNPERFORMED",
+        concat!(
+            "receive_allocation conservative native_reservation={}; ",
+            "browser_reservation={}; actual_Rust_Vec_capacity={capacity}; ",
+            "browser_engine_pre_callback=UNPERFORMED",
+        ),
         native.receive_reservation_bytes, browser.receive_reservation_bytes
     );
 }

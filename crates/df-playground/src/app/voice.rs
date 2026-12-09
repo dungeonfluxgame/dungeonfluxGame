@@ -65,7 +65,7 @@ const MAXIMUM_REFUSAL_CHARACTERS: usize = 240;
 
 /// Where a recording's words go: the composer's box, or a seated phone's Talk field. The phone has
 /// one recorder, so one recording at a time, for one of them.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum MicTarget {
     #[default]
     Composer,

@@ -89,7 +89,7 @@ pub(crate) fn refuse<T>(refusal: Refusal) -> Outcome<T> {
 /// What the role matrix decided for a capability. The two arms cannot be confused: a caller must
 /// match, so "something short of the action" (a request, an own-object right, a filtered view) is
 /// never mistaken for permission to act.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 #[must_use = "match on the decision: Limited is not permission to act"]
 pub enum CapabilityDecision {
     /// The caller may perform the action itself.
@@ -99,7 +99,7 @@ pub enum CapabilityDecision {
 }
 
 /// The counts the dev view shows (`dev campaigns`).
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct DevCampaigns {
     pub by_status: Vec<(String, u64)>,
     pub saturated_refusals: Vec<(&'static str, u64)>,
@@ -184,7 +184,7 @@ impl<P: Ports> CampaignService<P> {
         ip_keys(self.inner.keys.ip_key(), ip)
     }
 
-    // ---- Throttles -------------------------------------------------------------------------
+    // Throttles
 
     /// Turns a gate result into a bool and audits a refusal with the keyed address hash.
     fn passed(
@@ -262,7 +262,7 @@ impl<P: Ports> CampaignService<P> {
         self.window_outcome(result, "CAMPAIGN", "campaign.change_saturated")
     }
 
-    // ---- Authority -------------------------------------------------------------------------
+    // Authority
 
     pub async fn member_snapshot(
         &self,
@@ -323,7 +323,7 @@ impl<P: Ports> CampaignService<P> {
         }
     }
 
-    // ---- Feed reads ------------------------------------------------------------------------
+    // Feed reads
 
     pub async fn events_after(
         &self,
@@ -338,7 +338,7 @@ impl<P: Ports> CampaignService<P> {
             .await?)
     }
 
-    // ---- Retention and the dev view --------------------------------------------------------
+    // Retention and the dev view
 
     /// One tick of the retention task: scheduled deletions under the campaign lock and expired
     /// pairings.

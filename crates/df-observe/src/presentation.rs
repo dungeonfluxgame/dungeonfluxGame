@@ -115,7 +115,7 @@ const NUMERIC_FIELDS: &[&str] = &[
 ];
 
 /// Closed catalog of display components whose lifecycle may be reported to the agent timeline.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PresentationComponent {
     Subtitle,
     SpeechBubble,
@@ -192,7 +192,7 @@ impl PresentationComponent {
 
 /// Closed lifecycle phases. `readable` is emitted only after the browser confirms effective
 /// visibility; it is not inferred from a node merely existing in the DOM.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComponentPhase {
     Requested,
     Queued,
@@ -240,7 +240,7 @@ impl ComponentPhase {
 }
 
 /// Effective browser visibility after style, viewport and hit-test checks.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EffectiveVisibility {
     Visible,
     Hidden,
@@ -283,7 +283,7 @@ impl EffectiveVisibility {
 
 /// Page-local accounting for the interval a component was actually readable. This helper has
 /// no clock or logging side effects; callers supply timestamps and computed visibility.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ComponentClock {
     opened_ms: Option<u64>,
     visible_since_ms: Option<u64>,
@@ -342,7 +342,7 @@ impl ComponentClock {
 }
 
 /// Closed scene image source labels used by the display's visual-source diagnostic.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VisualSource {
     Other,
     ScenePlate,
@@ -381,7 +381,7 @@ impl VisualSource {
 }
 
 /// Closed framing labels of the displayed scene image.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VisualShot {
     Other,
     Plate,
@@ -412,7 +412,7 @@ impl VisualShot {
 }
 
 /// Closed server plate states included with a browser source observation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VisualPlateState {
     None,
     Pending,
@@ -451,7 +451,7 @@ impl VisualPlateState {
 }
 
 /// Which scene image the display asked for and which one it actually shows.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VisualSourceDetails {
     pub requested: VisualSource,
     pub effective: VisualSource,
@@ -464,7 +464,7 @@ pub struct VisualSourceDetails {
 
 /// Identifiers are page-local hashes/slots, never names, text, asset URLs or player payloads.
 /// Absent optional times mean unobserved; a missing voice end never implies successful playback.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TimingEvent {
     pub kind: &'static str,
     pub reason: &'static str,
@@ -492,7 +492,7 @@ pub struct TimingEvent {
 }
 
 /// Why a timing event, batch or upload was refused.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimingError {
     Empty,
     Invalid,
@@ -980,7 +980,7 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<TimingEvent>, TimingError> {
 }
 
 /// One immutable upload prefix and the cumulative loss count it reports.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TimingBatch {
     pub sequence: u64,
     pub bytes: Vec<u8>,

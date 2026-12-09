@@ -143,7 +143,8 @@ fn top_bar(model: &Model) -> Node {
                 el("div")
                     .class("bar-menu-panel")
                     .child(account_nav(model, lang, "bar-nav"))
-                    // On a phone the account menu is folded in here: who is signed in, then Sign out.
+                    // On a phone the account menu is folded in here:
+                    // who is signed in, then Sign out.
                     .child(
                         el("div")
                             .class("bar-menu-foot")
@@ -388,7 +389,7 @@ pub(crate) fn launcher_link(
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ButtonKind {
     /// The one main action of a screen or form (gilt).
     Primary,
@@ -608,7 +609,7 @@ fn field_error(field: Field, error: Option<ApiError>) -> Option<&'static str> {
     (copy::refusal_field(refusal) == Some(field)).then(|| copy::refusal_message(refusal))
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InputKind {
     Text,
     Email,

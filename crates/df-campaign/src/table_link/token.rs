@@ -15,10 +15,11 @@ use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
+use df_types::{MemberId, SessionId};
+
 use super::{PlacementId, secret_32};
 use crate::clock::Clock;
 use crate::secrets::{RandomUnavailable, hex, random_bytes, unhex};
-use df_types::{MemberId, SessionId};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -118,7 +119,7 @@ impl KeyRoot {
 }
 
 /// What a token is for (3.1). It is a signed field of the token.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LinkRole {
     /// The TV's `/tv?k=` bootstrap.
     DisplayBoot,
@@ -171,7 +172,7 @@ impl LinkRole {
 }
 
 /// A 128-bit token nonce; the unit of single use.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TokenNonce([u8; 16]);
 
 impl TokenNonce {
@@ -207,7 +208,7 @@ impl<'de> serde::Deserialize<'de> for TokenNonce {
 }
 
 /// The signed fields of a token.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TokenClaims {
     /// What the token is for.
     pub role: LinkRole,
@@ -226,7 +227,7 @@ pub struct TokenClaims {
 }
 
 /// Why claims cannot be signed.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IssueCause {
     /// A non-join role carried a nonzero epoch.
     EpochOnNonJoin,
@@ -237,7 +238,7 @@ pub enum IssueCause {
 }
 
 /// Claims that cannot become a token.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TokenIssueError {
     /// The closed reason.
     pub cause: IssueCause,
@@ -256,7 +257,7 @@ impl fmt::Display for TokenIssueError {
 impl std::error::Error for TokenIssueError {}
 
 /// Why a token is refused. The first failing check in this order names the cause.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenCause {
     /// Not nine dot-separated canonical fields, or a field of the wrong shape.
     Malformed,
@@ -279,7 +280,7 @@ pub enum TokenCause {
 }
 
 /// A refused token. Carries no part of the token.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TokenError {
     /// The closed reason.
     pub cause: TokenCause,
@@ -304,7 +305,7 @@ impl fmt::Display for TokenError {
 impl std::error::Error for TokenError {}
 
 /// What the route requires of a token.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TokenExpectation {
     /// The session this host serves.
     pub session: SessionId,

@@ -1,11 +1,13 @@
 //! The room's table settings, stored beside the grants of the one local demonstration session.
 //! A row exists only once a player has changed a setting; absence means the startup defaults.
-use super::LocalDemoScopeIssuer;
-use df_session::submission::RepositoryError;
 use std::time::Duration;
 
+use df_session::submission::RepositoryError;
+
+use super::LocalDemoScopeIssuer;
+
 /// The settings a player last chose, as the database holds them.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StoredTableSettings {
     pub choice_hints_hidden: bool,
 }
@@ -64,14 +66,21 @@ impl LocalDemoScopeIssuer {
             tokio::time::timeout(WRITE_DEADLINE, async {
                 let client = self.authority.client()?;
                 client
-                    .batch_execute(
-                        "CREATE TABLE IF NOT EXISTS df_local_demo.table_settings (singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton), choice_hints_hidden boolean NOT NULL)",
-                    )
+                    .batch_execute(concat!(
+                        "CREATE TABLE IF NOT EXISTS df_local_demo.table_settings (",
+                        "singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton), ",
+                        "choice_hints_hidden boolean NOT NULL)",
+                    ))
                     .await
                     .map_err(|_| RepositoryError::Unavailable)?;
                 client
                     .execute(
-                        "INSERT INTO df_local_demo.table_settings (singleton, choice_hints_hidden) VALUES (true, $1) ON CONFLICT (singleton) DO UPDATE SET choice_hints_hidden = EXCLUDED.choice_hints_hidden",
+                        concat!(
+                            "INSERT INTO df_local_demo.table_settings (",
+                            "singleton, choice_hints_hidden) VALUES (true, $1) ",
+                            "ON CONFLICT (singleton) DO UPDATE ",
+                            "SET choice_hints_hidden = EXCLUDED.choice_hints_hidden",
+                        ),
                         &[&settings.choice_hints_hidden],
                     )
                     .await

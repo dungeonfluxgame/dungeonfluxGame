@@ -7,9 +7,8 @@ use df_playground::overlay::Edit;
 use df_playground::scene::SceneChange;
 
 use super::campaigns::CAMPAIGNS_USAGE;
-use crate::command::{Command, CommandError, split_words};
-
 use super::campaigns::parse;
+use crate::command::{Command, CommandError, split_words};
 
 fn edit(line: &str) -> Result<CampaignsEdit, CommandError> {
     let words = split_words(line).expect("the line splits");

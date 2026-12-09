@@ -3,7 +3,7 @@ use std::fmt;
 const OBSERVED_ON: &str = "2026-10-10";
 
 /// The two routes selected for this bounded qualification record.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CandidateRouteId {
     ElevenFlashV25Tts,
     FalFluxSchnellDisposableImage,
@@ -39,7 +39,7 @@ pub fn registered_text_provider(
 }
 
 /// Capability covered by one selected route.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Capability {
     Text,
     Stt,
@@ -51,21 +51,21 @@ pub enum Capability {
 }
 
 /// Public supplier billing unit, without implying a measured invoice.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BillingUnit {
     ThousandCharacters,
     Megapixel,
 }
 
 /// Published rounding behavior for a rate, where the supplier states one.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoundingRule {
     NonePublished,
     RoundUpToWholeMegapixels,
 }
 
 /// One dated vendor source used for an evidence statement.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EvidenceReference {
     observed_on: &'static str,
     url: &'static str,
@@ -82,7 +82,7 @@ impl EvidenceReference {
 }
 
 /// Published USD rate represented exactly in microdollars.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PublishedRate {
     amount_micros: u64,
     unit: BillingUnit,
@@ -109,7 +109,7 @@ impl PublishedRate {
 }
 
 /// Narrow observation of a published license or commercial-use statement.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LicenseEvidence {
     summary: &'static str,
     evidence: EvidenceReference,
@@ -126,7 +126,7 @@ impl LicenseEvidence {
 }
 
 /// Independent current qualification gate; documentation alone cannot pass it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Gate {
     AccountEntitlement,
     RegionAvailability,
@@ -136,7 +136,7 @@ pub enum Gate {
 }
 
 /// Explicit evidence state supplied for a qualification gate.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GateStatus {
     Pending,
     Failed,
@@ -146,14 +146,14 @@ pub enum GateStatus {
 }
 
 /// The first non-qualified gate that prevents route dispatch.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DispatchBlockError {
     gate: Gate,
     status: GateStatus,
 }
 
 /// Capability with no selected route in this bounded registry.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnsupportedCapabilityError {
     capability: Capability,
 }
@@ -195,7 +195,7 @@ impl fmt::Display for UnsupportedCapabilityError {
 impl std::error::Error for UnsupportedCapabilityError {}
 
 /// Evidence for a selected supplier candidate, not a transport request or grant.
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct CandidateRoute {
     id: CandidateRouteId,
     capability: Capability,

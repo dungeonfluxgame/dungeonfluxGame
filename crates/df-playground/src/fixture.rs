@@ -271,7 +271,7 @@ pub struct ImageRef {
 
 /// What a backdrop picture is, as the host that put it up knows it: the page reads this and never
 /// guesses it from the picture's name.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PlateKind {
     /// A picture of the room with its own scan, or with none: the cast stand where its layout says.
@@ -370,7 +370,7 @@ impl RollKind {
 }
 
 /// How the d20 of a test was rolled.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RollMode {
     #[default]
@@ -437,7 +437,7 @@ impl DieRole {
 
 /// Which natural face of the d20 earns a mark on the card. The server says so only for the test
 /// types the rules give a natural 1 or 20 an effect.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NaturalMark {
     One,
@@ -636,6 +636,10 @@ pub struct TvScene {
     /// The roll card: one resolved roll, staged over the screen (see `roll`).
     #[serde(default)]
     pub roll: Option<crate::roll::ShownRoll>,
+    /// The roll the table waits for a player to make: its call, who is waited for and the time
+    /// left, where the roll card goes (see `roll`).
+    #[serde(default)]
+    pub roll_wait: Option<crate::roll::RollWaiting>,
     /// The clue of the clue board a player shows the whole table, by its id: drawn full screen
     /// until a phone closes it or the scene moves on (a new plate).
     #[serde(default)]

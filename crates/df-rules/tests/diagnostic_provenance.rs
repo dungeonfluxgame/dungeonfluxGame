@@ -1,10 +1,11 @@
 // Structural provenance sentinels. The native HarborHandler test supplies real mechanics evidence.
+use std::cell::Cell;
+
 use df_content::catalog::{CatalogEntry, CatalogLimits, CatalogSnapshot};
 use df_rules::{
     DispatchError, DispatchRegistry, HandlerRegistration, InvocationError, RulesCommandHandler,
     RulesCommandInput,
 };
-use std::cell::Cell;
 include!("fixtures.rs");
 
 fn catalog<'a>(
@@ -173,7 +174,7 @@ fn indexed_unimplemented_source_and_unknown_selector_return_no_explanation() {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SentinelRejection {
     UnsupportedMechanic,
 }

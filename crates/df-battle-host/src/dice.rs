@@ -11,6 +11,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use serde_json::Value;
+
 use df_battle_dice::wire::DiceThrowView;
 use df_battle_dice::{DiceTumble, DieRoll, MAXIMUM_DICE, dice_for, throw_dice};
 use df_battle_script::FeedEvent;
@@ -19,9 +21,9 @@ use df_battlefield::dice_roll::{
     ChipTone, HealthChange, NaturalRoll, RollChip, RollKind, RollMode, RollNeed, RollOutcome,
     RollView, RolledDie,
 };
-use serde_json::Value;
 
 use crate::feed::title_words;
+use crate::limits::HOLD_PAGE_LAG_MS;
 
 /// The newest feed events searched for rolls.
 const ROLL_WINDOW_EVENTS: usize = 48;
@@ -136,15 +138,118 @@ impl DiceThrows {
     }
 }
 
-/// What [`DiceHold::poll`] found.
+/// What [`DiceHold::poll`] (or another [`HoldClock`]'s poll) found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DicePoll {
-    /// No dice moment is playing; the paced ticks go on.
+    /// Nothing held is playing; the paced ticks go on.
     Free,
-    /// The dice moments of the last tick's rolls are still playing.
+    /// What the last ticks held for is still playing.
     Held,
     /// The hold ended with this poll.
     Resumed,
+}
+
+/// When a hold on the paced ticks ends: the dice moments' ([`DiceHold`]) and the modelled
+/// figures' walks and actions (`crate::models::MoveHold`).
+///
+/// The host starts a hold when a tick plays; the page shows what it holds for a little later
+/// (its next state read, and what it plays before). A pause in that gap stops the page before it
+/// has spent any of the hold, so a pause gives the hold back the time it has run, up to
+/// [`HOLD_PAGE_LAG_MS`]: after the resume the page always has the whole of what it had left.
+#[derive(Debug, Default)]
+pub struct HoldClock {
+    until: Option<Instant>,
+    /// When the battle was paused, while it is: the hold neither runs out nor ends until then.
+    frozen_at: Option<Instant>,
+    /// When the running hold began, until a pause has given back the time since.
+    began: Option<Instant>,
+}
+
+impl HoldClock {
+    /// Holds `ms` more from the end of the hold still running at `now`, or from `now`.
+    pub fn extend(&mut self, ms: u32, now: Instant) {
+        let from = self.running_until(now);
+        self.until = Some(from + Duration::from_millis(u64::from(ms)));
+    }
+
+    /// Holds at least until `until`, set at `now`.
+    pub fn hold_until(&mut self, until: Instant, now: Instant) {
+        let held = self.running_until(now);
+        self.until = Some(held.max(until));
+    }
+
+    /// The end of the hold running at `now`, or `now` when none runs: a hold begins then.
+    fn running_until(&mut self, now: Instant) -> Instant {
+        match self.until.filter(|until| *until > now) {
+            Some(until) => until,
+            None => {
+                self.began = Some(now);
+                now
+            }
+        }
+    }
+
+    /// When the hold ends, while one is set.
+    pub fn until(&self) -> Option<Instant> {
+        self.until
+    }
+
+    /// Stops the hold's clock at `now`, the battle paused: until [`Self::thaw`] it holds what is
+    /// left of it and never ends, as the page's play clock stands still.
+    ///
+    /// The time the hold has run, up to [`HOLD_PAGE_LAG_MS`], is given back once: the page may
+    /// not have shown it yet.
+    pub fn freeze(&mut self, now: Instant) {
+        if self.frozen_at.is_some() {
+            return;
+        }
+        self.frozen_at = Some(now);
+        let began = self.began.take();
+        if let (Some(until), Some(began)) = (self.until.filter(|until| *until > now), began) {
+            let lag = Duration::from_millis(HOLD_PAGE_LAG_MS);
+            self.until = Some(until + now.saturating_duration_since(began).min(lag));
+        }
+    }
+
+    /// Starts the hold's clock again at `now`, its end moved on by as long as it stood frozen, so
+    /// it keeps the time it had left; returns how long that was.
+    pub fn thaw(&mut self, now: Instant) -> Duration {
+        let Some(frozen_at) = self.frozen_at.take() else {
+            return Duration::ZERO;
+        };
+        let by = now.saturating_duration_since(frozen_at);
+        self.until = self.until.map(|until| until + by);
+        by
+    }
+
+    /// A clock with no hold, frozen as this one is (a hold cleared while the battle is paused).
+    pub fn emptied(&self) -> Self {
+        Self {
+            until: None,
+            frozen_at: self.frozen_at,
+            began: None,
+        }
+    }
+
+    /// Whether the hold still runs at `now`; the poll that finds it over says so once. A frozen
+    /// hold still runs.
+    pub fn poll(&mut self, now: Instant) -> DicePoll {
+        if self.frozen_at.is_some() {
+            return if self.until.is_some() {
+                DicePoll::Held
+            } else {
+                DicePoll::Free
+            };
+        }
+        match self.until {
+            None => DicePoll::Free,
+            Some(until) if until > now => DicePoll::Held,
+            Some(_) => {
+                self.until = None;
+                DicePoll::Resumed
+            }
+        }
+    }
 }
 
 /// The paced ticks' wait for the TV's dice moments: the page plays a tick's rolls one after
@@ -153,7 +258,7 @@ pub enum DicePoll {
 /// not counted: the opening already holds them (`crate::intro`).
 #[derive(Debug, Default)]
 pub struct DiceHold {
-    until: Option<Instant>,
+    clock: HoldClock,
     /// The newest roll already counted.
     seen_seq: u64,
 }
@@ -178,26 +283,96 @@ impl DiceHold {
         if ms == 0 {
             return None;
         }
-        let from = self.until.filter(|until| *until > now).unwrap_or(now);
-        self.until = Some(from + Duration::from_millis(u64::from(ms)));
+        self.clock.extend(ms, now);
         Some((count, ms))
     }
 
     /// Whether the dice moments still play at `now`; the poll that finds them over says so once.
     pub fn poll(&mut self, now: Instant) -> DicePoll {
-        match self.until {
-            None => DicePoll::Free,
-            Some(until) if until > now => DicePoll::Held,
-            Some(_) => {
-                self.until = None;
-                DicePoll::Resumed
-            }
-        }
+        self.clock.poll(now)
+    }
+
+    /// When the dice moments counted end, while they play.
+    pub fn until(&self) -> Option<Instant> {
+        self.clock.until()
+    }
+
+    /// Stops the hold while the battle is paused (`HoldClock::freeze`).
+    pub fn freeze(&mut self, now: Instant) {
+        self.clock.freeze(now);
+    }
+
+    /// Starts the hold again at `now` (`HoldClock::thaw`).
+    pub fn thaw(&mut self, now: Instant) -> Duration {
+        self.clock.thaw(now)
     }
 
     /// Forgets the hold and the rolls counted (the battle began again or was moved).
     pub fn clear(&mut self) {
-        *self = Self::default();
+        self.clear_to(0);
+    }
+
+    /// Forgets the hold and counts every event up to `seq` as seen: the battle was moved (a
+    /// replay seek) to a point whose feed ends at `seq`, and only what plays from there holds.
+    pub fn clear_to(&mut self, seq: u64) {
+        *self = Self {
+            clock: self.clock.emptied(),
+            seen_seq: seq,
+        };
+    }
+}
+
+/// The paced ticks' wait for the DM's caption on the page: the page shows a line only once the
+/// dice moments queued before it have landed (`df_battlefield` app), so its clip and caption may
+/// end as late as the dice hold's end plus the line's time left; the ticks wait that long.
+#[derive(Debug, Default)]
+pub struct CaptionHold {
+    clock: HoldClock,
+    /// The newest line counted.
+    heard: u64,
+}
+
+impl CaptionHold {
+    /// Holds for line `number`, `left_ms` more of its caption, from the end of the dice hold
+    /// `dice_until` or from `now`; once a line. Returns whether it counted the line.
+    pub fn note(
+        &mut self,
+        number: u64,
+        left_ms: u64,
+        dice_until: Option<Instant>,
+        now: Instant,
+    ) -> bool {
+        if number == self.heard {
+            return false;
+        }
+        self.heard = number;
+        let from = dice_until.filter(|until| *until > now).unwrap_or(now);
+        self.clock
+            .hold_until(from + Duration::from_millis(left_ms), now);
+        true
+    }
+
+    /// Whether the caption may still show at `now`; the poll that finds it over says so once.
+    pub fn poll(&mut self, now: Instant) -> DicePoll {
+        self.clock.poll(now)
+    }
+
+    /// Stops the hold while the battle is paused (`HoldClock::freeze`).
+    pub fn freeze(&mut self, now: Instant) {
+        self.clock.freeze(now);
+    }
+
+    /// Starts the hold again at `now` (`HoldClock::thaw`).
+    pub fn thaw(&mut self, now: Instant) -> Duration {
+        self.clock.thaw(now)
+    }
+
+    /// Forgets the hold and the lines counted (the battle began again or was moved).
+    pub fn clear(&mut self) {
+        *self = Self {
+            clock: self.clock.emptied(),
+            heard: 0,
+        };
     }
 }
 
@@ -304,18 +479,24 @@ impl Reader<'_> {
     }
 
     /// The reasons listed in `key` (rules ids such as `unseen_target`), as words.
+    /// The roll's `key` reasons in words, each once: a status with two marks on the target (two
+    /// Guiding Bolts) is one reason.
     fn reasons(&self, key: &str) -> Vec<String> {
-        self.payload
+        let mut reasons: Vec<String> = Vec::new();
+        for reason in self
+            .payload
             .get(key)
             .and_then(Value::as_array)
-            .map(|reasons| {
-                reasons
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(title_words)
-                    .collect()
-            })
-            .unwrap_or_default()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(title_words)
+        {
+            if !reasons.contains(&reason) {
+                reasons.push(reason);
+            }
+        }
+        reasons
     }
 
     fn mode(&self, key: &str) -> RollMode {
@@ -476,15 +657,17 @@ fn attack(seq: u64, reader: &Reader<'_>) -> RollView {
     }
     chips.extend(reader.d20_extras());
     chips.extend(reader.mode_chips());
-    match reader.text("cover").as_deref() {
-        Some("half") => chips.push(note(format!("Half cover: +2 AC for {target}"))),
-        Some("three_quarters") => {
-            chips.push(note(format!("Three-quarters cover: +5 AC for {target}")));
-        }
-        _ => {}
+    // The rules give what cover and Shield added to the AC (`cover_bonus`, `shield_bonus`).
+    if let Some(cover) = reader.number("cover_bonus").filter(|bonus| *bonus != 0) {
+        let kind = title_words(&reader.text("cover").unwrap_or_default().replace('_', "-"));
+        chips.push(note(format!("{kind} cover: +{cover} AC for {target}")));
     }
-    if reader.flag("shield") {
-        chips.push(note(format!("{target} casts Shield: +5 AC")));
+    if let Some(shield) = reader.number("shield_bonus").filter(|bonus| *bonus != 0) {
+        chips.push(note(if reader.flag("shield") {
+            format!("{target} casts Shield: +{shield} AC")
+        } else {
+            format!("{target}'s Shield: +{shield} AC")
+        }));
     }
     let hit = reader.flag("hit");
     RollView {
@@ -562,7 +745,11 @@ fn damage(
     if dice.is_empty() {
         return None;
     }
-    if reader.flag("critical") {
+    // The rules mark each part whose dice a Critical Hit doubled (`doubled`).
+    if parts
+        .iter()
+        .any(|part| part.get("doubled").and_then(Value::as_bool) == Some(true))
+    {
         chips.insert(0, note("Critical hit: damage dice doubled".to_owned()));
     }
     let target_id = reader.text("target");
@@ -710,8 +897,9 @@ fn death_save(seq: u64, reader: &Reader<'_>) -> RollView {
         reader.number("successes").unwrap_or(0),
         reader.number("failures").unwrap_or(0),
     )));
-    if reader.text("result").as_deref() == Some("critical_failure") {
-        chips.push(note("A 1 counts as two failures".to_owned()));
+    // The rules give how many failures the roll added (`failures_added`, a 1 counts as two).
+    if let Some(added) = reader.number("failures_added").filter(|added| *added > 1) {
+        chips.push(note(format!("A 1 counts as {added} failures")));
     }
     let outcome = match reader.text("result").as_deref() {
         Some("revived") => RollOutcome::Revived,
@@ -720,12 +908,12 @@ fn death_save(seq: u64, reader: &Reader<'_>) -> RollView {
         Some("success") => RollOutcome::Success,
         _ => RollOutcome::Failure,
     };
-    let difficulty = reader.number("dc").unwrap_or(10);
+    let difficulty = reader.number("dc");
     RollView {
         roller: reader.text("who"),
         detail: Some("at 0 Hit Points".to_owned()),
-        need: Some(RollNeed {
-            number: difficulty,
+        need: difficulty.map(|number| RollNeed {
+            number,
             reaching: "to succeed".to_owned(),
             from: "a death save".to_owned(),
         }),
@@ -735,7 +923,7 @@ fn death_save(seq: u64, reader: &Reader<'_>) -> RollView {
         total: kept,
         natural: reader.natural(),
         outcome: Some(outcome),
-        margin: Some(kept - difficulty),
+        margin: difficulty.map(|difficulty| kept - difficulty),
         ..roll(
             seq,
             RollKind::DeathSave,
@@ -747,7 +935,8 @@ fn death_save(seq: u64, reader: &Reader<'_>) -> RollView {
 fn initiative(seq: u64, reader: &Reader<'_>) -> RollView {
     RollView {
         dice: initiative_dice(reader),
-        detail: Some("d20 + initiative bonus: highest acts first".to_owned()),
+        // The rules' words for how initiative is read (`detail`, `rules/words.lua`).
+        detail: reader.text("detail"),
         ..roll(seq, RollKind::Initiative, "Roll for initiative".to_owned())
     }
 }

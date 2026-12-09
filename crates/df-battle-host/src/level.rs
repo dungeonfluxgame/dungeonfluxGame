@@ -6,7 +6,7 @@ use countersplat_assets::{lod::LodMeta, sog};
 use df_battlefield::wire::LevelFormat;
 
 /// A level's size, from its manifest.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LevelFacts {
     /// Splats of the finest level of detail.
     pub splats: u64,
@@ -16,7 +16,7 @@ pub struct LevelFacts {
 }
 
 /// Why a level manifest was refused.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LevelError {
     /// The manifest does not parse as its format.
     InvalidManifest,

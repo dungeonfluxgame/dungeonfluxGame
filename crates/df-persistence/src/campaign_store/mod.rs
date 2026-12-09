@@ -50,7 +50,7 @@ pub use conn::{Connect, ConnectFuture, Pool};
 pub use glue::PgClosureParticipant;
 
 /// What the startup check requires of the role's `transaction_timeout` (5.1).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimeoutPolicy {
     /// Hosted composition: positive and at most the feed's bound, or refuse to start.
     Enforced,
@@ -58,7 +58,7 @@ pub enum TimeoutPolicy {
     NotChecked,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenRefusal {
     /// The role's default is `0` (disabled) or could not be read.
     TimeoutNotSet,

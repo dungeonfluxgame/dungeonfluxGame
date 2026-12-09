@@ -15,12 +15,13 @@ use std::{
     },
 };
 
-use df_campaign::errors::{StoreError, StoreResult};
 use tokio::{
     sync::{Mutex, OwnedMutexGuard},
     task::JoinHandle,
 };
 use tokio_postgres::{Client, Row, Transaction, types::ToSql};
+
+use df_campaign::errors::{StoreError, StoreResult};
 
 pub(super) type Params<'a> = &'a [&'a (dyn ToSql + Sync)];
 
@@ -40,9 +41,8 @@ const FEED_INVARIANT: &str = "DF004";
 /// Settings applied to every pooled connection when it opens: statement and lock timeouts and an
 /// idle-in-transaction bound. The transaction bound itself is the role default, checked at open.
 fn session_settings(statement_ms: u32, lock_ms: u32) -> String {
-    format!(
-        "SET statement_timeout = '{statement_ms}ms'; SET lock_timeout = '{lock_ms}ms'; \n         SET idle_in_transaction_session_timeout = '10s'"
-    )
+    format!("SET statement_timeout = '{statement_ms}ms'; SET lock_timeout = '{lock_ms}ms'; \n\
+                                 SET idle_in_transaction_session_timeout = '10s'")
 }
 
 /// The future a connector returns: the client and the task that drives its connection.

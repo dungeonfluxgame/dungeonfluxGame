@@ -1,8 +1,9 @@
 //! Handlers for the lobby (8.4). The session id travels with its campaign in the path, as for the
 //! display routes: a session carries no foreign key, so the service checks the pair.
 
-use df_campaign_wire as wire;
 use http::StatusCode;
+
+use df_campaign_wire as wire;
 
 use super::{
     guard::Guard,

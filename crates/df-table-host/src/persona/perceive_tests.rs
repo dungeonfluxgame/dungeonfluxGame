@@ -5,9 +5,10 @@
 
 use std::sync::Arc;
 
+use serde_json::{Value, json};
+
 use df_content::persona::Persona;
 use df_scene_layout::region_id;
-use serde_json::{Value, json};
 
 use super::fixtures::{CHARACTER, ScriptedHost, scripted_host_cast};
 use super::perceive::cli::{PerceiveCommand, format_perceived, parse_perceive, parse_thoughts};

@@ -13,10 +13,9 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
+use super::{CheckpointError, CommitId, CorruptCause, RestoreError, Segments};
 use crate::engine::limits::{MAXIMUM_PINS, MAXIMUM_SEGMENT_NAME_BYTES, MAXIMUM_SEGMENTS};
 use crate::engine::report::CheckpointDocument;
-
-use super::{CheckpointError, CommitId, CorruptCause, RestoreError, Segments};
 
 /// The version of every file the store writes.
 pub const FORMAT: u32 = 1;
@@ -24,7 +23,7 @@ pub const FORMAT: u32 = 1;
 pub const ENGINE_SEGMENT: &str = "engine";
 
 /// The SHA-256 of some bytes: the name of the file that holds them.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Digest([u8; 32]);
 
 impl Digest {

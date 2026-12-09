@@ -2,10 +2,11 @@
 //! (`planning/staff-access.md` sections 6 and 10).
 
 use axum::http::StatusCode;
+use serde_json::json;
+
 use df_customer::Clock;
 use df_customer::operator_contract::StaffRoles;
 use df_customer::totp::{TOTP_STEP_SECONDS, TotpSecret};
-use serde_json::json;
 
 use super::fixtures::Harness;
 

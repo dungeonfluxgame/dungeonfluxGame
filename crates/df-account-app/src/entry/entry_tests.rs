@@ -4,7 +4,7 @@ use crate::{
     state::Model,
 };
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 enum Call {
     ReplaceState(String),
     InstallPanicHook,
@@ -196,7 +196,8 @@ fn lang_on_the_address_chooses_the_language_and_is_kept_for_the_session() {
     assert_eq!(host.language, Lang::Es);
     assert_eq!(host.remembered, Some(Lang::Es));
 
-    // Later in the session the address has no `lang`: the kept one is used and nothing is rewritten.
+    // Later in the session the address has no `lang`: the kept one is used and nothing is
+    // rewritten.
     let mut later = Recorder::at("/app/sign-in", "", "");
     later.stored = Some(Lang::De);
     boot(&mut later);

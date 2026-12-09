@@ -17,7 +17,7 @@ use crate::{BudgetMutation, CheckedRequest, RequestError, RequestOwnerState};
 /// Explicit native adapter classification, never inferred from vendor strings.
 /// Capacity/unavailability may be candidates under supplied bounded policy;
 /// timeout/deadline/cancellation/unknown are not evidence that a send was free.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderFailureClass {
     InvalidRequest,
     Denied,
@@ -31,7 +31,7 @@ pub enum ProviderFailureClass {
 
 /// Native-validated output completion, independent of billing certainty.
 /// Complete does not establish rights to deliver private output to an audience.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderResultClass {
     Complete,
     Failed(ProviderFailureClass),
@@ -42,7 +42,7 @@ pub enum ProviderResultClass {
 /// VerifiedUnused requires conclusive unused liability; invoice absence cannot
 /// produce it. VerifiedLiability includes billed failed/regenerated waste and
 /// overruns; the native ledger must record actual liability, not truncate a quote.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderBillingClass {
     VerifiedUnused,
     VerifiedLiability,
@@ -52,7 +52,7 @@ pub enum ProviderBillingClass {
 /// Caller binds the attempt's classified result and billing facts to the admitted
 /// operation. Native ownership also validates provider/attempt identity and the
 /// settlement receipt; matching an OperationId here does not prove those facts.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProviderAttemptObservation {
     pub operation: OperationId,
     pub result: ProviderResultClass,
@@ -62,7 +62,7 @@ pub struct ProviderAttemptObservation {
 /// Explicit finite policy for this operation, without default count or backoff.
 /// Remaining attempts count every actually started retry/fallback branch, not
 /// merely successful output. Native ownership decrements the bound atomically.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProviderRetryPolicy {
     pub attempts_remaining: u32,
     pub retry: bool,
@@ -70,7 +70,7 @@ pub struct ProviderRetryPolicy {
 }
 
 /// Guidance about existing exposure, not a counter mutation or settlement receipt.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderLiabilityDisposition {
     KnownUnused,
     KnownLiability,
@@ -80,7 +80,7 @@ pub enum ProviderLiabilityDisposition {
 /// No variant is a send permit. Each candidate needs a fresh native admission,
 /// current source/rights/grant/quote and branch reservation before egress. An
 /// identified fallback stays in the admitted mode; this never switches modes.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderNextAction {
     Complete,
     Stop,
@@ -90,7 +90,7 @@ pub enum ProviderNextAction {
 
 /// Foreign observations never describe the requested operation or create a plan.
 /// Refusal leaves the caller's prior reservations and uncertain exposure intact.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderOutcomeError {
     OperationMismatch,
 }
@@ -99,7 +99,7 @@ pub enum ProviderOutcomeError {
 /// errors block new work without erasing completed output or releasing exposure.
 /// Cancellation/deadline cleanup belongs to the native stream/attempt owner; an
 /// outstanding same-operation reconciliation survives loss of the caller wait.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProviderOutcomeDecision {
     pub operation: OperationId,
     pub result: ProviderResultClass,

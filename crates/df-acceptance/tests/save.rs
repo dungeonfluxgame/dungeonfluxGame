@@ -218,30 +218,40 @@ fn save_03_an_older_save_branch_keeps_the_financial_journal_and_paid_generations
 
 blocked_scenario! {
     fn save_04_a_large_six_player_campaign_keeps_checkpoint_compaction_and_recovery_within_bounds,
-    blocked_on: "blocked on O1 API: checkpoint compaction that keeps semantic and billing links, with measured size and recovery-time bounds",
+    blocked_on: "blocked on O1 API: checkpoint compaction that keeps semantic and billing links, \
+        with measured size and recovery-time bounds",
     setup: [
-        "synthetic six-player campaign with 5,000 accepted decisions, 600 assets and 300 paid operations on PostgreSQL",
-        "bounds read from configuration: maximum checkpoint bytes, maximum events replayed on recovery, maximum recovery seconds",
+        "synthetic six-player campaign with 5,000 accepted decisions, 600 assets and 300 paid \
+        operations on PostgreSQL",
+        "bounds read from configuration: maximum checkpoint bytes, maximum events replayed on \
+        recovery, maximum recovery seconds",
     ],
     steps: [
         "play to 5,000 decisions with compaction at the configured interval, then kill and recover",
-        "assert: each checkpoint stays under the byte bound, recovery replays no more than the event bound and finishes inside the time bound",
-        "assert: compaction preserved the links from decisions to billing records, and an old save still validates against the compacted history",
+        "assert: each checkpoint stays under the byte bound, recovery replays no more than the \
+        event bound and finishes inside the time bound",
+        "assert: compaction preserved the links from decisions to billing records, and an old \
+        save still validates against the compacted history",
     ],
     outcome: "Checkpoint compaction and recovery stay within bounds",
 }
 
 blocked_scenario! {
     fn save_05_a_save_from_an_old_schema_or_content_version_migrates_or_refuses_read_only,
-    blocked_on: "blocked on O1 API: versioned checkpoint reader with migration evidence and a read-only refusal outcome",
+    blocked_on: "blocked on O1 API: versioned checkpoint reader with migration evidence and a \
+        read-only refusal outcome",
     setup: [
-        "fixture saves: one at the previous schema version, one at the previous content version, one from an unknown future version, one corrupted",
+        "fixture saves: one at the previous schema version, one at the previous content version, \
+        one from an unknown future version, one corrupted",
     ],
     steps: [
         "open each save through the production resume path",
-        "assert: the previous schema save migrates with recorded evidence and the old bytes remain intact until the new one is verified",
-        "assert: the unsupported and corrupted saves open read-only with a typed explanation and can still be exported; the original is never modified",
-        "assert: no migration runs on promotion without evidence, and a failed migration leaves the save resumable by the previous build",
+        "assert: the previous schema save migrates with recorded evidence and the old bytes \
+        remain intact until the new one is verified",
+        "assert: the unsupported and corrupted saves open read-only with a typed explanation and \
+        can still be exported; the original is never modified",
+        "assert: no migration runs on promotion without evidence, and a failed migration leaves \
+        the save resumable by the previous build",
     ],
     outcome: "Tested migration or safe read-only refusal",
 }

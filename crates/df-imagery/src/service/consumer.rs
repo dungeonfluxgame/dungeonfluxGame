@@ -1,8 +1,12 @@
 //! Object-safe erasure of the same consumer boundary, for one injected native service.
 
-use super::*;
 use std::future::Future;
 use std::pin::Pin;
+
+use super::{
+    CancelOutcome, ImageAuthorizer, ImageDemandView, ImageJournal, ImageObservations, ImageService,
+    ImageServiceError, OperationHandle, RequestOutcome, ServiceClock, ServiceIds, WatchObservation,
+};
 
 /// Owned asynchronous service work; no provider execution callback is exposed.
 pub type ImageServiceFuture<'a, T> =

@@ -12,6 +12,12 @@
 //! `SweepReport` and the catalog reads they need.
 //! TODO(O2-09): `CatalogConfig` is filled from `content/storage.json` once that loader exists.
 
+use std::sync::{Arc, Mutex};
+
+use sha2::{Digest, Sha256};
+
+use df_types::{AccountId, CampaignId};
+
 use crate::asset_lifecycle::{AssetState, FinalizeOutcome, RejectReason};
 use crate::audience::Audience;
 use crate::catalog_config::CatalogConfig;
@@ -37,15 +43,11 @@ use crate::object_store::{
 use crate::upload_ticket::{
     UploadPurpose, UploadTicket, UploadTicketClaim, UploadTicketRejection, validate_upload_ticket,
 };
-use crate::{AssetManifest, QuotaScope};
-use crate::{ImageRejection, MAX_UPLOAD_BYTES, validate_image};
-use df_types::{AccountId, CampaignId};
-use sha2::{Digest, Sha256};
-use std::sync::{Arc, Mutex};
+use crate::{AssetManifest, ImageRejection, MAX_UPLOAD_BYTES, QuotaScope, validate_image};
 
 /// A catalog or store call failed before the operation could finish; nothing was half-applied that
 /// the next pass cannot repair.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServiceFailure {
     Catalog(CatalogError),
     Store(ObjectStoreError),
@@ -70,7 +72,7 @@ impl From<ObjectStoreError> for ServiceFailure {
 
 /// One generated picture the hub wants admitted (the admission transaction of F calls the same
 /// catalog function; this is the form for admissions that carry no money).
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct GenerationRequest {
     /// The attempt F minted at admission (D22).
     pub attempt: AttemptId,
@@ -85,14 +87,14 @@ pub struct GenerationRequest {
     pub retention: RetentionClass,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GenerationAdmission {
     Admitted { asset: AssetId },
     NotAdmitted(NotAdmitted),
 }
 
 /// Why the staging endpoint took nothing.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StagingRefusal {
     UnknownAsset,
     /// The attempt is not the asset's current attempt (FILE-02).
@@ -106,7 +108,7 @@ pub enum StagingRefusal {
     ImageValidation(ImageRejection),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StagingOutcome {
     Staged {
         bytes: u64,
@@ -128,7 +130,7 @@ pub enum StagingOutcome {
 }
 
 /// What one pass over a staged row achieved.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Advance {
     Ready,
     /// The attempt ended without a deliverable asset; the outbox row was written.
@@ -284,9 +286,9 @@ where
         }
     }
 
-    /// The staging endpoint's write (D18, D23): accepts output only while the attempt is current and
-    /// the row still `Uploading`, reads at most one byte past the kind's maximum, stores the object
-    /// under a fresh write id, and records it with a compare-and-set.
+    /// The staging endpoint's write (D18, D23): accepts output only while the attempt is current
+    /// and the row still `Uploading`, reads at most one byte past the kind's maximum, stores the
+    /// object under a fresh write id, and records it with a compare-and-set.
     pub async fn stage_output(
         &self,
         asset: AssetId,

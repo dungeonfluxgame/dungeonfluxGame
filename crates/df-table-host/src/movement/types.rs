@@ -4,10 +4,11 @@
 //! Characters are named by persona id (the grammar of a SAM layout label), as everywhere else in
 //! the host. Everything here crosses a route or a record, so it is serializable.
 
+use serde::{Deserialize, Serialize};
+
 use df_content::world_bible::Thing;
 
 use crate::world::InventoryItem;
-use serde::{Deserialize, Serialize};
 
 /// The closed list of ways a party moves, as Jev's label list names them. `key` is the word a
 /// content file, a record and the command line use.
@@ -69,7 +70,7 @@ pub struct MoveIntent {
 
 /// How the caller says the speaker meant a line, apart from what the line says. `Move` is for a
 /// line the speaker said toward going somewhere (`move act`); every other line is `Unknown`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Declared {
     #[default]
@@ -201,7 +202,7 @@ impl Direction {
 
 /// How the movers go on a move (the intent judge's reading of the line, a closed set): walking,
 /// running, which covers more ground a step, or sneaking.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Pace {
     #[default]

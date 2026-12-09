@@ -52,7 +52,7 @@ pub(crate) use self::desk::{
 };
 pub use self::rules::{HeroRules, hero_profile};
 pub use self::view::sheet_view;
-pub(crate) use self::vitals::{KitOutcome, give_kit_again};
+pub(crate) use self::vitals::{KitOutcome, give_kit_again, restore_vitals};
 pub use self::vitals::{apply_vitals, hero_gear, hero_vitals};
 
 #[cfg(all(test, feature = "dev-surfaces"))]

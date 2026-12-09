@@ -23,7 +23,7 @@ pub const DEVICE_HEADER: &str = "x-df-device";
 pub const MAXIMUM_REASON_CHARS: usize = 500;
 
 /// Why a request was refused, closed so the app can say what happened and what to do.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
     /// No valid session; sign in again.
@@ -50,7 +50,7 @@ pub enum ErrorCode {
 }
 
 /// A refused field value.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Refusal {
     EmailEmpty,
@@ -150,7 +150,7 @@ pub enum Refusal {
     ReverseSuperseded,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApiError {
     pub code: ErrorCode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -187,7 +187,7 @@ impl ApiError {
 }
 
 /// Who is signed in, and the CSRF token for this session or anonymous visit.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionView {
     #[serde(default)]
     pub google_enabled: bool,
@@ -197,7 +197,7 @@ pub struct SessionView {
     pub dev_sign_in: Option<Vec<DevSignIn>>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DevSignIn {
     pub label: String,
@@ -205,7 +205,7 @@ pub struct DevSignIn {
     pub password: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountView {
     /// The account's stable id (hex): it never changes when the email does, so the page keys
     /// what it keeps on this device for an account (a table action not yet confirmed) by it.
@@ -220,7 +220,7 @@ pub struct AccountView {
     pub operator: Option<OperatorView>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OperatorView {
     pub capabilities: Vec<OperatorCapability>,
     /// Whether this sign-in passed the operator second factor (plan 9.13).
@@ -228,7 +228,7 @@ pub struct OperatorView {
 }
 
 /// What an operator may do in the console. Payer, host or owner never imply any of these.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OperatorCapability {
     /// Read accounts, ledgers, disputes, reconciliation, providers and the audit log.
@@ -267,12 +267,12 @@ pub enum OperatorCapability {
 }
 
 /// A fresh idempotency key for one form, issued by the server.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OperationView {
     pub operation: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SignUpRequest {
     pub email: String,
@@ -283,21 +283,21 @@ pub struct SignUpRequest {
     pub operation: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SignInRequest {
     pub email: String,
     pub password: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TokenRequest {
     pub token: String,
 }
 
 /// Verification replaces the sign-up password: the mailbox owner chooses the password.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VerifyEmailRequest {
     pub token: String,
@@ -305,7 +305,7 @@ pub struct VerifyEmailRequest {
     pub confirmation: String,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VerifyOutcome {
     Verified,
@@ -314,13 +314,13 @@ pub enum VerifyOutcome {
     InvalidLink,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ForgotPasswordRequest {
     pub email: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResetPasswordRequest {
     pub token: String,
@@ -328,7 +328,7 @@ pub struct ResetPasswordRequest {
     pub confirmation: String,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ResetOutcome {
     Reset,
@@ -336,19 +336,19 @@ pub enum ResetOutcome {
 }
 
 /// An accepted request whose result arrives by email (the same reply for every address).
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Accepted {
     pub accepted: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OverviewView {
     pub balance: BalanceView,
     pub trial: TrialView,
 }
 
 /// The five amounts of plan 9.7, in micro-dollars.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BalanceView {
     pub purchased_available_micro_dollars: u64,
     pub promotional_available_micro_dollars: u64,
@@ -358,7 +358,7 @@ pub struct BalanceView {
 }
 
 /// The free-play credit granted when the email address is verified (decision 3 and D3).
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "state")]
 pub enum TrialView {
     AwaitingVerification {
@@ -382,7 +382,7 @@ pub enum TrialView {
     NotEligible,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreditOffers {
     /// B's processor port is in test mode: nobody is charged a real amount (plan 17, PAY).
     pub is_test_mode: bool,
@@ -396,13 +396,13 @@ pub struct CreditOffers {
 }
 
 /// One way to pay: the processor's name as the server knows it, and what the customer reads.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaymentMethod {
     pub id: String,
     pub label: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateCheckoutRequest {
     pub amount_cents: u32,
@@ -414,13 +414,13 @@ pub struct CreateCheckoutRequest {
 }
 
 /// Where the browser goes to pay. The return URL never credits anything (PAY-01).
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckoutCreated {
     pub checkout_id: String,
     pub redirect_url: String,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckoutStatus {
     /// Paid or not, the processor has not told us yet.
@@ -435,7 +435,7 @@ pub enum CheckoutStatus {
     Expired,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckoutView {
     pub checkout_id: String,
     pub amount_cents: u32,
@@ -446,7 +446,7 @@ pub struct CheckoutView {
     pub taken_back_cents: u32,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PacePreset {
     Story,
@@ -456,13 +456,13 @@ pub enum PacePreset {
 }
 
 /// A preset's table ceiling per active table-hour; `None` for Custom (the host sets it).
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PresetOffer {
     pub preset: PacePreset,
     pub ceiling_cents_per_hour: Option<u32>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FundingView {
     pub presets: Vec<PresetOffer>,
     /// True until the owner approves pricing: prices are shown as "proposed pilot pricing".
@@ -472,7 +472,7 @@ pub struct FundingView {
     pub campaigns: Vec<CampaignFunding>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CampaignFunding {
     pub campaign_id: String,
     pub name: String,
@@ -485,7 +485,7 @@ pub struct CampaignFunding {
 }
 
 /// What the table has, in what the table pays (plan 9.9; F section 18.9, customer-safe by type).
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionFunding {
     pub session_id: String,
     pub pot_available_micro_dollars: u64,
@@ -502,7 +502,7 @@ pub struct SessionFunding {
     pub contributions_visible: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FundsState {
     Funded,
@@ -510,8 +510,9 @@ pub enum FundsState {
     FundingRequired,
 }
 
-/// Adds credit from the caller's own balance to a session's pot, with the consent the plan asks for.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+/// Adds credit from the caller's own balance to a session's pot, with the consent the plan asks
+/// for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AllocateRequest {
     pub session_id: String,
@@ -520,7 +521,7 @@ pub struct AllocateRequest {
     pub operation: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SetPaceRequest {
     pub campaign_id: String,
@@ -529,7 +530,7 @@ pub struct SetPaceRequest {
     pub operation: String,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StatementFilter {
     #[default]
@@ -538,7 +539,7 @@ pub enum StatementFilter {
     Spend,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct StatementTotals {
     pub topped_up_micro_dollars: u64,
     pub promotional_granted_micro_dollars: u64,
@@ -550,7 +551,7 @@ pub struct StatementTotals {
 /// filter asks for the union of a list of these: the exact UTC instants of the local days the
 /// person chose, which can be more than one stretch when a clock change repeats a midnight. Open
 /// ends are 0 and `u64::MAX`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstantRange {
     /// The first instant included.
     pub from_ms: u64,
@@ -558,7 +559,7 @@ pub struct InstantRange {
     pub to_ms: u64,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MonthlySummary {
     /// `YYYY-MM` in UTC.
     pub month: String,
@@ -568,13 +569,13 @@ pub struct MonthlySummary {
     pub refunded_micro_dollars: u64,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CampaignSpend {
     pub campaign_name: String,
     pub spent_micro_dollars: u64,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatementsView {
     pub lines: Vec<StatementLine>,
     pub next_cursor: Option<String>,
@@ -587,7 +588,7 @@ pub struct StatementsView {
 }
 
 /// One customer-safe statement line (plan 7.2): what, when, where, how much, its status.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatementLine {
     pub line_id: String,
     pub at_ms: u64,
@@ -599,7 +600,7 @@ pub struct StatementLine {
     pub status: LineStatus,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StatementCategory {
     TableTime,
@@ -614,7 +615,7 @@ pub enum StatementCategory {
     Refund,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "unit")]
 pub enum Quantity {
     None,
@@ -623,7 +624,7 @@ pub enum Quantity {
     Images { count: u32 },
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Direction {
     /// Adds to the balance (purchase, credit, refund reversal).
@@ -632,7 +633,7 @@ pub enum Direction {
     Charge,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LineStatus {
     Settled,
@@ -642,21 +643,21 @@ pub enum LineStatus {
     Refunded,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SignInMethod {
     Password,
     Google,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClosureState {
     Open,
     Closing,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct EmailPreferences {
     pub product_news: bool,
     pub session_reminders: bool,
@@ -674,7 +675,7 @@ impl EmailPreferences {
     };
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExportStatus {
     NotRequested,
@@ -682,7 +683,7 @@ pub enum ExportStatus {
     Ready,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SettingsView {
     pub email: String,
     pub display_name: Option<String>,
@@ -716,7 +717,7 @@ fn default_export_status() -> ExportStatus {
     ExportStatus::NotRequested
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceSession {
     #[serde(default)]
     pub session_id: String,
@@ -726,7 +727,7 @@ pub struct DeviceSession {
     pub is_current: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeviceKind {
     Phone,
@@ -736,7 +737,7 @@ pub enum DeviceKind {
 }
 
 /// What must be settled before the account can close (J14; S1 8.7).
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum ClosureBlocker {
     HostsActiveCampaign { campaign_name: String },
@@ -745,21 +746,21 @@ pub enum ClosureBlocker {
     OpenDispute,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProfileRequest {
     pub display_name: String,
     pub operation: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CloseAccountRequest {
     pub password: String,
     pub operation: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChangeEmailRequest {
     pub new_email: String,
@@ -767,7 +768,7 @@ pub struct ChangeEmailRequest {
     pub operation: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChangePasswordRequest {
     pub current_password: String,
@@ -775,7 +776,7 @@ pub struct ChangePasswordRequest {
     pub confirmation: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EmailPreferencesRequest {
     pub product_news: bool,
@@ -783,7 +784,7 @@ pub struct EmailPreferencesRequest {
     pub operation: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExportRequest {
     pub password: String,
@@ -793,19 +794,19 @@ pub struct ExportRequest {
 /// The prepared copy of the account's data, answered to `POST /app/api/settings/export/download`
 /// after the password (or a fresh Google confirmation) is checked again. The browser saves
 /// `document` as `filename`.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportDocumentView {
     pub filename: String,
     pub document: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportView {
     pub status: ExportStatus,
     pub requested_at_ms: Option<u64>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RevokeSessionRequest {
     /// One sign-in session id, as listed in `SettingsView::sessions`.
@@ -813,7 +814,7 @@ pub struct RevokeSessionRequest {
 }
 
 /// Plain numbers for the dashboard, computed server-side from the account's own records.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct AccountStats {
     pub played_seconds_total: u64,
     pub played_seconds_this_month: u64,
@@ -833,7 +834,7 @@ pub struct AccountStats {
     pub average_spend_per_table_hour_micro_dollars: u64,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlaySessionRow {
     pub session_id: String,
     pub campaign_id: String,
@@ -845,13 +846,13 @@ pub struct PlaySessionRow {
     pub spent_micro_dollars: u64,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlaySessionsView {
     pub sessions: Vec<PlaySessionRow>,
     pub next_cursor: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AssetKind {
     Portrait,
@@ -860,7 +861,7 @@ pub enum AssetKind {
     Video,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AssetHoldState {
     Ready,
@@ -868,7 +869,7 @@ pub enum AssetHoldState {
     Retained,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssetRow {
     pub asset_id: String,
     pub kind: AssetKind,
@@ -886,24 +887,24 @@ pub struct AssetRow {
     pub hold_state: AssetHoldState,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssetsView {
     pub assets: Vec<AssetRow>,
     pub next_cursor: Option<String>,
     pub total: u64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClosedView {
     pub delete_after_ms: u64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RevokedView {
     pub revoked: u64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminSummary {
     pub accounts: u64,
     pub verified_accounts: u64,
@@ -914,7 +915,7 @@ pub struct AdminSummary {
     pub review_pending: u64,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminAccountRow {
     pub account_id: String,
     pub email_masked: String,
@@ -935,7 +936,7 @@ pub struct AdminAccountRow {
     pub billing_unavailable: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Standing {
     Active,
@@ -945,7 +946,7 @@ pub enum Standing {
     Suspended,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminAccountDetail {
     pub account: AdminAccountRow,
     pub ledger: Vec<LedgerEntry>,
@@ -1003,7 +1004,7 @@ pub struct AdminAccountDetail {
 
 /// `POST admin/suspension-records/lookup`: the address of an access request, in the body so it
 /// never reaches a URL, a proxy log or browser history.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SuspensionRecordLookup {
     pub email: String,
@@ -1011,7 +1012,7 @@ pub struct SuspensionRecordLookup {
 
 /// What `POST admin/suspension-records/lookup` finds kept about an address after a suspended
 /// account was deleted (`planning/admin-controls.md` section 7); dates only.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SuspensionRecordView {
     pub found: bool,
     pub suspended_at_ms: Option<u64>,
@@ -1020,7 +1021,7 @@ pub struct SuspensionRecordView {
 
 /// `POST admin/suspension-records/erase`: erases an address's suspension record (a successful
 /// objection or erasure request).
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AdminRecordEraseRequest {
     pub email: String,
@@ -1030,7 +1031,7 @@ pub struct AdminRecordEraseRequest {
 
 /// `POST admin/accounts/{id}/reset-profile`: the parts to reset (at least one), with a reason and
 /// a fresh code (`planning/admin-controls.md` section 5).
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AdminProfileResetRequest {
     pub operation: String,
@@ -1043,7 +1044,7 @@ pub struct AdminProfileResetRequest {
 
 /// `POST admin/accounts/{id}/delete-child`: the admin-only immediate deletion of a child's
 /// account (`planning/admin-controls.md` section 5); `confirm_child` is the second confirmation.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AdminChildDeletionRequest {
     pub operation: String,
@@ -1053,7 +1054,7 @@ pub struct AdminChildDeletionRequest {
 }
 
 /// How staff confirmed that a deletion or restore request came from the account holder.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HolderCheck {
     /// The request came from, or was confirmed by a reply from, the account's email of record.
@@ -1062,7 +1063,7 @@ pub enum HolderCheck {
 
 /// `POST admin/accounts/{id}/delete` and `.../restore`: done at the account holder's verified
 /// request; the request date (`YYYY-MM-DD`) and the check are recorded with the reason.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AdminHolderRequest {
     pub operation: String,
@@ -1073,7 +1074,7 @@ pub struct AdminHolderRequest {
 }
 
 /// An account's open suspension, for the console banner.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SuspensionView {
     /// The suspending operation's id (unsuspend names it).
     pub operation: String,
@@ -1086,7 +1087,7 @@ pub struct SuspensionView {
 
 /// `POST admin/accounts/{id}/suspend` and `.../sign-out-everywhere`: a staff action with its
 /// reason and a fresh 6-digit code (`planning/admin-controls.md` section 3).
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AdminActionRequest {
     pub operation: String,
@@ -1098,7 +1099,7 @@ pub struct AdminActionRequest {
 }
 
 /// `POST admin/accounts/{id}/unsuspend`: ends the named suspension.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AdminUnsuspendRequest {
     pub operation: String,
@@ -1109,7 +1110,7 @@ pub struct AdminUnsuspendRequest {
 }
 
 /// Which link staff send again.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ResendLink {
     Verification,
@@ -1117,7 +1118,7 @@ pub enum ResendLink {
 }
 
 /// `POST admin/accounts/{id}/resend-link`: no code (`planning/admin-controls.md` section 3).
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AdminResendRequest {
     pub operation: String,
@@ -1126,7 +1127,7 @@ pub struct AdminResendRequest {
 }
 
 /// Tabs of the operator account page (client-side selection only).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AdminTab {
     #[default]
@@ -1140,7 +1141,7 @@ pub enum AdminTab {
     Audit,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AdminRevokeSessionRequest {
     pub session_id: String,
@@ -1150,7 +1151,7 @@ pub struct AdminRevokeSessionRequest {
     pub code: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AdminAssetHoldRequest {
     pub held: bool,
@@ -1161,7 +1162,7 @@ pub struct AdminAssetHoldRequest {
 }
 
 /// A journal line with the full breakdown, for operators only.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LedgerEntry {
     pub entry_id: String,
     pub at_ms: u64,
@@ -1176,7 +1177,7 @@ pub struct LedgerEntry {
     pub status: LineStatus,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LedgerKind {
     Purchase,
@@ -1187,7 +1188,7 @@ pub enum LedgerKind {
     DisputeHold,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RefundableLot {
     pub lot_id: String,
     pub purchased_at_ms: u64,
@@ -1195,7 +1196,7 @@ pub struct RefundableLot {
     pub card_suffix: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RefundRequest {
     pub account_id: String,
@@ -1205,7 +1206,7 @@ pub struct RefundRequest {
     pub operation: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GoodwillCreditRequest {
     pub account_id: String,
@@ -1216,13 +1217,13 @@ pub struct GoodwillCreditRequest {
 }
 
 /// An operator action that is either done or waiting on the processor; always audited.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminActionView {
     pub audit_id: String,
     pub outcome: ActionOutcome,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionOutcome {
     Done,
@@ -1235,7 +1236,7 @@ pub enum ActionOutcome {
     DeletionFinishing,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DisputeRow {
     pub dispute_id: String,
     pub account_id: String,
@@ -1245,7 +1246,7 @@ pub struct DisputeRow {
     pub evidence_due_at_ms: u64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DisputeStatus {
     NeedsResponse,
@@ -1257,7 +1258,7 @@ pub enum DisputeStatus {
 /// One account review row for the operator's list (`GET /app/api/admin/account-reviews`): an
 /// external refund larger than the available credit, or a dispute correction the ledger could not
 /// account for (#1974). Amounts are micro-dollars.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountReviewView {
     pub processor: String,
     /// `<payment>:<refund id>`, `legacy:<payment>`, or a loss's dispute reference.
@@ -1281,27 +1282,27 @@ pub const REVIEW_RELEASE_UNAVAILABLE: &str =
     "release requires an operator with database authority — not available yet";
 
 /// Why an account review row was raised.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AccountReviewReason {
     ExternalRefundOverAvailable,
     DisputeCorrectionUnbooked,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReasonRequest {
     pub reason: String,
     pub operation: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReconciliationView {
     pub last_run_at_ms: Option<u64>,
     pub differences: Vec<ReconciliationDifference>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReconciliationDifference {
     pub kind: ReconciliationKind,
     pub reference: String,
@@ -1309,7 +1310,7 @@ pub struct ReconciliationDifference {
     pub found_at_ms: u64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReconciliationKind {
     ProcessorCapture,
@@ -1319,7 +1320,7 @@ pub enum ReconciliationKind {
     AgedReservation,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderRow {
     pub provider_id: String,
     pub name: String,
@@ -1328,7 +1329,7 @@ pub struct ProviderRow {
     pub open_exposure_micro_dollars: u64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderHealth {
     Healthy,
@@ -1336,7 +1337,7 @@ pub enum ProviderHealth {
     Paused,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewItem {
     pub item_id: String,
     pub kind: ReviewKind,
@@ -1347,13 +1348,13 @@ pub struct ReviewItem {
     pub flag: ReviewFlag,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewKind {
     UploadedPortrait,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewFlag {
     PossibleRealPerson,
@@ -1361,14 +1362,14 @@ pub enum ReviewFlag {
     ScreenUnavailable,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewDecision {
     Approve,
     Reject,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewDecisionRequest {
     pub decision: ReviewDecision,
@@ -1376,7 +1377,7 @@ pub struct ReviewDecisionRequest {
     pub operation: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditRow {
     pub audit_id: String,
     pub at_ms: u64,
@@ -1393,7 +1394,7 @@ pub struct AuditRow {
     pub reverses: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AuditAction {
     Refund,
@@ -1430,7 +1431,7 @@ pub enum AuditAction {
 }
 
 /// `POST staff/enrolment`: the set-up link's token (from the address fragment).
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StaffEnrolmentRequest {
     pub token: String,
@@ -1438,7 +1439,7 @@ pub struct StaffEnrolmentRequest {
 
 /// The pending authenticator secret, shown on the set-up page until it is confirmed. `Debug`
 /// prints nothing of it.
-#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StaffEnrolmentView {
     /// Base32, for typing into an authenticator app.
     pub secret: String,
@@ -1455,7 +1456,7 @@ impl std::fmt::Debug for StaffEnrolmentView {
 }
 
 /// `POST staff/enrolment/confirm`: the token and the first code.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StaffConfirmRequest {
     pub token: String,
@@ -1463,14 +1464,14 @@ pub struct StaffConfirmRequest {
 }
 
 /// `POST staff/second-step`: this sign-in's code.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StaffCodeRequest {
     pub code: String,
 }
 
 /// Where a staff member's authenticator stands.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StaffTwoStep {
     NotSetUp,
@@ -1482,7 +1483,7 @@ pub enum StaffTwoStep {
 }
 
 /// One row of the Staff page: never a full email.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StaffMemberView {
     pub email: String,
     /// The roles file's name for these capabilities; `None`: a custom set.
@@ -1494,15 +1495,15 @@ pub struct StaffMemberView {
 }
 
 /// `GET staff`: staff with a grant in the last 90 days.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StaffView {
     pub members: Vec<StaffMemberView>,
 }
 
-// ---- Live tables (admin controls phase D, `planning/live-tables.md`) -----------------------
+// Live tables (admin controls phase D, `planning/live-tables.md`).
 
 /// Health of a live table row, ordered worst first (`planning/live-tables.md` section 2.4).
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TableHealth {
     LoopDown,
@@ -1551,7 +1552,7 @@ impl TableHealth {
 }
 
 /// Slot occupancy of one table-host machine.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TableMachineFleet {
     pub machine: String,
     pub slots_used: u32,
@@ -1559,7 +1560,7 @@ pub struct TableMachineFleet {
 }
 
 /// Fleet header computed over all rows (`planning/live-tables.md` section 2.1).
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TableFleet {
     pub placer_holder: Option<String>,
     pub lease_until_ms: Option<u64>,
@@ -1572,7 +1573,7 @@ pub struct TableFleet {
 
 /// One row of the Live tables list (`planning/live-tables.md` section 2.2).
 /// Never carries game content, secrets, ports, fences, or player names.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TableRow {
     pub session_id: String,
     pub campaign_id: String,
@@ -1595,7 +1596,7 @@ pub struct TableRow {
 }
 
 /// `GET /app/api/admin/tables`: fleet header plus bounded, sorted table rows.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TableListView {
     pub now_ms: u64,
     pub fleet: TableFleet,
@@ -1604,7 +1605,7 @@ pub struct TableListView {
 }
 
 /// One placement history row for a session (`planning/live-tables.md` section 2.3).
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TablePlacementRow {
     pub placement_id: String,
     pub generation: u32,
@@ -1619,7 +1620,7 @@ pub struct TablePlacementRow {
 }
 
 /// One funding command row for a session (no amounts).
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TableFundingCommandRow {
     pub seq: u64,
     pub operation: String,
@@ -1629,7 +1630,7 @@ pub struct TableFundingCommandRow {
 }
 
 /// Staff actions on a live table (`planning/live-tables.md` section 3).
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TableAction {
     Restart,
@@ -1648,7 +1649,7 @@ impl TableAction {
 }
 
 /// `GET /app/api/admin/tables/{session_id}`: full diagnostic state for one session.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TableDetailView {
     pub now_ms: u64,
     pub row: TableRow,
@@ -1667,7 +1668,7 @@ pub struct TableDetailView {
 }
 
 /// `POST /app/api/admin/tables/{session_id}/{restart|stop|close}`.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TableActionRequest {
     pub reason: String,

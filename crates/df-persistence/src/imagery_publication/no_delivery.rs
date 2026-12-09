@@ -1,13 +1,15 @@
 //! Atomic output-only terminal seal; supplier evidence and finance stay independent.
 
-use super::rows::database_error;
+use tokio_postgres::Transaction;
+
 use df_assets::{AssetId, AssetState, AttemptId, RejectGuard, RejectReason, RejectResult};
 use df_imagery::execution::{TerminalAllocation, TerminalCommand, TerminalValidation};
 use df_imagery::publication::{
     NoDeliveryReceipt, NoDeliveryRequest, NoDeliveryStage, PublicationError,
 };
 use df_imagery::{ImageJobId, ImageOwner, owner_scope_bytes};
-use tokio_postgres::Transaction;
+
+use super::rows::database_error;
 
 pub(super) mod candidates;
 mod evidence;
@@ -92,7 +94,23 @@ async fn commit_in(
     binding: &[u8],
 ) -> Result<NoDeliveryReceipt, PublicationError> {
     let scope = command.actor.scope();
-    if tx.query_one("SELECT EXISTS(SELECT 1 FROM imagery.image_job_result WHERE owner_scope=$1 AND job_id=$2)", &[&owner_scope_bytes(&scope.owner),&scope.job.as_bytes().as_slice()]).await.map_err(database_error)?.get::<_,bool>(0) {return Err(PublicationError::BindingConflict)}
+    if tx
+        .query_one(
+            concat!(
+                "SELECT EXISTS(SELECT 1 FROM imagery.image_job_result WHERE owner_scope=$1 AND ",
+                "job_id=$2)",
+            ),
+            &[
+                &owner_scope_bytes(&scope.owner),
+                &scope.job.as_bytes().as_slice(),
+            ],
+        )
+        .await
+        .map_err(database_error)?
+        .get::<_, bool>(0)
+    {
+        return Err(PublicationError::BindingConflict);
+    }
     if let TerminalAllocation::Existing { asset, attempt, .. } = validation.allocation {
         let reason = match retained.reason {
             df_imagery::runtime::NoDeliveryReason::SourceDenied => RejectReason::SourceDenied,
@@ -156,7 +174,20 @@ pub(super) async fn candidate_use_in(
     let Some(receipt) = read_no_delivery_in(tx, owner, job).await? else {
         return Ok(None);
     };
-    if tx.query_one("SELECT EXISTS(SELECT 1 FROM imagery.image_job_result WHERE owner_scope=$1 AND job_id=$2)", &[&owner_scope_bytes(owner),&job.as_bytes().as_slice()]).await.map_err(database_error)?.get::<_,bool>(0) {return Err(PublicationError::BindingConflict)}
+    if tx
+        .query_one(
+            concat!(
+                "SELECT EXISTS(SELECT 1 FROM imagery.image_job_result WHERE owner_scope=$1 AND ",
+                "job_id=$2)",
+            ),
+            &[&owner_scope_bytes(owner), &job.as_bytes().as_slice()],
+        )
+        .await
+        .map_err(database_error)?
+        .get::<_, bool>(0)
+    {
+        return Err(PublicationError::BindingConflict);
+    }
     let Some(candidate) =
         crate::imagery_execution::read_candidate_reference_in(tx, owner, job, stage, dispatch)
             .await
@@ -192,16 +223,34 @@ pub(super) async fn no_output_use_in(
     stage: &df_imagery::execution::ExecutionStageId,
     dispatch: &df_imagery::execution::DispatchId,
 ) -> Result<Option<u32>, PublicationError> {
-    let row=tx.query_opt("SELECT d.usage_revision FROM imagery.image_no_delivery s \
-        JOIN imagery.image_dispatch_attempt d ON d.job_id=s.job_id AND d.stage_id=s.actor_stage_id AND d.dispatch_id=s.actor_dispatch_id \
-        JOIN imagery.image_stage_cursor c ON c.job_id=d.job_id AND c.stage_id=d.stage_id AND c.current_dispatch=d.dispatch_id \
-        JOIN imagery.image_dispatch_usage u ON u.owner_scope=s.owner_scope AND u.job_id=s.job_id AND u.stage_id=d.stage_id AND u.dispatch_id=d.dispatch_id AND u.revision=s.actor_usage_revision \
-        WHERE s.owner_scope=$1 AND s.job_id=$2 AND s.actor_stage_id=$3 AND s.actor_dispatch_id=$4 \
-        AND s.reason='supplier_no_output' AND s.actor_kind='dispatch' AND s.tail_kind='dispatch' \
-        AND s.tail_stage_id=s.actor_stage_id AND s.tail_dispatch_id=s.actor_dispatch_id \
-        AND d.dispatch_state='failed' AND d.usage_revision=s.actor_usage_revision \
-        AND u.evidence<>'unknown' AND NOT u.usable AND u.raw_output_sha256 IS NOT DISTINCT FROM s.no_output_raw_sha256",
-        &[&owner_scope_bytes(owner),&job.as_bytes().as_slice(),&stage.as_bytes().as_slice(),&dispatch.as_bytes().as_slice()]).await.map_err(database_error)?;
+    let row = tx
+        .query_opt(
+            concat!(
+                "SELECT d.usage_revision FROM imagery.image_no_delivery s ",
+                "JOIN imagery.image_dispatch_attempt d ON d.job_id=s.job_id ",
+                "AND d.stage_id=s.actor_stage_id AND d.dispatch_id=s.actor_dispatch_id ",
+                "JOIN imagery.image_stage_cursor c ON c.job_id=d.job_id ",
+                "AND c.stage_id=d.stage_id AND c.current_dispatch=d.dispatch_id ",
+                "JOIN imagery.image_dispatch_usage u ON u.owner_scope=s.owner_scope ",
+                "AND u.job_id=s.job_id AND u.stage_id=d.stage_id ",
+                "AND u.dispatch_id=d.dispatch_id AND u.revision=s.actor_usage_revision ",
+                "WHERE s.owner_scope=$1 AND s.job_id=$2 AND s.actor_stage_id=$3 ",
+                "AND s.actor_dispatch_id=$4 AND s.reason='supplier_no_output' ",
+                "AND s.actor_kind='dispatch' AND s.tail_kind='dispatch' ",
+                "AND s.tail_stage_id=s.actor_stage_id AND s.tail_dispatch_id=s.actor_dispatch_id ",
+                "AND d.dispatch_state='failed' AND d.usage_revision=s.actor_usage_revision ",
+                "AND u.evidence<>'unknown' AND NOT u.usable ",
+                "AND u.raw_output_sha256 IS NOT DISTINCT FROM s.no_output_raw_sha256",
+            ),
+            &[
+                &owner_scope_bytes(owner),
+                &job.as_bytes().as_slice(),
+                &stage.as_bytes().as_slice(),
+                &dispatch.as_bytes().as_slice(),
+            ],
+        )
+        .await
+        .map_err(database_error)?;
     row.map(|row| u32::try_from(row.get::<_, i32>(0)).map_err(|_| PublicationError::InvalidRecord))
         .transpose()
 }
@@ -213,7 +262,39 @@ pub(super) async fn legacy_output_use_in(
     stage: &df_imagery::execution::ExecutionStageId,
     dispatch: &df_imagery::execution::DispatchId,
 ) -> Result<Option<u32>, PublicationError> {
-    let row=tx.query_opt("SELECT d.usage_revision FROM imagery.image_no_delivery n JOIN imagery.image_dispatch_attempt d ON d.job_id=n.job_id AND d.stage_id=n.actor_stage_id AND d.dispatch_id=n.actor_dispatch_id JOIN imagery.image_execution_stage s ON s.job_id=d.job_id AND s.stage_id=d.stage_id JOIN imagery.image_stage_cursor c ON c.job_id=d.job_id AND c.stage_id=d.stage_id AND c.current_dispatch=d.dispatch_id JOIN imagery.image_dispatch_checkpoint p ON p.dispatch_id=d.dispatch_id AND p.usage_revision=d.usage_revision AND p.book_call_id=d.book_call_id WHERE n.owner_scope=$1 AND n.job_id=$2 AND d.stage_id=$3 AND d.dispatch_id=$4 AND n.reason='source_denied' AND n.actor_kind='dispatch' AND n.tail_kind='dispatch' AND n.tail_stage_id=n.actor_stage_id AND n.tail_dispatch_id=n.actor_dispatch_id AND n.candidate_dispatch_id IS NULL AND n.legacy_output_write_id IS NOT NULL AND d.dispatch_state='succeeded' AND d.usage_revision=n.actor_usage_revision AND s.owner_scope=n.owner_scope AND s.stage_kind IN ('generation','edit','correction','extraction') AND p.object_version=n.legacy_output_version AND p.sha256=n.legacy_output_sha256 AND p.recipe_digest=n.legacy_output_recipe_digest AND NOT EXISTS(SELECT 1 FROM imagery.image_candidate_checkpoint x WHERE x.dispatch_id=d.dispatch_id) AND NOT EXISTS(SELECT 1 FROM imagery.image_final_selection x WHERE x.job_id=d.job_id) AND NOT EXISTS(SELECT 1 FROM imagery.image_job_result x WHERE x.job_id=d.job_id)", &[&owner_scope_bytes(owner),&job.as_bytes().as_slice(),&stage.as_bytes().as_slice(),&dispatch.as_bytes().as_slice()]).await.map_err(database_error)?;
+    let row = tx
+        .query_opt(
+            concat!(
+                "SELECT d.usage_revision FROM imagery.image_no_delivery n JOIN ",
+                "imagery.image_dispatch_attempt d ON d.job_id=n.job_id AND ",
+                "d.stage_id=n.actor_stage_id AND d.dispatch_id=n.actor_dispatch_id JOIN ",
+                "imagery.image_execution_stage s ON s.job_id=d.job_id AND s.stage_id=d.stage_id ",
+                "JOIN imagery.image_stage_cursor c ON c.job_id=d.job_id AND ",
+                "c.stage_id=d.stage_id AND c.current_dispatch=d.dispatch_id JOIN ",
+                "imagery.image_dispatch_checkpoint p ON p.dispatch_id=d.dispatch_id AND ",
+                "p.usage_revision=d.usage_revision AND p.book_call_id=d.book_call_id WHERE ",
+                "n.owner_scope=$1 AND n.job_id=$2 AND d.stage_id=$3 AND d.dispatch_id=$4 AND ",
+                "n.reason='source_denied' AND n.actor_kind='dispatch' AND n.tail_kind='dispatch' ",
+                "AND n.tail_stage_id=n.actor_stage_id AND n.tail_dispatch_id=n.actor_dispatch_id ",
+                "AND n.candidate_dispatch_id IS NULL AND n.legacy_output_write_id IS NOT NULL ",
+                "AND d.dispatch_state='succeeded' AND d.usage_revision=n.actor_usage_revision ",
+                "AND s.owner_scope=n.owner_scope AND s.stage_kind IN ",
+                "('generation','edit','correction','extraction') AND ",
+                "p.object_version=n.legacy_output_version AND p.sha256=n.legacy_output_sha256 ",
+                "AND p.recipe_digest=n.legacy_output_recipe_digest AND NOT EXISTS(SELECT 1 FROM ",
+                "imagery.image_candidate_checkpoint x WHERE x.dispatch_id=d.dispatch_id) AND NOT ",
+                "EXISTS(SELECT 1 FROM imagery.image_final_selection x WHERE x.job_id=d.job_id) ",
+                "AND NOT EXISTS(SELECT 1 FROM imagery.image_job_result x WHERE x.job_id=d.job_id)",
+            ),
+            &[
+                &owner_scope_bytes(owner),
+                &job.as_bytes().as_slice(),
+                &stage.as_bytes().as_slice(),
+                &dispatch.as_bytes().as_slice(),
+            ],
+        )
+        .await
+        .map_err(database_error)?;
     row.map(|row| u32::try_from(row.get::<_, i32>(0)).map_err(|_| PublicationError::InvalidRecord))
         .transpose()
 }
@@ -223,7 +304,16 @@ async fn lock_allocation_in(
     owner: &ImageOwner,
     job: &ImageJobId,
 ) -> Result<TerminalAllocation, PublicationError> {
-    let row=tx.query_opt("SELECT stage_id,asset_id,publication_attempt FROM imagery.image_publication_allocation WHERE owner_scope=$1 AND job_id=$2", &[&owner_scope_bytes(owner),&job.as_bytes().as_slice()]).await.map_err(database_error)?;
+    let row = tx
+        .query_opt(
+            concat!(
+                "SELECT stage_id,asset_id,publication_attempt FROM ",
+                "imagery.image_publication_allocation WHERE owner_scope=$1 AND job_id=$2",
+            ),
+            &[&owner_scope_bytes(owner), &job.as_bytes().as_slice()],
+        )
+        .await
+        .map_err(database_error)?;
     let Some(row) = row else {
         return Ok(TerminalAllocation::NoAllocation);
     };
@@ -267,12 +357,26 @@ async fn check_allocation_in(
     allocation: TerminalAllocation,
 ) -> Result<(), PublicationError> {
     let query = match allocation {
-        TerminalAllocation::NoAllocation => {
-            "SELECT NOT EXISTS(SELECT 1 FROM media.asset a WHERE a.asset_id=j.planned_publication_asset OR a.attempt=j.planned_publication_attempt) FROM imagery.image_job j WHERE j.owner_scope=$1 AND j.job_id=$2"
-        }
-        TerminalAllocation::Existing { .. } => {
-            "SELECT EXISTS(SELECT 1 FROM imagery.image_publication_allocation p JOIN media.asset a ON a.asset_id=p.asset_id AND a.attempt=p.publication_attempt WHERE p.job_id=j.job_id AND p.owner_scope=j.owner_scope AND p.stage_id=j.planned_output_stage AND p.asset_id=j.planned_publication_asset AND p.publication_attempt=j.planned_publication_attempt AND p.original_recipe_key=j.resolved_recipe_key AND a.request_key=p.original_recipe_key AND p.original_recipe_revision=j.recipe_revision AND p.original_recipe_bytes=j.recipe_bytes AND p.original_config_revision=j.config_revision AND p.original_config_bytes=j.config_bytes) FROM imagery.image_job j WHERE j.owner_scope=$1 AND j.job_id=$2"
-        }
+        TerminalAllocation::NoAllocation => concat!(
+            "SELECT NOT EXISTS(SELECT 1 FROM media.asset a WHERE ",
+            "a.asset_id=j.planned_publication_asset OR ",
+            "a.attempt=j.planned_publication_attempt) FROM imagery.image_job j WHERE ",
+            "j.owner_scope=$1 AND j.job_id=$2",
+        ),
+        TerminalAllocation::Existing { .. } => concat!(
+            "SELECT EXISTS(SELECT 1 FROM imagery.image_publication_allocation p JOIN ",
+            "media.asset a ON a.asset_id=p.asset_id AND a.attempt=p.publication_attempt ",
+            "WHERE p.job_id=j.job_id AND p.owner_scope=j.owner_scope AND ",
+            "p.stage_id=j.planned_output_stage AND p.asset_id=j.planned_publication_asset ",
+            "AND p.publication_attempt=j.planned_publication_attempt AND ",
+            "p.original_recipe_key=j.resolved_recipe_key AND ",
+            "a.request_key=p.original_recipe_key AND ",
+            "p.original_recipe_revision=j.recipe_revision AND ",
+            "p.original_recipe_bytes=j.recipe_bytes AND ",
+            "p.original_config_revision=j.config_revision AND ",
+            "p.original_config_bytes=j.config_bytes) FROM imagery.image_job j WHERE ",
+            "j.owner_scope=$1 AND j.job_id=$2",
+        ),
     };
     if !tx
         .query_one(

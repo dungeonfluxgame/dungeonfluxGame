@@ -86,7 +86,7 @@ pub(in super::super) async fn update_pairing(tx: &Tx<'_>, row: &PairingRow) -> S
 }
 
 /// Which of a pairing's two address keys a count is by.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub(in super::super) enum AddressKey {
     Tight,
     Loose,

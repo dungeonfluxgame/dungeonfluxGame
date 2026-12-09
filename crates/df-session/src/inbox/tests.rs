@@ -1,4 +1,6 @@
-use super::*;
+use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::thread;
+
 use df_model::checkpoint::{
     Basis, CommandInput, EntityId, GameCommand, HostCommand, HostInput, JobCompletion, JobId,
     JobOutcome, LogicalTime, NativeFailure, PresentationObservation, PresentationReport, RecordId,
@@ -7,8 +9,8 @@ use df_model::checkpoint::{
 use df_types::{
     ClientBindingId, MemberId, OperationId, RecoveryEpoch, RunId, SessionId, SessionRevision,
 };
-use std::sync::mpsc::{self, Receiver, SyncSender};
-use std::thread;
+
+use super::*;
 
 fn basis() -> Basis {
     Basis {

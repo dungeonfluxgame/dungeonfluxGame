@@ -13,7 +13,7 @@ use df_account_app::wire::{
 };
 use df_commerce::finance_ids::{OperationKey, PayerId, SessionKey, hex};
 use df_finance::customer_reads as reads;
-use df_portal::app_api::ports::*;
+use df_portal::app_api::ports::{AllocationReplay, FundingTarget, PortError, PortResult};
 use df_types::{AccountId, CampaignId, OperationId, SessionId};
 
 use super::Finance;
@@ -160,8 +160,8 @@ fn summaries(
 }
 
 impl Finance {
-    /// Whether the effective published price version (the one quotes use now) is approved, that is, not a
-    /// proposed pilot. A new checkout is created only while this holds.
+    /// Whether the effective published price version (the one quotes use now) is approved, that
+    /// is, not a proposed pilot. A new checkout is created only while this holds.
     pub(crate) async fn new_purchases_allowed(&self) -> PortResult<bool> {
         self.ensure_connected().await?;
         let service = self.inner.service.lock().await;
@@ -428,7 +428,8 @@ impl Finance {
                     .map(|(_, pot)| *pot)
             });
             let (preset, ceiling) = match (pot, label.spend_preset.as_str()) {
-                // An open table is labelled by the pace it was opened at, which its funding recorded.
+                // An open table is labelled by the pace it was opened at, which its funding
+                // recorded.
                 (Some(pot), _) => (
                     match pot.pace {
                         reads::PinnedPace::Story => PacePreset::Story,

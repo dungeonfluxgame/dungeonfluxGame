@@ -19,6 +19,7 @@ use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
 use axum::response::Response;
 use axum::routing::{get, post};
+
 use df_content::persona::{Persona, PersonaEdit, PersonaId, check_emotion_ids};
 use df_playground::lobby::change::ScreenEdit;
 use df_playground::overlay::Edit;
@@ -32,23 +33,20 @@ use super::backfill::{
 use super::declare::{DeclareRequest, PERSONA_DECLARE, declared_line};
 use super::emotion_routes;
 use super::emotions::load_emotions;
-use super::generate::load_persona;
 use super::generate::{
-    ShownScene, Writing, generate_cast, generate_character, persona_route, voice_edit,
+    ShownScene, Writing, generate_cast, generate_character, load_persona, persona_route, voice_edit,
 };
 use super::line::{Occasion, say_line};
-use super::request::PersonaError;
 use super::request::{
     Answered, AskRequest, Audience, BackfillRecord, BackfillRequest, Backfilled, BackfillsQuery,
     CastRow, CoverageRequest, Covered, EditRequest, Edited, GenerateCastRequest, GenerateRequest,
-    Generation, GuideRequest, Guided, PersonaRemoved, PersonaStored, RemoveRequest, SaidLine,
-    SayExpect, SayRequest, ShowQuery, Spoken, VoiceRequest, summary_of,
+    Generation, GuideRequest, Guided, PersonaError, PersonaRemoved, PersonaStored, RemoveRequest,
+    SaidLine, SayExpect, SayRequest, ShowQuery, Spoken, VoiceRequest, summary_of,
 };
 use super::storage::{
-    PERSONA_WRITES, forget_given_guidance, list_personas, read_backfills, remove_persona,
-    write_persona,
+    PERSONA_WRITES, check_reserved, forget_given_guidance, list_personas, persona_directory,
+    persona_id, read_backfills, read_persona, remove_persona, write_persona,
 };
-use super::storage::{check_reserved, persona_directory, persona_id, read_persona};
 use crate::adapters::RecordedDice;
 use crate::blocking::{run_blocking, run_owned};
 use crate::dev_http::{parse_body, read_query, reply};
@@ -559,13 +557,20 @@ async fn narrate(State(routes): State<Arc<PersonaRoutes>>, bytes: Bytes) -> Resp
 }
 
 /// The checked scene, route and stored persona a question about `character` is asked of.
+/// Characters present with the party beyond the current picture (recruited companions or
+/// stand-in scene cast) are also allowed to speak off-picture.
 async fn asked_of(
     routes: &PersonaRoutes,
     character: &str,
     model: Option<&str>,
 ) -> Result<(ShownScene, Arc<TextRoute>, Persona), PersonaError> {
     let scene = ShownScene::read(&routes.app).await?;
-    scene.check(character)?;
+    if let Err(error) = scene.check(character) {
+        let beyond = super::story::present_beyond_picture(&routes.app).await;
+        if !beyond.iter().any(|id| id == character) {
+            return Err(error.into());
+        }
+    }
     let own = load_persona(&routes.app, character).await?;
     let route = persona_route(&routes.text, model)?;
     Ok((scene, route, own))

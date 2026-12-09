@@ -23,13 +23,10 @@ use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use df_table::identity::{OperationId, SeatId};
-use df_table::inspect::InspectAudience;
 use tokio::sync::{oneshot, watch};
 
-use crate::broker::report::LedgerReport;
-use crate::event_log::EventLog;
-use crate::observe::{EventLevel, HostEventSink};
+use df_table::identity::{OperationId, SeatId};
+use df_table::inspect::InspectAudience;
 
 use super::adapters::Adapters;
 use super::audit::EngineAudit;
@@ -39,11 +36,6 @@ use super::extras::Extras;
 use super::fence::{FenceClaim, FenceReport, FenceUpdate, HeldWork};
 use super::limits::{COMMAND_MAILBOX_CAPACITY, CONTROL_CHANNEL_CAPACITY, LOST_ANSWER_WAIT};
 use super::owner::{Command, LaneKind, Lanes, Owner, Reply, ViewUse, Wiring, WorldChange};
-#[cfg(test)]
-use crate::world::book::WorldBook;
-use crate::world::book::WorldCommitError;
-use crate::world::document::WorldDelta;
-
 use super::report::observe::{ConfigReport, HistoryReport, ReplayReport, TraceReport};
 use super::report::reach::{BrokerQueuesReport, DumpReport, InspectReport};
 use super::report::{
@@ -56,6 +48,13 @@ use super::request::{
     HistoryRequest, InputRequest, InspectName, QueueControl, ReplayRequest, TraceOperation,
 };
 use super::setup::{EngineConfig, EngineStartError};
+use crate::broker::report::LedgerReport;
+use crate::event_log::EventLog;
+use crate::observe::{EventLevel, HostEventSink};
+#[cfg(test)]
+use crate::world::book::WorldBook;
+use crate::world::book::WorldCommitError;
+use crate::world::document::WorldDelta;
 
 /// Why the owner ended without being asked to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

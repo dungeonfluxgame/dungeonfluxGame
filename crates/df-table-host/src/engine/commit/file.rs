@@ -25,11 +25,6 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use crate::engine::limits::{
-    MAXIMUM_CHECKPOINT_BYTES, MAXIMUM_HEAD_BYTES, MAXIMUM_LISTED_ENTRIES, MAXIMUM_MANIFEST_BYTES,
-    MAXIMUM_PIN_AGE_GENERATIONS, MAXIMUM_PINS, MAXIMUM_RETAINED_HEADS,
-};
-
 use super::format::{
     self, FORMAT, HeadFile, ManifestFile, ParentRef, PinEntry, PinsFile, decode_head,
     decode_manifest, decode_pins, encode,
@@ -38,6 +33,10 @@ use super::{
     Checkpoint, CheckpointError, CommitId, CommitOutcome, CommitStep, CommitStore, CorruptCause,
     Digest, FsError, Head, IoKind, OpenOutcome, Opened, Parent, PinCause, PinOutcome, RestoreError,
     Segments, StoreCause, StoreFs, SweepOutcome, SweepReport,
+};
+use crate::engine::limits::{
+    MAXIMUM_CHECKPOINT_BYTES, MAXIMUM_HEAD_BYTES, MAXIMUM_LISTED_ENTRIES, MAXIMUM_MANIFEST_BYTES,
+    MAXIMUM_PIN_AGE_GENERATIONS, MAXIMUM_PINS, MAXIMUM_RETAINED_HEADS,
 };
 
 /// What the store knows about the durable head.

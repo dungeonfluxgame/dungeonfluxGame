@@ -6,11 +6,12 @@
 //! `df_story` schema under a unique run id and removes its rows. When the cluster has no
 //! pgvector, the semantic checks are skipped with a message and the full-text ones still run.
 
+use tokio_postgres::{Config, NoTls};
+
 use crate::story_memory::{
     Audience, DossierRow, EMBEDDING_DIMENSIONS, Entities, EventKind, NewEvent, RecallRecord,
     Relevance, Scope, Status, StoryMemoryDb, Visibility,
 };
-use tokio_postgres::{Config, NoTls};
 
 fn scratch_config() -> Option<Config> {
     let port: u16 = std::env::var("DUNGEONFLUX_STORY_MEMORY_PG_PORT")
@@ -74,8 +75,8 @@ async fn raw(config: &Config) -> tokio_postgres::Client {
 fn story_memory_on_a_real_postgres() {
     let Some(config) = scratch_config() else {
         eprintln!(
-            "SKIPPED story_memory_on_a_real_postgres: set DUNGEONFLUX_STORY_MEMORY_PG_PORT to a scratch \
-             PostgreSQL (not the game's cluster) to run it"
+            "SKIPPED story_memory_on_a_real_postgres: set DUNGEONFLUX_STORY_MEMORY_PG_PORT to a \
+             scratch PostgreSQL (not the game's cluster) to run it"
         );
         return;
     };

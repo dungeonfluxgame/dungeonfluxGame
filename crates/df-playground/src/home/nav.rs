@@ -24,7 +24,7 @@ pub struct NavItem {
 }
 
 /// The navigation rail: Home, Campaigns, Characters and so on, each with its drawing.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NavRail {
     pub items: Vec<NavItem>,
@@ -91,7 +91,7 @@ pub struct ActionButton {
 }
 
 /// The row of actions under the title.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ActionBar {
     pub buttons: Vec<ActionButton>,

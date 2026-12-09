@@ -1,5 +1,20 @@
+use std::cell::{Cell, RefCell};
+
+use df_content::catalog::{CatalogEntry, CatalogLimits, CatalogSnapshot};
+use df_model::checkpoint::{
+    AcceptedDecision, ActualDraw, AudienceScope, Basis, CHECKPOINT_SCHEMA, Checkpoint,
+    CheckpointPins, FactId, FactValue, GameCommand, GameFact, GameInput, GameState, HostCommand,
+    HostInput, MembershipLink, OfferedResponse, PendingInput, PendingResolution,
+    ReferenceInventory,
+};
+use df_model::commands::CommandError;
+use df_types::{OperationId, RevisionLabel};
+
 use super::current_responses_tests::{command_limits, request, waiting};
-use super::fixtures::*;
+use super::fixtures::{
+    basis, checkpoint, content, entity, fact, label, limits, member, pending, pins,
+    resource_constraints, revision, rule, state,
+};
 use super::{
     ResponseError, ResponsePreparationError, current_pending_source, offered_current_commands,
     prepare_current_response,
@@ -10,13 +25,8 @@ use crate::preconditions::{
     CurrentRuleContext, PreconditionError, PreconditionLimits, PreconditionedCommandHandler,
     PreconditionedRejection, RuleDependency, RulePreconditions,
 };
-use df_content::catalog::{CatalogEntry, CatalogLimits, CatalogSnapshot};
-use df_model::checkpoint::*;
-use df_model::commands::CommandError;
-use df_types::{OperationId, RevisionLabel};
-use std::cell::{Cell, RefCell};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SyntheticRefusal {
     Refused,
     InvalidInput,

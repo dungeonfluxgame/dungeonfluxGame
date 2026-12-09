@@ -1,7 +1,8 @@
 use std::sync::Mutex;
 
-use df_campaign::table_link::descriptor::{ProviderCapability, ProviderGrant};
 use serde_json::json;
+
+use df_campaign::table_link::descriptor::{ProviderCapability, ProviderGrant};
 
 use crate::credentials::{HostCredentials, install, key};
 

@@ -219,7 +219,10 @@ impl Machine for Faulty {
             Fault::PanicsOnDamage if result.is_err() => panic!("a damaged record"),
             Fault::AlternatingResults => {
                 let is_applied_intent = matches!(input.input, MachineInput::Intent { .. })
-                    && matches!(&result, Ok(done) if done.outcome == StepOutcome::Settled(Outcome::Applied));
+                    && matches!(
+                        &result,
+                        Ok(done) if done.outcome == StepOutcome::Settled(Outcome::Applied)
+                    );
                 let second_call =
                     is_applied_intent && self.intent_calls.fetch_add(1, Ordering::Relaxed) % 2 == 1;
                 if second_call && let Ok(result) = &mut result {

@@ -1,8 +1,8 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-//! Money edges (planning/finance-ledger-research.md 4, 10, 12): a billed result whose retail rounds
-//! to zero still settles and frees its hold, and the hourly ceiling counts time on the service clock
-//! that stamped the charges.
+//! Money edges (planning/finance-ledger-research.md 4, 10, 12): a billed result whose retail
+//! rounds to zero still settles and frees its hold, and the hourly ceiling counts time on the
+//! service clock that stamped the charges.
 
 mod support;
 
@@ -16,6 +16,7 @@ use df_commerce::settlement::{SettleRefusal, UsageSource};
 use df_finance::fakes::{FakeClock, FakeFence, FakeMedia, FakeMembers, SeededIds};
 use df_finance::ports::{FenceVerdict, MediaVerdict};
 use df_finance::service::{FinanceConfig, FinanceError, FinanceService};
+
 use support::attack::{now_ms, service_client};
 use support::invariants;
 use support::world::{World, credit_command, operation, payer, purchase};

@@ -1,10 +1,11 @@
-use super::super::testing;
-use super::*;
-use crate::InspectionKind;
 use std::{
     io::{Read, Write},
     net::TcpListener,
 };
+
+use super::super::testing;
+use super::*;
+use crate::InspectionKind;
 
 #[test]
 fn exact_body_facts_use_frozen_model_tokens_and_only_selected_sheet() {
@@ -209,7 +210,13 @@ async fn prepared_exchange_sends_once_and_returns_raw_status_and_usage_before_in
                     }
                 }
             }
-            write!(stream,"HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",raw.len()).unwrap();
+            write!(
+                stream,
+                "HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\n\
+                        Content-Length: {}\r\nConnection: close\r\n\r\n",
+                raw.len()
+            )
+            .unwrap();
             stream.write_all(raw).unwrap();
             listener
         });

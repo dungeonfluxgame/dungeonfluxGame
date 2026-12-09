@@ -13,7 +13,7 @@ use crate::throttle::{Subject, ThrottleScope};
 use crate::{AccountStore, EmailSender};
 
 /// Which link staff send again.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StaffLink {
     /// The address verification link (unverified accounts only).
     Verification,
@@ -23,7 +23,7 @@ pub enum StaffLink {
 }
 
 /// What re-sending a link did.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StaffResend {
     Sent,
     /// Verification asked for an address that is already verified.
@@ -424,7 +424,7 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
 }
 
 /// What deleting an account now did.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StaffDeletion {
     /// The account's personal data is gone.
     Purged,

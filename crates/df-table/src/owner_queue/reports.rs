@@ -4,11 +4,10 @@
 //! It owns the plain data only (`OperationStatus`, `ServedInput`, `InProgressOperation`,
 //! `QueuePosition`). It never changes queue state.
 
+use super::Lane;
 use crate::envelope::{InputEnvelope, Sender};
 use crate::identity::{Correlation, OperationId, TurnSeq};
 use crate::outcome::OutcomeKind;
-
-use super::Lane;
 
 /// Where an operation stands. A duplicate submit is answered with this, and only to its own
 /// sender.

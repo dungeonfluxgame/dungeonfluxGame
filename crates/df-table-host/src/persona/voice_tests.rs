@@ -7,8 +7,9 @@
 
 use std::sync::Arc;
 
-use df_playground::controls::ControlsChange;
 use serde_json::{Value, json};
+
+use df_playground::controls::ControlsChange;
 
 use super::fixtures::{
     CHARACTER, ScriptedHost, coverage_answer, innkeeper, line_answer, scripted_host_speaking,

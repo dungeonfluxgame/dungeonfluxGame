@@ -4,6 +4,7 @@ mod fixture_model;
 use df_model::checkpoint::*;
 use df_model::transition::{TransitionError, TransitionResult};
 use df_types::OperationId;
+
 use fixture_model::*;
 
 fn pending_candidate(cause_operation: OperationId) -> Checkpoint {

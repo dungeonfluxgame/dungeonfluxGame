@@ -17,7 +17,7 @@ mod page;
 pub(crate) mod pages;
 #[cfg(feature = "studio")]
 mod report;
-mod seat;
+pub(crate) mod seat;
 mod sound;
 mod state;
 #[cfg(feature = "studio")]

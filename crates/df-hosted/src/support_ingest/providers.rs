@@ -1,11 +1,12 @@
 //! Bounded native HTTPS adapters. No redirects, retries, credential formatting or reply transport.
 use std::{sync::Arc, time::Duration};
 
+use serde_json::Value;
+
 use df_support::{
     gmail::{GmailCredentials, GmailMailSource, GmailTransport},
     ingest::MailSourceError,
 };
-use serde_json::Value;
 
 use super::{IngestConfig, State, SupportIngest};
 

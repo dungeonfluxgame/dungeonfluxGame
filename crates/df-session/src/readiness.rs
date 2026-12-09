@@ -9,7 +9,7 @@ use df_types::{MemberId, SessionRevision};
 
 /// Typed refusal when the authenticated member is not in the current snapshot
 /// or when the supplied roster/readiness facts are inconsistent.
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadyDecisionError {
     AuthenticatedMemberNotCurrent,
     InvalidSnapshot(ReadinessError),
@@ -19,7 +19,7 @@ pub enum ReadyDecisionError {
 ///
 /// `basis_revision` is the owner snapshot on which the server may decide
 /// whether to apply the command. It is not an assigned result revision.
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReadyDecision {
     authenticated_member: MemberId,
     basis_revision: SessionRevision,

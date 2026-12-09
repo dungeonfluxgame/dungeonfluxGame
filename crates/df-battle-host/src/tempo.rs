@@ -21,6 +21,8 @@ use std::sync::Arc;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use serde_json::Value;
+
 use df_battle_script::{BattleSnapshot, FeedEvent};
 use df_battlefield::wire::{
     CombatantView, MusicCueView, MusicView, Side, StingerView, music_address,
@@ -30,7 +32,6 @@ use df_tempo::cue::{CueChoice, CueCondition, CueReason, Playing, decide};
 use df_tempo::presentation::TempoPhase;
 use df_tempo::run::TempoRun;
 use df_types::RevisionLabel;
-use serde_json::Value;
 
 use crate::routes::{BattleHost, send_file};
 use crate::view::combatant_view;
@@ -65,6 +66,8 @@ pub struct BattleMusic {
     run: TempoRun,
     /// The newest feed event heard.
     seen_seq: u64,
+    /// The feed event a stinger or cue chosen now marks: the event being heard, else the newest.
+    marking_seq: u64,
     ended: bool,
     playing: Option<CueState>,
     cue_seq: u64,
@@ -82,7 +85,7 @@ pub struct BattleMusic {
 }
 
 /// The cue that plays.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 struct CueState {
     index: usize,
     since_ms: u64,
@@ -90,12 +93,16 @@ struct CueState {
     offset_ms: u32,
     loop_ms: u32,
     seq: u64,
+    /// The feed event it marks (`marking_seq`).
+    at_seq: u64,
 }
 
 /// A stinger that fired.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 struct Fired {
     seq: u64,
+    /// The feed event it marks (`marking_seq`).
+    at_seq: u64,
     kind: BattleImpulse,
     track: String,
     gain: f32,
@@ -129,6 +136,7 @@ impl BattleMusic {
             epoch: 0,
             run,
             seen_seq: 0,
+            marking_seq: 0,
             ended: false,
             playing: None,
             cue_seq: 0,
@@ -148,6 +156,7 @@ impl BattleMusic {
         self.run = new_run(&self.table, now_ms)?;
         self.epoch = unix_ms().max(self.epoch.saturating_add(1));
         self.seen_seq = 0;
+        self.marking_seq = 0;
         self.ended = false;
         self.playing = None;
         self.cue_seq = 0;
@@ -208,11 +217,13 @@ impl BattleMusic {
             .collect();
         let target = self.target(snapshot, &sides);
         for event in fresh {
+            self.marking_seq = event.seq;
             for (kind, strength) in impulses_of(event, &sides, boss_share) {
                 self.impulse(kind, strength, target, now_ms);
             }
         }
         self.seen_seq = self.seen_seq.max(newest);
+        self.marking_seq = self.seen_seq;
         if !self.ended
             && let Some(state) = snapshot.state.as_ref()
             && state.get("phase").and_then(Value::as_str) == Some(ENDED_PHASE)
@@ -345,6 +356,7 @@ at_ms={now_ms}",
         }
         self.stingers.push_back(Fired {
             seq: self.stinger_seq,
+            at_seq: self.marking_seq,
             kind,
             track,
             gain,
@@ -477,6 +489,7 @@ at_ms={now_ms}",
             offset_ms,
             loop_ms,
             seq: self.cue_seq,
+            at_seq: self.marking_seq,
         });
     }
 
@@ -528,6 +541,7 @@ at_ms={now_ms}",
                 looping: profile.looping,
                 crossfade_ms: profile.crossfade_ms,
                 gain: f32::from(profile.volume_percent) / 100.0,
+                at_seq: cue.at_seq,
             }
         });
         let stingers = self
@@ -542,6 +556,7 @@ at_ms={now_ms}",
                 gain: fired.gain,
                 age_ms: now_ms.saturating_sub(fired.at_ms),
                 duck_ms: fired.duck_ms,
+                at_seq: fired.at_seq,
             })
             .collect();
         MusicView {

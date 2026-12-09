@@ -24,7 +24,7 @@ use crate::limits::MAXIMUM_FOCUS_CHARACTERS;
 // is invented small.
 
 /// The landing page. Every component is optional and is drawn only when present.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct HomeScene {
     /// The logo mark and wordmark at the top left.

@@ -4,7 +4,8 @@ pub use df_persistence::account_closure::{
     ClosureParticipant, ParticipantCall, TimeoutPolicy, TimeoutRefusal,
 };
 
-// TODO(S1-02): remove this bridge when df-persistence exports campaign_store with its private check.
+// TODO(S1-02): remove this bridge when df-persistence exports campaign_store with its private
+// check.
 pub(crate) fn check_timeout(policy: TimeoutPolicy, text: &str) -> Result<(), TimeoutRefusal> {
     let TimeoutPolicy::AtMostMs(maximum_ms) = policy else {
         return Ok(());

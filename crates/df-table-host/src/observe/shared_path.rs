@@ -27,13 +27,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
+
 use df_observe::{
     AnyValue, DiagnosticRecord, DiagnosticSink, LogInput, NativeDiagnosticSink, NativeProducer,
     ProducerId, Severity, SourceSequence, TelemetryError, TelemetryLimits,
 };
 use df_telemetry::Store;
 use df_types::BuildIdentity;
-use serde::{Deserialize, Serialize};
 
 use super::limits::MAXIMUM_SHARED_PATH_PENDING_RECEIPTS;
 use super::outlet::{DegradedNotice, LossCause, Losses, OutletError, OutletStatus, RecordOutlet};

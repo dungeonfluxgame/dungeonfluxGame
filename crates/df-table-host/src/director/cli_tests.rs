@@ -4,6 +4,7 @@
 //! the lines `director show` prints, and a refusal comes back as the typed `DirectorError`.
 
 use axum::http::StatusCode;
+
 use df_table::director::error::DirectorError as DecisionError;
 use df_table::director::reason::Reason;
 use df_table::element::ElementId;

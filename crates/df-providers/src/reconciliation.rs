@@ -31,7 +31,7 @@ use crate::{
 
 /// Application identity and captured supplier identity for one stored attempt.
 /// These are separate fields: a supplier request ID is never an OperationId.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ProviderAttemptIdentity {
     operation: OperationId,
     route: CandidateRouteId,
@@ -79,7 +79,7 @@ impl fmt::Debug for ProviderAttemptIdentity {
 }
 
 /// Documented status lookup capability, independent of submit idempotency.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReconciliationLookup {
     ResponseMetadataOnly,
     CapturedRequestId,
@@ -89,7 +89,7 @@ pub enum ReconciliationLookup {
 ///
 /// `submission_idempotency_documented` is false for both selected routes based
 /// on the dated source decision. A positive lookup does not change that fact.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReconciliationCapability {
     lookup: ReconciliationLookup,
     submission_idempotency_documented: bool,

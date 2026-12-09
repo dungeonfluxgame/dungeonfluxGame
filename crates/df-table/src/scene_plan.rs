@@ -97,7 +97,7 @@ impl StageOutput {
 
 /// The outputs stored so far. The description and the background belong to the scene and are
 /// carried into every job of it; the plate and the anchors belong to one job.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StageOutputs {
     pub description: Option<Narration>,
     pub background: Option<StoredPicture>,

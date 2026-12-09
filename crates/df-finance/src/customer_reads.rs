@@ -23,10 +23,11 @@
 //! Page and sums are read in one statement, so they describe one snapshot. Only settled and
 //! refunded lines are summed.
 
+use serde_json::json;
+
 use df_commerce::digest::business_key;
 use df_commerce::finance_ids::{EntryId, EventId, OperationKey, PayerId, SessionKey};
 use df_commerce::funding_flows::{AllocateRequest, Consent, FundingRefusal, plan_allocation};
-use serde_json::json;
 
 use crate::ports::{FencePort, MediaPort, MemberPort};
 use crate::service::{FinanceError, FinanceService};
@@ -720,8 +721,8 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
             .collect()
     }
 
-    /// The payer's spend this month, in all and at tables, from the statement's own lines, so it can
-    /// never disagree with the Activity list.
+    /// The payer's spend this month, in all and at tables, from the statement's own lines, so it
+    /// can never disagree with the Activity list.
     pub async fn spend_summary(&self, payer: PayerId) -> Result<SpendSummary, ReadError> {
         let row = self
             .client()

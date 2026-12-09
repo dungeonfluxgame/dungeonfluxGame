@@ -15,7 +15,7 @@ const MAXIMUM_NODES: usize = 1_048_576;
 const MAXIMUM_NAME_BYTES: usize = 64;
 
 /// Caller-selected retention bounds, with finite implementation ceilings.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextSchemaLimits {
     pub maximum_schema_bytes: usize,
     pub maximum_depth: usize,
@@ -23,7 +23,7 @@ pub struct TextSchemaLimits {
 }
 
 /// Why a schema, its limits or a parsed output was refused.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextSchemaError {
     InvalidLimits,
     InvalidName,
@@ -49,7 +49,7 @@ impl std::error::Error for TextSchemaError {}
 /// Checked caller-owned schema. Supported forms are closed objects with every
 /// property required, arrays, string/integer/number/boolean/null, and typed enums.
 /// Unsupported JSON Schema keywords are refused before network dispatch.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct TextOutputSchema {
     name: String,
     schema: Value,

@@ -1,11 +1,3 @@
-use super::{
-    BuildSetError, IDENTITY_LIMIT, MANIFEST_LIMIT, Manifest, PART_LIMIT, Part, REQUIRED, Result,
-    SelectedSet, VisibleSet, compare_identity, content_parts, hex, parse_digest, parse_identity,
-    role_limit_bytes, safe_relative,
-};
-use crate::file_identity::{self, FileIdentity, same};
-use df_types::BuildIdentity;
-use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     fs::{self, File, OpenOptions},
@@ -13,6 +5,17 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
+
+use sha2::{Digest, Sha256};
+
+use df_types::BuildIdentity;
+
+use super::{
+    BuildSetError, IDENTITY_LIMIT, MANIFEST_LIMIT, Manifest, PART_LIMIT, Part, REQUIRED, Result,
+    SelectedSet, VisibleSet, compare_identity, content_parts, hex, parse_digest, parse_identity,
+    role_limit_bytes, safe_relative,
+};
+use crate::file_identity::{self, FileIdentity, same};
 
 const REFERENCE_LIMIT: usize = 128;
 const TREE_LIMIT: usize = PART_LIMIT * 8 + 4;

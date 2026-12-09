@@ -6,7 +6,7 @@
 pub const SOURCE_REVISION: &str = "SRD-5.2.1:page-6:D20-Tests:Ability-Checks";
 
 /// The supplied d20 face, modifiers and GM-selected DC of one ability check.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AbilityCheckInput {
     pub die: u8,
     pub ability_modifier: i8,
@@ -15,7 +15,7 @@ pub struct AbilityCheckInput {
 }
 
 /// A resolved check: the inputs, the total and whether it meets the DC.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AbilityCheckResult {
     pub die: u8,
     pub ability_modifier: i8,
@@ -26,7 +26,7 @@ pub struct AbilityCheckResult {
 }
 
 /// Which input falls outside the supported normal-check subset.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AbilityCheckError {
     InvalidDie,
     InvalidAbilityModifier,

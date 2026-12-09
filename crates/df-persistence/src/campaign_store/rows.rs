@@ -1,6 +1,8 @@
 //! Column lists and row decoding. A row that fails validation on read is `InvalidRecord`; it is
 //! never repaired or defaulted.
 
+use tokio_postgres::{Row, types::FromSql};
+
 use df_campaign::{
     errors::{StoreError, StoreResult},
     ids::{FeedEpoch, InvitationId, PairingId, ProposalId, RequestId, TicketId},
@@ -14,7 +16,6 @@ use df_campaign::{
     roles::{CampaignRole, Delegations},
 };
 use df_types::{AccountId, CampaignId, MemberId, SessionId, TenantId};
-use tokio_postgres::{Row, types::FromSql};
 
 pub(super) fn to_i64(value: u64) -> StoreResult<i64> {
     i64::try_from(value).map_err(|_| StoreError::InvalidRecord)
@@ -250,9 +251,10 @@ pub(super) fn proposal_from_row(row: &Row) -> StoreResult<ProposalRow> {
     })
 }
 
-pub(super) const PAIRING_COLUMNS: &str = "pairing_id, campaign_id, user_code, device_secret_digest, \
-    device_label, ip_key, created_at_ms, expires_at_ms, state, session_id, approved_by_member, \
-    approved_at_ms, redeemed_at_ms, reissue_count, renewable_until_ms, ip_key_loose";
+pub(super) const PAIRING_COLUMNS: &str = "pairing_id, campaign_id, user_code, \
+    device_secret_digest, device_label, ip_key, created_at_ms, expires_at_ms, state, session_id, \
+    approved_by_member, approved_at_ms, redeemed_at_ms, reissue_count, renewable_until_ms, \
+    ip_key_loose";
 
 pub(super) fn pairing_from_row(row: &Row) -> StoreResult<PairingRow> {
     let campaign: Option<&[u8]> = col(row, 1)?;

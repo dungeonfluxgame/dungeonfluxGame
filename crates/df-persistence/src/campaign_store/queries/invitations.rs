@@ -66,7 +66,8 @@ pub(in super::super) async fn bump_invitation_use(
     invitation: InvitationId,
 ) -> StoreResult<()> {
     tx.execute(
-        "UPDATE campaigns.campaign_invitation SET use_count = use_count + 1 WHERE invitation_id = $1",
+        "UPDATE campaigns.campaign_invitation SET use_count = use_count + 1 \
+         WHERE invitation_id = $1",
         &[&invitation.as_bytes().as_slice()],
     )
     .await?;
@@ -193,7 +194,8 @@ pub(in super::super) async fn pending_request_count(
 ) -> StoreResult<u32> {
     let row = tx
         .query_one(
-            "SELECT count(*) FROM campaigns.join_request WHERE campaign_id = $1 AND state = 'pending'",
+            "SELECT count(*) FROM campaigns.join_request \
+             WHERE campaign_id = $1 AND state = 'pending'",
             &[&campaign.as_bytes().as_slice()],
         )
         .await?;

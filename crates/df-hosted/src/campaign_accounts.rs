@@ -1,12 +1,13 @@
 //! Account profiles and the account owner's personal-tenant binding (S1-02).
 
-use crate::database::Connection;
 use df_campaign::{
     errors::{StoreError, StoreResult},
     store::{AccountDirectory, AccountProfile},
 };
 use df_customer::AccountStore;
 use df_types::AccountId;
+
+use crate::database::Connection;
 
 pub(super) struct Accounts {
     accounts: df_persistence::account_store::PostgresAccountStore,

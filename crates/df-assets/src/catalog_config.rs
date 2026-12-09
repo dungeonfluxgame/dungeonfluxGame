@@ -2,9 +2,10 @@
 //! defaults, validated when loaded. A knob that is out of range falls back to its default and is
 //! named in an audit line; nothing here panics or changes behaviour silently.
 
+use std::time::Duration;
+
 use crate::QuotaPolicy;
 use crate::catalog_record::AssetKind;
-use std::time::Duration;
 
 const MIB: u64 = 1024 * 1024;
 const MINUTE_MS: i64 = 60_000;
@@ -13,7 +14,7 @@ const HOUR_MS: i64 = 60 * MINUTE_MS;
 const MAXIMUM_STORED_BYTES: u64 = i64::MAX as u64;
 
 /// The hard byte limit of one staged object, per kind (a limit on storage, not a spend cap, D10).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MaximumBytes {
     pub image: u64,
     pub audio: u64,
@@ -82,7 +83,7 @@ impl MaximumBytes {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CatalogConfig {
     pub maximum_bytes: MaximumBytes,
     pub quota: QuotaPolicy,

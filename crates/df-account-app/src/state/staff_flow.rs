@@ -10,7 +10,7 @@ use crate::{
 };
 
 /// The set-up page of `/app/staff/enrol#token=...`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StaffEnrolScreen {
     /// The link's token, removed from the address once read.
     pub token: Option<String>,
@@ -22,7 +22,7 @@ pub struct StaffEnrolScreen {
 }
 
 /// The second step of this sign-in, asked before any console page.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecondStepForm {
     pub code: String,
     pub submit: Submit,

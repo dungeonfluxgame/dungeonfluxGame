@@ -6,9 +6,10 @@
 
 use std::time::{Duration, SystemTime};
 
+use tokio_postgres::Row;
+
 use df_campaign::table_link::PlacementId;
 use df_types::{AccountId, CampaignId, SessionId, TenantId};
-use tokio_postgres::Row;
 
 use super::{
     AbortReason, DecisionState, DirectoryError, EndedOutcome, FundingOp, FundingState, Intent,
@@ -40,7 +41,7 @@ keyed! {
 }
 
 /// The placer lease: who runs the placement loop and until when.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlacerLease {
     /// The holder's name.
     pub holder: String,
@@ -49,7 +50,7 @@ pub struct PlacerLease {
 }
 
 /// One table machine's slots.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MachineSlots {
     /// The machine (the worker `table-<machine>`).
     pub machine: String,
@@ -60,7 +61,7 @@ pub struct MachineSlots {
 }
 
 /// The fleet header (2.1), computed over every row.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OperatorFleet {
     /// The database clock.
     pub now_ms: i64,
@@ -77,7 +78,7 @@ pub struct OperatorFleet {
 }
 
 /// A placement row as the operator sees it: no token digest, key root, port, fence or invocation.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OperatorPlacement {
     /// The placement row.
     pub placement: PlacementId,
@@ -112,7 +113,7 @@ pub struct OperatorPlacement {
 }
 
 /// A session's queue entry.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OperatorQueue {
     /// 1-based place, 1 is next.
     pub position: u32,
@@ -123,7 +124,7 @@ pub struct OperatorQueue {
 }
 
 /// The newest Start decision.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OperatorDecision {
     /// Its state.
     pub state: DecisionState,
@@ -136,7 +137,7 @@ pub struct OperatorDecision {
 }
 
 /// The session's pending funding commands.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OperatorFundingPending {
     /// How many are pending.
     pub count: u32,
@@ -147,7 +148,7 @@ pub struct OperatorFundingPending {
 }
 
 /// One session in the operator's list, or the summary of its detail (2.2, 2.3).
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OperatorTableRow {
     /// The database clock.
     pub now_ms: i64,
@@ -180,7 +181,7 @@ pub struct OperatorTableRow {
 }
 
 /// A funding command (2.3).
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OperatorCommand {
     /// Its number in the session's list.
     pub seq: u64,

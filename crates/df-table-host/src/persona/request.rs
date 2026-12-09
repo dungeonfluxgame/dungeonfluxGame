@@ -6,6 +6,8 @@
 use std::fmt;
 
 use axum::http::StatusCode;
+use serde::{Deserialize, Serialize};
+
 use df_content::persona::backfill::{BackfillError, Gap, NarrativeGuidance};
 use df_content::persona::generation::GenerationError;
 use df_content::persona::privacy::PrivacyError;
@@ -13,7 +15,6 @@ use df_content::persona::{
     Appraisal, EditError, Persona, PersonaEdit, PersonaError as ContentError, PersonaField,
     PersonaState,
 };
-use serde::{Deserialize, Serialize};
 
 use super::declare::DeclaredAction;
 use crate::dev_http::{BodyError, DevReply, QueryError, RouteError};

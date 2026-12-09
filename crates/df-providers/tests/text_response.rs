@@ -8,6 +8,8 @@ use std::{
     time::Duration,
 };
 
+use serde_json::{Value, json};
+
 use df_model::checkpoint::{Basis, ContentDigest, ExecutionMode, JobId};
 use df_provider_api::{
     RequestBasis, RequestBinding, RequestIdentity, RequestLimits, RequestModality,
@@ -22,13 +24,24 @@ use df_types::{
     LocaleTag, OperationId, RecoveryEpoch, RevisionLabel, RunId, SessionId, SessionRevision, Usage,
     UsageUnit,
 };
-use serde_json::{Value, json};
 
 type Binding = RequestBinding<RequestBasis<TextSemantics<String, TextOutputSchema>>>;
 
 fn schema() -> TextOutputSchema {
-    TextOutputSchema::new("dialogue", br#"{"type":"object","properties":{"line":{"type":"string"}},"required":["line"],"additionalProperties":false}"#,
-        TextSchemaLimits { maximum_schema_bytes: 4096, maximum_depth: 32, maximum_nodes: 2048 }).unwrap()
+    TextOutputSchema::new(
+        "dialogue",
+        concat!(
+            r#"{"type":"object","properties":{"line":{"type":"string"}},"#,
+            r#""required":["line"],"additionalProperties":false}"#,
+        )
+        .as_bytes(),
+        TextSchemaLimits {
+            maximum_schema_bytes: 4096,
+            maximum_depth: 32,
+            maximum_nodes: 2048,
+        },
+    )
+    .unwrap()
 }
 
 fn limits() -> NativeHttpLimits {
@@ -111,9 +124,33 @@ fn request(current: &Binding) -> TextRequest<String, TextOutputSchema> {
 }
 
 fn completed(sent: &Value) -> Value {
-    json!({"object":"response","id":"resp_fixture","status":"completed","model":sent["model"],"metadata":sent["metadata"],"text":sent["text"],"error":null,"incomplete_details":null,
-        "output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"{\"line\":\"output-private-sentinel\"}","annotations":[]}]}],
-        "usage":{"input_tokens":12,"output_tokens":8,"total_tokens":20,"input_tokens_details":{"cached_tokens":3,"cache_write_tokens":2},"output_tokens_details":{"reasoning_tokens":1}}})
+    json!({
+        "object": "response",
+        "id": "resp_fixture",
+        "status": "completed",
+        "model": sent["model"],
+        "metadata": sent["metadata"],
+        "text": sent["text"],
+        "error": null,
+        "incomplete_details": null,
+        "output": [{
+            "type": "message",
+            "role": "assistant",
+            "status": "completed",
+            "content": [{
+                "type": "output_text",
+                "text": "{\"line\":\"output-private-sentinel\"}",
+                "annotations": []
+            }]
+        }],
+        "usage": {
+            "input_tokens": 12,
+            "output_tokens": 8,
+            "total_tokens": 20,
+            "input_tokens_details": {"cached_tokens": 3, "cache_write_tokens": 2},
+            "output_tokens_details": {"reasoning_tokens": 1}
+        }
+    })
 }
 
 struct Captured {
@@ -127,7 +164,13 @@ fn fixture(
 ) -> (SocketAddr, thread::JoinHandle<Captured>) {
     fixture_wire(move |sent, socket| {
         let (status, reply) = transform(sent);
-        write!(socket,"HTTP/1.1 {status} fixture\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nx-request-id: http_fixture\r\nConnection: close\r\n\r\n").unwrap();
+        write!(
+            socket,
+            "HTTP/1.1 {status} fixture\r\nContent-Type: application/json\r\n\
+                        Transfer-Encoding: chunked\r\nx-request-id: http_fixture\r\n\
+                        Connection: close\r\n\r\n"
+        )
+        .unwrap();
         for chunk in reply.chunks(17) {
             if write!(socket, "{:x}\r\n", chunk.len())
                 .and_then(|()| socket.write_all(chunk))
@@ -217,9 +260,10 @@ async fn registered_factory_checks_actual_chunked_eof_schema_usage_and_current_o
         }
         _ => panic!("candidate first"),
     }
-    assert!(
-        matches!(events[1].kind,TextEventKind::Completed { identity } if identity == current.identity)
-    );
+    assert!(matches!(
+        events[1].kind,
+        TextEventKind::Completed { identity } if identity == current.identity
+    ));
     let captured = tokio::task::spawn_blocking(move || server.join().unwrap())
         .await
         .unwrap();
@@ -648,16 +692,49 @@ fn unsupported_schema_keywords_duplicate_keys_depth_and_names_are_rejected_befor
         maximum_nodes: 128,
     };
     for json in [
-        br#"{"type":"object","properties":{},"required":[],"additionalProperties":true}"#.as_slice(),
-        br#"{"type":"object","properties":{},"required":[],"additionalProperties":false,"allOf":[]}"#,
-        br#"{"type":"object","type":"object","properties":{},"required":[],"additionalProperties":false}"#,
-        br#"{"type":"object","properties":{"a":{"type":"string"}},"required":[],"additionalProperties":false}"#,
-    ] { assert!(TextOutputSchema::new("valid",json,limits).is_err()); }
+        concat!(
+            r#"{"type":"object","properties":{},"required":[],"#,
+            r#""additionalProperties":true}"#,
+        )
+        .as_bytes(),
+        concat!(
+            r#"{"type":"object","properties":{},"required":[],"#,
+            r#""additionalProperties":false,"allOf":[]}"#,
+        )
+        .as_bytes(),
+        concat!(
+            r#"{"type":"object","type":"object","properties":{},"#,
+            r#""required":[],"additionalProperties":false}"#,
+        )
+        .as_bytes(),
+        concat!(
+            r#"{"type":"object","properties":{"a":{"type":"string"}},"#,
+            r#""required":[],"additionalProperties":false}"#,
+        )
+        .as_bytes(),
+    ] {
+        assert!(TextOutputSchema::new("valid", json, limits).is_err());
+    }
     assert_eq!(
         TextOutputSchema::new("bad name", b"{}", limits).unwrap_err(),
         TextSchemaError::InvalidName
     );
-    assert!(TextOutputSchema::new("bounded",br#"{"type":"object","properties":{"a":{"type":"array","items":{"type":"array","items":{"type":"array","items":{"type":"string"}}}}},"required":["a"],"additionalProperties":false}"#,TextSchemaLimits { maximum_depth:5, ..limits }).is_err());
+    assert!(
+        TextOutputSchema::new(
+            "bounded",
+            concat!(
+                r#"{"type":"object","properties":{"a":{"type":"array","items":"#,
+                r#"{"type":"array","items":{"type":"array","items":{"type":"string"}}}}},"#,
+                r#""required":["a"],"additionalProperties":false}"#,
+            )
+            .as_bytes(),
+            TextSchemaLimits {
+                maximum_depth: 5,
+                ..limits
+            },
+        )
+        .is_err()
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -666,7 +743,16 @@ async fn valid_json_waits_for_actual_http_terminal_chunk_before_completion() {
     let (release, release_rx) = std::sync::mpsc::channel();
     let (address, server) = fixture_wire(move |sent, socket| {
         let bytes = serde_json::to_vec(&completed(sent)).unwrap();
-        write!(socket,"HTTP/1.1 200 fixture\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nx-request-id: held_eof\r\nConnection: close\r\n\r\n{:x}\r\n",bytes.len()).unwrap();
+        write!(
+            socket,
+            concat!(
+                "HTTP/1.1 200 fixture\r\nContent-Type: application/json\r\n",
+                "Transfer-Encoding: chunked\r\nx-request-id: held_eof\r\n",
+                "Connection: close\r\n\r\n{:x}\r\n",
+            ),
+            bytes.len()
+        )
+        .unwrap();
         socket.write_all(&bytes).unwrap();
         socket.write_all(b"\r\n").unwrap();
         ready.send(()).unwrap();
@@ -707,7 +793,16 @@ async fn explicit_owner_cancellation_during_body_drops_owned_io_without_retry() 
     let (ready, ready_rx) = tokio::sync::oneshot::channel();
     let (release, release_rx) = std::sync::mpsc::channel();
     let (address, server) = fixture_wire(move |_, socket| {
-        socket.write_all(b"HTTP/1.1 200 fixture\r\nContent-Type: application/json\r\nContent-Length: 1024\r\nx-request-id: cancel_body\r\nConnection: close\r\n\r\n{").unwrap();
+        socket
+            .write_all(
+                concat!(
+                    "HTTP/1.1 200 fixture\r\nContent-Type: application/json\r\n",
+                    "Content-Length: 1024\r\nx-request-id: cancel_body\r\n",
+                    "Connection: close\r\n\r\n{",
+                )
+                .as_bytes(),
+            )
+            .unwrap();
         ready.send(()).unwrap();
         release_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         let mut byte = [0; 1];
@@ -739,7 +834,16 @@ async fn explicit_owner_cancellation_during_body_drops_owned_io_without_retry() 
 async fn body_deadline_retains_captured_header_id_and_never_resends() {
     let (release, release_rx) = std::sync::mpsc::channel();
     let (address, server) = fixture_wire(move |_, socket| {
-        socket.write_all(b"HTTP/1.1 200 fixture\r\nContent-Type: application/json\r\nContent-Length: 1024\r\nx-request-id: deadline_body\r\nConnection: close\r\n\r\n{").unwrap();
+        socket
+            .write_all(
+                concat!(
+                    "HTTP/1.1 200 fixture\r\nContent-Type: application/json\r\n",
+                    "Content-Length: 1024\r\nx-request-id: deadline_body\r\n",
+                    "Connection: close\r\n\r\n{",
+                )
+                .as_bytes(),
+            )
+            .unwrap();
         release_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         let mut byte = [0; 1];
         match socket.read(&mut byte) {
@@ -784,7 +888,13 @@ async fn redirects_do_not_follow_foreign_endpoint_or_create_a_second_submission(
     let foreign = TcpListener::bind("127.0.0.1:0").unwrap();
     let target = foreign.local_addr().unwrap();
     let (address, server) = fixture_wire(move |_, socket| {
-        write!(socket,"HTTP/1.1 307 redirect\r\nLocation: http://{target}/stolen\r\nContent-Type: application/json\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        write!(
+            socket,
+            "HTTP/1.1 307 redirect\r\nLocation: http://{target}/stolen\r\n\
+                        Content-Type: application/json\r\nContent-Length: 0\r\n\
+                        Connection: close\r\n\r\n"
+        )
+        .unwrap();
     });
     let current = binding(ExecutionMode::Live);
     let request = request(&current);
@@ -812,13 +922,66 @@ async fn header_content_length_type_truncation_body_and_chunk_bounds_are_enforce
         let (address, server) = fixture_wire(move |sent, socket| {
             let reply = serde_json::to_vec(&completed(sent)).unwrap();
             let wire = match case {
-                0 => "HTTP/1.1 200 fixture\r\nContent-Type: application/json\r\nContent-Length: 999999\r\nConnection: close\r\n\r\n".as_bytes().to_vec(),
-                1 => format!("HTTP/1.1 200 fixture\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",reply.len()).into_bytes(),
-                2 => format!("HTTP/1.1 200 fixture\r\nContent-Type: application/json\r\nX-Large: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n","x".repeat(5000)).into_bytes(),
-                3 => b"HTTP/1.1 200 fixture\r\nContent-Type: application/json\r\nContent-Length: 1000\r\nx-request-id: truncated_body\r\nConnection: close\r\n\r\n{".to_vec(),
-                4 => { let mut wire = b"HTTP/1.1 200 fixture\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5000\r\n".to_vec(); wire.extend_from_slice(&vec![b'x';20480]); wire.extend_from_slice(b"\r\n0\r\n\r\n"); wire }
-                5 => { let mut wire = b"HTTP/1.1 200 fixture\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".to_vec(); for byte in reply { wire.extend_from_slice(&[b'1',b'\r',b'\n',byte,b'\r',b'\n']); } wire.extend_from_slice(b"0\r\n\r\n"); wire }
-                6 => b"HTTP/1.1 200 fixture\r\nContent-Type: application/json\r\nContent-Type: text/plain\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+                0 => concat!(
+                    "HTTP/1.1 200 fixture\r\nContent-Type: application/json\r\n",
+                    "Content-Length: 999999\r\nConnection: close\r\n\r\n",
+                )
+                .as_bytes()
+                .to_vec(),
+                1 => format!(
+                    concat!(
+                        "HTTP/1.1 200 fixture\r\nContent-Type: text/plain\r\n",
+                        "Content-Length: {}\r\nConnection: close\r\n\r\n",
+                    ),
+                    reply.len()
+                )
+                .into_bytes(),
+                2 => format!(
+                    concat!(
+                        "HTTP/1.1 200 fixture\r\nContent-Type: application/json\r\n",
+                        "X-Large: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    ),
+                    "x".repeat(5000)
+                )
+                .into_bytes(),
+                3 => concat!(
+                    "HTTP/1.1 200 fixture\r\nContent-Type: application/json\r\n",
+                    "Content-Length: 1000\r\nx-request-id: truncated_body\r\n",
+                    "Connection: close\r\n\r\n{",
+                )
+                .as_bytes()
+                .to_vec(),
+                4 => {
+                    let mut wire = concat!(
+                        "HTTP/1.1 200 fixture\r\nContent-Type: application/json\r\n",
+                        "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n5000\r\n",
+                    )
+                    .as_bytes()
+                    .to_vec();
+                    wire.extend_from_slice(&vec![b'x'; 20480]);
+                    wire.extend_from_slice(b"\r\n0\r\n\r\n");
+                    wire
+                }
+                5 => {
+                    let mut wire = concat!(
+                        "HTTP/1.1 200 fixture\r\nContent-Type: application/json\r\n",
+                        "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+                    )
+                    .as_bytes()
+                    .to_vec();
+                    for byte in reply {
+                        wire.extend_from_slice(&[b'1', b'\r', b'\n', byte, b'\r', b'\n']);
+                    }
+                    wire.extend_from_slice(b"0\r\n\r\n");
+                    wire
+                }
+                6 => concat!(
+                    "HTTP/1.1 200 fixture\r\nContent-Type: application/json\r\n",
+                    "Content-Type: text/plain\r\nContent-Length: 0\r\n",
+                    "Connection: close\r\n\r\n",
+                )
+                .as_bytes()
+                .to_vec(),
                 _ => unreachable!(),
             };
             let _ = socket.write_all(&wire);

@@ -9,7 +9,7 @@ use df_types::MemberId;
 
 /// Already decoded, source-admitted policy. Thresholds are caller selections, not fun measures.
 /// `rest_after` measures the supplied activity window, never a mandatory gameplay deadline.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PacingPolicy {
     pub definition: ContentReference,
     pub rest_after: Duration,
@@ -19,7 +19,7 @@ pub struct PacingPolicy {
 
 /// Current authorized preferences supplied by the owner. IDs do not authenticate consent.
 /// Macro consent is independent of spotlight consent; refusal creates no penalty.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PacingPreferences {
     pub basis: Basis,
     pub member: MemberId,
@@ -28,7 +28,7 @@ pub struct PacingPreferences {
     pub quiet: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PacingRequest<'a> {
     pub expected_basis: Basis,
     pub member: MemberId,
@@ -40,7 +40,7 @@ pub struct PacingRequest<'a> {
 }
 
 /// Work is bounded before traversing activity or fatigue. No defaults select production bounds.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PacingLimits {
     pub maximum_checkpoint_bytes: usize,
     pub maximum_activity_windows: usize,
@@ -48,7 +48,7 @@ pub struct PacingLimits {
     pub maximum_fatigue_entries: usize,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PacingError {
     InvalidLimits,
     Capacity,
@@ -66,14 +66,14 @@ pub enum PacingError {
     StaleActivityWindow,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PacingSuggestion {
     Rest,
     Continue,
     LowerIntensity,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoInterventionReason {
     Declined,
     NoActivity,
@@ -83,7 +83,7 @@ pub enum NoInterventionReason {
 
 /// One owned, optional candidate. It grants no action, cue, timer, commitment or publication.
 /// Consumers preserve both accessibility flags and revalidate basis/consent before delivery.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PacingRecommendation {
     pub basis: Basis,
     pub member: MemberId,
@@ -97,7 +97,7 @@ pub struct PacingRecommendation {
     pub quiet: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PacingOutcome {
     Recommendation(PacingRecommendation),
     NoIntervention {

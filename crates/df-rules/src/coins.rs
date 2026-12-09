@@ -11,15 +11,16 @@
 //! this module builds, including one deserialized from input. No operation panics, clamps or
 //! substitutes a default amount.
 
-use serde::{Deserialize, Serialize};
 use std::fmt;
+
+use serde::{Deserialize, Serialize};
 
 /// Copper value of each denomination in purse order: cp, sp, ep, gp, pp (SRD p.89). Each value
 /// divides the next one, which is what makes the tender search in `smallest_tender` exact.
 const COPPER_VALUES: [u64; 5] = [1, 10, 50, 100, 1000];
 
 /// Why a coin operation failed. Both variants leave the purse it was called on unchanged.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CoinError {
     /// The purse cannot pay the price: `purse_cp` is less than `cost_cp`.
     Insufficient { cost_cp: u64, purse_cp: u64 },
@@ -46,7 +47,7 @@ impl fmt::Display for CoinError {
 impl std::error::Error for CoinError {}
 
 /// One of the five coins of the purse (SRD p.89): what an item that is money is worth one of.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Denomination {
     Cp,
@@ -76,7 +77,7 @@ impl Denomination {
 }
 
 /// A price in copper pieces (cp). SRD p.89: 100 cp is 1 gp.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Price {
     copper: u64,
 }
@@ -110,7 +111,7 @@ impl Price {
 /// The counts are not required to be in lowest terms: a purse of 12 cp is valid and stays that way
 /// when a zero-cost payment leaves it unchanged. The only invariant is that the copper total fits
 /// in u64, which every constructor and operation checks.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(try_from = "CoinsRecord")]
 pub struct Coins {
     cp: u64,
@@ -312,7 +313,7 @@ impl Coins {
 
 /// What paying a price comes to ([`Coins::pay`]): the coins handed over, and the copper the payee
 /// owes back as change (zero when the purse paid exactly).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Payment {
     pub handed: Coins,
     pub change_cp: u64,
@@ -330,7 +331,7 @@ fn copper_total(stock: &[u64; 5]) -> Option<u64> {
 /// The coins one payment hands over: the copper they make (`paid_cp`), how many coins that is
 /// (`coins`), and the count of each denomination in purse order (`handed`). The fields are
 /// `pub(crate)` so the tests can check the search against an exhaustive one.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Tender {
     pub(crate) paid_cp: u64,
     pub(crate) coins: u64,

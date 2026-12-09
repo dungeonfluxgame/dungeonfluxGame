@@ -265,7 +265,7 @@ fn amount_button(cents: u32, is_selected: bool, lang: copy::Lang) -> Node {
     control.into()
 }
 
-// ------------------------------------------------------------------------------ payment return
+// payment return
 
 pub(in crate::view) fn credit_return(screen: &CreditReturn, lang: crate::copy::Lang) -> Node {
     let body = if screen.checkout_id.is_none() {

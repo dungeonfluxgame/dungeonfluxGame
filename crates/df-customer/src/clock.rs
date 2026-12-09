@@ -1,7 +1,8 @@
 //! The service's only source of "now". Tests use the fake clock; nothing else reads wall time.
 
-use df_types::saturating_millis;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use df_types::saturating_millis;
 
 pub trait Clock: Send + Sync + 'static {
     /// Milliseconds since the Unix epoch.

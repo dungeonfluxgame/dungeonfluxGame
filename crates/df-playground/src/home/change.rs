@@ -28,7 +28,7 @@ use crate::scene::{SceneError, SceneOverlay};
 pub const DEFAULT_NAV_GLYPH: HomeIcon = HomeIcon::Overlay(Glyph::Star);
 
 /// A change to the brand mark. A field left out stays as it is.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BrandEdit {
     pub wordmark: Option<String>,
@@ -37,7 +37,7 @@ pub struct BrandEdit {
 }
 
 /// A change to the title block.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TitleEdit {
     pub title: Option<String>,
@@ -46,7 +46,7 @@ pub struct TitleEdit {
 }
 
 /// A change to the bell of the top bar.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TopEdit {
     pub bell: Option<bool>,
@@ -54,7 +54,7 @@ pub struct TopEdit {
 }
 
 /// A change to one navigation item.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NavEdit {
     pub label: Option<String>,
@@ -65,7 +65,7 @@ pub struct NavEdit {
 }
 
 /// A change to one action button.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ButtonEdit {
     pub label: Option<String>,

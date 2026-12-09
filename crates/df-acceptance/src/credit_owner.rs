@@ -7,7 +7,7 @@ use df_commerce::{
 use df_types::{Money, OperationId};
 
 /// Result of applying a credit command through the owner.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CreditApplied {
     Committed,
     Replayed,

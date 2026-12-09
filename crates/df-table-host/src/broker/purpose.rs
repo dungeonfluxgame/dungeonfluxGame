@@ -15,9 +15,10 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 use df_table::element::NameError;
 use df_table::ports::PurposeName;
-use serde::{Deserialize, Serialize};
 
 use super::limits::{
     DEFAULT_RETRY, MAXIMUM_IMAGE_ANSWER_EDGE_PIXELS, MAXIMUM_TEXT_ANSWER_CHARACTERS, SINGLE_RETRY,

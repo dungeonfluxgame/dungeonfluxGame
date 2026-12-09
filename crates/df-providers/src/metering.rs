@@ -13,7 +13,7 @@ use std::sync::Arc;
 use crate::NativeHttpCause;
 
 /// Which client sent the call.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MeteredClient {
     /// The Jev choice client.
     Choice,
@@ -24,7 +24,7 @@ pub enum MeteredClient {
 }
 
 /// A call about to be sent, as its request says.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SentCall {
     pub client: MeteredClient,
     pub model: &'static str,
@@ -36,7 +36,7 @@ pub struct SentCall {
 }
 
 /// What the supplier reported. A field it did not report is `None`.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct AnsweredUsage {
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,

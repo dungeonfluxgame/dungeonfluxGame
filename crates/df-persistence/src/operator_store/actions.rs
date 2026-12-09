@@ -2,9 +2,10 @@
 //! `0087_admin_controls.sql`: action proofs (the step each used up), finishing an action (proof
 //! consumed, audit row and reason in one transaction) and the reads a replay and the console need.
 
+use tokio_postgres::{GenericClient, Row, Transaction};
+
 use df_customer::operator_contract::*;
 use df_types::{AccountId, OperationId, WebSessionId};
-use tokio_postgres::{GenericClient, Row, Transaction};
 
 use super::{
     append_operator_audit, decode_audit, decode_target, encode_target, operation_id, signed,

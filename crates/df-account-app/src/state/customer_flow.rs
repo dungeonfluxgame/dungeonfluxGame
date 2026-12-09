@@ -70,7 +70,7 @@ fn trial_may_change(trial: crate::wire::TrialView) -> bool {
     )
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DashboardScreen {
     pub overview: Remote<OverviewView>,
     /// Overview reads made while the free play credit was still being added.
@@ -85,14 +85,14 @@ pub struct DashboardScreen {
     pub join: Submit,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlaySessionsScreen {
     pub sessions: Remote<Vec<PlaySessionRow>>,
     pub next_cursor: Option<String>,
     pub more: Submit,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssetsScreen {
     pub assets: Remote<Vec<AssetRow>>,
     pub next_cursor: Option<String>,
@@ -101,13 +101,13 @@ pub struct AssetsScreen {
     pub more: Submit,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AmountChoice {
     Preset(u32),
     Custom,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreditForm {
     pub offers: Remote<CreditOffers>,
     pub choice: Option<AmountChoice>,
@@ -125,7 +125,7 @@ pub struct CreditForm {
     pub method: Option<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreditReturn {
     pub checkout_id: Option<String>,
     pub status: Remote<CheckoutView>,
@@ -139,7 +139,7 @@ impl CreditReturn {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaceEdit {
     pub campaign_id: String,
     pub preset: PacePreset,
@@ -148,7 +148,7 @@ pub struct PaceEdit {
     pub submit: Submit,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AllocateEdit {
     pub session_id: String,
     pub amount: String,
@@ -157,7 +157,7 @@ pub struct AllocateEdit {
     pub submit: Submit,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FundingScreen {
     pub funding: Remote<FundingView>,
     pub edit: Option<PaceEdit>,
@@ -165,7 +165,7 @@ pub struct FundingScreen {
     pub saved_campaign: Option<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatementsScreen {
     pub lines: Remote<Vec<StatementLine>>,
     pub next_cursor: Option<String>,
@@ -191,7 +191,7 @@ pub struct StatementsScreen {
 /// The prepared copy of the account's data, from the server toward the person's disk. A page cannot
 /// see whether a browser saved a file, so `Triggered` means only that the browser was asked to and
 /// did not refuse; the copy says "should start" and a refusal is reported.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExportDownload {
     Idle,
     /// The copy arrived and the browser has been asked to save it.
@@ -236,7 +236,7 @@ impl StatementsScreen {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsScreen {
     pub settings: Remote<SettingsView>,
     pub display_name: String,
@@ -282,7 +282,7 @@ pub struct SettingsScreen {
 }
 
 /// Why a typed range cannot be asked for.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RangeError {
     FromNotADate,
     ToNotADate,
@@ -353,7 +353,7 @@ const OPEN_END_WINDOW_MS: i64 = 4 * DAY_MS as i64;
 
 /// What a typed range asks for: the exact UTC instants of the chosen local days, and the days
 /// themselves for the period label.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StatementBounds {
     /// The union of instant stretches whose local date lies on the chosen days. One stretch
     /// normally; two when a clock change repeats a midnight (the repeated hour belongs to the
@@ -1524,10 +1524,10 @@ impl Model {
                 Vec::new()
             }
             (Reply::CheckoutCreated(result), Screen::AddCredit(form)) => match result {
-                // An outcome that is not known (or a busy reply while the first request may still be
-                // running, or a processor that is unavailable for now) keeps the remembered attempt
-                // and its amount; only a definite answer ends it. A good answer binds the attempt to
-                // its checkout, which stays kept until the return resolves it.
+                // An outcome that is not known (or a busy reply while the first request may still
+                // be running, or a processor that is unavailable for now) keeps the remembered
+                // attempt and its amount; only a definite answer ends it. A good answer binds the
+                // attempt to its checkout, which stays kept until the return resolves it.
                 Err(error)
                     if matches!(
                         error.code,
@@ -1597,8 +1597,8 @@ impl Model {
                         }]
                     }
                     // A definite status ends the kept attempt; a failed read keeps it. A cancelled
-                    // payment keeps it too: the order may still be payable, and the same checkout is
-                    // what continuing resumes.
+                    // payment keeps it too: the order may still be payable, and the same checkout
+                    // is what continuing resumes.
                     _ if screen
                         .status
                         .ready()
@@ -1611,8 +1611,8 @@ impl Model {
                     _ => Vec::new(),
                 }
             }
-            // The replayed creation on the return screen only confirms the same checkout; a definite
-            // refusal ends the kept attempt, an unknown outcome or a good answer changes nothing.
+            // The replayed creation on the return screen only confirms the same checkout; a
+            // definite refusal ends the kept attempt, an unknown outcome or good answer is a no-op.
             (Reply::CheckoutCreated(Err(error)), Screen::CreditReturn(screen))
                 if !matches!(
                     error.code,

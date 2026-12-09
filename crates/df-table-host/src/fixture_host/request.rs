@@ -12,7 +12,7 @@ use super::tape::TapeKey;
 use crate::dev_http::{BodyError, RouteError};
 
 /// `POST path::BARRIERS`: the events after `after`, waiting up to `wait_ms` for the first.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BarrierQuery {
     #[serde(default)]

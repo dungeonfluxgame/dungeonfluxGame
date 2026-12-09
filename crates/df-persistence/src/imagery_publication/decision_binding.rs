@@ -1,13 +1,16 @@
 //! Exact immutable decision references and the bounded publication pipeline ancestor graph.
-use super::rows::database_error;
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::{Value, json};
+use tokio_postgres::Transaction;
+
 use df_imagery::execution::{
     CandidateReceipt, DecisionKind, DecisionReference, DispatchId, StageKind,
 };
 use df_imagery::publication::{FinalDecisionRef, MAXIMUM_RECIPE_BYTES, PublicationError};
 use df_imagery::{ImageJob, owner_scope_bytes};
-use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
-use tokio_postgres::Transaction;
+
+use super::rows::database_error;
 
 // Compatibility pipeline v1 has one classification/image/correction/extraction and two inspections.
 const MAXIMUM_PIPELINE_ANCESTORS: usize = 6;
@@ -32,8 +35,10 @@ pub(super) fn encode(refs: &[FinalDecisionRef]) -> Result<String, PublicationErr
         "stage":value.scope.stage.as_bytes(),"dispatch":value.scope.dispatch.as_bytes(),
         "kind":value.kind.key(),"version":value.observation_version,"usage":value.usage_revision,
         "schema":value.basis.schema_revision,"validator":value.basis.validator_revision,
-        "input_revision":value.basis.stage.input_revision,"input_digest":value.basis.stage.input_digest,
-        "config_revision":value.basis.stage.config_revision,"config_digest":value.basis.stage.config_digest,
+        "input_revision": value.basis.stage.input_revision,
+        "input_digest": value.basis.stage.input_digest,
+        "config_revision": value.basis.stage.config_revision,
+        "config_digest": value.basis.stage.config_digest,
         "parent":value.basis.stage.parent_dispatch.map(|parent|*parent.as_bytes()),
         "payload_sha256":value.payload_sha256,
     })).collect()).to_string();
@@ -162,10 +167,16 @@ async fn read_ancestor(
     }
     let query = match authority {
         ReadAuthority::Locked => {
-            "SELECT current_dispatch FROM imagery.image_stage_cursor WHERE job_id=$1 AND stage_id=$2 FOR UPDATE"
+            concat!(
+                "SELECT current_dispatch FROM imagery.image_stage_cursor ",
+                "WHERE job_id=$1 AND stage_id=$2 FOR UPDATE",
+            )
         }
         ReadAuthority::Snapshot => {
-            "SELECT current_dispatch FROM imagery.image_stage_cursor WHERE job_id=$1 AND stage_id=$2"
+            concat!(
+                "SELECT current_dispatch FROM imagery.image_stage_cursor ",
+                "WHERE job_id=$1 AND stage_id=$2",
+            )
         }
     };
     let current = tx
@@ -190,7 +201,20 @@ async fn read_ancestor(
                 .kind
         }
         ReadAuthority::Snapshot => {
-            let row = tx.query_one("SELECT stage_kind FROM imagery.image_execution_stage WHERE owner_scope=$1 AND job_id=$2 AND stage_id=$3", &[&owner_scope_bytes(&job.owner),&job.job.as_bytes().as_slice(),&view.stage.as_bytes().as_slice()]).await.map_err(database_error)?;
+            let row = tx
+                .query_one(
+                    concat!(
+                        "SELECT stage_kind FROM imagery.image_execution_stage ",
+                        "WHERE owner_scope=$1 AND job_id=$2 AND stage_id=$3",
+                    ),
+                    &[
+                        &owner_scope_bytes(&job.owner),
+                        &job.job.as_bytes().as_slice(),
+                        &view.stage.as_bytes().as_slice(),
+                    ],
+                )
+                .await
+                .map_err(database_error)?;
             StageKind::from_key(&row.get::<_, String>(0)).ok_or(PublicationError::InvalidRecord)?
         }
     };

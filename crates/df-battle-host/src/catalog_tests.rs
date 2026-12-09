@@ -1,7 +1,8 @@
 use std::path::Path;
 
-use df_battlefield::wire::LevelFormat;
 use serde_json::json;
+
+use df_battlefield::wire::LevelFormat;
 
 use crate::catalog::{CatalogError, FileError, LevelCatalog, SkipCause};
 use crate::level::LevelError;

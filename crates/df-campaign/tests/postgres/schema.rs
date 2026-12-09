@@ -1,9 +1,9 @@
 //! The schema: no cross-owner foreign keys, the scope CHECK, append-only events and the
 //! production role's privileges.
 
-use df_campaign::records::{EventKind, EventScope};
-
 use tokio_postgres::error::SqlState;
+
+use df_campaign::records::{EventKind, EventScope};
 
 use crate::fixture::World;
 
@@ -108,8 +108,8 @@ async fn events_are_append_only() {
     world.cleanup().await;
 }
 
-/// Moves the campaign's counter by one, as every event-writing change does, so the row inserted next
-/// carries the counter itself.
+/// Moves the campaign's counter by one, as every event-writing change does, so the row inserted
+/// next carries the counter itself.
 const BUMP: &str = "UPDATE campaigns.campaign SET event_seq = event_seq + 1; ";
 
 fn row_sql(kind: EventKind, revoking: bool) -> String {
@@ -182,12 +182,12 @@ async fn the_scope_check_constraint_rejects_a_malformed_row() {
          '\\x11111111111111111111111111111111'::bytea, 1, true, 1, 'display_ticket_revoked', NULL, \
          '\\x22222222222222222222222222222222'::bytea, NULL FROM campaigns.campaign",
         // A campaign row with a member.
-        "INSERT INTO campaigns.campaign_event SELECT campaign_id, event_seq, 'campaign', feed_epoch, \
-         '\\x11111111111111111111111111111111'::bytea, 1, true, 1, 'archived', NULL, NULL, NULL \
-         FROM campaigns.campaign",
+        "INSERT INTO campaigns.campaign_event SELECT campaign_id, event_seq, 'campaign', \
+         feed_epoch, '\\x11111111111111111111111111111111'::bytea, 1, true, 1, 'archived', \
+         NULL, NULL, NULL FROM campaigns.campaign",
         // A kind under the wrong scope.
-        "INSERT INTO campaigns.campaign_event SELECT campaign_id, event_seq, 'campaign', feed_epoch, \
-         NULL, NULL, false, 1, 'joined', NULL, NULL, NULL FROM campaigns.campaign",
+        "INSERT INTO campaigns.campaign_event SELECT campaign_id, event_seq, 'campaign', \
+         feed_epoch, NULL, NULL, false, 1, 'joined', NULL, NULL, NULL FROM campaigns.campaign",
     ];
     for statement in statements {
         let refused = world

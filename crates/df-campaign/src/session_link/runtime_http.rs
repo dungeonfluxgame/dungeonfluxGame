@@ -1,8 +1,11 @@
 //! One loopback runtime, with bounded HTTP exchanges and an owned opaque WebSocket relay.
-use super::routes::{TunnelAuthorization, TunnelRevalidator};
-use super::{
-    Audience, Placement, Room, RuntimeError, RuntimeLauncher, Surface, runtime_protocol::*,
+
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
+
 use axum::{
     body::Body,
     extract::{
@@ -13,12 +16,14 @@ use axum::{
 };
 use futures::{SinkExt, StreamExt};
 use http::{HeaderValue, StatusCode, header};
-use std::{
-    collections::HashMap,
-    net::SocketAddr,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
 use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
+
+use super::routes::{TunnelAuthorization, TunnelRevalidator};
+use super::runtime_protocol::{
+    ALLOCATION_PATH, Allocated, Allocation, ENTRY_HEADER, ENTRY_LIFETIME_SECONDS, ENTRY_PATH,
+    Entry, EntryAudience, LaunchSecret, LocalLinks, Refusal, SECRET_HEADER,
+};
+use super::{Audience, Placement, Room, RuntimeError, RuntimeLauncher, Surface};
 
 const MAXIMUM_PAGE_BYTES: usize = 256 * 1024;
 const MAXIMUM_ALLOCATION_BYTES: usize = 4096;
@@ -37,7 +42,7 @@ const AUTHORITY_REVOKED: u8 = 1;
 const AUTHORITY_UNAVAILABLE: u8 = 2;
 
 /// Bounds the lifetime and concurrency of each upgraded session relay.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RelayConfig {
     pub idle_timeout: Duration,
     pub maximum_lifetime: Duration,
@@ -471,7 +476,9 @@ async fn relay(
             }
             message = client.next() => {
                 let message = match message {
-                    Some(Ok(Message::Text(text))) => (tungstenite::Message::Text(text.to_string().into()), true),
+                    Some(Ok(Message::Text(text))) => {
+                        (tungstenite::Message::Text(text.to_string().into()), true)
+                    }
                     Some(Ok(Message::Binary(bytes))) => (tungstenite::Message::Binary(bytes), true),
                     Some(Ok(Message::Ping(bytes))) => (tungstenite::Message::Ping(bytes), false),
                     Some(Ok(Message::Pong(bytes))) => (tungstenite::Message::Pong(bytes), false),
@@ -503,14 +510,19 @@ async fn relay(
                         return Ok(RelayEnd::AuthorityUnavailable);
                     }
                 }
-                tokio::time::timeout(deadline, upstream.send(message)).await.map_err(|_| ())?.map_err(|_| ())?;
+                tokio::time::timeout(deadline, upstream.send(message))
+                    .await
+                    .map_err(|_| ())?
+                    .map_err(|_| ())?;
                 if application_data {
                     idle_deadline = tokio::time::Instant::now() + config.idle_timeout;
                 }
             }
             message = upstream.next() => {
                 let message = match message {
-                    Some(Ok(tungstenite::Message::Text(text))) => (Message::Text(text.to_string().into()), true),
+                    Some(Ok(tungstenite::Message::Text(text))) => {
+                        (Message::Text(text.to_string().into()), true)
+                    }
                     Some(Ok(tungstenite::Message::Binary(bytes))) => (Message::Binary(bytes), true),
                     Some(Ok(tungstenite::Message::Ping(bytes))) => (Message::Ping(bytes), false),
                     Some(Ok(tungstenite::Message::Pong(bytes))) => (Message::Pong(bytes), false),
@@ -542,7 +554,10 @@ async fn relay(
                         return Ok(RelayEnd::AuthorityUnavailable);
                     }
                 }
-                tokio::time::timeout(deadline, client.send(message)).await.map_err(|_| ())?.map_err(|_| ())?;
+                tokio::time::timeout(deadline, client.send(message))
+                    .await
+                    .map_err(|_| ())?
+                    .map_err(|_| ())?;
                 if application_data {
                     idle_deadline = tokio::time::Instant::now() + config.idle_timeout;
                 }

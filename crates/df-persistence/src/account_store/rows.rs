@@ -1,11 +1,12 @@
 //! Row mapping and the statements several store methods share.
 
+use tokio_postgres::{GenericClient, Row, Transaction};
+
 use df_customer::{
     AccountEvent, AccountRecord, AccountStatus, DeviceLabel, DisplayName, EmailAddress, NewSession,
     NewToken, PasswordHash, RevokeReason, RevokeScope, StoreError, StoreResult,
 };
 use df_types::{AccountId, WebSessionId};
-use tokio_postgres::{GenericClient, Row, Transaction};
 
 pub(super) fn unavailable(_: tokio_postgres::Error) -> StoreError {
     StoreError::Unavailable

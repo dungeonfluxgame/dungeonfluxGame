@@ -41,6 +41,7 @@ use df_playground::controls::ControlsChange;
 use df_playground::scene::SceneChange;
 use df_table::element::{Degrees, Percent};
 
+use crate::observe::EventLevel;
 use crate::wire::{EffectRequest, PivotRequest, ValueForm};
 
 pub use self::host::{EventsRead, TimelineRead};
@@ -53,7 +54,6 @@ use self::usage::{
     SPAWN_USAGE, STOP_USAGE, TRAVEL_USAGE, WAIT_USAGE,
 };
 pub(crate) use crate::locate::MediaLocate;
-use crate::observe::EventLevel;
 
 /// Canvas units per second when `travel` is given no speed: the canvas in about five seconds.
 pub const DEFAULT_TRAVEL_SPEED: f32 = 20.0;

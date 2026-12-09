@@ -1,12 +1,13 @@
+use sha2::{Digest, Sha256};
+
 use df_model::checkpoint::*;
 use df_rules::local_journey::{self, NormalMeleeAttack};
 use df_types::{
     BuildIdentity, MemberId, OperationId, RecoveryEpoch, RevisionLabel, RunId, SessionId,
     SessionRevision,
 };
-use sha2::{Digest, Sha256};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct CanonicalHash {
     codec_version: u16,
     model_schema: u16,
@@ -289,7 +290,7 @@ fn checkpoint(
 
 const POLICY_REVISION: &str = "policy-rev-1";
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ReplayPrestate {
     attack_modifier: i32,
     armor_class: u32,
@@ -307,13 +308,13 @@ fn selected_prestate() -> ReplayPrestate {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct ReplayInputs {
     choice: Option<AcceptedChoice>,
     decision: Option<AcceptedDecision>,
     draws: Vec<ActualDraw>,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReplayRefusal {
     WrongBasis,
     MissingChoice,
@@ -888,7 +889,8 @@ fn recorded_choice_ordered_draws_source_pins_and_reducer_replay_round_trip() {
     let digest_hex = hash.sha256.map(|byte| format!("{byte:02x}")).join("");
     assert_eq!(digest_hex.len(), 64);
     println!(
-        "D04 canonical checkpoint hash: codec={} schema={} sha256={} source={} handler={} policy={}",
+        "D04 canonical checkpoint hash: codec={} schema={} sha256={} source={} handler={} \
+         policy={}",
         hash.codec_version,
         hash.model_schema,
         digest_hex,

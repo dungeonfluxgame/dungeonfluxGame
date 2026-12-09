@@ -4,10 +4,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use df_table_host::options::{ServeOptions, parse_serve_options};
-use df_table_host::serve::{ServeError, run_serve_until};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+
+use df_table_host::options::{ServeOptions, parse_serve_options};
+use df_table_host::serve::{ServeError, run_serve_until};
 
 use crate::support::repository_playground;
 

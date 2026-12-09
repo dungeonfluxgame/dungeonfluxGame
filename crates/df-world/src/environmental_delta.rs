@@ -16,7 +16,7 @@ pub struct AdmittedEnvironmentalChange<'a> {
     pub geometry: &'a SceneIdentityRevision,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EnvironmentalDeltaLimits {
     pub input_records: usize,
     pub changes: usize,
@@ -24,7 +24,7 @@ pub struct EnvironmentalDeltaLimits {
 }
 
 /// Owned replacement records, in canonical location-ID order, for an atomic owner commit.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct EnvironmentalDelta<'a> {
     pub basis: Basis,
     pub pins: &'a CheckpointPins,
@@ -32,7 +32,7 @@ pub struct EnvironmentalDelta<'a> {
     pub accounted_output_bytes: usize,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum EnvironmentalDeltaError {
     NotAdmitted,
     InvalidLimits,
@@ -213,9 +213,14 @@ pub fn stage_environmental_delta<'a>(
             if fact.revision != checkpoint.basis().revision {
                 return Err(EnvironmentalDeltaError::StaleFact);
             }
-            if !matches!(&fact.value, FactValue::ContentEvent { definition, subjects }
-                if definition == &replacement.definition && subjects.contains(&replacement.location))
-            {
+            if !matches!(
+                &fact.value,
+                FactValue::ContentEvent {
+                    definition,
+                    subjects,
+                } if definition == &replacement.definition
+                    && subjects.contains(&replacement.location)
+            ) {
                 return Err(EnvironmentalDeltaError::InvalidFactSource);
             }
             if !state.decisions.iter().any(|decision| {

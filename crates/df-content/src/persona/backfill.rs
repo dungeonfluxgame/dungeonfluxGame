@@ -34,10 +34,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    BriefScope, EditError, Persona, PersonaEdit, PersonaField, PersonaSecret, PersonaTrigger,
-    Sensitivity,
+    BriefScope, EditError, Persona, PersonaBehavior, PersonaEdit, PersonaField, PersonaSecret,
+    PersonaTrigger, PublicPersona, Sensitivity,
 };
-use super::{PersonaBehavior, PublicPersona};
 
 /// The name of the coverage answer object, for the text service.
 pub const COVERAGE_OUTPUT_NAME: &str = "persona_coverage";

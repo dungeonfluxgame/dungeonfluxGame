@@ -18,12 +18,13 @@ use std::future::Future;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use df_playground::fixture::{RollMode as ViewMode, RollTarget};
-use df_playground::seat::wire::PendingRoll;
-use df_rules::roll::{Ability, RollRequest, Skill};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
+
+use df_playground::fixture::{RollMode as ViewMode, RollTarget};
+use df_playground::seat::wire::PendingRoll;
+use df_rules::roll::{Ability, RollRequest, Skill};
 
 use super::numbers::{target_word, test_name};
 use super::request::CheckCall;

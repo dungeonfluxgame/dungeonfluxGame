@@ -1,9 +1,10 @@
 //! Shared infrastructure ownership forwards to the same live adapter and authority.
+use std::sync::Arc;
+
 use super::ports::*;
 use crate::execution::{DispatchId, DispatchMode, OutputCheckpoint};
 use crate::publication::{FinalOutputSelection, PublishedImage};
 use crate::{AccountHandle, BackendId, ImageJob, ImageOwner, SourceRef};
-use std::sync::Arc;
 
 impl<P: ImagePublisher> ImagePublisher for Arc<P> {
     async fn no_delivery_if_sources_denied(

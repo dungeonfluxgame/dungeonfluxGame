@@ -13,7 +13,7 @@ use super::choices::DesignOnlyReason;
 use crate::roll::{Ability, AttackStyle, DieSize, Skill};
 
 /// A value for each ability, written with the sheet's short keys.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 pub struct AbilityTable<T> {
     #[serde(rename = "str")]
     pub strength: T,
@@ -75,21 +75,21 @@ pub fn short_key(ability: Ability) -> &'static str {
 }
 
 /// A number and how it was made.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Explained<T> {
     pub value: T,
     pub note: String,
 }
 
 /// The Hit Point maximum and how it was made.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct HitPoints {
     pub maximum: u32,
     pub note: String,
 }
 
 /// One weapon attack, as the check judge reads it.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SheetAttack {
     pub id: String,
     pub name: String,
@@ -108,7 +108,7 @@ pub struct SheetAttack {
 }
 
 /// One healing roll, as the check judge reads it.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SheetHealing {
     pub id: &'static str,
     pub dice: String,
@@ -116,7 +116,7 @@ pub struct SheetHealing {
 }
 
 /// How a class feature in play is used.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FeatureStatus {
     /// It works now: in checks, rests, casting or the sheet's numbers.
@@ -140,7 +140,7 @@ impl FeatureStatus {
 }
 
 /// A limited class feature: its id and how many uses it has at most.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct SheetUse {
     /// The feature's id, as `class_features` names it (`rage`).
     pub feature: &'static str,
@@ -149,7 +149,7 @@ pub struct SheetUse {
 }
 
 /// One weapon whose mastery property the hero can use.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SheetMastery {
     /// The weapon's id, as its attack names it (`dagger`).
     pub id: &'static str,
@@ -159,7 +159,7 @@ pub struct SheetMastery {
 }
 
 /// Where a spell on the sheet comes from, which decides what lets the hero cast it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SpellSource {
     /// The class's own spell list, cast with the class's slots.
@@ -192,7 +192,7 @@ impl SpellSource {
 }
 
 /// One spell the hero knows: a cantrip, or a level 1+ spell of its spellbook.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SheetSpell {
     /// Where the spell comes from.
     pub source: SpellSource,
@@ -228,14 +228,14 @@ pub struct SheetSpell {
 }
 
 /// The spell slots of one level a hero has at most.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct SlotCount {
     pub level: u8,
     pub count: u8,
 }
 
 /// A spellcaster's numbers and spells (Spellcasting, SRD p. 106; Wizard, pp. 77-78).
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Spellcasting {
     /// The sheet's short key of the spellcasting ability (`int`).
     pub ability: &'static str,
@@ -278,7 +278,7 @@ impl Spellcasting {
 }
 
 /// One part of the build that is designed but not played: "Not in play yet".
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DesignMark {
     /// What is not in play, in the source's words (`Rage`, `Aasimar`).
     pub subject: String,
@@ -289,7 +289,7 @@ pub struct DesignMark {
 
 /// A hero's derived sheet. Field names are the gauntlet sheet file's; `abilities` and
 /// `proficient_skills` are the typed values the host's rules adapter reads and are not written.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct HeroSheet {
     pub schema: u32,
     pub id: String,
@@ -358,7 +358,7 @@ pub struct HeroSheet {
 }
 
 /// One item of a hero's starting equipment, for the hero's inventory.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StartingItem {
     /// The inventory id (`chain-mail`, `dungeoneers-pack`).
     pub id: String,
@@ -372,7 +372,7 @@ pub struct StartingItem {
 }
 
 /// A hero's starting equipment: its items, its gold, and the gear its ready pose shows.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StartingKit {
     pub items: Vec<StartingItem>,
     pub gold_gp: u32,

@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use sha2::{Digest, Sha256};
+
 use df_acceptance::{
     ControlledClock, DIRECTORY_CAMPAIGN, DIRECTORY_ROLE, DIRECTORY_TENANT, MemberDirectory,
     blocked_scenario, operation, operation_context,
@@ -26,7 +28,6 @@ use df_assets::{
     RangeError, StoreError, open_range, publish,
 };
 use df_auth::membership::{MembershipRequest, authorize_membership};
-use sha2::{Digest, Sha256};
 
 const OBJECT_LIMIT_BYTES: u64 = 1024;
 const ALICE: u8 = 10;
@@ -76,7 +77,8 @@ impl TemporaryRoot {
 
 impl Drop for TemporaryRoot {
     fn drop(&mut self) {
-        // Cleanup of a scratch directory; a leftover is ignored by git and swept with artifacts/tmp.
+        // Cleanup of a scratch directory; a leftover is ignored by git and swept with
+        // artifacts/tmp.
         let _ = fs::remove_dir_all(&self.0);
     }
 }
@@ -212,62 +214,83 @@ fn file_01_a_truncated_or_padded_upload_is_never_promoted() {
 
 blocked_scenario! {
     fn file_01_oversize_decompression_bomb_and_wrong_type_uploads_are_rejected_before_promotion,
-    blocked_on: "blocked on O2 API: df-assets::validation (ImagePolicy, Rejection) in the upload pipeline, with the screen behind a fake dispatcher (asset design 5, 18)",
+    blocked_on: "blocked on O2 API: df-assets::validation (ImagePolicy, Rejection) in the upload \
+        pipeline, with the screen behind a fake dispatcher (asset design 5, 18)",
     setup: [
-        "quota-free player P with an empty personal library; fixtures: an oversize file, a 30000x30000 header with a tiny body, a PNG sent as JPEG, an animated WebP, an APNG, and a valid 200 KB PNG",
+        "quota-free player P with an empty personal library; fixtures: an oversize file, a \
+        30000x30000 header with a tiny body, a PNG sent as JPEG, an animated WebP, an APNG, and a \
+        valid 200 KB PNG",
     ],
     steps: [
         "upload each fixture through the production upload endpoint with a valid ticket",
-        "assert: each of the first five is Rejected before promotion with a typed reason, before any decode allocates beyond the configured pixel limit",
-        "assert: nothing reaches PrivateMedia, none is deliverable, the reservation is released and the library quota is unchanged",
-        "assert: the valid PNG is accepted, screened, and appears with the right owner and audience",
+        "assert: each of the first five is Rejected before promotion with a typed reason, before \
+        any decode allocates beyond the configured pixel limit",
+        "assert: nothing reaches PrivateMedia, none is deliverable, the reservation is released \
+        and the library quota is unchanged",
+        "assert: the valid PNG is accepted, screened, and appears with the right owner and \
+        audience",
     ],
     outcome: "Rejected safely before promotion",
 }
 
 blocked_scenario! {
     fn file_02_a_ticket_or_staging_write_for_another_account_or_attempt_is_refused,
-    blocked_on: "blocked on O2 API: UploadTicket bound to account, purpose and upload, with finalize and staging that re-check the binding and the current attempt (asset design 7)",
+    blocked_on: "blocked on O2 API: UploadTicket bound to account, purpose and upload, with \
+        finalize and staging that re-check the binding and the current attempt (asset design 7)",
     setup: [
-        "accounts X and Y; X holds an upload ticket T for upload U; bytes always pass through the server (there is no client PUT to an object key)",
+        "accounts X and Y; X holds an upload ticket T for upload U; bytes always pass through the \
+        server (there is no client PUT to an object key)",
         "a generation attempt A1 superseded by A2 for the same resource",
     ],
     steps: [
         "Y presents X's ticket T to finalize U, and to stage bytes for U",
         "a staging write is attempted for a different asset id, and for the superseded attempt A1",
-        "assert: every one is refused; none becomes an asset owned by X or Y, X's and Y's catalogs and quotas are unchanged, and an audit event records the mismatch without the ticket value",
-        "assert: X finalizing U with T still succeeds, and a second staging write after Quarantined is refused",
+        "assert: every one is refused; none becomes an asset owned by X or Y, X's and Y's \
+        catalogs and quotas are unchanged, and an audit event records the mismatch without the \
+        ticket value",
+        "assert: X finalizing U with T still succeeds, and a second staging write after \
+        Quarantined is refused",
     ],
     outcome: "Denied or quarantined, never accepted as another user's asset",
 }
 
 blocked_scenario! {
     fn file_03_a_campaign_with_more_than_512_prior_assets_still_serves_every_asset_to_members_only,
-    blocked_on: "blocked on O2 and A2 API: the hub job's by_request_key over the durable catalog instead of the 512-entry registry (asset design 4, audit F03)",
+    blocked_on: "blocked on O2 and A2 API: the hub job's by_request_key over the durable catalog \
+        instead of the 512-entry registry (asset design 4, audit F03)",
     setup: [
-        "campaign C with host H, member M and non-member N; 600 generated assets registered through the production path",
-        "restart the runner so no in-process registry survives; a fake provider that counts every call",
+        "campaign C with host H, member M and non-member N; 600 generated assets registered \
+        through the production path",
+        "restart the runner so no in-process registry survives; a fake provider that counts every \
+        call",
     ],
     steps: [
         "revisit the first 100 assets after eviction as M",
-        "assert: every one is served from the durable catalog with its original owner and audience, and the provider saw zero calls",
+        "assert: every one is served from the durable catalog with its original owner and \
+        audience, and the provider saw zero calls",
         "request the same assets as N",
-        "assert: every request is refused with the concealed 404, and nothing was regenerated or re-billed",
+        "assert: every request is refused with the concealed 404, and nothing was regenerated or \
+        re-billed",
     ],
     outcome: "Durable catalog serves owned assets correctly",
 }
 
 blocked_scenario! {
     fn file_04_a_five_mebibyte_manifest_with_junk_imports_with_the_audience_its_grant_lines_prove,
-    blocked_on: "blocked on O2 API: the offline importer over A2's record-wise manifest reader, re-keyed idempotently, with audience from grant lines (asset design 14)",
+    blocked_on: "blocked on O2 API: the offline importer over A2's record-wise manifest reader, \
+        re-keyed idempotently, with audience from grant lines (asset design 14)",
     setup: [
-        "a 5 MiB provenance manifest of junk lines with a 1 MiB overlong line between real records for three owners",
-        "grant lines: a Room grant for some images, Player or Withheld grants for others, none for the rest",
+        "a 5 MiB provenance manifest of junk lines with a 1 MiB overlong line between real \
+        records for three owners",
+        "grant lines: a Room grant for some images, Player or Withheld grants for others, none \
+        for the rest",
     ],
     steps: [
         "run the offline import, kill the importer mid-run, run it again, then restart the runner",
-        "assert: every real record is registered exactly once, with its original owner and digest, and the overlong line costs only itself",
-        "assert: an image is CampaignShared only where a Room grant line proves the table saw it; Player and Withheld lines import as Withheld; images with no grant line import as Host(c)",
+        "assert: every real record is registered exactly once, with its original owner and \
+        digest, and the overlong line costs only itself",
+        "assert: an image is CampaignShared only where a Room grant line proves the table saw it; \
+        Player and Withheld lines import as Withheld; images with no grant line import as Host(c)",
         "assert: the session opens and no registration or ownership is lost",
     ],
     outcome: "No loss of registrations or asset ownership",
@@ -275,14 +298,17 @@ blocked_scenario! {
 
 blocked_scenario! {
     fn file_05_when_the_campaign_media_quota_is_exhausted_essential_saves_still_succeed,
-    blocked_on: "blocked on O2 API: media.quota_usage with typed QuotaRefusal and Deferred optional plates (asset design 10); a storage limit, not a spend cap (decision 10)",
+    blocked_on: "blocked on O2 API: media.quota_usage with typed QuotaRefusal and Deferred \
+        optional plates (asset design 10); a storage limit, not a spend cap (decision 10)",
     setup: [
         "campaign C at 100% of its media allowance, mid-session with six players",
     ],
     steps: [
         "play three turns that each request optional pictures and each commit a game decision",
-        "assert: every decision commit and save point succeeds and the UI says Saved only after the authoritative commit",
-        "assert: optional plates are Deferred with zero provider calls, an upload is refused, and the customer is not charged for them",
+        "assert: every decision commit and save point succeeds and the UI says Saved only after \
+        the authoritative commit",
+        "assert: optional plates are Deferred with zero provider calls, an upload is refused, and \
+        the customer is not charged for them",
         "free space; assert the next need generates without restarting the session",
     ],
     outcome: "Essential save succeeds; optional media refused",
@@ -290,48 +316,64 @@ blocked_scenario! {
 
 blocked_scenario! {
     fn file_06_deleting_an_asset_referenced_by_a_save_never_breaks_the_save,
-    blocked_on: "blocked on O2 and O1 API: reference-counted deletion with tombstones, placeholders and GC, inside O1's save transaction (asset design 11)",
+    blocked_on: "blocked on O2 and O1 API: reference-counted deletion with tombstones, \
+        placeholders and GC, inside O1's save transaction (asset design 11)",
     setup: [
         "asset A referenced by save point 12 of campaign C and by branch B; A is owned by player P",
     ],
     steps: [
         "P requests deletion of A while the reference is live",
         "assert: the delete is refused with the reference named",
-        "P consents to a placeholder: assert A is tombstoned, chrome is neutral, a new save point commits, and a branch from the old save commits",
+        "P consents to a placeholder: assert A is tombstoned, chrome is neutral, a new save point \
+        commits, and a branch from the old save commits",
         "resume from save point 12 and from branch B; advance the clock past gc_delay",
-        "assert: both resume without error, the placeholder renders, no replay link is lost, and the bytes are purged only after the delay",
+        "assert: both resume without error, the placeholder renders, no replay link is lost, and \
+        the bytes are purged only after the delay",
     ],
     outcome: "No broken state; explicit reference handling",
 }
 
 blocked_scenario! {
-    fn file_07_after_a_revoking_campaign_event_the_next_request_or_chunk_is_refused_and_no_grant_is_issued,
-    blocked_on: "blocked on O2 and S1 API: the delivery gateway's RevocationFence over S1's campaign_event feed, with fresh-load renewal (asset design 8.1 to 8.3)",
+    fn file_07_after_revoking_campaign_event_next_request_or_chunk_refused_no_grant_issued,
+    blocked_on: "blocked on O2 and S1 API: the delivery gateway's RevocationFence over S1's \
+        campaign_event feed, with fresh-load renewal (asset design 8.1 to 8.3)",
     setup: [
-        "member Q holds a grant G for a campaign asset and is partway through a ranged download; the controlled clock and grant_lifetime from configuration",
+        "member Q holds a grant G for a campaign asset and is partway through a ranged download; \
+        the controlled clock and grant_lifetime from configuration",
     ],
     steps: [
         "the host revokes Q (a campaign_event with revoking = true)",
-        "assert: Q's next request and the next chunk of the open download are refused; no new grant is issued to Q",
-        "assert: renewal after revocation is refused by the fresh load, and reinstating Q later does not revive G or the old download",
-        "assert: no bearer object-store URL exists; only bytes already in Q's browser cache persist, until max-age, as the help page states",
+        "assert: Q's next request and the next chunk of the open download are refused; no new \
+        grant is issued to Q",
+        "assert: renewal after revocation is refused by the fresh load, and reinstating Q later \
+        does not revive G or the old download",
+        "assert: no bearer object-store URL exists; only bytes already in Q's browser cache \
+        persist, until max-age, as the help page states",
     ],
     outcome: "Documented expiry behavior; no new URL issued",
 }
 
 blocked_scenario! {
     fn file_08_an_account_export_never_includes_other_players_secrets,
-    blocked_on: "blocked on O2 and O1 API: audience-filtered ExportSource sections against O1's real campaign projection (asset design 12, part b); this test must fail until filtering is correct",
+    blocked_on: "blocked on O2 and O1 API: audience-filtered ExportSource sections against O1's \
+        real campaign projection (asset design 12, part b); this test must fail until filtering \
+        is correct",
     setup: [
-        "campaign C with host H and players P and Q; H has hidden game-master state; Q has private notes and a draft portrait; P has private notes",
-        "plant a unique marker string in each of those secrets, using O1's real projection and not a fake source",
+        "campaign C with host H and players P and Q; H has hidden game-master state; Q has \
+        private notes and a draft portrait; P has private notes",
+        "plant a unique marker string in each of those secrets, using O1's real projection and \
+        not a fake source",
     ],
     steps: [
         "export P's account data and, separately, the host's campaign export",
-        "scan every file in both archives, including nested JSON and media metadata, for the markers",
-        "assert: P's export contains P's profile, templates, permitted excerpts, own usage statements and owned uploads",
-        "assert: no marker belonging to Q, to the host's hidden state, to credentials or to operator audit appears in any archive",
-        "assert: the archive link is short-lived, requires recent authentication, its access is recorded, and the archive and its wrapped key are deleted at expiry",
+        "scan every file in both archives, including nested JSON and media metadata, for the \
+        markers",
+        "assert: P's export contains P's profile, templates, permitted excerpts, own usage \
+        statements and owned uploads",
+        "assert: no marker belonging to Q, to the host's hidden state, to credentials or to \
+        operator audit appears in any archive",
+        "assert: the archive link is short-lived, requires recent authentication, its access is \
+        recorded, and the archive and its wrapped key are deleted at expiry",
     ],
     outcome: "Test must fail until filtering is correct",
 }

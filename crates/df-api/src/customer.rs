@@ -5,7 +5,7 @@
 //! scope remains the exact current df-auth grant; payment and entitlement facts do
 //! not supply that grant. DataLifecycle storage and stream ownership remain open.
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CustomerServiceMethod {
     Command,
     Inspect,
@@ -20,7 +20,7 @@ const CUSTOMER_SERVICE_METHODS: [CustomerServiceMethod; 4] = [
     CustomerServiceMethod::Export,
 ];
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CustomerCommand {
     StartRecoveryChallenge,
     CompleteRecoveryChallenge,
@@ -36,7 +36,7 @@ enum CustomerCommand {
     RequestLifecycle,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RequiredAuthority {
     PerCommandAuthorization,
     AnonymousChallenge,
@@ -118,7 +118,7 @@ const CONTRACT_OBSERVATIONS: [ContractObservation; 3] = [
     },
 ];
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ExportBounds {
     chunks: u32,
     bytes: u64,

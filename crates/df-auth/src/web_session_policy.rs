@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 /// How long a session may live. Owner-tunable; the defaults are the portal's customer values.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionLifetimes {
     /// A session unused for this long expires.
     pub idle: Duration,
@@ -18,7 +18,7 @@ pub struct SessionLifetimes {
 }
 
 /// The stored facts of one session, as read inside the caller's lookup.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StoredSession {
     pub created_at_ms: u64,
     pub last_seen_at_ms: u64,
@@ -28,7 +28,7 @@ pub struct StoredSession {
 }
 
 /// Whether a presented session may act.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionCheck {
     Active {
         needs_touch: bool,

@@ -60,7 +60,7 @@ pub fn price(cents_value: u32) -> String {
 }
 
 /// Why a typed dollar amount was refused.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AmountRefusal {
     Empty,
     NotANumber,

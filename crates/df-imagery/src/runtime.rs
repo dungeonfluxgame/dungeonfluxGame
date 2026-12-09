@@ -52,13 +52,14 @@ pub use usage_projection::{
 };
 pub use worker::{NativeImageRuntime, RuntimeHandle, RuntimeSettings};
 
+use sha2::{Digest, Sha256};
+
 use crate::execution::{
     CapacityScope, EnqueueCommand, ExecutionIdentity, ExecutionStageId, StageBasis, StageKind,
     StageScope,
 };
 use crate::intent_codec::DecodedIntent;
 use crate::{AcceptCommand, AcceptTarget, ImageOperation};
-use sha2::{Digest, Sha256};
 
 /// Builds the execution reserve in the same transaction as accepted demand.
 /// All ids are fresh host entropy; no account or finance identity is synthesized.

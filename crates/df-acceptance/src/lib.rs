@@ -1,4 +1,5 @@
-//! Independent acceptance scenarios for the hosted launch (master launch plan, sections 15.4 and 17).
+//! Independent acceptance scenarios for the hosted launch (master launch plan, sections 15.4
+//! and 17).
 //!
 //! This crate holds no production code. Its `tests/` run the plan's release gates against the
 //! public contracts of the owning crates, with faithful fakes and controlled clocks. A scenario

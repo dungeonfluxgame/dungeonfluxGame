@@ -7,8 +7,6 @@ pub mod build_set;
 mod file_identity;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod fixture;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod runtime;
 #[cfg(target_arch = "wasm32")]
 mod generated_browser_bindings;
 #[cfg(not(target_arch = "wasm32"))]
@@ -17,6 +15,8 @@ mod preview;
 mod qualification;
 #[cfg(target_arch = "wasm32")]
 mod qualification_verdict;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod runtime;
 
 /// Source identity injected by the reproducible fixture build command.
 pub const BUILD_ID: &str = match option_env!("DF_FIXTURE_BUILD") {

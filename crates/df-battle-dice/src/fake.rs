@@ -1,6 +1,7 @@
 //! The fake of the physics port: each die glides from its launch to a rest on a face (a d4 on
 //! the face under its reading corner) in a fixed time, with no physics. Tests use it where the
 //! tumble itself does not matter; its tumbles have the shape the Jolt adapter's have.
+
 use crate::playback::Pose;
 use crate::solids::{Solid, cross, dot, normalized, rotate};
 use crate::throw::{DiceTumble, Launch, Tumble, TumbleError};

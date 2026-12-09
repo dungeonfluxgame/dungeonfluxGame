@@ -6,6 +6,7 @@
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
+
 use df_types::AccountId;
 
 use crate::operator_contract::SealedOperatorSecret;
@@ -17,7 +18,7 @@ const KEY_BYTES: usize = 32;
 const MAXIMUM_KEYS: usize = 3;
 
 /// Why sealed material could not be made or opened. Never carries key or secret bytes.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SealError {
     RandomUnavailable,
     /// Sealed under a key id that is not configured: the staff member must re-enrol.
@@ -47,7 +48,7 @@ pub trait SecretSealer: Send + Sync + 'static {
 }
 
 /// `DF_PORTAL_OPERATOR_SEAL_KEYS` could not be read. Never echoes key material.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SealKeyError {
     Empty,
     TooManyKeys,

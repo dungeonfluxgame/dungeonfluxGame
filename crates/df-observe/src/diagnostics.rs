@@ -1,8 +1,6 @@
 //! Bounded unsampled native logs over the shared producer and durable ingress.
 //! Admission is unconfirmed until a receipt arrives; refusals and tail uncertainty stay visible.
 
-use crate::{LogInput, NativeProducer, PendingReceipt, RecordId, TelemetryError};
-use opentelemetry::trace::{SpanContext, SpanId, TraceFlags, TraceId, TraceState};
 use std::{
     collections::VecDeque,
     sync::{
@@ -12,8 +10,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+use opentelemetry::trace::{SpanContext, SpanId, TraceFlags, TraceId, TraceState};
+
+use crate::{LogInput, NativeProducer, PendingReceipt, RecordId, TelemetryError};
+
 /// Correlation contains IDs and flags only; vendor trace-state text never enters diagnostics.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DiagnosticTrace {
     trace_id: TraceId,
     span_id: SpanId,
@@ -62,7 +64,7 @@ pub trait DiagnosticSink: Send + Sync {
 }
 
 /// Receipt watermarks are observations, never a claim that intervening sequences are complete.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DiagnosticHealth {
     pub attempted: u64,
     pub admitted: u64,

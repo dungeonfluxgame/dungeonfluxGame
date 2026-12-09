@@ -1,3 +1,5 @@
+use prost::Message;
+
 use df_protocol::{common as wire, contract_fixture as fixture};
 use df_types::{
     BuildIdentity, BuildIdentityError, BuildRevision, ClientBindingId, Currency, IdentityError,
@@ -5,7 +7,6 @@ use df_types::{
     RecoveryEpoch, RevisionError, RevisionLabel, RevisionLabelError, RunId, SessionId,
     SessionRevision, Usage, UsageUnit,
 };
-use prost::Message;
 
 #[derive(Debug, PartialEq, Eq)]
 enum ContractError {
@@ -978,21 +979,42 @@ fn locale_preferences_execute_the_127_frozen_public_contract_expectations() {
         ("en-0-aa-0-bb", Err(DuplicateExtension)),
         ("en-abcde-ABCDE-a-aa-A-bb", Err(DuplicateVariant)),
         (
-            "x-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcde",
-            Ok(
-                "x-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcde",
+            concat!(
+                "x-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-",
+                "abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-",
+                "abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-",
+                "abcdefg-abcdefg-abcdefg-abcde",
             ),
+            Ok(concat!(
+                "x-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-",
+                "abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-",
+                "abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-",
+                "abcdefg-abcdefg-abcdefg-abcde",
+            )),
         ),
         (
-            "x-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdef",
+            concat!(
+                "x-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-",
+                "abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-",
+                "abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-abcdefg-",
+                "abcdefg-abcdefg-abcdefg-abcdef",
+            ),
             Err(TooLong { actual: 256 }),
         ),
         (
-            "                                                                                                                                                                                                                                                                ",
+            concat!(
+                "                                                                                ",
+                "                                                                                ",
+                "                                                                                ",
+                "                ",
+            ),
             Err(TooLong { actual: 256 }),
         ),
         (
-            "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+            concat!(
+                "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+                "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+            ),
             Err(TooLong { actual: 256 }),
         ),
         ("en-123", Ok("en-123")),

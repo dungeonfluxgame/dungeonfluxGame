@@ -66,7 +66,7 @@ pub(super) struct OrderRefund {
     pub(super) create_time: Option<String>,
 }
 
-#[derive(Deserialize, Clone)]
+#[derive(Clone, Deserialize)]
 pub(super) struct Capture {
     pub(super) id: String,
     pub(super) status: String,
@@ -78,23 +78,23 @@ pub(super) struct Capture {
     pub(super) seller_protection: Option<SellerProtection>,
 }
 
-#[derive(Deserialize, Clone)]
+#[derive(Clone, Deserialize)]
 pub(super) struct SellerProtection {
     pub(super) status: String,
 }
 
-#[derive(Deserialize, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 pub(super) struct Amount {
     pub(super) currency_code: String,
     pub(super) value: String,
 }
 
-#[derive(Deserialize, Clone)]
+#[derive(Clone, Deserialize)]
 pub(super) struct SupplementaryData {
     pub(super) related_ids: RelatedIds,
 }
 
-#[derive(Deserialize, Clone)]
+#[derive(Clone, Deserialize)]
 pub(super) struct RelatedIds {
     pub(super) order_id: String,
 }
@@ -311,12 +311,24 @@ impl Provider {
         cents: u32,
     ) -> Result<(String, String), Error> {
         let body = json!({
-            "intent":"CAPTURE",
-            "purchase_units":[{"custom_id":operation,"amount":{"currency_code":"USD","value":dollars(cents)}}],
-            "application_context":{
-                "return_url":format!("{}/app/api/payments/paypal/return?checkout={operation}",self.origin),
-                "cancel_url":format!("{}/app/api/payments/paypal/cancel?checkout={operation}",self.origin),
-                "user_action":"PAY_NOW"
+            "intent": "CAPTURE",
+            "purchase_units": [{
+                "custom_id": operation,
+                "amount": {
+                    "currency_code": "USD",
+                    "value": dollars(cents)
+                }
+            }],
+            "application_context": {
+                "return_url": format!(
+                    "{}/app/api/payments/paypal/return?checkout={operation}",
+                    self.origin
+                ),
+                "cancel_url": format!(
+                    "{}/app/api/payments/paypal/cancel?checkout={operation}",
+                    self.origin
+                ),
+                "user_action": "PAY_NOW"
             }
         });
         let order: Order = self

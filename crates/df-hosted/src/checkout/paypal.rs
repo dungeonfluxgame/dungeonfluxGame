@@ -28,7 +28,7 @@ pub(super) struct Paypal {
 }
 
 /// Where an order stands after `complete` asked PayPal.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Completion {
     /// The capture is verified and credited (now or earlier).
     Credited,
@@ -140,10 +140,22 @@ impl Paypal {
                     .await?;
                     super::processor::admit(&transaction, account, request, limit).await?;
                     super::processor::require_approved_prices(&transaction).await?;
-                    transaction.query_one(
-                        "INSERT INTO hosted.paypal_checkout(operation_id,account_id,request_id,amount_cents,currency,is_test_mode) VALUES($1,$2,$3,$4,'USD',$5) RETURNING operation_id,amount_cents,redirect_url,is_test_mode,true",
-                        &[&id, &&account.as_bytes()[..], &&request.as_bytes()[..], &amount_cents, &self.provider.is_test_mode()]
-                    ).await.map_err(Error::Database)?
+                    transaction
+                        .query_one(
+                            "INSERT INTO hosted.paypal_checkout(\
+                             operation_id,account_id,request_id,amount_cents,currency,is_test_mode\
+                             ) VALUES($1,$2,$3,$4,'USD',$5) \
+                             RETURNING operation_id,amount_cents,redirect_url,is_test_mode,true",
+                            &[
+                                &id,
+                                &&account.as_bytes()[..],
+                                &&request.as_bytes()[..],
+                                &amount_cents,
+                                &self.provider.is_test_mode(),
+                            ],
+                        )
+                        .await
+                        .map_err(Error::Database)?
                 }
             };
             transaction.commit().await.map_err(Error::Database)?;
@@ -169,11 +181,12 @@ impl Paypal {
                 redirect_url,
             });
         }
-        // PayPal's default request-id retention is six hours; an older unknown send needs reconciliation.
-        // The customer was never given an approval page for this attempt, so nothing can have been
-        // paid: the receipt is closed and the attempt ends, rather than staying unknown.
-        // Closing and a result being stored are decided by one conditional statement each, so
-        // whichever comes second sees the other: a page stored meanwhile is the answer.
+        // PayPal's default request-id retention is six hours; an older unknown send needs
+        // reconciliation. The customer was never given an approval page for this attempt, so
+        // nothing can have been paid: the receipt is closed and the attempt ends, rather than
+        // staying unknown. Closing and a result being stored are decided by one conditional
+        // statement each, so whichever comes second sees the other: a page stored meanwhile is the
+        // answer.
         if !within_window {
             return match self.end_unissued(&operation).await? {
                 Some(redirect_url) => Ok(CheckoutCreated {
@@ -187,11 +200,19 @@ impl Paypal {
         let (order, url) = self.provider.create(&operation_hex, cents).await?;
         let connection = self.connection.lock().await;
         // Stored only while the receipt is still open; one closed meanwhile ends the attempt.
-        let row = connection.client.query_opt(
-            "UPDATE hosted.paypal_checkout SET paypal_order_id=coalesce(paypal_order_id,$2),redirect_url=coalesce(redirect_url,$3) \
-             WHERE operation_id=$1 AND NOT closed AND (paypal_order_id IS NULL OR paypal_order_id=$2) RETURNING redirect_url",
-            &[&&operation[..], &order, &url]
-        ).await.map_err(Error::Database)?.ok_or(Error::Ended)?;
+        let row = connection
+            .client
+            .query_opt(
+                "UPDATE hosted.paypal_checkout SET \
+                 paypal_order_id=coalesce(paypal_order_id,$2),\
+                 redirect_url=coalesce(redirect_url,$3) \
+                 WHERE operation_id=$1 AND NOT closed \
+                 AND (paypal_order_id IS NULL OR paypal_order_id=$2) RETURNING redirect_url",
+                &[&&operation[..], &order, &url],
+            )
+            .await
+            .map_err(Error::Database)?
+            .ok_or(Error::Ended)?;
         let redirect_url = row.try_get(0).map_err(Error::Database)?;
         df_observe::record_audit_line(
             "hosted.paypal_created",
@@ -218,13 +239,23 @@ impl Paypal {
     ) -> Result<Completion, Error> {
         let account = {
             let connection = self.connection.lock().await;
-            let row = connection.client.query_opt(
-                "UPDATE hosted.paypal_checkout SET capture_started_at=coalesce(capture_started_at,clock_timestamp()), \
-                 cancelled = cancelled AND closed \
-                 WHERE operation_id=$1 AND paypal_order_id=$2 AND is_test_mode=$3 \
-                 RETURNING account_id,paid,capture_marker,closed",
-                &[&&operation.as_bytes()[..], &order_id, &self.provider.is_test_mode()]
-            ).await.map_err(Error::Database)?.ok_or(Error::Mismatch)?;
+            let row = connection
+                .client
+                .query_opt(
+                    "UPDATE hosted.paypal_checkout SET \
+                     capture_started_at=coalesce(capture_started_at,clock_timestamp()), \
+                     cancelled = cancelled AND closed \
+                     WHERE operation_id=$1 AND paypal_order_id=$2 AND is_test_mode=$3 \
+                     RETURNING account_id,paid,capture_marker,closed",
+                    &[
+                        &&operation.as_bytes()[..],
+                        &order_id,
+                        &self.provider.is_test_mode(),
+                    ],
+                )
+                .await
+                .map_err(Error::Database)?
+                .ok_or(Error::Mismatch)?;
             if row.try_get::<_, bool>(1).map_err(Error::Database)? {
                 // Already credited: the order is still read, so a refund or a reversal PayPal has
                 // made since is applied, not skipped because the browser came back.
@@ -340,9 +371,9 @@ impl Paypal {
     /// strand a payment: an approved order is captured however old the approval; an order still
     /// awaiting approval (created within a day) is asked after, because its approval notification
     /// may have been missed; and a paid receipt (for 60 days, hourly) is asked for the refunds
-    /// PayPal reports on its order. Each pass takes at most `batch` receipts, least recently tried first,
-    /// so a backlog drains in rotation and no receipt is abandoned by age while PayPal can still
-    /// settle it. `complete` and the refund facts are idempotent, so repeating any is safe.
+    /// PayPal reports on its order. Each pass takes at most `batch` receipts, least recently tried
+    /// first, so a backlog drains in rotation and no receipt is abandoned by age while PayPal can
+    /// still settle it. `complete` and the refund facts are idempotent, so repeating any is safe.
     pub(super) async fn sweep(&self, finance: &Finance, batch: usize) -> usize {
         let limit = i64::try_from(batch).unwrap_or(i64::MAX);
         let rows = {
@@ -357,8 +388,10 @@ impl Paypal {
                        AND ((NOT paid AND (capture_started_at IS NOT NULL \
                                            OR created_at > clock_timestamp() - interval '1 day')) \
                          OR (paid AND created_at > clock_timestamp() - interval '60 days' \
-                             AND coalesce(last_swept_at, '-infinity'::timestamptz) < clock_timestamp() - interval '1 hour')) \
-                       AND coalesce(capture_started_at, created_at) < clock_timestamp() - interval '1 minute' \
+                             AND coalesce(last_swept_at, '-infinity'::timestamptz) \
+                                 < clock_timestamp() - interval '1 hour')) \
+                       AND coalesce(capture_started_at, created_at) \
+                           < clock_timestamp() - interval '1 minute' \
                      ORDER BY last_swept_at NULLS FIRST, created_at LIMIT $2",
                     &[&self.provider.is_test_mode(), &limit],
                 )
@@ -394,7 +427,8 @@ impl Paypal {
                 connection
                     .client
                     .execute(
-                        "UPDATE hosted.paypal_checkout SET last_swept_at=clock_timestamp() WHERE operation_id=$1",
+                        "UPDATE hosted.paypal_checkout SET last_swept_at=clock_timestamp() \
+                         WHERE operation_id=$1",
                         &[&&operation.as_bytes()[..]],
                     )
                     .await
@@ -477,7 +511,8 @@ impl Paypal {
         let row = connection
             .client
             .query_opt(
-                "SELECT operation_id FROM hosted.paypal_checkout WHERE paypal_order_id=$1 AND is_test_mode=$2",
+                "SELECT operation_id FROM hosted.paypal_checkout \
+                 WHERE paypal_order_id=$1 AND is_test_mode=$2",
                 &[&order_id, &self.provider.is_test_mode()],
             )
             .await
@@ -544,7 +579,8 @@ impl Paypal {
                 let marked = connection
                     .client
                     .execute(
-                        "UPDATE hosted.paypal_checkout SET cancelled=true                          WHERE operation_id=$1 AND NOT paid AND capture_started_at IS NULL",
+                        "UPDATE hosted.paypal_checkout SET cancelled=true \
+                         WHERE operation_id=$1 AND NOT paid AND capture_started_at IS NULL",
                         &[&&operation.as_bytes()[..]],
                     )
                     .await
@@ -575,15 +611,24 @@ impl Paypal {
         {
             return Err(Error::Mismatch);
         }
-        // Serializes receipt settlement; cancellation rolls back this acknowledgement, while Finance
-        // repairs its separate durable commit via the canonical processor/operation business key.
+        // Serializes receipt settlement; cancellation rolls back this acknowledgement, while
+        // Finance repairs its separate durable commit via the canonical processor/operation
+        // business key.
         let mut connection = self.connection.lock().await;
         let transaction = connection
             .client
             .transaction()
             .await
             .map_err(Error::Database)?;
-        let row = transaction.query_opt("SELECT account_id,amount_cents,currency,is_test_mode,paypal_order_id,capture_id,paid,capture_marker FROM hosted.paypal_checkout WHERE operation_id=$1 FOR UPDATE", &[&&operation.as_bytes()[..]]).await.map_err(Error::Database)?.ok_or(Error::Mismatch)?;
+        let row = transaction
+            .query_opt(
+                "SELECT account_id,amount_cents,currency,is_test_mode,paypal_order_id,capture_id,\
+                 paid,capture_marker FROM hosted.paypal_checkout WHERE operation_id=$1 FOR UPDATE",
+                &[&&operation.as_bytes()[..]],
+            )
+            .await
+            .map_err(Error::Database)?
+            .ok_or(Error::Mismatch)?;
         let cents: i32 = row.try_get(1).map_err(Error::Database)?;
         let cents = u32::try_from(cents).map_err(|_| Error::Mismatch)?;
         let previous_capture: Option<String> = row.try_get(5).map_err(Error::Database)?;
@@ -611,7 +656,10 @@ impl Paypal {
         let updated_capture = transaction
             .execute(
                 "UPDATE hosted.paypal_checkout SET capture_id=$2 WHERE operation_id=$1 \
-                 AND NOT EXISTS(SELECT 1 FROM hosted.paypal_checkout WHERE capture_id=$2 AND operation_id<>$1)",
+                 AND NOT EXISTS(\
+                     SELECT 1 FROM hosted.paypal_checkout \
+                     WHERE capture_id=$2 AND operation_id<>$1\
+                 )",
                 &[&&operation.as_bytes()[..], &capture.id],
             )
             .await
@@ -753,7 +801,8 @@ impl Paypal {
             let known = connection
                 .client
                 .query_opt(
-                    "SELECT operation_id FROM hosted.paypal_checkout WHERE capture_id=$1 AND is_test_mode=$2",
+                    "SELECT operation_id FROM hosted.paypal_checkout \
+                     WHERE capture_id=$1 AND is_test_mode=$2",
                     &[&capture, &self.provider.is_test_mode()],
                 )
                 .await
@@ -808,7 +857,8 @@ impl Paypal {
             .map_err(Error::Database)?;
         let row = transaction
             .query_opt(
-                "SELECT amount_cents,is_test_mode,paid,capture_id FROM hosted.paypal_checkout WHERE operation_id=$1 FOR UPDATE",
+                "SELECT amount_cents,is_test_mode,paid,capture_id \
+                 FROM hosted.paypal_checkout WHERE operation_id=$1 FOR UPDATE",
                 &[&&operation.as_bytes()[..]],
             )
             .await
@@ -830,7 +880,9 @@ impl Paypal {
             Fact::Denied => {
                 transaction
                     .execute(
-                        "UPDATE hosted.paypal_checkout SET capture_marker=coalesce(capture_marker,'DENIED') WHERE operation_id=$1",
+                        "UPDATE hosted.paypal_checkout \
+                         SET capture_marker=coalesce(capture_marker,'DENIED') \
+                         WHERE operation_id=$1",
                         &[&&operation.as_bytes()[..]],
                     )
                     .await
@@ -1022,7 +1074,15 @@ async fn bind_event(
     capture: &str,
     kind: &str,
 ) -> Result<(), Error> {
-    let row = transaction.query_one("INSERT INTO hosted.paypal_event(event_id,operation_id,capture_id,event_kind) VALUES($1,$2,$3,$4) ON CONFLICT(event_id) DO UPDATE SET event_id=excluded.event_id RETURNING operation_id,capture_id,event_kind", &[&event, &&operation.as_bytes()[..], &capture, &kind]).await.map_err(Error::Database)?;
+    let row = transaction
+        .query_one(
+            "INSERT INTO hosted.paypal_event(event_id,operation_id,capture_id,event_kind) \
+             VALUES($1,$2,$3,$4) ON CONFLICT(event_id) DO UPDATE SET event_id=excluded.event_id \
+             RETURNING operation_id,capture_id,event_kind",
+            &[&event, &&operation.as_bytes()[..], &capture, &kind],
+        )
+        .await
+        .map_err(Error::Database)?;
     if row.try_get::<_, Vec<u8>>(0).map_err(Error::Database)? != operation.as_bytes()
         || row.try_get::<_, String>(1).map_err(Error::Database)? != capture
         || row.try_get::<_, String>(2).map_err(Error::Database)? != kind

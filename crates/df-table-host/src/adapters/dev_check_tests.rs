@@ -4,10 +4,10 @@
 use std::num::NonZeroU16;
 use std::sync::Arc;
 
+use axum::http::StatusCode;
+
 use df_table::ports::{ActionId, Dice, DrawRequest};
 use df_table::testkit::correlation;
-
-use axum::http::StatusCode;
 
 use crate::client;
 use crate::command::{CommandError, split_words};
@@ -524,7 +524,7 @@ fn every_refusal_answers_its_status_and_its_key_is_its_serde_tag() {
     }
 }
 
-// ---- `rules roll`: any typed roll through the production adapter with recorded draws ----
+// `rules roll`: any typed roll through the production adapter with recorded draws.
 
 use df_rules::roll::{
     AttackKind, D20Request, D20Test, DiceExpression, DiceRequest, DieRole, DieSize,

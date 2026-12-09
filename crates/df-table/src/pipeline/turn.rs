@@ -18,6 +18,10 @@
 //! what a stage does and holds nothing across inputs: a new `Turn` is built for every input, so the
 //! pipeline keeps no state of its own.
 
+use super::books::ResultKey;
+use super::events::PipelineEvent;
+use super::table_access::PipelineTable;
+use super::{Clarification, NarrationJob, Pipeline};
 use crate::effects::TableEffect;
 use crate::envelope::{InputKind, PendingId, Sender};
 use crate::event::{FailureCause, PipelineStep, TableEvent};
@@ -25,11 +29,6 @@ use crate::identity::{Correlation, SeatId, TableScope};
 use crate::outcome::{Decline, OutcomeKind};
 use crate::pending::StoredDraw;
 use crate::ports::{ActionId, NonActionKind, PortName, ResultFact, RulingAnswer};
-
-use super::books::ResultKey;
-use super::events::PipelineEvent;
-use super::table_access::PipelineTable;
-use super::{Clarification, NarrationJob, Pipeline};
 
 pub(super) struct Turn<'t, 'p> {
     pub(super) pipeline: &'t Pipeline<'p>,

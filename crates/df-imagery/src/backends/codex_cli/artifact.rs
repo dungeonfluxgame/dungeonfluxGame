@@ -19,8 +19,9 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
-use df_assets::{ImageRejection, validate_image};
 use sha2::{Digest, Sha256};
+
+use df_assets::{ImageRejection, validate_image};
 
 use crate::output::OutputFormat;
 
@@ -28,7 +29,7 @@ use crate::output::OutputFormat;
 pub(crate) const SHA256_HEX_CHARS: usize = 64;
 
 /// Why a claimed artifact path was refused before publication.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ArtifactError {
     NotAbsolute,
     ForeignPath,

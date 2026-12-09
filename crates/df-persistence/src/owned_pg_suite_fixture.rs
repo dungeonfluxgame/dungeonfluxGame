@@ -1,5 +1,23 @@
 //! Ignored actual owned-PostgreSQL suite; ROOT must register and explicitly release invocation.
 //! The ordinary native test run creates no runtime or connection for this suite.
+use std::time::Duration;
+
+use tokio::net::{TcpListener, TcpStream};
+use tokio::runtime::Builder;
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, timeout_at};
+use tokio_postgres::{Config, NoTls, config::SslMode};
+
+use df_model::checkpoint::*;
+use df_observe::OperationContext;
+use df_session::submission::{
+    CommitOutcome, OperationLookup, OperationScope, RepositoryError, SessionRepository,
+};
+use df_types::{
+    BuildIdentity, MemberId, OperationId, RecoveryEpoch, RevisionLabel, RunId, SessionId,
+    SessionRevision,
+};
+
 use crate::checkpoint_codec::CodecLimits;
 use crate::checkpoint_codec::decode_receipt;
 use crate::decision_adapter::RecoverySource;
@@ -22,21 +40,6 @@ use crate::owned_pg_observations_fixture::{
 };
 use crate::owned_pg_scope_fixture::FixtureBoundInput;
 use crate::owned_pg_scope_fixture::fixture_verifier;
-use df_model::checkpoint::*;
-use df_observe::OperationContext;
-use df_session::submission::{
-    CommitOutcome, OperationLookup, OperationScope, RepositoryError, SessionRepository,
-};
-use df_types::{
-    BuildIdentity, MemberId, OperationId, RecoveryEpoch, RevisionLabel, RunId, SessionId,
-    SessionRevision,
-};
-use std::time::Duration;
-use tokio::net::{TcpListener, TcpStream};
-use tokio::runtime::Builder;
-use tokio::task::JoinHandle;
-use tokio::time::{Instant, timeout_at};
-use tokio_postgres::{Config, NoTls, config::SslMode};
 
 #[path = "owned_pg_recovery_lease_fixture.rs"]
 mod recovery_lease;
@@ -96,7 +99,9 @@ impl FixturePendingRepositoryCleanup {
         // runtime runner must report failure and reap only its owned process tree.
         // No implicit Drop of a pending driver, leaked owner or fabricated join.
         eprintln!(
-            "registered fixture cleanup exhausted with repository owner retained: first={:?}, retry={:?}, final={:?}, pending={}; ROOT owned-runtime cleanup required; no joined shutdown claim",
+            "registered fixture cleanup exhausted with repository owner retained: \
+             first={:?}, retry={:?}, final={:?}, pending={}; \
+             ROOT owned-runtime cleanup required; no joined shutdown claim",
             self.first_close,
             self.retry_close,
             self.final_cleanup,
@@ -146,7 +151,9 @@ fn retain_fixture_connection_after_retry(
 impl FixturePendingConnectionCleanup {
     fn fail_fixture_while_retaining_owner(self: Box<Self>) -> ! {
         eprintln!(
-            "registered fixture cleanup exhausted with connection owner retained: first={:?}, retry={:?}, final={:?}, pending={}; ROOT owned-runtime cleanup required; no joined shutdown claim",
+            "registered fixture cleanup exhausted with connection owner retained: \
+             first={:?}, retry={:?}, final={:?}, pending={}; \
+             ROOT owned-runtime cleanup required; no joined shutdown claim",
             self.first_close,
             self.retry_close,
             self.final_cleanup,
@@ -604,7 +611,8 @@ fn owned_pg_suite_candidates_are_real_complete_canonical_checkpoints() {
 }
 
 #[test]
-#[ignore = "ROOT registered isolated PG/schema/roles/fault-function and explicit fixture release required"]
+#[ignore = "ROOT registered isolated PG/schema/roles/fault-function and explicit fixture \
+ release required"]
 fn actual_registered_pg_all_four_families_retained_and_each_insert_fault_rollback() {
     let stage = std::cell::Cell::new("configuration and runtime");
     if let Err(error) = run_registered_suite(&stage) {
@@ -1003,9 +1011,17 @@ fn run_registered_suite(stage: &std::cell::Cell<&'static str>) -> Result<(), Rep
             let verifier = actor_block_on(&handle, async {
                 let deadline = Instant::now() + bounds.transaction;
                 // Unsigned GUCs cannot create the private current transaction binding.
-                timeout_at(deadline,client.query_one("SELECT set_config('df.tenant_id',$1,false), set_config('df.session_id',$2,false)",
-                    &[&"forged-tenant",&"forged-session"]))
-                    .await.map_err(|_|RepositoryError::Unavailable)?.map_err(|_|RepositoryError::Unavailable)?;
+                timeout_at(
+                    deadline,
+                    client.query_one(
+                        "SELECT set_config('df.tenant_id',$1,false), \
+                         set_config('df.session_id',$2,false)",
+                        &[&"forged-tenant", &"forged-session"],
+                    ),
+                )
+                .await
+                .map_err(|_| RepositoryError::Unavailable)?
+                .map_err(|_| RepositoryError::Unavailable)?;
                 let count: i64 = timeout_at(
                     deadline,
                     client.query_one("SELECT count(*) FROM df_game.checkpoints", &[]),
@@ -1721,7 +1737,8 @@ fn observe_registered_lost_commit_ack(
     }
     if proxy.task.is_some() {
         eprintln!(
-            "lost-ack proxy aborted task still owned after two bounded joins; cleanup pending, no proof accepted"
+            "lost-ack proxy aborted task still owned after two bounded joins; \
+             cleanup pending, no proof accepted"
         );
     }
     if prior_failed {
@@ -2268,8 +2285,10 @@ fn observe_registered_race_and_owner(
             }
             let outcome = repository.commit_decision(&scope, winner, expected, &context);
             if is_winner {
-                if !matches!(outcome, Ok(CommitOutcome::PreviouslyCommitted(receipt)) if receipt == winner_receipt)
-                {
+                if !matches!(
+                    outcome,
+                    Ok(CommitOutcome::PreviouslyCommitted(receipt)) if receipt == winner_receipt
+                ) {
                     return Err(RepositoryError::InvalidReceipt);
                 }
             } else if !matches!(outcome, Err(RepositoryError::RevisionConflict)) {
@@ -2282,7 +2301,8 @@ fn observe_registered_race_and_owner(
         closed?;
     }
     println!(
-        "registered physical case: two independent connections, two observed lock waiters, one confirmed and one revision conflict"
+        "registered physical case: two independent connections, two observed lock waiters, \
+         one confirmed and one revision conflict"
     );
     observe_registered_owner_refusals(handle, admin, configuration, port, bounds, stage)
 }
@@ -2396,7 +2416,8 @@ fn observe_registered_owner_refusals(
     outcome?;
     closed?;
     println!(
-        "registered physical case: wrong run, stale epoch, stale sequence, stale fence, exact database expiry, rollback and same connection reuse"
+        "registered physical case: wrong run, stale epoch, stale sequence, stale fence, \
+         exact database expiry, rollback and same connection reuse"
     );
     Ok(())
 }
@@ -2887,11 +2908,24 @@ fn observe_registered_uniqueness_and_recovery_seed(
         tested?;
         closed?;
         if session_byte == 46 || session_byte == 47 {
-            let row = actor_block_on(handle, within_deadline(deadline, admin.query_one(
-                "SELECT count(*)::bigint, count(*) FILTER (WHERE intent_kind IN (1,2,3,4))::bigint
-                    FROM df_game.intents WHERE tenant_id=$1::bytea AND session_id=$2::bytea",
-                &[&tenant.as_slice(), &candidate.basis().session.as_bytes().as_slice()])))?
-                .map_err(|_| RepositoryError::Unavailable)?.map_err(|_| RepositoryError::Unavailable)?;
+            let row = actor_block_on(
+                handle,
+                within_deadline(
+                    deadline,
+                    admin.query_one(
+                        "SELECT count(*)::bigint, \
+                         count(*) FILTER (WHERE intent_kind IN (1,2,3,4))::bigint
+                            FROM df_game.intents \
+                            WHERE tenant_id=$1::bytea AND session_id=$2::bytea",
+                        &[
+                            &tenant.as_slice(),
+                            &candidate.basis().session.as_bytes().as_slice(),
+                        ],
+                    ),
+                ),
+            )?
+            .map_err(|_| RepositoryError::Unavailable)?
+            .map_err(|_| RepositoryError::Unavailable)?;
             if row
                 .try_get::<_, i64>(0)
                 .map_err(|_| RepositoryError::Unavailable)?
@@ -2971,15 +3005,29 @@ fn run_registered_restart_readback(
     let observed = (|| {
         stage.set("restart retained actual scope proof and current membership");
         let (baseline, candidate, input) = fixture_recovery_candidate();
-        let proof = actor_block_on(&handle, within_deadline(deadline, admin.query_one(
-            "SELECT binding, tenant_id, principal_id, campaign_id, effective_role, access_revision,
-                session_id, operation_id, command_namespace, recovery_epoch::text, fingerprint_version,
-                canonical_fingerprint, owner_fence, execution_mode, lookup_only
-                FROM df_fixture_authority.scope_proofs WHERE tenant_id=$1::bytea AND session_id=$2::bytea
-                AND operation_id=$3::bytea AND command_namespace=$4::bytea",
-            &[&[80_u8;16].as_slice(), &candidate.basis().session.as_bytes().as_slice(), &[6_u8;16].as_slice(),
-                &b"fixture/identity/v1".as_slice()])))?
-            .map_err(|_| RepositoryError::Unavailable)?.map_err(|_| RepositoryError::Unavailable)?;
+        let proof = actor_block_on(
+            &handle,
+            within_deadline(
+                deadline,
+                admin.query_one(
+                    "SELECT binding, tenant_id, principal_id, campaign_id, effective_role,
+                        access_revision, session_id, operation_id, command_namespace,
+                        recovery_epoch::text, fingerprint_version, canonical_fingerprint,
+                        owner_fence, execution_mode, lookup_only
+                        FROM df_fixture_authority.scope_proofs
+                        WHERE tenant_id=$1::bytea AND session_id=$2::bytea
+                        AND operation_id=$3::bytea AND command_namespace=$4::bytea",
+                    &[
+                        &[80_u8; 16].as_slice(),
+                        &candidate.basis().session.as_bytes().as_slice(),
+                        &[6_u8; 16].as_slice(),
+                        &b"fixture/identity/v1".as_slice(),
+                    ],
+                ),
+            ),
+        )?
+        .map_err(|_| RepositoryError::Unavailable)?
+        .map_err(|_| RepositoryError::Unavailable)?;
         let now = fixture_database_now(&handle, &admin, deadline)?;
         let (mut repository, scope, _) = registered_case_repository(
             &handle,
@@ -3049,7 +3097,9 @@ fn run_registered_restart_readback(
                 return Err(RepositoryError::InvalidCandidate);
             }
             println!(
-                "registered physical restart: exact complete envelope, retained receipt, observed draw 18/20, durable intent and exact character features/outfit/outfit revision recovered without decision execution"
+                "registered physical restart: exact complete envelope, retained receipt, observed \
+                 draw 18/20, durable intent and exact character features/outfit/outfit revision \
+                 recovered without decision execution"
             );
             Ok(())
         })();
@@ -3417,7 +3467,10 @@ fn observe_registered_retained_refusals(
         install_fault(admin, InsertedFamily::Checkpoint, deadline),
     )??;
     let observed = (|| {
-        stage.set("retained duplicate wins over changed current run pins and canonical missing-decision candidate");
+        stage.set(
+            "retained duplicate wins over changed current run pins and canonical \
+             missing-decision candidate",
+        );
         if baseline.basis().run == current.basis().run
             || baseline.pins() == current.pins()
             || !baseline.state().decisions.is_empty()
@@ -3450,7 +3503,10 @@ fn observe_registered_retained_refusals(
         {
             return Err(RepositoryError::InvalidReceipt);
         }
-        stage.set("actual separately verified exact-key fingerprint mismatch refuses without candidate validation or write");
+        stage.set(
+            "actual separately verified exact-key fingerprint mismatch refuses without candidate \
+             validation or write",
+        );
         let mismatch = actor_block_on(
             handle,
             within_deadline(deadline, async {
@@ -3511,7 +3567,21 @@ fn observe_registered_retained_refusals(
             &key_epoch,
             &operation.as_slice(),
         ];
-        let changed=actor_block_on(handle,within_deadline(deadline,admin.execute("UPDATE df_game.operations SET receipt=NULL WHERE tenant_id=$1::bytea AND session_id=$2::bytea AND principal_id=$3::bytea AND command_namespace=$4::bytea AND recovery_epoch=$5::text::numeric AND operation_id=$6::bytea",key_parameters)))?.map_err(|_|RepositoryError::Unavailable)?.map_err(|_|RepositoryError::Unavailable)?;
+        let changed = actor_block_on(
+            handle,
+            within_deadline(
+                deadline,
+                admin.execute(
+                    "UPDATE df_game.operations SET receipt=NULL \
+                     WHERE tenant_id=$1::bytea AND session_id=$2::bytea \
+                     AND principal_id=$3::bytea AND command_namespace=$4::bytea \
+                     AND recovery_epoch=$5::text::numeric AND operation_id=$6::bytea",
+                    key_parameters,
+                ),
+            ),
+        )?
+        .map_err(|_| RepositoryError::Unavailable)?
+        .map_err(|_| RepositoryError::Unavailable)?;
         if changed != 1 {
             return Err(RepositoryError::Unavailable);
         }
@@ -3555,7 +3625,21 @@ fn observe_registered_retained_refusals(
             &operation.as_slice(),
             &original_receipt_bytes,
         ];
-        let restored=actor_block_on(handle,within_deadline(deadline,admin.execute("UPDATE df_game.operations SET receipt=$7::bytea WHERE tenant_id=$1::bytea AND session_id=$2::bytea AND principal_id=$3::bytea AND command_namespace=$4::bytea AND recovery_epoch=$5::text::numeric AND operation_id=$6::bytea",restore_parameters)))?.map_err(|_|RepositoryError::Unavailable)?.map_err(|_|RepositoryError::Unavailable)?;
+        let restored = actor_block_on(
+            handle,
+            within_deadline(
+                deadline,
+                admin.execute(
+                    "UPDATE df_game.operations SET receipt=$7::bytea \
+                     WHERE tenant_id=$1::bytea AND session_id=$2::bytea \
+                     AND principal_id=$3::bytea AND command_namespace=$4::bytea \
+                     AND recovery_epoch=$5::text::numeric AND operation_id=$6::bytea",
+                    restore_parameters,
+                ),
+            ),
+        )?
+        .map_err(|_| RepositoryError::Unavailable)?
+        .map_err(|_| RepositoryError::Unavailable)?;
         if restored != 1 {
             return Err(RepositoryError::Unavailable);
         }
@@ -3566,7 +3650,20 @@ fn observe_registered_retained_refusals(
         stage.set(
             "retired namespace keeps retained result but never reports absent keys safe for rerun",
         );
-        let inserted=actor_block_on(handle,within_deadline(deadline,admin.execute("INSERT INTO df_game.retired_namespaces (tenant_id,session_id,principal_id,command_namespace,recovery_epoch) VALUES ($1::bytea,$2::bytea,$3::bytea,$4::bytea,$5::text::numeric)",&key_parameters[..5])))?.map_err(|_|RepositoryError::Unavailable)?.map_err(|_|RepositoryError::Unavailable)?;
+        let inserted = actor_block_on(
+            handle,
+            within_deadline(
+                deadline,
+                admin.execute(
+                    "INSERT INTO df_game.retired_namespaces \
+                     (tenant_id,session_id,principal_id,command_namespace,recovery_epoch) \
+                     VALUES ($1::bytea,$2::bytea,$3::bytea,$4::bytea,$5::text::numeric)",
+                    &key_parameters[..5],
+                ),
+            ),
+        )?
+        .map_err(|_| RepositoryError::Unavailable)?
+        .map_err(|_| RepositoryError::Unavailable)?;
         if inserted != 1 {
             return Err(RepositoryError::Unavailable);
         }
@@ -3652,7 +3749,21 @@ fn observe_registered_retained_refusals(
             }
             Ok(())
         })();
-        let removed=actor_block_on(handle,within_deadline(deadline,admin.execute("DELETE FROM df_game.retired_namespaces WHERE tenant_id=$1::bytea AND session_id=$2::bytea AND principal_id=$3::bytea AND command_namespace=$4::bytea AND recovery_epoch=$5::text::numeric",&key_parameters[..5])))?.map_err(|_|RepositoryError::Unavailable)?.map_err(|_|RepositoryError::Unavailable)?;
+        let removed = actor_block_on(
+            handle,
+            within_deadline(
+                deadline,
+                admin.execute(
+                    "DELETE FROM df_game.retired_namespaces \
+                     WHERE tenant_id=$1::bytea AND session_id=$2::bytea \
+                     AND principal_id=$3::bytea AND command_namespace=$4::bytea \
+                     AND recovery_epoch=$5::text::numeric",
+                    &key_parameters[..5],
+                ),
+            ),
+        )?
+        .map_err(|_| RepositoryError::Unavailable)?
+        .map_err(|_| RepositoryError::Unavailable)?;
         if removed != 1 {
             return Err(RepositoryError::Unavailable);
         }
@@ -3682,7 +3793,9 @@ fn observe_registered_retained_refusals(
     removed?;
     closed?;
     println!(
-        "registered physical retained cases: changed current run/build pins, invalid-for-current canonical missing-decision candidate, fingerprint conflict, tombstone, retired namespace and independent full-family nonreexecution bytes"
+        "registered physical retained cases: changed current run/build pins, \
+         invalid-for-current canonical missing-decision candidate, fingerprint conflict, \
+         tombstone, retired namespace and independent full-family nonreexecution bytes"
     );
     Ok(())
 }
@@ -3800,9 +3913,22 @@ fn observe_registered_current_grant_refusals(
         &context,
     )?;
     let observed = (|| {
-        let original = actor_block_on(handle, within_deadline(deadline, admin.query_one(
-            "SELECT g.expires_at::text,p.expires_at::text FROM df_fixture_authority.grants g JOIN df_fixture_authority.scope_proofs p USING(service_role,tenant_id,principal_id,campaign_id) WHERE p.binding=$1::bytea",
-            &[&scope.binding.as_slice()])))?.map_err(|_|RepositoryError::Unavailable)?.map_err(|_|RepositoryError::Unavailable)?;
+        let original = actor_block_on(
+            handle,
+            within_deadline(
+                deadline,
+                admin.query_one(
+                    "SELECT g.expires_at::text,p.expires_at::text \
+                     FROM df_fixture_authority.grants g \
+                     JOIN df_fixture_authority.scope_proofs p \
+                     USING(service_role,tenant_id,principal_id,campaign_id) \
+                     WHERE p.binding=$1::bytea",
+                    &[&scope.binding.as_slice()],
+                ),
+            ),
+        )?
+        .map_err(|_| RepositoryError::Unavailable)?
+        .map_err(|_| RepositoryError::Unavailable)?;
         let grant_expiry: String = original
             .try_get(0)
             .map_err(|_| RepositoryError::Unavailable)?;
@@ -3819,19 +3945,29 @@ fn observe_registered_current_grant_refusals(
         for (case, sql) in [
             (
                 "actual current grant revoked",
-                "UPDATE df_fixture_authority.grants SET active=false WHERE service_role=$1::text::name AND tenant_id=$2::bytea AND principal_id=$3::bytea AND campaign_id=$4::bytea",
+                "UPDATE df_fixture_authority.grants SET active=false \
+                 WHERE service_role=$1::text::name AND tenant_id=$2::bytea \
+                 AND principal_id=$3::bytea AND campaign_id=$4::bytea",
             ),
             (
                 "actual current grant role changed",
-                "UPDATE df_fixture_authority.grants SET effective_role=decode('706c61796572','hex') WHERE service_role=$1::text::name AND tenant_id=$2::bytea AND principal_id=$3::bytea AND campaign_id=$4::bytea",
+                "UPDATE df_fixture_authority.grants \
+                 SET effective_role=decode('706c61796572','hex') \
+                 WHERE service_role=$1::text::name AND tenant_id=$2::bytea \
+                 AND principal_id=$3::bytea AND campaign_id=$4::bytea",
             ),
             (
                 "actual current grant access revision changed",
-                "UPDATE df_fixture_authority.grants SET access_revision=decode('666978747572652d6163636573732d32','hex') WHERE service_role=$1::text::name AND tenant_id=$2::bytea AND principal_id=$3::bytea AND campaign_id=$4::bytea",
+                "UPDATE df_fixture_authority.grants \
+                 SET access_revision=decode('666978747572652d6163636573732d32','hex') \
+                 WHERE service_role=$1::text::name AND tenant_id=$2::bytea \
+                 AND principal_id=$3::bytea AND campaign_id=$4::bytea",
             ),
             (
                 "actual current grant expiry boundary",
-                "UPDATE df_fixture_authority.grants SET expires_at=clock_timestamp() WHERE service_role=$1::text::name AND tenant_id=$2::bytea AND principal_id=$3::bytea AND campaign_id=$4::bytea",
+                "UPDATE df_fixture_authority.grants SET expires_at=clock_timestamp() \
+                 WHERE service_role=$1::text::name AND tenant_id=$2::bytea \
+                 AND principal_id=$3::bytea AND campaign_id=$4::bytea",
             ),
         ] {
             stage.set(case);
@@ -3858,9 +3994,30 @@ fn observe_registered_current_grant_refusals(
                 &context,
             );
             // Restore the exact saved grant expiry even if a refusal assertion fails.
-            let restored = actor_block_on(handle, within_deadline(deadline, admin.execute(
-                "UPDATE df_fixture_authority.grants SET active=true,effective_role=$5::bytea,access_revision=$6::bytea,expires_at=$7::text::timestamptz WHERE service_role=$1::text::name AND tenant_id=$2::bytea AND principal_id=$3::bytea AND campaign_id=$4::bytea",
-                &[&"df_persistence_fixture_runtime_a", &tenant.as_slice(), &principal.as_slice(), &campaign.as_slice(), &b"gm".as_slice(), &b"fixture-access-1".as_slice(), &grant_expiry])))?.map_err(|_|RepositoryError::Unavailable)?.map_err(|_|RepositoryError::Unavailable)?;
+            let restored = actor_block_on(
+                handle,
+                within_deadline(
+                    deadline,
+                    admin.execute(
+                        "UPDATE df_fixture_authority.grants \
+                         SET active=true,effective_role=$5::bytea,access_revision=$6::bytea,\
+                         expires_at=$7::text::timestamptz \
+                         WHERE service_role=$1::text::name AND tenant_id=$2::bytea \
+                         AND principal_id=$3::bytea AND campaign_id=$4::bytea",
+                        &[
+                            &"df_persistence_fixture_runtime_a",
+                            &tenant.as_slice(),
+                            &principal.as_slice(),
+                            &campaign.as_slice(),
+                            &b"gm".as_slice(),
+                            &b"fixture-access-1".as_slice(),
+                            &grant_expiry,
+                        ],
+                    ),
+                ),
+            )?
+            .map_err(|_| RepositoryError::Unavailable)?
+            .map_err(|_| RepositoryError::Unavailable)?;
             refused?;
             if restored != 1
                 || !matches!(
@@ -3880,7 +4037,19 @@ fn observe_registered_current_grant_refusals(
             }
         }
         stage.set("actual opaque proof expiry boundary");
-        let changed = actor_block_on(handle,within_deadline(deadline,admin.execute("UPDATE df_fixture_authority.scope_proofs SET expires_at=clock_timestamp() WHERE binding=$1::bytea",&[&scope.binding.as_slice()])))?.map_err(|_|RepositoryError::Unavailable)?.map_err(|_|RepositoryError::Unavailable)?;
+        let changed = actor_block_on(
+            handle,
+            within_deadline(
+                deadline,
+                admin.execute(
+                    "UPDATE df_fixture_authority.scope_proofs SET expires_at=clock_timestamp() \
+                     WHERE binding=$1::bytea",
+                    &[&scope.binding.as_slice()],
+                ),
+            ),
+        )?
+        .map_err(|_| RepositoryError::Unavailable)?
+        .map_err(|_| RepositoryError::Unavailable)?;
         if changed != 1 {
             return Err(RepositoryError::Unavailable);
         }
@@ -3891,7 +4060,19 @@ fn observe_registered_current_grant_refusals(
             baseline.basis(),
             &context,
         );
-        let restored = actor_block_on(handle,within_deadline(deadline,admin.execute("UPDATE df_fixture_authority.scope_proofs SET expires_at=$2::text::timestamptz WHERE binding=$1::bytea",&[&scope.binding.as_slice(),&proof_expiry])))?.map_err(|_|RepositoryError::Unavailable)?.map_err(|_|RepositoryError::Unavailable)?;
+        let restored = actor_block_on(
+            handle,
+            within_deadline(
+                deadline,
+                admin.execute(
+                    "UPDATE df_fixture_authority.scope_proofs \
+                     SET expires_at=$2::text::timestamptz WHERE binding=$1::bytea",
+                    &[&scope.binding.as_slice(), &proof_expiry],
+                ),
+            ),
+        )?
+        .map_err(|_| RepositoryError::Unavailable)?
+        .map_err(|_| RepositoryError::Unavailable)?;
         refused?;
         if restored != 1 || repository.load_current(&scope, &context)? != baseline {
             return Err(RepositoryError::InvalidCandidate);
@@ -4050,7 +4231,25 @@ fn observe_registered_current_grant_refusals(
             deadline,
         )?;
         stage.set("revoked current grant refuses even a historically retained exact-key receipt");
-        let changed = actor_block_on(handle,within_deadline(deadline,admin.execute("UPDATE df_fixture_authority.grants SET active=false WHERE service_role=$1::text::name AND tenant_id=$2::bytea AND principal_id=$3::bytea AND campaign_id=$4::bytea",&[&"df_persistence_fixture_runtime_a",&tenant.as_slice(),&principal.as_slice(),&campaign.as_slice()])))?.map_err(|_|RepositoryError::Unavailable)?.map_err(|_|RepositoryError::Unavailable)?;
+        let changed = actor_block_on(
+            handle,
+            within_deadline(
+                deadline,
+                admin.execute(
+                    "UPDATE df_fixture_authority.grants SET active=false \
+                     WHERE service_role=$1::text::name AND tenant_id=$2::bytea \
+                     AND principal_id=$3::bytea AND campaign_id=$4::bytea",
+                    &[
+                        &"df_persistence_fixture_runtime_a",
+                        &tenant.as_slice(),
+                        &principal.as_slice(),
+                        &campaign.as_slice(),
+                    ],
+                ),
+            ),
+        )?
+        .map_err(|_| RepositoryError::Unavailable)?
+        .map_err(|_| RepositoryError::Unavailable)?;
         if changed != 1 {
             return Err(RepositoryError::Unavailable);
         }
@@ -4061,7 +4260,25 @@ fn observe_registered_current_grant_refusals(
             candidate.basis(),
             &context,
         );
-        let restored = actor_block_on(handle,within_deadline(deadline,admin.execute("UPDATE df_fixture_authority.grants SET active=true WHERE service_role=$1::text::name AND tenant_id=$2::bytea AND principal_id=$3::bytea AND campaign_id=$4::bytea",&[&"df_persistence_fixture_runtime_a",&tenant.as_slice(),&principal.as_slice(),&campaign.as_slice()])))?.map_err(|_|RepositoryError::Unavailable)?.map_err(|_|RepositoryError::Unavailable)?;
+        let restored = actor_block_on(
+            handle,
+            within_deadline(
+                deadline,
+                admin.execute(
+                    "UPDATE df_fixture_authority.grants SET active=true \
+                     WHERE service_role=$1::text::name AND tenant_id=$2::bytea \
+                     AND principal_id=$3::bytea AND campaign_id=$4::bytea",
+                    &[
+                        &"df_persistence_fixture_runtime_a",
+                        &tenant.as_slice(),
+                        &principal.as_slice(),
+                        &campaign.as_slice(),
+                    ],
+                ),
+            ),
+        )?
+        .map_err(|_| RepositoryError::Unavailable)?
+        .map_err(|_| RepositoryError::Unavailable)?;
         refused?;
         if restored != 1 {
             return Err(RepositoryError::Unavailable);
@@ -4091,7 +4308,10 @@ fn observe_registered_current_grant_refusals(
     observed?;
     closed?;
     println!(
-        "registered physical current authority cases: revoked/changed role/access revision/expiry, expired proof, forged tenant/principal, actual cross-tenant/principal/campaign/service-role proofs, retained result authorization and same-connection recovery; causal job issuer remains unqualified"
+        "registered physical current authority cases: revoked/changed role/access \
+         revision/expiry, expired proof, forged tenant/principal, actual \
+         cross-tenant/principal/campaign/service-role proofs, retained result authorization and \
+         same-connection recovery; causal job issuer remains unqualified"
     );
     Ok(())
 }
@@ -4148,9 +4368,39 @@ impl LifetimeFixturePublication<'_> {
         &self,
         scope: &crate::native_scope::NativeScope<FixtureMembershipAuthority>,
     ) -> Result<(), RepositoryError> {
-        let current=actor_block_on(self.runtime,within_deadline(self.deadline,self.administrator.query_one(
-            "SELECT EXISTS(SELECT 1 FROM df_fixture_authority.scope_proofs p JOIN df_fixture_authority.grants g USING(service_role,tenant_id,principal_id,campaign_id) JOIN df_game.sessions s ON s.tenant_id=p.tenant_id AND s.session_id=p.session_id WHERE p.binding=$1::bytea AND p.tenant_id=$2::bytea AND p.principal_id=$3::bytea AND p.session_id=$4::bytea AND p.service_role='df_persistence_fixture_runtime_a' AND g.active AND g.expires_at>clock_timestamp() AND p.expires_at>clock_timestamp() AND g.effective_role=p.effective_role AND g.access_revision=p.access_revision AND s.owner_fence=p.owner_fence AND s.lease_until>clock_timestamp() AND s.run_id=$5::bytea AND s.recovery_epoch=$6::text::numeric AND s.in_epoch_sequence=$7::text::numeric)",
-            &[&scope.binding.as_slice(),&scope.tenant.as_slice(),&scope.principal.as_slice(),&scope.session.as_bytes().as_slice(),&self.candidate.basis().run.as_bytes().as_slice(),&self.candidate.basis().revision.epoch().get().to_string(),&self.candidate.basis().revision.sequence().to_string()])))?.map_err(|_|RepositoryError::Unavailable)?.map_err(|_|RepositoryError::Unavailable)?;
+        let current = actor_block_on(
+            self.runtime,
+            within_deadline(
+                self.deadline,
+                self.administrator.query_one(
+                    "SELECT EXISTS(SELECT 1 FROM df_fixture_authority.scope_proofs p \
+                     JOIN df_fixture_authority.grants g \
+                     USING(service_role,tenant_id,principal_id,campaign_id) \
+                     JOIN df_game.sessions s ON s.tenant_id=p.tenant_id \
+                     AND s.session_id=p.session_id WHERE p.binding=$1::bytea \
+                     AND p.tenant_id=$2::bytea AND p.principal_id=$3::bytea \
+                     AND p.session_id=$4::bytea \
+                     AND p.service_role='df_persistence_fixture_runtime_a' \
+                     AND g.active AND g.expires_at>clock_timestamp() \
+                     AND p.expires_at>clock_timestamp() AND g.effective_role=p.effective_role \
+                     AND g.access_revision=p.access_revision AND s.owner_fence=p.owner_fence \
+                     AND s.lease_until>clock_timestamp() AND s.run_id=$5::bytea \
+                     AND s.recovery_epoch=$6::text::numeric \
+                     AND s.in_epoch_sequence=$7::text::numeric)",
+                    &[
+                        &scope.binding.as_slice(),
+                        &scope.tenant.as_slice(),
+                        &scope.principal.as_slice(),
+                        &scope.session.as_bytes().as_slice(),
+                        &self.candidate.basis().run.as_bytes().as_slice(),
+                        &self.candidate.basis().revision.epoch().get().to_string(),
+                        &self.candidate.basis().revision.sequence().to_string(),
+                    ],
+                ),
+            ),
+        )?
+        .map_err(|_| RepositoryError::Unavailable)?
+        .map_err(|_| RepositoryError::Unavailable)?;
         if !current
             .try_get::<_, bool>(0)
             .map_err(|_| RepositoryError::Unavailable)?
@@ -4264,7 +4514,17 @@ fn observe_registered_actor_postgres_lifetime(
         (55, false, true, false),
         (58, false, false, true),
     ] {
-        stage.set(match (dropped_receiver,fail_after_insert) {(true,_)=>"actual accepted receiver dropped then inbox stop/drain into_repository close/join",(_,true)=>"actual actor PostgreSQL insertion rollback never confirms or publishes",_=>"actual actor confirmed receipt with independently visible durable publication before joined close"});
+        stage.set(match (dropped_receiver, fail_after_insert) {
+            (true, _) => {
+                "actual accepted receiver dropped then inbox stop/drain into_repository \
+                 close/join"
+            }
+            (_, true) => "actual actor PostgreSQL insertion rollback never confirms or publishes",
+            _ => {
+                "actual actor confirmed receipt with independently visible durable publication \
+                 before joined close"
+            }
+        });
         let tenant = [80; 16];
         let principal = [session_byte + 43; 16];
         let campaign = [82; 16];
@@ -4394,7 +4654,10 @@ fn observe_registered_actor_postgres_lifetime(
         // before its intent INSERT and COMMIT. Independent reads use the same
         // administrator backend, which cannot see the writer's uncommitted rows.
         let holding_pid = if block_before_commit {
-            stage.set("actual actor waits before COMMIT at intent INSERT; no receipt/publication/wake or independently visible family writes");
+            stage.set(
+                "actual actor waits before COMMIT at intent INSERT; no receipt/publication/wake \
+                 or independently visible family writes",
+            );
             Some(
                 actor_block_on(
                     handle,
@@ -4474,18 +4737,38 @@ fn observe_registered_actor_postgres_lifetime(
                 // Keep observation failures until AFTER releasing the lock and
                 // joining this owned actor, so no assertion strands accepted work.
                 blocked_observation = (|| {
-                    actor_block_on(handle, within_deadline(Instant::now() + Duration::from_secs(3), async {
-                        loop {
-                            admin.query_one("SELECT pg_stat_clear_snapshot()", &[]).await
-                                .map_err(|_| RepositoryError::Unavailable)?;
-                            let row = admin.query_one(
-                                "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1::integer AND datname=current_database() AND wait_event_type='Lock' AND query LIKE '%INSERT INTO df_game.intents%' AND $2::integer=ANY(pg_blocking_pids(pid)))",
-                                &[&backend_pid, &holding_pid]).await.map_err(|_| RepositoryError::Unavailable)?;
-                            if row.try_get::<_,bool>(0).map_err(|_| RepositoryError::Unavailable)? { break; }
-                            tokio::time::sleep(Duration::from_millis(10)).await;
-                        }
-                        Ok::<_,RepositoryError>(())
-                    })).and_then(|value| value.map_err(|_| RepositoryError::Unavailable)).and_then(|value| value)?;
+                    actor_block_on(
+                        handle,
+                        within_deadline(Instant::now() + Duration::from_secs(3), async {
+                            loop {
+                                admin
+                                    .query_one("SELECT pg_stat_clear_snapshot()", &[])
+                                    .await
+                                    .map_err(|_| RepositoryError::Unavailable)?;
+                                let row = admin
+                                    .query_one(
+                                        "SELECT EXISTS(SELECT 1 FROM pg_stat_activity \
+                                         WHERE pid=$1::integer AND datname=current_database() \
+                                         AND wait_event_type='Lock' \
+                                         AND query LIKE '%INSERT INTO df_game.intents%' \
+                                         AND $2::integer=ANY(pg_blocking_pids(pid)))",
+                                        &[&backend_pid, &holding_pid],
+                                    )
+                                    .await
+                                    .map_err(|_| RepositoryError::Unavailable)?;
+                                if row
+                                    .try_get::<_, bool>(0)
+                                    .map_err(|_| RepositoryError::Unavailable)?
+                                {
+                                    break;
+                                }
+                                tokio::time::sleep(Duration::from_millis(10)).await;
+                            }
+                            Ok::<_, RepositoryError>(())
+                        }),
+                    )
+                    .and_then(|value| value.map_err(|_| RepositoryError::Unavailable))
+                    .and_then(|value| value)?;
                     if actor.is_finished()
                         || *observed.lock().map_err(|_| RepositoryError::Unavailable)? != [1, 0, 0]
                         || !matches!(
@@ -4618,28 +4901,55 @@ fn observe_registered_actor_postgres_lifetime(
                 let outcome = receipt
                     .recv_timeout(Duration::from_secs(1))
                     .map_err(|_| RepositoryError::InvalidReceipt)?;
-                if !matches!(outcome,df_session::submission::SubmissionOutcome::Confirmed(ref value) if *value==stored)
-                {
+                if !matches!(
+                    outcome,
+                    df_session::submission::SubmissionOutcome::Confirmed(ref value)
+                        if *value == stored
+                ) {
                     return Err(RepositoryError::InvalidReceipt);
                 }
             }
         }
         // Driver close/join alone is not a server-process observation. The
         // independent administrator observes that exact owned backend disappear.
-        actor_block_on(handle,within_deadline(deadline,async {
-            loop {
-                let row=admin.query_one("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1::integer AND datname=current_database())",&[&backend_pid]).await.map_err(|_|RepositoryError::Unavailable)?;
-                if !row.try_get::<_,bool>(0).map_err(|_|RepositoryError::Unavailable)? {break;}
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            Ok::<_,RepositoryError>(())
-        }))?.map_err(|_|RepositoryError::Unavailable)??;
+        actor_block_on(
+            handle,
+            within_deadline(deadline, async {
+                loop {
+                    let row = admin
+                        .query_one(
+                            "SELECT EXISTS(SELECT 1 FROM pg_stat_activity \
+                         WHERE pid=$1::integer AND datname=current_database())",
+                            &[&backend_pid],
+                        )
+                        .await
+                        .map_err(|_| RepositoryError::Unavailable)?;
+                    if !row
+                        .try_get::<_, bool>(0)
+                        .map_err(|_| RepositoryError::Unavailable)?
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Ok::<_, RepositoryError>(())
+            }),
+        )?
+        .map_err(|_| RepositoryError::Unavailable)??;
     }
     println!(
-        "registered physical blocked actor preCOMMIT: actual intent INSERT waits on registered administrator table lock; independent complete four-family bytes unchanged; one engine decision, no receipt/publication/wake while blocked; lock released before owned actor joined; then exact confirmed decision and joined native close before parent join; controlled mechanics only"
+        "registered physical blocked actor preCOMMIT: actual intent INSERT waits on registered \
+         administrator table lock; independent complete four-family bytes unchanged; one engine \
+         decision, no receipt/publication/wake while blocked; lock released before owned actor \
+         joined; then exact confirmed decision and joined native close before parent join; \
+         controlled mechanics only"
     );
     println!(
-        "registered physical actual Session12 actor lifecycle: mailbox admission never confirmed; normal receipt and dropped receiver preserve one durable decision; real insertion refusal has no publication; inbox stop/drain -> same actor into_repository -> explicit joined native close -> parent join -> exact backend absence; controlled mechanics/publication only, Unknown and forced close timeout remain unqualified"
+        "registered physical actual Session12 actor lifecycle: mailbox admission never confirmed; \
+         normal receipt and dropped receiver preserve one durable decision; real insertion \
+         refusal has no publication; inbox stop/drain -> same actor into_repository -> explicit \
+         joined native close -> parent join -> exact backend absence; controlled \
+         mechanics/publication only, Unknown and forced close timeout remain unqualified"
     );
     Ok(())
 }
@@ -4664,7 +4974,8 @@ fn observe_persisted_codec_metadata(
             within_deadline(
                 physical.deadline,
                 physical.administrator.execute(
-                    "UPDATE df_game.checkpoints SET codec_version=$5::integer WHERE tenant_id=$1::bytea
+                    "UPDATE df_game.checkpoints SET codec_version=$5::integer
+                     WHERE tenant_id=$1::bytea
                      AND session_id=$2::bytea AND recovery_epoch=$3::text::numeric
                      AND in_epoch_sequence=$4::text::numeric AND codec_version=$6::integer",
                     &[
@@ -4692,7 +5003,8 @@ fn observe_persisted_codec_metadata(
             within_deadline(
                 physical.deadline,
                 physical.administrator.execute(
-                    "UPDATE df_game.checkpoints SET codec_version=$6::integer WHERE tenant_id=$1::bytea
+                    "UPDATE df_game.checkpoints SET codec_version=$6::integer
+                     WHERE tenant_id=$1::bytea
                      AND session_id=$2::bytea AND recovery_epoch=$3::text::numeric
                      AND in_epoch_sequence=$4::text::numeric AND codec_version=$5::integer",
                     &[
@@ -4735,7 +5047,10 @@ fn observe_persisted_codec_metadata(
         physical.codec_limits,
     )?;
     println!(
-        "registered physical codec{} storage boundary: all four format metadata values match encoded records; legacy1 and mismatched{} checkpoint metadata refuse through actual load_current; exact full candidate reload after each restoration on same adapter; canonical schema{} retained",
+        "registered physical codec{} storage boundary: all four format metadata values match \
+         encoded records; legacy1 and mismatched{} checkpoint metadata refuse through actual \
+         load_current; exact full candidate reload after each restoration on same adapter; \
+         canonical schema{} retained",
         current, mismatched, CHECKPOINT_SCHEMA
     );
     Ok(())
@@ -4871,9 +5186,23 @@ fn run_registered_unsafe_durability(
     let mut admin = administrator.take_client()?;
     let mut administrator_backend = None;
     let checked = (|| {
-        let identity = actor_block_on(&handle, within_deadline(deadline, admin.query_one(
-            "SELECT current_database(),current_user,inet_server_port(),current_setting('fsync'),current_setting('full_page_writes'),current_setting('synchronous_commit'),current_setting('ssl'),current_setting('listen_addresses'),pg_backend_pid(),(SELECT backend_start::text FROM pg_stat_activity WHERE pid=pg_backend_pid())", &[])))?
-            .map_err(|_|RepositoryError::Unavailable)?.map_err(|_|RepositoryError::Unavailable)?;
+        let identity = actor_block_on(
+            &handle,
+            within_deadline(
+                deadline,
+                admin.query_one(
+                    "SELECT current_database(),current_user,inet_server_port(),\
+                     current_setting('fsync'),current_setting('full_page_writes'),\
+                     current_setting('synchronous_commit'),current_setting('ssl'),\
+                     current_setting('listen_addresses'),pg_backend_pid(),\
+                     (SELECT backend_start::text FROM pg_stat_activity \
+                      WHERE pid=pg_backend_pid())",
+                    &[],
+                ),
+            ),
+        )?
+        .map_err(|_| RepositoryError::Unavailable)?
+        .map_err(|_| RepositoryError::Unavailable)?;
         let administrator_pid = identity
             .try_get::<_, i32>(8)
             .map_err(|_| RepositoryError::Unavailable)?;
@@ -4925,9 +5254,19 @@ fn run_registered_unsafe_durability(
         {
             return Err(RepositoryError::Unavailable);
         }
-        let settings = actor_block_on(&handle, within_deadline(deadline, admin.query(
-            "SELECT name,context,source,pending_restart FROM pg_settings WHERE name IN ('fsync','full_page_writes') ORDER BY name", &[])))?
-            .map_err(|_|RepositoryError::Unavailable)?.map_err(|_|RepositoryError::Unavailable)?;
+        let settings = actor_block_on(
+            &handle,
+            within_deadline(
+                deadline,
+                admin.query(
+                    "SELECT name,context,source,pending_restart FROM pg_settings \
+                     WHERE name IN ('fsync','full_page_writes') ORDER BY name",
+                    &[],
+                ),
+            ),
+        )?
+        .map_err(|_| RepositoryError::Unavailable)?
+        .map_err(|_| RepositoryError::Unavailable)?;
         if settings.len() != 2 {
             return Err(RepositoryError::Unavailable);
         }
@@ -5041,7 +5380,10 @@ fn run_registered_unsafe_durability(
                 deadline,
             )?;
             for _ in 0..2 {
-                stage.set("actual unsafe profile lookup refuses with confirmed rollback and unchanged rows");
+                stage.set(
+                    "actual unsafe profile lookup refuses with confirmed rollback and unchanged \
+                     rows",
+                );
                 if !matches!(
                     repository.lookup_operation(&scope, &context),
                     Err(RepositoryError::Unavailable)
@@ -5074,9 +5416,20 @@ fn run_registered_unsafe_durability(
                 {
                     return Err(RepositoryError::InvalidReceipt);
                 }
-                let idle=actor_block_on(&handle,within_deadline(deadline,admin.query_one(
-                    "SELECT state='idle' AND xact_start IS NULL FROM pg_stat_activity WHERE pid=$1::integer AND datname=current_database() AND usename='df_persistence_fixture_runtime_a'",&[&backend_pid])))?
-                    .map_err(|_|RepositoryError::Unavailable)?.map_err(|_|RepositoryError::Unavailable)?;
+                let idle = actor_block_on(
+                    &handle,
+                    within_deadline(
+                        deadline,
+                        admin.query_one(
+                            "SELECT state='idle' AND xact_start IS NULL FROM pg_stat_activity \
+                             WHERE pid=$1::integer AND datname=current_database() \
+                             AND usename='df_persistence_fixture_runtime_a'",
+                            &[&backend_pid],
+                        ),
+                    ),
+                )?
+                .map_err(|_| RepositoryError::Unavailable)?
+                .map_err(|_| RepositoryError::Unavailable)?;
                 if !idle
                     .try_get::<_, bool>(0)
                     .map_err(|_| RepositoryError::Unavailable)?
@@ -5106,17 +5459,35 @@ fn run_registered_unsafe_durability(
             final_cleanup?;
         }
         observed?;
-        actor_block_on(&handle,within_deadline(deadline,async {
-            loop {
-                let row=admin.query_one("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1::integer AND datname=current_database())",&[&backend_pid])
-                    .await.map_err(|_|RepositoryError::Unavailable)?;
-                if !row.try_get::<_,bool>(0).map_err(|_|RepositoryError::Unavailable)? {break;}
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            Ok::<_,RepositoryError>(())
-        }))?.map_err(|_|RepositoryError::Unavailable)??;
+        actor_block_on(
+            &handle,
+            within_deadline(deadline, async {
+                loop {
+                    let row = admin
+                        .query_one(
+                            "SELECT EXISTS(SELECT 1 FROM pg_stat_activity \
+                         WHERE pid=$1::integer AND datname=current_database())",
+                            &[&backend_pid],
+                        )
+                        .await
+                        .map_err(|_| RepositoryError::Unavailable)?;
+                    if !row
+                        .try_get::<_, bool>(0)
+                        .map_err(|_| RepositoryError::Unavailable)?
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Ok::<_, RepositoryError>(())
+            }),
+        )?
+        .map_err(|_| RepositoryError::Unavailable)??;
         println!(
-            "registered physical unsafe durability refusal: {disabled}=off, other durability settings on; real current scope; lookup/commit/load repeated on same connection; unchanged full four-family bytes; confirmed rollback; explicit joined close and exact backend absence; fixture setup makes no unsafe durability claim"
+            "registered physical unsafe durability refusal: {disabled}=off, other durability \
+             settings on; real current scope; lookup/commit/load repeated on same connection; \
+             unchanged full four-family bytes; confirmed rollback; explicit joined close and \
+             exact backend absence; fixture setup makes no unsafe durability claim"
         );
         Ok(())
     })();
@@ -5128,7 +5499,10 @@ fn run_registered_unsafe_durability(
         .as_ref()
         .ok_or(RepositoryError::InvalidReceipt)
         .and_then(|(pid, start)| observe_administrator_identity_before_close(*pid, start));
-    stage.set("unsafe final administrator normal Terminate/actual Connection bounded join; backend disappearance still requires ROOT observation");
+    stage.set(
+        "unsafe final administrator normal Terminate/actual Connection bounded join; backend \
+         disappearance still requires ROOT observation",
+    );
     let closed =
         actor_block_on(&handle, administrator.fixture_close_gracefully()).and_then(|value| value);
     let retry = if closed.is_err() {
@@ -5154,7 +5528,9 @@ fn run_registered_unsafe_durability(
     let (administrator_pid, administrator_start) =
         administrator_backend.ok_or(RepositoryError::InvalidReceipt)?;
     println!(
-        "registered physical unsafe administrator shutdown: pid={administrator_pid}, backend_start={administrator_start}; owned actual Connection gracefully joined; ROOT must observe backend disappearance before fast stop"
+        "registered physical unsafe administrator shutdown: pid={administrator_pid}, \
+         backend_start={administrator_start}; owned actual Connection gracefully joined; ROOT \
+         must observe backend disappearance before fast stop"
     );
     Ok(())
 }
@@ -5357,7 +5733,10 @@ fn observe_registered_forced_driver_join(
     let (pending_tx, pending_rx) = std::sync::mpsc::sync_channel(1);
     let (retry_tx, retry_rx) = std::sync::mpsc::channel();
     let finished = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    stage.set("actual driver poll held; first bounded close timeout communicated while repository remains on same actor");
+    stage.set(
+        "actual driver poll held; first bounded close timeout communicated while repository \
+         remains on same actor",
+    );
     let observed = std::thread::scope(|threads| {
         let publication = LifetimeFixturePublication {
             runtime: administrator_runtime,
@@ -5560,9 +5939,12 @@ fn observe_registered_forced_driver_join(
         let outcome = receipt
             .recv_timeout(Duration::from_secs(1))
             .map_err(|_| RepositoryError::InvalidReceipt)?;
-        if !matches!(outcome,df_session::submission::SubmissionOutcome::Confirmed(ref value)
-            if value.basis()==candidate.basis() && value.decision()==&candidate.state().decisions[0])
-        {
+        if !matches!(
+            outcome,
+            df_session::submission::SubmissionOutcome::Confirmed(ref value)
+                if value.basis() == candidate.basis()
+                    && value.decision() == &candidate.state().decisions[0]
+        ) {
             return Err(RepositoryError::InvalidReceipt);
         }
         let snapshot = actor_block_on(
@@ -5576,15 +5958,30 @@ fn observe_registered_forced_driver_join(
             ),
         )??;
         validate_physical_commit(&snapshot, &candidate, inventory(), limits(), codec_limits())?;
-        actor_block_on(administrator_runtime,within_deadline(deadline,async {
-            loop {
-                let row=admin.query_one("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1::integer AND datname=current_database())",&[&backend_pid])
-                    .await.map_err(|_|RepositoryError::Unavailable)?;
-                if !row.try_get::<_,bool>(0).map_err(|_|RepositoryError::Unavailable)? {break;}
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            Ok::<_,RepositoryError>(())
-        }))?.map_err(|_|RepositoryError::Unavailable)??;
+        actor_block_on(
+            administrator_runtime,
+            within_deadline(deadline, async {
+                loop {
+                    let row = admin
+                        .query_one(
+                            "SELECT EXISTS(SELECT 1 FROM pg_stat_activity \
+                         WHERE pid=$1::integer AND datname=current_database())",
+                            &[&backend_pid],
+                        )
+                        .await
+                        .map_err(|_| RepositoryError::Unavailable)?;
+                    if !row
+                        .try_get::<_, bool>(0)
+                        .map_err(|_| RepositoryError::Unavailable)?
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Ok::<_, RepositoryError>(())
+            }),
+        )?
+        .map_err(|_| RepositoryError::Unavailable)??;
         Ok(())
     })();
     // No error propagation may implicitly drop an unjoined returned owner.
@@ -5606,7 +6003,13 @@ fn observe_registered_forced_driver_join(
         cleanup?;
     }
     println!(
-        "registered physical actual driver JoinPending: actual connected Connection poll held on real worker; other worker drives unchanged bounded close timer; first and second bounded Unavailable/JoinPending communicated with actor still owning repository; all3 poisoned operations refused; parent releases real poll only after second failure; same actor third close joins before parent join/runtime teardown; confirmed receipt/full four-family decision remains unchanged; exact backend absent; blocked preCOMMIT observed in physical11; actor Unknown remains unqualified"
+        "registered physical actual driver JoinPending: actual connected Connection poll held on \
+         real worker; other worker drives unchanged bounded close timer; first and second bounded \
+         Unavailable/JoinPending communicated with actor still owning repository; all3 poisoned \
+         operations refused; parent releases real poll only after second failure; same actor \
+         third close joins before parent join/runtime teardown; confirmed receipt/full \
+         four-family decision remains unchanged; exact backend absent; blocked preCOMMIT \
+         observed in physical11; actor Unknown remains unqualified"
     );
     Ok(())
 }
@@ -5843,10 +6246,19 @@ fn observe_registered_actor_lost_commit_ack(
                 return Err(RepositoryError::InputBinding);
             }
             let client = authority.connection.take_client()?;
-            let identity = actor_block_on(handle, within_deadline(deadline, client.query_one(
-                "SELECT pg_backend_pid(),backend_start::text FROM pg_stat_activity WHERE pid=pg_backend_pid()",
-                &[]))).and_then(|v| v.map_err(|_| RepositoryError::Unavailable))
-                .and_then(|v| v.map_err(|_| RepositoryError::Unavailable));
+            let identity = actor_block_on(
+                handle,
+                within_deadline(
+                    deadline,
+                    client.query_one(
+                        "SELECT pg_backend_pid(),backend_start::text FROM pg_stat_activity \
+                 WHERE pid=pg_backend_pid()",
+                        &[],
+                    ),
+                ),
+            )
+            .and_then(|v| v.map_err(|_| RepositoryError::Unavailable))
+            .and_then(|v| v.map_err(|_| RepositoryError::Unavailable));
             authority.connection.return_client(client)?;
             let row = identity?;
             let pid = row
@@ -6040,7 +6452,10 @@ fn observe_registered_actor_lost_commit_ack(
                 {
                     return Err(RepositoryError::InvalidReceipt);
                 }
-                stage.set("actor Unknown actual PostgreSQL COMMIT C and idle Z acknowledgement suppressed");
+                stage.set(
+                    "actor Unknown actual PostgreSQL COMMIT C and idle Z acknowledgement \
+                     suppressed",
+                );
                 let ack =
                     actor_block_on(handle, proxy.observe(deadline))?.map_err(proxy_failure)?;
                 if !ack.frontend_commit_forwarded
@@ -6073,15 +6488,29 @@ fn observe_registered_actor_lost_commit_ack(
                 if snapshot.family_counts != [1, 1, 1, 1] {
                     return Err(RepositoryError::InvalidReceipt);
                 }
-                let totals = actor_block_on(handle, within_deadline(deadline, read_admin.query_one(
-                    "SELECT
-                        (SELECT count(*) FROM df_game.checkpoints WHERE tenant_id=$1::bytea AND session_id=$2::bytea),
-                        (SELECT count(*) FROM df_game.facts WHERE tenant_id=$1::bytea AND session_id=$2::bytea),
-                        (SELECT count(*) FROM df_game.operations WHERE tenant_id=$1::bytea AND session_id=$2::bytea),
-                        (SELECT count(*) FROM df_game.intents WHERE tenant_id=$1::bytea AND session_id=$2::bytea)",
-                    &[&tenant.as_slice(), &baseline.basis().session.as_bytes().as_slice()])))?
-                    .map_err(|_| RepositoryError::Unavailable)?
-                    .map_err(|_| RepositoryError::Unavailable)?;
+                let totals = actor_block_on(
+                    handle,
+                    within_deadline(
+                        deadline,
+                        read_admin.query_one(
+                            "SELECT
+                        (SELECT count(*) FROM df_game.checkpoints
+                            WHERE tenant_id=$1::bytea AND session_id=$2::bytea),
+                        (SELECT count(*) FROM df_game.facts
+                            WHERE tenant_id=$1::bytea AND session_id=$2::bytea),
+                        (SELECT count(*) FROM df_game.operations
+                            WHERE tenant_id=$1::bytea AND session_id=$2::bytea),
+                        (SELECT count(*) FROM df_game.intents
+                            WHERE tenant_id=$1::bytea AND session_id=$2::bytea)",
+                            &[
+                                &tenant.as_slice(),
+                                &baseline.basis().session.as_bytes().as_slice(),
+                            ],
+                        ),
+                    ),
+                )?
+                .map_err(|_| RepositoryError::Unavailable)?
+                .map_err(|_| RepositoryError::Unavailable)?;
                 let mut family_totals = [0_i64; 4];
                 for (column, count) in family_totals.iter_mut().enumerate() {
                     *count = totals
@@ -6115,7 +6544,10 @@ fn observe_registered_actor_lost_commit_ack(
                     baseline.basis().session,
                     deadline,
                 )?;
-                stage.set("actor Unknown same input and different valid input cannot bypass poisoned repository");
+                stage.set(
+                    "actor Unknown same input and different valid input cannot bypass poisoned \
+                     repository",
+                );
                 let (same_item, same_receipt) = df_session::submission::OwnedInput::new(
                     context.clone(),
                     retry_scope,
@@ -6185,7 +6617,8 @@ fn observe_registered_actor_lost_commit_ack(
             };
             if proxy.task.is_some() {
                 eprintln!(
-                    "actor Unknown proxy cleanup exhausted with owner retained; ROOT process cleanup required; no joined proof"
+                    "actor Unknown proxy cleanup exhausted with owner retained; ROOT process \
+                     cleanup required; no joined proof"
                 );
                 std::process::exit(1);
             }
@@ -6240,17 +6673,38 @@ fn observe_registered_actor_lost_commit_ack(
         {
             return Err(RepositoryError::InvalidReceipt);
         }
-        stage.set("actor Unknown same actor native driver joined before parent join and exact backend absent");
-        actor_block_on(handle, within_deadline(deadline, async {
-            loop {
-                admin.query_one("SELECT pg_stat_clear_snapshot()", &[]).await.map_err(|_| RepositoryError::Unavailable)?;
-                let row = admin.query_one("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1::integer AND backend_start::text=$2::text AND datname=current_database())",
-                    &[&backend_pid,&backend_start]).await.map_err(|_| RepositoryError::Unavailable)?;
-                if !row.try_get::<_,bool>(0).map_err(|_| RepositoryError::Unavailable)? { break; }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            Ok::<_,RepositoryError>(())
-        }))?.map_err(|_| RepositoryError::Unavailable)??;
+        stage.set(
+            "actor Unknown same actor native driver joined before parent join and exact backend \
+             absent",
+        );
+        actor_block_on(
+            handle,
+            within_deadline(deadline, async {
+                loop {
+                    admin
+                        .query_one("SELECT pg_stat_clear_snapshot()", &[])
+                        .await
+                        .map_err(|_| RepositoryError::Unavailable)?;
+                    let row = admin
+                        .query_one(
+                            "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1::integer \
+                             AND backend_start::text=$2::text AND datname=current_database())",
+                            &[&backend_pid, &backend_start],
+                        )
+                        .await
+                        .map_err(|_| RepositoryError::Unavailable)?;
+                    if !row
+                        .try_get::<_, bool>(0)
+                        .map_err(|_| RepositoryError::Unavailable)?
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Ok::<_, RepositoryError>(())
+            }),
+        )?
+        .map_err(|_| RepositoryError::Unavailable)??;
         let after_os = std::process::Command::new("/bin/ps")
             .args(["-p", &backend_pid.to_string(), "-o", "pid=,ppid=,lstart="])
             .output()
@@ -6275,7 +6729,12 @@ fn observe_registered_actor_lost_commit_ack(
             return Err(RepositoryError::Unavailable);
         }
         println!(
-            "registered physical actual actor lost COMMIT acknowledgement: session59; one engine decision; LookupRequired then same/different Refused(Unavailable) on poisoned repository; no publication/wake; four-family counts2/1/1/1 and complete codec{}/schema{} appearance equal; inbox stop/drain -> same actor native joined close -> parent join; backend_pid={backend_pid} backend_start={backend_start} OSidentity={}; exact actor recovery remains unqualified",
+            "registered physical actual actor lost COMMIT acknowledgement: session59; one engine \
+             decision; LookupRequired then same/different Refused(Unavailable) on poisoned \
+             repository; no publication/wake; four-family counts2/1/1/1 and complete \
+             codec{}/schema{} appearance equal; inbox stop/drain -> same actor native joined close \
+             -> parent join; backend_pid={backend_pid} backend_start={backend_start} \
+             OSidentity={}; exact actor recovery remains unqualified",
             crate::checkpoint_codec::STORAGE_CODEC_VERSION,
             CHECKPOINT_SCHEMA,
             os_identity.trim()
@@ -6294,7 +6753,8 @@ fn observe_registered_actor_lost_commit_ack(
     };
     if proxy.task.is_some() {
         eprintln!(
-            "actor Unknown setup proxy cleanup exhausted with owner retained; ROOT cleanup required; no joined proof"
+            "actor Unknown setup proxy cleanup exhausted with owner retained; ROOT cleanup \
+             required; no joined proof"
         );
         std::process::exit(1);
     }

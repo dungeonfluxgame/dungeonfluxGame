@@ -1,4 +1,15 @@
 //! Bounded, scoped fixture records shared by the infrastructure ports.
+use std::sync::{
+    Arc, Mutex, MutexGuard,
+    atomic::{AtomicU64, Ordering},
+};
+
+use sha2::{Digest, Sha256};
+
+use df_assets::{
+    AttemptId, ImageAlpha, ImageAlphaRequirement, ImageIntent, ObjectVersion, WriteId,
+};
+
 use super::FixtureError;
 use crate::execution::*;
 use crate::publication::PublishedImage;
@@ -6,14 +17,6 @@ use crate::runtime::{RuntimeError, RuntimeIds, SourceReceipt};
 use crate::{
     AssetDigest, AssetId, Audience, ImageInterest, ImageJob, ImageOwner, OperationReceipt,
     SourceRef,
-};
-use df_assets::{
-    AttemptId, ImageAlpha, ImageAlphaRequirement, ImageIntent, ObjectVersion, WriteId,
-};
-use sha2::{Digest, Sha256};
-use std::sync::{
-    Arc, Mutex, MutexGuard,
-    atomic::{AtomicU64, Ordering},
 };
 
 pub(super) const NOW_MS: i64 = 1_700_000_000_000;

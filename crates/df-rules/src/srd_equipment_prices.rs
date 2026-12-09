@@ -31,7 +31,7 @@ pub use self::catalog::SRD_521_EQUIPMENT;
 /// A weight, in thousandths of a pound, so the SRD's fractions (1/4 lb, 1/2 lb, 1½ lb, a coin's
 /// 1/50 lb) are exact.
 #[derive(
-    Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize,
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
 )]
 pub struct Weight {
     milli_pounds: u64,
@@ -88,7 +88,7 @@ impl fmt::Display for Weight {
 pub const COIN_WEIGHT: Weight = Weight::from_milli_pounds(20);
 
 /// The section of the Equipment chapter an item is listed in.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EquipmentCategory {
     /// Weapons table, SRD p.91.
@@ -131,7 +131,7 @@ impl EquipmentCategory {
 
 /// What one container holds, as its SRD description prints it. Each part is absent when the
 /// description does not give it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capacity {
     /// The most weight it holds ("holds up to 30 pounds").
     pub weight: Option<Weight>,
@@ -145,7 +145,7 @@ pub struct Capacity {
 }
 
 /// One item of the Equipment chapter.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EquipmentItem {
     /// The inventory id: the SRD name in lower case, words joined by `-`, with no apostrophe,
     /// comma or bracket (the baseline's `arrow` and `dungeoneer-pack` keep their own ids).

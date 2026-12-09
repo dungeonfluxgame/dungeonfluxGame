@@ -9,10 +9,14 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
+};
 
+use df_types::{AccountId, CampaignId, OperationId, RunId};
+
+use crate::config::{BackendId, GlobalMode, ImageConfig};
 use crate::intent_codec::encode_intent;
 use crate::journal::{
     AcceptCommand, AcceptOutcome, AcceptTarget, FreezeCommand, FreezeOutcome, ImageInterest,
@@ -39,9 +43,6 @@ use crate::service::types::{
 use crate::service::{ImageService, PROTOCOL_LIMITS, PROTOCOL_MAX_SNAPSHOT_BYTES};
 use crate::transform::{FlipAxis, ImageTransform, TransformSource, TransformSpec};
 use crate::{AssetId, Audience};
-use df_types::{AccountId, CampaignId, OperationId, RunId};
-
-use crate::config::{BackendId, GlobalMode, ImageConfig};
 
 const START_MS: i64 = 1_700_000_000_000;
 const RECORDED_DEADLINE_MS: i64 = START_MS + 240_000;
@@ -214,7 +215,7 @@ fn handle_for(owner: ImageOwner, operation: OperationId) -> OperationHandle {
 #[derive(Clone)]
 struct TestPrincipal;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StoredPolicy {
     AllowAll,
     DenyAll,

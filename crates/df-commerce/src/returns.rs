@@ -6,7 +6,7 @@
 use crate::funding::{LotClass, LotState};
 
 /// An allocation status (8.2).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AllocationStatus {
     Active,
     PausedDeparted,
@@ -47,7 +47,7 @@ impl AllocationStatus {
 }
 
 /// The key a returned amount lands in.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReturnTarget {
     /// The allocation's allocated key.
     Allocated,

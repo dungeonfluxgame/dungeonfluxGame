@@ -1,8 +1,8 @@
 //! Random identities, bearer tokens and their stored digests.
 //!
-//! TODO(S1-01): these helpers move into `df-types` (request B-2) and `df-customer` re-exports them; until
-//! then this module is the single copy this crate uses. Secret types implement neither `Debug` nor
-//! `Display`, only digests are stored, and comparisons of secrets are constant-time.
+//! TODO(S1-01): these helpers move into `df-types` (request B-2) and `df-customer` re-exports them;
+//! until then this module is the single copy this crate uses. Secret types implement neither
+//! `Debug` nor `Display`, only digests are stored, and comparisons of secrets are constant-time.
 
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 type HmacSha256 = Hmac<Sha256>;
 
 /// The operating system's random source failed; nothing secret was issued.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RandomUnavailable;
 
 pub fn random_bytes<const N: usize>() -> Result<[u8; N], RandomUnavailable> {

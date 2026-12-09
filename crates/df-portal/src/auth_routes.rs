@@ -9,13 +9,14 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::Response,
 };
+use serde::Deserialize;
+
 use df_customer::{
     AccountStore, EmailChangeDecision, EmailConfirmResult, EmailRefusal, EmailSender, LoginOutcome,
     PasswordRefusal, ResetConfirmOutcome, ResetRequestOutcome, SignupForm, SignupOutcome,
     SignupRefusal, VerifyWithPasswordOutcome,
 };
 use df_types::OperationId;
-use serde::Deserialize;
 
 use crate::{
     PortalState,
@@ -146,7 +147,8 @@ fn signup_page(
             "<label><input type=\"checkbox\" name=\"terms_version\" value=\"",
             text(terms_version),
             "\" required> I agree to the current terms and privacy notice.</label>",
-            "<label><input type=\"checkbox\" name=\"adult_attested\" value=\"true\" required> I confirm I am an adult.</label>",
+            "<label><input type=\"checkbox\" name=\"adult_attested\" value=\"true\" required> ",
+            "I confirm I am an adult.</label>",
             button("Create account", ButtonStyle::Primary),
             "</form><p>Already have an account? <a href=\"/login\">Log in</a></p>"
         ),

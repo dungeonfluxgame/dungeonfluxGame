@@ -9,9 +9,10 @@ use crate::limits::{
 /// A fixture with `tv` extras (between the status and the elements), `phone` extras, a `music`
 /// entry and the `elements` list, each on lines of their own.
 fn text(tv_extra: &str, phone_extra: &str, music: &str, elements: &str) -> String {
-    format!(
-        "{{\n  \"name\": \"F\",\n  \"tv\": {{\n    \"place\": \"P\",\n    \"status\": {{\"kind\": \"ok\"}},\n    {tv_extra}\n    \"elements\": {elements}\n  }},\n  \"phone\": {{\"hero\": \"H\", \"status\": {{\"kind\": \"ok\"}}{phone_extra}}},\n  {music}\n  \"description\": \"\"\n}}"
-    )
+    format!("{{\n  \"name\": \"F\",\n  \"tv\": {{\n    \"place\": \"P\",\n\
+                            \"status\": {{\"kind\": \"ok\"}},\n    {tv_extra}\n    \"elements\": {elements}\n\
+                          }},\n  \"phone\": {{\"hero\": \"H\", \"status\": {{\"kind\": \"ok\"}}{phone_extra}}},\n\
+                          {music}\n  \"description\": \"\"\n}}")
 }
 
 fn line_of(text: &str, needle: &str) -> usize {
@@ -27,9 +28,8 @@ fn refused(text: &str) -> FixtureError {
 
 fn card(rotation: u32, slide: &str) -> String {
     text(
-        &format!(
-            "\"card\": {{\"media\": \"a.png\", \"caption\": null, \"rotation_degrees\": {rotation}, \"slide\": {slide}}},"
-        ),
+        &format!("\"card\": {{\"media\": \"a.png\", \"caption\": null, \
+                        \"rotation_degrees\": {rotation}, \"slide\": {slide}}},"),
         "",
         "",
         "[]",
@@ -51,16 +51,29 @@ fn a_card_turn_of_400_is_refused_with_the_range_and_the_line() {
 #[test]
 fn the_edges_of_every_range_are_accepted() {
     let source = text(
-        "\"card\": {\"media\": \"a.png\", \"caption\": null, \"rotation_degrees\": 359, \"slide\": {\"from_percent\": 100, \"to_percent\": 0, \"duration_ms\": 1}},\n    \"camera\": {\"target\": \"a\", \"zoom_percent\": 100, \"duration_ms\": 0},",
+        concat!(
+            "\"card\": {\"media\": \"a.png\", \"caption\": null, \"rotation_degrees\": 359, ",
+            "\"slide\": {\"from_percent\": 100, \"to_percent\": 0, \"duration_ms\": 1}},\n",
+            "    \"camera\": {\"target\": \"a\", \"zoom_percent\": 100, \"duration_ms\": 0},",
+        ),
         "",
-        "\"music\": {\"media\": \"m.ogg\", \"target\": \"both\", \"volume_percent\": 100, \"looping\": true},",
-        "[{\"id\": \"a\", \"kind\": \"k\", \"label\": \"A\", \"x\": 1, \"y\": 1, \"color\": null, \"shape\": \"circle\", \"width_units\": 1, \"height_units\": 1, \"rotation_degrees\": 0, \"pivot\": {\"x_percent\": 100, \"y_percent\": 0}}]",
+        concat!(
+            "\"music\": {\"media\": \"m.ogg\", \"target\": \"both\", ",
+            "\"volume_percent\": 100, \"looping\": true},",
+        ),
+        concat!(
+            "[{\"id\": \"a\", \"kind\": \"k\", \"label\": \"A\", \"x\": 1, \"y\": 1, ",
+            "\"color\": null, \"shape\": \"circle\", \"width_units\": 1, \"height_units\": 1, ",
+            "\"rotation_degrees\": 0, \"pivot\": {\"x_percent\": 100, \"y_percent\": 0}}]",
+        ),
     );
     Fixture::parse(&source).expect("reads");
     let widest = text(
-        &format!(
-            "\"card\": {{\"media\": \"a.png\", \"caption\": null, \"slide\": {{\"from_percent\": 0, \"to_percent\": 100, \"duration_ms\": {MAXIMUM_SLIDE_MS}}}}},\n    \"camera\": {{\"target\": null, \"zoom_percent\": {MAXIMUM_ZOOM_PERCENT}, \"duration_ms\": {MAXIMUM_CAMERA_MS}}},"
-        ),
+        &format!("\"card\": {{\"media\": \"a.png\", \"caption\": null, \
+                        \"slide\": {{\"from_percent\": 0, \"to_percent\": 100, \
+                        \"duration_ms\": {MAXIMUM_SLIDE_MS}}}}},\n\
+                            \"camera\": {{\"target\": null, \"zoom_percent\": {MAXIMUM_ZOOM_PERCENT}, \
+                        \"duration_ms\": {MAXIMUM_CAMERA_MS}}},"),
         "",
         "",
         "[]",
@@ -115,7 +128,10 @@ fn a_slide_off_the_screen_or_of_no_length_is_refused() {
 #[test]
 fn only_the_card_may_slide_in_a_fixture_as_in_the_overlay() {
     let source = text(
-        "\"backdrop\": {\"media\": \"a.png\", \"caption\": null, \"slide\": {\"from_percent\": 1, \"to_percent\": 2, \"duration_ms\": 5}},",
+        concat!(
+            "\"backdrop\": {\"media\": \"a.png\", \"caption\": null, ",
+            "\"slide\": {\"from_percent\": 1, \"to_percent\": 2, \"duration_ms\": 5}},",
+        ),
         "",
         "",
         "[]",
@@ -127,7 +143,10 @@ fn only_the_card_may_slide_in_a_fixture_as_in_the_overlay() {
     );
     let phone = text(
         "",
-        ", \"image\": {\"media\": \"a.png\", \"caption\": null, \"slide\": {\"from_percent\": 1, \"to_percent\": 2, \"duration_ms\": 5}}",
+        concat!(
+            ", \"image\": {\"media\": \"a.png\", \"caption\": null, ",
+            "\"slide\": {\"from_percent\": 1, \"to_percent\": 2, \"duration_ms\": 5}}",
+        ),
         "",
         "[]",
     );
@@ -138,15 +157,17 @@ fn only_the_card_may_slide_in_a_fixture_as_in_the_overlay() {
 fn a_camera_with_a_zoom_a_time_or_a_target_out_of_range_is_refused() {
     let camera = |target: &str, zoom: u32, ms: u64, elements: &str| {
         text(
-            &format!(
-                "\"camera\": {{\"target\": {target}, \"zoom_percent\": {zoom}, \"duration_ms\": {ms}}},"
-            ),
+            &format!("\"camera\": {{\"target\": {target}, \"zoom_percent\": {zoom}, \
+                        \"duration_ms\": {ms}}},"),
             "",
             "",
             elements,
         )
     };
-    let finn = "[{\"id\": \"finn\", \"kind\": \"k\", \"label\": \"F\", \"x\": 1, \"y\": 1, \"color\": null, \"shape\": \"circle\", \"width_units\": 1, \"height_units\": 1}]";
+    let finn = concat!(
+        "[{\"id\": \"finn\", \"kind\": \"k\", \"label\": \"F\", \"x\": 1, \"y\": 1, ",
+        "\"color\": null, \"shape\": \"circle\", \"width_units\": 1, \"height_units\": 1}]",
+    );
     let zoom = camera("\"finn\"", 65_535, 4_000_000_000, finn);
     let error = refused(&zoom);
     assert!(
@@ -176,8 +197,7 @@ fn a_camera_with_a_zoom_a_time_or_a_target_out_of_range_is_refused() {
 }
 
 #[test]
-fn a_camera_that_names_no_element_of_the_fixtures_own_stage_is_refused_but_a_live_stage_is_not_judged()
- {
+fn a_camera_naming_no_element_of_fixtures_own_stage_is_refused_but_a_live_stage_is_not_judged() {
     let missing = text(
         "\"camera\": {\"target\": \"ghost\", \"zoom_percent\": 200, \"duration_ms\": 0},",
         "",
@@ -202,7 +222,10 @@ fn music_louder_than_a_hundred_percent_is_refused() {
     let source = text(
         "",
         "",
-        "\"music\": {\"media\": \"m.ogg\", \"target\": \"both\", \"volume_percent\": 255, \"looping\": false},",
+        concat!(
+            "\"music\": {\"media\": \"m.ogg\", \"target\": \"both\", ",
+            "\"volume_percent\": 255, \"looping\": false},",
+        ),
         "[]",
     );
     let error = refused(&source);
@@ -216,7 +239,11 @@ fn music_louder_than_a_hundred_percent_is_refused() {
 #[test]
 fn a_party_member_needs_a_maximum_of_at_least_one() {
     let source = text(
-        "\"party\": [\n      {\"name\": \"A\", \"hit_points\": 1, \"maximum_hit_points\": 0, \"color\": null}\n    ],",
+        concat!(
+            "\"party\": [\n      ",
+            "{\"name\": \"A\", \"hit_points\": 1, \"maximum_hit_points\": 0, \"color\": null}",
+            "\n    ],",
+        ),
         "",
         "",
         "[]",
@@ -237,9 +264,12 @@ fn a_figure_with_a_turn_or_a_pivot_out_of_range_is_refused_at_its_line() {
             "",
             "",
             "",
-            &format!(
-                "[\n    {{\"id\": \"a\", \"kind\": \"k\", \"label\": \"A\", \"x\": 1, \"y\": 1, \"color\": null, \"shape\": \"circle\", \"width_units\": 1, \"height_units\": 1}},\n    {{\"id\": \"d\", \"kind\": \"door\", \"label\": \"D\", \"x\": 1, \"y\": 1, \"color\": null, \"shape\": \"rect\", \"width_units\": 1, \"height_units\": 1,\n      {extra}}}\n  ]"
-            ),
+            &format!("[\n    {{\"id\": \"a\", \"kind\": \"k\", \"label\": \"A\", \
+                        \"x\": 1, \"y\": 1, \"color\": null, \"shape\": \"circle\", \
+                        \"width_units\": 1, \"height_units\": 1}},\n\
+                            {{\"id\": \"d\", \"kind\": \"door\", \"label\": \"D\", \
+                        \"x\": 1, \"y\": 1, \"color\": null, \"shape\": \"rect\", \
+                        \"width_units\": 1, \"height_units\": 1,\n      {extra}}}\n  ]"),
         )
     };
     let source =
@@ -264,7 +294,10 @@ fn the_mistake_nearest_the_top_is_the_one_reported() {
     let source = text(
         "\"card\": {\"media\": \"a.png\", \"caption\": null, \"rotation_degrees\": 400},",
         "",
-        "\"music\": {\"media\": \"m.ogg\", \"target\": \"both\", \"volume_percent\": 255, \"looping\": false},",
+        concat!(
+            "\"music\": {\"media\": \"m.ogg\", \"target\": \"both\", ",
+            "\"volume_percent\": 255, \"looping\": false},",
+        ),
         "[]",
     );
     assert!(
@@ -277,7 +310,10 @@ fn the_mistake_nearest_the_top_is_the_one_reported() {
 #[test]
 fn braces_quotes_and_escapes_in_earlier_text_do_not_throw_the_line_off() {
     let source = text(
-        "\"caption\": {\"speaker\": \"a \\\"}\\\" [\", \"text\": \"{ \\\\ ]\"},\n    \"card\": {\"media\": \"a.png\", \"caption\": \"}{\", \"rotation_degrees\": 361},",
+        concat!(
+            "\"caption\": {\"speaker\": \"a \\\"}\\\" [\", \"text\": \"{ \\\\ ]\"},\n",
+            "    \"card\": {\"media\": \"a.png\", \"caption\": \"}{\", \"rotation_degrees\": 361},",
+        ),
         "",
         "",
         "[]",
@@ -306,9 +342,8 @@ fn a_fixture_that_cannot_be_read_at_all_still_reports_where_serde_stopped() {
 fn the_numbers_only_the_host_sets_are_refused_in_a_file() {
     let live_camera = |extra: &str| {
         text(
-            &format!(
-                "\"camera\": {{\"target\": \"finn\", \"zoom_percent\": 200, \"duration_ms\": 1500{extra}}},"
-            ),
+            &format!("\"camera\": {{\"target\": \"finn\", \"zoom_percent\": 200, \
+                        \"duration_ms\": 1500{extra}}},"),
             "",
             "",
             "\"live\"",
@@ -361,14 +396,20 @@ fn a_caption_a_name_or_a_label_a_file_could_not_set_by_the_command_line_is_refus
     );
     assert!(refused(&blank).message.starts_with("tv.caption.speaker: "));
     let nameless = text(
-        "\"party\": [{\"name\": \"\", \"hit_points\": 1, \"maximum_hit_points\": 1, \"color\": null}],",
+        concat!(
+            "\"party\": [{\"name\": \"\", \"hit_points\": 1, ",
+            "\"maximum_hit_points\": 1, \"color\": null}],",
+        ),
         "",
         "",
         "[]",
     );
     assert!(refused(&nameless).message.starts_with("tv.party[0].name: "));
     let condition = text(
-        "\"party\": [{\"name\": \"A\", \"hit_points\": 1, \"maximum_hit_points\": 1, \"conditions\": [\"ok\", \"\"], \"color\": null}],",
+        concat!(
+            "\"party\": [{\"name\": \"A\", \"hit_points\": 1, ",
+            "\"maximum_hit_points\": 1, \"conditions\": [\"ok\", \"\"], \"color\": null}],",
+        ),
         "",
         "",
         "[]",
@@ -455,9 +496,8 @@ fn a_list_past_the_count_the_overlay_allows_is_refused_and_one_at_it_is_not() {
         )
     );
     let member = |index: usize| {
-        format!(
-            "{{\"name\": \"m{index}\", \"hit_points\": 1, \"maximum_hit_points\": 1, \"color\": null}}"
-        )
+        format!("{{\"name\": \"m{index}\", \"hit_points\": 1, \
+                        \"maximum_hit_points\": 1, \"color\": null}}")
     };
     let party = (0..=crate::limits::MAXIMUM_PARTY_MEMBERS)
         .map(member)
@@ -471,7 +511,10 @@ fn a_list_past_the_count_the_overlay_allows_is_refused_and_one_at_it_is_not() {
 fn a_column_counts_characters_for_both_kinds_of_mistake() {
     // Two multi-byte characters before the value: serde counts bytes, the check counts characters.
     let range = text(
-        "\"caption\": {\"speaker\": \"\u{e9}\u{e9}\", \"text\": \"hi\"}, \"card\": {\"media\": \"a.png\", \"caption\": null, \"rotation_degrees\": 400},",
+        concat!(
+            "\"caption\": {\"speaker\": \"\u{e9}\u{e9}\", \"text\": \"hi\"}, ",
+            "\"card\": {\"media\": \"a.png\", \"caption\": null, \"rotation_degrees\": 400},",
+        ),
         "",
         "",
         "[]",
@@ -497,7 +540,11 @@ fn a_column_counts_characters_for_both_kinds_of_mistake() {
 #[test]
 fn a_bubble_or_loading_percent_a_live_edit_refuses_is_refused_in_a_file_too() {
     let bubble = text(
-        "\"roleplay\": {\"bubbles\": [{\"speaker\": \"A\", \"line\": \"B\", \"left_percent\": 250, \"top_percent\": 10, \"width_percent\": 10, \"tail_x_percent\": 10, \"tail_y_percent\": 10}]},",
+        concat!(
+            "\"roleplay\": {\"bubbles\": [{\"speaker\": \"A\", \"line\": \"B\", ",
+            "\"left_percent\": 250, \"top_percent\": 10, \"width_percent\": 10, ",
+            "\"tail_x_percent\": 10, \"tail_y_percent\": 10}]},",
+        ),
         "",
         "",
         "[]",

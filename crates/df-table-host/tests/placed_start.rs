@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use df_campaign::table_link::descriptor::ProviderCapability;
 use df_campaign::table_link::status::StatusReport;
 use df_table_host::custody::CustodyMode;
 use df_table_host::descriptor::{BindRole, PlacedError};
@@ -25,7 +26,6 @@ use df_table_host::serve::{ServeError, run_placed_until, run_serve_until};
 use self::placed_frame::{PortalFake, canaries, expected, frame, frame_with};
 use self::release_file::release_file_for;
 use self::support::{VERSION, release_package_of, repository_playground};
-use df_campaign::table_link::descriptor::ProviderCapability;
 
 const WAIT: Duration = Duration::from_secs(30);
 const LOCAL_ORIGIN: &str = "http://127.0.0.1:7100";

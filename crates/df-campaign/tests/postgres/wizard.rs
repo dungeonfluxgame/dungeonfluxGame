@@ -1,8 +1,9 @@
 //! The create wizard over the real routes and store: drafts, steps, resuming and finishing.
 
 use axum::http::{Method, StatusCode};
-use df_campaign::{config::Tunables, records::AccountStatus};
 use serde_json::{Value, json};
+
+use df_campaign::{config::Tunables, records::AccountStatus};
 
 use crate::{
     fixture::tenant_id,
@@ -10,7 +11,12 @@ use crate::{
 };
 
 fn about(name: &str, seats: u32) -> Value {
-    json!({"name": name, "adventure_kind": "bundled", "content_rating": "mature", "seat_count": seats})
+    json!({
+        "name": name,
+        "adventure_kind": "bundled",
+        "content_rating": "mature",
+        "seat_count": seats,
+    })
 }
 
 fn table_step() -> Value {
@@ -25,7 +31,11 @@ fn table_step() -> Value {
 
 fn joining_step() -> Value {
     json!({
-        "default_co_host": {"invite_players": true, "start_or_pause_session": false, "export_campaign": true},
+        "default_co_host": {
+            "invite_players": true,
+            "start_or_pause_session": false,
+            "export_campaign": true,
+        },
         "room_codes": false,
         "funding_model": "shared_pot"
     })
@@ -159,7 +169,11 @@ async fn a_named_sponsor_is_the_creator_and_steps_cannot_be_skipped_but_can_be_r
     assert_eq!(early.body["reason"], "draft_incomplete");
     save_all(&site, owner, &draft).await;
     let named = json!({
-        "default_co_host": {"invite_players": false, "start_or_pause_session": false, "export_campaign": false},
+        "default_co_host": {
+            "invite_players": false,
+            "start_or_pause_session": false,
+            "export_campaign": false,
+        },
         "room_codes": true,
         "funding_model": "named_sponsor"
     });
@@ -184,7 +198,12 @@ async fn invalid_steps_are_refused_and_change_nothing() {
         about(&"x".repeat(81), 4),
         about("Fine", 0),
         about("Fine", 99),
-        json!({"name": "Fine", "adventure_kind": "homebrew", "content_rating": "mature", "seat_count": 4}),
+        json!({
+            "name": "Fine",
+            "adventure_kind": "homebrew",
+            "content_rating": "mature",
+            "seat_count": 4,
+        }),
     ] {
         let reply = save(&site, owner, &draft, 1, &body).await;
         assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{body}");
@@ -196,8 +215,20 @@ async fn invalid_steps_are_refused_and_change_nothing() {
     save(&site, owner, &draft, 2, &json!({"hero": "choose_in_lobby"})).await;
     // A custom preset without both figures, and a named preset with figures, are refused.
     for body in [
-        json!({"voice_default": "on", "picture_default": "existing_art", "spend_preset": "custom", "custom_hourly_micro_dollars": null, "session_ceiling_micro_dollars": null}),
-        json!({"voice_default": "on", "picture_default": "existing_art", "spend_preset": "story", "custom_hourly_micro_dollars": 5, "session_ceiling_micro_dollars": 9}),
+        json!({
+            "voice_default": "on",
+            "picture_default": "existing_art",
+            "spend_preset": "custom",
+            "custom_hourly_micro_dollars": null,
+            "session_ceiling_micro_dollars": null,
+        }),
+        json!({
+            "voice_default": "on",
+            "picture_default": "existing_art",
+            "spend_preset": "story",
+            "custom_hourly_micro_dollars": 5,
+            "session_ceiling_micro_dollars": 9,
+        }),
     ] {
         let reply = save(&site, owner, &draft, 3, &body).await;
         assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{body}");

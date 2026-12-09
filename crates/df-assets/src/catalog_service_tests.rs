@@ -1,6 +1,15 @@
 //! The staging, finalize and sweep paths of the catalog service over the fakes (F, O1's dispatcher,
 //! the validator, the object store and the in-memory catalog), on a manual clock.
 
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use sha2::{Digest, Sha256};
+
+use df_types::MemberId;
+
 use crate::asset_lifecycle::{AssetState, FinalizeOutcome, RejectReason};
 use crate::audience::{Audience, MemberSet};
 use crate::catalog_contract::{self as contract, scope};
@@ -17,12 +26,6 @@ use crate::{
     FakeValidator, Fault, GenerationAdmission, GenerationRequest, InMemoryCatalog, ManualClock,
     ProviderAttemptState, RefetchAnswer, SequentialIds, StagingOutcome, StagingRefusal,
 };
-use df_types::MemberId;
-use sha2::{Digest, Sha256};
-use std::future::Future;
-use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 
 const MINUTE_MS: i64 = 60_000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;

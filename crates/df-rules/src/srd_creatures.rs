@@ -5,7 +5,7 @@
 //! what is implemented, what no fight can reach yet, and what is missing and must be disclosed.
 use crate::local_journey::{BanditRules, ChallengeRating, WeaponRules};
 /// One compiled SRD 5.2.1 stat block with its single-melee encounter numbers.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SrdCreature {
     pub id: &'static str,
     pub name: &'static str,
@@ -452,7 +452,7 @@ pub const SRD_521_CREATURES: [SrdCreature; 17] = [
 ];
 
 /// Where an SRD 5.2.1 stat-block feature stands in the tactical rules.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FeatureStatus {
     /// Resolved by the rules engine and reachable in a fight now.
     Implemented,
@@ -463,7 +463,7 @@ pub enum FeatureStatus {
     Missing,
 }
 /// Which part of a stat block a feature is.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FeatureKind {
     Trait,
     Action,
@@ -473,7 +473,7 @@ pub enum FeatureKind {
     Sense,
 }
 /// One trait, action, bonus action, reaction, movement mode or sense of a 2024 stat block.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CreatureFeature {
     pub creature: &'static str,
     pub name: &'static str,

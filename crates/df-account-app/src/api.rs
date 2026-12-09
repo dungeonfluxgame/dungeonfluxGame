@@ -28,7 +28,7 @@ use crate::wire_campaign::{
     RoomCodeJoinRequest, RoomCodeLookupRequest, SaveDraftRequest, TokenBody,
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
     Get,
     Post,
@@ -46,19 +46,20 @@ impl Method {
 }
 
 /// What proves a request came from our own page.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Guard {
     /// Reads change nothing and carry no token.
     None,
     /// The session's (or pre-session) CSRF token in the `x-df-csrf` header.
     Csrf,
-    /// The display device's calls (redeem, renew): the `SameSite=Strict` device cookie plus a custom
-    /// `x-df-device` header; no token, because a TV that sat idle has none that is fresh (S1 8.5).
+    /// The display device's calls (redeem, renew): the `SameSite=Strict` device cookie plus a
+    /// custom `x-df-device` header; no token, because a TV that sat idle has none that is fresh
+    /// (S1 8.5).
     Device,
 }
 
 /// One HTTP request, ready for `fetch`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpRequest {
     pub method: Method,
     pub path: String,
@@ -67,20 +68,20 @@ pub struct HttpRequest {
 }
 
 /// The provider-side operations an operator can act on by id.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderSwitch {
     Pause,
     Resume,
 }
 
 /// A host's answer to a room-code request.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JoinDecision {
     Approve(ApproveRequestBody),
     Deny(OperationRequest),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApiCall {
     Integration(integration::Call),
     Session,
@@ -328,7 +329,7 @@ pub enum ApiCall {
 // One reply per request, moved once from the runtime into the model; boxing every variant
 // would ripple through all reply handling for no runtime benefit.
 #[allow(clippy::large_enum_variant, reason = "one reply per request")]
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reply {
     Integration(integration::Answer),
     Session(Result<SessionView, ApiError>),

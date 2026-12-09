@@ -130,7 +130,7 @@ struct Page {
 
 /// What recording a report found: the audit lines to write, and the revision to compare with the
 /// host's files when the page's revision is new to the table.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Default)]
 pub(crate) struct Recorded {
     pub lines: Vec<String>,
     pub check_revision: Option<String>,

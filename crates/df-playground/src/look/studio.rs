@@ -138,7 +138,7 @@ pub enum LookPhase {
 }
 
 /// The phone's look studio page.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LookPage {
     /// The host's studio of the seat.
     pub studio: Option<LookStudioView>,

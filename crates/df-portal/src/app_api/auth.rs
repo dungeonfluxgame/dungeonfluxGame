@@ -4,6 +4,7 @@
 //! whether an address has an account are the same for both.
 
 use axum::extract::State;
+
 use df_account_app::wire::{
     Accepted, ApiError, CSRF_FORM, ErrorCode, ForgotPasswordRequest, Refusal, ResetOutcome,
     ResetPasswordRequest, SessionView, SignInRequest, SignUpRequest, VerifyEmailRequest,

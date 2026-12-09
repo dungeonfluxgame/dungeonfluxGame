@@ -5,9 +5,10 @@ use std::collections::BTreeSet;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
+use tokio_postgres::Transaction;
+
 use df_commerce::digest::sha256;
 use df_commerce::finance_ids::{CampaignKey, PayerId};
-use tokio_postgres::Transaction;
 
 use crate::ports::{
     Clock, FencePort, FenceRequest, FenceVerdict, IdSource, MediaPort, MediaRequest, MediaVerdict,

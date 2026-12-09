@@ -201,7 +201,10 @@ fn unjudged_is_explicit_and_roundtrips_without_claiming_pass_or_features() {
     }
     assert_eq!(
         PhotoCheckCause::VisibleText.correction(),
-        "The previous result showed lettering; leave every sign, board, cloth and wall surface plain and blank."
+        concat!(
+            "The previous result showed lettering; leave every sign, board, cloth and wall ",
+            "surface plain and blank.",
+        )
     );
     assert!(
         PhotoCheckCause::UnexpectedDrawnWeapon

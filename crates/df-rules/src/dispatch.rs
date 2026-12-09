@@ -1,9 +1,10 @@
 //! Borrowed dispatch selection over an owner-admitted, pinned source inventory.
 //! This structural boundary does not qualify sources, rights, or mechanics.
-use crate::explanation::RuleExplanation;
 use df_content::catalog::CatalogSnapshot;
 use df_model::checkpoint::{CheckpointPins, RuleReference};
 use df_types::RevisionLabel;
+
+use crate::explanation::RuleExplanation;
 
 /// One compiled handler value associated with a reviewed selector and source clause.
 /// The handler type belongs to the canonical rules owner; imported bytes are never executed.
@@ -29,7 +30,7 @@ impl<'a, Handler> HandlerRegistration<'a, Handler> {
 }
 
 /// Safe structural admission refusals; no error retains imported source bytes.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegistryError {
     RegistrationLimit {
         actual: usize,
@@ -49,7 +50,7 @@ pub enum RegistryError {
 }
 
 /// Refusals preserve missing handlers and unsupported clauses as explicit gaps.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DispatchError {
     PinsMismatch,
     UnknownHandler,

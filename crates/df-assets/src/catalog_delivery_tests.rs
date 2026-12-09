@@ -2,7 +2,13 @@
 //! mid-load tombstones, and deadline/concurrency bounds. Real PostgreSQL coverage lives in
 //! `df-hosted`.
 
-use crate::TombstoneReason;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use sha2::{Digest, Sha256};
+
+use df_types::AccountId;
+
 use crate::audience::Audience;
 use crate::catalog_delivery::{
     DeliveryBudget, DraftDeliveryError, DraftDeliveryLimits, DraftDeliveryRequest,
@@ -23,13 +29,9 @@ use crate::object_store::{
 use crate::object_store_tests::block_on;
 use crate::{
     AssetManifest, AssetState, ConditionalWrites, FakeConfig, FakeObjectStore, FinalizeRequest,
-    FinalizeResult, HeldStep, InMemoryCatalog, QuotaScope, SupersedeResult, VariantIntent,
-    VariantWritten, Winner,
+    FinalizeResult, HeldStep, InMemoryCatalog, QuotaScope, SupersedeResult, TombstoneReason,
+    VariantIntent, VariantWritten, Winner,
 };
-use df_types::AccountId;
-use sha2::{Digest, Sha256};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
 
 const NOW_MS: i64 = 1_000_000;
 const MAX_BYTES: u64 = 1024 * 1024;
@@ -1047,9 +1049,10 @@ fn unpolled_body_holds_its_permit_until_drop() {
 
 #[test]
 fn retained_chunk_holds_its_permit_until_drop() {
-    use http_body::Body as _;
     use std::pin::pin;
     use std::task::{Context, Poll, Waker};
+
+    use http_body::Body as _;
     let draft = ready_draft(14, "image/png", None);
     let budget = DeliveryBudget::new(1);
     let (_, probe) = ask(

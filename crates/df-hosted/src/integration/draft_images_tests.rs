@@ -18,15 +18,19 @@ use axum::{
     body::Body,
     http::{HeaderMap, Request, StatusCode, header},
 };
+use http_body_util::BodyExt;
+use sha2::{Digest, Sha256};
+use tower::ServiceExt;
+
 use df_assets::{
-    AdmitOutcome, AssetId, AssetManifest, AssetState, AttemptId, Audience, CatalogStore,
-    ClaimOutcome, ClaimToken, Deadline, DedupeScope, DraftDeliveryError, DraftDeliveryLimits,
-    DraftImageVariant, FinalizeRequest, FinalizeResult, HeldStep, KeyLayout, LeaseOutcome,
-    MediaRequestKey, NativeFileStore, ObjectEnvironment, ObjectKey, ObjectStore, ObjectStoreError,
-    ObjectVersion, QuotaScope, StageOutcome, StagedObjectRecord, Step, StepClaim, StorageDomain,
-    StoredObject, TombstoneReason, VariantIntent, VariantWritten, Winner,
+    AdmitOutcome, AssetId, AssetKind, AssetManifest, AssetState, AttemptId, Audience, CatalogStore,
+    ClaimOutcome, ClaimToken, Deadline, DedupeScope, DeliveryBudget, DraftDeliveryError,
+    DraftDeliveryLimits, DraftImageVariant, FinalizeRequest, FinalizeResult, HeldStep, KeyLayout,
+    LeaseOutcome, MediaRequestKey, NativeFileStore, ObjectEnvironment, ObjectKey, ObjectStore,
+    ObjectStoreError, ObjectVersion, Provenance, QuotaScope, RetentionClass, StageOutcome,
+    StagedObjectRecord, Step, StepClaim, StorageDomain, StoredObject, TombstoneReason,
+    VariantIntent, VariantWritten, Winner, WriteId,
 };
-use df_assets::{AssetKind, DeliveryBudget, Provenance, RetentionClass, WriteId};
 use df_customer::{
     AccountStore, BuiltInCommonPasswords, CustomerConfig, CustomerService, DeviceLabel,
     EmailAddress, EmailError, HashingParameters, HostConfig, IdentityProviderKind, IdentitySource,
@@ -37,13 +41,9 @@ use df_persistence::{
     media_catalog::PostgresMediaCatalog, postgres_tls::PostgresTransport,
 };
 use df_types::{AccountId, WebSessionId};
-use http_body_util::BodyExt;
-use sha2::{Digest, Sha256};
-use tower::ServiceExt;
 
 use crate::database::Connection;
 use crate::draft_images::DraftImageAdapter;
-use df_portal::draft_images::DraftImageSource;
 
 const ORIGIN: &str = "http://127.0.0.1:8099";
 const DAY_MS: i64 = 24 * 60 * 60 * 1_000;
@@ -320,7 +320,8 @@ async fn seed_account(
             id: account,
             email: EmailAddress::parse(&format!("person{key}@example.test")).unwrap(),
             is_verified: true,
-            // A synthetic persisted link uses the production schema vocabulary; no provider is called.
+            // A synthetic persisted link uses the production schema vocabulary; no provider is
+            // called.
             provider: IdentityProviderKind::WorkOs,
             subject: format!("synthetic-{key}"),
             created_at_ms,

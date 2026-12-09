@@ -1,6 +1,7 @@
 //! A throw of the server's dice: launches drawn from the roll's seed, tumbled by a [`DiceTumble`]
 //! (the physics port), then each die's numbers relabelled so the face that reads at rest shows
 //! the server's value. The physics only decides how a die tumbles, never what it shows.
+
 use crate::playback::{Pose, pose_at};
 use crate::solids::Solid;
 use crate::wire::{
@@ -25,7 +26,7 @@ const RESTING_TURN: f32 = 0.002;
 
 /// One die's start: where it leaves the hand, how it is turned and how it flies, in the tray's
 /// metres (y up from the felt).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Launch {
     pub kind: DieKind,
     pub position_m: [f32; 3],
@@ -37,7 +38,7 @@ pub struct Launch {
 
 /// Each die's poses, one per [`crate::wire::TRACK_FRAME_MS`] from the launch, all the same
 /// length, ending when every die rests or at [`MAXIMUM_TRACK_FRAMES`].
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Tumble {
     pub paths: Vec<Vec<Pose>>,
 }
@@ -49,7 +50,7 @@ pub trait DiceTumble: Send + Sync {
 }
 
 /// Why the physics could not tumble a throw.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TumbleError {
     /// The physics refused a die's shape.
     InvalidShape { kind: DieKind, cause: String },
@@ -75,7 +76,7 @@ impl std::fmt::Display for TumbleError {
 impl std::error::Error for TumbleError {}
 
 /// Why a throw could not be made.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ThrowError {
     /// No dice, or more than [`MAXIMUM_DICE`].
     InvalidCount(usize),
@@ -107,7 +108,7 @@ impl std::fmt::Display for ThrowError {
 impl std::error::Error for ThrowError {}
 
 /// One physical die of a throw and the number it must show.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DieRoll {
     pub kind: DieKind,
     /// On the percentile die, the tens digit (0 to 9).

@@ -5,6 +5,7 @@
 //! A d4 shows its number at its top corner, so its numbers sit on corners; every other die shows
 //! the number of its top face. Opposite faces of a die always add up to the same number
 //! ([`Solid::opposite_sum`]), as on real dice.
+
 use crate::wire::DieKind;
 
 /// The golden ratio, for the d12's and d20's corners.
@@ -16,7 +17,7 @@ const D10_RING_SHARE: f32 = 0.105;
 const ON_FACE_SHARE: f32 = 1e-3;
 
 /// One kind of die's shape, scaled so its farthest corner is 1 from its middle.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Solid {
     pub kind: DieKind,
     pub corners: Vec<[f32; 3]>,

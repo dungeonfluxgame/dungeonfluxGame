@@ -8,29 +8,25 @@
 //! Forwarding wrappers below only order or fault real journal calls; all rows
 //! come from PostgreSQL. No live providers, no manufactured readiness.
 
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+
+use tokio_postgres::{Client, Config, NoTls};
 
 use df_assets::Audience;
 use df_imagery::{
-    AlphaHandling, AssetDigest, AssetId, Dimensions, EditSpec, Encoding, GenerateSpec,
-    LossyQuality, OutputProfile, RasterOutputSpec, Rgb, TextPrompt, Urgency,
+    AlphaHandling, AssetDigest, AssetId, AuthDenied, CancelOutcome, Dimensions, EditSpec, Encoding,
+    ExecutionMode, Freshness, GenerateSpec, GlobalMode, ImageAuthorizer, ImageConfig,
+    ImageInterestId, ImageJobId, ImageJournal, ImageOperation, ImageOwner, ImageRequest,
+    ImageService, ImageServiceError, InterestState, JobState, JournalError, LossyQuality,
+    OperationHandle, OutputProfile, Purpose, PurposedUse, RasterOutputSpec, RequestCause,
+    RequestOutcome, Rgb, ServiceAction, ServiceClock, ServiceIdError, ServiceIds,
+    StoredImageAuthorization, TextPrompt, Urgency, VariantRole, WatchObservation,
 };
-use df_imagery::{
-    AuthDenied, CancelOutcome, ExecutionMode, GlobalMode, ImageAuthorizer, ImageConfig,
-    ImageInterestId, ImageJobId, ImageJournal, ImageOwner, ImageRequest, ImageService,
-    ImageServiceError, InterestState, JobState, JournalError, OperationHandle, Purpose,
-    PurposedUse, RequestCause, RequestOutcome, ServiceAction, ServiceClock, ServiceIdError,
-    ServiceIds, StoredImageAuthorization, VariantRole, WatchObservation,
-};
-use df_imagery::{Freshness, ImageOperation};
 use df_persistence::PostgresImageJournal;
 use df_persistence::postgres_tls::PostgresTransport;
 use df_types::{AccountId, CampaignId, OperationId, RunId};
-use tokio_postgres::{Client, Config, NoTls};
 
 const START_MS: i64 = 1_700_000_000_000;
 const RECORDED_DEADLINE_MS: i64 = START_MS + 240_000;
@@ -315,7 +311,7 @@ where
 #[derive(Clone)]
 struct TestPrincipal;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StoredPolicy {
     AllowAll,
     DenyAll,

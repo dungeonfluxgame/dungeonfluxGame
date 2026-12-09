@@ -4,11 +4,11 @@
 /// membership or locale support. Subtag order and deprecated identities are preserved;
 /// this is not full RFC canonicalization. Support, negotiation, and fallback belong
 /// to the locale subsystem.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocaleTag(String);
 
 /// Input-free facts about a rejected language preference.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocaleTagError {
     Empty,
     TooLong { actual: usize },

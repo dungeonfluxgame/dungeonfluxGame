@@ -1,12 +1,15 @@
-use super::*;
-use crate::{account_closure::TimeoutPolicy, postgres_tls::PostgresTransport};
-use df_customer::{AccountStore, Clock, FakeClock, contract::START_MS};
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
 };
+
 use tokio::task::JoinHandle;
 use tokio_postgres::{Client, Config, NoTls};
+
+use df_customer::{AccountStore, Clock, FakeClock, contract::START_MS};
+
+use super::*;
+use crate::{account_closure::TimeoutPolicy, postgres_tls::PostgresTransport};
 
 struct Connection {
     client: Client,
@@ -73,7 +76,14 @@ impl Fixture {
         config.dbname(&database);
         if legacy {
             let old = connect(&config).await;
-            old.client.batch_execute("CREATE SCHEMA accounts; SET search_path TO accounts; CREATE TABLE schema_migration(version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())").await.unwrap();
+            old.client
+                .batch_execute(concat!(
+                    "CREATE SCHEMA accounts; SET search_path TO accounts; ",
+                    "CREATE TABLE schema_migration(version integer PRIMARY KEY, ",
+                    "applied_at timestamptz NOT NULL DEFAULT now())",
+                ))
+                .await
+                .unwrap();
             old.client
                 .batch_execute(include_str!("../../migrations/0005_accounts.sql"))
                 .await
@@ -82,8 +92,29 @@ impl Fixture {
                 .batch_execute(include_str!("../../migrations/0006_account_closure.sql"))
                 .await
                 .unwrap();
-            old.client.batch_execute("ALTER TABLE account DROP COLUMN adult_attested_at CASCADE, DROP COLUMN terms_version CASCADE, DROP COLUMN terms_accepted_at CASCADE; INSERT INTO schema_migration(version) VALUES (5),(6),(9998),(9999)").await.unwrap();
-            old.client.execute("INSERT INTO account(account_id,email_normalized,email_display,email_verified_at_ms,status,credential_generation,created_at_ms) VALUES ($1,$2,$2,$3,'active',1,$3)", &[&&[42_u8;16][..],&"legacy@example.test",&i64::try_from(START_MS).unwrap()]).await.unwrap();
+            old.client
+                .batch_execute(concat!(
+                    "ALTER TABLE account DROP COLUMN adult_attested_at CASCADE, ",
+                    "DROP COLUMN terms_version CASCADE, DROP COLUMN terms_accepted_at CASCADE; ",
+                    "INSERT INTO schema_migration(version) VALUES (5),(6),(9998),(9999)",
+                ))
+                .await
+                .unwrap();
+            old.client
+                .execute(
+                    concat!(
+                        "INSERT INTO account(account_id,email_normalized,email_display,",
+                        "email_verified_at_ms,status,credential_generation,created_at_ms) ",
+                        "VALUES ($1,$2,$2,$3,'active',1,$3)",
+                    ),
+                    &[
+                        &&[42_u8; 16][..],
+                        &"legacy@example.test",
+                        &i64::try_from(START_MS).unwrap(),
+                    ],
+                )
+                .await
+                .unwrap();
         }
         let privileged = PostgresAccountStore::open(
             config.clone(),
@@ -99,11 +130,14 @@ impl Fixture {
         privileged
             .test_batch(super::super::closure_tests::SCHEMA_SQL)
             .await;
-        privileged.test_batch(
-            "GRANT USAGE ON SCHEMA campaigns_test TO df_accounts; \
-             GRANT SELECT, UPDATE ON campaigns_test.campaign, campaigns_test.proposal TO df_accounts; \
-             GRANT SELECT ON campaigns_test.member TO df_accounts"
-        ).await;
+        privileged
+            .test_batch(concat!(
+                "GRANT USAGE ON SCHEMA campaigns_test TO df_accounts; ",
+                "GRANT SELECT, UPDATE ON campaigns_test.campaign, campaigns_test.proposal ",
+                "TO df_accounts; ",
+                "GRANT SELECT ON campaigns_test.member TO df_accounts",
+            ))
+            .await;
         config.options("-c role=df_accounts -c transaction_timeout=10s");
         let store = PostgresAccountStore::open(
             config,
@@ -185,7 +219,16 @@ async fn googleauth_upgrade_preserves_existing_accounts_and_adds_missing_consent
 async fn googleauth_service_role_signup_returning_replay_expiry_and_consent() {
     let fixture = Fixture::open().await;
     df_customer::oauth_contract::new_returning_and_single_use(fixture.store.clone()).await;
-    let rows=fixture.store.test_query("SELECT adult_attested_at,terms_version,terms_accepted_at FROM account WHERE email_normalized = 'google-new@example.test'",&[]).await;
+    let rows = fixture
+        .store
+        .test_query(
+            concat!(
+                "SELECT adult_attested_at,terms_version,terms_accepted_at ",
+                "FROM account WHERE email_normalized = 'google-new@example.test'",
+            ),
+            &[],
+        )
+        .await;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].get::<_, i64>(0), i64::try_from(START_MS).unwrap());
     assert_eq!(rows[0].get::<_, String>(1), "terms-2026-10");

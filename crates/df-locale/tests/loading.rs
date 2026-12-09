@@ -1,9 +1,10 @@
+use std::collections::BTreeMap;
+
 use df_locale::{
     ArgumentKind, ArgumentValue, CatalogEntry, CatalogLoadError, FormattedMessage, FormattedPart,
     Lookup, MessageError, MessagePart, TextKey, VersionedCatalog,
 };
 use df_types::{Currency, LocaleTag, Money, Usage, UsageUnit};
-use std::collections::BTreeMap;
 
 struct Translation {
     locale: LocaleTag,

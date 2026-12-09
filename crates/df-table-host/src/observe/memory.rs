@@ -17,7 +17,7 @@ use super::outlet::{OutletError, OutletStatus, RecordOutlet};
 use super::record::{ObservedRecord, RecordClass};
 
 /// Which retained records a query wants. A field left out matches everything.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HistoryFilter {
     /// The audit area, such as `INPUT` (compared without regard to case).
     pub area: Option<String>,

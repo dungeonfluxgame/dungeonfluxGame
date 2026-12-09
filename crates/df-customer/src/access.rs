@@ -4,14 +4,13 @@
 //! (plan 6.3): signup always hashes and always queues exactly one message; login runs a dummy
 //! verification for unknown addresses; failure throttles are keyed on the address, not an account.
 
-use df_types::saturating_millis;
 use std::time::Instant;
 
 use df_auth::{
     password_policy::{PasswordRefusal, check_new_password},
     web_session_policy::{SessionCheck, StoredSession, check_session},
 };
-use df_types::{OperationId, WebSessionId};
+use df_types::{OperationId, WebSessionId, saturating_millis};
 
 use crate::{
     ports::{AccountStore, EmailSender},
@@ -37,7 +36,7 @@ const VERIFICATION_ATTEMPT_LIMIT: u32 = 1;
 pub const OPERATION_LIFETIME_MS: u64 = 90 * 24 * 60 * 60 * 1000;
 const OPERATION_CLOCK_SKEW_MS: u64 = 5 * 60 * 1000;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignupRefusal {
     Email(EmailRefusal),
     Password(PasswordRefusal),
@@ -49,7 +48,7 @@ pub enum SignupRefusal {
     TermsVersionChanged,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignupOutcome {
     /// The same page whether the address was new or already registered.
     CheckYourEmail,
@@ -91,7 +90,7 @@ pub struct Authenticated {
     pub csrf: CsrfSecret,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerifyEmailOutcome {
     Verified,
     AlreadyVerified,
@@ -111,7 +110,7 @@ pub enum VerifyWithPasswordOutcome {
     Throttled,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResendOutcome {
     Sent,
     AlreadyVerified,

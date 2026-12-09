@@ -1,15 +1,18 @@
-//! Actual CPU Canvas -> NativeFileStore -> catalog Ready fixture; no source-ready rows are fabricated.
-use super::*;
-use df_assets::{CatalogStore, IdSource};
-use df_imagery::cost::*;
-use df_imagery::execution::DispatchId;
-use df_imagery::runtime::*;
-use df_imagery::*;
+//! Actual CPU Canvas -> NativeFileStore -> catalog Ready fixture; no source-ready rows are
+//! fabricated.
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
 };
 use std::time::Duration;
+
+use df_assets::{CatalogStore, IdSource};
+use df_imagery::cost::*;
+use df_imagery::execution::DispatchId;
+use df_imagery::runtime::*;
+use df_imagery::*;
+
+use super::*;
 
 #[derive(Clone)]
 struct Ids(Arc<AtomicU64>);
@@ -119,7 +122,8 @@ impl ImageRuntimeTelemetry for NoCalls {
         Ok(())
     }
 }
-/// Creates a genuine source with the existing local publisher and returns its actual consumed-version metadata.
+/// Creates a genuine source with the existing local publisher and returns its actual
+/// consumed-version metadata.
 pub(crate) async fn create(world: &World, owner: &ImageOwner) -> SourceReceipt {
     let config = world.scratch.config();
     let transport = crate::postgres_tls::PostgresTransport::PlaintextLoopbackOnly;

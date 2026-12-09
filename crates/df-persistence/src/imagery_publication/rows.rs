@@ -1,13 +1,15 @@
 //! Publication row locks, exact binding comparison and bounded result parsing.
 
-use super::{PublicationCommand, VersionedSnapshot};
+use tokio_postgres::{Row, Transaction};
+
 use df_assets::{
     AssetRecord, AssetVariant, Audience, ImageAlpha, ImageIntent, ObjectVersion, WriteId,
 };
 use df_imagery::execution::{CheckpointAlpha, DispatchId, ExecutionStageId, OutputCheckpoint};
 use df_imagery::publication::{FrozenOutput, PublicationError, PublishedImage, PublishedVariant};
 use df_imagery::{ImageJobId, ImageOwner, owner_scope_bytes};
-use tokio_postgres::{Row, Transaction};
+
+use super::{PublicationCommand, VersionedSnapshot};
 
 pub(super) fn record_failure(error: &tokio_postgres::Error) {
     let code = error.code().map_or("none", |code| code.code());
@@ -39,7 +41,17 @@ pub(super) async fn require_delivery_open_in(
     owner: &ImageOwner,
     job: &ImageJobId,
 ) -> Result<(), PublicationError> {
-    let sealed=tx.query_one("SELECT EXISTS(SELECT 1 FROM imagery.image_no_delivery WHERE owner_scope=$1 AND job_id=$2)", &[&owner_scope_bytes(owner),&job.as_bytes().as_slice()]).await.map_err(database_error)?.get::<_,bool>(0);
+    let sealed = tx
+        .query_one(
+            concat!(
+                "SELECT EXISTS(SELECT 1 FROM imagery.image_no_delivery WHERE owner_scope=$1 AND ",
+                "job_id=$2)",
+            ),
+            &[&owner_scope_bytes(owner), &job.as_bytes().as_slice()],
+        )
+        .await
+        .map_err(database_error)?
+        .get::<_, bool>(0);
     if sealed {
         Err(PublicationError::BindingConflict)
     } else {
@@ -122,7 +134,23 @@ pub(super) async fn check_allocation(
     job: &Row,
     recipe: &VersionedSnapshot,
 ) -> Result<(), PublicationError> {
-    let allocation = tx.query_opt("SELECT * FROM imagery.image_publication_allocation WHERE publication_attempt=$1 AND asset_id=$2 AND job_id=$3 AND stage_id=$4 AND owner_scope=$5", &[&command.held.attempt.as_bytes().as_slice(), &command.held.asset.as_bytes().as_slice(), &command.job.as_bytes().as_slice(), &allocation_stage.as_bytes().as_slice(), &owner_scope_bytes(command.owner)]).await.map_err(database_error)?.ok_or(PublicationError::BindingConflict)?;
+    let allocation = tx
+        .query_opt(
+            concat!(
+                "SELECT * FROM imagery.image_publication_allocation WHERE publication_attempt=$1 ",
+                "AND asset_id=$2 AND job_id=$3 AND stage_id=$4 AND owner_scope=$5",
+            ),
+            &[
+                &command.held.attempt.as_bytes().as_slice(),
+                &command.held.asset.as_bytes().as_slice(),
+                &command.job.as_bytes().as_slice(),
+                &allocation_stage.as_bytes().as_slice(),
+                &owner_scope_bytes(command.owner),
+            ],
+        )
+        .await
+        .map_err(database_error)?
+        .ok_or(PublicationError::BindingConflict)?;
     if allocation.get::<_, Vec<u8>>("original_recipe_key")
         != job
             .get::<_, Option<Vec<u8>>>("resolved_recipe_key")
@@ -143,7 +171,25 @@ pub(super) async fn lock_stage_dispatch(
     tx: &Transaction<'_>,
     command: &PublicationCommand<'_>,
 ) -> Result<Row, PublicationError> {
-    let stage = tx.query_opt("SELECT s.claim_token AS current_claim, s.claim_generation AS current_generation, s.lease_until_ms, s.owner_scope, s.stage_kind, d.*, c.current_dispatch FROM imagery.image_execution_stage s JOIN imagery.image_dispatch_attempt d USING(job_id,stage_id) JOIN imagery.image_stage_cursor c USING(job_id,stage_id) WHERE s.job_id=$1 AND s.stage_id=$2 AND d.dispatch_id=$3 FOR UPDATE OF s,d,c", &[&command.job.as_bytes().as_slice(), &command.stage.as_bytes().as_slice(), &command.dispatch.as_bytes().as_slice()]).await.map_err(database_error)?.ok_or(PublicationError::NotFound)?;
+    let stage = tx
+        .query_opt(
+            concat!(
+                "SELECT s.claim_token AS current_claim, s.claim_generation AS ",
+                "current_generation, s.lease_until_ms, s.owner_scope, s.stage_kind, d.*, ",
+                "c.current_dispatch FROM imagery.image_execution_stage s JOIN ",
+                "imagery.image_dispatch_attempt d USING(job_id,stage_id) JOIN ",
+                "imagery.image_stage_cursor c USING(job_id,stage_id) WHERE s.job_id=$1 AND ",
+                "s.stage_id=$2 AND d.dispatch_id=$3 FOR UPDATE OF s,d,c",
+            ),
+            &[
+                &command.job.as_bytes().as_slice(),
+                &command.stage.as_bytes().as_slice(),
+                &command.dispatch.as_bytes().as_slice(),
+            ],
+        )
+        .await
+        .map_err(database_error)?
+        .ok_or(PublicationError::NotFound)?;
     if stage.get::<_, Vec<u8>>("owner_scope") != owner_scope_bytes(command.owner)
         || stage.get::<_, Vec<u8>>("current_dispatch") != command.dispatch.as_bytes()
         || stage.get::<_, String>("dispatch_state") != "succeeded"
@@ -291,8 +337,42 @@ pub(super) async fn insert_result(
     binding: &[u8],
     private: bool,
 ) -> Result<(), PublicationError> {
-    let revision: i64 = tx.query_one("UPDATE imagery.image_job SET revision=revision+1, updated_at_ms=GREATEST(updated_at_ms,$2) WHERE job_id=$1 RETURNING revision", &[&command.job.as_bytes().as_slice(), &command.now_ms]).await.map_err(database_error)?.get(0);
-    tx.execute("INSERT INTO imagery.image_job_result(job_id,owner_scope,stage_id,dispatch_id,asset_id,publication_attempt,recipe_digest,binding_bytes,job_revision,published_at_ms,private_reconciliation,allocation_stage_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)", &[&command.job.as_bytes().as_slice(), &owner_scope_bytes(command.owner), &command.stage.as_bytes().as_slice(), &command.dispatch.as_bytes().as_slice(), &command.held.asset.as_bytes().as_slice(), &command.held.attempt.as_bytes().as_slice(), &digest.as_slice(), &binding, &revision, &command.now_ms, &private,&allocation_stage.as_bytes().as_slice()]).await.map_err(database_error)?;
+    let revision: i64 = tx
+        .query_one(
+            concat!(
+                "UPDATE imagery.image_job SET revision=revision+1, ",
+                "updated_at_ms=GREATEST(updated_at_ms,$2) WHERE job_id=$1 RETURNING revision",
+            ),
+            &[&command.job.as_bytes().as_slice(), &command.now_ms],
+        )
+        .await
+        .map_err(database_error)?
+        .get(0);
+    tx.execute(
+        concat!(
+            "INSERT INTO ",
+            "imagery.image_job_result(job_id,owner_scope,stage_id,dispatch_id,asset_id,",
+            "publication_attempt,recipe_digest,binding_bytes,job_revision,published_at_ms,",
+            "private_reconciliation,allocation_stage_id) ",
+            "VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
+        ),
+        &[
+            &command.job.as_bytes().as_slice(),
+            &owner_scope_bytes(command.owner),
+            &command.stage.as_bytes().as_slice(),
+            &command.dispatch.as_bytes().as_slice(),
+            &command.held.asset.as_bytes().as_slice(),
+            &command.held.attempt.as_bytes().as_slice(),
+            &digest.as_slice(),
+            &binding,
+            &revision,
+            &command.now_ms,
+            &private,
+            &allocation_stage.as_bytes().as_slice(),
+        ],
+    )
+    .await
+    .map_err(database_error)?;
     for proof in command.proofs {
         let record = proof.record();
         let version = record
@@ -310,7 +390,27 @@ pub(super) async fn insert_result(
             ImageAlpha::Opaque => "opaque",
             ImageAlpha::Transparent => "transparent",
         };
-        tx.execute("INSERT INTO imagery.image_result_variant(job_id,variant,write_id,object_version,byte_len,sha256,mime,width_px,height_px,alpha) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)", &[&command.job.as_bytes().as_slice(), &proof.variant().label(), &record.write.as_bytes().as_slice(), &version.as_str(), &length, &manifest.sha256.as_slice(), &proof.intent().mime(), &width, &height, &alpha]).await.map_err(database_error)?;
+        tx.execute(
+            concat!(
+                "INSERT INTO ",
+                "imagery.image_result_variant(job_id,variant,write_id,object_version,byte_len,",
+                "sha256,mime,width_px,height_px,alpha) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+            ),
+            &[
+                &command.job.as_bytes().as_slice(),
+                &proof.variant().label(),
+                &record.write.as_bytes().as_slice(),
+                &version.as_str(),
+                &length,
+                &manifest.sha256.as_slice(),
+                &proof.intent().mime(),
+                &width,
+                &height,
+                &alpha,
+            ],
+        )
+        .await
+        .map_err(database_error)?;
     }
     Ok(())
 }
@@ -320,7 +420,20 @@ pub(super) async fn stored_result(
     owner: &ImageOwner,
     job: &ImageJobId,
 ) -> Result<Option<(PublishedImage, Vec<u8>)>, PublicationError> {
-    let Some(row) = tx.query_opt("SELECT r.* FROM imagery.image_job_result r JOIN media.asset a ON a.asset_id=r.asset_id AND a.attempt=r.publication_attempt WHERE r.job_id=$1 AND r.owner_scope=$2 AND a.state='ready' FOR SHARE OF a", &[&job.as_bytes().as_slice(), &owner_scope_bytes(owner)]).await.map_err(database_error)? else { return Ok(None); };
+    let Some(row) = tx
+        .query_opt(
+            concat!(
+                "SELECT r.* FROM imagery.image_job_result r JOIN media.asset a ON ",
+                "a.asset_id=r.asset_id AND a.attempt=r.publication_attempt WHERE r.job_id=$1 AND ",
+                "r.owner_scope=$2 AND a.state='ready' FOR SHARE OF a",
+            ),
+            &[&job.as_bytes().as_slice(), &owner_scope_bytes(owner)],
+        )
+        .await
+        .map_err(database_error)?
+    else {
+        return Ok(None);
+    };
     let rows = tx
         .query(
             "SELECT * FROM imagery.image_result_variant WHERE job_id=$1 ORDER BY variant",
@@ -412,7 +525,29 @@ pub(super) async fn check_written_proofs(
         let manifest = record.manifest.ok_or(PublicationError::InvalidRecord)?;
         let length =
             i64::try_from(manifest.byte_len).map_err(|_| PublicationError::InvalidRecord)?;
-        let row = tx.query_opt("SELECT 1 FROM media.asset_variant WHERE asset_id=$1 AND attempt=$2 AND write_id=$3 AND variant=$4 AND owner=$5 AND state='written' AND object_domain='private_media' AND object_key=$6 AND object_version=$7 AND byte_length=$8 AND sha256=$9 AND created_at_ms=$10", &[&record.asset.as_bytes().as_slice(), &record.attempt.as_bytes().as_slice(), &record.write.as_bytes().as_slice(), &record.variant.label(), &record.owner.as_bytes().as_slice(), &record.key.path(), &version.as_str(), &length, &manifest.sha256.as_slice(), &record.created_at_ms]).await.map_err(database_error)?;
+        let row = tx
+            .query_opt(
+                concat!(
+                    "SELECT 1 FROM media.asset_variant WHERE asset_id=$1 AND attempt=$2 AND ",
+                    "write_id=$3 AND variant=$4 AND owner=$5 AND state='written' AND ",
+                    "object_domain='private_media' AND object_key=$6 AND object_version=$7 AND ",
+                    "byte_length=$8 AND sha256=$9 AND created_at_ms=$10",
+                ),
+                &[
+                    &record.asset.as_bytes().as_slice(),
+                    &record.attempt.as_bytes().as_slice(),
+                    &record.write.as_bytes().as_slice(),
+                    &record.variant.label(),
+                    &record.owner.as_bytes().as_slice(),
+                    &record.key.path(),
+                    &version.as_str(),
+                    &length,
+                    &manifest.sha256.as_slice(),
+                    &record.created_at_ms,
+                ],
+            )
+            .await
+            .map_err(database_error)?;
         if row.is_none() {
             return Err(PublicationError::BindingConflict);
         }
@@ -491,7 +626,18 @@ pub(super) async fn privatize_retired(
         let account = asset
             .origin_account
             .ok_or(PublicationError::BindingConflict)?;
-        tx.execute("UPDATE media.asset SET audience_kind = 'owner_private', audience_account = $2, audience_campaign = NULL, audience_members = NULL WHERE asset_id = $1", &[&asset.asset.as_bytes().as_slice(), &account.as_bytes().as_slice()]).await.map_err(database_error)?;
+        tx.execute(
+            concat!(
+                "UPDATE media.asset SET audience_kind = 'owner_private', audience_account = $2, ",
+                "audience_campaign = NULL, audience_members = NULL WHERE asset_id = $1",
+            ),
+            &[
+                &asset.asset.as_bytes().as_slice(),
+                &account.as_bytes().as_slice(),
+            ],
+        )
+        .await
+        .map_err(database_error)?;
     }
     Ok(())
 }

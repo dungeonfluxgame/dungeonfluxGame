@@ -17,6 +17,13 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
 #[cfg(test)]
+use df_providers::{EncodedMediaFacts, inspect_png_off_worker};
+use df_providers::{
+    HttpMethod, HttpRequest, NativeHttp, NativeHttpCause, NativeHttpLimits, TextSchemaLimits,
+    parse_unique_json,
+};
+
+#[cfg(test)]
 use super::codec::{jpeg_size, webp_facts};
 use super::{
     ApiCallError, ApiError, ApiExchange, DeclineContract, ImageBackground, ImageEdit, ImageFormat,
@@ -25,12 +32,6 @@ use super::{
 };
 #[cfg(test)]
 use super::{GeneratedImage, ImageUsage};
-#[cfg(test)]
-use df_providers::{EncodedMediaFacts, inspect_png_off_worker};
-use df_providers::{
-    HttpMethod, HttpRequest, NativeHttp, NativeHttpCause, NativeHttpLimits, TextSchemaLimits,
-    parse_unique_json,
-};
 
 pub(crate) const QUEUE_ORIGIN: &str = "https://queue.fal.run";
 const GENERATION_CHECKPOINT_KIND: &str = "fal-generation-v2";
@@ -130,7 +131,7 @@ impl std::fmt::Debug for FalConfig {
 
 /// Retained facts for one metered fal stage: endpoint slug, supplier request
 /// id when known, and the HTTP status of the terminal exchange.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FalStageReceipt {
     pub(crate) endpoint: String,
     pub(crate) request_id: Option<String>,
@@ -138,13 +139,13 @@ pub(crate) struct FalStageReceipt {
 }
 
 /// Receipt for the generation stage alone; bytes are actual decoded output.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FalGenerationReceipt {
     pub(crate) stage: FalStageReceipt,
 }
 
 /// Receipt for the paid alpha-extraction stage alone.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FalAlphaReceipt {
     pub(crate) stage: FalStageReceipt,
 }
@@ -164,7 +165,7 @@ pub(crate) struct FalEditOutcome {
 /// `request_id` is the bounded opaque supplier correlation; paths are
 /// origin-relative locators revalidated on resume. Locators never appear in
 /// diagnostics.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct FalGenerationCheckpoint {
     pub(crate) origin: String,
     pub(crate) endpoint: String,
@@ -177,7 +178,7 @@ pub(crate) struct FalGenerationCheckpoint {
 /// from generation so the second paid call is never hidden inside it. The
 /// closed kind plus the bound origin and alpha route keep a generation
 /// receipt from resuming as alpha and vice versa.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct FalAlphaCheckpoint {
     pub(crate) origin: String,
     pub(crate) endpoint: String,

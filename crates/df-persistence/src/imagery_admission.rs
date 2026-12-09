@@ -47,6 +47,8 @@
 use std::future::Future;
 use std::pin::Pin;
 
+use tokio_postgres::Transaction;
+
 use df_assets::{Admission, Audience, DedupeScope, MediaRequestKey};
 use df_commerce::snapshot::ReceiptRow;
 use df_finance::{
@@ -54,7 +56,6 @@ use df_finance::{
     service::FinanceError,
 };
 use df_imagery::{ImageJobId as JournalJobId, ImageOwner, VersionedSnapshot, owner_scope_bytes};
-use tokio_postgres::Transaction;
 
 pub(crate) mod rows;
 
@@ -73,7 +74,7 @@ pub const IMAGERY_ADMISSION_MIGRATION_SQL: &str =
 
 /// Why the run/session check failed. Carries no owner bytes: a scope
 /// conflict must never leak another owner id.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunSessionError {
     /// The canonical campaign/run does not match the finance
     /// tenant/campaign/session of this admission.
@@ -101,7 +102,7 @@ pub trait RunSessionAuthority: Send + Sync {
 }
 
 /// Why the port configuration was refused. Nothing was written.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PortConfigError {
     NonCampaignAdmission,
     NonGeneratedAdmission,
@@ -142,7 +143,7 @@ fn check_audience(
 
 /// Everything [`ImageryAdmissionPort`] is built from. One value per admission
 /// shape; a changed job revision or deadline rebuilds it.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct ImageryAdmissionConfig {
     pub admission: Admission,
     pub owner: ImageOwner,

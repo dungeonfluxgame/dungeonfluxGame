@@ -8,13 +8,14 @@
     reason = "each test binary uses a different part of the attack kit"
 )]
 
+use serde_json::{Value, json};
+use tokio_postgres::Client;
+
 use df_commerce::digest::business_key;
 use df_commerce::finance_ids::{EntryId, EventId, LotId, hex};
 use df_commerce::funding::TrialPolicy;
 use df_commerce::funding_flows::{TrialRequest, plan_trial};
 use df_finance::wire::{event_json, parse_trial_snapshot};
-use serde_json::{Value, json};
-use tokio_postgres::Client;
 
 use super::world::{CURRENCY, World, payer};
 

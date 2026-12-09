@@ -3,8 +3,9 @@
 
 mod runtime_support;
 
-use runtime_support::*;
 use tokio_postgres::Client;
+
+use runtime_support::*;
 
 const JOB_TOKEN: &str = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a";
 
@@ -191,8 +192,9 @@ fn a_placement_is_refused_while_an_unexpired_import_job_exists() {
             .expect("release");
         client
             .execute(
-                "INSERT INTO df_runtime.import_jobs VALUES ($1, $2, $3, clock_timestamp() - interval '2 hours', \
-                 clock_timestamp() - interval '1 hour')",
+                "INSERT INTO df_runtime.import_jobs VALUES \
+                 ($1, $2, $3, clock_timestamp() - interval '2 hours', \
+                  clock_timestamp() - interval '1 hour')",
                 &[&digest_of_token(JOB_TOKEN), &table.tenant, &table.campaign],
             )
             .await
@@ -363,7 +365,8 @@ fn purge_import_jobs_deletes_at_most_one_thousand_expired_rows_per_call() {
             );
             let remaining: i64 = client
                 .query_one(
-                    "SELECT count(*) FROM df_runtime.import_jobs WHERE expires_at < clock_timestamp()",
+                    "SELECT count(*) FROM df_runtime.import_jobs \
+                     WHERE expires_at < clock_timestamp()",
                     &[],
                 )
                 .await

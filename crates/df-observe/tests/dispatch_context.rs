@@ -1,12 +1,13 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-use df_observe::{FixtureTelemetry, OperationContext};
 use std::{
     future::{Future, poll_fn},
     pin::Pin,
     sync::atomic::{AtomicBool, Ordering},
     task::{Context, Poll, Waker},
 };
+
+use df_observe::{FixtureTelemetry, OperationContext};
 
 fn poll_once<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
     future.poll(&mut Context::from_waker(Waker::noop()))

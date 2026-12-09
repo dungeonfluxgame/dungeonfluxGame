@@ -37,7 +37,7 @@ pub enum FlagState {
 }
 
 /// The per-machine flags of one table (O.5 `MachineFlags`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MachineFlags {
     flags: BTreeMap<MachineId, FlagState>,
 }
@@ -95,7 +95,7 @@ impl RegistryReport {
 
 listed_enum! {
     /// The kinds of startup error, without their payload, so a test can prove each is reachable.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum RegistryErrorKind {
         DuplicateMachine,
         UnknownFlagTarget,

@@ -3,6 +3,8 @@
 //! one. Money moves only through the finance and checkout ports, under the caller's operation id.
 
 use axum::extract::{Path, Query, State, rejection::QueryRejection};
+use serde::Deserialize;
+
 use df_account_app::wire::InstantRange;
 use df_account_app::wire::{
     Accepted, AccountStats, AllocateRequest, ApiError, AssetKind, AssetsView, ChangeEmailRequest,
@@ -20,7 +22,6 @@ use df_customer::{
     AccountStore, DeviceLabel, DisplayNameRefusal, EmailSender, ProfileResult, Reauthentication,
     RevokeScope,
 };
-use serde::Deserialize;
 
 use super::{
     guard::{
@@ -247,8 +248,8 @@ pub(super) struct StatementsQuery {
 /// The most ranges one statements request may carry: a few days' worth of clock changes.
 const MAXIMUM_STATEMENT_RANGES: usize = 8;
 
-/// `None`: no `ranges` parameter, every line. `Some` of an empty list: `ranges=` with nothing in it,
-/// a period with no instants (a skipped day): the answer is empty and the port is never asked.
+/// `None`: no `ranges` parameter, every line. `Some` of an empty list: `ranges=` with nothing in
+/// it, a period with no instants (a skipped day): the answer is empty and the port is never asked.
 fn parse_ranges(text: Option<&str>) -> Result<Option<Vec<InstantRange>>, ApiFailure> {
     let Some(text) = text else {
         return Ok(None);

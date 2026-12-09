@@ -93,7 +93,7 @@ fn usage(unit: UsageUnit) -> RequestUsage {
     RequestUsage::new(1, Duration::from_millis(10), Usage::new(1, unit))
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct FixtureReferenceFrame {
     sequence: u32,
 }
@@ -674,7 +674,7 @@ fn events_carry_provider_id_usage_and_request_completion_identity() {
     assert!(df_provider_api::ProviderProgress::new(101).is_err());
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum QuoteRefusal {
     StaleQuote,
     Commerce(SpendRefusal),
@@ -929,7 +929,7 @@ fn asset_key() -> AssetRequestKey {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StoreFault {
     Denied,
     Unavailable,

@@ -13,7 +13,7 @@ pub fn digests_equal(left: &[u8; 32], right: &[u8; 32]) -> bool {
         == 0
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PairingState {
     Pending,
     Approved,
@@ -22,7 +22,7 @@ pub enum PairingState {
     Expired,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PairingRefusal {
     /// The device secret does not match; the response is the neutral one.
     WrongDevice,
@@ -39,7 +39,7 @@ pub enum PairingRefusal {
 }
 
 /// What the store holds about one pairing.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct PairingFacts {
     pub state: PairingState,
     pub expires_at_ms: u64,
@@ -67,7 +67,7 @@ pub fn approve(
 }
 
 /// What a redemption does.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RedeemAction {
     /// Issue the first ticket (the cap is enforced against live tickets).
     IssueFirst,
@@ -118,7 +118,7 @@ pub fn redeem(
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TicketRefusal {
     Revoked,
     WrongDevice,
@@ -131,7 +131,7 @@ pub enum TicketRefusal {
     RenewalCapReached,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct TicketFacts {
     pub device_digest: [u8; 32],
     pub expires_at_ms: u64,
@@ -167,7 +167,7 @@ pub fn ticket_valid(
 }
 
 /// The renewal policy: how long a ticket lives and when it may be extended.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct RenewalPolicy {
     pub ticket_lifetime_ms: u64,
     pub window_ms: u64,

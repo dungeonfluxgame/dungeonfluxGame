@@ -1,10 +1,12 @@
 #![cfg(not(target_arch = "wasm32"))]
 //! Owned disposable PostgreSQL only; no fabricated account/campaign fixtures.
 
-use df_persistence::imagery_migrations::{migrate_in, migrate_local_in};
 use std::time::{SystemTime, UNIX_EPOCH};
+
 use tokio::task::JoinHandle;
 use tokio_postgres::{Client, Config, NoTls};
+
+use df_persistence::imagery_migrations::{migrate_in, migrate_local_in};
 
 struct Connection {
     client: Client,
@@ -152,9 +154,19 @@ async fn local_bootstrap_installs_real_prerequisites_once_and_restarts_without_f
         .await,
         vec![20, 21, 22, 23, 24, 25]
     );
-    let tables=connection.client.query_one(concat!("SELECT to_regclass('imagery.image_dispatch_usage') IS NOT NULL, ",
-        "to_regclass('imagery.image_job_result') IS NOT NULL, to_regclass('finance.draft_image_consent') IS NOT NULL, ",
-        "to_regnamespace('accounts') IS NULL, to_regnamespace('campaigns') IS NULL, to_regnamespace('df_game') IS NULL"),&[]).await.unwrap();
+    let tables = connection
+        .client
+        .query_one(
+            "SELECT to_regclass('imagery.image_dispatch_usage') IS NOT NULL, \
+             to_regclass('imagery.image_job_result') IS NOT NULL, \
+             to_regclass('finance.draft_image_consent') IS NOT NULL, \
+             to_regnamespace('accounts') IS NULL, \
+             to_regnamespace('campaigns') IS NULL, \
+             to_regnamespace('df_game') IS NULL",
+            &[],
+        )
+        .await
+        .unwrap();
     for column in 0..6 {
         assert!(tables.get::<_, bool>(column));
     }
@@ -243,7 +255,14 @@ async fn local_install_adopts_existing_hosted_media_and_finance_history_without_
     migrate_local_in(&tx).await.unwrap();
     tx.commit().await.unwrap();
     // Real catalog schemas remain; model the hosted owner's historical media ledger.
-    connection.client.batch_execute("INSERT INTO hosted.migration(number) SELECT version FROM media.schema_migration; DELETE FROM media.schema_migration").await.unwrap();
+    connection
+        .client
+        .batch_execute(
+            "INSERT INTO hosted.migration(number) SELECT version FROM media.schema_migration; \
+             DELETE FROM media.schema_migration",
+        )
+        .await
+        .unwrap();
     let tx = connection.client.transaction().await.unwrap();
     migrate_local_in(&tx).await.unwrap();
     tx.commit().await.unwrap();
@@ -326,8 +345,18 @@ async fn concurrent_shared_installers_adopt_actual_legacy_journal_and_execution_
         .await,
         (38..=53).chain([55]).collect::<Vec<_>>()
     );
-    let retained=first.client.query("SELECT version,applied_at::text FROM imagery.schema_migration WHERE version IN(38,40,45,49) ORDER BY version",&[]).await.unwrap()
-        .iter().map(|row|(row.get::<_,i32>(0),row.get::<_,String>(1))).collect::<Vec<_>>();
+    let retained = first
+        .client
+        .query(
+            "SELECT version,applied_at::text FROM imagery.schema_migration \
+             WHERE version IN(38,40,45,49) ORDER BY version",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get::<_, i32>(0), row.get::<_, String>(1)))
+        .collect::<Vec<_>>();
     assert_eq!(retained, original);
     let runtime = PostgresImageExecution::open_existing(scratch.config.clone(), transport, 1)
         .await

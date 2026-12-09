@@ -2,6 +2,8 @@
 //! Every test builds a real table and projects it with `df_table::projection::project`; nothing
 //! here stands in for the projection.
 
+use prost::Message;
+
 use df_api::machine::{admit_machine_intent, check_machine_receipt, sample};
 use df_protocol::common as wire;
 use df_protocol::common::machine_view::Audience;
@@ -9,7 +11,6 @@ use df_table::outcome::{Decline, DeclineCode};
 use df_table::ports::Audience as Viewer;
 use df_table::projection::{Attachments, AudienceProjection, ProjectionStatus, StatusKind};
 use df_table::table_state::TableSnapshot;
-use prost::Message;
 
 use crate::machine_wire::{WireDecline, machine_view, wire_decline};
 use crate::projection_samples::{

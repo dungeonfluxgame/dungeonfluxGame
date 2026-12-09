@@ -1,3 +1,5 @@
+use df_assets::{AssetId, Audience};
+
 use super::*;
 use crate::output::{Dimensions, Rgb};
 use crate::request::{
@@ -5,7 +7,6 @@ use crate::request::{
     SourceRef,
 };
 use crate::transform::TransformField;
-use df_assets::{AssetId, Audience};
 
 fn source_with(byte: u8) -> SourceRef {
     SourceRef {

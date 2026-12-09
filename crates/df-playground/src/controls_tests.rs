@@ -129,9 +129,10 @@ fn the_sam_layer_is_hidden_by_default_and_toggles() {
         .expect("applies");
     assert!(controls.show_sam);
     // A controls record written before the layer existed reads as hidden.
-    let old: Controls = serde_json::from_str(
-        r#"{"fixture":null,"device":"both","pace":"normal","status_key":"fixture","show_unavailable":false,"show_grid":false}"#,
-    )
+    let old: Controls = serde_json::from_str(concat!(
+        r#"{"fixture":null,"device":"both","pace":"normal","status_key":"fixture","#,
+        r#""show_unavailable":false,"show_grid":false}"#,
+    ))
     .expect("reads");
     assert!(!old.show_sam);
 }

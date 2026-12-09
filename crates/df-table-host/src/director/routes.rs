@@ -27,14 +27,15 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::response::Response;
 use axum::routing::{get, post};
+use tokio::sync::Mutex as GateMutex;
+use tokio::time::Instant;
+
 use df_playground::controls::ControlsReply;
 use df_table::director::StageDirection;
 use df_table::director::reason::MINIMUM_ZOOM_PERCENT;
 use df_table::inspect::InspectAudience;
 use df_table::ports::Clock;
 use df_types::saturating_millis;
-use tokio::sync::Mutex as GateMutex;
-use tokio::time::Instant;
 
 use super::limits::HOST_TICK_MS;
 use super::request::{ActReply, ApplyCause, DirectorAct, DirectorError};
@@ -72,7 +73,7 @@ pub(super) fn runtime_clock() -> Arc<dyn Clock> {
 
 /// The playground's camera as the Director last left it. A camera that reads differently was
 /// moved by someone else.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct CameraMark {
     count: u64,
     target: Option<String>,

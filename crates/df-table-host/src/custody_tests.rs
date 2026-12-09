@@ -8,10 +8,12 @@ use crate::custody::{
 const SWAPS_EMPTY: &str = "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n";
 const SWAPS_ACTIVE: &str =
     "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n/dev/sda2\tpartition\t1048572\t0\t-2\n";
-const LIMITS_ZERO: &str = "Limit                     Soft Limit           Hard Limit           Units\n\
-Max cpu time              unlimited            unlimited            seconds\n\
-Max core size             0                    0                    bytes\n\
-Max processes             63704                63704                processes\n";
+const LIMITS_ZERO: &str = concat!(
+    "Limit                     Soft Limit           Hard Limit           Units\n",
+    "Max cpu time              unlimited            unlimited            seconds\n",
+    "Max core size             0                    0                    bytes\n",
+    "Max processes             63704                63704                processes\n",
+);
 const CONF_NONE: &str = "[Coredump]\nStorage=none\nProcessSizeMax=0\n";
 
 /// Writes a machine that passes every fact, under `root`.

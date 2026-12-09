@@ -2,7 +2,7 @@
 pub const MAX_BOOTSTRAP_ATTEMPTS: u8 = 16;
 
 /// The caller requested an attempt bound outside `1..=MAX_BOOTSTRAP_ATTEMPTS`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InvalidBootstrapLimit;
 
 /// The durable allocation owner reports the result of one atomic bootstrap operation.
@@ -62,7 +62,7 @@ pub struct BootstrapReceipt<Allocation> {
 }
 
 /// A terminal bootstrap outcome; none of these outcomes acknowledges allocation.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum BootstrapError<Error> {
     Unavailable(Error),
     Indeterminate(Error),
@@ -72,7 +72,7 @@ pub enum BootstrapError<Error> {
 }
 
 /// Nonsecret outcome of one actual allocation-owner call.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BootstrapAttemptOutcome {
     Committed,
     Replayed,
@@ -95,7 +95,7 @@ pub trait BootstrapObserver {
 }
 
 /// Bounded invocation policy over the single actual atomic allocation authority.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BootstrapPolicy {
     maximum_attempts: u8,
 }

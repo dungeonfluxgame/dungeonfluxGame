@@ -1,16 +1,19 @@
 //! Closure-only authority evidence; ordinary request and delivery resolution is unchanged.
-use super::{IdentityError, LocalRunGrant, rows};
+
 use tokio_postgres::{Row, Transaction};
 
+use super::{IdentityError, LocalRunGrant, rows};
+
 /// Only Refused proves an existing denied row remains locked through the caller's transaction.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthorityEvidence {
     Current,
     Refused,
     Unproven,
 }
 
-/// The host's retained proof; fields are checked against canonical rows, never treated as authority.
+/// The host's retained proof; fields are checked against canonical rows, never treated as
+/// authority.
 pub struct HostedAuthorityCheck {
     pub tenant: [u8; 16],
     pub campaign: [u8; 16],
@@ -33,7 +36,15 @@ async fn credential(
     transaction: &Transaction<'_>,
     value: &[u8; 32],
 ) -> Result<Option<Row>, IdentityError> {
-    transaction.query_opt("SELECT tenant_id,principal_id,campaign_id,effective_role,session_id,active,expires_at>clock_timestamp() AS live FROM df_local_demo.grants WHERE credential=$1::bytea FOR SHARE",&[&value.as_slice()]).await.map_err(rows::unavailable_of)
+    transaction
+        .query_opt(
+            "SELECT tenant_id,principal_id,campaign_id,effective_role,session_id,active,\
+             expires_at>clock_timestamp() AS live \
+             FROM df_local_demo.grants WHERE credential=$1::bytea FOR SHARE",
+            &[&value.as_slice()],
+        )
+        .await
+        .map_err(rows::unavailable_of)
 }
 fn credential_current(row: &Row, member: &[u8; 16], session: &[u8; 16]) -> bool {
     row.get::<_, Vec<u8>>("principal_id").as_slice() == member.as_slice()
@@ -47,7 +58,14 @@ async fn session(
     tenant: &[u8],
     session: &[u8; 16],
 ) -> Result<Option<Row>, IdentityError> {
-    transaction.query_opt("SELECT run_id,owner_fence,lease_until>clock_timestamp() AS live FROM df_game.sessions WHERE tenant_id=$1::bytea AND session_id=$2::bytea FOR SHARE",&[&tenant,&session.as_slice()]).await.map_err(rows::unavailable_of)
+    transaction
+        .query_opt(
+            "SELECT run_id,owner_fence,lease_until>clock_timestamp() AS live \
+             FROM df_game.sessions WHERE tenant_id=$1::bytea AND session_id=$2::bytea FOR SHARE",
+            &[&tenant, &session.as_slice()],
+        )
+        .await
+        .map_err(rows::unavailable_of)
 }
 
 /// Reads the append-only guest mapping and locks the canonical session/credential before refusal.
@@ -57,7 +75,16 @@ pub async fn lock_local_guest_authority_evidence(
     session_id: &[u8; 16],
     value: &[u8; 32],
 ) -> Result<AuthorityEvidence, IdentityError> {
-    if transaction.query_opt("SELECT 1 FROM imagery.image_local_guest WHERE member_id=$1::bytea AND session_id=$2::bytea",&[&member.as_slice(),&session_id.as_slice()]).await.map_err(rows::unavailable_of)?.is_none() {
+    if transaction
+        .query_opt(
+            "SELECT 1 FROM imagery.image_local_guest \
+             WHERE member_id=$1::bytea AND session_id=$2::bytea",
+            &[&member.as_slice(), &session_id.as_slice()],
+        )
+        .await
+        .map_err(rows::unavailable_of)?
+        .is_none()
+    {
         return Ok(AuthorityEvidence::Unproven);
     }
     let Some(hint) = transaction
@@ -87,7 +114,8 @@ pub async fn lock_local_guest_authority_evidence(
     })
 }
 
-/// Locks the real reserved bootstrap grant and current local session; guests never gain host authority.
+/// Locks the real reserved bootstrap grant and current local session; guests never gain host
+/// authority.
 pub async fn lock_local_run_authority_evidence(
     transaction: &Transaction<'_>,
     grant: &LocalRunGrant,
@@ -130,12 +158,23 @@ pub async fn lock_hosted_authority_evidence(
     transaction: &Transaction<'_>,
     check: &HostedAuthorityCheck,
 ) -> Result<AuthorityEvidence, IdentityError> {
-    let value: i16=transaction.query_one(
-        "SELECT imagery.lock_hosted_authority_evidence($1::bytea,$2::bytea,$3::bytea,$4::bytea,$5::bytea,$6::bytea,$7::bytea)",
-        &[&check.tenant.as_slice(),&check.campaign.as_slice(),&check.hosted_session.as_slice(),
-          &check.member.as_slice(),&check.generation.as_slice(),&check.web_session.as_slice(),
-          &check.gameplay_credential.as_slice()],
-    ).await.map_err(rows::unavailable_of)?.get(0);
+    let value: i16 = transaction
+        .query_one(
+            "SELECT imagery.lock_hosted_authority_evidence(\
+             $1::bytea,$2::bytea,$3::bytea,$4::bytea,$5::bytea,$6::bytea,$7::bytea)",
+            &[
+                &check.tenant.as_slice(),
+                &check.campaign.as_slice(),
+                &check.hosted_session.as_slice(),
+                &check.member.as_slice(),
+                &check.generation.as_slice(),
+                &check.web_session.as_slice(),
+                &check.gameplay_credential.as_slice(),
+            ],
+        )
+        .await
+        .map_err(rows::unavailable_of)?
+        .get(0);
     match value {
         0 => Ok(AuthorityEvidence::Unproven),
         1 => Ok(AuthorityEvidence::Current),

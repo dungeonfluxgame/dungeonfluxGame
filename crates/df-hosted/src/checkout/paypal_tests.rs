@@ -1,5 +1,11 @@
 //! Loopback PayPal and owned scratch PostgreSQL databases exercise the payment boundary.
 
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
 use axum::{
     Json, Router,
     body::Body,
@@ -8,22 +14,22 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use futures::FutureExt;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
 use df_persistence::{
     account_closure::TimeoutPolicy, account_store::PostgresAccountStore,
     postgres_tls::PostgresTransport,
 };
 use df_portal::app_api::ports::{CheckoutPort, PortError};
 use df_types::{AccountId, CheckoutId, OperationId};
-use futures::FutureExt;
-use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
-use tower::ServiceExt;
 
-use super::{Checkout, paypal_provider::Provider, paypal_settings::Settings};
+use super::{
+    Checkout,
+    paypal_provider::{Capture, Provider},
+    paypal_settings::Settings,
+};
 use crate::{
     config::{ConfigError, Profile},
     database::Connection,
@@ -170,13 +176,31 @@ async fn create(
     }
     let order_id = format!("O{operation}");
     let amount = body["purchase_units"][0]["amount"].clone();
-    calls.orders.lock().unwrap().entry(order_id.clone()).or_insert(json!({
-        "id":order_id,"status":"COMPLETED","purchase_units":[{
-            "custom_id":operation,"amount":amount,
-            "payments":{"captures":[{"id":format!("C{operation}"),"status":"COMPLETED","amount":amount,"custom_id":operation}]}
+    calls
+        .orders
+        .lock()
+        .unwrap()
+        .entry(order_id.clone())
+        .or_insert(json!({
+            "id":order_id,"status":"COMPLETED","purchase_units":[{
+                "custom_id":operation,"amount":amount,
+                "payments": {"captures": [{
+                    "id": format!("C{operation}"),
+                    "status": "COMPLETED",
+                    "amount": amount,
+                    "custom_id": operation
+                }]}
+            }]
+        }));
+    Json(json!({
+        "id": order_id,
+        "status": "CREATED",
+        "links": [{
+            "rel": "payer-action",
+            "href": format!("https://www.sandbox.paypal.com/checkoutnow?token={order_id}")
         }]
-    }));
-    Json(json!({"id":order_id,"status":"CREATED","links":[{"rel":"payer-action","href":format!("https://www.sandbox.paypal.com/checkoutnow?token={order_id}")}]})).into_response()
+    }))
+    .into_response()
 }
 async fn capture(
     State(calls): State<Arc<Calls>>,
@@ -198,7 +222,12 @@ async fn capture(
 /// A working Stripe session create, so a second processor can really take a request.
 async fn stripe_session(Form(form): Form<BTreeMap<String, String>>) -> Response {
     let operation = form["metadata[operation_id]"].clone();
-    Json(json!({"id":format!("cs_test_{operation}"),"url":format!("https://checkout.stripe.com/c/pay/{operation}"),"livemode":false})).into_response()
+    Json(json!({
+        "id": format!("cs_test_{operation}"),
+        "url": format!("https://checkout.stripe.com/c/pay/{operation}"),
+        "livemode": false
+    }))
+    .into_response()
 }
 async fn lookup_capture(State(calls): State<Arc<Calls>>, Path(id): Path<String>) -> Response {
     calls.record("lookup_capture", json!({"capture":id})).await;
@@ -302,7 +331,18 @@ impl Fixture {
         let mut connection = self.connection().await;
         crate::database::migrate(&mut connection).await.unwrap();
         crate::database::migrate(&mut connection).await.unwrap();
-        connection.client.execute("INSERT INTO accounts.account(account_id,email_normalized,email_display,email_verified_at_ms,status,credential_generation,created_at_ms) VALUES($1,'paypal@example.test','paypal@example.test',1,'active',1,1) ON CONFLICT DO NOTHING",&[&&account().as_bytes()[..]]).await.unwrap();
+        connection
+            .client
+            .execute(
+                "INSERT INTO accounts.account(\
+                 account_id,email_normalized,email_display,email_verified_at_ms,status,\
+                 credential_generation,created_at_ms\
+                 ) VALUES($1,'paypal@example.test','paypal@example.test',1,'active',1,1) \
+                 ON CONFLICT DO NOTHING",
+                &[&&account().as_bytes()[..]],
+            )
+            .await
+            .unwrap();
         let finance = Finance::new(connection, accounts).unwrap();
         Checkout::configured(
             Profile::Demo,
@@ -318,7 +358,17 @@ impl Fixture {
         .unwrap()
     }
     async fn balance(&self) -> (i64, i64) {
-        let row = self.connection().await.client.query_one("SELECT count(*),coalesce(sum(original_micro_dollars),0)::bigint FROM finance.funding_lot WHERE processor='paypal_sandbox'",&[]).await.unwrap();
+        let row = self
+            .connection()
+            .await
+            .client
+            .query_one(
+                "SELECT count(*),coalesce(sum(original_micro_dollars),0)::bigint \
+                 FROM finance.funding_lot WHERE processor='paypal_sandbox'",
+                &[],
+            )
+            .await
+            .unwrap();
         (row.get(0), row.get(1))
     }
     async fn finish(self) {
@@ -459,8 +509,7 @@ fn paypal_config_requires_paired_credentials_and_guards_live_on_every_profile() 
 }
 
 #[tokio::test]
-async fn paypal_tokens_are_cached_and_requests_never_retry_follow_redirects_or_accept_large_responses()
- {
+async fn paypal_tokens_cached_and_requests_never_retry_redirect_or_accept_huge_replies() {
     let fake = Fake::new().await;
     let provider = Provider::new(fake.settings(), ORIGIN).unwrap();
     provider.create(&"01".repeat(16), 2000).await.unwrap();
@@ -665,7 +714,12 @@ async fn paypal_cancellation_and_denial_mark_and_a_reversal_writes_the_purchase_
             super::CheckoutStatus::Pending
         );
         // PayPal says the order still awaits approval: only now is it cancelled.
-        fake.calls.orders.lock().unwrap().get_mut(&format!("O{}", created.checkout_id)).unwrap()["status"] = json!("CREATED");
+        fake.calls
+            .orders
+            .lock()
+            .unwrap()
+            .get_mut(&format!("O{}", created.checkout_id))
+            .unwrap()["status"] = json!("CREATED");
         let response = app
             .clone()
             .oneshot(
@@ -691,7 +745,12 @@ async fn paypal_cancellation_and_denial_mark_and_a_reversal_writes_the_purchase_
             super::CheckoutStatus::Cancelled
         );
         // A cancelled mark never blocks a payment PayPal completes later.
-        fake.calls.orders.lock().unwrap().get_mut(&format!("O{}", created.checkout_id)).unwrap()["status"] = json!("COMPLETED");
+        fake.calls
+            .orders
+            .lock()
+            .unwrap()
+            .get_mut(&format!("O{}", created.checkout_id))
+            .unwrap()["status"] = json!("COMPLETED");
         assert_eq!(
             deliver(
                 &app,
@@ -717,7 +776,8 @@ async fn paypal_cancellation_and_denial_mark_and_a_reversal_writes_the_purchase_
             .await
             .client
             .query_one(
-                "SELECT coalesce(sum(charged_back_micro_dollars),0)::bigint FROM finance.funding_lot                  WHERE processor='paypal_sandbox'",
+                "SELECT coalesce(sum(charged_back_micro_dollars),0)::bigint \
+                 FROM finance.funding_lot WHERE processor='paypal_sandbox'",
                 &[],
             )
             .await
@@ -857,20 +917,52 @@ async fn paypal_finance_commit_before_receipt_acknowledgement_is_repaired_once()
 
 #[tokio::test]
 async fn paypal_old_uncertain_creates_are_not_redispatched_and_capture_ids_cannot_rebind() {
-    with_fixture(async |fixture,fake| {
-        let checkout=fixture.checkout(fake).await;
-        let first=start(&checkout,16).await;
-        let second=start(&checkout,17).await;
-        let app=super::router(checkout.clone());
-        assert_eq!(return_to(&app,&first.checkout_id).await,StatusCode::SEE_OTHER);
-        *fake.calls.capture_change.lock().unwrap()=Some(("/purchase_units/0/payments/captures/0/id",json!(format!("C{}",first.checkout_id))));
-        assert_eq!(return_to(&app,&second.checkout_id).await,StatusCode::BAD_REQUEST);
-        assert_eq!(fixture.balance().await,(1,20_000_000));
-        *fake.calls.capture_change.lock().unwrap()=None;
-        fixture.connection().await.client.execute("UPDATE hosted.paypal_checkout SET paypal_order_id=NULL,redirect_url=NULL,created_at=clock_timestamp()-interval '7 hours' WHERE operation_id=$1",&[&&CheckoutId::from_hex(&second.checkout_id).unwrap().as_bytes()[..]]).await.unwrap();
-        assert!(matches!(checkout.paypal.as_ref().unwrap().create(account(),2000,operation(17), &unlimited()).await,Err(PortError::Refused(df_account_app::wire::Refusal::CheckoutEnded))));
-        assert_eq!(fake.calls.count("create"),2);
-    }).await;
+    with_fixture(async |fixture, fake| {
+        let checkout = fixture.checkout(fake).await;
+        let first = start(&checkout, 16).await;
+        let second = start(&checkout, 17).await;
+        let app = super::router(checkout.clone());
+        assert_eq!(
+            return_to(&app, &first.checkout_id).await,
+            StatusCode::SEE_OTHER
+        );
+        *fake.calls.capture_change.lock().unwrap() = Some((
+            "/purchase_units/0/payments/captures/0/id",
+            json!(format!("C{}", first.checkout_id)),
+        ));
+        assert_eq!(
+            return_to(&app, &second.checkout_id).await,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(fixture.balance().await, (1, 20_000_000));
+        *fake.calls.capture_change.lock().unwrap() = None;
+        fixture
+            .connection()
+            .await
+            .client
+            .execute(
+                "UPDATE hosted.paypal_checkout SET paypal_order_id=NULL,redirect_url=NULL,\
+                 created_at=clock_timestamp()-interval '7 hours' WHERE operation_id=$1",
+                &[&&CheckoutId::from_hex(&second.checkout_id)
+                    .unwrap()
+                    .as_bytes()[..]],
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            checkout
+                .paypal
+                .as_ref()
+                .unwrap()
+                .create(account(), 2000, operation(17), &unlimited())
+                .await,
+            Err(PortError::Refused(
+                df_account_app::wire::Refusal::CheckoutEnded
+            ))
+        ));
+        assert_eq!(fake.calls.count("create"), 2);
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -899,7 +991,8 @@ async fn paypal_webhook_ids_cannot_move_to_another_receipt_and_missing_verifier_
             StatusCode::BAD_REQUEST
         );
         assert_eq!(fixture.balance().await, (1, 20_000_000));
-        // The adapter is shared with the checkout's processor list, so build one without a verifier.
+        // The adapter is shared with the checkout's processor list, so build one without a
+        // verifier.
         let mut settings = fake.settings();
         settings.webhook_id = None;
         let without_verifier = Checkout::configured(
@@ -1088,11 +1181,7 @@ async fn an_operation_stays_with_the_processor_that_took_it_after_a_processor_sw
         )
         .await
         .unwrap()
-        .with_paypal(
-            fixture.connection().await,
-            Some(fake.settings()),
-            ORIGIN,
-        )
+        .with_paypal(fixture.connection().await, Some(fake.settings()), ORIGIN)
         .unwrap();
         // An earlier Stripe create left a receipt whose outcome is unknown (no URL stored).
         fixture
@@ -1100,8 +1189,14 @@ async fn an_operation_stays_with_the_processor_that_took_it_after_a_processor_sw
             .await
             .client
             .execute(
-                "INSERT INTO hosted.stripe_checkout(operation_id,account_id,request_id,amount_cents,currency,is_test_mode)                  VALUES($1,$2,$3,2000,'usd',true)",
-                &[&&[9u8; 16][..], &&account().as_bytes()[..], &&operation(90).as_bytes()[..]],
+                "INSERT INTO hosted.stripe_checkout(\
+                 operation_id,account_id,request_id,amount_cents,currency,is_test_mode\
+                 ) VALUES($1,$2,$3,2000,'usd',true)",
+                &[
+                    &&[9u8; 16][..],
+                    &&account().as_bytes()[..],
+                    &&operation(90).as_bytes()[..],
+                ],
             )
             .await
             .unwrap();
@@ -1110,7 +1205,8 @@ async fn an_operation_stays_with_the_processor_that_took_it_after_a_processor_sw
             .await
             .client
             .execute(
-                "INSERT INTO hosted.checkout_provider(account_id,request_id,provider,amount_cents) VALUES($1,$2,'stripe',2000)",
+                "INSERT INTO hosted.checkout_provider(\
+                 account_id,request_id,provider,amount_cents) VALUES($1,$2,'stripe',2000)",
                 &[&&account().as_bytes()[..], &&operation(90).as_bytes()[..]],
             )
             .await
@@ -1139,7 +1235,9 @@ async fn an_operation_stays_with_the_processor_that_took_it_after_a_processor_sw
                 right.create(account(), 2000, operation(number), Some("paypal")),
             );
             let winner = match (first, second) {
-                (Ok(created), Err(PortError::Busy)) | (Err(PortError::Busy), Ok(created)) => created,
+                (Ok(created), Err(PortError::Busy)) | (Err(PortError::Busy), Ok(created)) => {
+                    created
+                }
                 (Ok(first), Ok(second)) => {
                     assert_eq!(first, second);
                     first
@@ -1147,11 +1245,14 @@ async fn an_operation_stays_with_the_processor_that_took_it_after_a_processor_sw
                 other => panic!("one instance wins and the other is told to retry: {other:?}"),
             };
             assert_eq!(
-                left.create(account(), 2000, operation(number), Some("stripe")).await,
+                left.create(account(), 2000, operation(number), Some("stripe"))
+                    .await,
                 Ok(winner.clone())
             );
             assert_eq!(
-                right.create(account(), 2000, operation(number), Some("paypal")).await,
+                right
+                    .create(account(), 2000, operation(number), Some("paypal"))
+                    .await,
                 Ok(winner)
             );
             let rows: i64 = fixture
@@ -1207,7 +1308,13 @@ async fn a_reversal_writes_off_a_purchase_whose_receipt_was_never_marked_paid_un
         // marking the receipt paid.
         checkout
             .finance
-            .paypal_purchase(account(), 2000, &created.checkout_id, false, &crate::finance::Facts::default())
+            .paypal_purchase(
+                account(),
+                2000,
+                &created.checkout_id,
+                false,
+                &crate::finance::Facts::default(),
+            )
             .await
             .unwrap();
         let app = super::router(checkout.clone());
@@ -1228,7 +1335,8 @@ async fn a_reversal_writes_off_a_purchase_whose_receipt_was_never_marked_paid_un
             .await
             .client
             .query_one(
-                "SELECT coalesce(sum(charged_back_micro_dollars),0)::bigint FROM finance.funding_lot WHERE processor='paypal'",
+                "SELECT coalesce(sum(charged_back_micro_dollars),0)::bigint \
+                 FROM finance.funding_lot WHERE processor='paypal'",
                 &[],
             )
             .await
@@ -1338,7 +1446,15 @@ impl FakeOrders {
             })
             .collect();
         json!({"id": order.id,
-               "status": if order.is_void { "VOIDED" } else if order.capture.is_some() { "COMPLETED" } else if order.approved { "APPROVED" } else { "CREATED" },
+               "status": if order.is_void {
+                   "VOIDED"
+               } else if order.capture.is_some() {
+                   "COMPLETED"
+               } else if order.approved {
+                   "APPROVED"
+               } else {
+                   "CREATED"
+               },
                "purchase_units": [{"custom_id": order.operation, "amount": amount,
                                    "payments": {"captures": captures, "refunds": refunds}}],
                "links": []})
@@ -1425,8 +1541,7 @@ impl super::processor::OrderGateway for FakeOrders {
     fn lookup_capture<'a>(
         &'a self,
         capture: &'a str,
-    ) -> super::processor::Boxed<'a, Result<super::paypal_provider::Capture, super::provider::Error>>
-    {
+    ) -> super::processor::Boxed<'a, Result<Capture, super::provider::Error>> {
         Box::pin(async move {
             let orders = self.orders.lock().unwrap();
             let order = orders
@@ -1498,7 +1613,12 @@ async fn an_approved_order_whose_capture_failed_is_captured_by_the_sweep_without
             .fail_captures
             .store(1, std::sync::atomic::Ordering::SeqCst);
         let paypal = checkout.paypal.as_ref().unwrap();
-        assert!(paypal.complete(operation, &order, &checkout.finance).await.is_err());
+        assert!(
+            paypal
+                .complete(operation, &order, &checkout.finance)
+                .await
+                .is_err()
+        );
         assert_eq!(
             checkout.status(account(), operation).await.unwrap().status,
             super::CheckoutStatus::Pending
@@ -1510,7 +1630,8 @@ async fn an_approved_order_whose_capture_failed_is_captured_by_the_sweep_without
             .await
             .client
             .execute(
-                "UPDATE hosted.paypal_checkout SET capture_started_at = clock_timestamp() - interval '2 minutes'",
+                "UPDATE hosted.paypal_checkout \
+                 SET capture_started_at = clock_timestamp() - interval '2 minutes'",
                 &[],
             )
             .await
@@ -1559,7 +1680,7 @@ async fn an_order_approved_notification_captures_an_order_the_customer_never_ret
     .await;
 }
 
-// ---- settlement: pending captures, recovery without a cutoff, cancellation, refunds, disputes ----
+// Settlement: pending captures, recovery without a cutoff, cancellation, refunds, disputes.
 
 async fn status_of(checkout: &Checkout, id: &str) -> super::CheckoutStatus {
     checkout
@@ -1603,7 +1724,11 @@ async fn backdate(fixture: &Fixture, age: &str) {
         .await
         .client
         .execute(
-            &format!("UPDATE hosted.paypal_checkout SET capture_started_at = clock_timestamp() - interval '{age}' WHERE capture_started_at IS NOT NULL"),
+            &format!(
+                "UPDATE hosted.paypal_checkout \
+                 SET capture_started_at = clock_timestamp() - interval '{age}' \
+                 WHERE capture_started_at IS NOT NULL"
+            ),
             &[],
         )
         .await
@@ -1617,7 +1742,8 @@ async fn lot_of(fixture: &Fixture, checkout: &str) -> (i64, String) {
         .await
         .client
         .query_one(
-            "SELECT coalesce(sum(charged_back_micro_dollars + refunded_micro_dollars),0)::bigint, coalesce(min(state),'none') \
+            "SELECT coalesce(sum(charged_back_micro_dollars + refunded_micro_dollars),0)::bigint, \
+             coalesce(min(state),'none') \
              FROM finance.funding_lot WHERE processor='paypal_sandbox' AND payment_ref=$1",
             &[&checkout],
         )
@@ -1631,8 +1757,14 @@ fn refund_event(event: &str, refund: &str, value: &str, status: &str, capture: &
     "id": refund, "status": status,
     "amount": {"currency_code": "USD", "value": value},
     "links": [
-        {"rel": "self", "href": format!("https://api.sandbox.paypal.com/v2/payments/refunds/{refund}")},
-        {"rel": "up", "href": format!("https://api.sandbox.paypal.com/v2/payments/captures/{capture}")},
+        {
+            "rel": "self",
+            "href": format!("https://api.sandbox.paypal.com/v2/payments/refunds/{refund}")
+        },
+        {
+            "rel": "up",
+            "href": format!("https://api.sandbox.paypal.com/v2/payments/captures/{capture}")
+        },
     ]}})
 }
 
@@ -1754,7 +1886,12 @@ async fn a_backlog_larger_than_a_pass_drains_in_rotation_and_no_order_is_left_be
         for id in [&first, &second, &third] {
             let operation = CheckoutId::from_hex(id).unwrap();
             let order = gateway.order_of(id);
-            assert!(paypal.complete(operation, &order, &checkout.finance).await.is_err());
+            assert!(
+                paypal
+                    .complete(operation, &order, &checkout.finance)
+                    .await
+                    .is_err()
+            );
         }
         backdate(fixture, "10 days").await;
         // Stuck orders still rotate: three passes of one order reach all three, none twice.
@@ -1766,7 +1903,8 @@ async fn a_backlog_larger_than_a_pass_drains_in_rotation_and_no_order_is_left_be
             .await
             .client
             .query_one(
-                "SELECT count(DISTINCT last_swept_at) FROM hosted.paypal_checkout WHERE last_swept_at IS NOT NULL",
+                "SELECT count(DISTINCT last_swept_at) FROM hosted.paypal_checkout \
+                 WHERE last_swept_at IS NOT NULL",
                 &[],
             )
             .await
@@ -2004,7 +2142,8 @@ async fn disputes_hold_then_settle_in_any_order_without_diverging_from_the_ledge
         );
         assert_eq!(status_of(&checkout, &id).await, super::CheckoutStatus::Paid);
         assert_eq!(lot_of(fixture, &id).await, (0, "active".to_owned()));
-        // A loss delivered before its open writes the purchase off, and the late open changes nothing.
+        // A loss delivered before its open writes the purchase off, and the late open changes
+        // nothing.
         assert_eq!(
             send(dispute_event(
                 "WH-d5",
@@ -2255,7 +2394,8 @@ async fn the_sweep_finds_an_approval_and_a_refund_whose_notifications_never_arri
             .await
             .client
             .execute(
-                "UPDATE hosted.paypal_checkout SET created_at = clock_timestamp() - interval '10 minutes'",
+                "UPDATE hosted.paypal_checkout \
+                 SET created_at = clock_timestamp() - interval '10 minutes'",
                 &[],
             )
             .await
@@ -2270,7 +2410,8 @@ async fn the_sweep_finds_an_approval_and_a_refund_whose_notifications_never_arri
             .await
             .client
             .execute(
-                "UPDATE hosted.paypal_checkout SET last_swept_at = clock_timestamp() - interval '2 hours'",
+                "UPDATE hosted.paypal_checkout \
+                 SET last_swept_at = clock_timestamp() - interval '2 hours'",
                 &[],
             )
             .await
@@ -2284,7 +2425,8 @@ async fn the_sweep_finds_an_approval_and_a_refund_whose_notifications_never_arri
             .await
             .client
             .execute(
-                "UPDATE hosted.paypal_checkout SET last_swept_at = clock_timestamp() - interval '2 hours'",
+                "UPDATE hosted.paypal_checkout \
+                 SET last_swept_at = clock_timestamp() - interval '2 hours'",
                 &[],
             )
             .await
@@ -2307,7 +2449,8 @@ async fn a_voided_unapproved_order_is_closed_by_the_sweep_and_leaves_it() {
             .await
             .client
             .execute(
-                "UPDATE hosted.paypal_checkout SET created_at = clock_timestamp() - interval '10 minutes'",
+                "UPDATE hosted.paypal_checkout \
+                 SET created_at = clock_timestamp() - interval '10 minutes'",
                 &[],
             )
             .await
@@ -2550,8 +2693,7 @@ async fn a_disputes_principal_is_the_disputed_amount_not_the_transactions_gross(
 }
 
 #[tokio::test]
-async fn a_corrected_paypal_outcome_gives_the_credit_back_and_a_revised_loss_adjusts_by_the_difference()
- {
+async fn corrected_paypal_outcome_restores_credit_and_revised_loss_adjusts_difference() {
     with_fixture(async |fixture, fake| {
         let (checkout, gateway, id) = fake_orders_checkout(fixture, fake).await;
         let order = gateway.only_order();
@@ -2568,7 +2710,8 @@ async fn a_corrected_paypal_outcome_gives_the_credit_back_and_a_revised_loss_adj
             StatusCode::OK
         );
         assert_eq!(lot_of(fixture, &id).await.0, 10_000_000);
-        // The loss is revised down to $4, then up to $6, then the dispute is decided for the seller.
+        // The loss is revised down to $4, then up to $6, then the dispute is decided for the
+        // seller.
         assert_eq!(
             resolve("WH-f2", "4.00", "RESOLVED_BUYER_FAVOUR").await,
             StatusCode::OK
@@ -2684,7 +2827,8 @@ async fn an_older_or_replayed_paypal_delivery_never_overwrites_a_newer_outcome()
             StatusCode::OK
         );
         assert_eq!(lot_of(fixture, &id).await.0, 0);
-        // The earlier loss delivered again, and an older creation: neither undoes the newer outcome.
+        // The earlier loss delivered again, and an older creation: neither undoes the newer
+        // outcome.
         assert_eq!(
             send(timed_dispute(
                 "WH-t3",

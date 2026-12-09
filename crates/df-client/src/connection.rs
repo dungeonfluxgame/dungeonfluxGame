@@ -1,18 +1,17 @@
+use std::cell::{Cell, RefCell};
+use std::future::{Future, poll_fn};
+use std::pin::pin;
+use std::rc::{Rc, Weak};
+use std::task::{Poll, Waker};
 use std::time::Duration;
-use std::{
-    cell::{Cell, RefCell},
-    future::{Future, poll_fn},
-    pin::pin,
-    rc::{Rc, Weak},
-    task::{Poll, Waker},
-};
+
+use tonic::{Code, Response, Status, Streaming, metadata::MetadataMap};
 
 use df_rpc_bridge::CONCURRENT_STREAMS;
-use tonic::{Code, Response, Status, Streaming, metadata::MetadataMap};
 
 /// Observed local RPC lifetime; none of these facts confirms a game decision.
 /// The original operation receipt/lookup owner remains independent of connectivity.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallOutcome {
     Waiting,
     ResponseReceived,
@@ -53,7 +52,7 @@ pub enum RpcError {
 }
 
 /// Capped exponential retry window; the caller supplies a uniform sample for full jitter.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReconnectBackoff {
     base_delay: Duration,
     maximum_delay: Duration,
@@ -506,8 +505,9 @@ impl<Message> RpcStream<Message> {
 
 #[cfg(test)]
 mod reconnect_tests {
-    use super::{ReconnectBackoff, RpcConnection};
     use std::time::Duration;
+
+    use super::{ReconnectBackoff, RpcConnection};
 
     #[test]
     fn retry_delay_uses_full_jitter_window_and_caps_exponential_growth() {

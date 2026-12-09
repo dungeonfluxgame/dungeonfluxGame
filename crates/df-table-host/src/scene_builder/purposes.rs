@@ -6,8 +6,8 @@
 //! plate class, holding the last plate when it fails) and Locate is `locate`. Locate is one
 //! segmentation request per prompt (J.1), priced at the fal list price of SAM 3.1, USD 0.01 a
 //! request (`content/pricing.json`, 2026-10-24); J.4 sets its retry at one call retry. It joins the
-//! plate class, so a plate and the anchors it needs are served together and a full plate queue drops
-//! the oldest first (H.7). Its answer is the instances in a closed JSON schema (`answers`), because
+//! plate class, so a plate and the anchors it needs are served together and a full plate queue
+//! drops the oldest first (H.7). Its answer is the instances in a closed JSON schema (`answers`),
 //! a broker result carries text or a picture and no richer value.
 //!
 //! The same four stages exist at the look-ahead class (SB-LA, "Ideas to come" 1): the builder

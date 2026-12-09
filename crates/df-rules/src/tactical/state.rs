@@ -1,8 +1,10 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+
 use super::{BattleMap, Cell, RuleError, SpeciesReaction, Weapon};
 use crate::listed::listed_enum;
 use crate::local_journey::{ChallengeRating, HeroSpecies, SpeciesCombatTraits, SpeciesSize};
-use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
 
 /// Most combatants one battle admits. Spawn lists, per-actor records keyed by another combatant
 /// and decoded snapshots share this bound, so every admitted battle round-trips.
@@ -15,7 +17,7 @@ pub(super) const MAXIMUM_HELP_EFFECTS: usize = 64;
 listed_enum! {
     keyed
     /// The two sides of a battle.
-    #[derive(Deserialize, Serialize, Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum Side {
         Heroes,
@@ -34,7 +36,7 @@ impl Side {
 listed_enum! {
     keyed
     /// A creature size; Large and Huge occupy 2 by 2 and 3 by 3 cells (SRD p. 14).
-    #[derive(Deserialize, Serialize, Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum Size {
         Small,
@@ -57,7 +59,7 @@ impl Size {
 listed_enum! {
     keyed
     /// Source stat blocks; departures in the old adjacent journey are not imported here.
-    #[derive(Deserialize, Serialize, Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum CreatureKind {
         Hero,
@@ -83,7 +85,7 @@ listed_enum! {
 }
 
 /// Caller-owned combatant data. Construction validates the bounded supported subset.
-#[derive(Deserialize, Serialize, Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CombatantSpec {
     pub id: u32,
@@ -587,7 +589,7 @@ impl CombatantSpec {
     }
 }
 /// What a combatant has spent this turn.
-#[derive(Deserialize, Serialize, Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Budget {
     pub action_used: bool,
@@ -600,7 +602,7 @@ pub struct Budget {
     pub dodging: bool,
 }
 /// A combatant's hit points, conditions and death saving throws.
-#[derive(Deserialize, Serialize, Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Health {
     pub hit_points: u16,
@@ -619,13 +621,13 @@ impl Health {
         self.unconscious || self.dead
     }
 }
-#[derive(Deserialize, Serialize, Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Effect {
     pub origin: u32,
     pub expires_turn: u32,
 }
-#[derive(Deserialize, Serialize, Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct HelpEffect {
     pub helper: u32,
@@ -634,7 +636,7 @@ pub(crate) struct HelpEffect {
     pub target: u32,
 }
 /// One combatant in a battle: its spec, position, health and turn state.
-#[derive(Deserialize, Serialize, Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Combatant {
     pub(crate) spec: CombatantSpec,
@@ -793,7 +795,7 @@ impl Combatant {
         self.shield_equipped
     }
 }
-#[derive(Deserialize, Serialize, Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PendingMove {
     pub actor: u32,
@@ -803,7 +805,7 @@ pub(crate) struct PendingMove {
 }
 /// The reaction a battle waits on before it accepts an ordinary action
 /// (`Battle::pending_reaction`).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PendingReaction {
     /// An opportunity or movement reactor from `reaction_offers`.
     Opportunity { reactor: u32 },
@@ -811,7 +813,7 @@ pub enum PendingReaction {
     Species { hero: u32, kind: SpeciesReaction },
 }
 /// A detached pure battle; only resolve returns a successor. No durable authority is implied.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Battle {
     pub(crate) map: BattleMap,
     pub(crate) actors: Vec<Combatant>,
@@ -826,7 +828,7 @@ pub struct Battle {
 }
 
 /// XP one defeated creature is worth.
-#[derive(Deserialize, Serialize, Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreatureExperience {
     pub combatant: u32,
     pub challenge_rating: ChallengeRating,
@@ -834,7 +836,7 @@ pub struct CreatureExperience {
 }
 
 /// XP an encounter awards, per creature and in total.
-#[derive(Deserialize, Serialize, Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EncounterExperience {
     pub creatures: Vec<CreatureExperience>,
     pub total_xp: u32,

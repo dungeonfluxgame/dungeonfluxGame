@@ -1,8 +1,9 @@
 //! The check judge: its facts and schema, each refusal of an answer, and the asking until one
 //! stands.
 
-use df_rules::roll::{Ability, RollMode, Skill};
 use serde_json::{Value, json};
+
+use df_rules::roll::{Ability, RollMode, Skill};
 
 use super::fixtures::{athletics_answer, judge_request, table, trivial_answer, with};
 use super::judge::{

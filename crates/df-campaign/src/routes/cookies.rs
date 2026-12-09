@@ -29,7 +29,7 @@ pub fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
 }
 
 /// Why a display request was refused before it reached the service.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DisplayRequestRefusal {
     MissingOrForeignOrigin,
     CrossSite,

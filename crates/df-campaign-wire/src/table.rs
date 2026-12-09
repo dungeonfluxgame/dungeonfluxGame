@@ -16,7 +16,7 @@ macro_rules! keyed_enum {
         $name:ident { $($(#[$variant_meta:meta])* $variant:ident => $key:literal),+ $(,)? }
     ) => {
         $(#[$meta])*
-        #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
         pub enum $name {
             $($(#[$variant_meta])* #[serde(rename = $key)] $variant),+
         }
@@ -198,7 +198,7 @@ keyed_enum! {
 }
 
 /// What the table is doing, as a customer sees it.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum PlacementView {
     NotOpened,
@@ -257,7 +257,7 @@ impl PlacementView {
 }
 
 /// How far the story's start has got, once the table is ready.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum StartView {
     NotRequested,
@@ -283,7 +283,7 @@ impl StartView {
 }
 
 /// What a placement itself knows, before it is made a customer view (`project`).
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum PlacementInput {
     /// No placement has been asked for.
@@ -399,7 +399,7 @@ pub fn project(input: &PlacementInput) -> PlacementView {
 }
 
 /// What the policy needs to decide an offer.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OfferInput<'a> {
     /// The table as it will be shown (after an ended phase or a link failure replaced it).
     pub table: &'a PlacementView,
@@ -420,7 +420,7 @@ pub struct OfferInput<'a> {
 }
 
 /// The action offered and, when none is, the first reason why.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Offer {
     pub action: Option<PlacementAction>,
     pub denial: Option<PolicyDenial>,

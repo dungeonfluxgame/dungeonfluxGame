@@ -16,9 +16,10 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 
+use serde::Deserialize;
+
 use countersplat_assets::svo::{self, Octree};
 use df_battlefield::wire::{DRAPE_POINTS, GridSource, GridView};
-use serde::Deserialize;
 
 use crate::limits::{
     ALIGNMENT_OFFSETS, BATTLEFIELD_SIDE_SQUARES, BODY_HIGH_M, BODY_LOW_M, CLEARANCE_M,
@@ -33,7 +34,7 @@ pub type Solids = Arc<dyn Fn([f32; 3]) -> bool + Send + Sync>;
 /// How a level's battlefield is fitted to its voxel floor: its scene manifest's
 /// `resources.battle.grid` (`scene::grid_fit_for`). Settings left out take the defaults:
 /// `BATTLEFIELD_SIDE_SQUARES` along each side, centred where the floor has the most structure.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GridFit {
     /// Squares along X, at most `MAXIMUM_SIDE_SQUARES` (and the floor's own extent).
@@ -81,7 +82,7 @@ impl fmt::Debug for FloorGrid {
 const FORWARD: [(i32, i32); 4] = [(1, 0), (1, 1), (0, 1), (-1, 1)];
 
 /// Why no grid could be laid from the given voxels or bounds.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FloorError {
     /// `scene.voxel.json` is not voxel metadata of a supported version.
     InvalidVoxelMetadata,
@@ -534,7 +535,7 @@ fn battlefield(heights: &[Option<f32>], cols: usize, rows: usize) -> Option<Fiel
 
 /// A rectangle of squares on the floor: its world corner `[x, z]` (the least of both) and its
 /// size.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 struct Squares {
     corner: [f32; 2],
     cols: usize,

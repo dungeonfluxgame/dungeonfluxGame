@@ -1,5 +1,9 @@
 //! Tests of `design`.
 
+use serde_json::{Value, json};
+
+use df_content::world_bible::Thing;
+
 use crate::movement::design::{
     DesignError, MoverInventories, ShownItemCause, WalkNeeds, check_coins, check_feature,
     check_shown_items, check_walk, design_facts, design_schema, parse_design, settle_coins,
@@ -9,8 +13,6 @@ use crate::movement::types::{
     ShownItem, Side, TownRole, WalkAsk,
 };
 use crate::world::{InventoryItem, Town, Visited};
-use df_content::world_bible::Thing;
-use serde_json::{Value, json};
 
 fn party() -> Vec<PartyMember> {
     vec![

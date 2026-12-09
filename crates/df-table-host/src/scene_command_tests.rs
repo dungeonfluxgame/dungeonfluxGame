@@ -1,6 +1,7 @@
 //! The `scene` commands: parsed, sent, applied by the host and drawn on top of the fixture.
 
 use axum::http::StatusCode;
+
 use df_playground::fixture::{Choice, PartyMember, UnavailableChoice};
 use df_playground::overlay::Edit;
 use df_playground::scene::SceneChange;
@@ -359,7 +360,12 @@ async fn a_script_can_stage_a_whole_scene() {
     let path = directory.path().join("staging.txt");
     std::fs::write(
         &path,
-        "# stage the scene\nscene caption \"The door opens.\"\nscene party set Pip hp=2\nscene choices suggested Run Hide\n",
+        concat!(
+            "# stage the scene\n",
+            "scene caption \"The door opens.\"\n",
+            "scene party set Pip hp=2\n",
+            "scene choices suggested Run Hide\n",
+        ),
     )
     .expect("writes the script");
     let words = ["script".to_owned(), path.to_string_lossy().into_owned()];

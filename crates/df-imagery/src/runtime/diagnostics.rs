@@ -47,11 +47,13 @@ pub(super) fn correlate_failure(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use df_observe::{AnyValue, DiagnosticRecord, DiagnosticSink, TelemetryError};
+
     use super::*;
     use crate::execution::{DispatchId, ExecutionStageId, FailureCause};
     use crate::telemetry::SharedImageObserver;
-    use df_observe::{AnyValue, DiagnosticRecord, DiagnosticSink, TelemetryError};
-    use std::sync::{Arc, Mutex};
 
     #[derive(Default)]
     struct Collected(Mutex<Vec<DiagnosticRecord>>);

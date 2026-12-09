@@ -1,9 +1,12 @@
-use super::*;
+use std::{fs, path::PathBuf, time::SystemTime};
+
+use rusqlite::Connection;
+
 use df_observe::{
     AnyValue, LogInput, NativeProducer, ProducerId, RecordId, Severity, SourceSequence,
 };
-use rusqlite::Connection;
-use std::{fs, path::PathBuf, time::SystemTime};
+
+use super::*;
 
 /// Longer than `SQLITE_BUSY_TIMEOUT`, so a commit blocked by the held lock fails before the wait
 /// does.

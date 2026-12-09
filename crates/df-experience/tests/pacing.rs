@@ -1,8 +1,10 @@
+use std::time::Duration;
+
 use df_experience::pacing::*;
 use df_model::checkpoint::{Checkpoint, CheckpointError, ExecutionMode};
 use df_types::{MemberId, RunId, SessionId};
+
 use fixture::*;
-use std::time::Duration;
 
 // Canonical checkpoint fixture; recommendations are consumed through the public crate boundary.
 mod fixture {

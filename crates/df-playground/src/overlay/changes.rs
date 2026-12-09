@@ -112,8 +112,16 @@ pub fn shown_clue_differs(before: &TvScene, after: &TvScene) -> bool {
     before.shown_clue != after.shown_clue || note(before) != note(after)
 }
 
-/// Whether the roll card differs: another roll, by its serial. The host's stamps of how far along
-/// the roll is change with every frame and do not redraw it (the card runs on its own).
+/// Whether the roll card differs: another roll, by its serial, or another roll waited for, by its
+/// id and when its wait began. The host's stamps of how far along either is change with every
+/// frame and do not redraw it (the card runs on its own).
 pub fn roll_differ(before: &TvScene, after: &TvScene) -> bool {
+    let waited = |scene: &TvScene| {
+        scene
+            .roll_wait
+            .as_ref()
+            .map(|wait| (wait.roll_id.clone(), wait.began_ms))
+    };
     before.roll.as_ref().map(|roll| roll.serial) != after.roll.as_ref().map(|roll| roll.serial)
+        || waited(before) != waited(after)
 }

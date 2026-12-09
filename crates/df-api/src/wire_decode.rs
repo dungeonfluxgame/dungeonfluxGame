@@ -1,20 +1,23 @@
 //! Bounded decoding of the currently generated common messages; no action schema is invented.
-use crate::request::{self, RequestError, RequestField};
+use std::mem::size_of;
+
+use prost::Message;
+
 use df_model::checkpoint::{Basis, GameCommand, GameInput};
 use df_protocol::common as wire;
 use df_types::{
     BuildIdentity, BuildRevision, ClientBindingId, MemberId, OperationId, RecoveryEpoch, RunId,
     SessionId, SessionRevision,
 };
-use prost::Message;
-use std::mem::size_of;
+
+use crate::request::{self, RequestError, RequestField};
 
 /// Caller-selected bounds, without implicit production values.
 /// `maximum_wire_bytes` limits each encoded common message (or the aggregate command fields).
 /// `maximum_owned_bytes` limits accepted simultaneous generated and domain ownership, including
 /// inline representations and actual retained capacities. Input is borrowed. Generated decoding
 /// can allocate before this retained-capacity check; the wire-byte check precedes decoding.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WireDecodeLimits {
     pub maximum_wire_bytes: usize,
     pub maximum_owned_bytes: usize,
@@ -28,7 +31,7 @@ impl WireDecodeLimits {
 }
 
 /// Safe classifications: no error retains malformed bytes, private text, or codec diagnostics.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WireDecodeError {
     /// A caller-supplied bound is zero.
     InvalidLimits,

@@ -1,9 +1,10 @@
 #![cfg(not(target_arch = "wasm32"))]
 
+use std::task::Poll;
+
 use bytes::Bytes;
 use futures::future::{join_all, poll_fn};
 use h2::{RecvStream, SendStream, client, server};
-use std::task::Poll;
 use tokio::{
     io::duplex,
     sync::{mpsc, oneshot},

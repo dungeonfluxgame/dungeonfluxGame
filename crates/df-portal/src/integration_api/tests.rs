@@ -1,9 +1,19 @@
 use super::*;
 #[test]
-fn integration_request_ids_reuse_the_shared_otel_request_correlation(){
-    use opentelemetry::{Context,trace::{TraceContextExt,SpanContext,TraceId,SpanId,TraceFlags,TraceState}};
-    let context=Context::new().with_remote_span_context(SpanContext::new(TraceId::from_bytes([1;16]),SpanId::from_bytes([2;8]),TraceFlags::SAMPLED,true,TraceState::default()));
-    let _scope=context.attach();assert_eq!(request_id(),"01".repeat(16));
+fn integration_request_ids_reuse_the_shared_otel_request_correlation() {
+    use opentelemetry::{
+        Context,
+        trace::{SpanContext, SpanId, TraceContextExt, TraceFlags, TraceId, TraceState},
+    };
+    let context = Context::new().with_remote_span_context(SpanContext::new(
+        TraceId::from_bytes([1; 16]),
+        SpanId::from_bytes([2; 8]),
+        TraceFlags::SAMPLED,
+        true,
+        TraceState::default(),
+    ));
+    let _scope = context.attach();
+    assert_eq!(request_id(), "01".repeat(16));
 }
 #[test]
 fn integration_cursors_are_account_endpoint_and_expiry_bound() {

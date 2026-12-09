@@ -10,16 +10,15 @@
 //! all. The delta says what the plan read; the write lock below, which every change of a memory
 //! takes, keeps two changes of this host from planning from one snapshot.
 
-use crate::blocking::WriteLock;
-use crate::state::AppState;
-use crate::world::book::WorldBook;
-use crate::world::book::WorldCommitError;
-use crate::world::document::{GallerySidecar, OperationKey, Replay, WorldDelta, WorldPart};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::request::{MemoryError, OwnerSummary};
 use super::{MemoryBook, check_owner};
+use crate::blocking::WriteLock;
+use crate::state::AppState;
+use crate::world::book::{WorldBook, WorldCommitError};
+use crate::world::document::{GallerySidecar, OperationKey, Replay, WorldDelta, WorldPart};
 
 /// Held around every transaction, so two changes never plan from the same snapshot.
 static MEMORY_WRITES: WriteLock = WriteLock::new();
@@ -71,7 +70,7 @@ pub(super) fn transact<T>(
 /// `transact` for a change the caller may send again: `operation` names it. An id the world has
 /// applied (for this request) answers its first result and changes nothing; another request under
 /// the same id is `OperationReused`; a new one is recorded in the same committed change as what it
-/// did. Answers whether the change was a repeat (answered from its receipt, so nothing changed now).
+/// did. Answers whether the change was a repeat (answered from its receipt, so nothing changed).
 pub(super) fn transact_once<T: Serialize + DeserializeOwned>(
     book: &WorldBook,
     operation: &OperationKey,

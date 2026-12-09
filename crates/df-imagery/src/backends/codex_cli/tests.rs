@@ -3,6 +3,13 @@
 //! owned cleanup. Every fake session follows the actual wire direction:
 //! client `initialize`, client `initialized`, `thread/start`, `turn/start`.
 
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use tokio::sync::oneshot;
+
+use super::process::{FakeRunner, ProcessError, ProcessSession};
+use super::protocol::{ResponseView, RpcId};
 use super::*;
 #[cfg(windows)]
 use crate::backends::codex_cli::fixtures::{
@@ -12,11 +19,6 @@ use crate::backends::codex_cli::fixtures::{
 use crate::backends::codex_cli::process::TokioProcessRunner;
 use crate::output::{Dimensions, OutputFormat};
 use crate::request::TextPrompt;
-use process::{FakeRunner, ProcessError, ProcessSession};
-use protocol::{ResponseView, RpcId};
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
-use tokio::sync::oneshot;
 
 fn fixture_base() -> PathBuf {
     // An explicitly configured TMPDIR keeps test artifacts in the
@@ -145,7 +147,12 @@ fn attempt(root: &Path) -> AttemptDirs {
 }
 
 fn initialize_response() -> Vec<u8> {
-    "{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"codexHome\":\"/tmp\",\"platformFamily\":\"x\",\"platformOs\":\"y\",\"userAgent\":\"z\"}}".as_bytes().to_vec()
+    concat!(
+        r#"{"jsonrpc":"2.0","id":0,"result":{"codexHome":"/tmp","#,
+        r#""platformFamily":"x","platformOs":"y","userAgent":"z"}}"#,
+    )
+    .as_bytes()
+    .to_vec()
 }
 
 fn server_initialized_notification() -> Vec<u8> {
@@ -165,9 +172,10 @@ fn turn_response(turn_id: &str) -> Vec<u8> {
 }
 
 fn turn_started_notification(thread_id: &str, turn_id: &str) -> Vec<u8> {
-    format!(
-        "{{\"jsonrpc\":\"2.0\",\"method\":\"turn/started\",\"params\":{{\"threadId\":\"{thread_id}\",\"turn\":{{\"id\":\"{turn_id}\"}}}}}}"
-    )
+    format!(concat!(
+        r#"{{"jsonrpc":"2.0","method":"turn/started","#,
+        r#""params":{{"threadId":"{thread_id}","turn":{{"id":"{turn_id}"}}}}}}"#,
+    ))
     .into_bytes()
 }
 
@@ -508,7 +516,10 @@ async fn timeout_after_dispatch_is_unknown_with_one_launch() {
     tokio::pin!(execution);
     tokio::select! {
         outcome = &mut execution => panic!("attempt ended before turn dispatch: {outcome:?}"),
-        barrier = tokio::time::timeout(Duration::from_secs(5), runner.shared.turn_dispatched.notified()) => {
+        barrier = tokio::time::timeout(
+            Duration::from_secs(5),
+            runner.shared.turn_dispatched.notified(),
+        ) => {
             barrier.expect("turn/start dispatch barrier was never reached");
         }
     }
@@ -1793,9 +1804,16 @@ fn divergent_usage_notification(thread_id: &str, turn_id: &str) -> Vec<u8> {
 fn completion_with_usage(thread_id: &str, turn_id: &str, input: u64) -> Vec<u8> {
     serde_json::json!({
         "jsonrpc":"2.0","method":"turn/completed", "params":{"threadId":thread_id,
-            "turn":{"id":turn_id,"status":"completed","items":[],"usage":{"input_tokens":input,"output_tokens":0}}
+            "turn": {
+                "id": turn_id,
+                "status": "completed",
+                "items": [],
+                "usage": {"input_tokens": input, "output_tokens": 0},
+            }
         }
-    }).to_string().into_bytes()
+    })
+    .to_string()
+    .into_bytes()
 }
 
 #[tokio::test]
@@ -1885,7 +1903,10 @@ async fn actual_helper_foreign_completion_cannot_overwrite_correlated_counter_ba
         )
     };
     let script = format!(
-        "$null=[Console]::In.ReadLine();{}$null=[Console]::In.ReadLine();$null=[Console]::In.ReadLine();{}$null=[Console]::In.ReadLine();{}{}{}{}{}",
+        concat!(
+            "$null=[Console]::In.ReadLine();{}$null=[Console]::In.ReadLine();",
+            "$null=[Console]::In.ReadLine();{}$null=[Console]::In.ReadLine();{}{}{}{}{}",
+        ),
         emit(initialize_response()),
         emit(thread_response("thread-1")),
         emit(usage_notification("thread-1", "turn-2", 888, 888)),

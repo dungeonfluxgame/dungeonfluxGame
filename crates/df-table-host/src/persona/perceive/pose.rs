@@ -6,10 +6,11 @@
 //! TODO(DEV-12): tests of `read_check` (a blank because, a missing shows) and of a figure the
 //! scan has no region for (`not_pictured`).
 
-use df_ai::text::TextImage;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::time::Instant;
+
+use df_ai::text::TextImage;
 
 use super::super::generate::text_request;
 use super::super::judge_route::{ask_request, judge_route};

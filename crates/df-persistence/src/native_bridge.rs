@@ -2,11 +2,14 @@
 //! Native composition owns a dedicated joined actor thread and the existing runtime.
 use std::marker::PhantomData;
 
+use tokio::runtime::Handle;
+use tokio::time::{Instant, timeout_at};
+use tokio_postgres::{Client, Connection, Socket};
+
 use df_auth::membership::MembershipAuthority;
 use df_model::checkpoint::{Basis, Checkpoint};
 use df_observe::OperationContext;
 use df_session::submission::{CommitOutcome, OperationLookup, RepositoryError, SessionRepository};
-use tokio::runtime::Handle;
 
 use crate::checkpoint_codec::CodecLimits;
 use crate::decision_adapter::{DecisionAdapter, RecoverySource};
@@ -14,8 +17,6 @@ use crate::native_connection::actor_block_on;
 use crate::native_connection::{DiscardState, OwnedConnection, TransactionBounds};
 use crate::native_scope::DatabaseBindingVerifier;
 use crate::native_scope::NativeScope;
-use tokio::time::{Instant, timeout_at};
-use tokio_postgres::{Client, Connection, Socket};
 
 /// One owned connection belongs to one serialized actor. Connection loss requires native
 /// reconstruction with a freshly verified scope; this type never replays a transaction.

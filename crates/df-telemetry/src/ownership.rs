@@ -1,4 +1,3 @@
-use df_observe::TelemetryError;
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 #[cfg(windows)]
@@ -8,6 +7,8 @@ use std::{
     io::{Read, Write},
     path::{Component, Path, PathBuf},
 };
+
+use df_observe::TelemetryError;
 // O_NOFOLLOW differs by target. macOS: 0x100. Linux x86 and x86_64: 0x20000. Linux aarch64 and
 // arm: 0x8000 (on those, 0x20000 is not O_NOFOLLOW, so an open would follow the link silently).
 // Values from the kernel's per-arch fcntl headers; the crate has no libc dependency to check
@@ -282,11 +283,12 @@ impl OwnedRoot {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use super::NOFOLLOW;
     use std::{
         fs::{self, OpenOptions},
         os::unix::fs::{OpenOptionsExt, symlink},
     };
+
+    use super::NOFOLLOW;
 
     // A wrong NOFOLLOW value opens the target instead of refusing the link, so this fails on the
     // wrong target. ELOOP is errno 40 on the Linux architectures this crate builds for.

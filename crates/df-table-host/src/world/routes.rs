@@ -13,6 +13,7 @@ use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, State};
 use axum::response::Response;
 use axum::routing::{get, post};
+
 use df_content::world_bible::{Place, WorldBible, is_valid_id};
 use df_playground::scene::SceneChange;
 use df_table::ports::Clock;
@@ -176,15 +177,15 @@ async fn show(State(app): State<Arc<AppState>>) -> Response {
 }
 
 /// How long the TV's party strip shows after the party reaches a new place, before it fades out
-/// (owner request 2026-11-16).
-pub(crate) const PARTY_STRIP_SHOWN: Duration = Duration::from_secs(15);
+/// (owner request 2026-11-16; updated to 1 minute 2026-12-08).
+pub(crate) const PARTY_STRIP_SHOWN: Duration = Duration::from_secs(60);
 
 /// The party reached `place`, a new place on the screen: the TV's party strip shows
 /// (`SceneChange::PartyHidden`), and fades out `PARTY_STRIP_SHOWN` later unless another new place
 /// comes first, which shows it again and starts the wait anew. Nothing else brings it back. One
 /// `PLAYGROUND party_strip shown place= at_ms=` line, and `PLAYGROUND party_strip hidden at_ms=
 /// after_ms=` when it fades (at_ms on the wall clock), so the hold can be measured.
-async fn show_party_strip(app: &Arc<AppState>, place: &str) {
+pub(crate) async fn show_party_strip(app: &Arc<AppState>, place: &str) {
     app.party_strip_rest().cancel();
     let shown = vec![SceneChange::PartyHidden { hidden: false }];
     // A refusal is recorded by the scene path.

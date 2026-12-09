@@ -1,6 +1,8 @@
 //! Current catalog/source authority, not execution interest age, governs historical Ready reuse.
-use super::*;
+
 use df_persistence::postgres_tls::PostgresTransport;
+
+use super::*;
 
 #[tokio::test]
 async fn historical_ready_reuse_checks_real_grants_versions_retention_and_tombstones() {
@@ -128,7 +130,16 @@ async fn historical_ready_reuse_checks_real_grants_versions_retention_and_tombst
             .unwrap()
             .is_some()
     );
-    client.execute("INSERT INTO media.tombstone(asset_id,suppression_generation,reason,at_ms) VALUES($1,1,'restore_replay',$2)", &[&source.pin.asset.as_bytes().as_slice(),&(NOW+19)]).await.unwrap();
+    client
+        .execute(
+            concat!(
+                "INSERT INTO media.tombstone(asset_id,suppression_generation,",
+                "reason,at_ms) VALUES($1,1,'restore_replay',$2)",
+            ),
+            &[&source.pin.asset.as_bytes().as_slice(), &(NOW + 19)],
+        )
+        .await
+        .unwrap();
     assert!(
         store
             .read_reusable_result_with_authority(&fixture.owner, &result.job, NOW + 20, &authority)

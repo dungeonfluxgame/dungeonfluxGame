@@ -16,14 +16,18 @@
 //! media type), and the provenance says so.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use std::sync::{
+    Arc, Mutex, MutexGuard, PoisonError, RwLock,
+    atomic::{AtomicU64, AtomicUsize, Ordering},
+};
 use std::time::{Duration, Instant};
 
-use df_table::ports::Clock;
-use df_types::saturating_millis;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
+
+use df_imagery::sheet_view::{SheetView, sheet_view};
+use df_table::ports::Clock;
+use df_types::saturating_millis;
 
 use super::backend::{BackendError, BackendLimits, ImageBackend, backend_from_environment};
 use super::events::ImageGenEvent;
@@ -35,8 +39,6 @@ use super::model::{BackendRequest, GeneratedImage, ImageRequest, Priority, Sheet
 use super::request::{
     BackendView, GenerateError, JobState, JobView, PictureCause, Provenance, Sidecar,
 };
-use df_imagery::sheet_view::{SheetView, sheet_view};
-
 use crate::io_cause::IoCause;
 use crate::media_library::{media_directory, store_bytes};
 use crate::state::AppState;

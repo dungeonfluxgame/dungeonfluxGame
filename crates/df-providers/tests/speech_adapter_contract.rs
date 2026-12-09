@@ -9,6 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use serde_json::{Value, json};
+
 use df_model::checkpoint::{Basis, ContentDigest, ExecutionMode, JobId};
 use df_provider_api::{
     BudgetMutation, CheckedRequest, ProviderBillingClass, ProviderFailureClass,
@@ -27,10 +29,14 @@ use df_types::{
     LocaleTag, OperationId, RecoveryEpoch, RevisionLabel, RunId, SessionId, SessionRevision, Usage,
     UsageUnit,
 };
-use serde_json::{Value, json};
 
 const SENTINEL: &str = "private-payload-sentinel";
-const HEADERS: &str = "request-id: supplier_private\r\nx-request-id: transport_private\r\nx-trace-id: trace_private\r\ncharacter-cost: 7.5\r\n";
+const HEADERS: &str = concat!(
+    "request-id: supplier_private\r\n",
+    "x-request-id: transport_private\r\n",
+    "x-trace-id: trace_private\r\n",
+    "character-cost: 7.5\r\n",
+);
 const AUDIO: &[u8] = b"opaque-encoded-private-sentinel";
 
 fn limits() -> NativeHttpLimits {
@@ -223,13 +229,22 @@ fn read_request(socket: &mut TcpStream) -> Seen {
 }
 
 fn wire(status: u16, mime: &str, headers: &str, body: &[u8]) -> Vec<u8> {
-    let mut v = format!("HTTP/1.1 {status} fixture\r\nContent-Type: {mime}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",body.len()).into_bytes();
+    let mut v = format!(
+        concat!(
+            "HTTP/1.1 {status} fixture\r\nContent-Type: {mime}\r\n{headers}",
+            "Content-Length: {}\r\nConnection: close\r\n\r\n",
+        ),
+        body.len()
+    )
+    .into_bytes();
     v.extend_from_slice(body);
     v
 }
 
 fn chunked(mime: &str, headers: &str, body: &[u8]) -> Vec<u8> {
-    let mut v = format!("HTTP/1.1 200 fixture\r\nContent-Type: {mime}\r\n{headers}Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n").into_bytes();
+    let mut v = format!("HTTP/1.1 200 fixture\r\nContent-Type: {mime}\r\n{headers}\
+                        Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+    .into_bytes();
     for part in body.chunks(7) {
         v.extend_from_slice(format!("{:x}\r\n", part.len()).as_bytes());
         v.extend_from_slice(part);
@@ -270,10 +285,17 @@ async fn joined(task: thread::JoinHandle<Seen>) -> Seen {
 }
 
 fn transcript() -> Value {
-    json!({"language_code":"eng","language_probability":0.98,"text":format!("{SENTINEL} exact  whitespace"),"words":[
-        {"text":"raw","type":"word","logprob":-0.124,"start":0.0,"end":0.09},
-        {"text":"  ","type":"spacing","logprob":0.0}
-    ],"transcription_id":"transcription_private","audio_duration_secs":0.1})
+    json!({
+        "language_code": "eng",
+        "language_probability": 0.98,
+        "text": format!("{SENTINEL} exact  whitespace"),
+        "words": [
+            {"text": "raw", "type": "word", "logprob": -0.124, "start": 0.0, "end": 0.09},
+            {"text": "  ", "type": "spacing", "logprob": 0.0}
+        ],
+        "transcription_id": "transcription_private",
+        "audio_duration_secs": 0.1
+    })
 }
 
 #[tokio::test]
@@ -429,7 +451,11 @@ async fn flash_preserves_caller_text_voice_encoded_profile_and_terminal_events()
     let sent: Value = serde_json::from_slice(&seen.body).unwrap();
     assert_eq!(
         sent,
-        json!({"text":b.semantic_basis.semantic.text,"model_id":"eleven_flash_v2_5","language_code":"en"})
+        json!({
+            "text": b.semantic_basis.semantic.text,
+            "model_id": "eleven_flash_v2_5",
+            "language_code": "en"
+        })
     );
 }
 
@@ -843,11 +869,21 @@ async fn multipart_boundary_collision_scan_and_complete_body_overhead_are_bounde
 #[tokio::test]
 async fn eof_is_required_and_truncated_or_empty_audio_never_completes() {
     for case in 0..3 {
-        let (address, task) = fixture(move |_| {
-            match case {
-            0=>b"HTTP/1.1 200 fixture\r\nContent-Type: audio/mpeg\r\nrequest-id: supplier_private\r\nContent-Length: 500\r\nConnection: close\r\n\r\npartial".to_vec(),
-            1=>b"HTTP/1.1 200 fixture\r\nContent-Type: audio/mpeg\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n3\r\nabc\r\n".to_vec(),
-            _=>wire(200,"audio/mpeg",HEADERS,b"") }
+        let (address, task) = fixture(move |_| match case {
+            0 => concat!(
+                "HTTP/1.1 200 fixture\r\nContent-Type: audio/mpeg\r\n",
+                "request-id: supplier_private\r\nContent-Length: 500\r\n",
+                "Connection: close\r\n\r\npartial",
+            )
+            .as_bytes()
+            .to_vec(),
+            1 => concat!(
+                "HTTP/1.1 200 fixture\r\nContent-Type: audio/mpeg\r\n",
+                "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n3\r\nabc\r\n",
+            )
+            .as_bytes()
+            .to_vec(),
+            _ => wire(200, "audio/mpeg", HEADERS, b""),
         });
         let b = speech_binding();
         let request = speech_request(&b);
@@ -908,7 +944,16 @@ async fn actual_terminal_chunk_holds_output_until_eof() {
     let task = thread::spawn(move || {
         let (mut socket, _) = listener.accept().unwrap();
         let seen = read_request(&mut socket);
-        socket.write_all(b"HTTP/1.1 200 fixture\r\nContent-Type: audio/mpeg\r\nrequest-id: chunk_supplier\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n1\r\na\r\n").unwrap();
+        socket
+            .write_all(
+                concat!(
+                    "HTTP/1.1 200 fixture\r\nContent-Type: audio/mpeg\r\n",
+                    "request-id: chunk_supplier\r\nTransfer-Encoding: chunked\r\n",
+                    "Connection: close\r\n\r\n1\r\na\r\n",
+                )
+                .as_bytes(),
+            )
+            .unwrap();
         sent_tx.send(()).unwrap();
         release_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         socket.write_all(b"1\r\nb\r\n0\r\n\r\n").unwrap();
@@ -1016,7 +1061,17 @@ async fn cancellation_deadline_and_future_drop_close_owned_socket_once_without_r
         let task = thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
             let mut seen = read_request(&mut socket);
-            socket.write_all(b"HTTP/1.1 200 fixture\r\nContent-Type: audio/mpeg\r\nrequest-id: cancelled_supplier\r\nx-request-id: cancelled_transport\r\ncharacter-cost: 12.5\r\nContent-Length: 4096\r\nConnection: close\r\n\r\npart").unwrap();
+            socket
+                .write_all(
+                    concat!(
+                        "HTTP/1.1 200 fixture\r\nContent-Type: audio/mpeg\r\n",
+                        "request-id: cancelled_supplier\r\n",
+                        "x-request-id: cancelled_transport\r\ncharacter-cost: 12.5\r\n",
+                        "Content-Length: 4096\r\nConnection: close\r\n\r\npart",
+                    )
+                    .as_bytes(),
+                )
+                .unwrap();
             sent_tx.send(()).unwrap();
             let mut b = [0];
             match socket.read(&mut b) {
@@ -1144,7 +1199,17 @@ async fn supplier_failures_preserve_safe_identity_without_private_payload_or_ret
         (409, "conflict", "conflict", ProviderFailureClass::Unknown),
     ] {
         let (address, task) = fixture(move |_| {
-            wire(status,"application/json",HEADERS,&serde_json::to_vec(&json!({"detail":{"type":kind,"code":code,"message":SENTINEL,"param":SENTINEL,"request_id":"error_private"}})).unwrap())
+            let body = serde_json::to_vec(&json!({
+                "detail": {
+                    "type": kind,
+                    "code": code,
+                    "message": SENTINEL,
+                    "param": SENTINEL,
+                    "request_id": "error_private",
+                }
+            }))
+            .unwrap();
+            wire(status, "application/json", HEADERS, &body)
         });
         let b = speech_binding();
         let request = speech_request(&b);

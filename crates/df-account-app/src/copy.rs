@@ -15,7 +15,7 @@ pub use auth_locale::{AuthText, auth, sent_to};
 /// One line of copy in `[English, Spanish, German, French]` (`Lang` order); English is the
 /// source (`planning/i18n-account-app.md`). Made with `Tr::new` in a `const`, so a missing or
 /// empty translation is a build error, never a runtime fallback.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tr([&'static str; 4]);
 
 impl Tr {
@@ -37,7 +37,7 @@ impl Tr {
 
 /// The language of the sign-in screens: the public site's, chosen by `?lang=` on the address and
 /// kept for the browser session. English is the source and the default.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Lang {
     /// English: the source language and the default.
     #[default]
@@ -139,7 +139,7 @@ pub fn page_language(screen: &Screen, chosen: Lang) -> Lang {
 }
 
 /// What happened, and what the person can do about it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Problem {
     pub what: &'static str,
     pub fix: &'static str,
@@ -198,7 +198,11 @@ pub fn problem(error: ApiError) -> Problem {
         ),
         ErrorCode::UnknownOutcome => (
             "We could not confirm whether that went through.",
-            "Reload this page to see the current state before trying again, so nothing happens twice. A payment you were starting is kept and resumes under the same reference.",
+            concat!(
+                "Reload this page to see the current state before trying again, so nothing ",
+                "happens twice. A payment you were starting is kept and resumes under the same ",
+                "reference."
+            ),
         ),
     };
     Problem { what, fix }
@@ -241,7 +245,10 @@ pub fn refusal_message(refusal: Refusal) -> &'static str {
         }
         Refusal::MethodNotChosen => "Choose how you want to pay.",
         Refusal::CheckoutEnded => {
-            "That payment page is no longer open. Nothing was charged; choose an amount to start again."
+            concat!(
+                "That payment page is no longer open. Nothing was charged; ",
+                "choose an amount to start again."
+            )
         }
         Refusal::ReasonRequired => "Give a reason; it is kept in the audit log.",
         Refusal::ReasonTooLong => "Keep the reason under 500 characters.",
@@ -521,7 +528,10 @@ pub const fn reason_problem(reason: Reason) -> Problem {
         ),
         Reason::Full => (
             "All seats are taken.",
-            "Ask the host to free a seat, or to send you a contributor invitation, which needs no seat.",
+            concat!(
+                "Ask the host to free a seat, or to send you a contributor invitation, ",
+                "which needs no seat."
+            ),
         ),
         Reason::ContributorsFull => (
             "This table has as many contributors as it allows.",
@@ -609,7 +619,10 @@ pub const fn line_status(status: LineStatus) -> &'static str {
 /// reference: a reload cannot resume this payment, so the person must not start another.
 pub const CHECKOUT_REFERENCE_NOT_KEPT: Problem = Problem {
     what: "Your browser would not keep a reference to this payment.",
-    fix: "Stay on this tab until the payment page opens. If you leave or reload, check your payment history before paying again so nothing is charged twice.",
+    fix: concat!(
+        "Stay on this tab until the payment page opens. If you leave or reload, ",
+        "check your payment history before paying again so nothing is charged twice."
+    ),
 };
 
 /// Under the staff set-up form.

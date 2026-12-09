@@ -4,14 +4,14 @@
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
 use df_playground::path::{
     PLAY_HELLO, PLAY_HEROES, PLAY_JOIN, PLAY_JOIN_CODE, PLAY_JOIN_STATUS, PLAY_ROOM,
     PLAY_SEAT_ACTION, PLAY_SEAT_HOST, PLAY_SEAT_PRIVACY, PLAY_SEAT_VIEW, SEAT_KEY_HEADER,
 };
 use df_playground::seat::wire::{SeatErrorKind, hex_digits};
-use serde_json::Value;
-use sha2::{Digest, Sha256};
-
 use df_table::lobby::LobbyAction;
 
 use crate::engine::request::AudienceSpec;

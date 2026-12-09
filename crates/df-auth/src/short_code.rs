@@ -12,14 +12,14 @@ const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const LENGTH: usize = 8;
 
 /// Why typed text is not a code.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShortCodeRefusal {
     WrongLength,
     UnknownSymbol,
 }
 
 /// A 40-bit short code in canonical form.
-#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ShortCode([u8; LENGTH]);
 
 impl ShortCode {

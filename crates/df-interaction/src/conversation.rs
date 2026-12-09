@@ -11,21 +11,21 @@ use crate::speech::{
 };
 
 /// Start is inclusive and expiry exclusive, in the checkpoint's logical timebase.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PermissionWindow {
     pub opens_at: LogicalTime,
     pub expires_at: LogicalTime,
 }
 
 /// Explicit selection of an existing claim and its existing secret policy.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SecretDisclosure {
     pub claim: RecordId,
     pub policy: ContentReference,
 }
 
 /// Server-side candidate scope. These values confer no permission by themselves.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ConversationPermission {
     pub policy: ContentReference,
     pub conversation: RecordId,
@@ -44,7 +44,7 @@ impl fmt::Debug for ConversationPermission {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConversationSourceError {
     AccessDenied,
     Unsupported,
@@ -67,7 +67,7 @@ pub trait ConversationSourceOwner {
 }
 
 /// Finite per-invocation structural work. Speech and Knowledge retain their own bounds.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct ConversationLimits {
     pub maximum_participants: usize,
     pub maximum_accepted_facts: usize,
@@ -83,7 +83,7 @@ pub struct ConversationObservation<'a> {
     pub limits: ConversationLimits,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum ConversationError {
     Speech(SpeechError),
     SourceUnavailable,

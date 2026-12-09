@@ -47,7 +47,7 @@ use crate::{
 };
 
 /// A value loaded from the server.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Remote<T> {
     Loading,
     Ready(T),
@@ -71,7 +71,7 @@ impl<T> Remote<T> {
 }
 
 /// A form's send state. A refused form keeps what the person typed.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Submit {
     Idle,
     Sending,
@@ -92,7 +92,7 @@ impl Submit {
 }
 
 /// A one-time message shown at the top of the next screen.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Notice {
     SignInToContinue,
     SessionEnded,
@@ -106,7 +106,7 @@ pub enum Notice {
 }
 
 /// What the person asked for by clicking or submitting.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Intent {
     Integration(IntegrationIntent),
     Go(Route),
@@ -203,7 +203,7 @@ pub enum Intent {
     OpenTableAction(crate::wire::TableAction),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Form {
     SignUp,
     SignIn,
@@ -247,7 +247,7 @@ pub enum Form {
 }
 
 /// Every editable field. The DOM carries `name()`; nothing else identifies a field.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
     Integration(IntegrationField),
     Email,
@@ -471,7 +471,7 @@ impl Field {
 }
 
 /// Which of a screen's forms an issued operation id belongs to.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OperationSlot {
     Primary,
     Secondary,
@@ -486,7 +486,7 @@ pub enum OperationSlot {
 
 // One message per user or network event, moved once into `Model::update`; see `Reply`.
 #[allow(clippy::large_enum_variant, reason = "one message per event")]
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Msg {
     /// The page loaded at this location; the viewer's zone is this many minutes east of UTC.
     Started {
@@ -552,7 +552,7 @@ pub enum Msg {
     ReferenceNotKept,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FocusTarget {
     /// The screen's `h1`, after navigation (screen readers hear the new screen).
     Heading,
@@ -566,7 +566,7 @@ pub enum FocusTarget {
 
 /// A checkout attempt the browser keeps while its outcome is unknown: enough to resume the same
 /// operation with the same amount and the way to pay the customer chose, for the same person.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingCheckout {
     pub operation: String,
     pub amount_cents: u32,
@@ -577,7 +577,7 @@ pub struct PendingCheckout {
     pub account: Option<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     Api {
         generation: u64,
@@ -672,7 +672,7 @@ pub enum Effect {
 // One screen at a time in the model; boxing each screen would ripple through all state
 // handling for no runtime benefit.
 #[allow(clippy::large_enum_variant, reason = "one screen at a time")]
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Screen {
     Integration(Box<IntegrationScreen>),
     Booting,
@@ -709,7 +709,7 @@ pub enum Screen {
     NotFound,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum History {
     Push,
     /// This page's address is replaced: Back skips it (the launcher's Play now tab).
@@ -718,7 +718,7 @@ enum History {
     Keep,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Model {
     pub route: Route,
     pub session: Remote<SessionView>,

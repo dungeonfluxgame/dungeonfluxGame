@@ -94,7 +94,8 @@ impl fmt::Display for ScreenError {
             ),
             Self::InvalidMarkerNumber { number } => write!(
                 formatter,
-                "marker {number} is not on the card: a marker is numbered from 1 to one past the last, at most {}",
+                "marker {number} is not on the card: a marker is numbered from 1 to one past \
+                        the last, at most {}",
                 MAXIMUM_CHARACTER_MARKERS
             ),
             Self::InvalidCue => formatter.write_str(
@@ -117,7 +118,8 @@ impl fmt::Display for ScreenError {
             ),
             Self::InvalidFocus(id) => write!(
                 formatter,
-                "the lobby's focus is `{BEGIN_FOCUS_ID}` or `seat:<n>` for a seat from 1 to {MAXIMUM_LOBBY_SEATS}, not `{id}`"
+                "the lobby's focus is `{BEGIN_FOCUS_ID}` or `seat:<n>` for a seat from 1 \
+                        to {MAXIMUM_LOBBY_SEATS}, not `{id}`"
             ),
             Self::InvalidQr => formatter
                 .write_str("a join QR code is a square of at most 177 modules a side, each 0 or 1"),
@@ -134,7 +136,7 @@ impl From<ScreenError> for SceneError {
 }
 
 /// A change to the loading screen's own words, its bar and its narrator.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LoadingEdit {
     pub kicker: Option<String>,
@@ -148,7 +150,7 @@ pub struct LoadingEdit {
 }
 
 /// A change to one seat chip of the loading screen.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ChipEdit {
     pub name: Option<String>,
@@ -157,7 +159,7 @@ pub struct ChipEdit {
 }
 
 /// A change to the top bar.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PillEdit {
     pub logo: Option<LogoStyle>,

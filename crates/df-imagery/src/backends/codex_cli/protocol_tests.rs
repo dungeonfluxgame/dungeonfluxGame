@@ -1,10 +1,12 @@
-use super::*;
 use serde_json::Value;
 
+use super::*;
+
 fn completed_params(items_json: &str) -> Value {
-    let mut text = String::from(
-        "{\"threadId\":\"thread-1\",\"turn\":{\"id\":\"turn-1\",\"status\":\"completed\",\"items\":[",
-    );
+    let mut text = String::from(concat!(
+        r#"{"threadId":"thread-1","turn":{"id":"turn-1","#,
+        r#""status":"completed","items":["#,
+    ));
     text.push_str(items_json);
     text.push_str("]}}");
     serde_json::from_str(&text).unwrap()
@@ -12,9 +14,10 @@ fn completed_params(items_json: &str) -> Value {
 
 #[test]
 fn file_id_wins_over_an_empty_result() {
-    let view = extract_turn_completed(&completed_params(
-        r#"{"id":"item-1","type":"imageGeneration","status":"completed","fileId":"file-abc","result":""}"#,
-    ))
+    let view = extract_turn_completed(&completed_params(concat!(
+        r#"{"id":"item-1","type":"imageGeneration","#,
+        r#""status":"completed","fileId":"file-abc","result":""}"#,
+    )))
     .unwrap();
     assert_eq!(view.items.len(), 1);
     assert_eq!(view.items[0].file_id.as_deref(), Some("file-abc"));
@@ -23,9 +26,10 @@ fn file_id_wins_over_an_empty_result() {
 
 #[test]
 fn saved_path_only_item_parses() {
-    let view = extract_turn_completed(&completed_params(
-        r#"{"id":"item-2","type":"imageGeneration","status":"completed","savedPath":"/tmp/out/img.png"}"#,
-    ))
+    let view = extract_turn_completed(&completed_params(concat!(
+        r#"{"id":"item-2","type":"imageGeneration","#,
+        r#""status":"completed","savedPath":"/tmp/out/img.png"}"#,
+    )))
     .unwrap();
     assert_eq!(
         view.items[0].saved_path.as_deref(),
@@ -46,9 +50,10 @@ fn non_empty_result_is_presence_only() {
 
 #[test]
 fn usage_limit_failure_is_typed() {
-    let view = extract_turn_completed(&completed_params(
-        r#"{"id":"item-4","type":"imageGeneration","status":"failed","failure":{"type":"usageLimitExceeded","limitId":"img-7"}}"#,
-    ))
+    let view = extract_turn_completed(&completed_params(concat!(
+        r#"{"id":"item-4","type":"imageGeneration","status":"failed","#,
+        r#""failure":{"type":"usageLimitExceeded","limitId":"img-7"}}"#,
+    )))
     .unwrap();
     assert_eq!(
         view.items[0].failure,
@@ -203,9 +208,13 @@ fn turn_ids_bind_from_response_and_started_event() {
 
 #[test]
 fn token_usage_last_and_total_remain_separate_without_summing_twice() {
-    let params: Value = serde_json::from_str(
-        r#"{"threadId":"thread-1","turnId":"turn-1","tokenUsage":{"last":{"inputTokens":5,"outputTokens":3,"cachedInputTokens":1,"reasoningOutputTokens":2,"totalTokens":8},"total":{"inputTokens":100,"outputTokens":90,"cachedInputTokens":20,"reasoningOutputTokens":30,"totalTokens":190}}}"#,
-    )
+    let params: Value = serde_json::from_str(concat!(
+        r#"{"threadId":"thread-1","turnId":"turn-1","tokenUsage":"#,
+        r#"{"last":{"inputTokens":5,"outputTokens":3,"cachedInputTokens":1,"#,
+        r#""reasoningOutputTokens":2,"totalTokens":8},"total":{"inputTokens":100,"#,
+        r#""outputTokens":90,"cachedInputTokens":20,"reasoningOutputTokens":30,"#,
+        r#""totalTokens":190}}}"#,
+    ))
     .unwrap();
     let update = extract_token_usage_update(&params).unwrap();
     assert_eq!(update.usage.input_tokens(), Some(5));

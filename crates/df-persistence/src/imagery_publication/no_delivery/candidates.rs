@@ -1,10 +1,12 @@
 //! Scoped measured candidate witnesses in an immutable negative delivery seal.
-use super::super::{rows::database_error, selection};
+use serde_json::{Value, json};
+use tokio_postgres::Transaction;
+
 use df_imagery::execution::{CandidateReceipt, DispatchId, ExecutionStageId};
 use df_imagery::publication::{MAXIMUM_RECIPE_BYTES, PublicationError};
 use df_imagery::{ImageJobId, ImageOwner};
-use serde_json::{Value, json};
-use tokio_postgres::Transaction;
+
+use super::super::{rows::database_error, selection};
 
 const MAXIMUM_PIPELINE_CANDIDATES: usize = 3;
 
@@ -80,7 +82,19 @@ pub(super) async fn stored_in(
     owner: &ImageOwner,
     job: &ImageJobId,
 ) -> Result<Option<Vec<CandidateReceipt>>, PublicationError> {
-    let row=tx.query_opt("SELECT candidates_binding FROM imagery.image_no_delivery WHERE owner_scope=$1 AND job_id=$2", &[&df_imagery::owner_scope_bytes(owner),&job.as_bytes().as_slice()]).await.map_err(database_error)?;
+    let row = tx
+        .query_opt(
+            concat!(
+                "SELECT candidates_binding FROM imagery.image_no_delivery WHERE owner_scope=$1 ",
+                "AND job_id=$2",
+            ),
+            &[
+                &df_imagery::owner_scope_bytes(owner),
+                &job.as_bytes().as_slice(),
+            ],
+        )
+        .await
+        .map_err(database_error)?;
     match row {
         Some(row) => read_in(tx, owner, job, &row.get::<_, String>(0))
             .await

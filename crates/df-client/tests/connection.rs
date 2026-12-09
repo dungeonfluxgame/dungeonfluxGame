@@ -14,15 +14,16 @@ use std::{
 };
 
 use bytes::Bytes;
-use df_client::connection::{CallOutcome, RpcConnection, RpcError};
-use df_protocol::transport_fixture::{Sample, transport_fixture_client::TransportFixtureClient};
-use df_rpc_bridge::{CONCURRENT_STREAMS, RPC_MESSAGE_BYTES};
 use futures::{Stream, StreamExt, executor::block_on, stream, task::ArcWake};
 use http_body::Frame;
 use http_body_util::StreamBody;
 use prost::Message;
 use tonic::{Code, Request, Streaming, body::Body, codec::Codec};
 use tower_service::Service;
+
+use df_client::connection::{CallOutcome, RpcConnection, RpcError};
+use df_protocol::transport_fixture::{Sample, transport_fixture_client::TransportFixtureClient};
+use df_rpc_bridge::{CONCURRENT_STREAMS, RPC_MESSAGE_BYTES};
 
 #[derive(Clone, Copy)]
 enum Mode {

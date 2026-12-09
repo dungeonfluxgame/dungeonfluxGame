@@ -4,10 +4,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use serde_json::{Value, json};
+
 use df_battle_script::BattleSnapshot;
 use df_battlefield::wire::{MusicPhase, MusicView};
 use df_tempo::cue::{CueMoment, Momentum, RecentImpulse, wanted};
-use serde_json::{Value, json};
 
 use crate::tempo::BattleMusic;
 use crate::tempo::compose::{
@@ -565,4 +566,36 @@ fn a_peak_on_the_last_blow_does_not_start_the_fight_music() {
         "cues {:?}",
         timeline.cues
     );
+}
+
+#[test]
+fn a_stinger_and_the_cue_it_brings_mark_the_event_whose_dice_they_wait_for() {
+    let mut fight = Fight::new();
+    let mut music = BattleMusic::new("level", "barn", table(), 0).expect("music");
+    fight.start();
+    music.observe(&fight.snapshot(), 1000, &[]);
+    // A hit, then the blow that fells Vex, then the goblin's turn: heard in one read.
+    fight.damage("lyra", 2);
+    fight.damage("vex", 20);
+    let felled = fight.seq;
+    fight.event("turn_start", json!({ "who": "goblin" }));
+    music.observe(&fight.snapshot(), 2000, &[]);
+    let view = music.view(2000);
+    let down = view
+        .stingers
+        .iter()
+        .find(|stinger| stinger.kind == "hero_down")
+        .expect("a hero_down stinger");
+    assert_eq!(
+        down.at_seq, felled,
+        "the page plays it once the die that fells Vex lands, not the newest event's"
+    );
+    let start = view
+        .stingers
+        .iter()
+        .find(|stinger| stinger.kind == "battle_start")
+        .expect("the opening stinger");
+    assert_eq!(start.at_seq, 1);
+    let cue = view.cue.expect("a cue");
+    assert!(cue.at_seq <= fight.seq);
 }

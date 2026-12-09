@@ -1,14 +1,17 @@
 //! One private analysis transport. Raw responses precede interpretation and durable decisions.
 
-use super::ports::RuntimeError;
-use crate::request::{CreatorClassification, ImageContentRating};
-use crate::service::types::{CreatorAssessment, CreatorCategory, CreatorRoute};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
 use df_providers::{
     HttpRequest, NativeHttp, NativeHttpResponse, ProviderLimits, TextSchemaLimits,
     parse_unique_json,
 };
-use serde_json::{Value, json};
-use std::time::Duration;
+
+use super::ports::RuntimeError;
+use crate::request::{CreatorClassification, ImageContentRating};
+use crate::service::types::{CreatorAssessment, CreatorCategory, CreatorRoute};
 
 const CLASSIFICATION_CONTRACT: &str = "creator-content-v3-jev-latest";
 /// The largest classification request and answer, in bytes: the native HTTP client's own ceiling.

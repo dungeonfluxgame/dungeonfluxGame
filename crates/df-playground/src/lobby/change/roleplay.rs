@@ -16,7 +16,7 @@ use crate::scene::SceneError;
 
 /// A change to the roleplay card: its title bar, one bubble (number 1 when none is named) and the
 /// caption.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RoleplayEdit {
     pub title: Option<String>,

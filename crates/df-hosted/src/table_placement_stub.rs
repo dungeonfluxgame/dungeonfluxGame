@@ -29,7 +29,7 @@ const MAXIMUM_SESSIONS: usize = 1_024;
 
 /// What the page shows for a session besides who is looking: its phase and the host's funding
 /// decide the table, the start flag and the offer, so a change in either moves the revision.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Shown {
     phase: TablePhase,
     funding: FundingState,

@@ -1,6 +1,7 @@
-//! The JSON route module that B mounts under `/app/api/` (`planning/campaigns-and-table-research.md`
-//! section 7). It serves JSON only, never HTML. Every route is a row of [`ROUTES`] and the router
-//! is built from that table, so the table the tests walk is the router that is served.
+//! The JSON route module that B mounts under `/app/api/`
+//! (`planning/campaigns-and-table-research.md` section 7). It serves JSON only, never HTML. Every
+//! route is a row of [`ROUTES`] and the router is built from that table, so the table the tests
+//! walk is the router that is served.
 //!
 //! Identity comes from B's [`Guard`] (session, CSRF, trusted-proxy client address); this module
 //! never reads a display cookie as an identity on a session route. The display device routes

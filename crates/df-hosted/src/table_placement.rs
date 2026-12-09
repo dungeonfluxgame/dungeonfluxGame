@@ -13,18 +13,19 @@
 
 use std::{sync::Arc, time::Duration};
 
+use tokio::sync::Mutex;
+use tokio_postgres::{Config, Row, types::ToSql};
+
 use df_account_app::wire_campaign::{PlacementCause, StartReasonKey};
 use df_campaign::table_link::PlacementId;
 use df_persistence::postgres_tls::PostgresTransport;
 use df_types::{AccountId, CampaignId, MemberId, OperationId, SessionId, TenantId};
-use tokio::sync::Mutex;
-use tokio_postgres::{Config, Row, types::ToSql};
 
 use crate::database::{Connection, DatabaseError};
 
 /// Where the directory lives: a PostgreSQL connection string (`host=... port=... user=...
 /// dbname=...`). Our own type, so callers never name the database library's.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct DirectoryTarget(String);
 
 impl std::fmt::Debug for DirectoryTarget {
@@ -43,7 +44,7 @@ impl DirectoryTarget {
 
 /// The placer's epoch: the proof, carried in every state change, that the caller still holds the
 /// placement loop. Only [`TablePlacementDirectory::takeover`] makes one.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PlacerEpoch(i64);
 
 impl PlacerEpoch {
@@ -55,7 +56,7 @@ impl PlacerEpoch {
 
 /// Why a directory call did not give an answer. Typed, so the loop can tell "stop, you lost the
 /// loop" from "try again".
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DirectoryError {
     /// The database could not be reached or the call failed; nothing is known to have changed.
     Unavailable,
@@ -97,9 +98,14 @@ type Result<T> = std::result::Result<T, DirectoryError>;
 
 /// A closed list of keys shared with the SQL: one enum, `key` and `from_key`.
 macro_rules! keyed {
-    ($(#[$meta:meta])* $name:ident { $($(#[$vmeta:meta])* $variant:ident => $key:literal),+ $(,)? }) => {
+    (
+        $(#[$meta:meta])*
+        $name:ident {
+            $($(#[$vmeta:meta])* $variant:ident => $key:literal),+ $(,)?
+        }
+    ) => {
         $(#[$meta])*
-        #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum $name { $($(#[$vmeta])* $variant),+ }
 
         impl $name {
@@ -184,7 +190,12 @@ keyed! {
 
 keyed! {
     /// A session's funding state as the directory knows it.
-    FundingState { None => "none", Reserved => "reserved", Running => "running", Closed => "closed" }
+    FundingState {
+        None => "none",
+        Reserved => "reserved",
+        Running => "running",
+        Closed => "closed",
+    }
 }
 
 keyed! {
@@ -208,7 +219,7 @@ keyed! {
 }
 
 /// Why a placement row was released.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReleaseCause {
     /// A drained path: the owner was released cleanly.
     Clean,
@@ -248,7 +259,7 @@ impl TryFrom<&str> for ReleaseCause {
 }
 
 /// The limits an entry into the queue is checked against.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct QueueLimits {
     /// `max_waiting_placements`.
     pub max_waiting: u32,
@@ -260,7 +271,7 @@ pub struct QueueLimits {
 }
 
 /// What the queue answered an open request.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Entry {
     /// Waiting, 1 is next to be placed.
     Queued {
@@ -274,7 +285,7 @@ pub enum Entry {
 }
 
 /// Where and how to place the next table of a machine.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct PlaceRequest {
     /// The table machine; its worker is `table-<machine>`.
     pub machine: String,
@@ -301,7 +312,7 @@ pub struct PlaceRequest {
 }
 
 /// A table that was just placed.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Placed {
     /// The session it serves.
     pub session: SessionId,
@@ -324,7 +335,7 @@ pub struct Placed {
 }
 
 /// The owner fence of a claimed placement.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Claimed {
     /// The recovery epoch of the fence.
     pub recovery_epoch: i64,
@@ -341,7 +352,7 @@ pub struct Claimed {
 
 /// A live placement row as the loop rebuilds it after a takeover (2.0): everything needed to
 /// re-issue the next request without reading a process.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlacementRecord {
     /// The placement row.
     pub placement: PlacementId,
@@ -384,7 +395,7 @@ pub struct PlacementRecord {
 }
 
 /// A table whose owner lease has lapsed while its row is not released.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Expired {
     /// The placement row.
     pub placement: PlacementId,
@@ -395,7 +406,7 @@ pub struct Expired {
 }
 
 /// What `begin_intent` decided.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IntentOutcome {
     /// The intent now stands (or already stood with this id).
     Applied,
@@ -408,7 +419,7 @@ pub enum IntentOutcome {
 }
 
 /// What `record_ended` decided.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndedRecord {
     /// First report of the outcome.
     Recorded,
@@ -419,7 +430,7 @@ pub enum EndedRecord {
 }
 
 /// What `replace` decided.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Replacement {
     /// The session is queued again (or refused with the cause), like an open request.
     Entered(Entry),
@@ -430,7 +441,7 @@ pub enum Replacement {
 }
 
 /// A command of a session's funding list.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FundingCommand {
     /// Its place in the session's list, from 1.
     pub seq: i64,
@@ -445,7 +456,7 @@ pub struct FundingCommand {
 }
 
 /// What commerce answered for a command.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FundingAnswer {
     /// The operation took effect.
     Applied,
@@ -454,7 +465,7 @@ pub enum FundingAnswer {
 }
 
 /// What recording an answer did.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FundingRecord {
     /// Recorded as applied.
     Applied,
@@ -473,7 +484,7 @@ pub enum FundingRecord {
 }
 
 /// A host's `start_requested`, as the portal hands it to the directory.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct StartRequest {
     /// The current placement of the session (its owner fence is checked).
     pub placement: PlacementId,
@@ -490,7 +501,7 @@ pub struct StartRequest {
 }
 
 /// The answer to a Start request.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartAnswer {
     /// The run funding is not applied yet: ask again with the same outbox id.
     Pending {
@@ -524,7 +535,7 @@ keyed! {
 }
 
 /// Why a Start was refused: a wire reason, or one of the two the directory adds.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartRefusal {
     /// A reason the page shows.
     Reason(StartReasonKey),
@@ -553,7 +564,7 @@ impl TryFrom<&str> for StartRefusal {
 }
 
 /// The answer to `activated`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Activation {
     /// The session is `active` now.
     Activated,
@@ -566,7 +577,7 @@ pub enum Activation {
 }
 
 /// The answer to ending a session.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndAnswer {
     /// Ended now; the funding close command is queued.
     Ended,
@@ -593,7 +604,7 @@ keyed! {
 }
 
 /// What the loop learned from `check_party`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PartyCheck {
     /// No live Start decision.
     None,
@@ -604,7 +615,7 @@ pub enum PartyCheck {
 }
 
 /// A table that is due for the idle, abandon or End action.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Due {
     /// The session.
     pub session: SessionId,
@@ -615,7 +626,7 @@ pub struct Due {
 }
 
 /// Everything the session page and the loop read about a session's newest table.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableView {
     /// The newest placement row, if any.
     pub placement: Option<PlacementId>,
@@ -702,9 +713,9 @@ fn entry(row: &Row) -> Result<Entry> {
     }
 }
 
-/// The typed client. One connection, one call at a time; every call is one short transaction, and
-/// every function it calls takes the service's shared lock without waiting (`require_service`), so a
-/// halt refuses it with [`DirectoryError::Halting`] and it never straddles a halt.
+/// The typed client. One connection, one call at a time; every call is one short transaction,
+/// and every function it calls takes the service's shared lock without waiting (`require_service`),
+/// so a halt refuses it with [`DirectoryError::Halting`] and it never straddles a halt.
 #[derive(Clone)]
 pub struct TablePlacementDirectory(Arc<Mutex<Connection>>);
 
@@ -909,7 +920,8 @@ impl TablePlacementDirectory {
         let digest = request.token_digest.to_vec();
         let Some(row) = self
             .one(
-                "SELECT * FROM df_runtime.table_place($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+                "SELECT * FROM df_runtime.table_place(\
+                 $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
                 &[
                     &epoch.0,
                     &request.machine,

@@ -78,7 +78,7 @@ pub const STOP_VISIBLE_WITH_ACTION_BOUND_MS: u64 =
 const MAXIMUM_POLL_SECONDS: u32 = 2;
 
 /// An action the person asked for, held until the server answers it.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingTableAction {
     /// The account that asked for it (its stable id, which an email change does not alter): the
     /// action is replayed only by that account, and no other account on this device can send or
@@ -113,7 +113,7 @@ impl PendingTableAction {
 }
 
 /// Where the page's own action is.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TableSync {
     Idle,
     /// The action is being kept in the tab before it is sent; if it cannot be kept it is not sent.
@@ -126,7 +126,7 @@ pub enum TableSync {
 
 /// What a person must do before a replayed action can be checked: the server refused the replay
 /// before it looked up the action's receipt, so the action's outcome is still unknown.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReplayBlock {
     /// Signed out (or the page's token lapsed): sign in again.
     SignIn,
@@ -137,7 +137,7 @@ pub enum ReplayBlock {
 }
 
 /// The session page: the table as the server last said it, and the page's own bookkeeping.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlayScreen {
     pub session_id: String,
     pub launch: Remote<GameLaunchView>,

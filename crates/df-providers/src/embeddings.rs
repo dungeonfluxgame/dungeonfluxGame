@@ -51,7 +51,7 @@ impl EmbeddingConfig {
 }
 
 /// Why no vectors came back.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmbeddingError {
     /// The request failed local validation and nothing was sent.
     InvalidRequest,

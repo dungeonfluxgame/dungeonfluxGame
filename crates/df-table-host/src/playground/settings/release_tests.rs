@@ -1,8 +1,9 @@
 //! The production host never takes the development settings file: a switch saved while
 //! developing (a mute, a voice switch) does not reach a customer's phone.
 
-use df_playground::controls::Controls;
 use tempfile::TempDir;
+
+use df_playground::controls::Controls;
 
 use super::{SETTINGS_FILE, is_remembered_change};
 use crate::playground::{PlaygroundFiles, PlaygroundState};

@@ -1,11 +1,11 @@
 //! The text each `speech` verb prints: keys and values. A transcript is printed because the
 //! verb's job is to show it; nothing else here carries what was said.
 
-use super::request::Voiced;
 use super::request::{
     ClipPlayed, ClipRow, ClipsCleared, MissingSetting, SpeechStatus, Transcript, TtsState,
-    VoiceCast, VoiceChanged,
+    VoiceCast, VoiceChanged, Voiced,
 };
+use crate::audio_cost::{AudioSpendReport, format_usd};
 
 pub(super) fn format_status(status: &SpeechStatus) -> String {
     let mut lines = vec![format!(
@@ -107,6 +107,26 @@ pub(super) fn format_tts_state(state: &TtsState) -> String {
         state.missing.map_or("-", MissingSetting::variable),
         state.tts_model,
         state.generation
+    )
+}
+
+pub(super) fn format_spend(report: &AudioSpendReport) -> String {
+    format!(
+        "audio spend ({}): total={}\n  \
+         tts: spent={} / budget={} (remaining={}) requests={} chars={} blocked={}\n  \
+         music: spent={} generations={} seconds={} cache_hits={}",
+        report.date,
+        format_usd(report.total_spent_micro_dollars),
+        format_usd(report.tts_spent_micro_dollars),
+        format_usd(report.tts_daily_budget_micro_dollars),
+        format_usd(report.tts_remaining_micro_dollars),
+        report.tts_requests,
+        report.tts_characters,
+        report.tts_budget_blocked,
+        format_usd(report.music_spent_micro_dollars),
+        report.music_generations,
+        report.music_seconds_generated,
+        report.music_cache_hits
     )
 }
 

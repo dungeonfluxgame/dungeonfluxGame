@@ -1,4 +1,10 @@
 //! Standalone inspection delegates the same photographic transport and closed policy.
+use std::time::Duration;
+
+use serde_json::Value;
+
+use df_providers::NativeHttpResponse;
+
 use crate::{
     backends::analysis::{InspectionInput, PreparedInspection, photo},
     config::AnalysisPreparationLimits,
@@ -10,11 +16,11 @@ use crate::{
             PhotoCheckCause, UnjudgedReason, VisibleFeature,
         },
     },
-    service::analysis_types::*,
+    service::analysis_types::{
+        PhotoFeatureBinding, PhotoInspectionAssessment, PhotoInspectionCause, PhotoInspectionSpec,
+        PhotoInspectionUnjudgedReason, PhotoInspectionVerdict, PhotoVisibleFeature,
+    },
 };
-use df_providers::NativeHttpResponse;
-use serde_json::Value;
-use std::time::Duration;
 
 /// Authorized saved source and ordered references for a single inspection, with no generation.
 pub(crate) struct PhotoInspectionInput<'a> {

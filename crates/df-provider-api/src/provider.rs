@@ -5,10 +5,10 @@ use df_types::Usage;
 use crate::{ProviderFailureClass, RequestIdentity};
 
 /// Bounded adapter progress in whole percent.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProviderProgress(u8);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InvalidProviderProgress;
 
 impl ProviderProgress {
@@ -25,7 +25,7 @@ impl ProviderProgress {
 }
 
 /// Adapter-owned opaque correlation value. The API never imports an adapter crate.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ProviderRequestId<Id>(pub Id);
 
 impl<Id> std::fmt::Debug for ProviderRequestId<Id> {
@@ -113,7 +113,7 @@ pub type VideoEvent<Id, Handle, Status, Output> =
 pub type SoundEvent<Id, Output> = ProviderEvent<Id, SoundEventKind<Output>>;
 
 /// Why a native adapter's owned stream is being closed.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderCloseReason {
     Completed,
     Cancelled,

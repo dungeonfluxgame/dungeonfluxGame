@@ -68,7 +68,7 @@ pub struct Recording {
 
 listed_enum! {
     /// A part of a recorded turn that a replay can find different.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum TurnField {
         Correlation,
         Outcome,
@@ -235,7 +235,7 @@ pub fn golden_script(steps: &[GoldenStep]) -> Result<Vec<InputOrigin>, ReplayErr
 }
 
 /// What a replay did.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ReplayReport {
     pub turns_replayed: usize,
     /// Every turn that differed; `Replay::run` never returns a report with one.

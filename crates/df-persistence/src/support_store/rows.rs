@@ -20,14 +20,14 @@ pub struct InboundMessage {
     pub body_text: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IngestOutcome {
     Inserted { ticket_id: TicketId },
     Duplicate { ticket_id: TicketId },
     Retired,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetentionPurge {
     pub deleted_tickets: u64,
 }

@@ -1,11 +1,13 @@
 //! Winning inspection metadata comes from the actual immutable Ready selection, never a new judge.
-use super::{rows, selection};
+use tokio_postgres::Transaction;
+
 use df_imagery::execution::{
     DecisionKind, DecisionObservation, LocalInspectionCheckpoint, StageKind,
 };
 use df_imagery::publication::PublicationError;
 use df_imagery::{ImageJob, ImageJobId, ImageOwner};
-use tokio_postgres::Transaction;
+
+use super::{rows, selection};
 
 #[derive(Clone, Debug)]
 pub enum PublishedInspectionEvidence {
@@ -20,7 +22,8 @@ pub struct PublishedInspection {
     pub evidence: PublishedInspectionEvidence,
 }
 
-/// Reads only the inspection actually selected by nonprivate Ready; caller authorizes current access.
+/// Reads only the inspection actually selected by nonprivate Ready; caller authorizes current
+/// access.
 pub async fn read_published_inspection_in(
     tx: &Transaction<'_>,
     owner: &ImageOwner,

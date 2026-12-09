@@ -7,7 +7,7 @@ use crate::{
 };
 
 /// The store could not do what was asked.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoreError {
     /// Nothing changed.
     Unavailable,
@@ -41,7 +41,7 @@ pub enum StoreError {
 pub type StoreResult<T> = Result<T, StoreError>;
 
 /// A decision, in a closed set the wire layer maps to a `Reason`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
     /// A missing id, a foreign id and an id of another campaign all look like this.
     NotFound,
@@ -100,7 +100,7 @@ pub enum Refusal {
     PlayNowWithdrawn,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failure {
     Refused(Refusal),
     Store(StoreError),

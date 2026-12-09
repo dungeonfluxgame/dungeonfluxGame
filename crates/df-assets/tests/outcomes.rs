@@ -1,5 +1,12 @@
 #![cfg(not(target_arch = "wasm32"))]
 
+use std::cell::{Cell, RefCell};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use sha2::{Digest, Sha256};
+
 use df_assets::{
     AccessFailure, AssetManifest, AssetMetadataStore, AssetReadAuthority, AssetResolutionError,
     AssetStore, AssetUnavailable, AuthorizedBinding, ByteRange, ChunkOutcome, DurableObject,
@@ -11,18 +18,13 @@ use df_model::checkpoint::{
 };
 use df_observe::OperationContext;
 use df_types::{OperationId, RevisionLabel};
-use sha2::{Digest, Sha256};
-use std::cell::{Cell, RefCell};
-use std::fs;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 static ROOT_NUMBER: AtomicUsize = AtomicUsize::new(0);
 
 // Local access fixtures exercise the real consumer-owned authority port; these are not grants.
 struct Caller(Cell<u8>);
 
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 enum Purpose {
     Playback,
     Export,

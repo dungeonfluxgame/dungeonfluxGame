@@ -1,5 +1,7 @@
 //! Server-owned attempts, Google identity resolution and first-party sessions.
 
+use std::sync::Arc;
+
 use crate::{
     AccountStatus, AccountStore, Authenticated, Client, CustomerService, EmailSender, EventKind,
     IssuedSession, OAuthAuthorize, OAuthExchange, OAuthFailure, OAuthProvider, OAuthSecret,
@@ -12,7 +14,6 @@ use crate::{
     throttle::{Subject, ThrottleScope},
     tokens::{new_account_id, tagged_digest},
 };
-use std::sync::Arc;
 
 const ATTEMPT_LIFETIME_MS: u64 = 10 * 60 * 1000;
 

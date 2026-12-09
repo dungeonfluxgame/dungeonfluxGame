@@ -26,11 +26,12 @@ function turns.start()
         ecs.set(entity, "Position", { col = spec[4], row = 0 })
         ecs.set(entity, "Health", { hp = 9, max = 9, temp = 0 })
         ecs.set(entity, "Stats", { ac = 16, speed = 30 })
+        ecs.set(entity, "Derived", { ac = 16, bloodied = false })
         ecs.set(entity, "Resources",
             { action = 1, bonus_action = 1, reaction = 1, movement_ft = 30 })
     end
     ecs.set_resource("battle.turn",
-        { round = 1, order = { "hero", "goblin" }, index = 1, active = "hero" })
+        { round = 1, order = { "hero", "goblin" }, index = 1, active = "hero", acting = "hero" })
     ecs.set_resource("battle.state", { phase = "running" })
 end
 local function die(kind, who, sides)
@@ -68,6 +69,7 @@ function turns.tick()
     else
         turn.active = "goblin"
     end
+    turn.acting = turn.active
     ecs.set_resource("battle.turn", turn)
     return "running"
 end

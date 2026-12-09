@@ -1,5 +1,6 @@
 //! Real canonical service acceptance, decoded candidate and no-dispatch BestEffort evidence.
-use super::*;
+use std::sync::Arc;
+
 use df_assets::{Clock, IdSource};
 use df_imagery::execution::*;
 use df_imagery::*;
@@ -8,7 +9,8 @@ use df_persistence::imagery_execution::{
     record_local_inspection_in, scan_queue_in,
 };
 use df_persistence::imagery_runtime::{PostgresRuntimeJournal, record_sources_in};
-use std::sync::Arc;
+
+use super::*;
 #[derive(Clone)]
 struct Ids(Arc<AtomicU64>);
 impl IdSource for Ids {

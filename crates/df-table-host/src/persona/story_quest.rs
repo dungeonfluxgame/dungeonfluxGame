@@ -21,9 +21,10 @@ use std::sync::Arc;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::response::Response;
-use df_content::world_bible::is_valid_id;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use df_content::world_bible::is_valid_id;
 
 use super::judge_route::judge_route;
 use super::line_judges::{RiddleAsk, RiddleJudged, RiddleVerdict, judge_quest_pick, judge_riddle};

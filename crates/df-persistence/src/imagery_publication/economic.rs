@@ -1,10 +1,12 @@
 //! Ready-backed contribution evidence; finance retains actual raw validity and liability authority.
 
-use super::{decision_binding, rows::database_error, selection};
+use tokio_postgres::Transaction;
+
 use df_imagery::execution::{DispatchId, ExecutionStageId, StageKind};
 use df_imagery::publication::PublicationError;
 use df_imagery::{ImageJobId, ImageOwner, owner_scope_bytes};
-use tokio_postgres::Transaction;
+
+use super::{decision_binding, rows::database_error, selection};
 
 /// An explicit economic disposition of one exact durable usage revision, without money mutation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -68,20 +70,31 @@ pub async fn stage_economic_use_in(
             usage_revision,
         }));
     }
-    let Some(ready) = tx.query_opt(
-        "SELECT r.stage_id,r.dispatch_id,r.private_reconciliation,r.published_at_ms,s.candidate_stage_id,s.candidate_dispatch_id, \
-        s.candidate_binding,s.decision_binding,s.resolved_recipe_digest, \
-        EXISTS(SELECT 1 FROM imagery.image_final_selection x WHERE x.job_id=r.job_id) AS has_selection \
-        FROM imagery.image_job_result r \
-        JOIN media.asset a ON a.asset_id=r.asset_id AND a.attempt=r.publication_attempt \
-        LEFT JOIN imagery.image_final_selection s ON s.job_id=r.job_id AND s.owner_scope=r.owner_scope \
-        AND s.asset_id=r.asset_id AND s.publication_attempt=r.publication_attempt \
-        AND s.final_stage_id=r.stage_id AND s.final_dispatch_id=r.dispatch_id \
-        AND s.allocation_stage_id=r.allocation_stage_id AND s.resolved_recipe_digest=r.recipe_digest \
-        WHERE r.owner_scope=$1 AND r.job_id=$2 AND a.state='ready' AND a.kind='image' \
-        AND a.provenance='generated'",
-        &[&owner_scope_bytes(owner),&job.as_bytes().as_slice()],
-    ).await.map_err(database_error)? else { return Ok(None) };
+    let Some(ready) = tx
+        .query_opt(
+            concat!(
+                "SELECT r.stage_id,r.dispatch_id,r.private_reconciliation,r.published_at_ms,",
+                "s.candidate_stage_id,s.candidate_dispatch_id,s.candidate_binding,",
+                "s.decision_binding,s.resolved_recipe_digest,",
+                "EXISTS(SELECT 1 FROM imagery.image_final_selection x WHERE x.job_id=r.job_id) ",
+                "AS has_selection FROM imagery.image_job_result r ",
+                "JOIN media.asset a ON a.asset_id=r.asset_id AND a.attempt=r.publication_attempt ",
+                "LEFT JOIN imagery.image_final_selection s ",
+                "ON s.job_id=r.job_id AND s.owner_scope=r.owner_scope ",
+                "AND s.asset_id=r.asset_id AND s.publication_attempt=r.publication_attempt ",
+                "AND s.final_stage_id=r.stage_id AND s.final_dispatch_id=r.dispatch_id ",
+                "AND s.allocation_stage_id=r.allocation_stage_id ",
+                "AND s.resolved_recipe_digest=r.recipe_digest ",
+                "WHERE r.owner_scope=$1 AND r.job_id=$2 AND a.state='ready' ",
+                "AND a.kind='image' AND a.provenance='generated'",
+            ),
+            &[&owner_scope_bytes(owner), &job.as_bytes().as_slice()],
+        )
+        .await
+        .map_err(database_error)?
+    else {
+        return Ok(None);
+    };
     let canonical = crate::read_in(tx, owner, *job)
         .await
         .map_err(|_| PublicationError::Unavailable)?
@@ -170,7 +183,8 @@ pub async fn stage_economic_use_in(
 }
 
 /// Matches an outside-transaction semantic proof to the exact current decision and raw revision.
-/// The caller holds its finance/raw/job locks; this function fetches no private raw or payload blob.
+/// The caller holds its finance/raw/job locks; this function fetches no private raw or payload
+/// blob.
 pub async fn decision_economic_use_in(
     tx: &Transaction<'_>,
     owner: &ImageOwner,
@@ -217,7 +231,17 @@ pub async fn decision_economic_use_in(
     };
     let reference = decision_binding::reference(reference);
     // 0040 generates these SHA-256 columns from the same locked canonical snapshot bytes.
-    let snapshot=tx.query_opt("SELECT intent_digest,config_digest FROM imagery.image_job WHERE owner_scope=$1 AND job_id=$2", &[&owner_scope_bytes(owner),&job.as_bytes().as_slice()]).await.map_err(database_error)?.ok_or(PublicationError::NotFound)?;
+    let snapshot = tx
+        .query_opt(
+            concat!(
+                "SELECT intent_digest,config_digest FROM imagery.image_job WHERE owner_scope=$1 ",
+                "AND job_id=$2",
+            ),
+            &[&owner_scope_bytes(owner), &job.as_bytes().as_slice()],
+        )
+        .await
+        .map_err(database_error)?
+        .ok_or(PublicationError::NotFound)?;
     let intent_digest: [u8; 32] = snapshot
         .get::<_, Vec<u8>>("intent_digest")
         .try_into()
@@ -236,7 +260,23 @@ pub async fn decision_economic_use_in(
     ) {
         return Err(PublicationError::BindingConflict);
     }
-    let raw=tx.query_opt("SELECT raw_output_sha256 FROM imagery.image_dispatch_usage WHERE owner_scope=$1 AND job_id=$2 AND stage_id=$3 AND dispatch_id=$4 AND revision=$5", &[&owner_scope_bytes(owner),&job.as_bytes().as_slice(),&stage.as_bytes().as_slice(),&dispatch.as_bytes().as_slice(),&i64::from(reference.usage_revision)]).await.map_err(database_error)?.ok_or(PublicationError::BindingConflict)?;
+    let raw = tx
+        .query_opt(
+            concat!(
+                "SELECT raw_output_sha256 FROM imagery.image_dispatch_usage WHERE owner_scope=$1 ",
+                "AND job_id=$2 AND stage_id=$3 AND dispatch_id=$4 AND revision=$5",
+            ),
+            &[
+                &owner_scope_bytes(owner),
+                &job.as_bytes().as_slice(),
+                &stage.as_bytes().as_slice(),
+                &dispatch.as_bytes().as_slice(),
+                &i64::from(reference.usage_revision),
+            ],
+        )
+        .await
+        .map_err(database_error)?
+        .ok_or(PublicationError::BindingConflict)?;
     if raw.get::<_, Option<Vec<u8>>>(0).as_deref() != Some(proof.raw_sha256().as_slice()) {
         return Err(PublicationError::BindingConflict);
     }
@@ -258,14 +298,28 @@ async fn legacy_ready_in(
     {
         return Ok(None);
     }
-    let row=tx.query_opt("SELECT d.usage_revision FROM imagery.image_dispatch_attempt d \
-        JOIN imagery.image_execution_stage s USING(job_id,stage_id) \
-        JOIN imagery.image_stage_cursor c ON c.job_id=d.job_id AND c.stage_id=d.stage_id AND c.current_dispatch=d.dispatch_id \
-        JOIN imagery.image_dispatch_checkpoint p ON p.dispatch_id=d.dispatch_id AND p.usage_revision=d.usage_revision \
-        WHERE s.owner_scope=$1 AND d.job_id=$2 AND d.stage_id=$3 AND d.dispatch_id=$4 \
-        AND d.dispatch_state='succeeded' AND s.stage_kind IN ('generation','edit','correction','extraction')",
-        &[&owner_scope_bytes(owner),&job.as_bytes().as_slice(),&stage.as_bytes().as_slice(),&dispatch.as_bytes().as_slice()])
-        .await.map_err(database_error)?;
+    let row = tx
+        .query_opt(
+            concat!(
+                "SELECT d.usage_revision FROM imagery.image_dispatch_attempt d ",
+                "JOIN imagery.image_execution_stage s USING(job_id,stage_id) ",
+                "JOIN imagery.image_stage_cursor c ON c.job_id=d.job_id AND c.stage_id=d.stage_id ",
+                "AND c.current_dispatch=d.dispatch_id ",
+                "JOIN imagery.image_dispatch_checkpoint p ON p.dispatch_id=d.dispatch_id ",
+                "AND p.usage_revision=d.usage_revision ",
+                "WHERE s.owner_scope=$1 AND d.job_id=$2 AND d.stage_id=$3 AND d.dispatch_id=$4 ",
+                "AND d.dispatch_state='succeeded' ",
+                "AND s.stage_kind IN ('generation','edit','correction','extraction')",
+            ),
+            &[
+                &owner_scope_bytes(owner),
+                &job.as_bytes().as_slice(),
+                &stage.as_bytes().as_slice(),
+                &dispatch.as_bytes().as_slice(),
+            ],
+        )
+        .await
+        .map_err(database_error)?;
     row.map(|row| {
         let usage_revision =
             u32::try_from(row.get::<_, i32>(0)).map_err(|_| PublicationError::InvalidRecord)?;

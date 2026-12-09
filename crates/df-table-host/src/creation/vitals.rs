@@ -103,6 +103,36 @@ pub async fn apply_vitals(
     Ok(after)
 }
 
+/// Restores `vitals` for `hero` when continuing a saved adventure (kept only when they still fit
+/// the hero's build, or stored directly if no build exists yet).
+pub(crate) async fn restore_vitals(
+    app: &AppState,
+    hero: u64,
+    vitals: HeroVitals,
+) -> Result<(), CreationRouteError> {
+    let saved = vitals.clone();
+    store::change_heroes(app, move |heroes, table| {
+        let chosen = match fresh(table, hero) {
+            Some(whole) if !saved.fits(&whole) => whole,
+            _ => saved,
+        };
+        heroes
+            .entry(hero)
+            .and_modify(|state| state.vitals = chosen.clone())
+            .or_insert_with(|| HeroState {
+                vitals: chosen.clone(),
+                kit_given: true,
+                kit_key: None,
+                kit_pending: false,
+                kit_bag: None,
+            });
+        Ok(())
+    })
+    .await?;
+    app.record_line(vitals_line(hero, &vitals, "resume"));
+    Ok(())
+}
+
 /// A hero's build was submitted: its vitals start whole when the build's numbers changed (a new
 /// or rebuilt hero); vitals the same build already had are kept.
 pub(super) fn settle_vitals(heroes: &mut HeroStates, table: &CreationTable, hero: u64) -> bool {

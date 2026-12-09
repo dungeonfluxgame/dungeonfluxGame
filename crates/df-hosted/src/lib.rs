@@ -27,7 +27,7 @@ mod account_closure;
 mod accounts_gate;
 #[allow(
     dead_code,
-    reason = "unchanged staged S1 adapter includes two unused private queries; remove when its owning crate exports it"
+    reason = "staged S1 adapter has two unused private queries; remove when owner exports it"
 )]
 #[path = "../../df-persistence/src/campaign_store/mod.rs"]
 pub mod campaign_store;

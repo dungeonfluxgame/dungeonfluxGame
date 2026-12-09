@@ -1,6 +1,8 @@
 #[path = "../../../df-finance/tests/support/mod.rs"]
 pub(crate) mod support;
 
+use tokio_postgres::Transaction;
+
 use df_assets::{
     Admission, AssetKind, Audience, DedupeScope, MediaRequestKey, Provenance, QuotaScope,
     RetentionClass,
@@ -18,7 +20,6 @@ use df_imagery::{
     ImageJournal, ImageOwner, OperationIdentity, SharingIdentity, VersionedSnapshot,
 };
 use df_types::{AccountId, OperationId};
-use tokio_postgres::Transaction;
 
 use super::{Config, DraftAdmissionPort, DraftAuthority};
 use support::world::{World, payer, purchase};
@@ -286,10 +287,17 @@ async fn run_actual_admission(refuse_authority: bool) {
                 .unwrap()
                 .replay
         );
-        let row=world.admin.query_one("SELECT count(*) FROM imagery.image_publication_allocation a \
-            JOIN imagery.image_finance_admission_binding f USING(publication_attempt,job_id,stage_id,asset_id,owner_scope) \
+        let row = world
+            .admin
+            .query_one(
+                "SELECT count(*) FROM imagery.image_publication_allocation a \
+            JOIN imagery.image_finance_admission_binding f \
+            USING(publication_attempt,job_id,stage_id,asset_id,owner_scope) \
             WHERE f.account_id=$1 AND f.campaign_id IS NULL AND f.session_id IS NULL",
-            &[&account().as_bytes().as_slice()]).await.unwrap();
+                &[&account().as_bytes().as_slice()],
+            )
+            .await
+            .unwrap();
         assert_eq!(row.get::<_, i64>(0), 1);
         assert_eq!(world.natural(2150, Some(payer(1)), None, None).await, 90);
     }

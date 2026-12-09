@@ -133,7 +133,9 @@ pub fn frame_address(base: &str, after: Option<u64>, boot_id: Option<&str>) -> S
     };
     match boot_id.filter(|boot| plain_boot_id(boot)) {
         Some(boot) => format!(
-            "{base}?{FRAME_AFTER_PARAMETER}={after}&{FRAME_BOOT_PARAMETER}={boot}&{FRAME_IDLE_PARAMETER}={FRAME_IDLE_NO_CONTENT}"
+            "{base}?{FRAME_AFTER_PARAMETER}={after}&\
+                        {FRAME_BOOT_PARAMETER}={boot}&\
+                        {FRAME_IDLE_PARAMETER}={FRAME_IDLE_NO_CONTENT}"
         ),
         None => format!(
             "{base}?{FRAME_AFTER_PARAMETER}={after}&{FRAME_IDLE_PARAMETER}={FRAME_IDLE_NO_CONTENT}"

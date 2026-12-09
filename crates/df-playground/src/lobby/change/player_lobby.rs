@@ -50,7 +50,7 @@ impl LobbyLine {
 
 /// A change to one lobby seat. A field left out stays as it is; a text left empty is taken away.
 /// Setting the state to open or closed first empties the seat.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SeatEdit {
     pub state: Option<SeatState>,
@@ -68,7 +68,7 @@ pub struct SeatEdit {
 }
 
 /// A change to the join panel: the game code and the words around it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct JoinEdit {
     pub hint: Option<String>,
@@ -79,7 +79,7 @@ pub struct JoinEdit {
 }
 
 /// A change to the party summary: who is at the table and what they are doing.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PartyEdit {
     pub joined: Option<u8>,
@@ -133,7 +133,7 @@ impl LobbyPart {
 }
 
 /// A change to the begin button.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BeginEdit {
     pub enabled: Option<bool>,

@@ -7,6 +7,8 @@
 
 use std::path::Path;
 
+use zeroize::Zeroizing;
+
 use df_campaign::table_link::descriptor::ProviderCapability;
 use df_imagery::oneshot_segment::{
     self, AnalysisMaskSet, SegmentConfig, SegmentError, SegmentPhases, SegmentRequest,
@@ -15,7 +17,6 @@ use df_scene_layout::{
     FULL_PERMILLE, PictureBinding, RegionGeometry, RegionRef, SceneLayout, SceneRegion, region_id,
 };
 use df_types::saturating_millis;
-use zeroize::Zeroizing;
 
 use super::limits::SCAN_TIMEOUT;
 use super::request::{

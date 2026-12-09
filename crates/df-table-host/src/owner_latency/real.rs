@@ -30,9 +30,11 @@ use std::time::{Duration, Instant};
 use df_table::config::{ConfigError, Settings};
 use df_table::ports::Clock;
 
+use super::commit::{CommitMode, MODELLED_POSTGRES_MS};
+use super::limits::COMMIT_DEADLINE_MS;
+use super::sha256::sha256;
+use super::statistics::{Summary, nanoseconds, summarise};
 use crate::adapters::{RulesBackend, story_ports};
-use crate::engine::EngineHandle as Handle;
-use crate::engine::Extras;
 use crate::engine::adapters::{
     Adapters, BrokerSide, DevClock, DevControls, DevKnowledge, DevNarrator,
 };
@@ -47,14 +49,10 @@ use crate::engine::limits::COMMAND_MAILBOX_CAPACITY;
 use crate::engine::report::EngineError;
 use crate::engine::request::{AudienceSpec, InputBody, InputRequest};
 use crate::engine::setup::{EngineConfig, EngineStartError, machines_for};
+use crate::engine::{EngineHandle as Handle, Extras};
 use crate::event_log::EventLog;
 use crate::text::TextRuntime;
 use crate::world::book::WorldBook;
-
-use super::commit::{CommitMode, MODELLED_POSTGRES_MS};
-use super::limits::COMMIT_DEADLINE_MS;
-use super::sha256::sha256;
-use super::statistics::{Summary, nanoseconds, summarise};
 
 /// The seats of the table: six, as S1 and the dev table have.
 pub const SEATS: u64 = 6;

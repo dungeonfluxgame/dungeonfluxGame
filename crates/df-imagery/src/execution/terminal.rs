@@ -1,9 +1,10 @@
 //! Output-only terminal authorization retains supplier outcomes and money reconciliation.
+use std::fmt;
+
 use super::{
     CandidateReceipt, DispatchId, DispatchView, ExecutionScope, ExecutionStageId, RecoveryLease,
     StageBasis, StageClaim, StageScope, StageView,
 };
-use std::fmt;
 
 #[derive(Clone, PartialEq)]
 pub enum TerminalActor {

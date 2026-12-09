@@ -7,14 +7,15 @@
 //! never evicted, so a flood of fresh keys cannot reset a real key's counter. Pure: the time is
 //! supplied, nothing is read from a clock.
 
-use df_types::saturating_millis;
 use std::collections::HashMap;
 use std::hash::Hash;
+
+use df_types::saturating_millis;
 
 use crate::throttle::{ThrottleDecision, ThrottlePolicy, Window, counted, decide};
 
 /// The outcome of counting one attempt.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Throttle {
     Allowed,
     Throttled {

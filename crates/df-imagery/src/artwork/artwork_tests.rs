@@ -1,5 +1,6 @@
-use super::*;
 use df_types::AccountId;
+
+use super::*;
 
 fn campaign(byte: u8) -> CampaignId {
     CampaignId::from_bytes(&[byte; 16]).unwrap()

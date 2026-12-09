@@ -2,13 +2,12 @@
 //! whose fault it is.
 
 use axum::http::StatusCode;
+
 use df_table::config::SettingCause;
 use df_table::event::FailureCause;
 use df_table::outcome::DeclineCode;
 use df_table::owner_queue::NotDeclinedCause;
 use df_table::ports::PortName;
-
-use crate::dev_http::{BodyCause, BodyError, QueryError, RouteError};
 
 use super::commit::{FsOp, IoKind, StoreCause};
 use super::report::{
@@ -16,6 +15,7 @@ use super::report::{
     WireIntentCause,
 };
 use super::setup::StartCause;
+use crate::dev_http::{BodyCause, BodyError, QueryError, RouteError};
 
 /// The text serde writes for a unit variant of a `snake_case` enum.
 fn serde_name(value: &impl serde::Serialize) -> String {

@@ -21,7 +21,7 @@ use std::{fmt, future::Future, net::IpAddr, pin::Pin, sync::Arc};
 use crate::records::EmailAddress;
 
 /// Which provider holds the credentials; stored with the identity link.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum IdentityProviderKind {
     WorkOs,
     /// The faithful fake used by tests.
@@ -49,7 +49,7 @@ pub const MAXIMUM_SUBJECT_BYTES: usize = 256;
 pub const MAXIMUM_PROVIDER_TOKEN_BYTES: usize = 512;
 
 /// A user as the provider describes it.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderUser {
     /// The provider's stable user id.
     pub subject: String,
@@ -59,12 +59,12 @@ pub struct ProviderUser {
 }
 
 /// What the provider may be told about the caller, for its own abuse screening.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct CallerContext {
     pub ip: Option<IpAddr>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IdentityFailure {
     /// The provider could not be reached or answered with a failure; nothing was learned.
     Unavailable,
@@ -74,7 +74,7 @@ pub enum IdentityFailure {
     Malformed,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CreateUser {
     Created(ProviderUser),
     /// The provider already has a user at this address.
@@ -83,7 +83,7 @@ pub enum CreateUser {
     PasswordRejected,
 }
 
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Authentication {
     Authenticated {
         user: ProviderUser,
@@ -114,7 +114,7 @@ impl fmt::Debug for Authentication {
     }
 }
 
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum ResetStart {
     /// The token travels in our email; the provider does not send its own.
     Started {
@@ -136,14 +136,14 @@ impl fmt::Debug for ResetStart {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetPassword {
     Set,
     /// The provider's own password policy refused the password.
     Rejected,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResetFinish {
     Reset(ProviderUser),
     /// Unknown, used or expired token.

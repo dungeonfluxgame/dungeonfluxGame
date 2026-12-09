@@ -98,7 +98,10 @@ impl EscalationSourceOwner for Authority {
         if let Some(id) = self.completion
             && current.state().facts.iter().any(|fact| {
                 fact.id == id
-                    && matches!(&fact.value, FactValue::ContentEvent { definition, .. } if definition == &content())
+                    && matches!(
+                        &fact.value,
+                        FactValue::ContentEvent { definition, .. } if definition == &content()
+                    )
                     && current.state().decisions.iter().any(|decision| {
                         decision.operation == fact.operation
                             && decision.revision == fact.revision
@@ -448,9 +451,17 @@ fn missing_source_invalid_bounds_duplicates_and_overflow_refuse() {
             admission: Cell::new(admission),
             ..Authority::default()
         };
-        assert!(
-            matches!(select_encounter(&owner, &f.current, basis(), f.current.pins(), &candidates, selection_limits()), Err(EscalationError::PolicyGap(value)) if value == admission)
-        );
+        assert!(matches!(
+            select_encounter(
+                &owner,
+                &f.current,
+                basis(),
+                f.current.pins(),
+                &candidates,
+                selection_limits(),
+            ),
+            Err(EscalationError::PolicyGap(value)) if value == admission
+        ));
     }
     for limits in [
         EscalationLimits {

@@ -3,8 +3,6 @@
 //! from its entries, a book never holds more than its bound, and an input walks no book however
 //! many entries the books hold.
 
-use crate::ports::{ActionId, PurposeName, RulingAnswer, RulingKey, RulingScope, RulingTier};
-
 use crate::envelope::PendingId;
 use crate::golden::World;
 use crate::identity::{MachineId, SceneId, TurnSeq};
@@ -13,11 +11,16 @@ use crate::outcome::PendingKind;
 use crate::pending::bounded::BoundedMap;
 use crate::pending::digest::{reset_walked_entries, walked_entries};
 use crate::pending::window::{Completion, ResolutionWindow};
-use crate::pending::{Continuation, PendingBook, PendingMark, PendingOpening, PendingResolution};
-use crate::pending::{RulingBook, RulingSource, ScopedRuling};
+use crate::pending::{
+    Continuation, PendingBook, PendingMark, PendingOpening, PendingResolution, RulingBook,
+    RulingSource, ScopedRuling,
+};
 use crate::pipeline::RequestBook;
 use crate::pipeline_fixtures_tests::{action, allows, seat, world_of};
-use crate::ports::{ConfirmationReason, Offer};
+use crate::ports::{
+    ActionId, ConfirmationReason, Offer, PurposeName, RulingAnswer, RulingKey, RulingScope,
+    RulingTier,
+};
 use crate::testkit::{ScriptedRulesOwner, correlation};
 
 /// A small deterministic generator, so a script is a function of its seed.

@@ -4,6 +4,8 @@
 //! It owns the draw plan and the sum of an `NdS+M` roll. A Critical Hit rolls the damage dice
 //! twice and adds the modifier once (page 16). The caller supplies every face; it never rolls, and
 //! it does not apply Resistance, Hit Point maximums or any other rule to the total.
+use serde::{Deserialize, Serialize};
+
 use super::abilities::Ability;
 use super::d20::HeroicInspiration;
 use super::dice::{
@@ -13,10 +15,9 @@ use super::dice::{
 use super::result::{Modifier, ModifierLabel, Natural, RollOutcome, RollResult, RollSubject};
 use super::{Faces, RollError};
 use crate::influence::RollMode;
-use serde::{Deserialize, Serialize};
 
 /// One dice expression to roll.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DiceRequest {
     /// Any role except `Test`, which belongs to a D20 Test.

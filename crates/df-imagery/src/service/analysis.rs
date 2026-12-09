@@ -1,6 +1,23 @@
 //! Standalone decision admission uses the same receipts, interests and authorization boundary.
+
+use crate::config::ImageConfig;
+use crate::intent_codec::{CONFIG_CODEC_VERSION, decode_config, encode_config};
+use crate::journal::{
+    AcceptCommand, AcceptOutcome, AcceptTarget, JournalError, OperationView, VersionedSnapshot,
+};
+use crate::policy::{PolicyDecision, PolicyInput, decide};
+
 use super::analysis_codec::{self, DecodedAnalysis};
-use super::*;
+use super::analysis_types::{
+    ImageAnalysisOperation, ImageAnalysisRequest, ImageAnalysisResult, StoredAnalysisAuthorization,
+};
+use super::{
+    ImageAuthorizer, ImageDemandView, ImageExecutionState, ImageJournal, ImageObservations,
+    ImageService, ImageServiceError, OperationHandle, PROTOCOL_MAX_SNAPSHOT_BYTES, RequestCause,
+    RequestOutcome, ServiceAction, ServiceClock, ServiceIds, apply_result_visibility,
+    checked_deadline, final_result_visible, map_accept_error, map_encode_error, map_lookup_error,
+    project_demand, sharing_identity, snapshot_version_matches, validate_linkage,
+};
 
 impl<J, C, I, A, R, O> ImageService<J, C, I, A, R, O>
 where

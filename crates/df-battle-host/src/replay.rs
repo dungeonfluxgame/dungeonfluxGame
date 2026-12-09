@@ -20,17 +20,19 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
+
 use df_battle_script::{BattleCheckpoint, BattleError, BattleRuntime, TickTrace};
 use df_battlefield::timeline::{
     DivergenceView, ReplayEntry, ReplayList, SeekTarget, TimelineMode, TimelineStep, TimelineView,
 };
-use serde::{Deserialize, Serialize};
 
 use crate::hand;
 use crate::limits::{
     MAXIMUM_DIVERGENCE_TEXT_CHARS, MAXIMUM_LISTED_REPLAYS, MAXIMUM_REPLAY_FILE_BYTES,
     MAXIMUM_REPLAY_ID_CHARS, MAXIMUM_TICKS_PER_TURN,
 };
+use crate::narration::NarratedLine;
 
 /// The replay file format's version, in every header.
 pub const REPLAY_FORMAT_VERSION: u32 = 1;
@@ -99,7 +101,7 @@ impl From<BattleError> for ReplayError {
 }
 
 /// The round and active combatant of `battle.turn`; a change of either starts a turn.
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TurnMark {
     pub round: u32,
     pub active: Option<String>,
@@ -121,7 +123,7 @@ impl TurnMark {
 }
 
 /// What a recording is of: its first line.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReplayHeader {
     pub version: u32,
     pub id: String,
@@ -143,7 +145,7 @@ pub struct ReplayHeader {
 }
 
 /// Where a branch left its parent replay.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplayParent {
     pub id: String,
     pub step: u32,
@@ -151,14 +153,14 @@ pub struct ReplayParent {
 
 /// A value the host wrote into the battle just before a tick: a phone's claim or choice
 /// (`scripts/hand.lua`). Re-simulating the step writes it again first.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResourceWrite {
     pub resource: String,
     pub value: serde_json::Value,
 }
 
 /// One recorded tick.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RecordedStep {
     pub step: u32,
     /// Written into the battle before the tick, in order.
@@ -174,7 +176,7 @@ pub struct RecordedStep {
 }
 
 /// One line of a replay file.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "line", rename_all = "snake_case")]
 pub enum ReplayLine {
     Header(ReplayHeader),
@@ -189,16 +191,23 @@ pub enum ReplayLine {
         step: u32,
         script_revision: String,
     },
+    /// The DM's line narrating `step` (`crate::narration`): its text, voice and clip.
+    Narration {
+        step: u32,
+        narration: NarratedLine,
+    },
 }
 
 /// A whole recording in memory.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Recording {
     pub header: ReplayHeader,
     pub steps: Vec<RecordedStep>,
     pub checkpoints: BTreeMap<u32, BattleCheckpoint>,
     /// Revision changes after the header's, by the step they were noticed at.
     pub revisions: BTreeMap<u32, String>,
+    /// The DM's lines, by the step each narrates.
+    pub narrations: BTreeMap<u32, NarratedLine>,
 }
 
 impl Recording {
@@ -240,6 +249,12 @@ impl Recording {
                     script_revision: revision.clone(),
                 });
             }
+            if let Some(narration) = self.narrations.get(&step.step) {
+                lines.push(ReplayLine::Narration {
+                    step: step.step,
+                    narration: narration.clone(),
+                });
+            }
             if let Some(checkpoint) = self.checkpoints.get(&step.step) {
                 lines.push(ReplayLine::Checkpoint {
                     step: step.step,
@@ -260,7 +275,7 @@ impl Recording {
 }
 
 /// What a new recording is of, and where its files go.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct ReplaySource {
     pub level: String,
     pub scene: String,
@@ -312,7 +327,7 @@ struct Divergence {
 }
 
 /// How one paced tick moved the timeline.
-#[derive(Debug, Default, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq, Default)]
 pub struct Advance {
     /// The script error of the tick played, if one stopped it.
     pub error: Option<String>,
@@ -359,6 +374,7 @@ impl Timeline {
             steps: Vec::new(),
             checkpoints: BTreeMap::from([(0, checkpoint)]),
             revisions: BTreeMap::new(),
+            narrations: BTreeMap::new(),
         };
         let mut timeline = Self {
             recording,
@@ -418,6 +434,21 @@ impl Timeline {
     /// A re-simulated step differed from the recording and the battle shows the new outcome.
     pub fn diverged(&self) -> bool {
         self.divergence.is_some()
+    }
+
+    /// Records `narration` as the DM's line of the step shown now, when the battle is live
+    /// there; `false` when it is not (reviewing, diverged), and nothing is recorded.
+    pub fn record_narration(&mut self, narration: NarratedLine) -> bool {
+        if !self.is_live() || self.position == 0 {
+            return false;
+        }
+        let step = self.position;
+        self.write(&ReplayLine::Narration {
+            step,
+            narration: narration.clone(),
+        });
+        self.recording.narrations.insert(step, narration);
+        true
     }
 
     /// The battle shows the end of its recording and plays on live from there.
@@ -805,6 +836,7 @@ file_bytes={} ms={}",
         self.recording.steps.truncate(shared as usize);
         self.recording.checkpoints.retain(|step, _| *step <= shared);
         self.recording.revisions.retain(|step, _| *step <= shared);
+        self.recording.narrations.retain(|step, _| *step <= shared);
         self.position = shared;
         self.divergence = None;
         self.branch_before_live = false;
@@ -1012,6 +1044,7 @@ pub fn read_replay(directory: &Path, id: &str) -> Result<Recording, ReplayError>
         steps: Vec::new(),
         checkpoints: BTreeMap::new(),
         revisions: BTreeMap::new(),
+        narrations: BTreeMap::new(),
     };
     for (index, line) in lines.enumerate() {
         let number = index + 2;
@@ -1039,6 +1072,14 @@ pub fn read_replay(directory: &Path, id: &str) -> Result<Recording, ReplayError>
                 script_revision,
             }) => {
                 recording.revisions.insert(step, script_revision);
+            }
+            Ok(ReplayLine::Narration { step, narration }) if step <= recording.end() => {
+                recording.narrations.insert(step, narration);
+            }
+            Ok(ReplayLine::Narration { step, .. }) => {
+                return Err(unreadable(format!(
+                    "line {number}: narration {step} comes before its step"
+                )));
             }
             Ok(ReplayLine::Header(_)) => {
                 return Err(unreadable(format!("line {number}: a second header")));

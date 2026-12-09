@@ -19,17 +19,17 @@ use df_types::{ClientBindingId, MemberId, OperationId, SessionId};
 
 // Synthetic identities/proofs are private, never credential issuers or a channel.
 // A finite serialized fixture supplies verified facts, not cryptographic evidence.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Principal(u8);
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Purpose {
     Recovery,
     GuestLink,
     AccountLink,
 }
 
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Proof {
     principal: Principal,
     generation: u64,
@@ -70,14 +70,14 @@ struct State {
     committed_game_decisions: u8,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Failure {
     Unavailable,
     LostAcknowledgement,
     Capacity,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Fault {
     None,
     Before,
@@ -86,7 +86,7 @@ enum Fault {
     UnknownAfter,
 }
 
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 enum Intent {
     Recovery {
         challenge: u8,
@@ -417,11 +417,14 @@ impl AccountAuthority for Authority {
         )
     }
 
-    fn with_link(
+    fn with_link<F>(
         &mut self,
         request: &LinkRequest<'_, Self>,
-        apply: impl FnOnce(LinkRecord<'_, Self>) -> Result<AccountReceipt<Principal>, AccountRefusal>,
-    ) -> AccountOutcome<Principal, Failure> {
+        apply: F,
+    ) -> AccountOutcome<Principal, Failure>
+    where
+        F: FnOnce(LinkRecord<'_, Self>) -> Result<AccountReceipt<Principal>, AccountRefusal>,
+    {
         let intent = Intent::Link {
             guest: request.guest.clone(),
             account: request.account.clone(),
@@ -588,8 +591,7 @@ fn linked_guest_lost_local_storage_recovers_same_account_without_new_campaign() 
 }
 
 #[test]
-fn recovery_uses_actual_publication_fence_before_serialization_and_requires_new_binding_and_audience()
- {
+fn recovery_uses_publication_fence_before_serialization_and_requires_new_binding_and_audience() {
     let mut authority = Authority::new();
     let old = authority.lease();
     let proof = authority.proof(Purpose::Recovery);

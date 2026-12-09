@@ -7,16 +7,16 @@ use std::{cell::RefCell, cmp::Ordering};
 
 use df_knowledge::ranking::{CandidateCost, RankingLimits, RankingOwner, RetrievalOwner};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct ObserverId(pub u64);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct RetrievalRequest {
     pub observer: ObserverId,
     pub access_generation: u64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct KnowledgeBasis {
     pub observer: ObserverId,
     pub source_generation: u64,
@@ -24,14 +24,14 @@ pub(super) struct KnowledgeBasis {
     pub access_generation: u64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct RankFacts {
     pub relevance: u16,
     pub salience: u16,
     pub recency: u16,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct MemoryCandidate {
     pub reference: u64,
     pub visible_to: ObserverId,
@@ -41,13 +41,13 @@ pub(super) struct MemoryCandidate {
     pub cost: CandidateCost,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum BatchCoverage {
     Complete,
     Incomplete,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct MemoryCandidateBatch {
     pub source_generation: u64,
     pub index_generation: u64,
@@ -56,7 +56,7 @@ pub(super) struct MemoryCandidateBatch {
     pub candidates: Vec<MemoryCandidate>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum OwnerError {
     AccessDenied,
     StaleBasis,
@@ -64,7 +64,7 @@ pub(super) enum OwnerError {
     Capacity,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Event {
     AuthorizeQuery,
     ReadBatch,
@@ -76,7 +76,7 @@ pub(super) enum Event {
     AuthorizeReturn(usize),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum QueryPolicy {
     Allow,
     DenyAtCall(usize),

@@ -4,7 +4,9 @@ use df_account_app::wire::{
     ActionOutcome, ReviewDecision, ReviewItem, TableAction, TableDetailView, TableHealth,
     TableListView,
 };
-use df_portal::app_api::ports::*;
+use df_portal::app_api::ports::{
+    OperatorAct, OperatorTables, PortError, PortResult, Ports, ReviewQueue,
+};
 use df_types::SessionId;
 
 pub(crate) struct Refusing;

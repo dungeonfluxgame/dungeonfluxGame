@@ -273,10 +273,17 @@ fn postgres_save_runtime_cannot_read_or_write_other_campaigns_or_tenants() {
                 "save_operations",
                 "resume_fences",
             ] {
-                let rows = as_runtime(&client, &token,
-                    &format!("SELECT count(*) FROM df_save.{table} WHERE tenant_id = $1 AND campaign_id = $2"),
-                    &[&tenant, &campaign]
-                ).await.expect("foreign rows hidden");
+                let rows = as_runtime(
+                    &client,
+                    &token,
+                    &format!(
+                        "SELECT count(*) FROM df_save.{table} \
+                         WHERE tenant_id = $1 AND campaign_id = $2"
+                    ),
+                    &[&tenant, &campaign],
+                )
+                .await
+                .expect("foreign rows hidden");
                 assert_eq!(
                     rows[0].get::<_, i64>(0),
                     0,
@@ -293,16 +300,27 @@ fn postgres_save_runtime_cannot_read_or_write_other_campaigns_or_tenants() {
             .expect("foreign links hidden");
             assert_eq!(rows[0].get::<_, i64>(0), 0);
             let error = as_runtime(
-                &client, &token,
-                "INSERT INTO df_save.save_links (save_point_id, link_kind, linked_id) VALUES ($1, 'paid_generation', $2)",
+                &client,
+                &token,
+                "INSERT INTO df_save.save_links (save_point_id, link_kind, linked_id) \
+                 VALUES ($1, 'paid_generation', $2)",
                 &[&save, &new_id],
-            ).await.expect_err("foreign link insert");
+            )
+            .await
+            .expect_err("foreign link insert");
             assert_eq!(runtime_support::sqlstate(&error).as_deref(), Some("42501"));
             for sql in [
-                "INSERT INTO df_save.save_points (save_point_id, tenant_id, campaign_id, branch_id, codec_version, schema_version, content_version, checkpoint) VALUES ($3,$1,$2,$3,1,1,1,'x')",
-                "INSERT INTO df_save.resume_fences (tenant_id, campaign_id, recovery_epoch, claim_seq, placement_id) VALUES ($1,$2,1,99,$3)",
-                "INSERT INTO df_save.branch_heads (tenant_id, campaign_id, branch_id, head_save_point_id) VALUES ($1,$2,$3,$4)",
-                "INSERT INTO df_save.save_operations (tenant_id, campaign_id, operation_id, fingerprint, result_save_point_id, result_bytes) VALUES ($1,$2,$3,decode(repeat('11',32),'hex'),$4,'x')",
+                "INSERT INTO df_save.save_points \
+                 (save_point_id, tenant_id, campaign_id, branch_id, codec_version, \
+                  schema_version, content_version, checkpoint) VALUES ($3,$1,$2,$3,1,1,1,'x')",
+                "INSERT INTO df_save.resume_fences \
+                 (tenant_id, campaign_id, recovery_epoch, claim_seq, placement_id) \
+                 VALUES ($1,$2,1,99,$3)",
+                "INSERT INTO df_save.branch_heads \
+                 (tenant_id, campaign_id, branch_id, head_save_point_id) VALUES ($1,$2,$3,$4)",
+                "INSERT INTO df_save.save_operations \
+                 (tenant_id, campaign_id, operation_id, fingerprint, result_save_point_id, \
+                  result_bytes) VALUES ($1,$2,$3,decode(repeat('11',32),'hex'),$4,'x')",
             ] {
                 let mut params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
                     vec![&tenant, &campaign, &new_id];
@@ -320,11 +338,13 @@ fn postgres_save_runtime_cannot_read_or_write_other_campaigns_or_tenants() {
             }
             for (sql, key) in [
                 (
-                    "UPDATE df_save.save_points SET checkpoint = 'changed' WHERE save_point_id = $1 RETURNING save_point_id",
+                    "UPDATE df_save.save_points SET checkpoint = 'changed' \
+                     WHERE save_point_id = $1 RETURNING save_point_id",
                     save,
                 ),
                 (
-                    "UPDATE df_save.resume_fences SET recovery_epoch = 9 WHERE tenant_id = $1 RETURNING placement_id",
+                    "UPDATE df_save.resume_fences SET recovery_epoch = 9 \
+                     WHERE tenant_id = $1 RETURNING placement_id",
                     tenant,
                 ),
             ] {
@@ -336,15 +356,33 @@ fn postgres_save_runtime_cannot_read_or_write_other_campaigns_or_tenants() {
                     }
                 }
             }
-            let moved = as_runtime(&client, &token,
-                "UPDATE df_save.branch_heads SET head_save_point_id = $3 WHERE tenant_id = $1 AND campaign_id = $2 RETURNING branch_id",
-                &[&tenant, &campaign, &first.save_point_id.as_bytes().as_slice()]
-            ).await.expect("foreign head hidden");
+            let moved = as_runtime(
+                &client,
+                &token,
+                "UPDATE df_save.branch_heads SET head_save_point_id = $3 \
+                 WHERE tenant_id = $1 AND campaign_id = $2 RETURNING branch_id",
+                &[
+                    &tenant,
+                    &campaign,
+                    &first.save_point_id.as_bytes().as_slice(),
+                ],
+            )
+            .await
+            .expect("foreign head hidden");
             assert!(moved.is_empty());
-            let error = as_runtime(&client, &token,
-                "UPDATE df_save.branch_heads SET head_save_point_id = $1 WHERE tenant_id = $2 AND campaign_id = $3",
-                &[&save, &first.tenant_id.as_bytes().as_slice(), &first.campaign_id.as_bytes().as_slice()]
-            ).await.expect_err("own head cannot reference a foreign save");
+            let error = as_runtime(
+                &client,
+                &token,
+                "UPDATE df_save.branch_heads SET head_save_point_id = $1 \
+                 WHERE tenant_id = $2 AND campaign_id = $3",
+                &[
+                    &save,
+                    &first.tenant_id.as_bytes().as_slice(),
+                    &first.campaign_id.as_bytes().as_slice(),
+                ],
+            )
+            .await
+            .expect_err("own head cannot reference a foreign save");
             assert_eq!(runtime_support::sqlstate(&error).as_deref(), Some("23503"));
         }
     });
@@ -514,14 +552,21 @@ fn postgres_save_foreign_parent_is_refused_by_writer_and_database() {
                 store.branch_from(first.save_point_id, &branch).await,
                 Err(SaveError::SavePointNotFound)
             );
-            let error = client.execute(
-                "INSERT INTO df_save.save_points (save_point_id, tenant_id, campaign_id, branch_id, \
-                 parent_save_point_id, codec_version, schema_version, content_version, checkpoint) \
-                 VALUES ($1,$2,$3,$4,$5,1,1,1,'x')",
-                &[&branch.save_point_id.as_bytes().as_slice(), &branch.tenant_id.as_bytes().as_slice(),
-                  &branch.campaign_id.as_bytes().as_slice(), &branch.branch_id.as_bytes().as_slice(),
-                  &first.save_point_id.as_bytes().as_slice()]
-            ).await.expect_err("database rejects foreign parent even as superuser");
+            let error = client
+                .execute(
+                    "INSERT INTO df_save.save_points (save_point_id, tenant_id, campaign_id, \
+                     branch_id, parent_save_point_id, codec_version, schema_version, \
+                     content_version, checkpoint) VALUES ($1,$2,$3,$4,$5,1,1,1,'x')",
+                    &[
+                        &branch.save_point_id.as_bytes().as_slice(),
+                        &branch.tenant_id.as_bytes().as_slice(),
+                        &branch.campaign_id.as_bytes().as_slice(),
+                        &branch.branch_id.as_bytes().as_slice(),
+                        &first.save_point_id.as_bytes().as_slice(),
+                    ],
+                )
+                .await
+                .expect_err("database rejects foreign parent even as superuser");
             assert_eq!(runtime_support::sqlstate(&error).as_deref(), Some("23503"));
         }
         let row = client
@@ -553,7 +598,8 @@ fn postgres_save_no_expired_or_superseded_token_sees_or_writes_rows() {
         }
         for update in [
             "UPDATE df_runtime.placement_secrets SET is_current = false",
-            "UPDATE df_runtime.placement_secrets SET is_current = true, lease_until = clock_timestamp() - interval '1 second'",
+            "UPDATE df_runtime.placement_secrets SET is_current = true, \
+             lease_until = clock_timestamp() - interval '1 second'",
         ] {
             client
                 .batch_execute(update)

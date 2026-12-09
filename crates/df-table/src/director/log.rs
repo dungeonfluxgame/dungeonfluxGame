@@ -170,7 +170,8 @@ impl Entry {
                 )];
                 if let Some(requested) = clamped_from {
                     lines.push(format!(
-                        "CAMERA clamped requested={requested} allowed={zoom_percent} serial={serial}"
+                        "CAMERA clamped requested={requested} allowed={zoom_percent} \
+                         serial={serial}"
                     ));
                 }
                 lines

@@ -1,7 +1,8 @@
 //! Four finite no-dispatch terminal states carry actual stored evidence, never invented claims.
+use std::fmt;
+
 use super::{DispatchId, ExecutionStageId, StageClaim, StageScope};
 use crate::ImageJobId;
-use std::fmt;
 #[derive(Clone, Eq, PartialEq)]
 pub struct UnclaimedTerminal {
     pub scope: StageScope,

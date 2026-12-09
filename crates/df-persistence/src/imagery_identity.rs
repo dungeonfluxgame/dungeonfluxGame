@@ -50,7 +50,7 @@ pub const IMAGERY_IDENTITY_MIGRATION_SQL: &str =
 /// The one closed authority context a binding or principal lives in. Hosted
 /// rows prove a customer finance tuple; the local guest proves only local
 /// development ownership. A typed [`ImageOwner`] alone never selects one.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthorityMode {
     Hosted,
     LocalGuest,
@@ -59,7 +59,7 @@ pub enum AuthorityMode {
 
 /// The durable kind of one stored binding. Hosted run and seat rows never
 /// share a key with the local guest row.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BindingKind {
     HostRun,
     HostSeat,
@@ -68,7 +68,7 @@ pub enum BindingKind {
 
 /// Why an identity write or read failed. Carries no owner bytes: a scope
 /// conflict must never leak another owner id.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IdentityError {
     /// The key already names a different tuple; reread it instead of writing.
     Conflict,
@@ -85,7 +85,7 @@ pub enum IdentityError {
 }
 
 /// Whether a bind stored a new row or replayed the identical stored one.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BindOutcome {
     Accepted,
     Existing,
@@ -93,7 +93,7 @@ pub enum BindOutcome {
 
 /// One durable hosted run binding: the trusted allocation's finance tuple to
 /// its gameplay session, run and owner fence.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostRunBinding {
     pub tenant: [u8; 16],
     pub campaign: [u8; 16],
@@ -106,7 +106,7 @@ pub struct HostRunBinding {
 
 /// One durable hosted seat binding: the canonical account/member to its
 /// gameplay member, run/session and active generation.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostSeatBinding {
     pub tenant: [u8; 16],
     pub campaign: [u8; 16],
@@ -123,7 +123,7 @@ pub struct HostSeatBinding {
 /// The one retained local-guest bootstrap: a persisted local identity with
 /// its exact scoped operation and fingerprint replay. Names no customer,
 /// campaign, run or finance tuple.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalGuestBinding {
     pub member: [u8; 16],
     pub session: [u8; 16],
@@ -184,11 +184,19 @@ pub async fn bind_host_run(
     }
     match rows::insert_host_run(transaction, binding, now_ms).await {
         Ok(true) => {
-            transaction.execute(
-                "INSERT INTO imagery.image_host_fence_history VALUES ($1::bytea,$2::bytea,$3::bytea,$4::bytea)",
-                &[&binding.tenant.as_slice(), &binding.campaign.as_slice(),
-                  &binding.hosted_session.as_slice(), &binding.fence.as_slice()],
-            ).await.map_err(rows::unavailable_of)?;
+            transaction
+                .execute(
+                    "INSERT INTO imagery.image_host_fence_history \
+                     VALUES ($1::bytea,$2::bytea,$3::bytea,$4::bytea)",
+                    &[
+                        &binding.tenant.as_slice(),
+                        &binding.campaign.as_slice(),
+                        &binding.hosted_session.as_slice(),
+                        &binding.fence.as_slice(),
+                    ],
+                )
+                .await
+                .map_err(rows::unavailable_of)?;
             Ok(BindOutcome::Accepted)
         }
         Ok(false) => {
@@ -276,7 +284,7 @@ pub async fn read_host_seat(
 }
 
 /// Stable canonical key for a hosted credential mutation.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostSeatKey {
     pub tenant: [u8; 16],
     pub campaign: [u8; 16],
@@ -474,12 +482,22 @@ async fn verify_run(
     transaction: &Transaction<'_>,
     run: &HostRunBinding,
 ) -> Result<(), IdentityError> {
-    let row = transaction.query_one(
-        "SELECT imagery.current_run($1::bytea,$2::bytea,$3::bytea,$4::bytea,$5::bytea,$6::bytea,$7::bytea)",
-        &[&run.tenant.as_slice(), &run.campaign.as_slice(), &run.hosted_session.as_slice(),
-          &run.gameplay_tenant.as_slice(), &run.gameplay_session.as_slice(), &run.run.as_slice(),
-          &run.fence.as_slice()],
-    ).await.map_err(rows::unavailable_of)?;
+    let row = transaction
+        .query_one(
+            "SELECT imagery.current_run(\
+             $1::bytea,$2::bytea,$3::bytea,$4::bytea,$5::bytea,$6::bytea,$7::bytea)",
+            &[
+                &run.tenant.as_slice(),
+                &run.campaign.as_slice(),
+                &run.hosted_session.as_slice(),
+                &run.gameplay_tenant.as_slice(),
+                &run.gameplay_session.as_slice(),
+                &run.run.as_slice(),
+                &run.fence.as_slice(),
+            ],
+        )
+        .await
+        .map_err(rows::unavailable_of)?;
     if row.get::<_, bool>(0) {
         Ok(())
     } else {
@@ -616,25 +634,41 @@ pub async fn rebind_host_run(
     if identity != stored || stored.fence != *expected_fence {
         return Err(IdentityError::Conflict);
     }
-    let inserted = transaction.execute(
-        "INSERT INTO imagery.image_host_fence_history VALUES ($1::bytea,$2::bytea,$3::bytea,$4::bytea) \
-         ON CONFLICT DO NOTHING",
-        &[&binding.tenant.as_slice(), &binding.campaign.as_slice(), &binding.hosted_session.as_slice(),
-          &binding.fence.as_slice()],
-    ).await.map_err(rows::unavailable_of)?;
+    let inserted = transaction
+        .execute(
+            "INSERT INTO imagery.image_host_fence_history \
+             VALUES ($1::bytea,$2::bytea,$3::bytea,$4::bytea) ON CONFLICT DO NOTHING",
+            &[
+                &binding.tenant.as_slice(),
+                &binding.campaign.as_slice(),
+                &binding.hosted_session.as_slice(),
+                &binding.fence.as_slice(),
+            ],
+        )
+        .await
+        .map_err(rows::unavailable_of)?;
     if inserted != 1 {
         return match rows::read_host_run(transaction, binding).await? {
             Some(current) if current == *binding => Ok(BindOutcome::Existing),
             _ => Err(IdentityError::Conflict),
         };
     }
-    let changed = transaction.execute(
-        "UPDATE imagery.image_host_run_binding SET owner_fence=$4::bytea,owner_epoch=owner_epoch+1 \
-         WHERE tenant_id=$1::bytea AND campaign_id=$2::bytea AND hosted_session_id=$3::bytea \
-         AND owner_fence=$5::bytea",
-        &[&binding.tenant.as_slice(), &binding.campaign.as_slice(), &binding.hosted_session.as_slice(),
-          &binding.fence.as_slice(), &expected_fence.as_slice()],
-    ).await.map_err(rows::unavailable_of)?;
+    let changed = transaction
+        .execute(
+            "UPDATE imagery.image_host_run_binding \
+             SET owner_fence=$4::bytea,owner_epoch=owner_epoch+1 \
+             WHERE tenant_id=$1::bytea AND campaign_id=$2::bytea AND hosted_session_id=$3::bytea \
+             AND owner_fence=$5::bytea",
+            &[
+                &binding.tenant.as_slice(),
+                &binding.campaign.as_slice(),
+                &binding.hosted_session.as_slice(),
+                &binding.fence.as_slice(),
+                &expected_fence.as_slice(),
+            ],
+        )
+        .await
+        .map_err(rows::unavailable_of)?;
     if changed == 1 {
         Ok(BindOutcome::Accepted)
     } else {
@@ -652,7 +686,7 @@ pub struct LocalRunGrant {
 }
 
 /// Current stored local run authority. It carries no customer account or hosted finance tuple.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct LocalRunAuthority {
     pub tenant: [u8; 16],
     pub session: [u8; 16],
@@ -742,12 +776,14 @@ pub async fn resolve_local_run(
     })
 }
 
-/// Hosted composition must call this before enabling Hosted accounting; local installation is insufficient.
+/// Hosted composition must call this before enabling Hosted accounting; local installation is
+/// insufficient.
 pub async fn require_hosted_identity_schema(
     transaction: &Transaction<'_>,
 ) -> Result<(), IdentityError> {
-    let row=transaction.query_one(
-        "SELECT to_regclass('accounts.account') IS NOT NULL \
+    let row = transaction
+        .query_one(
+            "SELECT to_regclass('accounts.account') IS NOT NULL \
          AND to_regclass('accounts.web_session') IS NOT NULL \
          AND to_regclass('campaigns.campaign') IS NOT NULL \
          AND to_regclass('campaigns.campaign_member') IS NOT NULL \
@@ -756,22 +792,31 @@ pub async fn require_hosted_identity_schema(
          AND to_regrole('df_runtime_definer') IS NOT NULL \
          AND to_regrole('df_imagery_admission') IS NOT NULL \
          AND EXISTS (SELECT 1 FROM pg_proc p \
-             WHERE p.oid=to_regprocedure('imagery.current_run(bytea,bytea,bytea,bytea,bytea,bytea,bytea)') \
+             WHERE p.oid=to_regprocedure(\
+                 'imagery.current_run(bytea,bytea,bytea,bytea,bytea,bytea,bytea)') \
              AND p.proowner=to_regrole('df_runtime_definer') AND p.prosecdef) \
-         AND has_schema_privilege(to_regrole('df_imagery_admission'),to_regnamespace('imagery'),'USAGE') \
+         AND has_schema_privilege(\
+             to_regrole('df_imagery_admission'),to_regnamespace('imagery'),'USAGE') \
          AND has_function_privilege(to_regrole('df_imagery_admission'), \
-             to_regprocedure('imagery.current_run(bytea,bytea,bytea,bytea,bytea,bytea,bytea)'),'EXECUTE') \
+             to_regprocedure(\
+                 'imagery.current_run(bytea,bytea,bytea,bytea,bytea,bytea,bytea)'),'EXECUTE') \
          AND EXISTS (SELECT 1 FROM pg_proc p \
-             WHERE p.oid=to_regprocedure('imagery.lock_hosted_authority_evidence(bytea,bytea,bytea,bytea,bytea,bytea,bytea)') \
+             WHERE p.oid=to_regprocedure(\
+                 'imagery.lock_hosted_authority_evidence(\
+                  bytea,bytea,bytea,bytea,bytea,bytea,bytea)') \
              AND p.proowner=to_regrole('df_runtime_definer') AND p.prosecdef) \
          AND has_function_privilege(to_regrole('df_imagery_admission'), \
-             to_regprocedure('imagery.lock_hosted_authority_evidence(bytea,bytea,bytea,bytea,bytea,bytea,bytea)'),'EXECUTE') \
+             to_regprocedure(\
+                 'imagery.lock_hosted_authority_evidence(\
+                  bytea,bytea,bytea,bytea,bytea,bytea,bytea)'),'EXECUTE') \
          AND has_table_privilege(to_regrole('df_imagery_admission'), \
              to_regclass('imagery.image_host_run_binding'),'SELECT') \
          AND has_table_privilege(to_regrole('df_imagery_admission'), \
              to_regclass('imagery.image_host_seat_binding'),'SELECT')",
-        &[],
-    ).await.map_err(rows::unavailable_of)?;
+            &[],
+        )
+        .await
+        .map_err(rows::unavailable_of)?;
     if row.get::<_, bool>(0) {
         Ok(())
     } else {

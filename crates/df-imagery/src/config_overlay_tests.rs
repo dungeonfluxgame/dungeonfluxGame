@@ -1833,7 +1833,13 @@ fn generation_quality_named_variants_resolve_across_every_overlay() {
 
 #[test]
 fn operation_models_resolve_independently_with_per_field_precedence() {
-    let text = "[imagery.backends.fal]\nmodel = \"fallback\"\ngeneration_model = \"generation\"\nedit_model = \"edit\"\nalpha_model = \"alpha\"\n";
+    let text = concat!(
+        "[imagery.backends.fal]\n",
+        "model = \"fallback\"\n",
+        "generation_model = \"generation\"\n",
+        "edit_model = \"edit\"\n",
+        "alpha_model = \"alpha\"\n",
+    );
     let env = [("DF_IMAGERY_BACKEND_FAL_EDIT_MODEL", "environment-edit")];
     let mut patch = empty_patch();
     parse_runtime_value(&mut patch, "backends.fal.alpha_model", "runtime-alpha").unwrap();
@@ -1975,7 +1981,13 @@ max_stderr_bytes = 524288
 fn trusted_analysis_routes_resolve_file_environment_and_runtime_fields() {
     for stage in ["classification", "inspection"] {
         let text = format!(
-            "[imagery.analysis.{stage}]\naccount = \"file-analysis\"\nmodel = \"custom/file-model\"\nendpoint = \"http://analysis.operator.test:8080/v1/responses\"\nmaximum_output_tokens = 1024\n"
+            "[imagery.analysis.{stage}]\n{}",
+            concat!(
+                "account = \"file-analysis\"\n",
+                "model = \"custom/file-model\"\n",
+                "endpoint = \"http://analysis.operator.test:8080/v1/responses\"\n",
+                "maximum_output_tokens = 1024\n",
+            )
         );
         let file = resolve_text(&text);
         let field = format!("analysis.{stage}");
@@ -2053,7 +2065,13 @@ fn complete_analysis_routes_can_be_configured_by_environment_alone_and_cleared()
             .maximum_output_tokens,
         4096
     );
-    let text = "[imagery.analysis.inspection]\naccount = \"operator-analysis\"\nmodel = \"custom/model\"\nendpoint = \"http://localhost:9080/responses\"\nmaximum_output_tokens = 4096\n";
+    let text = concat!(
+        "[imagery.analysis.inspection]\n",
+        "account = \"operator-analysis\"\n",
+        "model = \"custom/model\"\n",
+        "endpoint = \"http://localhost:9080/responses\"\n",
+        "maximum_output_tokens = 4096\n",
+    );
     let clear = [("DF_IMAGERY_ANALYSIS_INSPECTION", "none")];
     let resolved = resolve(text, &clear, &RuntimePatch::empty(), 1).unwrap();
     assert!(resolved.config.analysis.inspection.is_none());
@@ -2078,7 +2096,13 @@ fn analysis_route_errors_are_atomic_and_redacted() {
         "[imagery.analysis.inspection]\naccount = 12\n",
         "[imagery.analysis.unknown]\n",
         "[imagery.analysis.inspection]\ncredential = \"private-test-value\"\n",
-        "[imagery.analysis.inspection]\naccount = \"operator\"\nmodel = \"custom/model\"\nendpoint = \"http://localhost:9080/responses\"\nmaximum_output_tokens = 0\n",
+        concat!(
+            "[imagery.analysis.inspection]\n",
+            "account = \"operator\"\n",
+            "model = \"custom/model\"\n",
+            "endpoint = \"http://localhost:9080/responses\"\n",
+            "maximum_output_tokens = 0\n",
+        ),
     ] {
         let error = resolve(text, &[], &RuntimePatch::empty(), 1).unwrap_err();
         assert!(!format!("{error:?}").contains("private-test-value"));
@@ -2105,7 +2129,13 @@ fn analysis_route_errors_are_atomic_and_redacted() {
 #[test]
 fn purpose_generation_overrides_follow_all_input_layers_and_clear_independently() {
     use crate::config::GenerationQuality;
-    let text = "[imagery]\nbackend = \"fal\"\n[imagery.purposes.animation_frame]\nbackend = \"bfl\"\nquality_override = \"medium\"\nmodel_override = \"custom/file-frame\"\n";
+    let text = concat!(
+        "[imagery]\nbackend = \"fal\"\n",
+        "[imagery.purposes.animation_frame]\n",
+        "backend = \"bfl\"\n",
+        "quality_override = \"medium\"\n",
+        "model_override = \"custom/file-frame\"\n",
+    );
     let file = resolve_text(text);
     let frame = file.config.purpose(Purpose::AnimationFrame);
     assert_eq!(frame.quality_override, Some(GenerationQuality::Medium));
@@ -2210,9 +2240,11 @@ fn purpose_generation_overrides_follow_all_input_layers_and_clear_independently(
             .model_override,
         None
     );
-    let file_clear = resolve_text(
-        "[imagery.purposes.animation_frame]\nquality_override = \"none\"\nmodel_override = \"none\"\n",
-    );
+    let file_clear = resolve_text(concat!(
+        "[imagery.purposes.animation_frame]\n",
+        "quality_override = \"none\"\n",
+        "model_override = \"none\"\n",
+    ));
     assert_eq!(
         file_clear
             .config
@@ -2257,7 +2289,11 @@ fn invalid_purpose_generation_overrides_do_not_mutate_the_patch() {
 #[test]
 fn moderation_override_resolves_every_layer_and_clears_without_changing_quality() {
     use crate::request::ProviderModeration;
-    let text = "[imagery.purposes.animation_frame]\nquality_override = \"medium\"\nmoderation_override = \"low\"\n";
+    let text = concat!(
+        "[imagery.purposes.animation_frame]\n",
+        "quality_override = \"medium\"\n",
+        "moderation_override = \"low\"\n",
+    );
     let file = resolve_text(text);
     assert_eq!(
         file.config
@@ -2345,7 +2381,12 @@ fn moderation_override_resolves_every_layer_and_clears_without_changing_quality(
 
 #[test]
 fn analysis_preparation_bounds_follow_each_input_layer_with_field_provenance() {
-    let file = "[imagery.analysis.preparation]\nmax_pixels = 40000000\nmax_picture_bytes = 2097152\nmax_request_bytes = 33554432\n";
+    let file = concat!(
+        "[imagery.analysis.preparation]\n",
+        "max_pixels = 40000000\n",
+        "max_picture_bytes = 2097152\n",
+        "max_request_bytes = 33554432\n",
+    );
     let configured = resolve_text(file);
     assert_eq!(
         configured.config.analysis.preparation.max_pixels,
@@ -2453,7 +2494,13 @@ fn analysis_preparation_bounds_follow_each_input_layer_with_field_provenance() {
 fn standalone_analysis_routes_follow_file_environment_and_runtime_controls() {
     for stage in ["head_locations", "staging_identity", "staging_facing"] {
         let file = format!(
-            "[imagery.analysis.{stage}]\naccount = \"private-analysis\"\nmodel = \"file-model\"\nendpoint = \"https://analysis.example/v1\"\nmaximum_output_tokens = 2048\n"
+            "[imagery.analysis.{stage}]\n{}",
+            concat!(
+                "account = \"private-analysis\"\n",
+                "model = \"file-model\"\n",
+                "endpoint = \"https://analysis.example/v1\"\n",
+                "maximum_output_tokens = 2048\n",
+            )
         );
         let variable = format!("DF_IMAGERY_ANALYSIS_{}_MODEL", stage.to_ascii_uppercase());
         let mut patch = RuntimePatch::empty();
@@ -2494,7 +2541,8 @@ fn segmentation_preserves_fal_route_and_separate_operator_preparation_bounds() {
     let file = concat!(
         "[imagery.analysis.segmentation]\nprovider = \"fal\"\naccount = \"sam-private\"\n",
         "model = \"fal-ai/sam-3-1/image-rle\"\nendpoint = \"https://queue.fal.run\"\n",
-        "[imagery.analysis.segmentation_preparation]\nmax_pixels = 40000000\nmax_picture_bytes = 6291456\nmax_request_bytes = 12582912\n",
+        "[imagery.analysis.segmentation_preparation]\n",
+        "max_pixels = 40000000\nmax_picture_bytes = 6291456\nmax_request_bytes = 12582912\n",
     );
     let env = [
         (
@@ -2578,7 +2626,10 @@ fn segmentation_preserves_fal_route_and_separate_operator_preparation_bounds() {
 
 #[test]
 fn purpose_accounts_remain_distinct_from_backend_and_unrelated_purposes() {
-    let file = "[imagery.backends.openai]\naccount = \"general-openai\"\n[imagery.purposes.animation_frame]\naccount_override = \"creator-openai\"\n";
+    let file = concat!(
+        "[imagery.backends.openai]\naccount = \"general-openai\"\n",
+        "[imagery.purposes.animation_frame]\naccount_override = \"creator-openai\"\n",
+    );
     let env = [(
         "DF_IMAGERY_PURPOSE_ANIMATION_FRAME_ACCOUNT_OVERRIDE",
         "operator-creator",

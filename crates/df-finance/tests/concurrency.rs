@@ -7,12 +7,14 @@
 
 mod support;
 
+use serde_json::json;
+
 use df_commerce::finance_ids::{AttemptId, UsageEventId};
 use df_commerce::lifecycle::Deadlines;
 use df_commerce::settlement::{ReleaseReason, UsageSource};
 use df_finance::admit::AdmissionOutcome;
 use df_finance::service::FinanceError;
-use serde_json::json;
+
 use support::attack::service_client;
 use support::invariants;
 use support::world::{Service, World, credit_command, operation, payer, purchase};
@@ -317,8 +319,8 @@ fn every_flow_at_once_never_deadlocks_and_keeps_every_invariant() {
         }
         for round in 0..3_u8 {
             let base = round * 10;
-            // Work in flight for the round: two sent attempts to settle, one admitted to cancel, one
-            // settled to credit.
+            // Work in flight for the round: two sent attempts to settle, one admitted to
+            // cancel, one settled to credit.
             let to_settle_a = admit_and_send(&world, &mut setup, base + 1).await;
             let to_settle_b = admit_and_send(&world, &mut setup, base + 2).await;
             let command = world.admit_command(base + 3, 400_000, 100_000);

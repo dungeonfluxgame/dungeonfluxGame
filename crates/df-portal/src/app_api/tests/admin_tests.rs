@@ -1,8 +1,9 @@
 use axum::http::StatusCode;
+use serde_json::{Value, json};
+
 use df_account_app::wire::{
     OperatorCapability, ProviderHealth, Quantity, ReconciliationKind, ReviewFlag, StatementCategory,
 };
-use serde_json::{Value, json};
 
 use super::fixtures::{Browser, Harness};
 use crate::app_api::{
@@ -378,7 +379,11 @@ async fn a_review_decision_removes_the_item_and_is_audited() {
         .operator
         .post(
             "/app/api/admin/review/portrait-1/decision",
-            &json!({"decision": "reject", "reason": "Looks like a real person", "operation": operation}),
+            &json!({
+                "decision": "reject",
+                "reason": "Looks like a real person",
+                "operation": operation,
+            }),
         )
         .await;
     assert_eq!(decided.json()["outcome"], json!("done"));

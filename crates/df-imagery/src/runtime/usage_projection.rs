@@ -3,17 +3,17 @@
 
 use std::collections::BTreeMap;
 
+use df_types::Money;
+
+use super::RuntimeUsage;
 use crate::cost::{
     CostRoute, CostUnits, PinnedCostReceipt, UsageEvidence, UsageRevision, pinned_call_id,
 };
 use crate::execution::{DispatchId, DispatchMode, ExecutionScope, ExecutionStageId, StageKind};
 use crate::{ImageJobId, ImageOwner};
-use df_types::Money;
-
-use super::RuntimeUsage;
 
 /// Finite bounds selected by the authorized reader; excess is rejected without truncation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UsageProjectionLimits {
     pub max_attempts: usize,
     pub max_observations: usize,
@@ -22,7 +22,7 @@ pub struct UsageProjectionLimits {
 }
 
 /// Which read-projection envelope was exceeded; no record content is exposed.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UsageProjectionBound {
     Attempts,
     Observations,
@@ -32,7 +32,7 @@ pub enum UsageProjectionBound {
 }
 
 /// Projection failures never turn missing or conflicting evidence into a monetary value.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UsageProjectionError {
     InvalidLimits,
     BoundExceeded(UsageProjectionBound),
@@ -83,7 +83,7 @@ impl std::fmt::Display for UsageProjectionError {
 impl std::error::Error for UsageProjectionError {}
 
 /// One stored execution attempt. Retries retain their own dispatch entry.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageAttempt {
     pub scope: ExecutionScope,
     pub kind: StageKind,
@@ -94,7 +94,7 @@ pub struct UsageAttempt {
 pub type RawBookCostReceipt = PinnedCostReceipt;
 
 /// Matched by the authorized runtime reader, never constructible by a consumer request.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ActualCostReceipt {
     scope: ExecutionScope,
     record: RawBookCostReceipt,
@@ -150,7 +150,7 @@ impl ActualCostReceipt {
 }
 
 /// A Book amount, with uncertainty kept separate from a verified legitimate zero.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageUsageAmount {
     /// Stored local transform with no supplier dispatch or finance identity; never Money zero.
     NotApplicable,
@@ -161,7 +161,7 @@ pub enum ImageUsageAmount {
 }
 
 /// Exact heterogeneous units for one latest revision; no categories or attempts are summed.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct RecordedStageUsage {
     pub revision: UsageRevision,
     pub provider: String,
@@ -184,14 +184,14 @@ impl std::fmt::Debug for RecordedStageUsage {
 }
 
 /// No observation is different from an observed Unknown supplier outcome.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StageUsageObservation {
     Pending,
     Recorded(RecordedStageUsage),
 }
 
 /// One stage attempt, including billed unusable work and distinct paid retries.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageStageUsage {
     pub stage: ExecutionStageId,
     pub dispatch: DispatchId,
@@ -201,7 +201,7 @@ pub struct ImageStageUsage {
 }
 
 /// A scoped read view. It intentionally has no mixed-category or monetary grand total.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageUsageSummary {
     pub job: ImageJobId,
     pub stages: Vec<ImageStageUsage>,

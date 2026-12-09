@@ -71,7 +71,8 @@ fn an_importer_with_a_job_creates_a_session_and_writes_the_rows_of_that_campaign
         assert_eq!(read.len(), 1);
         let unclaimed: bool = client
             .query_one(
-                "SELECT lease_until = '-infinity' AND owner_fence <> '\\x00000000000000000000000000000000' \
+                "SELECT lease_until = '-infinity' \
+                 AND owner_fence <> '\\x00000000000000000000000000000000' \
                  FROM df_game.sessions",
                 &[],
             )
@@ -135,10 +136,11 @@ fn an_importer_is_refused_on_another_campaign() {
         let foreign_operation = as_importer(
             &client,
             JOB_TOKEN,
-            "INSERT INTO df_game.operations (tenant_id, session_id, principal_id, command_namespace, \
-             recovery_epoch, operation_id, fingerprint_version, canonical_fingerprint, committed_epoch, \
-             committed_sequence, receipt_version, receipt) VALUES ($1::bytea, $2::bytea, $3::bytea, \
-             $4::bytea, 1, $5::bytea, 1, $6, 1, 1, 1, NULL)",
+            "INSERT INTO df_game.operations (tenant_id, session_id, principal_id, \
+             command_namespace, recovery_epoch, operation_id, fingerprint_version, \
+             canonical_fingerprint, committed_epoch, committed_sequence, receipt_version, \
+             receipt) VALUES ($1::bytea, $2::bytea, $3::bytea, $4::bytea, 1, $5::bytea, 1, $6, \
+             1, 1, 1, NULL)",
             &[
                 &second.tenant,
                 &other_session,
@@ -156,8 +158,9 @@ fn an_importer_is_refused_on_another_campaign() {
         let foreign_fact = as_importer(
             &client,
             JOB_TOKEN,
-            "INSERT INTO df_game.facts (tenant_id, session_id, committed_epoch, committed_sequence, \
-             ordinal, fact_version, fact) VALUES ($1::bytea, $2::bytea, 1, 1, 1, 1, '\\x02')",
+            "INSERT INTO df_game.facts (tenant_id, session_id, committed_epoch, \
+             committed_sequence, ordinal, fact_version, fact) \
+             VALUES ($1::bytea, $2::bytea, 1, 1, 1, 1, '\\x02')",
             &[&second.tenant, &other_session],
         )
         .await;
@@ -168,9 +171,10 @@ fn an_importer_is_refused_on_another_campaign() {
         let foreign_intent = as_importer(
             &client,
             JOB_TOKEN,
-            "INSERT INTO df_game.intents (tenant_id, session_id, principal_id, command_namespace, \
-             recovery_epoch, operation_id, slot, effect_id, run_id, committed_epoch, committed_sequence, \
-             process_generation, execution_mode, intent_kind, intent_version, intent) \
+            "INSERT INTO df_game.intents (tenant_id, session_id, principal_id, \
+             command_namespace, recovery_epoch, operation_id, slot, effect_id, run_id, \
+             committed_epoch, committed_sequence, process_generation, execution_mode, \
+             intent_kind, intent_version, intent) \
              VALUES ($1::bytea, $2::bytea, $3::bytea, $4::bytea, 1, $5::bytea, 1, $6::bytea, \
              $7::bytea, 1, 1, 1, 1, 1, 1, '\\x02')",
             &[
@@ -299,7 +303,8 @@ fn an_importer_cannot_write_a_fence_or_a_lease_or_touch_the_directory() {
         open_import(&client, &first, JOB_TOKEN, 600).await;
         for sql in [
             "INSERT INTO df_game.sessions (tenant_id, session_id, run_id, recovery_epoch, \
-             in_epoch_sequence, owner_fence, lease_until) VALUES ('\\x00', '\\x00', '\\x00', 1, 0, '\\x00', now())",
+             in_epoch_sequence, owner_fence, lease_until) \
+             VALUES ('\\x00', '\\x00', '\\x00', 1, 0, '\\x00', now())",
             "UPDATE df_game.sessions SET lease_until = 'infinity'",
             "UPDATE df_game.sessions SET owner_fence = '\\x0000000000000000000000000000ffff'",
             "DELETE FROM df_game.checkpoints",

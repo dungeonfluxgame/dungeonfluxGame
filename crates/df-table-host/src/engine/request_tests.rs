@@ -1,12 +1,10 @@
 //! What a dev caller sends: closed keys, the operation and audience a query names, and bodies
 //! that refuse what they do not read.
 
-use df_table::identity::OperationId;
-
-use super::machine_io::WireIntentBody;
-use df_table::identity::SeatId;
+use df_table::identity::{OperationId, SeatId};
 use df_table::inspect::InspectAudience;
 
+use super::machine_io::WireIntentBody;
 use super::request::{
     AudienceQuery, AudienceSpec, ClockControl, CommitFault, DumpQuery, EventLevelRequest,
     InspectName, InspectQuery, ProposalSource, TraceOperation, TraceQuery, ViableQuery,

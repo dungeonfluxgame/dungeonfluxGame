@@ -1,8 +1,9 @@
 //! Durable operator authority contracts. Values alone confer no caller authorization.
 //! MFA cryptography and HTTP admission belong to their respective adapters.
 
-use df_types::{AccountId, OperationId, TenantId, WebSessionId};
 use sha2::{Digest, Sha256};
+
+use df_types::{AccountId, OperationId, TenantId, WebSessionId};
 
 /// Maximum lifetime of a newly issued operator grant, in milliseconds.
 pub const MAXIMUM_OPERATOR_GRANT_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
@@ -10,7 +11,7 @@ pub const MAXIMUM_OPERATOR_GRANT_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
 pub const MAXIMUM_OPERATOR_PAGE: u16 = 100;
 
 /// Explicit independent powers; no capability implies another capability.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(i16)]
 pub enum OperatorCapability {
     SupportInspect = 1,
@@ -122,11 +123,11 @@ impl OperatorCapability {
 /// `planning/admin-controls.md` section 1): role names and the capabilities each expands to. It
 /// only expands `staff grant --role` and labels the Staff page; the grant row's capabilities are
 /// the live authority, so editing a role never changes a grant.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StaffRoles(Vec<(String, OperatorCapabilities)>);
 
 /// Why a roles file was refused; staff features stay off until it is fixed.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StaffRolesError {
     /// Not the expected JSON shape.
     Malformed,
@@ -220,7 +221,7 @@ impl StaffRoles {
 }
 
 /// A nonempty canonical set, bounded by the closed capability catalog.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OperatorCapabilities(Vec<OperatorCapability>);
 
 impl OperatorCapabilities {
@@ -243,7 +244,7 @@ impl OperatorCapabilities {
 }
 
 /// The resource boundary at which a capability may be exercised.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OperatorScope {
     Global,
     Account(AccountId),
@@ -265,11 +266,11 @@ impl OperatorScope {
 }
 
 /// A grant identity shares its creating operation's stable identity, without a new registry.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OperatorGrantId(pub OperationId);
 
 /// A normalized reason or support reference, containing 1..500 non-control characters.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OperatorReason(String);
 
 impl OperatorReason {
@@ -287,11 +288,11 @@ impl OperatorReason {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OperatorFingerprint(pub [u8; 32]);
 
 /// Session facts must be loaded from durable server authority, never browser claims.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OperatorSessionBasis {
     pub account: AccountId,
     pub session: WebSessionId,
@@ -304,13 +305,13 @@ pub struct OperatorSessionBasis {
 }
 
 /// Host-only bootstrap has no web session; protected web actions retain the exact proof basis.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OperatorAuditBasis {
     Host,
     Session(OperatorSessionBasis),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i16)]
 pub enum OperatorAuditAction {
     Grant = 1,
@@ -403,7 +404,7 @@ impl OperatorAuditAction {
 }
 
 /// External owner ids remain opaque bounded references, never private content or URLs.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OperatorTargetReference(String);
 
 impl OperatorTargetReference {
@@ -422,7 +423,7 @@ impl OperatorTargetReference {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OperatorAuditTarget {
     Account(AccountId),
     Grant(OperatorGrantId),
@@ -434,7 +435,7 @@ pub enum OperatorAuditTarget {
     Audit,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i16)]
 pub enum OperatorAuditOutcome {
     Applied = 1,
@@ -444,7 +445,7 @@ pub enum OperatorAuditOutcome {
 }
 
 /// Redacted durable audit metadata; no credentials, secret bytes or private bodies.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewOperatorAudit {
     pub basis: OperatorAuditBasis,
     pub action: OperatorAuditAction,
@@ -460,16 +461,16 @@ pub struct NewOperatorAudit {
     pub reverses: Option<OperatorAuditId>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct OperatorAuditId(pub u64);
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OperatorAuditRecord {
     pub id: OperatorAuditId,
     pub event: NewOperatorAudit,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OperatorGrant {
     pub id: OperatorGrantId,
     pub account: AccountId,
@@ -482,7 +483,7 @@ pub struct OperatorGrant {
     pub enrolment_generation: u64,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GrantOperator {
     pub account: AccountId,
     pub capabilities: OperatorCapabilities,
@@ -493,7 +494,7 @@ pub struct GrantOperator {
     pub correlation: OperationId,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RevokeOperator {
     pub grant: OperatorGrantId,
     pub account: AccountId,
@@ -504,7 +505,7 @@ pub struct RevokeOperator {
 }
 
 /// Host-only commands; adapters must not expose this authority through HTTP.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OperatorCommand {
     Grant(GrantOperator),
     Revoke(RevokeOperator),
@@ -556,7 +557,7 @@ impl OperatorCommand {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OperatorReceipt {
     pub operation: OperationId,
     pub grant: OperatorGrantId,
@@ -565,7 +566,7 @@ pub struct OperatorReceipt {
 }
 
 /// Definite refusals are separate from storage loss and uncertain commit acknowledgement.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OperatorError {
     InvalidReason,
     InvalidCapabilities,
@@ -601,7 +602,7 @@ pub enum OperatorError {
 }
 
 /// A validated keyset page size; zero and unbounded requests are refused.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OperatorPageSize(u16);
 
 impl OperatorPageSize {
@@ -623,7 +624,7 @@ pub struct SealedOperatorSecret {
     pub ciphertext: Vec<u8>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OperatorMfaState {
     Pending,
     Active,
@@ -654,7 +655,7 @@ pub struct OperatorEnrolmentTicket {
 }
 
 /// A sensitive-action proof is bound to one exact command and consumed atomically by its owner.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OperatorActionProof {
     pub id: OperationId,
     pub basis: OperatorSessionBasis,
@@ -715,7 +716,7 @@ pub struct NewSessionProof {
 }
 
 /// One row of the Staff page. The store returns the full email; the service masks it.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StaffMember {
     pub account: AccountId,
     pub email: String,
@@ -755,7 +756,7 @@ pub const REDACTED_REASON: &str = "[redacted after deletion]";
 /// later than the last one used (`CodeRefused` otherwise); it becomes the last used step and the
 /// proof is stored, unconsumed, until `expires_at_ms`, with the reason in the reason store under
 /// the operation id (so the effect's rows can refer to it before the audit row exists).
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct NewActionProof {
     pub proof: OperationId,
     pub basis: OperatorSessionBasis,
@@ -772,7 +773,7 @@ pub struct NewActionProof {
 /// The end of a staff action, in one transaction: its proof (if any) consumed, its audit row
 /// appended under the operator's account and its reason kept in the reason store under the
 /// operation id. A repeat returns the first row.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct FinishAction {
     pub operator: AccountId,
     pub target_account: AccountId,
@@ -781,7 +782,7 @@ pub struct FinishAction {
 }
 
 /// A reason from the reason store; after the target's deletion its text is a fixed placeholder.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredReason {
     pub text: String,
     pub is_redacted: bool,

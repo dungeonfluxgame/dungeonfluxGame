@@ -10,6 +10,8 @@
 //! when the seat leaves or changes hero, and creation opens again for the next start once the
 //! lobby gathers after play. Lines carry seats, hero ids, states, slots and counts, never a name.
 
+use std::sync::Arc;
+
 use df_playground::pages::creation::{BuildChoose, BuildState, CreationView};
 use df_playground::pages::wire::HeroSheetView;
 use df_rules::local_journey::SpeciesSize;
@@ -31,7 +33,6 @@ use crate::seat::key::KeyHash;
 use crate::seat::request::SeatError;
 use crate::seat::table::{self, ActionResult};
 use crate::state::AppState;
-use std::sync::Arc;
 
 /// One `CREATION transition` line.
 pub(crate) fn transition_line(transition: &CreationTransition, slot: Option<&str>) -> String {

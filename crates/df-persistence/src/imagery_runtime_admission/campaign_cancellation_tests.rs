@@ -1,6 +1,7 @@
 //! Actual allocated campaign funds follow the same canonical unused cancellation path.
-use super::*;
 use df_finance::{OwnerScope, ProviderStageAdmission, ProviderStageBinding};
+
+use super::*;
 async fn assert_legacy_protocol_denied(
     world: &World,
     finance: &Mutex<FinanceService<FakeFence, FakeMedia, FakeMembers>>,
@@ -53,10 +54,19 @@ async fn assert_legacy_protocol_denied(
             .release(attempt, ReleaseReason::NotDispatched)
     );
     use df_commerce::plan::{ChangeKind, EventKind, FinancePlan, Row, RowChange};
-    let identities = world.admin.query_one(
-        "SELECT a.reservation_id,a.revision,r.revision FROM finance.provider_attempt a JOIN finance.reservation r USING(reservation_id) WHERE a.attempt_id=$1",
-        &[&attempt.as_bytes().as_slice()],
-    ).await.unwrap();
+    let identities = world
+        .admin
+        .query_one(
+            concat!(
+                "SELECT a.reservation_id,a.revision,r.revision ",
+                "FROM finance.provider_attempt a ",
+                "JOIN finance.reservation r USING(reservation_id) ",
+                "WHERE a.attempt_id=$1",
+            ),
+            &[&attempt.as_bytes().as_slice()],
+        )
+        .await
+        .unwrap();
     let mut attempt_plan = FinancePlan::new(
         df_commerce::finance_ids::EventId::from_array([0xfd; 16]),
         EventKind::AttemptPrepared,
@@ -112,8 +122,25 @@ impl RuntimeImageAuthority for CampaignAuthority {
         {
             return Err(Error::LinkConflict);
         }
-        tx.query_opt("SELECT 1 FROM public.funded_campaign_authority h JOIN finance.session_funding s ON s.session_id=h.session AND s.campaign_id=h.campaign AND s.tenant_id=h.tenant WHERE h.owner_scope=$1 AND h.tenant=$2 AND h.campaign=$3 AND h.session=$4 AND h.active AND s.status='open' FOR SHARE OF h",
-    &[&df_imagery::owner_scope_bytes(owner),&binding.tenant.as_bytes().as_slice(),&binding.campaign.as_bytes().as_slice(),&binding.session.as_bytes().as_slice()]).await.map_err(|error|Error::Finance(error.into()))?.map(|_|()).ok_or(Error::LinkConflict)
+        tx.query_opt(
+            concat!(
+                "SELECT 1 FROM public.funded_campaign_authority h ",
+                "JOIN finance.session_funding s ON s.session_id=h.session ",
+                "AND s.campaign_id=h.campaign AND s.tenant_id=h.tenant ",
+                "WHERE h.owner_scope=$1 AND h.tenant=$2 AND h.campaign=$3 ",
+                "AND h.session=$4 AND h.active AND s.status='open' FOR SHARE OF h",
+            ),
+            &[
+                &df_imagery::owner_scope_bytes(owner),
+                &binding.tenant.as_bytes().as_slice(),
+                &binding.campaign.as_bytes().as_slice(),
+                &binding.session.as_bytes().as_slice(),
+            ],
+        )
+        .await
+        .map_err(|error| Error::Finance(error.into()))?
+        .map(|_| ())
+        .ok_or(Error::LinkConflict)
     }
 }
 struct CampaignDemandAuthority(ImageOwner);
@@ -351,7 +378,21 @@ fn campaign_unused_release_matches_draft_atomicity_replay_and_send_refusal() {
                 .await
                 .unwrap();
             drop(funder);
-            world.admin.batch_execute("CREATE TABLE public.funded_campaign_authority(owner_scope bytea PRIMARY KEY,tenant bytea NOT NULL,campaign bytea NOT NULL,session bytea NOT NULL,active boolean NOT NULL); GRANT SELECT,UPDATE(active) ON public.funded_campaign_authority TO df_imagery_admission").await.unwrap();
+            world
+                .admin
+                .batch_execute(concat!(
+                    "CREATE TABLE public.funded_campaign_authority(",
+                    "owner_scope bytea PRIMARY KEY,",
+                    "tenant bytea NOT NULL,",
+                    "campaign bytea NOT NULL,",
+                    "session bytea NOT NULL,",
+                    "active boolean NOT NULL",
+                    "); ",
+                    "GRANT SELECT,UPDATE(active) ON public.funded_campaign_authority ",
+                    "TO df_imagery_admission",
+                ))
+                .await
+                .unwrap();
             world
                 .admin
                 .execute(
@@ -447,12 +488,20 @@ fn campaign_unused_release_matches_draft_atomicity_replay_and_send_refusal() {
             .unwrap();
             let mode = adapter.admit(&input).await.unwrap();
             assert!(matches!(mode, DispatchMode::Hosted(_)));
-            let held_key = world.admin.query_one(
-                "SELECT s.allocation_id,s.lot_id,a.payer_account_id,a.session_id
-                 FROM finance.reservation_share s JOIN finance.provider_attempt p USING(reservation_id)
-                 JOIN finance.allocation a USING(allocation_id) WHERE p.attempt_id=$1",
-                &[&mode.finance().unwrap().attempt.as_slice()],
-            ).await.unwrap();
+            let held_key = world
+                .admin
+                .query_one(
+                    concat!(
+                        "SELECT s.allocation_id,s.lot_id,a.payer_account_id,a.session_id ",
+                        "FROM finance.reservation_share s ",
+                        "JOIN finance.provider_attempt p USING(reservation_id) ",
+                        "JOIN finance.allocation a USING(allocation_id) ",
+                        "WHERE p.attempt_id=$1",
+                    ),
+                    &[&mode.finance().unwrap().attempt.as_slice()],
+                )
+                .await
+                .unwrap();
             assert_eq!(
                 held_key.get::<_, Vec<u8>>("payer_account_id").as_slice(),
                 payer(1).as_bytes().as_slice()
@@ -489,7 +538,14 @@ fn campaign_unused_release_matches_draft_atomicity_replay_and_send_refusal() {
             }
             if scenario == Scenario::SendRace {
                 let client = world.scratch.connect().await;
-                client.batch_execute("SET ROLE df_imagery_admission; SET lock_timeout='2s'; SET statement_timeout='30s'").await.unwrap();
+                client
+                    .batch_execute(concat!(
+                        "SET ROLE df_imagery_admission; ",
+                        "SET lock_timeout='2s'; ",
+                        "SET statement_timeout='30s'",
+                    ))
+                    .await
+                    .unwrap();
                 let second = FundedImageAdmission::new(
                     RuntimeAdmissionSettings {
                         dispatcher: [88; 16],
@@ -599,7 +655,20 @@ fn campaign_unused_release_matches_draft_atomicity_replay_and_send_refusal() {
                     }
                     Err(error) => panic!("unexpected send race failure: {error:?}"),
                 }
-                let row=world.admin.query_one("SELECT d.dispatch_state,a.dispatch_state,d.settlement FROM imagery.image_dispatch_attempt d JOIN finance.provider_attempt a ON a.attempt_id=d.finance_attempt WHERE d.dispatch_id=$1",&[&dispatch.as_bytes().as_slice()]).await.unwrap();
+                let row = world
+                    .admin
+                    .query_one(
+                        concat!(
+                            "SELECT d.dispatch_state,a.dispatch_state,d.settlement ",
+                            "FROM imagery.image_dispatch_attempt d ",
+                            "JOIN finance.provider_attempt a ",
+                            "ON a.attempt_id=d.finance_attempt ",
+                            "WHERE d.dispatch_id=$1",
+                        ),
+                        &[&dispatch.as_bytes().as_slice()],
+                    )
+                    .await
+                    .unwrap();
                 let pair = (
                     row.get::<_, String>(0),
                     row.get::<_, String>(1),
@@ -764,18 +833,35 @@ fn campaign_unused_release_matches_draft_atomicity_replay_and_send_refusal() {
                     .unwrap();
             }
             if scenario == Scenario::Prepared {
-                world.admin.batch_execute("CREATE SEQUENCE public.cancel_mirror_probe; GRANT USAGE ON SEQUENCE public.cancel_mirror_probe TO df_imagery_admission;
-                  CREATE FUNCTION public.reject_cancel_mirror() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
-                   IF NEW.settlement='released' AND OLD.settlement='held' THEN
-                    IF NOT EXISTS(SELECT 1 FROM finance.provider_attempt a JOIN finance.reservation r USING(reservation_id)
-                       WHERE a.attempt_id=NEW.finance_attempt AND a.dispatch_state='cancelled_unsent' AND a.customer_state='released'
-                         AND a.supplier_state='exposure_released' AND r.state='released') THEN
-                      RAISE EXCEPTION 'expected finance release before mirror';
-                    END IF;
-                    PERFORM nextval('public.cancel_mirror_probe'); RAISE EXCEPTION 'injected post-finance mirror failure';
-                   END IF; RETURN NEW; END $$;
-                  CREATE TRIGGER reject_cancel_mirror BEFORE UPDATE OF settlement ON imagery.image_dispatch_attempt
-                    FOR EACH ROW EXECUTE FUNCTION public.reject_cancel_mirror();").await.unwrap();
+                world
+                    .admin
+                    .batch_execute(concat!(
+                        "CREATE SEQUENCE public.cancel_mirror_probe;\n",
+                        "GRANT USAGE ON SEQUENCE public.cancel_mirror_probe ",
+                        "TO df_imagery_admission;\n",
+                        "CREATE FUNCTION public.reject_cancel_mirror() ",
+                        "RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN\n",
+                        " IF NEW.settlement='released' AND OLD.settlement='held' THEN\n",
+                        "  IF NOT EXISTS(\n",
+                        "   SELECT 1 FROM finance.provider_attempt a\n",
+                        "   JOIN finance.reservation r USING(reservation_id)\n",
+                        "   WHERE a.attempt_id=NEW.finance_attempt\n",
+                        "   AND a.dispatch_state='cancelled_unsent'\n",
+                        "   AND a.customer_state='released'\n",
+                        "   AND a.supplier_state='exposure_released'\n",
+                        "   AND r.state='released'\n",
+                        "  ) THEN\n",
+                        "    RAISE EXCEPTION 'expected finance release before mirror';\n",
+                        "  END IF;\n",
+                        "  PERFORM nextval('public.cancel_mirror_probe');\n",
+                        "  RAISE EXCEPTION 'injected post-finance mirror failure';\n",
+                        " END IF; RETURN NEW; END $$;\n",
+                        "CREATE TRIGGER reject_cancel_mirror ",
+                        "BEFORE UPDATE OF settlement ON imagery.image_dispatch_attempt\n",
+                        "  FOR EACH ROW EXECUTE FUNCTION public.reject_cancel_mirror();",
+                    ))
+                    .await
+                    .unwrap();
                 let before_fault = snapshot_rows(&world).await;
                 assert!(
                     adapter
@@ -804,7 +890,16 @@ fn campaign_unused_release_matches_draft_atomicity_replay_and_send_refusal() {
                     90
                 );
                 assert_eq!(world.line_sum(9100).await, 60);
-                world.admin.batch_execute("DROP TRIGGER reject_cancel_mirror ON imagery.image_dispatch_attempt; DROP FUNCTION public.reject_cancel_mirror(); DROP SEQUENCE public.cancel_mirror_probe;").await.unwrap();
+                world
+                    .admin
+                    .batch_execute(concat!(
+                        "DROP TRIGGER reject_cancel_mirror ",
+                        "ON imagery.image_dispatch_attempt; ",
+                        "DROP FUNCTION public.reject_cancel_mirror(); ",
+                        "DROP SEQUENCE public.cancel_mirror_probe;",
+                    ))
+                    .await
+                    .unwrap();
                 adapter
                     .release_unused(&admitted_job, dispatch, &receipt)
                     .await
@@ -816,7 +911,22 @@ fn campaign_unused_release_matches_draft_atomicity_replay_and_send_refusal() {
                     0
                 );
                 assert_eq!(world.line_sum(9100).await, 0);
-                let row=world.admin.query_one("SELECT d.dispatch_state,d.settlement,a.dispatch_state,a.supplier_state,r.state FROM imagery.image_dispatch_attempt d JOIN finance.provider_attempt a ON a.attempt_id=d.finance_attempt JOIN finance.reservation r USING(reservation_id) WHERE d.dispatch_id=$1",&[&dispatch.as_bytes().as_slice()]).await.unwrap();
+                let row = world
+                    .admin
+                    .query_one(
+                        concat!(
+                            "SELECT d.dispatch_state,d.settlement,",
+                            "a.dispatch_state,a.supplier_state,r.state ",
+                            "FROM imagery.image_dispatch_attempt d ",
+                            "JOIN finance.provider_attempt a ",
+                            "ON a.attempt_id=d.finance_attempt ",
+                            "JOIN finance.reservation r USING(reservation_id) ",
+                            "WHERE d.dispatch_id=$1",
+                        ),
+                        &[&dispatch.as_bytes().as_slice()],
+                    )
+                    .await
+                    .unwrap();
                 assert_eq!(
                     (
                         row.get::<_, String>(0),

@@ -1,13 +1,14 @@
 #[path = "../contracts/boundary.rs"]
 mod boundary;
 
-use boundary::{
-    AssetId, ClientId, Generation, GenerationError, RulesetComponent, RulesetId, UtteranceId,
-};
 use df_types::{
     BuildIdentity, BuildRevision, ClientBindingId, Currency, IdentityError, LiabilityRate,
     LocaleTag, MemberId, Money, MoneyError, OperationId, RecoveryEpoch, RevisionError,
     RevisionLabelError, RunId, SessionId, SessionRevision, TextIdentityError, Usage, UsageUnit,
+};
+
+use boundary::{
+    AssetId, ClientId, Generation, GenerationError, RulesetComponent, RulesetId, UtteranceId,
 };
 
 const BYTES: [u8; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];

@@ -1,6 +1,3 @@
-use futures::channel::oneshot;
-#[cfg(any(target_arch = "wasm32", test))]
-use futures::{FutureExt, future::Shared};
 #[cfg(any(target_arch = "wasm32", test))]
 use std::cell::RefCell;
 use std::{
@@ -8,6 +5,10 @@ use std::{
     pin::Pin,
     task::{Context, Poll},
 };
+
+use futures::channel::oneshot;
+#[cfg(any(target_arch = "wasm32", test))]
+use futures::{FutureExt, future::Shared};
 use tonic::Status;
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -34,6 +35,7 @@ impl ConnectionCancellation {
     pub(super) fn cancel(&self) {
         let sender = self.sender.borrow_mut().take();
         if let Some(sender) = sender {
+            // Receiver may have been dropped after cancellation already began.
             let _ = sender.send(());
         }
     }

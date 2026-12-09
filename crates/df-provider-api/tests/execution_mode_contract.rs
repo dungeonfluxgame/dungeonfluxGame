@@ -17,12 +17,12 @@ use df_types::{
     UsageUnit,
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StorageFailure {
     Offline,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RightsFailure {
     Revoked,
 }
@@ -149,13 +149,13 @@ impl FiniteLiveDispatch {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LiveFailure {
     WrongMode,
     Exhausted,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 enum ConsumerError {
     Owner(RequestError),
     Authority(RightsFailure),
@@ -208,7 +208,8 @@ fn case_json(
         Err(error) => format!("typed {error:?}"),
     };
     format!(
-        "{{\"outcome\":\"{outcome}\",\"prepared_reads\":{},\"replay_reads\":{},\"authorizations\":{},\"live_calls\":{},\"live_steps_remaining\":{}}}",
+        "{{\"outcome\":\"{outcome}\",\"prepared_reads\":{},\"replay_reads\":{},\
+         \"authorizations\":{},\"live_calls\":{},\"live_steps_remaining\":{}}}",
         store.prepared_reads.get(),
         store.replay_reads.get(),
         store.authorizations.get(),
@@ -705,9 +706,17 @@ fn consumed_json_witness_records_observed_decisions_and_native_boundary_limits()
         &live_dispatch,
     );
 
+    let decision = "PreparedOnly selects only prepared lookup; Replay selects only replay \
+        lookup; neither enters live dispatch on hit, miss, stale identity, storage failure, or \
+        rights refusal.";
+    let unresolved = [
+        "\"native provider egress admission and supplier authority are outside this contract\"",
+        "\"all six modality runtime integrations are not established by this test\"",
+    ]
+    .join(", ");
     let observed = format!(
         r#"{{
-  "decision": "PreparedOnly selects only prepared lookup; Replay selects only replay lookup; neither enters live dispatch on hit, miss, stale identity, storage failure, or rights refusal.",
+  "decision": "{decision}",
   "alternatives": ["fall through to another artifact mode", "retry with live provider"],
   "observed": {{
     "prepared_hit": {prepared_hit},
@@ -721,7 +730,7 @@ fn consumed_json_witness_records_observed_decisions_and_native_boundary_limits()
     "owner_mode_drift": {owner_mode_drift},
     "live_positive_control": {live_positive}
   }},
-  "unresolved": ["native provider egress admission and supplier authority are outside this contract", "all six modality runtime integrations are not established by this test"]
+  "unresolved": [{unresolved}]
 }}"#
     );
     println!("{observed}");

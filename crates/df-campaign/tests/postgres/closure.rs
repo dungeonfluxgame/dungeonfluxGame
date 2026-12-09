@@ -2,7 +2,6 @@
 //! scheduled deletions and the races with `unarchive` and transfer acceptance. B's role and
 //! transaction are stood in for by a login role in `df_accounts`.
 
-use df_campaign::store::NewProposal;
 use std::sync::Arc;
 
 use df_campaign::{
@@ -10,7 +9,7 @@ use df_campaign::{
     join_invitation::JoinRole,
     records::{CampaignStatus, EventKind, LeaveChunk, MemberStatus, TransferKind},
     roles::CampaignRole,
-    store::CampaignStore,
+    store::{CampaignStore, NewProposal},
 };
 use df_customer::BlockReason;
 use df_types::{AccountId, CampaignId};
@@ -782,7 +781,10 @@ async fn the_trait_leave_chunk_runs_one_chunk_and_says_where_to_resume() {
         .admin
         .client
         .query_one(
-            "SELECT count(*) FROM campaigns.campaign_member WHERE account_id = $1 AND status = 'active'",
+            concat!(
+                "SELECT count(*) FROM campaigns.campaign_member ",
+                "WHERE account_id = $1 AND status = 'active'",
+            ),
             &[&many.as_bytes().as_slice()],
         )
         .await

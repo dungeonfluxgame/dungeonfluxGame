@@ -5,6 +5,8 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
+use std::time::Duration;
+
 use df_auth::membership::{
     MembershipAuthority, MembershipError, MembershipRecord, MembershipRequest,
     authorize_membership, revalidate_membership,
@@ -30,7 +32,6 @@ use df_types::{
     Currency, LiabilityRate, Money, OperationId, PaidInvoiceId, SessionId, SubscriptionId, Usage,
     UsageUnit,
 };
-use std::time::Duration;
 
 const PRINCIPAL: u64 = 2;
 const PAYER: u64 = 3;
@@ -91,7 +92,7 @@ fn paid_subscription() -> SubscriptionState {
         .next
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LifecycleObservation {
     CancelAtPeriodEnd,
     CancelImmediate,
@@ -99,7 +100,7 @@ enum LifecycleObservation {
     RefundUnknown,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CandidateReceipt {
     ProposedOnly,
     PendingReconciliation,
@@ -591,14 +592,14 @@ fn source_unavailability_and_revocation_remain_explicit_after_paid_observation()
     );
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PortRefusal {
     WrongScope,
     ConflictingOperation,
     OperationPending,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PortFailure {
     WrongOperation,
 }
@@ -1285,7 +1286,7 @@ fn checkout_deadline_fingerprint_and_supplier_identity_cannot_be_replaced() {
     );
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TestJournalHead {
     AuthenticatedCurrent { journal: u64, protected: u64 },
     Missing,
@@ -1295,7 +1296,7 @@ enum TestJournalHead {
     RestoredUnconfirmed { journal: u64, protected: u64 },
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TestProtectedEffect {
     EntitlementPublication,
     SupplierEgress,

@@ -2,6 +2,8 @@
 //! the frame a page waits on (O.13 T0).
 
 use axum::http::StatusCode;
+
+use df_playground::frame::Frame;
 use df_table::event::RejectionCause;
 
 use crate::client::{get, post_json};
@@ -13,7 +15,6 @@ use crate::server::request::{HostError, HostReply};
 use crate::test_support::{Running, STARTER_FILES, start};
 use crate::view::{CanvasView, ElementView, PivotView};
 use crate::wire::{Changed, EffectRequest, EventsReply, PivotRequest};
-use df_playground::frame::Frame;
 
 fn words(line: &str) -> Vec<String> {
     split_words(line).expect("the line splits")
@@ -176,9 +177,8 @@ async fn rotating_through_the_running_host_turns_the_element_and_records_one_aud
             .iter()
             .filter(|line| line.starts_with("CANVAS transform"))
             .collect::<Vec<_>>(),
-        [
-            "CANVAS transform element=pip kind=rotate degrees=90 pivot_x_percent=0 pivot_y_percent=50 revision=2"
-        ]
+        ["CANVAS transform element=pip kind=rotate degrees=90 \
+             pivot_x_percent=0 pivot_y_percent=50 revision=2"]
     );
 }
 
@@ -265,7 +265,10 @@ async fn a_wire_request_with_a_good_rotation_and_a_bad_pivot_applies_neither() {
     run(&running, "spawn marker m1").await.expect("spawns");
     let (status, reply) = post_effect(
         &running,
-        r#"{"op":"transform","id":"m1","rotation_degrees":45,"pivot":{"x_percent":101,"y_percent":0}}"#,
+        concat!(
+            r#"{"op":"transform","id":"m1","rotation_degrees":45,"#,
+            r#""pivot":{"x_percent":101,"y_percent":0}}"#,
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -427,7 +430,8 @@ async fn a_pivot_that_is_negative_fractional_or_huge_is_refused_with_its_range()
     run(&running, "spawn marker m1").await.expect("spawns");
     for pivot in ["-1", "50.5", "18446744073709551615", "1e3"] {
         let body = format!(
-            r#"{{"op":"transform","id":"m1","rotation_degrees":0,"pivot":{{"x_percent":{pivot},"y_percent":50}}}}"#
+            "{{\"op\":\"transform\",\"id\":\"m1\",\"rotation_degrees\":0,\
+             \"pivot\":{{\"x_percent\":{pivot},\"y_percent\":50}}}}",
         );
         refused_with_the_range(&running, &body, "0 to 100").await;
     }

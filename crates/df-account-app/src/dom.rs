@@ -1,8 +1,8 @@
 //! The live DOM: applies `patch::Op`s, finds the path of an event target and moves focus.
 //!
-//! Text is always a text node or `set_text_content`, attributes always `set_attribute`; nothing here
-//! builds markup from a string. The mount element holds exactly one child, the root of the tree
-//! (`[]` in a path). Properties are read and written through `Reflect` by name, because all of
+//! Text is always a text node or `set_text_content`, attributes always `set_attribute`; nothing
+//! here builds markup from a string. The mount element holds exactly one child, the root of the
+//! tree (`[]` in a path). Properties are read and written through `Reflect` by name, because all of
 //! them (`value`, `checked`, `selected`, `disabled`) are plain JS properties shared by several
 //! element types; a property is written only when the live one differs, so a caret, a selection
 //! and an in-progress composition are not disturbed by a render that repeats what is already there.
@@ -109,7 +109,8 @@ impl Dom {
                 for child in &source.children {
                     element.append_child(&self.create(child)?)?;
                 }
-                // Properties last: a select's value needs its options, a radio's `checked` its type.
+                // Properties last: a select's value needs its options, a radio's `checked` its
+                // type.
                 for property in patch::creation_properties(source) {
                     write_property(&element, &property)?;
                 }

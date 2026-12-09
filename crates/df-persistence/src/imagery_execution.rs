@@ -17,8 +17,9 @@
 
 use std::sync::Arc;
 
-pub use df_imagery::execution::LocalSentOutcome;
+use tokio_postgres::{Config, Transaction};
 
+pub use df_imagery::execution::LocalSentOutcome;
 use df_imagery::execution::{
     CancelCommand, CapacityBounds, ClaimCommand, CompleteCommand, DispatchId, DispatchSettlement,
     DispatchView, EnqueueCommand, EnqueueOutcome, ExecutionError, ExecutionGate, ExecutionIdentity,
@@ -27,7 +28,6 @@ use df_imagery::execution::{
     SupplierReport,
 };
 use df_imagery::{AcceptCommand, AcceptOutcome, ImageJobId, ImageOwner, JournalError};
-use tokio_postgres::{Config, Transaction};
 
 mod analysis;
 mod statements;
@@ -35,7 +35,8 @@ pub use analysis::{
     read_analysis_checkpoint_in, read_local_analysis_checkpoint_in, record_local_analysis_in,
     select_analysis_checkpoint_in,
 };
-/// Supplemental standalone analysis schema installed by the composition root after existing imagery migrations.
+/// Supplemental standalone analysis schema installed by the composition root after existing
+/// imagery migrations.
 pub const IMAGERY_ANALYSIS_MIGRATION_VERSION: i32 = 46;
 pub const IMAGERY_ANALYSIS_MIGRATION_SQL: &str = analysis::MIGRATION_SQL;
 
@@ -92,7 +93,7 @@ pub async fn requeue_declined_in(
 }
 
 /// Opening the execution journal failed; nothing was served.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageExecutionOpenError {
     Transport(crate::postgres_tls::TransportRefusal),
     Unreachable,
@@ -564,18 +565,31 @@ impl PostgresImageExecution {
                 .client
                 .as_mut()
                 .ok_or(ImageExecutionOpenError::Unreachable)?;
-            let ready:bool=client.query_one("SELECT to_regclass('imagery.image_job') IS NOT NULL \
-                AND to_regclass('imagery.image_dispatch_recovery') IS NOT NULL \
-                AND to_regclass('imagery.image_decline_observation') IS NOT NULL AND to_regclass('imagery.image_decline_checkpoint') IS NOT NULL \
-                AND to_regclass('imagery.image_local_analysis') IS NOT NULL \
-                AND to_regclass('imagery.image_analysis_checkpoint') IS NOT NULL \
-                AND to_regclass('imagery.image_decision_observation') IS NOT NULL \
-                AND to_regclass('imagery.image_candidate_checkpoint') IS NOT NULL \
-                AND to_regclass('imagery.image_interest_schedule') IS NOT NULL \
-                AND to_regclass('imagery.image_dispatch_usage') IS NOT NULL \
-                AND to_regprocedure('imagery.mark_local_dispatch_sent(bytea,bytea,bytea,bytea,bytea,bigint,bigint)') IS NOT NULL \
-                AND to_regprocedure('imagery.mark_hosted_dispatch_sent(bytea,bytea,bytea,bytea,bytea,bigint,bigint,bytea,bytea,bytea)') IS NOT NULL",&[])
-                .await.map_err(|_|ImageExecutionOpenError::MissingSchema)?.get(0);
+            let ready: bool = client
+                .query_one(
+                    "SELECT to_regclass('imagery.image_job') IS NOT NULL \
+                     AND to_regclass('imagery.image_dispatch_recovery') IS NOT NULL \
+                     AND to_regclass('imagery.image_decline_observation') IS NOT NULL \
+                     AND to_regclass('imagery.image_decline_checkpoint') IS NOT NULL \
+                     AND to_regclass('imagery.image_local_analysis') IS NOT NULL \
+                     AND to_regclass('imagery.image_analysis_checkpoint') IS NOT NULL \
+                     AND to_regclass('imagery.image_decision_observation') IS NOT NULL \
+                     AND to_regclass('imagery.image_candidate_checkpoint') IS NOT NULL \
+                     AND to_regclass('imagery.image_interest_schedule') IS NOT NULL \
+                     AND to_regclass('imagery.image_dispatch_usage') IS NOT NULL \
+                     AND to_regprocedure(\
+                         'imagery.mark_local_dispatch_sent(\
+                          bytea,bytea,bytea,bytea,bytea,bigint,bigint)'\
+                     ) IS NOT NULL \
+                     AND to_regprocedure(\
+                         'imagery.mark_hosted_dispatch_sent(\
+                          bytea,bytea,bytea,bytea,bytea,bigint,bigint,bytea,bytea,bytea)'\
+                     ) IS NOT NULL",
+                    &[],
+                )
+                .await
+                .map_err(|_| ImageExecutionOpenError::MissingSchema)?
+                .get(0);
             if !ready {
                 return Err(ImageExecutionOpenError::MissingSchema);
             }
@@ -586,13 +600,34 @@ impl PostgresImageExecution {
                 )
                 .await
                 .map_err(|_| ImageExecutionOpenError::MissingSchema)?;
-            client.query("SELECT schema_revision,validator_revision FROM imagery.image_local_inspection LIMIT 0",&[])
-                .await.map_err(|_|ImageExecutionOpenError::MissingSchema)?;
-            client.query("SELECT decision_payload_bytes_bound,urgency_promotion_ms FROM imagery.image_execution_capacity LIMIT 0",&[])
-                .await.map_err(|_|ImageExecutionOpenError::MissingSchema)?;
-            client.query("SELECT o.payload_sha256,d.claim_lease_until_ms,d.cost_unsent_ack,s.reconciliation_dispatch,s.reconciliation_token,s.reconciliation_generation,s.queued_not_before_ms,s.queued_notice,s.retry_dispatch_id \
-                FROM imagery.image_decision_observation o CROSS JOIN imagery.image_dispatch_attempt d CROSS JOIN imagery.image_execution_stage s LIMIT 0",&[])
-                .await.map_err(|_|ImageExecutionOpenError::MissingSchema)?;
+            client
+                .query(
+                    "SELECT schema_revision,validator_revision \
+                     FROM imagery.image_local_inspection LIMIT 0",
+                    &[],
+                )
+                .await
+                .map_err(|_| ImageExecutionOpenError::MissingSchema)?;
+            client
+                .query(
+                    "SELECT decision_payload_bytes_bound,urgency_promotion_ms \
+                     FROM imagery.image_execution_capacity LIMIT 0",
+                    &[],
+                )
+                .await
+                .map_err(|_| ImageExecutionOpenError::MissingSchema)?;
+            client
+                .query(
+                    "SELECT o.payload_sha256,d.claim_lease_until_ms,d.cost_unsent_ack,\
+                     s.reconciliation_dispatch,s.reconciliation_token,s.reconciliation_generation,\
+                     s.queued_not_before_ms,s.queued_notice,s.retry_dispatch_id \
+                     FROM imagery.image_decision_observation o \
+                     CROSS JOIN imagery.image_dispatch_attempt d \
+                     CROSS JOIN imagery.image_execution_stage s LIMIT 0",
+                    &[],
+                )
+                .await
+                .map_err(|_| ImageExecutionOpenError::MissingSchema)?;
         }
         Ok(Self {
             pool: Arc::new(pool),
@@ -682,7 +717,9 @@ impl ImageExecutionJournal for PostgresImageExecution {
         job: &ImageJobId,
         stage: &ExecutionStageId,
     ) -> Result<Option<df_imagery::execution::LocalAnalysisCheckpoint>, ExecutionError> {
-        in_execution_transaction!(self,tx=>read_local_analysis_checkpoint_in(&tx,owner,job,stage).await?)
+        in_execution_transaction!(self, tx => {
+            read_local_analysis_checkpoint_in(&tx, owner, job, stage).await?
+        })
     }
     async fn enqueue(&self, command: &EnqueueCommand) -> Result<EnqueueOutcome, ExecutionError> {
         in_execution_transaction!(self, tx => enqueue_stage_in(&tx, command).await?)
@@ -718,7 +755,9 @@ impl ImageExecutionJournal for PostgresImageExecution {
         limit: u32,
         now_ms: i64,
     ) -> Result<df_imagery::execution::QueuePage, ExecutionError> {
-        in_execution_transaction!(self, tx => scan_queue_after_in(&tx,scope,after,limit,now_ms).await?)
+        in_execution_transaction!(self, tx => {
+            scan_queue_after_in(&tx, scope, after, limit, now_ms).await?
+        })
     }
 
     async fn scan_unsent_terminal(
@@ -728,7 +767,9 @@ impl ImageExecutionJournal for PostgresImageExecution {
         limit: u32,
         now_ms: i64,
     ) -> Result<Vec<df_imagery::execution::UnsentTerminal>, ExecutionError> {
-        in_execution_transaction!(self,tx=>scan_unsent_terminal_in(&tx,scope,after,limit,now_ms).await?)
+        in_execution_transaction!(self, tx => {
+            scan_unsent_terminal_in(&tx, scope, after, limit, now_ms).await?
+        })
     }
 
     async fn scan_unsent_prepared(
@@ -738,7 +779,9 @@ impl ImageExecutionJournal for PostgresImageExecution {
         limit: u32,
         now_ms: i64,
     ) -> Result<Vec<df_imagery::execution::UnsentPrepared>, ExecutionError> {
-        in_execution_transaction!(self, tx => scan_unsent_prepared_in(&tx,scope,after,limit,now_ms).await?)
+        in_execution_transaction!(self, tx => {
+            scan_unsent_prepared_in(&tx, scope, after, limit, now_ms).await?
+        })
     }
 
     async fn claim_recovery(
@@ -802,7 +845,9 @@ impl ImageExecutionJournal for PostgresImageExecution {
         dispatch: &DispatchId,
         version: Option<u32>,
     ) -> Result<Option<df_imagery::execution::DecisionObservation>, ExecutionError> {
-        in_execution_transaction!(self,tx=>read_decision_observation_in(&tx,owner,job,stage,dispatch,version).await?)
+        in_execution_transaction!(self, tx => {
+            read_decision_observation_in(&tx, owner, job, stage, dispatch, version).await?
+        })
     }
     async fn read_decision_checkpoint(
         &self,
@@ -811,7 +856,9 @@ impl ImageExecutionJournal for PostgresImageExecution {
         stage: &ExecutionStageId,
         dispatch: &DispatchId,
     ) -> Result<Option<df_imagery::execution::DecisionObservation>, ExecutionError> {
-        in_execution_transaction!(self,tx=>read_decision_checkpoint_in(&tx,owner,job,stage,dispatch).await?)
+        in_execution_transaction!(self, tx => {
+            read_decision_checkpoint_in(&tx, owner, job, stage, dispatch).await?
+        })
     }
 
     async fn record_candidate_observation(
@@ -828,7 +875,9 @@ impl ImageExecutionJournal for PostgresImageExecution {
         dispatch: &DispatchId,
         version: Option<u32>,
     ) -> Result<Option<df_imagery::execution::CandidateReceipt>, ExecutionError> {
-        in_execution_transaction!(self,tx=>read_candidate_observation_in(&tx,owner,job,stage,dispatch,version).await?)
+        in_execution_transaction!(self, tx => {
+            read_candidate_observation_in(&tx, owner, job, stage, dispatch, version).await?
+        })
     }
     async fn read_candidate_checkpoint(
         &self,
@@ -837,7 +886,9 @@ impl ImageExecutionJournal for PostgresImageExecution {
         stage: &ExecutionStageId,
         dispatch: &DispatchId,
     ) -> Result<Option<df_imagery::execution::CandidateReceipt>, ExecutionError> {
-        in_execution_transaction!(self,tx=>read_candidate_checkpoint_in(&tx,owner,job,stage,dispatch).await?)
+        in_execution_transaction!(self, tx => {
+            read_candidate_checkpoint_in(&tx, owner, job, stage, dispatch).await?
+        })
     }
 
     async fn prepare_reconciliation(
@@ -863,7 +914,9 @@ impl ImageExecutionJournal for PostgresImageExecution {
         parent_dispatch: &DispatchId,
         kind: df_imagery::execution::StageKind,
     ) -> Result<Option<StageView>, ExecutionError> {
-        in_execution_transaction!(self,tx=>read_child_stage_in(&tx,owner,job,parent_dispatch,kind).await?)
+        in_execution_transaction!(self, tx => {
+            read_child_stage_in(&tx, owner, job, parent_dispatch, kind).await?
+        })
     }
     async fn defer_queued(
         &self,
@@ -985,7 +1038,9 @@ impl ImageExecutionJournal for PostgresImageExecution {
         bounds: &CapacityBounds,
         now_ms: i64,
     ) -> Result<(), ExecutionError> {
-        in_execution_transaction!(self, tx => set_capacity_bounds_in(&tx, scope, bounds, now_ms).await?)
+        in_execution_transaction!(self, tx => {
+            set_capacity_bounds_in(&tx, scope, bounds, now_ms).await?
+        })
     }
 
     async fn set_execution_gate(
@@ -1137,7 +1192,9 @@ impl PostgresImageExecution {
         enabled: bool,
         now_ms: i64,
     ) -> Result<ExecutionGate, ExecutionError> {
-        in_execution_transaction!(self,tx=>advance_execution_gate_in(&tx,scope,expected_revision,enabled,now_ms).await?)
+        in_execution_transaction!(self, tx => {
+            advance_execution_gate_in(&tx, scope, expected_revision, enabled, now_ms).await?
+        })
     }
 }
 
@@ -1155,7 +1212,8 @@ pub async fn close_terminal_in(
 ) -> Result<u64, ExecutionError> {
     statements::close_terminal_in(tx, command).await
 }
-/// Caller owns the job lock; canonical NoDelivery fences output only, never existing reconciliation.
+/// Caller owns the job lock; canonical NoDelivery fences output only, never existing
+/// reconciliation.
 pub async fn check_output_open_in(
     tx: &Transaction<'_>,
     owner: &ImageOwner,

@@ -1,6 +1,13 @@
 //! Only the protected selected submit-decline receipt can authorize historical Declined holds.
-use super::*;
-use df_imagery::execution::ExecutionScope;
+use tokio_postgres::Transaction;
+
+use df_finance::draft_image::{Error, StageUsageEvidence};
+use df_imagery::ImageJobId;
+use df_imagery::execution::{DispatchId, ExecutionScope, ExecutionStageId};
+use df_imagery::owner_scope_bytes;
+
+use super::super::{database_error, execution_error};
+use super::{CanonicalStageSettlement, EconomicEvidence, UsageMatch};
 
 impl CanonicalStageSettlement {
     pub(super) async fn verify_declined(
@@ -56,8 +63,19 @@ impl CanonicalStageSettlement {
         {
             return Err(Error::LinkConflict);
         }
-        let sources=tx.query_opt("SELECT 1 FROM imagery.image_dispatch_sources WHERE owner_scope=$1 AND job_id=$2 AND stage_id=$3 AND dispatch_id=$4",
-            &[&owner_scope_bytes(&scope.owner),&scope.job.as_bytes().as_slice(),&scope.stage.as_bytes().as_slice(),&scope.dispatch.as_bytes().as_slice()]).await.map_err(database_error)?;
+        let sources = tx
+            .query_opt(
+                "SELECT 1 FROM imagery.image_dispatch_sources \
+            WHERE owner_scope=$1 AND job_id=$2 AND stage_id=$3 AND dispatch_id=$4",
+                &[
+                    &owner_scope_bytes(&scope.owner),
+                    &scope.job.as_bytes().as_slice(),
+                    &scope.stage.as_bytes().as_slice(),
+                    &scope.dispatch.as_bytes().as_slice(),
+                ],
+            )
+            .await
+            .map_err(database_error)?;
         if sources.is_none() {
             return Err(Error::LinkConflict);
         }

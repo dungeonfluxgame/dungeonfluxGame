@@ -6,7 +6,7 @@
 use df_types::{AccountId, CampaignId, MemberId};
 
 /// A sorted, duplicate-free, nonempty set of campaign members.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MemberSet(Vec<MemberId>);
 
 impl MemberSet {
@@ -33,7 +33,7 @@ impl MemberSet {
 }
 
 /// The closed audience classes of the catalog.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Audience {
     /// Reviewed public examples only.
     PublicStatic,

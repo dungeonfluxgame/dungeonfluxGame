@@ -1,7 +1,7 @@
 //! Exact nonnegative money and usage values, without quote or settlement authority.
 
 /// A value validation or checked arithmetic rejection, without supplied payloads.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MoneyError {
     InvalidCurrencyTag,
     CurrencyMismatch,
@@ -12,7 +12,7 @@ pub enum MoneyError {
 }
 
 /// Exactly three uppercase ASCII letters; syntax does not establish currency support.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Currency([u8; 3]);
 
 impl Currency {
@@ -37,7 +37,7 @@ impl Currency {
 
 /// Nonnegative micro-units with an explicit currency; 1,000,000 is one whole unit.
 /// This arithmetic scale does not specify a gateway or display precision.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Money {
     currency: Currency,
     micros: u128,
@@ -86,7 +86,7 @@ impl Money {
 }
 
 /// Closed quantity kinds; provider-specific billing semantics remain caller-owned.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UsageUnit {
     Token,
     Character,
@@ -97,7 +97,7 @@ pub enum UsageUnit {
 }
 
 /// An exact nonnegative integer quantity with its explicit usage kind.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Usage {
     quantity: u128,
     unit: UsageUnit,
@@ -132,7 +132,7 @@ impl Usage {
 }
 
 /// An exact rational micro-unit rate; quote identity/version and authority are external.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LiabilityRate {
     currency: Currency,
     unit: UsageUnit,

@@ -6,7 +6,7 @@ use df_types::MemberId;
 
 /// Supplied by the authenticated projection owner, never a client role flag.
 /// A member must still occur in the current checkpoint membership.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ObserverScope {
     Shared,
     Member(MemberId),
@@ -14,14 +14,14 @@ pub enum ObserverScope {
 
 /// Finite work and borrowed-output limits, including current membership lookup.
 /// Zero permits no work or output in that dimension.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PerceptionLimits {
     pub maximum_scan_records: usize,
     pub maximum_member_comparisons: usize,
     pub maximum_selected_facts: usize,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PerceptionError {
     Checkpoint(CheckpointError),
     ObserverUnavailable,
@@ -139,7 +139,7 @@ pub fn perceive<'a>(
 }
 
 /// Finite canonical claim, ownership-policy and audience work, plus borrowed output.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClaimPerceptionLimits {
     pub maximum_scan_records: usize,
     pub maximum_record_comparisons: usize,

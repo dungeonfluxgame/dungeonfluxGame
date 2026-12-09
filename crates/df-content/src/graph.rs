@@ -29,7 +29,7 @@ pub struct GraphView<'a, BeatId, FactId, AlternativeId> {
 
 /// Caller-selected bounds. Zero grants zero capacity; limits never truncate accepted input.
 /// Work counts input records, traversed nodes/edges, and initialized traversal slots.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GraphLimits {
     pub max_beats: usize,
     pub max_edges: usize,
@@ -38,7 +38,7 @@ pub struct GraphLimits {
     pub max_work: usize,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GraphLimit {
     Beats,
     Edges,
@@ -48,7 +48,7 @@ pub enum GraphLimit {
 }
 
 /// First refusal in supplied record/edge order. IDs retain their caller-owned types.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GraphError<BeatId, FactId, AlternativeId> {
     LimitExceeded(GraphLimit),
     DuplicateBeat(BeatId),

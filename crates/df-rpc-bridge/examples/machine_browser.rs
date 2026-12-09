@@ -18,13 +18,14 @@
 //! `data-result` on its root element to `pass` or `fail`, and asks the server for `/report/pass`
 //! or `/report/fail`, which the server prints (`development/machine-browser.sh` reads that line).
 
+use wasm_bindgen::prelude::*;
+
 use df_api::machine::{check_machine_view, sample};
 use df_protocol::common as wire;
 use df_protocol::common::{
     action_service_client::ActionServiceClient, session_service_client::SessionServiceClient,
 };
 use df_rpc_bridge::{BrowserConnection, RPC_MESSAGE_BYTES};
-use wasm_bindgen::prelude::*;
 
 fn document() -> Result<web_sys::Document, String> {
     web_sys::window()

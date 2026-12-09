@@ -1,9 +1,12 @@
 //! Definitive unusable outcomes pin actual durable usage; unknown evidence never becomes failure.
-use super::common::{bump_job_revision, invalid, locked_dispatch, map_db, read_dispatch_view};
+
+use tokio_postgres::Transaction;
+
 use df_imagery::execution::{
     CompleteCommand, DispatchState, DispatchView, ExecutionError, ExecutionScope, FailureCause,
 };
-use tokio_postgres::Transaction;
+
+use super::common::{bump_job_revision, invalid, locked_dispatch, map_db, read_dispatch_view};
 
 pub(super) async fn complete_unusable_in(
     tx: &Transaction<'_>,
@@ -51,8 +54,11 @@ pub(super) async fn complete_unusable_in(
         return Err(ExecutionError::ObservationMissing);
     }
     tx.execute(
-        "UPDATE imagery.image_dispatch_attempt SET dispatch_state='failed',failure_cause=$2, \
-        usage_revision=$3,updated_at_ms=$4 WHERE dispatch_id=$1",
+        concat!(
+            "UPDATE imagery.image_dispatch_attempt SET dispatch_state='failed',",
+            "failure_cause=$2, usage_revision=$3,updated_at_ms=$4 WHERE ",
+            "dispatch_id=$1",
+        ),
         &[
             &command.dispatch.as_bytes().as_slice(),
             &cause.key(),

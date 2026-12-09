@@ -7,9 +7,10 @@ use crate::overlay::{Edit, Glyph, NarrationBox, NarrationPlacement, SeatStrip};
 
 /// A fixture with the given `tv` extras spliced in after the place.
 fn scene(extras: &str) -> String {
-    format!(
-        r#"{{"name":"S","tv":{{"place":"P","status":{{"kind":"ok"}},{extras}"elements":[]}},"phone":{{"hero":"H","status":{{"kind":"ok"}}}}}}"#
-    )
+    format!(concat!(
+        r#"{{"name":"S","tv":{{"place":"P","status":{{"kind":"ok"}},"#,
+        r#"{extras}"elements":[]}},"phone":{{"hero":"H","status":{{"kind":"ok"}}}}}}"#,
+    ))
 }
 
 #[test]
@@ -45,9 +46,10 @@ fn a_seat_strip_defaults_to_no_looks_and_no_open_seats() {
 
 #[test]
 fn a_seat_strip_reads_looks_and_open_seats() {
-    let fixture = Fixture::parse(&scene(
-        r##""seats":{"looks":[{"name":"Kael","class":"Fighter","level":3,"glyph":"shield","accent":"#e0675a"}],"open":2},"##,
-    ))
+    let fixture = Fixture::parse(&scene(concat!(
+        r##""seats":{"looks":[{"name":"Kael","class":"Fighter","level":3,"##,
+        r##","glyph":"shield","accent":"#e0675a"}],"open":2},"##,
+    )))
     .expect("reads");
     let seats = fixture.tv.seats.expect("seats");
     assert_eq!(seats.open, 2);

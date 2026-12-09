@@ -2,6 +2,8 @@
 //! Disposable PG 55471 tests; required mode cannot report a skipped pass.
 mod support;
 
+use tokio_postgres::Transaction;
+
 use df_commerce::draft_image::{
     AssetId, Binding, Consent, ConsentId, DraftId, JobId, PublicationId, Scope, StageId,
 };
@@ -13,8 +15,8 @@ use df_finance::draft_image::{
 use df_finance::fakes::SystemClock;
 use df_finance::ports::Clock;
 use df_types::AccountId;
+
 use support::world::{World, operation, payer, purchase};
-use tokio_postgres::Transaction;
 
 fn account() -> AccountId {
     AccountId::from_bytes(payer(1).as_bytes()).unwrap()
@@ -72,7 +74,8 @@ async fn world() -> Option<World> {
     world
         .admin
         .batch_execute(
-            "CREATE TABLE draft_test_link(attempt bytea PRIMARY KEY, fingerprint bytea NOT NULL); GRANT SELECT,INSERT ON draft_test_link TO df_finance",
+            "CREATE TABLE draft_test_link(attempt bytea PRIMARY KEY, fingerprint bytea NOT NULL); \
+             GRANT SELECT,INSERT ON draft_test_link TO df_finance",
         )
         .await
         .unwrap();

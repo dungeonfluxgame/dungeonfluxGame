@@ -2,9 +2,9 @@
 //! single-use and scoping rules as the PostgreSQL adapter (both pass `contract`), and a mail
 //! sender that records messages. Not for production.
 
-use df_types::saturating_millis;
 use std::{
     collections::{HashMap, HashSet},
+    future::Future,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering},
@@ -12,11 +12,7 @@ use std::{
     time::Duration,
 };
 
-use df_types::{AccountId, TenantId, WebSessionId};
-
-use std::future::Future;
-
-use df_types::CampaignId;
+use df_types::{AccountId, CampaignId, TenantId, WebSessionId, saturating_millis};
 
 use crate::{
     closure::{
@@ -127,7 +123,7 @@ struct SuspensionRow {
 
 /// A campaign the memory store's closure model knows (what the campaign owner's participant
 /// would answer from its own tables).
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct CampaignSeed {
     pub campaign: CampaignId,
     pub name: String,

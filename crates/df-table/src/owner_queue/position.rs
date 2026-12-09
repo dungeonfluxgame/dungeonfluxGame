@@ -6,12 +6,11 @@
 //! exact while no seat is held behind its own free-text line; a held seat is counted as if it were
 //! served, so the count can overstate and never understates.
 
-use crate::envelope::Sender;
-use crate::identity::{OperationId, SeatId};
-
 use super::counted::Ring;
 use super::state::{SeatState, Waiting};
 use super::{Lane, OperationStatus, OwnerQueue, QueuePosition};
+use crate::envelope::Sender;
+use crate::identity::{OperationId, SeatId};
 
 impl OwnerQueue {
     /// Where a waiting input stands in the total order, or `None` when it is not waiting.

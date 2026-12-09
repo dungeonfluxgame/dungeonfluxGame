@@ -15,9 +15,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-use crate::event_log::EventLog;
-
 use super::record::{ObservedRecord, RecordClass};
+use crate::event_log::EventLog;
 
 /// Why an outlet did not take a record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

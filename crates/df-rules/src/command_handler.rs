@@ -1,12 +1,14 @@
 //! One compiled handler contract and source-pinned invocation boundary.
-use crate::dispatch::{DispatchError, DispatchRegistry};
-use crate::explanation::RuleExplanation;
+use std::collections::{BTreeMap, BTreeSet};
+
 use df_model::checkpoint::{
     ActualDraw, Basis, Checkpoint, CheckpointError, CheckpointPins, FactValue, GameCommand,
     GameInput, PendingInput, PendingResolution, RuleReference,
 };
 use df_types::{OperationId, RevisionError, RevisionLabel};
-use std::collections::{BTreeMap, BTreeSet};
+
+use crate::dispatch::{DispatchError, DispatchRegistry};
+use crate::explanation::RuleExplanation;
 
 /// Canonical command and actual outcomes supplied by the trusted session owner.
 /// Clients request a roll; they cannot supply these outcomes. Borrowing this input neither
@@ -39,7 +41,7 @@ pub trait RulesCommandHandler {
 }
 
 /// A missing source binding and a rejected mechanic remain distinct typed refusals.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InvocationError<Rejection> {
     Dispatch(DispatchError),
     UnsupportedInput,

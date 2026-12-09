@@ -33,7 +33,7 @@ const MAXIMUM_DECODE_WALL_SECONDS: u8 = 5;
 const MAXIMUM_DNS_ANSWERS: usize = 16;
 
 /// Stable, non-sensitive refusal classifications for a future bounded executor.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputFetchError {
     RequestNotCompleted,
     RequestIdentityMismatch,
@@ -79,7 +79,7 @@ impl fmt::Display for OutputFetchError {
 impl std::error::Error for OutputFetchError {}
 
 /// Network and resource controls a future fetch executor must enforce.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FetchRequirements {
     pub https_only: bool,
     pub redirects_disabled: bool,
@@ -91,7 +91,7 @@ pub struct FetchRequirements {
 }
 
 /// Mandatory one-shot decoder isolation contract; no caller assertion can grant it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DecoderRequirements {
     pub network: bool,
     pub credentials: bool,
@@ -105,13 +105,13 @@ pub struct DecoderRequirements {
 }
 
 /// The native decoder is unavailable until OS enforcement is implemented and evidenced.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecoderPolicy {
     DecoderUnavailable(DecoderRequirements),
 }
 
 /// A pure finite inspection of supplied DNS candidates, not a DNS lookup.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DnsInspection {
     candidates: Vec<IpAddr>,
 }
@@ -123,7 +123,7 @@ impl DnsInspection {
 }
 
 /// Inspection-only candidate for the later bounded fetch executor.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct OutputFetchPlan {
     operation: OperationId,
     route: CandidateRouteId,
@@ -139,7 +139,7 @@ pub struct OutputFetchPlan {
 /// Bounded response facts supplied by a future transport owner for pure policy inspection.
 /// Durations are whole seconds measured by that owner. These facts alone never
 /// establish provenance, byte integrity, proxy configuration, or fetch completion.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FetchResponseFacts<'a> {
     pub status: u16,
     pub redirected: bool,
@@ -154,7 +154,7 @@ pub struct FetchResponseFacts<'a> {
 }
 
 /// Decode facts from a future isolated helper; inspection is not an asset reference.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DecodedImageFacts<'a> {
     pub format: &'a str,
     pub width: u32,

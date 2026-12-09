@@ -6,13 +6,14 @@
 
 use std::collections::BTreeMap;
 
+use serde_json::{Value, json};
+
 use df_commerce::admission::AdmissionSnapshot;
 use df_commerce::dispute::{DisputeAllocation, DisputeRefundLot, DisputeSnapshot};
 use df_commerce::finance_ids::{
-    AllocationId, AttemptId, CampaignKey, LotId, PayerId, PriceVersionId, QuoteId, ReservationId,
-    SessionKey, TenantKey, UsageEventId, hex, unhex,
+    AllocationId, AttemptId, CampaignKey, LotId, PayerId, PriceVersionId, QuoteId, RefundId,
+    RefundLotId, ReservationId, SessionKey, TenantKey, UsageEventId, hex, unhex,
 };
-use df_commerce::finance_ids::{RefundId, RefundLotId};
 use df_commerce::funding::{LotClass, LotState};
 use df_commerce::funding_flows::{
     AllocateSnapshot, ExistingAllocation, OtherAllocation, PayerLot, TrialSnapshot, WithdrawLot,
@@ -29,7 +30,6 @@ use df_commerce::snapshot::{
     AllocationLotState, AllocationRow, AllocationState, AttemptRow, DispatchState, LotRow,
     QuoteRow, QuoteStatus, ReceiptRow, ReservationRow, SessionState, ShareRow, UsageRow,
 };
-use serde_json::{Value, json};
 
 /// A snapshot or result document did not have the shape the pure types need.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -126,8 +126,12 @@ fn entry_json(entry: &JournalEntry) -> Value {
         "campaign_id": opt_hex(entry.correlation.campaign.as_ref().map(CampaignKey::as_bytes)),
         "session_id": opt_hex(entry.correlation.session.as_ref().map(SessionKey::as_bytes)),
         "attempt_id": opt_hex(entry.correlation.attempt.as_ref().map(AttemptId::as_bytes)),
-        "reservation_id": opt_hex(entry.correlation.reservation.as_ref().map(ReservationId::as_bytes)),
-        "price_version_id": opt_hex(entry.correlation.price_version.as_ref().map(PriceVersionId::as_bytes)),
+        "reservation_id": opt_hex(
+            entry.correlation.reservation.as_ref().map(ReservationId::as_bytes),
+        ),
+        "price_version_id": opt_hex(
+            entry.correlation.price_version.as_ref().map(PriceVersionId::as_bytes),
+        ),
         "lines": lines,
     })
 }
@@ -151,7 +155,6 @@ pub fn event_json(plan: &FinancePlan) -> Value {
     })
 }
 
-// ------------------------------------------------------------------------------------------------
 // Reading documents.
 
 fn field<'a>(value: &'a Value, key: &str) -> Wire<&'a Value> {

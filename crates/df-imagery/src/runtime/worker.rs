@@ -1,5 +1,12 @@
 //! One owned native queue consumer. Stopping waits for the current owned execution.
 
+use std::time::Duration;
+
+use sha2::Digest;
+use tokio::sync::oneshot;
+
+use df_assets::{ImageAlphaRequirement, ImageIntent, MediaRecipeRequest, MediaRequestKey};
+
 use super::{dispatch, ports::*};
 use crate::cost::{ImageCostProjection, UsageEvidence, UsageRevision};
 use crate::execution::*;
@@ -9,10 +16,6 @@ use crate::{
     AlphaHandling, FreezeCommand, FreezeOutcome, ImageConfig, ImageJob, ImageJournal,
     ImageOperation, JobState, PolicyDecision, PolicyInput, ServiceClock, decide,
 };
-use df_assets::{ImageAlphaRequirement, ImageIntent, MediaRecipeRequest, MediaRequestKey};
-use sha2::Digest;
-use std::time::Duration;
-use tokio::sync::oneshot;
 
 /// Applied configuration and durable capacity scope acknowledged by this worker.
 pub struct RuntimeSettings {

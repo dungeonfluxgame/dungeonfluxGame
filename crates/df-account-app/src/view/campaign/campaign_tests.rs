@@ -139,7 +139,7 @@ fn assert_token_nowhere(tree: &Node) {
     }
 }
 
-// ---------------------------------------------------------------- overview fixtures
+// overview fixtures
 
 fn overview_data() -> CampaignOverview {
     CampaignOverview {
@@ -202,7 +202,7 @@ fn overview_page(screen: CampaignScreen) -> Node {
     view(&with_screen(signed_in(true), Screen::Campaign(screen)))
 }
 
-// ---------------------------------------------------------------- overview
+// overview
 
 #[test]
 fn the_overview_says_it_is_loading_and_has_one_heading() {
@@ -498,7 +498,7 @@ fn the_overview_shows_no_fee_multiplier_or_provider() {
     assert_no_pricing_internals(&overview_page(campaign_screen(overview_data())).text_content());
 }
 
-// ---------------------------------------------------------------- join fixtures
+// join fixtures
 
 fn invite_preview() -> InvitePreview {
     InvitePreview {
@@ -526,7 +526,7 @@ fn join_page(model: Model, screen: JoinScreen) -> Node {
     view(&with_screen(model, Screen::Join(screen)))
 }
 
-// ---------------------------------------------------------------- join
+// join
 
 #[test]
 fn an_invitation_preview_shows_name_host_and_time_without_a_rating() {
@@ -760,7 +760,7 @@ fn after_asking_to_join_the_person_is_told_to_wait_for_the_host() {
     assert!(!has_control(&tree, "Ask to join"));
 }
 
-// ---------------------------------------------------------------- lobby fixtures
+// lobby fixtures
 
 fn lobby_member(name: &str, is_me: bool, _is_ready: bool) -> LobbyMember {
     LobbyMember {
@@ -820,7 +820,7 @@ fn lobby_page(screen: LobbyScreen) -> Node {
     view(&with_screen(signed_in(true), Screen::Lobby(screen)))
 }
 
-// ---------------------------------------------------------------- lobby
+// lobby
 
 #[test]
 fn the_lobby_says_it_is_loading_and_has_one_heading() {
@@ -949,7 +949,7 @@ fn the_lobby_shows_no_fee_multiplier_or_provider() {
     assert_no_pricing_internals(&lobby_page(lobby_screen(lobby_data())).text_content());
 }
 
-// ---------------------------------------------------------------- display
+// display
 
 #[test]
 fn every_campaign_screen_state_has_exactly_one_heading() {

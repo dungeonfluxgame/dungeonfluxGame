@@ -12,7 +12,7 @@ use crate::{email::LinkStyle, records::EmailAddress};
 pub const HOSTS_SCHEMA: &str = "dungeonflux.hosts/1";
 
 /// Why a configured origin was refused.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OriginRefusal {
     /// Not `https://host[:port]`, nor plain http on a loopback host.
     NotSecure,
@@ -21,7 +21,7 @@ pub enum OriginRefusal {
 }
 
 /// The one canonical external origin links and form checks use (`bootstrap-origin-policy.md`).
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublicOrigin(String);
 
 impl PublicOrigin {
@@ -98,7 +98,7 @@ fn host_is_well_formed(host: &str) -> bool {
 }
 
 /// Why a hosts file was refused. The field names the first bad value.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostsRefusal {
     NotJson,
     WrongSchema,
@@ -110,7 +110,7 @@ pub enum HostsRefusal {
 }
 
 /// The address and name mail is sent from, and where replies go.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MailIdentity {
     from_name: String,
     from: EmailAddress,
@@ -150,7 +150,7 @@ impl MailIdentity {
 
 /// A lowercase hexadecimal identifier safe to put in a URL: the only kind of value the payment
 /// return and cancel URLs accept, so no query text can be smuggled into them.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HexId(String);
 
 impl HexId {
@@ -175,7 +175,7 @@ impl HexId {
 }
 
 /// Every public URL the account service and the payment processor need, from one origin.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostConfig {
     origin: PublicOrigin,
     mail: MailIdentity,

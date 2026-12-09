@@ -1,5 +1,3 @@
-use crate::command::{self, Command, CommandError, split_words, usage_text};
-
 use df_table::identity::SeatId;
 use df_table::inspect::InspectAudience;
 
@@ -10,6 +8,7 @@ use super::cli::{
 use super::request::{
     AudienceSpec, ForceRequest, InputBody, InputRequest, InspectName, ProposalSource, QueueControl,
 };
+use crate::command::{self, Command, CommandError, split_words, usage_text};
 
 fn words(line: &str) -> Vec<String> {
     split_words(line).expect("the line splits")

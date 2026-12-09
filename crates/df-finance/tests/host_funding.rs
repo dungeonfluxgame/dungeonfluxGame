@@ -2,13 +2,14 @@
 
 mod support;
 
+use tokio_postgres::{Client, NoTls};
+
 use df_commerce::finance_ids::{CampaignKey, OperationKey, PayerId, PriceVersionId, SessionKey};
 use df_finance::{
     fakes::{FakeClock, FakeFence, FakeMedia, FakeMembers, SeededIds},
     host_funding::{self as funding, ConsentCommand, Error},
     service::{FinanceConfig, FinanceService, PurchaseCommand},
 };
-use tokio_postgres::{Client, NoTls};
 
 const HOUR: u64 = 3_000_000;
 
@@ -71,14 +72,32 @@ impl Fixture {
             .execute("SELECT pg_advisory_unlock(7000021)", &[])
             .await
             .unwrap();
-        // External owners are local fixtures; the finance schema, posting boundary and roles are real.
-        client.batch_execute("CREATE SCHEMA accounts; CREATE TABLE accounts.account (account_id bytea PRIMARY KEY, status text); \
-            CREATE SCHEMA campaigns; CREATE TABLE campaigns.campaign (campaign_id bytea PRIMARY KEY, tenant_id bytea, status text, \
-                spend_preset text, custom_hourly_micro_dollars bigint); \
-            CREATE TABLE campaigns.campaign_member (campaign_id bytea, account_id bytea, role text, status text); \
-            CREATE SCHEMA df_runtime; CREATE TABLE df_runtime.table_sessions (session_id bytea PRIMARY KEY, \
-                campaign_id bytea, tenant_id bytea, phase text, ended_at timestamptz);").await.unwrap();
-        client.batch_execute("ALTER TABLE df_runtime.table_sessions ENABLE ROW LEVEL SECURITY; ALTER TABLE df_runtime.table_sessions FORCE ROW LEVEL SECURITY; CREATE POLICY finance_session_read ON df_runtime.table_sessions FOR SELECT TO df_finance USING (true)").await.unwrap();
+        // External owners are local fixtures; the finance schema, posting boundary and roles
+        // are real.
+        client
+            .batch_execute(
+                "CREATE SCHEMA accounts; \
+                 CREATE TABLE accounts.account (account_id bytea PRIMARY KEY, status text); \
+                 CREATE SCHEMA campaigns; \
+                 CREATE TABLE campaigns.campaign (campaign_id bytea PRIMARY KEY, tenant_id bytea, \
+                     status text, spend_preset text, custom_hourly_micro_dollars bigint); \
+                 CREATE TABLE campaigns.campaign_member (campaign_id bytea, account_id bytea, \
+                     role text, status text); \
+                 CREATE SCHEMA df_runtime; \
+                 CREATE TABLE df_runtime.table_sessions (session_id bytea PRIMARY KEY, \
+                     campaign_id bytea, tenant_id bytea, phase text, ended_at timestamptz);",
+            )
+            .await
+            .unwrap();
+        client
+            .batch_execute(
+                "ALTER TABLE df_runtime.table_sessions ENABLE ROW LEVEL SECURITY; \
+                 ALTER TABLE df_runtime.table_sessions FORCE ROW LEVEL SECURITY; \
+                 CREATE POLICY finance_session_read ON df_runtime.table_sessions \
+                     FOR SELECT TO df_finance USING (true)",
+            )
+            .await
+            .unwrap();
         client
             .batch_execute(include_str!(
                 "../../df-persistence/migrations/0031_host_funding.sql"
@@ -128,7 +147,8 @@ impl Fixture {
             .unwrap();
         client
             .execute(
-                "INSERT INTO df_runtime.table_sessions (session_id,campaign_id,tenant_id,phase) VALUES ($1,$2,$2,'lobby')",
+                "INSERT INTO df_runtime.table_sessions (session_id,campaign_id,tenant_id,phase) \
+                 VALUES ($1,$2,$2,'lobby')",
                 &[
                     &SESSION.as_bytes().as_slice(),
                     &CAMPAIGN.as_bytes().as_slice(),
@@ -367,7 +387,9 @@ fn fundinghook_restricted_account_and_stale_price_refuse_consent() {
         fixture
             .client
             .batch_execute(
-                "RESET ROLE; SET session_replication_role=replica; UPDATE finance.payer SET standing='restricted'; SET session_replication_role=origin; SET ROLE df_finance",
+                "RESET ROLE; SET session_replication_role=replica; \
+                 UPDATE finance.payer SET standing='restricted'; \
+                 SET session_replication_role=origin; SET ROLE df_finance",
             )
             .await
             .unwrap();
@@ -669,7 +691,17 @@ fn fundinghook_close_preserves_reserved_credit_until_the_attempt_has_a_known_out
             .unwrap()
             .get(0);
         assert_eq!(status, "settling");
-        let held:i64=fixture.client.query_one("SELECT coalesce(sum(natural_micro_dollars),0)::bigint             FROM finance.account_balance JOIN finance.account_key USING(key_id) WHERE code IN (2130,2230)",&[]).await.unwrap().get(0);
+        let held: i64 = fixture
+            .client
+            .query_one(
+                "SELECT coalesce(sum(natural_micro_dollars),0)::bigint \
+                 FROM finance.account_balance JOIN finance.account_key USING(key_id) \
+                 WHERE code IN (2130,2230)",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
         assert!(held > 0);
         assert_eq!(
             fixture.available().await + held,
@@ -749,7 +781,8 @@ fn a_proposed_pilot_price_version_admits_no_new_funding() {
         let credit_before = fixture.available().await;
         let refused = fixture.funding.quote(SESSION, HOST, now()).await;
         assert!(matches!(refused, Err(funding::Error::PriceUnavailable)));
-        // Admission end to end: consenting (which opens the funding) is refused and nothing is written.
+        // Admission end to end: consenting (which opens the funding) is refused and nothing is
+        // written.
         let consent = fixture.funding.record_consent(command(), now()).await;
         assert!(matches!(consent, Err(funding::Error::PriceUnavailable)));
         let opened = fixture.funding.open(CAMPAIGN, SESSION, now()).await;
@@ -757,7 +790,8 @@ fn a_proposed_pilot_price_version_admits_no_new_funding() {
         let written: i64 = fixture
             .client
             .query_one(
-                "SELECT (SELECT count(*) FROM finance.host_session_consent)                       + (SELECT count(*) FROM finance.session_funding)",
+                "SELECT (SELECT count(*) FROM finance.host_session_consent) \
+                 + (SELECT count(*) FROM finance.session_funding)",
                 &[],
             )
             .await
@@ -789,7 +823,15 @@ fn fundingwire_published_customer_prices_replay_and_refuse_changed_version_paylo
         funding::publish_host_price_version(&mut fixture.client, &version, prices, now() + 100)
             .await
             .unwrap();
-        let row = fixture.client.query_one("SELECT effective_from_ms, presets::text FROM finance.price_version WHERE price_version_id=$1", &[&version.id.as_bytes().as_slice()]).await.unwrap();
+        let row = fixture
+            .client
+            .query_one(
+                "SELECT effective_from_ms, presets::text FROM finance.price_version \
+                 WHERE price_version_id=$1",
+                &[&version.id.as_bytes().as_slice()],
+            )
+            .await
+            .unwrap();
         assert_eq!(row.get::<_, i64>(0), now() + 100);
         assert_eq!(
             fixture
@@ -1007,12 +1049,24 @@ fn fundingwire_force_rls_definer_policies_are_required_for_quote_and_cancel() {
     support::run(async {
         let fixture = Fixture::new(HOUR).await;
         let (admin, driver) = connect(&fixture.database).await;
-        admin.batch_execute("DROP POLICY finance_host_funding_read ON df_runtime.table_sessions; DROP POLICY finance_host_lobby_end ON df_runtime.table_sessions").await.unwrap();
+        admin
+            .batch_execute(
+                "DROP POLICY finance_host_funding_read ON df_runtime.table_sessions; \
+                 DROP POLICY finance_host_lobby_end ON df_runtime.table_sessions",
+            )
+            .await
+            .unwrap();
         assert!(matches!(
             fixture.funding.quote(SESSION, HOST, now()).await,
             Err(Error::NotHost)
         ));
-        admin.batch_execute("CREATE POLICY finance_host_funding_read ON df_runtime.table_sessions FOR SELECT TO df_finance_definer USING (true)").await.unwrap();
+        admin
+            .batch_execute(
+                "CREATE POLICY finance_host_funding_read ON df_runtime.table_sessions \
+                 FOR SELECT TO df_finance_definer USING (true)",
+            )
+            .await
+            .unwrap();
         assert_eq!(
             fixture
                 .funding
@@ -1033,7 +1087,14 @@ fn fundingwire_force_rls_definer_policies_are_required_for_quote_and_cancel() {
                 .unwrap()
                 .get::<_, bool>(0)
         );
-        admin.batch_execute("CREATE POLICY finance_host_lobby_end ON df_runtime.table_sessions FOR UPDATE TO df_finance_definer USING (phase IN ('lobby','ended')) WITH CHECK (phase='ended')").await.unwrap();
+        admin
+            .batch_execute(
+                "CREATE POLICY finance_host_lobby_end ON df_runtime.table_sessions \
+                 FOR UPDATE TO df_finance_definer USING (phase IN ('lobby','ended')) \
+                 WITH CHECK (phase='ended')",
+            )
+            .await
+            .unwrap();
         assert!(
             fixture
                 .client

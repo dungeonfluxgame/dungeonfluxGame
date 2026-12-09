@@ -23,7 +23,7 @@ pub const MAXIMUM_OUTBOX_MESSAGES: usize = 200;
 const SUFFIX: &str = ".eml";
 
 /// One stored message's name, for the dev CLI index.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutboxEntry {
     pub sequence: u64,
     pub file_name: String,

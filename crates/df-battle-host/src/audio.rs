@@ -12,9 +12,10 @@ use std::sync::Arc;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use df_battlefield::audio::{AudioManifest, split_file};
-use df_battlefield::wire::{AUDIO_MANIFEST_FILE, AudioLogEntry, AudioLogReport, AudioMix};
 use serde_json::Value;
+
+use df_battlefield::audio::{AudioManifest, Bus, split_file};
+use df_battlefield::wire::{AUDIO_MANIFEST_FILE, AudioLogEntry, AudioLogReport, AudioMix};
 
 use crate::routes::{BattleHost, send_file};
 use crate::scene::scene_file_for;
@@ -81,9 +82,13 @@ pub fn log_line(level: &str, entry: &AudioLogEntry) -> String {
             )
         },
     );
+    let bus = entry.bus.map_or("none", Bus::key);
+    let gain = entry
+        .gain_db
+        .map_or_else(|| "none".to_owned(), |gain_db| format!("{gain_db:.1}"));
     format!(
         "BATTLE audio {} level={level} sound={} seq={seq} cause={} at_ms={:.0} visual_ms={visual} \
-         offset_ms={offset} duration_ms={:.0} pan={:.2}",
+         offset_ms={offset} duration_ms={:.0} pan={:.2} bus={bus} gain_db={gain}",
         entry.verb.key(),
         token(&entry.sound),
         token(&entry.cause),

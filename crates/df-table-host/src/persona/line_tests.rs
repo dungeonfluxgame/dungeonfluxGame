@@ -10,10 +10,12 @@
 //! found at an offered thing (`where` closed to the place's ids), and a deal still refused at the
 //! text deadline.
 
+use std::sync::Arc;
 use std::time::Duration;
 
-use df_content::persona::Persona;
 use serde_json::{Value, json};
+
+use df_content::persona::Persona;
 
 use super::fixtures::{
     CHARACTER, ScriptedHost, append_backstory_answer, innkeeper, line_answer,
@@ -25,7 +27,6 @@ use super::storage::write_persona;
 use crate::dev_client::{get_json, post_json};
 use crate::dev_http::DevReply;
 use crate::speech::fixtures::FakePort;
-use std::sync::Arc;
 
 fn done<T: std::fmt::Debug>(reply: PersonaReply<T>) -> T {
     match reply {

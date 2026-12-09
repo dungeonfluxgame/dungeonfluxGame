@@ -20,18 +20,17 @@
 //! the readout the seat saw is the readout it keeps; a line the bounded story has dropped is not
 //! brought back, and a turn that pushed none gets one line of its own.
 
+use super::Pipeline;
+use super::events::PipelineEvent;
+use super::record::applied_line;
+use super::table_access::PipelineTable;
+use super::turn::Turn;
 use crate::event::{FailureCause, PipelineStep, TableEvent};
 use crate::identity::{Correlation, SeatId};
 use crate::outcome::OutcomeKind;
 use crate::ports::{CommittedOutcome, PortError, PortName};
 use crate::private_data::{Measured, Narration};
 use crate::projection::{NonEmptyText, StoryLine};
-
-use super::Pipeline;
-use super::events::PipelineEvent;
-use super::record::applied_line;
-use super::table_access::PipelineTable;
-use super::turn::Turn;
 use crate::units::MILLISECONDS_PER_SECOND;
 
 /// The narration an applied turn asks for: what the host gives the narrator after its commit.

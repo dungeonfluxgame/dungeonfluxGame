@@ -1,18 +1,19 @@
+use std::collections::BTreeMap;
+use std::sync::{Arc, Barrier, Mutex};
+
 use df_auth::bootstrap::{
     BootstrapAttemptOutcome, BootstrapError, BootstrapObserver, BootstrapPolicy,
     BootstrapStoreOutcome, GuestBootstrapStore, InvalidBootstrapLimit, MAX_BOOTSTRAP_ATTEMPTS,
 };
-use std::collections::BTreeMap;
-use std::sync::{Arc, Barrier, Mutex};
 
 // Deliberately test-only caller-owned values, not production Principal or credentials.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Allocation {
     principal: u64,
     credential: u64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StoreFailure {
     TemporarilyUnavailable,
     CommitAcknowledgementLost,

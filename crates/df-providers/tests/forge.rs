@@ -12,19 +12,20 @@ use std::{
     time::Duration,
 };
 
-use df_providers::{
-    ForgeCause, ForgeClient, ForgeConfig, ForgeEngine, ForgeJobKind, ForgeMedia, ForgePriority,
-};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 
+use df_providers::{
+    ForgeCause, ForgeClient, ForgeConfig, ForgeEngine, ForgeJobKind, ForgeMedia, ForgePriority,
+};
+
 const PROJECT: &str = "41fbb3c9-ac91-4897-b890-7a056b4ae371";
 const JOB: &str = "11111111-2222-4333-8444-555555555555";
 
 /// One request the stand-in received.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 struct Seen {
     method: String,
     target: String,

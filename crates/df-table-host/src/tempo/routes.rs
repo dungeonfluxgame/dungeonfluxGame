@@ -30,13 +30,14 @@ use axum::extract::State;
 use axum::response::Response;
 #[cfg(feature = "dev-surfaces")]
 use axum::routing::{get, post};
-use df_playground::controls::ControlsChange;
-use df_playground::scene::SceneChange;
-use df_types::saturating_millis;
 use serde::Serialize;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
+
+use df_playground::controls::ControlsChange;
+use df_playground::scene::SceneChange;
+use df_types::saturating_millis;
 
 use super::cue::{Choice, Playing, decide};
 use super::limits::{
@@ -44,9 +45,9 @@ use super::limits::{
 };
 use super::request::{
     CreationPauseRequest, CreationPauseView, DecisionAction, DecisionReason, DecisionView,
-    PrepareReport, PrepareStatus, Prepared, TableLoaded, TempoError, TempoView,
+    ImpulseRequest, PlayingView, PrepareReport, PrepareStatus, Prepared, RecentView, TableLoaded,
+    TempoError, TempoView,
 };
-use super::request::{ImpulseRequest, PlayingView, RecentView};
 use super::run::{Moment, TempoRun};
 use super::table::MusicTable;
 #[cfg(feature = "dev-surfaces")]
@@ -483,6 +484,11 @@ impl Core {
                     .and_then(|files| files.get(index))
                     .and_then(Option::as_ref)
                     .is_none()
+                && !crate::music::cache::has_cached(
+                    &self.app,
+                    &profile.prompt,
+                    profile.length_seconds,
+                )
             {
                 report.failed += 1;
                 report.profiles.push(Prepared {

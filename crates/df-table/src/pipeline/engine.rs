@@ -26,6 +26,12 @@
 
 use std::borrow::Cow;
 
+use super::action::{self, PlanState};
+use super::answer;
+use super::apply::{self, RulingChange, Staged};
+use super::events::PipelineEvent;
+use super::table_access::PipelineTable;
+use super::turn::Turn;
 use crate::effects::TableEffect;
 use crate::envelope::{EngineControl, EngineInput, ProposalOrigin};
 use crate::event::{FailureCause, TableEvent};
@@ -39,13 +45,6 @@ use crate::pending::PendingMark;
 use crate::ports::{PortName, Readiness};
 use crate::registry::HandOffRoute;
 use crate::table_state::{MachineHome, Presence};
-
-use super::action::{self, PlanState};
-use super::answer;
-use super::apply::{self, RulingChange, Staged};
-use super::events::PipelineEvent;
-use super::table_access::PipelineTable;
-use super::turn::Turn;
 use crate::units::MILLISECONDS_PER_SECOND;
 
 pub(super) fn run_engine(

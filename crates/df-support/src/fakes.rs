@@ -1,12 +1,18 @@
 //! Deterministic local adapters for support contract tests; no provider or network access.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+
 use crate::contracts::{
     ActionProposalBatch, ActionProposalRecord, ApprovedAction, AuditEvent, ExecutionOutcome,
     JevClassification, MessagePage, MessagePageRequest, MeteredCall, ModelActionProposal,
     SupportTicket, TicketId,
 };
-use crate::ports::*;
-use std::collections::HashMap;
-use std::sync::Mutex;
+use crate::ports::{
+    ActionAdapterError, ActionPlanner, BugIssueReceipt, BugIssueRequest, Classifier,
+    ClassifierError, GitHubActionAdapter, MailSendReceipt, MailSendRequest, MailTransport,
+    MailTransportError, Meter, MeterError, PlannerError, SupportStore, SupportStoreError,
+};
 
 #[derive(Default)]
 pub struct FakeGmail;

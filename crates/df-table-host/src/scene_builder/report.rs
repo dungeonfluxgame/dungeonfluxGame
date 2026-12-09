@@ -6,13 +6,14 @@
 //! counts and positions, and never a description, a phrase or any player text, except the place
 //! name, which is a short display name of the place and not something a player typed.
 
+use serde::{Deserialize, Serialize};
+
 use df_table::event::FailureCause;
 use df_table::plate::job::JobReason;
 use df_table::scene_plan::card::CardState;
 use df_table::scene_plan::locate::{Anchor, LocateOutcome};
 use df_table::scene_plan::{SceneStage, StageOutputs};
 use df_table::table_state::{Placement, TableSnapshot};
-use serde::{Deserialize, Serialize};
 
 use super::builder::SceneBuilder;
 
@@ -171,7 +172,8 @@ fn stored_stages(outputs: &StageOutputs) -> Vec<SceneStage> {
 }
 
 impl SceneBuilder {
-    /// Every open scene, in scene order. `plate_on_screen` says whether a scene's plate is on screen.
+    /// Every open scene, in scene order. `plate_on_screen` says whether a scene's plate is on
+    /// screen.
     pub fn report(
         &self,
         now_ms: u64,

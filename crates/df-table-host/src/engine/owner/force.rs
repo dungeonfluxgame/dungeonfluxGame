@@ -16,13 +16,12 @@ use df_table::machine::slot::MachineSlot;
 use df_table::machine::{CarryItem, Entry, Scope, StateName, entered_event};
 use df_table::table_state::MachineHome;
 
+use super::Owner;
+use super::save::WriteEnd;
 use crate::engine::audit::EngineAudit;
 use crate::engine::fence::FenceClaim;
 use crate::engine::report::{CommitDisposition, EngineError, ForceCause, ForceReport};
 use crate::engine::request::ForceRequest;
-
-use super::Owner;
-use super::save::WriteEnd;
 
 fn invalid_name(text: &str) -> EngineError {
     EngineError::InvalidName {

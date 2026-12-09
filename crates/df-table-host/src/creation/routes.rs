@@ -15,6 +15,9 @@ use axum::extract::{Query, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::{get, post};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
 use df_playground::pages::creation::{
     AccountLinkAsk, BackstoryGenerate, BackstorySave, BuildChoose, BuildStep,
 };
@@ -25,8 +28,6 @@ use df_playground::path::{
     PLAY_CREATION_REOPEN, PLAY_CREATION_SUBMIT, PLAY_CREATION_SURPRISE,
 };
 use df_rules::hero::hero_offers;
-use serde::Serialize;
-use serde::de::DeserializeOwned;
 
 use super::desk;
 use super::request::{CreationRouteError, SeatAsk, TableAsk};

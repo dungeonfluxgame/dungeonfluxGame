@@ -1,8 +1,5 @@
-use df_observe::{
-    BrowserBuffer, BrowserLog, BufferError, CaptureKey, ProducerId, RecordId, SourceSequence,
-    UploadCause,
-};
-use df_types::{BuildIdentity, OperationId, SessionId};
+use std::time::Duration;
+
 use opentelemetry::trace::{SpanContext, SpanId, TraceFlags, TraceId, TraceState};
 use opentelemetry_proto::tonic::{
     collector::logs::v1::ExportLogsServiceRequest,
@@ -10,7 +7,12 @@ use opentelemetry_proto::tonic::{
     logs::v1::{LogRecord, SeverityNumber},
 };
 use prost::Message;
-use std::time::Duration;
+
+use df_observe::{
+    BrowserBuffer, BrowserLog, BufferError, CaptureKey, ProducerId, RecordId, SourceSequence,
+    UploadCause,
+};
+use df_types::{BuildIdentity, OperationId, SessionId};
 
 /// Records the buffer retains before refusing new ones.
 const BROWSER_RECORDS: i64 = 100_000;

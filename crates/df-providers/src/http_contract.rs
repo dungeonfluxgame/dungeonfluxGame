@@ -18,7 +18,7 @@ const FAL_QUEUE_BASE: &str = "https://queue.fal.run/fal-ai/flux/schnell";
 const FAL_STORE_IO_HEADER: (&str, &str) = ("X-Fal-Store-IO", "0");
 
 /// HTTP method used by the generic mapped request value.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HttpMethod {
     Get,
     Post,
@@ -40,7 +40,7 @@ impl HttpMethod {
 ///
 /// Header values and body bytes are available to the transport owner, but the
 /// custom formatter never prints them.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct HttpRequest {
     method: HttpMethod,
     url: String,
@@ -52,7 +52,7 @@ pub struct HttpRequest {
 
 /// The supplier a request goes to, named in its `PROVIDER exchange` audit line. Each request
 /// builder sets it from the credential shape it writes.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderName {
     OpenAi,
     Fal,
@@ -293,7 +293,7 @@ impl fmt::Debug for HttpRequest {
 }
 
 /// Safe, non-payload error from constructing or validating a provider mapping.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HttpRequestError {
     EmptyCredential,
     EmptyVoiceId,
@@ -338,7 +338,7 @@ impl std::error::Error for HttpRequestError {}
 
 /// Supplier-generated request identity. This is intentionally distinct from
 /// the application-owned OperationId and is never used as one.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ProviderRequestId(String);
 
 impl ProviderRequestId {
@@ -400,14 +400,14 @@ impl fmt::Debug for FalQueueObservation {
 }
 
 /// Whether a FAL submit response positively identified the accepted request.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FalSubmitObservation {
     Accepted(ProviderRequestId),
     Unknown,
 }
 
 /// A normalized image item from the documented FAL result schema.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ProviderImageMetadata {
     pub url: String,
     pub content_type: String,
@@ -428,7 +428,7 @@ impl fmt::Debug for ProviderImageMetadata {
 }
 
 /// Validated facts from a complete ElevenLabs streaming response.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ElevenLabsAudioObservation {
     request_id: Option<String>,
     trace_id: Option<String>,

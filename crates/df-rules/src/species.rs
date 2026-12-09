@@ -1,14 +1,15 @@
 //! SRD 5.2.1 pp.84-87: source choices and the implemented species combat subset.
+use serde::{Deserialize, Serialize};
+
 use crate::hero::LineageRow;
 use crate::listed::listed_enum;
 use crate::local_journey::{
     HeroSpecies, JourneyRuleError, SOLDIER_SKILLS, SpeciesCombatTraits, SpeciesSize,
 };
 use crate::tactical::DamageType;
-use serde::{Deserialize, Serialize};
 
 /// A required creation group, offered only for its owning species.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct SpeciesChoiceGroup {
     pub id: &'static str,
     pub label: &'static str,
@@ -54,10 +55,9 @@ const fn group(
 /// Versatile offers the four Origin feats SRD 5.2.1 prints (p. 87); what each does in play is the
 /// caller's (`hero` marks what is not in play yet).
 pub fn choice_groups(species: HeroSpecies) -> Vec<SpeciesChoiceGroup> {
-    use HeroSpecies::*;
     match species {
-        Dragonborn => vec![group("draconic-ancestry", "Draconic Ancestry", DRAGONS)],
-        Elf => vec![
+        HeroSpecies::Dragonborn => vec![group("draconic-ancestry", "Draconic Ancestry", DRAGONS)],
+        HeroSpecies::Elf => vec![
             group(
                 "elven-lineage",
                 "Elven Lineage",
@@ -74,7 +74,7 @@ pub fn choice_groups(species: HeroSpecies) -> Vec<SpeciesChoiceGroup> {
                 SPELL_ABILITIES,
             ),
         ],
-        Gnome => vec![
+        HeroSpecies::Gnome => vec![
             group(
                 "gnomish-lineage",
                 "Gnomish Lineage",
@@ -86,17 +86,17 @@ pub fn choice_groups(species: HeroSpecies) -> Vec<SpeciesChoiceGroup> {
                 SPELL_ABILITIES,
             ),
         ],
-        Goliath => vec![group(
+        HeroSpecies::Goliath => vec![group(
             "giant-ancestry",
             "Giant Ancestry",
             &["cloud", "fire", "frost", "hill", "stone", "storm"],
         )],
-        Human => vec![
+        HeroSpecies::Human => vec![
             group("species-size", "Size", SIZE_OPTIONS),
             group("human-skill", "Skillful", SKILLS),
             group("versatile", "Versatile (an Origin feat)", ORIGIN_FEATS),
         ],
-        Tiefling => vec![
+        HeroSpecies::Tiefling => vec![
             group(
                 "fiendish-legacy",
                 "Fiendish Legacy",
@@ -109,7 +109,7 @@ pub fn choice_groups(species: HeroSpecies) -> Vec<SpeciesChoiceGroup> {
                 SPELL_ABILITIES,
             ),
         ],
-        Dwarf | Halfling | Orc => vec![],
+        HeroSpecies::Dwarf | HeroSpecies::Halfling | HeroSpecies::Orc => vec![],
     }
 }
 /// Recognizes the source catalog only; applicability and completeness are checked separately.
@@ -132,7 +132,7 @@ pub fn is_choice_group(id: &str) -> bool {
 listed_enum! {
     keyed
     /// Dragonborn Draconic Ancestry. The key is also the creation choice option of the ancestry.
-    #[derive(Deserialize, Serialize, Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum DraconicAncestry {
         Black,
@@ -165,13 +165,12 @@ impl DraconicAncestry {
     }
     /// The damage type this ancestry's breath deals and resists.
     pub fn damage_type(self) -> DamageType {
-        use DraconicAncestry::*;
         match self {
-            Black | Copper => DamageType::Acid,
-            Blue | Bronze => DamageType::Lightning,
-            Brass | Gold | Red => DamageType::Fire,
-            Green => DamageType::Poison,
-            Silver | White => DamageType::Cold,
+            Self::Black | Self::Copper => DamageType::Acid,
+            Self::Blue | Self::Bronze => DamageType::Lightning,
+            Self::Brass | Self::Gold | Self::Red => DamageType::Fire,
+            Self::Green => DamageType::Poison,
+            Self::Silver | Self::White => DamageType::Cold,
         }
     }
 }
@@ -179,7 +178,7 @@ listed_enum! {
     keyed
     /// Elf lineage. The creation choice options ("high-elf", "wood-elf") are content ids, not
     /// these keys.
-    #[derive(Deserialize, Serialize, Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum ElvenLineage {
         Drow,
@@ -201,7 +200,7 @@ listed_enum! {
     keyed
     /// Gnome lineage. The creation choice options ("forest-gnome", "rock-gnome") are content ids,
     /// not these keys.
-    #[derive(Deserialize, Serialize, Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum GnomishLineage {
         Forest,
@@ -220,7 +219,7 @@ impl GnomishLineage {
 listed_enum! {
     keyed
     /// Goliath Giant Ancestry. The key is also the creation choice option of the ancestry.
-    #[derive(Deserialize, Serialize, Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum GiantAncestry {
         Cloud,
@@ -247,7 +246,7 @@ impl GiantAncestry {
 listed_enum! {
     keyed
     /// Tiefling Fiendish Legacy. The key is also the creation choice option of the legacy.
-    #[derive(Deserialize, Serialize, Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum FiendishLegacy {
         Abyssal,
@@ -266,7 +265,7 @@ impl FiendishLegacy {
     }
 }
 /// The one lineage or ancestry choice a species makes, if it makes one.
-#[derive(Deserialize, Serialize, Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Ancestry {
     Draconic(DraconicAncestry),
@@ -276,7 +275,7 @@ pub enum Ancestry {
     Fiendish(FiendishLegacy),
 }
 /// Source-validated mechanical choices, never independently client-derived bonuses.
-#[derive(Default, Deserialize, Serialize, Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SpeciesOptions {
     pub ancestry: Option<Ancestry>,

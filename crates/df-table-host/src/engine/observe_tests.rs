@@ -6,16 +6,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use df_table::testkit::ManualClock;
 use tempfile::TempDir;
 
-use crate::client;
-use crate::command::{CommandError, split_words};
-use crate::dev::{DevError, run_dev};
-use crate::event_log::EventLog;
-use crate::observe::{FileSpool, HostEventSink, RecordOutlet};
-use crate::repl::{LineResult, run_line};
-use crate::test_support::{STARTER_FILES, post_request, raw_exchange, start};
+use df_table::testkit::ManualClock;
 
 use super::adapters::BrokerSide;
 use super::broker_fields::SinkBrokerAudit;
@@ -30,6 +23,13 @@ use super::report::{EngineError, EngineReply};
 use super::request::{ClassFilter, ConfigControl, HistoryRequest, ReplayRequest, TraceOperation};
 use super::routes::path;
 use super::setup::EngineStartError;
+use crate::client;
+use crate::command::{CommandError, split_words};
+use crate::dev::{DevError, run_dev};
+use crate::event_log::EventLog;
+use crate::observe::{FileSpool, HostEventSink, RecordOutlet};
+use crate::repl::{LineResult, run_line};
+use crate::test_support::{STARTER_FILES, post_request, raw_exchange, start};
 
 async fn dev(port: u16, line: &str) -> String {
     let words = split_words(line).expect("the line splits");

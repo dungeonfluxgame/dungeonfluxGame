@@ -9,14 +9,15 @@
 use std::fmt;
 use std::path::PathBuf;
 
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
 use df_playground::pages::creation::{BuildChoose, BuildPick, BuildStep, CreationView};
 use df_playground::path::{
     PLAY_CREATION, PLAY_CREATION_CHOOSE, PLAY_CREATION_REOPEN, PLAY_CREATION_SUBMIT,
     PLAY_CREATION_SURPRISE,
 };
 use df_rules::hero::HeroOffers;
-use serde::Serialize;
-use serde::de::DeserializeOwned;
 
 use super::format::{format_offers, format_seat, format_start, format_table};
 use super::request::{CreationReply, CreationRouteError, StartView, TableAsk, TableView};

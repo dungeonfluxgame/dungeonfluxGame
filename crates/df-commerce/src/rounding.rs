@@ -4,14 +4,14 @@
 //! each function names its direction. Nothing here uses a float.
 
 /// A rational amount of micro-dollars: `numerator / denominator`, in lowest terms or not.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ratio {
     pub numerator: u128,
     pub denominator: u128,
 }
 
 /// A failed conversion back to whole micro-dollars.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoundingError {
     ZeroDenominator,
     Overflow,

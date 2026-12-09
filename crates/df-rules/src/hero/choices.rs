@@ -180,7 +180,7 @@ pub const MAGIC_INITIATE_LISTS: [&str; 3] = ["cleric", "druid", "wizard"];
 listed_enum! {
     keyed
     /// The Fighting Style feats of SRD 5.2.1 (pp. 87-88).
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum FightingStyle {
         Archery,
         Defense,
@@ -212,7 +212,7 @@ impl FightingStyle {
 listed_enum! {
     keyed
     /// Why an offer or a part of a sheet is design only ("Not in play yet").
-    #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum DesignOnlyReason {
         /// The source prints it, but the rules for it are not built yet.
@@ -233,7 +233,7 @@ impl DesignOnlyReason {
 }
 
 /// Whether an offer can be played.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum OfferStatus {
     Playable,
@@ -245,7 +245,7 @@ pub enum OfferStatus {
 }
 
 /// One core species, class or background on offer.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeroOffer {
     pub id: String,
     pub title: String,
@@ -254,7 +254,7 @@ pub struct HeroOffer {
 }
 
 /// Every core species, class and background, each with its status.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeroOffers {
     pub species: Vec<HeroOffer>,
     pub classes: Vec<HeroOffer>,

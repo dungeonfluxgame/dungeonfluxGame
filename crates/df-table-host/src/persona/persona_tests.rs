@@ -1,8 +1,9 @@
 use axum::http::StatusCode;
-use df_content::persona::{Persona, PersonaEdit, PersonaField, PersonaId};
 use serde_json::{Value, json};
 
 use df_content::persona::backfill::{Gap, Latitude, NarrativeGuidance};
+use df_content::persona::{Persona, PersonaEdit, PersonaField, PersonaId};
+use df_playground::voice_wire::AskRequest as SpokenQuestion;
 
 use super::cli::{GenerateTarget, PersonaCommand};
 use super::options::{Asking, GuidanceArgs};
@@ -19,7 +20,6 @@ use super::storage::{
 use crate::command::{Command, parse};
 use crate::dev_client::{get_json, post_json};
 use crate::dev_http::{BodyCause, DevReply, RouteError};
-use df_playground::voice_wire::AskRequest as SpokenQuestion;
 
 fn words(text: &str) -> Vec<String> {
     text.split_whitespace().map(str::to_owned).collect()
@@ -978,6 +978,10 @@ fn the_seed_personas_and_their_backfill_records_are_valid() {
                 );
             }
             personas += 1;
+        } else if name.ends_with(super::storage::GUIDANCE_SUFFIX) {
+            // The host keeps the story guidance a persona was given beside it.
+            let _: super::request::GivenGuidance =
+                serde_json::from_str(&text).unwrap_or_else(|error| panic!("{name}: {error}"));
         } else if name.ends_with(".backfills.json") {
             let records: Vec<super::request::BackfillRecord> =
                 serde_json::from_str(&text).unwrap_or_else(|error| panic!("{name}: {error}"));

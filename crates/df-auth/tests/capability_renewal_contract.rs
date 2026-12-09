@@ -1,3 +1,5 @@
+use std::convert::Infallible;
+
 use df_auth::membership::{
     MembershipAuthority, MembershipError, MembershipRecord, MembershipRequest,
     authorize_membership, revalidate_membership,
@@ -8,22 +10,21 @@ use df_auth::rotation::{
     PublicationLease, PublicationRefusal, PublicationScope, publish_current,
 };
 use df_types::{ClientBindingId, SessionId};
-use std::convert::Infallible;
 
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Principal(u8);
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Tenant(u8);
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Campaign(u8);
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 enum Role {
     Player,
     SharedDisplay,
 }
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Revision(u8);
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 enum SourceError {
     Unavailable,
 }
@@ -198,11 +199,11 @@ fn renewal_refuses_authority_returning_another_principal_tenant_campaign_or_role
     );
 }
 
-#[derive(Eq, PartialEq)]
+#[derive(PartialEq, Eq)]
 struct Audience(u8);
-#[derive(Eq, PartialEq)]
+#[derive(PartialEq, Eq)]
 struct Credential(u8);
-#[derive(Eq, PartialEq)]
+#[derive(PartialEq, Eq)]
 struct PublicationPrincipal(u8);
 
 struct PublicationSource {

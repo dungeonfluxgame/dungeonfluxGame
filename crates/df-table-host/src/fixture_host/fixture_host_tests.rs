@@ -4,8 +4,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use df_ai::text::{TextBackend, TextOutcome, TextProfile, TextPurpose, TextRequest};
 use serde_json::{Value, json};
+
+use df_ai::text::{TextBackend, TextOutcome, TextProfile, TextPurpose, TextRequest};
 
 use super::barrier::Barrier;
 use super::dice::FixtureEntropy;

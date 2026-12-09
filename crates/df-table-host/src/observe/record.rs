@@ -19,9 +19,10 @@
 
 use std::fmt;
 
-use df_table::event::{EventClass, TableEvent};
 use serde::Serialize;
 use serde_json::{Map, Number, Value};
+
+use df_table::event::{EventClass, TableEvent};
 
 use super::limits::{MAXIMUM_ATTRIBUTE_DEPTH, RECORD_OVERHEAD_BYTES};
 
@@ -116,7 +117,7 @@ pub struct RecordCorrelation {
 }
 
 /// Where in the table a record happened.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct RecordScope {
     pub table: Option<u64>,
     pub scene: Option<u64>,

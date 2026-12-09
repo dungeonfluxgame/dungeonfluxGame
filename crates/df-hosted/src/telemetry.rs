@@ -1,21 +1,6 @@
 //! Hosted logs, request traces and typed metric measurements use the shared SDK/SQLite spool.
 //! Raw paths and audit payloads never cross the privacy boundary. Admission is fail-fast;
 //! only an ingestion receipt establishes durability, and rejected/lost receipts are visible.
-use axum::{
-    extract::{MatchedPath, Request, State},
-    http::HeaderValue,
-    middleware::Next,
-    response::Response,
-};
-use df_observe::{
-    AnyValue, CapturedBatch, LogInput, NativeProducer, PendingReceipt, ProducerId, RecordId,
-    Severity, SourceSequence, SpanInput, TelemetryError, TelemetryIngress, TelemetryLimits,
-};
-use df_telemetry::Store;
-use opentelemetry::{
-    Context, KeyValue,
-    trace::{SpanContext, SpanId, TraceContextExt, TraceFlags, TraceId, TraceState},
-};
 use std::{
     cell::RefCell,
     collections::VecDeque,
@@ -29,12 +14,29 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+use axum::{
+    extract::{MatchedPath, Request, State},
+    http::HeaderValue,
+    middleware::Next,
+    response::Response,
+};
+use opentelemetry::{
+    Context, KeyValue,
+    trace::{SpanContext, SpanId, TraceContextExt, TraceFlags, TraceId, TraceState},
+};
+
+use df_observe::{
+    AnyValue, CapturedBatch, LogInput, NativeProducer, PendingReceipt, ProducerId, RecordId,
+    Severity, SourceSequence, SpanInput, TelemetryError, TelemetryIngress, TelemetryLimits,
+};
+use df_telemetry::Store;
+
 const MAXIMUM_PENDING_RECEIPTS: usize = 1024;
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 static EMERGENCY_OUTPUT_FAILURES: AtomicU64 = AtomicU64::new(0);
 static ACTIVE: Mutex<Weak<HostedTelemetry>> = Mutex::new(Weak::new());
 thread_local! { static CURRENT: RefCell<Option<RequestContext>> = const { RefCell::new(None) }; }
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct CorrelationId(pub(crate) String);
 
 /// Capture this owned context before dispatch, then scope the dispatched future with it.
@@ -760,7 +762,10 @@ fn sqlstate_value(line: &str) -> (String, AnyValue) {
                     .all(|byte| byte.is_ascii_digit() || byte.is_ascii_uppercase())
         })
         .unwrap_or_else(|| "none".to_owned());
-    ("failure.sqlstate".to_owned(), AnyValue::String(value.into()))
+    (
+        "failure.sqlstate".to_owned(),
+        AnyValue::String(value.into()),
+    )
 }
 
 fn closed_value(

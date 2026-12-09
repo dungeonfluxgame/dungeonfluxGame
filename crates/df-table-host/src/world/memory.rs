@@ -63,9 +63,10 @@ mod store;
 
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 use df_content::world_bible::is_valid_id;
 use df_playground::media::{MediaKind, media_kind};
-use serde::{Deserialize, Serialize};
 
 pub(crate) use self::host::{keep, keep_next, recent};
 use self::limits::{
@@ -175,7 +176,7 @@ pub struct MemoryBook {
 }
 
 /// Which of an owner's memories are meant; a field left out matches any.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MemoryFilter {
     #[serde(default)]

@@ -11,10 +11,11 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use df_types::{CampaignId, MemberId, OperationId, SessionId, TenantId};
+
 use super::status::{EndCause, StartExit};
 use super::token::{CallbackToken, ControlKey, EdgeToken, LinkKey};
 use super::{PlacementId, SecretBuffer, SecretText, WireId};
-use df_types::{CampaignId, MemberId, OperationId, SessionId, TenantId};
 
 /// The one descriptor version this module reads and writes.
 pub const DESCRIPTOR_VERSION: u8 = 1;
@@ -26,7 +27,7 @@ pub const MAXIMUM_PROVIDER_BYTES: usize = 8 * 1024;
 pub const MAXIMUM_TRACE_PARENT_CHARS: usize = 128;
 
 /// The portal's view of the session when it placed the table.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionPhase {
     /// Session zero.
@@ -40,7 +41,7 @@ pub enum SessionPhase {
 }
 
 /// The adventure the table plays.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AdventureRef {
     /// The catalog id.
@@ -50,7 +51,7 @@ pub struct AdventureRef {
 }
 
 /// The Start grant the portal holds for this session.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GrantState {
     /// No Start decision exists.
@@ -73,7 +74,7 @@ pub enum GrantState {
 }
 
 /// An earlier session whose head the portal ended; the runner commits its `Ended` first.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HeadSession {
     /// The earlier session.
@@ -85,7 +86,7 @@ pub struct HeadSession {
 }
 
 /// The party as the portal knows it: a revision and the members seated or allowed.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MembershipSnapshot {
     /// Increases on every change.
@@ -95,7 +96,7 @@ pub struct MembershipSnapshot {
 }
 
 /// The portal's credit signal; `spent` pauses play with cause `Credit`, `low` only warns.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CreditSignal {
     /// Enough credit.
@@ -108,7 +109,7 @@ pub enum CreditSignal {
 
 /// The table's safety profile (`in-host-runner.md` A5). Lines and veils can carry what players
 /// added privately, so `Debug` prints their counts only.
-#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SafetyProfile {
     /// Increases on every change.
@@ -131,7 +132,7 @@ impl fmt::Debug for SafetyProfile {
 }
 
 /// A service a provider supplies.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderCapability {
     /// Text and Jev.
@@ -160,7 +161,7 @@ impl ProviderCapability {
 }
 
 /// The provider and model chosen for one capability, by configuration.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderChoice {
     /// What it supplies.
@@ -172,7 +173,7 @@ pub struct ProviderChoice {
 }
 
 /// A provider's key, held in memory only (5.1).
-#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderKey {
     /// The provider's config name.
@@ -182,7 +183,7 @@ pub struct ProviderKey {
 }
 
 /// The providers the table uses and their keys; at most [`MAXIMUM_PROVIDER_BYTES`] serialized.
-#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderGrant {
     /// The choice per capability.
@@ -192,7 +193,7 @@ pub struct ProviderGrant {
 }
 
 /// The durations and counts the host enforces, from the portal's configuration.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DescriptorLimits {
     /// Pending guest admissions at once.
@@ -208,7 +209,7 @@ pub struct DescriptorLimits {
 }
 
 /// The frame the placer writes to the host's stdin.
-#[derive(Deserialize, Eq, PartialEq, Serialize)]
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StartDescriptor {
     /// Must be [`DESCRIPTOR_VERSION`].
@@ -267,7 +268,7 @@ pub struct StartDescriptor {
 }
 
 /// The placement an argument (`--expect-placement`) says this host is for.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExpectedPlacement {
     /// The placement id.
     pub placement_id: PlacementId,
@@ -276,7 +277,7 @@ pub struct ExpectedPlacement {
 }
 
 /// Why a frame is refused.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DescriptorCause {
     /// The frame is over [`MAXIMUM_FRAME_BYTES`].
     TooLarge,
@@ -302,7 +303,7 @@ pub enum DescriptorCause {
 }
 
 /// A refused frame. Never carries any part of the frame.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DescriptorError {
     /// The closed reason.
     pub cause: DescriptorCause,

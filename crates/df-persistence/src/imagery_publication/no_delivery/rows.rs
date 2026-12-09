@@ -1,6 +1,6 @@
 //! Immutable scoped terminal receipt encoding, independent of supplier settlement state.
-use super::super::rows::database_error;
-use super::evidence::RetainedEvidence;
+use tokio_postgres::{Row, Transaction};
+
 use df_imagery::execution::{
     ExecutionScope, ExecutionStageId, StageScope, TerminalActor, TerminalAllocation,
     TerminalStageSnapshot, TerminalValidation,
@@ -9,7 +9,9 @@ use df_imagery::publication::{
     NoDeliveryAllocation, NoDeliveryReceipt, NoDeliveryStage, PublicationError,
 };
 use df_imagery::{ImageJobId, ImageOwner, owner_scope_bytes};
-use tokio_postgres::{Row, Transaction};
+
+use super::super::rows::database_error;
+use super::evidence::RetainedEvidence;
 
 fn stage(
     row: &Row,
@@ -104,7 +106,19 @@ pub(super) async fn read_receipt_in(
     owner: &ImageOwner,
     job: &ImageJobId,
 ) -> Result<Option<NoDeliveryReceipt>, PublicationError> {
-    let row=tx.query_opt("SELECT actor_kind,actor_stage_id,actor_dispatch_id,actor_usage_revision,tail_kind,tail_stage_id,tail_dispatch_id,tail_usage_revision,candidate_stage_id,candidate_dispatch_id,allocation_kind,allocation_stage_id,asset_id,publication_attempt,reason,expected_job_revision,sealed_job_revision,sealed_at_ms FROM imagery.image_no_delivery WHERE owner_scope=$1 AND job_id=$2", &[&owner_scope_bytes(owner),&job.as_bytes().as_slice()]).await.map_err(database_error)?;
+    let row = tx
+        .query_opt(
+            concat!(
+                "SELECT actor_kind,actor_stage_id,actor_dispatch_id,actor_usage_revision,",
+                "tail_kind,tail_stage_id,tail_dispatch_id,tail_usage_revision,candidate_stage_id,",
+                "candidate_dispatch_id,allocation_kind,allocation_stage_id,asset_id,",
+                "publication_attempt,reason,expected_job_revision,sealed_job_revision,",
+                "sealed_at_ms FROM imagery.image_no_delivery WHERE owner_scope=$1 AND job_id=$2",
+            ),
+            &[&owner_scope_bytes(owner), &job.as_bytes().as_slice()],
+        )
+        .await
+        .map_err(database_error)?;
     row.map(|row| parse(&row, owner, job)).transpose()
 }
 
@@ -235,10 +249,54 @@ pub(super) async fn insert_in(
         .legacy_output
         .as_ref()
         .map(|output| output.recipe_digest.to_vec());
-    tx.execute("INSERT INTO imagery.image_no_delivery(job_id,owner_scope,actor_kind,actor_stage_id,actor_dispatch_id,actor_usage_revision,tail_kind,tail_stage_id,tail_dispatch_id,tail_usage_revision,candidate_stage_id,candidate_dispatch_id,allocation_kind,allocation_stage_id,asset_id,publication_attempt,expected_job_revision,sealed_job_revision,reason,evidence_binding,decision_binding,candidates_binding,local_inspection_binding,sealed_at_ms,no_output_raw_sha256,legacy_output_write_id,legacy_output_version,legacy_output_sha256,legacy_output_recipe_digest) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29)", &[
-        &scope.job.as_bytes().as_slice(),&owner_scope_bytes(&scope.owner),&actor.kind,&actor.stage,&actor.dispatch,&actor.usage,&tail.kind,&tail.stage,&tail.dispatch,&tail.usage,
-        &candidate_stage,&candidate_dispatch,&allocation_kind,&allocation_stage,&asset,&attempt,&expected,&revision,&retained.reason.key(),&binding,&decisions,&candidates,&locals,&command.now_ms,&no_output_raw,&legacy_write,&legacy_version,&legacy_sha,&legacy_recipe,
-    ]).await.map_err(database_error)?;
+    tx.execute(
+        concat!(
+            "INSERT INTO ",
+            "imagery.image_no_delivery(job_id,owner_scope,actor_kind,actor_stage_id,",
+            "actor_dispatch_id,actor_usage_revision,tail_kind,tail_stage_id,tail_dispatch_id,",
+            "tail_usage_revision,candidate_stage_id,candidate_dispatch_id,allocation_kind,",
+            "allocation_stage_id,asset_id,publication_attempt,expected_job_revision,",
+            "sealed_job_revision,reason,evidence_binding,decision_binding,candidates_binding,",
+            "local_inspection_binding,sealed_at_ms,no_output_raw_sha256,",
+            "legacy_output_write_id,legacy_output_version,legacy_output_sha256,",
+            "legacy_output_recipe_digest) ",
+            "VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,",
+            "$21,$22,$23,$24,$25,$26,$27,$28,$29)",
+        ),
+        &[
+            &scope.job.as_bytes().as_slice(),
+            &owner_scope_bytes(&scope.owner),
+            &actor.kind,
+            &actor.stage,
+            &actor.dispatch,
+            &actor.usage,
+            &tail.kind,
+            &tail.stage,
+            &tail.dispatch,
+            &tail.usage,
+            &candidate_stage,
+            &candidate_dispatch,
+            &allocation_kind,
+            &allocation_stage,
+            &asset,
+            &attempt,
+            &expected,
+            &revision,
+            &retained.reason.key(),
+            &binding,
+            &decisions,
+            &candidates,
+            &locals,
+            &command.now_ms,
+            &no_output_raw,
+            &legacy_write,
+            &legacy_version,
+            &legacy_sha,
+            &legacy_recipe,
+        ],
+    )
+    .await
+    .map_err(database_error)?;
     read_in(tx, &scope.owner, &scope.job)
         .await?
         .map(|(receipt, _)| receipt)

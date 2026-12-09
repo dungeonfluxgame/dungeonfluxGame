@@ -1,14 +1,5 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-use df_observe::{
-    AnyValue, DiagnosticRecord, DiagnosticSink, DiagnosticTrace, Durability, IngestReceipt,
-    LogInput, NativeDiagnosticSink, NativeProducer, PendingReceipt, ProducerId, Severity, Signal,
-    SourceSequence, TelemetryError, TelemetryIngress, TelemetryLimits,
-};
-use df_types::BuildIdentity;
-use opentelemetry::trace::{SpanContext, SpanId, TraceFlags, TraceId, TraceState};
-use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
-use prost::Message;
 use std::{
     sync::{
         Arc, Barrier, Mutex,
@@ -17,6 +8,17 @@ use std::{
     },
     time::{Duration, SystemTime},
 };
+
+use opentelemetry::trace::{SpanContext, SpanId, TraceFlags, TraceId, TraceState};
+use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
+use prost::Message;
+
+use df_observe::{
+    AnyValue, DiagnosticRecord, DiagnosticSink, DiagnosticTrace, Durability, IngestReceipt,
+    LogInput, NativeDiagnosticSink, NativeProducer, PendingReceipt, ProducerId, Severity, Signal,
+    SourceSequence, TelemetryError, TelemetryIngress, TelemetryLimits,
+};
+use df_types::BuildIdentity;
 
 type Reply = Sender<Result<IngestReceipt, TelemetryError>>;
 

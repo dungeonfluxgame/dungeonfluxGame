@@ -1,9 +1,19 @@
 //! Typed audience-safe projections. HTTP never queries owner tables.
-use super::*;
-use axum::extract::{Query, State};
-use df_types::AccountId;
-use serde::Serialize;
 use std::future::Future;
+
+use axum::extract::{Query, State};
+use axum::http::HeaderMap;
+use axum::response::Response;
+use serde::Serialize;
+use serde_json::json;
+
+use df_customer::{
+    AccountStore, EmailSender,
+    integration::{PersonalTokenStore, Scope, TokenId},
+};
+use df_types::AccountId;
+
+use super::{ApiState, Failure, Paging, authorize, request_id, respond};
 
 #[derive(Serialize)]
 pub struct CampaignSummary {
@@ -36,7 +46,7 @@ pub struct Page<T> {
     pub rows: Vec<T>,
     pub next: Option<TokenId>,
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct ReadFailure;
 
 pub trait IntegrationReads: Send + Sync + 'static {

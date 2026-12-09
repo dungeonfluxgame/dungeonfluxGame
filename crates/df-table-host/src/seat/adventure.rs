@@ -22,9 +22,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use df_playground::seat::wire::{HostChoice, HostStep, StoryOffers, StoryState};
 use serde::Deserialize;
 use serde_json::Value;
+
+use df_playground::seat::wire::{HostChoice, HostStep, StoryDraft, StoryOffers, StoryState};
 
 use super::lobby::LobbyLook;
 use super::request::SeatError;
@@ -43,19 +44,22 @@ const CHOOSE_TITLE: &str = "Choose your story";
 const FALLBACK_TITLE: &str = "A New Adventure";
 
 /// What the table plays: free roam is the default.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) enum AdventureMode {
     #[default]
     FreeRoam,
     Story,
+    /// Continue a saved story adventure by its save id, with full state and history intact.
+    Resume(String),
 }
 
 impl AdventureMode {
     /// The mode in a log line.
-    pub(crate) fn key(self) -> &'static str {
+    pub(crate) fn key(&self) -> &'static str {
         match self {
             Self::FreeRoam => "free_roam",
             Self::Story => "story",
+            Self::Resume(_) => "resume",
         }
     }
 }
@@ -128,6 +132,8 @@ pub(crate) struct Adventure {
     rolls: Vec<Roll>,
     /// The line the lobby's subtitle gives while the story is written: the roll or the host's text.
     writing: String,
+    /// The saved adventure staged for resume, for dressing the lobby title and subtitle.
+    resuming: Option<df_playground::seat::wire::SavedAdventureSummary>,
 }
 
 // TODO(DEV-12): tests owed: a rolled or custom plot that the text model answers (the Ready path:
@@ -153,31 +159,59 @@ impl Pick {
     }
 }
 
-/// Whether the adventure picked is a story.
+/// Whether the adventure picked is a story (fresh or resumed).
 pub(crate) fn is_story(state: &AppState) -> bool {
-    state.seats().adventure().mode == AdventureMode::Story
+    matches!(
+        state.seats().adventure().mode,
+        AdventureMode::Story | AdventureMode::Resume(_)
+    )
+}
+
+/// Whether the adventure picked is resuming a saved story.
+pub(crate) fn is_resume(state: &AppState) -> bool {
+    matches!(state.seats().adventure().mode, AdventureMode::Resume(_))
 }
 
 /// The adventure picked.
 pub(crate) fn mode(state: &AppState) -> AdventureMode {
-    state.seats().adventure().mode
+    state.seats().adventure().mode.clone()
 }
 
-/// Whether what was picked can be started: free roam, or a story that was written.
+/// Whether what was picked can be started: free roam, a resumed save, or a story that was written.
 pub(crate) fn story_stands(state: &AppState) -> bool {
-    !is_story(state)
-        || matches!(
+    match state.seats().adventure().mode {
+        AdventureMode::FreeRoam | AdventureMode::Resume(_) => true,
+        AdventureMode::Story => matches!(
             state.narrative().status(),
             NarrativePlotStatus::Ready { .. }
-        )
+        ),
+    }
 }
 
 /// Start of a story adventure needs its story: refused `not_ready` when none was written (the
 /// plot failed, or none was picked) or the stored one cannot be read or has no place. It never
 /// starts free roam instead. One `SEAT start refused reason=no_story seat=` line.
 pub(crate) async fn require_story(state: &AppState, seat: u64) -> Result<(), SeatError> {
-    if !is_story(state) {
-        return Ok(());
+    match mode(state) {
+        AdventureMode::FreeRoam => return Ok(()),
+        AdventureMode::Resume(save_id) => {
+            let dir = super::saves::saves_directory(state);
+            let exists = run_blocking(
+                move || Ok::<_, ()>(super::saves::read_save(&dir, &save_id).is_ok()),
+                (),
+            )
+            .await
+            .unwrap_or(false);
+            if exists {
+                return Ok(());
+            }
+            state.record_line(format!(
+                "SEAT start refused reason={} seat={seat}",
+                super::story_scenario::NO_STORY
+            ));
+            return Err(not_ready());
+        }
+        AdventureMode::Story => {}
     }
     let path = crate::persona::story::story_path(state);
     let playable = story_stands(state)
@@ -218,15 +252,25 @@ pub(crate) fn require_opening_ready(state: &AppState, seat: u64) -> Result<(), S
     Ok(())
 }
 
+/// Whether the host is currently reviewing a generated custom story before accepting it.
+pub(crate) fn reviewing(state: &AppState) -> bool {
+    state.seats().adventure().step == HostStep::Review
+}
+
 /// The host's chooser as the seat's view carries it: the step, the Story step's offers (also after
-/// a story could not be written, for the host to pick again) and how the story stands. Only the
-/// host has them.
+/// a story could not be written, for the host to pick again), how the story stands, and the
+/// generated draft while the host reviews it before accepting. Only the host has them.
 pub(crate) fn view_of(
     state: &AppState,
     is_host: bool,
-) -> (HostStep, Option<Box<StoryOffers>>, StoryState) {
+) -> (
+    HostStep,
+    Option<Box<StoryOffers>>,
+    StoryState,
+    Option<Box<StoryDraft>>,
+) {
     if !is_host {
-        return (HostStep::Menu, None, StoryState::Idle);
+        return (HostStep::Menu, None, StoryState::Idle, None);
     }
     let adventure = state.seats().adventure();
     let story_state = if adventure.mode == AdventureMode::Story {
@@ -239,7 +283,8 @@ pub(crate) fn view_of(
     } else {
         StoryState::Idle
     };
-    let offered = adventure.step == HostStep::Story || story_state == StoryState::Failed;
+    let offered = adventure.step == HostStep::Story
+        || (adventure.step == HostStep::Menu && story_state == StoryState::Failed);
     let offers = adventure
         .sampler
         .as_ref()
@@ -251,19 +296,60 @@ pub(crate) fn view_of(
                 rolls: adventure.rolls.iter().map(Roll::line).collect(),
             })
         });
-    (adventure.step, offers, story_state)
+    let draft = if adventure.step == HostStep::Review {
+        let prompt = adventure.writing.clone();
+        match state.narrative().draft() {
+            Some(mut draft) => {
+                if !prompt.is_empty() {
+                    draft.prompt = prompt;
+                }
+                Some(Box::new(draft))
+            }
+            None => Some(Box::new(StoryDraft {
+                prompt,
+                title: String::new(),
+                hook: String::new(),
+                scenes: Vec::new(),
+                plot_points: Vec::new(),
+                cast: Vec::new(),
+            })),
+        }
+    } else {
+        None
+    };
+    (adventure.step, offers, story_state, draft)
 }
 
 /// The lobby's title and subtitle for the adventure picked, from the story's state.
 pub(crate) fn dress(state: &AppState, look: &mut LobbyLook) {
     let writing = {
         let adventure = state.seats().adventure();
-        if adventure.mode == AdventureMode::FreeRoam {
-            look.title = Some(FREE_ROAM_TITLE.to_owned());
-            look.subtitle = None;
-            return;
+        match &adventure.mode {
+            AdventureMode::FreeRoam => {
+                look.title = Some(FREE_ROAM_TITLE.to_owned());
+                look.subtitle = None;
+                return;
+            }
+            AdventureMode::Resume(_) => {
+                if let Some(summary) = &adventure.resuming {
+                    look.title = Some(format!("Continue: {}", summary.title));
+                    let clue_word = if summary.clues_found == 1 {
+                        "clue"
+                    } else {
+                        "clues"
+                    };
+                    look.subtitle = Some(format!(
+                        "Scene {} of {} · {} {clue_word}",
+                        summary.scene_index, summary.scene_count, summary.clues_found
+                    ));
+                } else {
+                    look.title = Some("Continue adventure".to_owned());
+                    look.subtitle = None;
+                }
+                return;
+            }
+            AdventureMode::Story => adventure.writing.clone(),
         }
-        adventure.writing.clone()
     };
     let (title, subtitle) = match state.narrative().status() {
         NarrativePlotStatus::Plotting => (WRITING_TITLE.to_owned(), Some(writing)),
@@ -290,6 +376,98 @@ pub(crate) async fn new_adventure(
     pick(state, seat, Pick::FreeRoam, on_home).await
 }
 
+/// The host pressed Continue: opens the saved-adventures chooser when at least one save exists,
+/// else refuses `nothing_to_continue`.
+pub(crate) async fn open_continue(state: &Arc<AppState>) -> Result<(), SeatError> {
+    let dir = super::saves::saves_directory(state);
+    let saves = run_blocking(move || Ok::<_, ()>(super::saves::list_summaries(&dir)), ())
+        .await
+        .unwrap_or_default();
+    if saves.is_empty() {
+        return Err(SeatError::NothingToContinue);
+    }
+    state.seats().adventure().step = HostStep::Continue;
+    Ok(())
+}
+
+/// The host picked a saved adventure to resume: stages `AdventureMode::Resume(id)` and opens the
+/// lobby showing the saved progress.
+pub(crate) async fn choose_resume(
+    state: &Arc<AppState>,
+    seat: u64,
+    save_id: Option<String>,
+    on_home: bool,
+) -> Result<(), SeatError> {
+    let id = save_id.unwrap_or_default().trim().to_owned();
+    if id.is_empty() {
+        return Err(SeatError::NothingToContinue);
+    }
+    let dir = super::saves::saves_directory(state);
+    let lookup = id.clone();
+    let save = run_blocking(
+        move || super::saves::read_save(&dir, &lookup),
+        SeatError::Storage {
+            cause: IoCause::Other,
+        },
+    )
+    .await?;
+    let summary = save.summary();
+    {
+        let mut adventure = state.seats().adventure();
+        adventure.mode = AdventureMode::Resume(id.clone());
+        adventure.step = HostStep::Menu;
+        adventure.resuming = Some(summary);
+    }
+    state.record_line(format!("SEAT adventure seat={seat} kind=resume save={id}"));
+    if on_home {
+        super::room::open_lobby(state).await;
+    } else {
+        let _ = super::lobby::show(state).await;
+    }
+    Ok(())
+}
+
+/// The host deleted a saved adventure from the Continue chooser.
+pub(crate) async fn delete_saved(
+    state: &Arc<AppState>,
+    seat: u64,
+    save_id: Option<String>,
+) -> Result<(), SeatError> {
+    let id = save_id.unwrap_or_default().trim().to_owned();
+    if id.is_empty() {
+        return Err(SeatError::NothingToContinue);
+    }
+    let dir = super::saves::saves_directory(state);
+    let target = id.clone();
+    let removed = run_blocking(
+        move || super::saves::delete_save(&dir, &target),
+        SeatError::Storage {
+            cause: IoCause::Other,
+        },
+    )
+    .await?;
+    if !removed {
+        return Err(SeatError::NothingToContinue);
+    }
+    state.record_line(format!("SEAT adventure_deleted seat={seat} id={id}"));
+    let remaining_dir = super::saves::saves_directory(state);
+    let remaining = run_blocking(
+        move || Ok::<_, ()>(super::saves::list_summaries(&remaining_dir)),
+        (),
+    )
+    .await
+    .unwrap_or_default();
+    let mut adventure = state.seats().adventure();
+    if matches!(&adventure.mode, AdventureMode::Resume(staged) if staged == &id) {
+        adventure.mode = AdventureMode::FreeRoam;
+        adventure.resuming = None;
+    }
+    if remaining.is_empty() && adventure.step == HostStep::Continue {
+        adventure.step = HostStep::Menu;
+    }
+    Ok(())
+}
+
 /// One choice of the New adventure steps: Free roam, Story, the sampler, a roll, Create, Reroll or
 /// Back. `text` is the host's own plot, for Create; `on_home` whether the TV is on the home screen
 /// (a pick opens the lobby then).
@@ -313,6 +491,8 @@ pub(crate) async fn choose(
             }
             pick(state, seat, Pick::Custom(text.trim().to_owned()), on_home).await
         }
+        HostChoice::AcceptStory => accept_story(state, seat, on_home).await,
+        HostChoice::RewriteStory => rewrite_story(state, seat).await,
         HostChoice::Reroll => {
             reroll(state).await?;
             state.record_line(format!("SEAT adventure rerolled seat={seat}"));
@@ -324,26 +504,34 @@ pub(crate) async fn choose(
         | HostChoice::JoinSession
         | HostChoice::Characters
         | HostChoice::Settings
-        | HostChoice::Home => Ok(()),
+        | HostChoice::Home
+        | HostChoice::PauseSave
+        | HostChoice::ResumeSave
+        | HostChoice::DeleteSave => Ok(()),
     }
 }
 
-/// Back: from the Story step to Free roam or Story, from that to the host menu; on the lobby after
-/// a story could not be written, to free roam.
+/// Back: from the Story step to Free roam or Story, from that or Continue to the host menu; on
+/// the lobby after a story could not be written, to free roam.
 async fn back(state: &Arc<AppState>) -> Result<(), SeatError> {
     let failed = {
         let mut adventure = state.seats().adventure();
         match adventure.step {
+            HostStep::Review => {
+                adventure.step = HostStep::Story;
+                return Ok(());
+            }
             HostStep::Story => {
                 adventure.step = HostStep::Kind;
                 return Ok(());
             }
-            HostStep::Kind => {
+            HostStep::Kind | HostStep::Continue => {
                 adventure.step = HostStep::Menu;
                 return Ok(());
             }
             HostStep::Menu => {
                 adventure.mode = AdventureMode::FreeRoam;
+                adventure.resuming = None;
                 true
             }
         }
@@ -512,6 +700,13 @@ async fn pick(
             let mut adventure = state.seats().adventure();
             adventure.mode = AdventureMode::Story;
             adventure.writing = text;
+            adventure.step = HostStep::Review;
+            drop(adventure);
+            state.record_line(format!(
+                "SEAT adventure seat={seat} kind={kind} chars={} review=true",
+                chars.unwrap_or(0)
+            ));
+            return Ok(());
         }
     }
     state.seats().adventure().step = HostStep::Menu;
@@ -528,6 +723,50 @@ async fn pick(
         }
         None => state.record_line(format!("SEAT adventure seat={seat} kind={kind}")),
     }
+    Ok(())
+}
+
+/// Accepts the generated custom story on the Review screen and opens the lobby so players can
+/// ready up and start.
+async fn accept_story(state: &Arc<AppState>, seat: u64, on_home: bool) -> Result<(), SeatError> {
+    if plotting(state) {
+        return Err(SeatError::OpeningNotReady);
+    }
+    if !story_stands(state) {
+        return Err(not_ready());
+    }
+    state.seats().adventure().step = HostStep::Menu;
+    if on_home {
+        super::room::open_lobby(state).await;
+    } else {
+        let _ = super::lobby::show(state).await;
+    }
+    state.record_line(format!("SEAT adventure_accepted seat={seat}"));
+    Ok(())
+}
+
+/// Regenerates the custom story from the host's saved plot points while staying on the Review
+/// screen.
+async fn rewrite_story(state: &Arc<AppState>, seat: u64) -> Result<(), SeatError> {
+    if plotting(state) {
+        return Err(SeatError::OpeningNotReady);
+    }
+    let text = state.seats().adventure().writing.clone();
+    if text.trim().is_empty() {
+        return Err(SeatError::EmptyLine);
+    }
+    let direction = format!("{text} {NPC_ID_RULE}");
+    let storyteller = "Left to the storyteller";
+    plot(state, storyteller, storyteller, &text, &direction);
+    {
+        let mut adventure = state.seats().adventure();
+        adventure.mode = AdventureMode::Story;
+        adventure.step = HostStep::Review;
+    }
+    state.record_line(format!(
+        "SEAT adventure_rewritten seat={seat} chars={}",
+        text.chars().count()
+    ));
     Ok(())
 }
 

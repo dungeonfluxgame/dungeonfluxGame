@@ -1,6 +1,8 @@
 //! The window, the pending book and the ruling book on their own: bounds, order, copies, nudges
 //! and the saved form.
 
+use std::num::NonZeroU16;
+
 use crate::envelope::PendingId;
 use crate::event::TableEvent;
 use crate::identity::{OperationId, SceneId, TableId, TurnSeq};
@@ -16,7 +18,6 @@ use crate::pipeline_fixtures_tests::{action, seat};
 use crate::ports::{
     ConfirmationReason, Draw, Offer, RulingAnswer, RulingKey, RulingScope, RulingTier,
 };
-use std::num::NonZeroU16;
 
 fn offer(seat_number: u64, choices: &[&str]) -> Offer {
     Offer {

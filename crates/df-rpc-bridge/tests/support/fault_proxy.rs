@@ -1,11 +1,12 @@
 use std::{io, net::SocketAddr, time::Duration};
+
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     task::{JoinHandle, JoinSet},
 };
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct FaultProfile {
     pub latency: Duration,
     pub jitter: Duration,
@@ -84,7 +85,12 @@ async fn relay(client: TcpStream, server: TcpStream, profile: FaultProfile) -> i
     let (mut server_reader, mut server_writer) = server.into_split();
     tokio::select! {
         result = forward(&mut client_reader, &mut server_writer, profile, profile.seed) => result,
-        result = forward(&mut server_reader, &mut client_writer, profile, profile.seed ^ 0x9e37_79b9) => result,
+        result = forward(
+            &mut server_reader,
+            &mut client_writer,
+            profile,
+            profile.seed ^ 0x9e37_79b9,
+        ) => result,
     }
 }
 

@@ -4,15 +4,17 @@
 //! encoding injective: no two different field lists encode to the same bytes, unlike today's
 //! newline-joined `df-imagery/1` text.
 
-use crate::audience::Audience;
-use sha2::{Digest, Sha256};
 use std::fmt;
+
+use sha2::{Digest, Sha256};
+
+use crate::audience::Audience;
 
 /// The schema label hashed first. A change of fields is a new label, so old keys never collide.
 pub const MEDIA_REQUEST_SCHEMA: &str = "df-imagery/2";
 
 /// The inputs of one generated picture.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct MediaRequest<'a> {
     pub kind: &'a str,
     pub model: &'a str,
@@ -30,7 +32,7 @@ pub struct MediaRequest<'a> {
 }
 
 /// SHA-256 of the canonical encoding.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct MediaRequestKey([u8; 32]);
 
 impl MediaRequestKey {
@@ -217,7 +219,7 @@ impl fmt::Debug for MediaRecipeRequest<'_> {
 }
 
 /// Why a recipe request was refused a key.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaKeyError {
     /// A field whose byte length does not fit the `u32` length prefix.
     FieldTooLong { field: &'static str, len: usize },
@@ -282,9 +284,10 @@ fn feed_tag(hasher: &mut Sha256, tag: u8) {
 
 #[cfg(test)]
 mod tests {
+    use df_types::{CampaignId, MemberId};
+
     use super::*;
     use crate::audience::MemberSet;
-    use df_types::{CampaignId, MemberId};
 
     fn id(byte: u8) -> [u8; 16] {
         let mut bytes = [0_u8; 16];

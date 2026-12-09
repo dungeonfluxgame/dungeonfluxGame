@@ -11,8 +11,9 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use df_customer::{AccountStore, DevOutbox, EmailSender};
 use serde_json::{Value, json};
+
+use df_customer::{AccountStore, DevOutbox, EmailSender};
 
 use crate::{PortalState, html::hex};
 

@@ -42,7 +42,7 @@ pub const RETRY_WAIT_HOURS: u32 = 24;
 
 /// Monster attitude toward the hero: Friendly, Indifferent, or Hostile.
 /// Indifferent is the default attitude of a monster (p. 184).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Attitude {
     Friendly,
     Indifferent,
@@ -63,7 +63,7 @@ impl Attitude {
 /// The five checks the source allows for Influence (Influence Checks table,
 /// p. 184). Four are Charisma checks; Animal Handling is a Wisdom check usable
 /// only to gently coax a Beast or Monstrosity.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InfluenceSkill {
     Deception,
     Intimidation,
@@ -97,7 +97,7 @@ impl InfluenceSkill {
 /// How the monster feels about what is asked, as the GM determines (p. 184).
 /// Willing and unwilling monsters never roll: the monster fulfills a welcome
 /// request as it prefers, and does not comply with a repugnant one.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Willingness {
     Willing,
     Hesitant,
@@ -105,7 +105,7 @@ pub enum Willingness {
 }
 
 /// Why no roll was made.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoRollCause {
     /// Aligned with the monster's desires; it fulfills the request as it prefers.
     Willing,
@@ -116,14 +116,14 @@ pub enum NoRollCause {
 /// The caller's read of the player's words, with a required short reason the
 /// table can show (for example "you named what he is proud of"). This crate
 /// never judges words; the conversation code supplies both fields.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WordQuality<'a> {
     pub tilt: WordTilt,
     pub reason: &'a str,
 }
 
 /// Whether the player's words help, hinder, or neither.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WordTilt {
     Favourable,
     Neutral,
@@ -132,7 +132,7 @@ pub enum WordTilt {
 
 /// One Advantage or Disadvantage source with the short label the table reads.
 /// Labels are owned so a resolved outcome never borrows the caller's input.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModeSource {
     pub advantage: bool,
     pub label: String,
@@ -140,7 +140,7 @@ pub struct ModeSource {
 
 /// Combined roll mode. Several sources on one side never stack: two d20s are
 /// still rolled (p. 8).
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RollMode {
     Normal,
@@ -249,7 +249,7 @@ pub struct InfluenceInput<'a> {
 }
 
 /// What went wrong before any roll. Bounds mirror `ability_check::resolve`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InfluenceError {
     InvalidDie,
     InvalidAbilityModifier,
@@ -260,7 +260,7 @@ pub enum InfluenceError {
 }
 
 /// Checked outcome of one Influence action.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InfluenceOutcome {
     Success,
     Failure,
@@ -269,7 +269,7 @@ pub enum InfluenceOutcome {
 
 /// Resolved Influence action: outcome, the d20 face or faces, which face
 /// counted, the total, the DC, and what follows a failure.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct InfluenceResult {
     pub skill: InfluenceSkill,
     pub mode: RollMode,
@@ -452,7 +452,7 @@ fn no_roll(
 /// source would use. Where the source does not decide, `source_decided` is
 /// false and the entry names the nearest skill with its reason; the GM still
 /// chooses the check (p. 184).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Approach {
     Flatter,
     Charm,

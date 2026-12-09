@@ -9,7 +9,7 @@ use crate::output_fetch::is_bounded_image_size;
 /// 30 frames per second).
 const MAXIMUM_CONTAINER_ENTRIES: usize = 65_536;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaContainerCause {
     Malformed,
     Unsupported,
@@ -38,7 +38,7 @@ impl fmt::Display for MediaContainerCause {
 impl std::error::Error for MediaContainerCause {}
 
 /// Encoded media failed inspection; the cause says why.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MediaContainerError {
     pub cause: MediaContainerCause,
 }
@@ -52,7 +52,7 @@ impl fmt::Display for MediaContainerError {
 impl std::error::Error for MediaContainerError {}
 
 /// Actual container clock; values are never copied from requested duration.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MediaTimebase {
     pub ticks: u64,
     pub ticks_per_second: u32,
@@ -70,7 +70,7 @@ impl MediaTimebase {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EncodedMediaFacts {
     Png {
         width: u32,
@@ -430,7 +430,7 @@ fn full_zero(data: &[u8]) -> Result<(), MediaContainerCause> {
 }
 
 /// Whether an MP4 may carry an audio track beside its one video track.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mp4Audio {
     /// One H.264 video track and nothing else.
     Refused,
@@ -439,7 +439,7 @@ pub(crate) enum Mp4Audio {
 }
 
 /// The kind of one checked track.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TrackKind {
     Video,
     Audio,

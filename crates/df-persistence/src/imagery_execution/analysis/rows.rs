@@ -1,9 +1,15 @@
 //! Immutable checkpoint row parsing; result interpretation remains outside the store.
+
+use tokio_postgres::{Row, Transaction};
+
+use df_imagery::execution::{
+    AnalysisCheckpoint, AnalysisCheckpointReference, DecisionKind, DispatchId, ExecutionError,
+    ExecutionStageId, LocalAnalysisCheckpoint, LocalAnalysisReference, StageBasis, StageScope,
+};
+use df_imagery::{ImageJobId, ImageOwner, VersionedSnapshot, owner_scope_bytes};
+
 use super::encoding;
 use crate::imagery_execution::statements::common::{bytes32, invalid, map_db};
-use df_imagery::execution::*;
-use df_imagery::{ImageJobId, ImageOwner, VersionedSnapshot, owner_scope_bytes};
-use tokio_postgres::{Row, Transaction};
 
 fn kind(row: &Row) -> Result<DecisionKind, ExecutionError> {
     DecisionKind::from_key(&row.get::<_, String>("decision_kind"))
@@ -117,8 +123,11 @@ pub(super) async fn read_final(
     job: &ImageJobId,
 ) -> Result<Option<AnalysisCheckpoint>, ExecutionError> {
     tx.query_opt(
-        "SELECT c.*,c.stages::text AS stages_text,c.dependencies::text AS dependencies_text \
-        FROM imagery.image_analysis_checkpoint c WHERE c.owner_scope=$1 AND c.job_id=$2",
+        concat!(
+            "SELECT c.*,c.stages::text AS stages_text,c.dependencies::text AS ",
+            "dependencies_text FROM imagery.image_analysis_checkpoint c WHERE ",
+            "c.owner_scope=$1 AND c.job_id=$2",
+        ),
         &[&owner_scope_bytes(owner), &job.as_bytes().as_slice()],
     )
     .await
@@ -131,8 +140,11 @@ pub(super) async fn read_local(
     scope: &StageScope,
 ) -> Result<Option<LocalAnalysisCheckpoint>, ExecutionError> {
     tx.query_opt(
-        "SELECT c.*,c.dependencies::text AS dependencies_text FROM imagery.image_local_analysis c \
-        WHERE c.owner_scope=$1 AND c.job_id=$2 AND c.stage_id=$3",
+        concat!(
+            "SELECT c.*,c.dependencies::text AS dependencies_text FROM ",
+            "imagery.image_local_analysis c WHERE c.owner_scope=$1 AND ",
+            "c.job_id=$2 AND c.stage_id=$3",
+        ),
         &[
             &owner_scope_bytes(&scope.owner),
             &scope.job.as_bytes().as_slice(),

@@ -1,5 +1,9 @@
 //! Private provider selection and immutable supplier checkpoint recovery.
 
+use std::time::{Duration, Instant};
+
+use sha2::{Digest, Sha256};
+
 use super::ports::*;
 use crate::backends::api::{
     self, ApiError, ImageBackground, ImageEdit, ImageEditModel, ImageFormat, ImageModeration,
@@ -18,8 +22,6 @@ use crate::{
     ImageOperation, ImageTransform, Interpolation, OutputFormat, ResizeMode, ResizeSpec, SourceRef,
     TransformSource, TransformSpec,
 };
-use sha2::{Digest, Sha256};
-use std::time::{Duration, Instant};
 
 pub(super) struct ExecutedImage {
     pub bytes: Vec<u8>,

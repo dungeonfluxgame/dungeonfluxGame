@@ -1,14 +1,16 @@
 //! Consumer-owned ports for support persistence, classification, mail and approved effects.
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
 use crate::contracts::{
     ActionProposalBatch, ActionProposalRecord, ApprovedAction, AuditEvent, ExecutionOutcome,
     JevClassification, MessagePage, MessagePageRequest, MeteredCall, OperationId,
     QueueContentGrant, QueuePage, QueuePageRequest, SupportTicket, TicketId, TriageCommand,
     TriageReceipt,
 };
-use serde::{Deserialize, Serialize};
-use thiserror::Error;
 
-#[derive(Clone, Debug, Eq, Error, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum SupportStoreError {
     #[error("record was not found")]
     NotFound,
@@ -24,7 +26,7 @@ pub enum SupportStoreError {
     InvalidRequest,
 }
 
-#[derive(Clone, Debug, Eq, Error, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum MailTransportError {
     #[error("mailbox is unavailable")]
     Unavailable,
@@ -34,7 +36,7 @@ pub enum MailTransportError {
     Unknown,
 }
 
-#[derive(Clone, Debug, Eq, Error, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ClassifierError {
     #[error("classification was unusable")]
     Unusable,
@@ -46,7 +48,7 @@ pub enum ClassifierError {
     MeterUnavailable,
 }
 
-#[derive(Clone, Debug, Eq, Error, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum PlannerError {
     #[error("proposal was unusable")]
     Unusable,
@@ -60,7 +62,7 @@ pub enum PlannerError {
     TooManyProposals,
 }
 
-#[derive(Clone, Debug, Eq, Error, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ActionAdapterError {
     #[error("precondition changed")]
     Conflict,
@@ -82,13 +84,13 @@ pub enum ActionAdapterError {
     Rejected,
 }
 
-#[derive(Clone, Debug, Eq, Error, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum MeterError {
     #[error("meter is unavailable")]
     Unavailable,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MailSendRequest {
     pub ticket_id: TicketId,
@@ -100,14 +102,14 @@ pub struct MailSendRequest {
     pub approved_payload_digest: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MailSendReceipt {
     pub message_id: String,
     pub outcome: ExecutionOutcome,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RefundRequest {
     pub account_ref: String,
@@ -117,14 +119,14 @@ pub struct RefundRequest {
     pub operation_id: OperationId,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExternalReceipt {
     pub external_ref: Option<String>,
     pub outcome: ExecutionOutcome,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DisputeEvidenceRequest {
     pub dispute_ref: String,
@@ -132,14 +134,14 @@ pub struct DisputeEvidenceRequest {
     pub operation_id: OperationId,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecoveryRequest {
     pub account_ref: String,
     pub operation_id: OperationId,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RightsActionRequest {
     pub subject_ref: String,
@@ -148,7 +150,7 @@ pub struct RightsActionRequest {
     pub operation_id: OperationId,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RestrictedEvidenceRequest {
     pub ticket_ref: String,
@@ -156,7 +158,7 @@ pub struct RestrictedEvidenceRequest {
     pub operation_id: OperationId,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BugIssueRequest {
     pub repository_key: String,
@@ -165,14 +167,14 @@ pub struct BugIssueRequest {
     pub operation_id: OperationId,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BugIssueReceipt {
     pub issue_ref: Option<String>,
     pub outcome: ExecutionOutcome,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MailboxEvidenceRequest {
     pub ticket_id: TicketId,
@@ -207,7 +209,8 @@ pub trait SupportStore: Send + Sync {
     }
 
     /// One atomic CAS, classification correction, audit and operation receipt.
-    /// Callers must resolve the operator and authorize current MFA, triage and ticket content first.
+    /// Callers must resolve the operator and authorize current MFA, triage and ticket content
+    /// first.
     async fn apply_triage(
         &self,
         _command: TriageCommand,

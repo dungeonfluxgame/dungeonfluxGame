@@ -2,6 +2,8 @@
 
 mod support;
 
+use tokio::sync::Notify;
+
 use df_commerce::dispute::DisputeOutcome;
 use df_commerce::finance_ids::{EntryId, EventId, LotId, RefundLotId};
 use df_commerce::funding::LotState;
@@ -11,8 +13,8 @@ use df_finance::fakes::{FakeRefundMode, FakeRefundProcessor};
 use df_finance::ports::{RefundCall, RefundProcessor};
 use df_finance::refunds::RefundPayOutcome;
 use df_finance::wire::parse_refund_lot_snapshot;
+
 use support::world::{World, operation, payer, purchase};
-use tokio::sync::Notify;
 
 async fn requested(world: &World) -> (support::world::Service, RefundLotId, LotId) {
     let mut service = world.service().await;
@@ -444,8 +446,15 @@ async fn raced_paid_result(is_loss: bool) {
             processor_refund_ref: "fake-raced-paid".into()
         }
     );
-    let row = world.admin.query_one("SELECT outcome::text FROM finance.operation_receipt WHERE namespace = 'refund_processor_paid' AND principal = $1",
-        &[&refund_lot.as_bytes().to_vec()]).await.expect("receipt");
+    let row = world
+        .admin
+        .query_one(
+            "SELECT outcome::text FROM finance.operation_receipt \
+             WHERE namespace = 'refund_processor_paid' AND principal = $1",
+            &[&refund_lot.as_bytes().to_vec()],
+        )
+        .await
+        .expect("receipt");
     let outcome: serde_json::Value =
         serde_json::from_str(&row.get::<_, String>(0)).expect("outcome");
     assert_eq!(outcome["processor_refund_ref"], "fake-raced-paid");
@@ -613,8 +622,18 @@ fn the_close_planner_refuses_a_processor_that_does_not_own_the_lot() {
             .await
             .expect("open");
         let client = support::attack::service_client(&world).await;
-        let row = client.query_one("SELECT finance.lock_flow('dispute_close', $1::text::jsonb)::text",
-            &[&serde_json::json!({"lot": lot.hex(), "processor": "fake", "dispute_ref": "planner-dispute"}).to_string()]).await.expect("snapshot");
+        let row = client
+            .query_one(
+                "SELECT finance.lock_flow('dispute_close', $1::text::jsonb)::text",
+                &[&serde_json::json!({
+                    "lot": lot.hex(),
+                    "processor": "fake",
+                    "dispute_ref": "planner-dispute",
+                })
+                .to_string()],
+            )
+            .await
+            .expect("snapshot");
         let document =
             serde_json::from_str::<serde_json::Value>(&row.get::<_, String>(0)).expect("json");
         let snapshot = df_finance::wire::parse_dispute_snapshot(&document)
@@ -646,7 +665,12 @@ fn manual_refund_survivors_keep_their_payout_method_after_dispute_resolution() {
                 return;
             };
             let (mut service, refund_lot, lot) = requested(&world).await;
-            world.seed("UPDATE finance.refund_lot SET state = 'manual_pending', payout_method = 'manual'").await;
+            world
+                .seed(
+                    "UPDATE finance.refund_lot SET state = 'manual_pending', \
+                     payout_method = 'manual'",
+                )
+                .await;
             service
                 .open_dispute(lot, "fake", "manual-dispute", 1_000_000, 0)
                 .await
@@ -869,7 +893,16 @@ fn an_expired_claim_after_commit_never_dispatches_a_processor_call() {
         let (result, ()) = tokio::join!(service.pay_refund_lot(refund_lot, &processor), async {
             let mut waiting = false;
             for _ in 0..10_000 {
-                waiting = world.admin.query_one("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = $1 AND relation = 'finance.pending_event'::regclass AND NOT granted)", &[&backend_pid]).await.expect("wait status").get(0);
+                waiting = world
+                    .admin
+                    .query_one(
+                        "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = $1 \
+                         AND relation = 'finance.pending_event'::regclass AND NOT granted)",
+                        &[&backend_pid],
+                    )
+                    .await
+                    .expect("wait status")
+                    .get(0);
                 if waiting {
                     break;
                 }
@@ -939,8 +972,16 @@ fn paid_observation_survives_a_contested_refund_state_lock_timeout() {
                 tokio::task::yield_now().await;
             }
             assert!(waiting, "posting must reach the contested lock");
-            let reference: String = world.admin.query_one("SELECT outcome ->> 'processor_refund_ref' FROM finance.operation_receipt WHERE namespace = 'refund_processor_paid' AND principal = $1",
-                &[&refund_lot.as_bytes().to_vec()]).await.expect("receipt precedes contested posting").get(0);
+            let reference: String = world
+                .admin
+                .query_one(
+                    "SELECT outcome ->> 'processor_refund_ref' FROM finance.operation_receipt \
+                     WHERE namespace = 'refund_processor_paid' AND principal = $1",
+                    &[&refund_lot.as_bytes().to_vec()],
+                )
+                .await
+                .expect("receipt precedes contested posting")
+                .get(0);
             assert_eq!(reference, "fake-contested-paid");
         });
         let error = result.expect_err("state posting must time out while holder retains its lock");
@@ -949,8 +990,16 @@ fn paid_observation_survives_a_contested_refund_state_lock_timeout() {
             .batch_execute("ROLLBACK")
             .await
             .expect("release holder");
-        let reference: String = world.admin.query_one("SELECT outcome ->> 'processor_refund_ref' FROM finance.operation_receipt WHERE namespace = 'refund_processor_paid' AND principal = $1",
-            &[&refund_lot.as_bytes().to_vec()]).await.expect("receipt survives timeout").get(0);
+        let reference: String = world
+            .admin
+            .query_one(
+                "SELECT outcome ->> 'processor_refund_ref' FROM finance.operation_receipt \
+                 WHERE namespace = 'refund_processor_paid' AND principal = $1",
+                &[&refund_lot.as_bytes().to_vec()],
+            )
+            .await
+            .expect("receipt survives timeout")
+            .get(0);
         assert_eq!(reference, "fake-contested-paid");
         assert_eq!(state(&world, refund_lot).await, "unknown");
         let processor = FakeRefundProcessor::new(FakeRefundMode::Succeed);
@@ -1003,8 +1052,18 @@ async fn overlapping_paid_observations(contradictory: bool) {
             RefundPayOutcome::Paid { .. } | RefundPayOutcome::AlreadyPaid
         ));
     }
-    let refs: Vec<String> = world.admin.query("SELECT outcome ->> 'processor_refund_ref' FROM finance.operation_receipt WHERE namespace = 'refund_processor_paid' AND principal = $1 ORDER BY 1",
-        &[&refund_lot.as_bytes().to_vec()]).await.expect("observations").iter().map(|row| row.get(0)).collect();
+    let refs: Vec<String> = world
+        .admin
+        .query(
+            "SELECT outcome ->> 'processor_refund_ref' FROM finance.operation_receipt \
+             WHERE namespace = 'refund_processor_paid' AND principal = $1 ORDER BY 1",
+            &[&refund_lot.as_bytes().to_vec()],
+        )
+        .await
+        .expect("observations")
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
     if contradictory {
         let mut expected = vec![canonical_ref.clone(), old_ref];
         expected.sort();

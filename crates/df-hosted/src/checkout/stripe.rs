@@ -130,10 +130,22 @@ impl Stripe {
                     .await?;
                     super::processor::admit(&transaction, account, request, limit).await?;
                     super::processor::require_approved_prices(&transaction).await?;
-                    transaction.query_one(
-                        "INSERT INTO hosted.stripe_checkout(operation_id,account_id,request_id,amount_cents,currency,is_test_mode) VALUES($1,$2,$3,$4,'usd',$5) RETURNING operation_id,amount_cents,redirect_url,is_test_mode,true",
-                        &[&id, &&account.as_bytes()[..], &&request.as_bytes()[..], &cents, &self.gateway.is_test_mode()],
-                    ).await.map_err(Error::Database)?
+                    transaction
+                        .query_one(
+                            "INSERT INTO hosted.stripe_checkout(\
+                             operation_id,account_id,request_id,amount_cents,currency,is_test_mode\
+                             ) VALUES($1,$2,$3,$4,'usd',$5) \
+                             RETURNING operation_id,amount_cents,redirect_url,is_test_mode,true",
+                            &[
+                                &id,
+                                &&account.as_bytes()[..],
+                                &&request.as_bytes()[..],
+                                &cents,
+                                &self.gateway.is_test_mode(),
+                            ],
+                        )
+                        .await
+                        .map_err(Error::Database)?
                 }
             };
             transaction.commit().await.map_err(Error::Database)?;
@@ -161,11 +173,11 @@ impl Stripe {
                 redirect_url,
             });
         }
-        // Stripe may prune keys after 24 hours. An uncertain older dispatch requires reconciliation.
-        // The customer was never given a page for this attempt, so nothing can have been paid:
-        // the receipt is closed (expired) and the attempt ends, rather than staying unknown.
-        // Closing and a result being stored are decided by one conditional statement each, so
-        // whichever comes second sees the other: a page stored meanwhile is the answer.
+        // Stripe may prune keys after 24 hours. An uncertain older dispatch requires
+        // reconciliation. The customer was never given a page for this attempt, so nothing can
+        // have been paid: the receipt is closed (expired) and the attempt ends, rather than staying
+        // unknown. Closing and a result being stored are decided by one conditional statement each,
+        // so whichever comes second sees the other: a page stored meanwhile is the answer.
         if !within_idempotency_window {
             return match self.end_unissued(&operation).await? {
                 Some(redirect_url) => Ok(CheckoutCreated {
@@ -185,7 +197,9 @@ impl Stripe {
         connection
             .client
             .execute(
-                "UPDATE hosted.stripe_checkout SET stripe_session_id=$2,redirect_url=$3              WHERE operation_id=$1 AND account_id=$4 AND request_id=$5 AND amount_cents=$6                AND is_test_mode=$7 AND stripe_session_id IS NULL AND NOT expired",
+                "UPDATE hosted.stripe_checkout SET stripe_session_id=$2,redirect_url=$3 \
+                 WHERE operation_id=$1 AND account_id=$4 AND request_id=$5 AND amount_cents=$6 \
+                   AND is_test_mode=$7 AND stripe_session_id IS NULL AND NOT expired",
                 &[
                     &&operation[..],
                     &session.id,
@@ -201,7 +215,8 @@ impl Stripe {
         let stored: Option<String> = connection
             .client
             .query_opt(
-                "SELECT redirect_url FROM hosted.stripe_checkout WHERE operation_id=$1 AND stripe_session_id=$2",
+                "SELECT redirect_url FROM hosted.stripe_checkout \
+                 WHERE operation_id=$1 AND stripe_session_id=$2",
                 &[&&operation[..], &session.id],
             )
             .await
@@ -363,7 +378,8 @@ impl Stripe {
         }
         transaction
             .execute(
-                "UPDATE hosted.stripe_checkout SET payment_intent=coalesce(payment_intent,$2) WHERE operation_id=$1",
+                "UPDATE hosted.stripe_checkout SET payment_intent=coalesce(payment_intent,$2) \
+                 WHERE operation_id=$1",
                 &[&&operation.as_bytes()[..], &intent],
             )
             .await
@@ -395,8 +411,9 @@ impl Stripe {
             let is_taken_back = settled.is_taken_back();
             transaction
                 .execute(
-                    "UPDATE hosted.stripe_checkout SET paid = NOT $2, taken_back = taken_back OR $2, \
-                     on_hold = $3 AND NOT $2 WHERE operation_id=$1",
+                    "UPDATE hosted.stripe_checkout SET paid = NOT $2, \
+                     taken_back = taken_back OR $2, on_hold = $3 AND NOT $2 \
+                     WHERE operation_id=$1",
                     &[&&operation.as_bytes()[..], &is_taken_back, &settled.is_held],
                 )
                 .await
@@ -456,7 +473,8 @@ impl Stripe {
             .map_err(Error::Database)?;
         let Some(row) = transaction
             .query_opt(
-                "SELECT amount_cents,is_test_mode FROM hosted.stripe_checkout WHERE operation_id=$1 FOR UPDATE",
+                "SELECT amount_cents,is_test_mode FROM hosted.stripe_checkout \
+                 WHERE operation_id=$1 FOR UPDATE",
                 &[&&operation.as_bytes()[..]],
             )
             .await
@@ -536,7 +554,8 @@ impl Stripe {
                 connection
                     .client
                     .execute(
-                        "UPDATE hosted.stripe_checkout SET last_swept_at=clock_timestamp() WHERE operation_id=$1",
+                        "UPDATE hosted.stripe_checkout SET last_swept_at=clock_timestamp() \
+                         WHERE operation_id=$1",
                         &[&&operation.as_bytes()[..]],
                     )
                     .await
@@ -590,7 +609,8 @@ impl Stripe {
                     "SELECT operation_id,payment_intent FROM hosted.stripe_checkout \
                      WHERE paid AND payment_intent IS NOT NULL AND is_test_mode=$1 \
                        AND (created_at > clock_timestamp() - interval '60 days' OR on_hold) \
-                       AND coalesce(last_swept_at, '-infinity'::timestamptz) < clock_timestamp() - interval '1 hour' \
+                       AND coalesce(last_swept_at, '-infinity'::timestamptz) \
+                           < clock_timestamp() - interval '1 hour' \
                      ORDER BY last_swept_at NULLS FIRST, created_at LIMIT $2",
                     &[&self.gateway.is_test_mode(), &limit],
                 )
@@ -615,7 +635,8 @@ impl Stripe {
                 if connection
                     .client
                     .execute(
-                        "UPDATE hosted.stripe_checkout SET last_swept_at=clock_timestamp() WHERE operation_id=$1",
+                        "UPDATE hosted.stripe_checkout SET last_swept_at=clock_timestamp() \
+                         WHERE operation_id=$1",
                         &[&&operation.as_bytes()[..]],
                     )
                     .await
@@ -726,7 +747,9 @@ impl Stripe {
             .map_err(Error::Database)?;
         let row = transaction
             .query_opt(
-                "SELECT account_id,amount_cents,currency,is_test_mode,stripe_session_id,paid,taken_back,payment_intent              FROM hosted.stripe_checkout WHERE operation_id=$1 FOR UPDATE",
+                "SELECT account_id,amount_cents,currency,is_test_mode,stripe_session_id,paid,\
+                 taken_back,payment_intent FROM hosted.stripe_checkout \
+                 WHERE operation_id=$1 FOR UPDATE",
                 &[&&operation.as_bytes()[..]],
             )
             .await
@@ -757,7 +780,9 @@ impl Stripe {
         }
         let event_row = transaction
             .query_one(
-                "INSERT INTO hosted.stripe_event(event_id,operation_id) VALUES($1,$2)              ON CONFLICT(event_id) DO UPDATE SET event_id=excluded.event_id RETURNING operation_id",
+                "INSERT INTO hosted.stripe_event(event_id,operation_id) VALUES($1,$2) \
+                 ON CONFLICT(event_id) DO UPDATE SET event_id=excluded.event_id \
+                 RETURNING operation_id",
                 &[&event, &&operation.as_bytes()[..]],
             )
             .await
@@ -768,7 +793,8 @@ impl Stripe {
         }
         transaction
             .execute(
-                "UPDATE hosted.stripe_checkout SET payment_intent=coalesce(payment_intent,$2) WHERE operation_id=$1",
+                "UPDATE hosted.stripe_checkout SET payment_intent=coalesce(payment_intent,$2) \
+                 WHERE operation_id=$1",
                 &[&&operation.as_bytes()[..], &session.payment_intent],
             )
             .await
@@ -804,7 +830,9 @@ impl Stripe {
             let is_taken_back = settled.is_taken_back();
             transaction
                 .execute(
-                    "UPDATE hosted.stripe_checkout SET paid = NOT $2, taken_back = $2, on_hold = $3 AND NOT $2 WHERE operation_id=$1",
+                    "UPDATE hosted.stripe_checkout \
+                     SET paid = NOT $2, taken_back = $2, on_hold = $3 AND NOT $2 \
+                     WHERE operation_id=$1",
                     &[&&operation.as_bytes()[..], &is_taken_back, &settled.is_held],
                 )
                 .await
@@ -823,8 +851,14 @@ impl Stripe {
                 if settled.ledger.found {
                     transaction
                         .execute(
-                            "UPDATE hosted.stripe_checkout SET paid = NOT $2, taken_back = taken_back OR $2, on_hold = $3 AND NOT $2 WHERE operation_id=$1",
-                            &[&&operation.as_bytes()[..], &settled.is_taken_back(), &settled.is_held],
+                            "UPDATE hosted.stripe_checkout \
+                             SET paid = NOT $2, taken_back = taken_back OR $2, \
+                             on_hold = $3 AND NOT $2 WHERE operation_id=$1",
+                            &[
+                                &&operation.as_bytes()[..],
+                                &settled.is_taken_back(),
+                                &settled.is_held,
+                            ],
                         )
                         .await
                         .map_err(Error::Database)?;

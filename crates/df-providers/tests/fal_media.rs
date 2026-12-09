@@ -12,6 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use serde_json::{Value, json};
+
 use df_model::checkpoint::{AssetKind, AssetReference, Basis, ContentDigest, ExecutionMode, JobId};
 use df_provider_api::{
     RequestBasis, RequestBinding, RequestIdentity, RequestLimits, RequestModality,
@@ -27,7 +29,6 @@ use df_providers::{
 use df_types::{
     OperationId, RecoveryEpoch, RevisionLabel, RunId, SessionId, SessionRevision, Usage, UsageUnit,
 };
-use serde_json::{Value, json};
 
 type VideoBasis =
     RequestBinding<RequestBasis<VideoSemantics<String, FalVideoProfile, FalReferenceFrame>>>;
@@ -365,9 +366,17 @@ fn completed() -> Reply {
     Reply::json(json!({"request_id":ID,"status":"COMPLETED","metrics":{"inference_time":0.5}}))
 }
 fn video_result() -> Reply {
-    Reply::json(
-        json!({"video":{"url":VIDEO_URL,"content_type":"video/mp4","width":640,"height":480,"duration":5.0,"num_frames":1,"fps":0.2}}),
-    )
+    Reply::json(json!({
+        "video": {
+            "url": VIDEO_URL,
+            "content_type": "video/mp4",
+            "width": 640,
+            "height": 480,
+            "duration": 5.0,
+            "num_frames": 1,
+            "fps": 0.2
+        }
+    }))
 }
 fn sound_result() -> Reply {
     Reply::json(json!({"audio":{"url":SOUND_URL,"content_type":"audio/wav","duration":1.0}}))
@@ -921,14 +930,14 @@ async fn captured_queue_urls_refuse_cross_origin_id_and_substituted_paths() {
             0 => value["request_id"] = json!("invalid/id"),
             1 => value["response_url"] = json!("https://attacker.invalid/response"),
             2 => {
-                value["status_url"] = json!(
-                    "https://queue.fal.run/fal-ai/stable-audio-25/text-to-audio/requests/other/status"
-                )
+                value["status_url"] = json!(concat!(
+                    "https://queue.fal.run/fal-ai/stable-audio-25/",
+                    "text-to-audio/requests/other/status",
+                ))
             }
             _ => {
-                value["cancel_url"] = json!(format!(
-                    "https://queue.fal.run/fal-ai/stable-audio-25/text-to-audio/requests/{ID}/cancel?x=1"
-                ))
+                value["cancel_url"] = json!(format!("https://queue.fal.run/fal-ai/stable-audio-25/\
+                        text-to-audio/requests/{ID}/cancel?x=1"))
             }
         }
         reply.body = serde_json::to_vec(&value).unwrap();

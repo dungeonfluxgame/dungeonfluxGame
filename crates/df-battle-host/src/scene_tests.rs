@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use df_battlefield::wire::{GradeSettings, TiltShiftSettings, Tonemap};
+use df_battlefield::wire::{GradeSettings, PatinaSettings, TiltShiftSettings, Tonemap};
 
 use crate::floor::GridFit;
 use crate::scene::{default_level, grid_fit_for, scene_for};
@@ -20,7 +20,8 @@ fn the_manifest_naming_a_level_gives_its_scene_and_look() {
         r#"{ "version": 1, "resources": { "battle": { "scene_id": "barn", "level_id": "58d333ae",
             "cutaway": { "clip_height_m": 2.0, "margin_m": 1.5 },
             "post": { "tilt_shift": { "enabled": true, "centre": 0.5, "blur_px": 10 },
-                "grade": { "exposure_ev": 0.5, "tonemap": "filmic", "lift": [0.0, 0.0, 0.02] } },
+                "grade": { "exposure_ev": 0.5, "tonemap": "filmic", "lift": [0.0, 0.0, 0.02] },
+                "patina": { "dust": 0.2, "rays": 0.6 } },
             "camera": { "follow": { "resume_s": 6.0 } } } } }"#,
     );
     write(assets.path(), "scenes/a_broken.json", "{ not json");
@@ -45,6 +46,9 @@ fn the_manifest_naming_a_level_gives_its_scene_and_look() {
     assert_eq!(grade.tonemap, Tonemap::Filmic);
     assert_eq!(grade.lift, [0.0, 0.0, 0.02]);
     assert_eq!(grade.contrast, GradeSettings::default().contrast);
+    let patina = scene.patina.expect("a patina");
+    assert_eq!((patina.dust, patina.rays), (0.2, 0.6));
+    assert_eq!(patina.grain, PatinaSettings::default().grain);
     let follow = scene.follow.expect("a camera follow");
     assert_eq!((follow.enabled, follow.resume_s), (true, 6.0));
     assert_eq!(problems.len(), 1, "{problems:?}");

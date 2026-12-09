@@ -11,7 +11,7 @@ use crate::controls::Device;
 use crate::path::{DISPLAY_FRAME, FRAME, PLAY, TV};
 
 /// What a page is for.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PageRole {
     /// The playground at `/playground`: the studio, with the devices the controls choose.

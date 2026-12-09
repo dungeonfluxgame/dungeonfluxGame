@@ -41,7 +41,7 @@ pub struct MembershipRecord<A: MembershipAuthority> {
 }
 
 /// Typed denial facts without credential, principal, or private payload contents.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum MembershipError<E> {
     Source(E),
     Missing,

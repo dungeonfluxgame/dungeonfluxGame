@@ -6,9 +6,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use serde_json::{Value, json};
+
 use df_ai::text::{TextOutcome, TextRequest};
 use df_ai::text_fixture::ScriptedBackend;
-use serde_json::{Value, json};
 
 use super::cli::{MoveCommand, MoveOptions, Said, parse, walk};
 use super::routes::{

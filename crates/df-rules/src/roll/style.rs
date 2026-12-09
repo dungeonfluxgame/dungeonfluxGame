@@ -20,7 +20,7 @@ pub const GREAT_WEAPON_FIGHTING_FLOOR: u16 = 3;
 listed_enum! {
     keyed
     /// A Fighting Style that touches an attack's rolls.
-    #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum AttackStyle {
         /// +2 to the attack roll of a Ranged weapon.
@@ -41,7 +41,7 @@ impl AttackStyle {
 
 /// What styles apply to one roll: the attack roll's bonus (Archery) and the damage dice's floor
 /// (Great Weapon Fighting). The default applies none.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RollStyle {
     /// Archery's +2: only on the attack roll of a ranged attack.

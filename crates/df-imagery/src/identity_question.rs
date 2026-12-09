@@ -17,12 +17,13 @@
 //! This crate does not depend on the text crate: the caller turns an [`IdentityQuestion`] into a
 //! text request.
 
-use crate::listed::listed_enum;
 use std::io::Cursor;
 
 use image::{DynamicImage, GenericImageView, imageops::FilterType};
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+use crate::listed::listed_enum;
 
 /// The most regions one question carries.
 pub const MAXIMUM_CANDIDATES: usize = 1_000;

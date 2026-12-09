@@ -12,11 +12,12 @@ use std::{
     time::Duration,
 };
 
+use serde_json::json;
+
 use df_providers::{
     AnsweredUsage, CallMeter, CallTicket, NativeHttpCause, SentCall, SystemOneChoiceProvider,
     SystemOneError,
 };
-use serde_json::json;
 
 /// What the meter was told, in order.
 #[derive(Default)]
@@ -114,7 +115,10 @@ fn supplier(replies: Vec<(u16, String)>) -> SocketAddr {
                 data.extend_from_slice(&block[..count]);
             }
             let reply = format!(
-                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                concat!(
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n",
+                    "Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                ),
                 body.len()
             );
             let _ = socket.write_all(reply.as_bytes());
@@ -169,7 +173,8 @@ async fn the_choice_client_tells_its_meter_what_the_supplier_answered() {
             "sent Choice pictures=0 bytes>0=true",
             "dropped",
         ],
-        "a 200 is billed (and of no use when it names no choice), a 429 is refused, a 500 is unknown"
+        "a 200 is billed (and of no use when it names no choice), \
+         a 429 is refused, a 500 is unknown"
     );
 }
 

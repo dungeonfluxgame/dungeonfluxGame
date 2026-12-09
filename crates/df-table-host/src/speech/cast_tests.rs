@@ -6,11 +6,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use serde_json::{Value, json};
+
 use df_ai::text::{TextOutcome, TextRequest};
 use df_ai::text_fixture::ScriptedBackend;
 use df_content::persona::Persona;
 use df_providers::SupplierVoice;
-use serde_json::{Value, json};
 
 use super::cast::{cast_schema, read_cast};
 use super::cli::SpeechCommand;

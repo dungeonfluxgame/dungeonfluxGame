@@ -1,6 +1,7 @@
 use axum::http::{Method, StatusCode};
-use df_customer::MailPurpose;
 use serde_json::{Value, json};
+
+use df_customer::MailPurpose;
 
 use super::fixtures::{Harness, ORIGIN, OTHER_PASSWORD, PASSWORD, Req};
 
@@ -284,7 +285,11 @@ async fn a_password_reset_works_once_from_the_body_token_and_ends_other_sessions
     let mismatch = visitor
         .post(
             "/app/api/password/reset",
-            &json!({"token": token, "password": OTHER_PASSWORD, "confirmation": "different one here"}),
+            &json!({
+                "token": token,
+                "password": OTHER_PASSWORD,
+                "confirmation": "different one here",
+            }),
         )
         .await;
     assert_eq!(mismatch.json()["refusal"], json!("password_mismatch"));

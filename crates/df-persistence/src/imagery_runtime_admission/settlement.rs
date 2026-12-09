@@ -1,8 +1,4 @@
 //! The latest exact raw usage revision drives the existing finance settlement policies.
-use super::context::route_matches;
-use super::records::{self, AdmittedFunding};
-use super::{FundedImageAdmission, RuntimeImageAuthority, draft_error, finance_error};
-use crate::imagery_draft_admission::CanonicalStageSettlement;
 use df_finance::draft_image::{
     StageSettlementCommand, StageSettlementPort, StageUsageEvidence, Usability,
 };
@@ -17,8 +13,14 @@ use df_imagery::runtime::{
     ImageUsageJournal, QualifiedDecision, QualifiedNoOutput, RuntimeError, RuntimeUsage,
 };
 
+use crate::imagery_draft_admission::CanonicalStageSettlement;
+
+use super::context::route_matches;
+use super::records::{self, AdmittedFunding};
+use super::{FundedImageAdmission, RuntimeImageAuthority, draft_error, finance_error};
+
 /// Canonical finance input selected from retained billing evidence and semantic usability.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct SelectedUsage {
     pub evidence: StageUsageEvidence,
     pub usability: Usability,
@@ -260,7 +262,8 @@ impl<F: FencePort, M: MediaPort, S: MemberPort, A: RuntimeImageAuthority, L: Ima
         {
             return Err(RuntimeError::InvalidRecord);
         }
-        // Pending carries the retained technical bit only; its canonical port returns before any economic posting.
+        // Pending carries the retained technical bit only; its canonical port returns before
+        // any economic posting.
         let claimed_use = if matches!(proof, SettlementProof::Pending) {
             Some(raw.usable)
         } else {

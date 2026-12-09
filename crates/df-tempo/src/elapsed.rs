@@ -9,7 +9,7 @@ use df_model::checkpoint::{
 /// Already decoded and source-admitted immutable policy supplied by the content owner.
 /// This shape does not decode catalog bytes, establish rights or calibrate any intensity policy.
 /// The exact timebase must remain bound to this definition and the current content pins.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TempoElapsedPolicy {
     pub definition: ContentReference,
     pub ticks_per_second: u32,
@@ -18,7 +18,7 @@ pub struct TempoElapsedPolicy {
 
 /// Supplied elapsed presentation time, independent of authoritative logical game time.
 /// `paused` is the owning server's approved pause decision, never inferred from inactivity.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TempoAdvanceRequest {
     pub expected_basis: Basis,
     pub observed_logical_time: LogicalTime,
@@ -27,13 +27,13 @@ pub struct TempoAdvanceRequest {
     pub paused: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TempoElapsedLimits {
     pub maximum_checkpoint_bytes: usize,
     pub maximum_fatigue_entries: usize,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TempoAdvanceError {
     InvalidLimits,
     Capacity,
@@ -48,7 +48,7 @@ pub enum TempoAdvanceError {
     TimeOverflow,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ElapsedDisposition {
     Paused,
     Replay,
@@ -58,7 +58,7 @@ pub enum ElapsedDisposition {
 
 /// Detached canonical state for the engine's staged working copy. No publication or commit.
 /// Only the presentation anchor changes; impulse/inertia and fatigue policy have separate owners.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ElapsedAdvance {
     pub state: TempoState,
     pub elapsed_ticks: u64,

@@ -1,4 +1,6 @@
 //! Terminal cleanup consumes stored unsent proofs; elapsed time alone never releases finance.
+use std::collections::BTreeSet;
+
 use super::{
     ports::*,
     worker::{NativeImageRuntime, RuntimeCursors},
@@ -7,7 +9,6 @@ use crate::cost::ImageCostProjection;
 use crate::execution::*;
 use crate::publication::{NoDeliveryCause, NoDeliveryReceipt, NoDeliveryRequest};
 use crate::{ImageJob, ImageJournal, ServiceClock};
-use std::collections::BTreeSet;
 
 impl<J, E, S, P, F, C, I, K, B, T, Q, U> NativeImageRuntime<J, E, S, P, F, C, I, K, B, T, Q, U>
 where

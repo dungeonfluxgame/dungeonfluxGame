@@ -4,11 +4,10 @@
 //! address, an account id or a client IP, so an unknown address throttles exactly like a known one
 //! and no address or IP is held in memory in the clear.
 
-use df_types::saturating_millis;
 use std::{collections::HashMap, net::IpAddr, sync::Mutex};
 
 use df_auth::throttle::{ThrottleDecision, ThrottlePolicy, Window, counted, decide};
-use df_types::AccountId;
+use df_types::{AccountId, saturating_millis};
 
 use crate::tokens::{RandomUnavailable, keyed_digest, random_bytes};
 
@@ -16,7 +15,7 @@ use crate::tokens::{RandomUnavailable, keyed_digest, random_bytes};
 pub const MAXIMUM_TRACKED_KEYS: usize = 65_536;
 
 /// What a counter limits. Each has its own policy in the tunables.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ThrottleScope {
     LoginFailuresPerEmail,
     LoginPerIp,
@@ -55,14 +54,14 @@ impl ThrottleScope {
 }
 
 /// The value a counter is keyed on.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub enum Subject<'a> {
     Email(&'a str),
     Ip(Option<IpAddr>),
     Account(AccountId),
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Key {
     scope: ThrottleScope,
     digest: [u8; 16],
@@ -192,8 +191,9 @@ impl Throttles {
         windows.insert(key, next);
     }
 
-    /// Checks and, when allowed, counts in one step (for limits on every attempt). The check and the
-    /// count happen under one lock: of two callers racing for the last place exactly one gets it.
+    /// Checks and, when allowed, counts in one step (for limits on every attempt). The check and
+    /// the count happen under one lock: of two callers racing for the last place exactly one gets
+    /// it.
     pub fn admit(
         &self,
         scope: ThrottleScope,
@@ -322,8 +322,7 @@ mod tests {
     }
 
     #[test]
-    fn the_last_place_before_the_ceiling_goes_to_exactly_one_of_two_callers_and_a_refund_gives_it_back()
-     {
+    fn last_place_before_ceiling_goes_to_one_caller_and_refund_returns_it() {
         let throttles = Throttles::new().unwrap();
         let subject = Subject::Email("a@example.test");
         let scope = ThrottleScope::LoginFailuresPerEmail;

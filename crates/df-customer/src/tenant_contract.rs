@@ -1,11 +1,12 @@
 //! Personal tenant lifecycle scenarios shared by the memory and PostgreSQL account stores.
 
+use df_types::AccountId;
+
 use crate::{
     AccountStore, CreateOutcome, EmailAddress, IdentityProviderKind, MailPurpose,
     NewIdentityAccount, ResetConfirmOutcome, SignupOutcome, VerifyWithPasswordOutcome,
     contract::{Harness, NEW_PASSWORD, PASSWORD, START_MS, client},
 };
-use df_types::AccountId;
 
 pub async fn verification_issues_a_distinct_stable_personal_tenant<S: AccountStore + Clone>(
     store: S,

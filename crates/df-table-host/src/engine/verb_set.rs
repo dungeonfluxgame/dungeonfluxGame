@@ -14,8 +14,9 @@
 //! `inspect rulings`, the one surface over every report, so they are `HostSupport::Inspect`: built,
 //! without verbs of their own.
 
-use df_table::inspect::{Verb, VerbAccess, VerbEffect, VerbSpec};
 use serde::{Deserialize, Serialize};
+
+use df_table::inspect::{Verb, VerbAccess, VerbEffect, VerbSpec};
 
 use super::replay::REPLAY_NEEDS;
 use super::report::observe::NotBuiltVerb;

@@ -9,7 +9,7 @@ use df_model::checkpoint::{
 use df_types::{OperationId, RevisionLabel, SessionRevision};
 
 /// One source-authored categorical transition, never a mechanical bonus or action grant.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReactionEntry {
     pub source: ContentReference,
     pub event: ContentReference,
@@ -20,7 +20,7 @@ pub struct ReactionEntry {
     pub to_state: RevisionLabel,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReactionSourceRefusal {
     NotAdmitted,
     AccessDenied,
@@ -44,7 +44,7 @@ pub trait ReactionSourceOwner {
 /// Explicit caller-admitted bounds. Work units count examined records and nested
 /// reference slots, including worst-case inventory and policy matching scans.
 /// Byte bounds charge inline representation and retained label capacities before clones.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReactionLimits {
     pub maximum_entries: usize,
     pub maximum_policy_bytes: usize,
@@ -52,7 +52,7 @@ pub struct ReactionLimits {
     pub maximum_proposal_bytes: usize,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReactionLimit {
     Entries,
     PolicyBytes,
@@ -142,7 +142,7 @@ impl<'a> ReactionPolicy<'a> {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReactionRequest {
     pub expected_basis: Basis,
     pub npc: EntityId,
@@ -152,7 +152,7 @@ pub struct ReactionRequest {
 }
 
 /// Safe classifications contain no private social state, claim text or evidence IDs.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReactionError {
     StaleBasis,
     ContentMismatch,
@@ -168,7 +168,7 @@ pub enum ReactionError {
     AmbiguousPolicy,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoReactionReason {
     NotKnown,
     NotWitnessed,
@@ -180,7 +180,7 @@ pub enum NoReactionReason {
 
 /// Private staged replacement and canonical causal evidence, for the engine/session.
 /// This is never listener-safe expression, a prompt, disclosure, fact, or committed delta.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ReactionProposal {
     pub expected_basis: Basis,
     pub content_pins: ContentPins,
@@ -203,7 +203,7 @@ impl std::fmt::Debug for ReactionProposal {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReactionOutcome {
     Proposed(Box<ReactionProposal>),
     NoReaction(NoReactionReason),

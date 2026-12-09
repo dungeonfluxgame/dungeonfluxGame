@@ -130,7 +130,8 @@ impl BubbleLayout {
             self.chosen.clear();
             settle_clue_board(stage, &to_stage, &faces)?;
             settle_story_mark(stage, &to_stage, &faces)?;
-            return settle_inventory(stage, &to_stage, &faces);
+            settle_inventory(stage, &to_stage, &faces)?;
+            return settle_party(stage, &to_stage, width);
         }
         let mut keep_out = Vec::new();
         let chrome = stage.query_selector_all(KEEP_OUT)?;
@@ -175,7 +176,8 @@ impl BubbleLayout {
         self.chosen = present;
         settle_clue_board(stage, &to_stage, &faces)?;
         settle_story_mark(stage, &to_stage, &faces)?;
-        settle_inventory(stage, &to_stage, &faces)
+        settle_inventory(stage, &to_stage, &faces)?;
+        settle_party(stage, &to_stage, width)
     }
 
     /// Marks the bubbles that show what their character's bubble already showed as settled, so
@@ -455,6 +457,97 @@ fn settle_inventory(
         .iter()
         .any(|panel| board_covers(panel, faces, &boxes));
     set_class(&layer, "inventory-hidden", covers)
+}
+
+/// Horizontal shift applied when `.tv-party` dodges a colliding speech bubble (28cqw in CSS).
+const PARTY_DODGE_FRACTION: f32 = 0.28;
+
+/// Elements the party strip must not overlap: anchored speech bubbles and off-picture speaker or
+/// thinking panels.
+const PARTY_AVOID: &str = ".tv-anchors .rp-bubble[data-character], .kit-speaker";
+
+/// Slides the party strip sideways (`party-dodge-left` / `party-dodge-right`) when a speech
+/// bubble or speaker panel overlaps it, tucks it away (`party-dodge-hide`) when a wide multi-hero
+/// strip cannot shift sideways without clipping off-screen, and restores it to centre once clear.
+fn settle_party(
+    stage: &Element,
+    to_stage: &dyn Fn(&web_sys::DomRect) -> Rect,
+    stage_width: f32,
+) -> Result<(), JsValue> {
+    let Some(party) = stage.query_selector(".tv-party")? else {
+        return Ok(());
+    };
+    let bubbles = rects_of(stage, PARTY_AVOID, to_stage)?;
+    if bubbles.is_empty() {
+        set_class(&party, "party-dodge-left", false)?;
+        set_class(&party, "party-dodge-right", false)?;
+        return set_class(&party, "party-dodge-hide", false);
+    }
+    let classes = crate::dom::class_attribute(&party);
+    let shift = stage_width * PARTY_DODGE_FRACTION;
+    let current_shift = if classes.split_whitespace().any(|c| c == "party-dodge-left") {
+        -shift
+    } else if classes.split_whitespace().any(|c| c == "party-dodge-right") {
+        shift
+    } else {
+        0.0
+    };
+    let raw = to_stage(&party.get_bounding_client_rect());
+    if raw.width <= 0.5 || raw.height <= 0.5 {
+        return Ok(());
+    }
+    let home = Rect::new(raw.left - current_shift, raw.top, raw.width, raw.height);
+    let overlap_area = |candidate: &Rect| -> f32 {
+        let cand_right = candidate.left + candidate.width;
+        let cand_bottom = candidate.top + candidate.height;
+        bubbles
+            .iter()
+            .map(|bubble| {
+                let x = (cand_right.min(bubble.left + bubble.width)
+                    - candidate.left.max(bubble.left))
+                .max(0.0);
+                let y = (cand_bottom.min(bubble.top + bubble.height)
+                    - candidate.top.max(bubble.top))
+                .max(0.0);
+                x * y
+            })
+            .sum()
+    };
+    let center_overlap = overlap_area(&home);
+    if center_overlap <= 1.0 {
+        set_class(&party, "party-dodge-left", false)?;
+        set_class(&party, "party-dodge-right", false)?;
+        return set_class(&party, "party-dodge-hide", false);
+    }
+    let left_rect = Rect::new(home.left - shift, home.top, home.width, home.height);
+    let right_rect = Rect::new(home.left + shift, home.top, home.width, home.height);
+    let left_overlap = overlap_area(&left_rect);
+    let right_overlap = overlap_area(&right_rect);
+    let left_fits = left_rect.left >= 0.0;
+    let right_fits = right_rect.left + right_rect.width <= stage_width;
+    match (left_fits, right_fits) {
+        (true, true) => {
+            let dodge_left = left_overlap <= right_overlap;
+            set_class(&party, "party-dodge-hide", false)?;
+            set_class(&party, "party-dodge-left", dodge_left)?;
+            set_class(&party, "party-dodge-right", !dodge_left)
+        }
+        (true, false) => {
+            set_class(&party, "party-dodge-hide", false)?;
+            set_class(&party, "party-dodge-left", true)?;
+            set_class(&party, "party-dodge-right", false)
+        }
+        (false, true) => {
+            set_class(&party, "party-dodge-hide", false)?;
+            set_class(&party, "party-dodge-left", false)?;
+            set_class(&party, "party-dodge-right", true)
+        }
+        (false, false) => {
+            set_class(&party, "party-dodge-left", false)?;
+            set_class(&party, "party-dodge-right", false)?;
+            set_class(&party, "party-dodge-hide", true)
+        }
+    }
 }
 
 /// The boxes of the elements of `stage` that match `selector`, on the stage.

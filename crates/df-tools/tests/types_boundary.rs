@@ -3,9 +3,9 @@
 #[path = "../../df-types/contracts/boundary.rs"]
 mod boundary;
 
-use boundary::{
-    AssetId, ClientId, Generation, GenerationError, RulesetComponent, RulesetId, UtteranceId,
-};
+use std::future::{Future, pending};
+use std::task::{Context, Poll};
+
 use df_assets::{ByteRange, RangeError};
 use df_client::connection::{CallOutcome, ConnectionGeneration, RpcConnection, RpcError};
 use df_model::checkpoint::{
@@ -16,8 +16,10 @@ use df_types::{
     ClientBindingId, IdentityError, OperationId, RecoveryEpoch, RevisionLabel, RevisionLabelError,
     RunId, SessionId, SessionRevision, TextIdentityError,
 };
-use std::future::{Future, pending};
-use std::task::{Context, Poll};
+
+use boundary::{
+    AssetId, ClientId, Generation, GenerationError, RulesetComponent, RulesetId, UtteranceId,
+};
 
 // Candidate associations freeze exact current consumer fields. They are fixture-only values,
 // not public service DTOs, authorization capabilities or a production state writer.
@@ -27,7 +29,7 @@ struct ClientAssociation {
     connection: ConnectionGeneration,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct UtteranceAssociation {
     utterance: UtteranceId,
     basis: Basis,
@@ -36,13 +38,13 @@ struct UtteranceAssociation {
     generation: Generation,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct AssetAssociation {
     asset: AssetId,
     reference: AssetReference,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct RulesetAssociation {
     ruleset: RulesetId,
     pins: RulesPins,

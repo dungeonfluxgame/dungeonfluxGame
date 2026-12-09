@@ -1,14 +1,8 @@
 //! Actual money/execution transactions exercise the adapter's Sent hook, without provider calls.
-use crate::imagery_draft_admission::tests::support;
+use std::sync::Arc;
 
-use super::super::{
-    DraftFunding, FundedImageAdmission, RuntimeAdmissionPorts, RuntimeAdmissionSettings,
-    RuntimeFunding,
-};
-use super::*;
-use crate::imagery_draft_admission::StagePayer;
-use crate::imagery_execution as execution;
-use crate::postgres_tls::PostgresTransport;
+use tokio::sync::Mutex;
+
 use df_commerce::draft_image::{
     ConsentId, DraftId, JobConsent, JobId, JobScope, PaidStageKind, StageCall, StageRoute,
 };
@@ -17,22 +11,28 @@ use df_finance::ports::{Clock, FenceVerdict, MediaVerdict};
 use df_finance::service::{FinanceConfig, FinanceService};
 use df_imagery::cost::{UsageEvidence, UsageRevision};
 use df_imagery::execution::*;
-use df_imagery::runtime::SourceReceipt;
-use df_imagery::runtime::{ImageDispatchAdmission, ImageUsageJournal, RuntimeUsage};
+use df_imagery::runtime::{ImageDispatchAdmission, ImageUsageJournal, RuntimeUsage, SourceReceipt};
 use df_imagery::{
     AccountingMode, AlphaHandling, Audience, AuthDenied, Dimensions, Encoding, ExecutionMode,
-    Freshness, GenerateSpec, ImageAuthorizer, ImageConfig, ImageOperation, ImageRequest,
-    ImageService, OutputProfile, Purpose, PurposedUse, RasterOutputSpec, RequestOutcome,
+    Freshness, GenerateSpec, ImageAuthorizer, ImageConfig, ImageInterestId, ImageJobId,
+    ImageJournal, ImageOperation, ImageOwner, ImageRequest, ImageService, OperationIdentity,
+    OperationView, OutputProfile, Purpose, PurposedUse, RasterOutputSpec, RequestOutcome,
     ServiceAction, ServiceClock, ServiceIdError, ServiceIds, StoredImageAuthorization, TextPrompt,
     Urgency, VariantRole,
 };
-use df_imagery::{
-    ImageInterestId, ImageJobId, ImageJournal, ImageOwner, OperationIdentity, OperationView,
-};
 use df_types::{AccountId, OperationId};
-use std::sync::Arc;
+
+use crate::imagery_draft_admission::StagePayer;
+use crate::imagery_draft_admission::tests::support;
+use crate::imagery_execution as execution;
+use crate::postgres_tls::PostgresTransport;
+
+use super::super::{
+    DraftFunding, FundedImageAdmission, RuntimeAdmissionPorts, RuntimeAdmissionSettings,
+    RuntimeFunding,
+};
+use super::*;
 use support::world::{World, payer, purchase};
-use tokio::sync::Mutex;
 
 struct Authority {
     account: AccountId,
@@ -567,11 +567,19 @@ fn first_send_commits_both_journals_and_refusal_or_replay_never_sends_again() {
             adapter.mark_sent(&input, mode).await.unwrap(),
             SendAuthorization::New
         );
-        let states = world.admin.query_one(
-            "SELECT d.dispatch_state,a.dispatch_state FROM imagery.image_dispatch_attempt d \
-             JOIN finance.provider_attempt a ON a.attempt_id=d.finance_attempt WHERE d.dispatch_id=$1",
-            &[&dispatch.as_bytes().as_slice()],
-        ).await.unwrap();
+        let states = world
+            .admin
+            .query_one(
+                concat!(
+                    "SELECT d.dispatch_state,a.dispatch_state ",
+                    "FROM imagery.image_dispatch_attempt d ",
+                    "JOIN finance.provider_attempt a ON a.attempt_id=d.finance_attempt ",
+                    "WHERE d.dispatch_id=$1",
+                ),
+                &[&dispatch.as_bytes().as_slice()],
+            )
+            .await
+            .unwrap();
         assert_eq!(
             (states.get::<_, String>(0), states.get::<_, String>(1)),
             ("sent".into(), "sent".into())
@@ -681,10 +689,17 @@ fn first_send_commits_both_journals_and_refusal_or_replay_never_sends_again() {
             .await
             .unwrap();
         assert_eq!(snapshot_rows(&world).await, held);
-        let state = world.admin.query_one(
-            "SELECT dispatch_state,settlement FROM imagery.image_dispatch_attempt WHERE dispatch_id=$1",
-            &[&dispatch.as_bytes().as_slice()],
-        ).await.unwrap();
+        let state = world
+            .admin
+            .query_one(
+                concat!(
+                    "SELECT dispatch_state,settlement ",
+                    "FROM imagery.image_dispatch_attempt WHERE dispatch_id=$1",
+                ),
+                &[&dispatch.as_bytes().as_slice()],
+            )
+            .await
+            .unwrap();
         assert_eq!(
             (state.get::<_, String>(0), state.get::<_, String>(1)),
             ("succeeded".into(), "unknown_outstanding".into())

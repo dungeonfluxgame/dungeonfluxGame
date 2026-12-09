@@ -1,10 +1,13 @@
-//! Owned bounded mailbox sync, durable classification claims and manual fallback. No reply transport.
+//! Owned bounded mailbox sync, durable classification claims and manual fallback.
+//! No reply transport.
 mod identity;
 mod providers;
 #[path = "../../df-persistence/src/support_store/ingestion.rs"]
 mod state;
 
 use std::{sync::Arc, time::Duration};
+
+use tokio::task::JoinHandle;
 
 use df_support::{
     classification::parse_judgement,
@@ -15,7 +18,6 @@ use df_support::{
         ClassificationJudge, InboundMail, MAXIMUM_BATCH, MailSource, MailSourceError, MailboxLease,
     },
 };
-use tokio::task::JoinHandle;
 
 use identity::identifier;
 pub(crate) use providers::from_env;
@@ -24,7 +26,7 @@ const MAXIMUM_FETCH_ATTEMPTS: usize = 3;
 const CALL_DEADLINE: Duration = Duration::from_secs(15);
 const SLICE_DEADLINE: Duration = Duration::from_secs(60);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct IngestConfig {
     batch_limit: usize,
     max_fetch_attempts: usize,
@@ -39,7 +41,7 @@ impl Default for IngestConfig {
     }
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct IngestReport {
     fetched: usize,
     inserted: usize,
@@ -50,7 +52,7 @@ struct IngestReport {
     fetch_attempts: usize,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum IngestError {
     SourceUnavailable,
     SourceRejected,
@@ -173,7 +175,8 @@ impl<S: MailSource, J: ClassificationJudge> SupportIngest<S, J> {
                 self.failures = 0;
                 self.retry_at_unix_s = 0;
                 audit(format!(
-                    "HOSTED support_ingest status=complete fence={} fetched={} inserted={} duplicates={} classified={} unclassified={}",
+                    "HOSTED support_ingest status=complete fence={} fetched={} inserted={} \
+                     duplicates={} classified={} unclassified={}",
                     lease.fence,
                     report.fetched,
                     report.inserted,
@@ -185,7 +188,8 @@ impl<S: MailSource, J: ClassificationJudge> SupportIngest<S, J> {
             }
             Err(error) => {
                 audit(format!(
-                    "HOSTED support_ingest status=retry_pending fence={} reason={error:?} retry_at_unix_s={}",
+                    "HOSTED support_ingest status=retry_pending fence={} reason={error:?} \
+                     retry_at_unix_s={}",
                     lease.fence, self.retry_at_unix_s
                 ));
                 Err(error)
@@ -322,7 +326,8 @@ impl<S: MailSource, J: ClassificationJudge> SupportIngest<S, J> {
         let basis = metering_basis(ticket_id, &classification_id)?;
         let operation_hash = df_observe::operation_hash(classification_id.as_bytes());
         audit(format!(
-            "HOSTED support_classification status=started operation_hash={operation_hash} source_revision={revision}"
+            "HOSTED support_classification status=started operation_hash={operation_hash} \
+             source_revision={revision}"
         ));
         let data = self.classify(mail, revision, &meter, basis).await;
         state
@@ -336,7 +341,8 @@ impl<S: MailSource, J: ClassificationJudge> SupportIngest<S, J> {
             .await
             .map_err(|_| IngestError::StoreUnavailable)?;
         audit(format!(
-            "HOSTED support_classification status=stored operation_hash={operation_hash} source_revision={revision}"
+            "HOSTED support_classification status=stored operation_hash={operation_hash} \
+             source_revision={revision}"
         ));
         if data["status"] == "classified" {
             report.classified += 1
@@ -367,11 +373,19 @@ impl<S: MailSource, J: ClassificationJudge> SupportIngest<S, J> {
         };
         match result {
             Ok((draft, evidence)) => {
-                serde_json::json!({"status":"classified","attempt_state":"complete",
-                "category":category_name(draft.category),"triage_category":draft.category,
-                "urgency":draft.urgency,"confidence":draft.confidence,"needs_review":draft.needs_review(),
-                "suggested_action":draft.suggested_action,"evidence":evidence,"source_revision":revision,
-                "schema":"dungeonflux.support-ingest-classification/1"})
+                serde_json::json!({
+                    "status": "classified",
+                    "attempt_state": "complete",
+                    "category": category_name(draft.category),
+                    "triage_category": draft.category,
+                    "urgency": draft.urgency,
+                    "confidence": draft.confidence,
+                    "needs_review": draft.needs_review(),
+                    "suggested_action": draft.suggested_action,
+                    "evidence": evidence,
+                    "source_revision": revision,
+                    "schema": "dungeonflux.support-ingest-classification/1"
+                })
             }
             Err(reason) => {
                 audit(format!(

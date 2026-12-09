@@ -18,6 +18,9 @@
 //! answers every later command `StoreFault` and records a late answer as `commit.late_answer`.
 //! Nothing is published, released or retried after a fault.
 
+use std::sync::mpsc::TryRecvError;
+
+use super::Owner;
 use crate::engine::audit::{EngineAudit, FaultDetail};
 use crate::engine::commit::{CommitId, CommitOutcome, PinOutcome};
 use crate::engine::committer::{Answer, Polled, SweepEnd, Ticket};
@@ -25,9 +28,6 @@ use crate::engine::fence::WorkEnd;
 use crate::engine::handle::Ended;
 use crate::engine::limits::WRITING_TICK;
 use crate::engine::report::{EngineError, FaultClass};
-
-use super::Owner;
-use std::sync::mpsc::TryRecvError;
 
 /// Whether an answer ends the owner: the write's outcome is unknown, another owner holds the
 /// table, or the head is corrupt.

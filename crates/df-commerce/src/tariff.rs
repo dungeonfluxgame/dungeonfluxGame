@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use crate::rounding::Ratio;
 
 /// One entry of the price file as the caller decoded it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct RawPriceRow<'a> {
     pub provider: &'a str,
     pub model: &'a str,
@@ -23,14 +23,14 @@ pub struct RawPriceRow<'a> {
 }
 
 /// Why a price file was refused: the entry's index and a closed reason, never the entry's text.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TariffError {
     Entry { index: usize, reason: &'static str },
     Duplicate { index: usize },
 }
 
 /// One dated, sourced rate: `usd` for every `per` units, exact in nano-dollars.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Price {
     pub nano_usd: u64,
     pub per: u64,
@@ -96,7 +96,7 @@ fn is_word(text: &str) -> bool {
 }
 
 /// The dated prices by provider, model and category. A lookup is a pure read.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PriceTable {
     entries: BTreeMap<(String, String, String), Price>,
 }
@@ -255,7 +255,12 @@ mod tests {
 
     #[test]
     fn a_bill_reads_in_the_documented_form_and_adds_repeated_rows() {
-        let bill = parse_bill("provider,model,category,usd\nopenai,gpt-6-luna,text_input,0.5\nopenai,gpt-6-luna,text_input,0.25\n").expect("bill");
+        let bill = parse_bill(
+            "provider,model,category,usd\n\
+             openai,gpt-6-luna,text_input,0.5\n\
+             openai,gpt-6-luna,text_input,0.25\n",
+        )
+        .expect("bill");
         assert_eq!(
             bill.get(&(
                 "openai".to_owned(),

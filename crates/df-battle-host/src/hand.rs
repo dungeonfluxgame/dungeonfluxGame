@@ -13,9 +13,10 @@
 //! that hero in the tick through (an attack's roll and its damage together).
 use std::time::Instant;
 
+use serde_json::{Map, Value};
+
 use df_battle_hand::wire::{HandError, OptionId};
 use df_battle_script::{BattleError, BattleRuntime};
-use serde_json::{Map, Value};
 
 use crate::replay::{ReplayError, ResourceWrite, Timeline};
 
@@ -35,11 +36,11 @@ fn record(line: String) {
 }
 
 /// `battle.hand` as it stands (an empty object before anyone claimed a hero).
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct HandState(Map<String, Value>);
 
 /// The combatant waiting for its phone and what it was offered.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct Waiting<'a> {
     pub id: &'a str,
     pub stamp: u64,
@@ -48,7 +49,7 @@ pub struct Waiting<'a> {
 }
 
 /// A draw waiting for its hero's phone (`battle.hand.draw_waiting`), not yet rolled.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct DrawWaiting<'a> {
     pub id: &'a str,
     /// The draw's kind as the rules name it (`attack`, `damage`, `save`).
@@ -59,7 +60,7 @@ pub struct DrawWaiting<'a> {
 }
 
 /// The last choice the scripts refused.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct Refusal<'a> {
     pub id: &'a str,
     pub stamp: Option<u64>,
@@ -215,17 +216,10 @@ pub fn holds(runtime: &BattleRuntime) -> Result<bool, BattleError> {
     Ok(state.waiting().is_some() || state.draw_waiting().is_some())
 }
 
-/// The combatant to act now: the first reactor of a paused move, else the active one
-/// (`scripts/turns.lua` picks it the same way).
+/// The combatant to act now, as the rules publish it (`battle.turn.acting`, `rules/state.lua`):
+/// the first reactor of a paused move, else the active one.
 pub fn actor(turn: Option<&Value>) -> Option<&str> {
-    let turn = turn?;
-    turn.get("pending")
-        .and_then(|pending| pending.get("offers"))
-        .and_then(Value::as_array)
-        .and_then(|offers| offers.first())
-        .and_then(|offer| offer.get("reactor"))
-        .and_then(Value::as_str)
-        .or_else(|| turn.get("active").and_then(Value::as_str))
+    turn?.get("acting")?.as_str()
 }
 
 fn has_ended(state: Option<&Value>) -> bool {
@@ -236,7 +230,7 @@ fn has_ended(state: Option<&Value>) -> bool {
 }
 
 /// What a phone asks of the battle.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandInput {
     Claim,
     Release,

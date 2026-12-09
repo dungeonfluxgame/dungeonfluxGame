@@ -17,7 +17,7 @@ pub const TOTP_SECRET_BYTES: usize = 20;
 const SKEW_STEPS: u64 = 1;
 
 /// A staff member's authenticator secret. `Debug` prints nothing of it.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct TotpSecret([u8; TOTP_SECRET_BYTES]);
 
 impl std::fmt::Debug for TotpSecret {
@@ -27,7 +27,7 @@ impl std::fmt::Debug for TotpSecret {
 }
 
 /// The operating system's random source refused.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RandomUnavailable;
 
 impl TotpSecret {
@@ -124,7 +124,7 @@ fn percent_encode(text: &str) -> String {
 }
 
 /// A code as typed: exactly six digits once spaces are removed.
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct TotpCode(u32);
 
 impl std::fmt::Debug for TotpCode {

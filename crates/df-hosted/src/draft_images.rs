@@ -331,8 +331,11 @@ impl<C: CatalogStore + 'static, O: ObjectStore + 'static> df_portal::draft_image
 pub(crate) async fn check_disclosure_reader(
     database: &Connection,
 ) -> Result<(), DraftDeliveryError> {
-    let row = database.client.query_one(
-        "SELECT r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication OR r.rolbypassrls \
+    let row = database
+        .client
+        .query_one(
+            "SELECT r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication \
+         OR r.rolbypassrls \
          OR has_any_column_privilege(current_user, 'media.asset', 'INSERT,UPDATE') \
          OR has_any_column_privilege(current_user, 'media.asset_variant', 'INSERT,UPDATE') \
          OR has_any_column_privilege(current_user, 'accounts.account', 'INSERT,UPDATE') \
@@ -343,8 +346,11 @@ pub(crate) async fn check_disclosure_reader(
          OR has_table_privilege(current_user, 'accounts.web_session', 'INSERT,DELETE,TRUNCATE') \
          OR has_column_privilege(current_user, 'accounts.web_session', 'token_digest', 'SELECT') \
          OR has_column_privilege(current_user, 'accounts.web_session', 'csrf_secret', 'SELECT') \
-         FROM pg_roles r WHERE r.rolname = current_user", &[],
-    ).await.map_err(query_failed)?;
+         FROM pg_roles r WHERE r.rolname = current_user",
+            &[],
+        )
+        .await
+        .map_err(query_failed)?;
     if row.try_get::<_, bool>(0).map_err(column_failed)? {
         return Err(DraftDeliveryError::Unavailable);
     }

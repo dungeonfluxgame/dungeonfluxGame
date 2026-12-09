@@ -1,8 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use axum::http::StatusCode;
-use df_table::event::RejectionCause;
 use tempfile::TempDir;
+
+use df_table::event::RejectionCause;
 
 use crate::cast::request::CastError;
 use crate::client::ClientError;

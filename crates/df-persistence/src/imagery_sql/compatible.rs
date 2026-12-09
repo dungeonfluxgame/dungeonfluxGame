@@ -1,10 +1,14 @@
-//! Bounded keyset pages of real owner-scoped receipts; payload and grant checks stay in the service.
-//! Legacy jobs without an indexed content key remain searchable and never become a false miss.
+//! Bounded keyset pages of real owner-scoped receipts; payload and grant checks stay in the
+//! service. Legacy jobs without an indexed content key remain searchable and never become a false
+//! miss.
 
-use df_imagery::{CompatibleCursor, MAXIMUM_COMPATIBLE_CANDIDATES, compatible_lookup_key};
-use df_imagery::{ImageOwner, JournalError, OperationView, VersionedSnapshot, owner_scope_bytes};
-use df_types::OperationId;
 use tokio_postgres::Transaction;
+
+use df_imagery::{
+    CompatibleCursor, ImageOwner, JournalError, MAXIMUM_COMPATIBLE_CANDIDATES, OperationView,
+    VersionedSnapshot, compatible_lookup_key, owner_scope_bytes,
+};
+use df_types::OperationId;
 
 use super::rows::{
     JOB_COLUMNS, parse_job, parse_lookup_interest, parse_lookup_receipt, unavailable,
@@ -37,7 +41,8 @@ pub(crate) async fn compatible_candidates_in(
              AND attached.owner_scope=receipt.owner_scope AND attached.job_id=receipt.job_id \
              AND attached.operation_id=receipt.operation_id \
              WHERE receipt.job_id=j.job_id AND receipt.owner_scope=j.owner_scope \
-             ORDER BY (attached.state='attached') DESC, receipt.created_at_ms, receipt.operation_id \
+             ORDER BY (attached.state='attached') DESC, receipt.created_at_ms, \
+             receipt.operation_id \
              LIMIT 1) o \
          JOIN imagery.image_interest i ON i.interest_id=o.interest_id \
          AND i.owner_scope=o.owner_scope AND i.job_id=o.job_id AND i.operation_id=o.operation_id \

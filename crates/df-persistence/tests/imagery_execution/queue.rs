@@ -1,6 +1,7 @@
 //! Page traversal must reach eligible work beyond arbitrarily long denied prefixes.
-use super::*;
 use df_persistence::imagery_execution::{record_urgency_in, scan_queue_after_in, scan_queue_in};
+
+use super::*;
 #[test]
 fn queue_pages_reach_eligible_work_beyond_128_immediately_due_source_denials() {
     runtime().block_on(async {

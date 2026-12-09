@@ -92,7 +92,12 @@ fn fal_submit_request_matches_queue_auth_and_selected_model_fields() {
     assert_eq!(request.header("X-Fal-Store-IO"), Some("0"));
     assert_eq!(
         request.body(),
-        br#"{"prompt":"A watchtower at dusk","num_inference_steps":4,"image_size":"landscape_4_3","num_images":1,"enable_safety_checker":true,"output_format":"jpeg"}"#
+        concat!(
+            r#"{"prompt":"A watchtower at dusk","num_inference_steps":4,"#,
+            r#""image_size":"landscape_4_3","num_images":1,"#,
+            r#""enable_safety_checker":true,"output_format":"jpeg"}"#,
+        )
+        .as_bytes()
     );
 
     let debug = format!("{request:?}");
@@ -137,9 +142,19 @@ fn fal_status_requires_matching_supplier_request_identity_and_preserves_states()
         );
     }
     assert!(matches!(
-        classify_fal_status(&request_id, "req-123", "COMPLETED", Some("RunnerError"), Some("failed"), None),
-        Ok(FalQueueObservation::Failed { error_type: Some(kind), error: Some(message), .. })
-            if kind == "RunnerError" && message == "failed"
+        classify_fal_status(
+            &request_id,
+            "req-123",
+            "COMPLETED",
+            Some("RunnerError"),
+            Some("failed"),
+            None,
+        ),
+        Ok(FalQueueObservation::Failed {
+            error_type: Some(kind),
+            error: Some(message),
+            ..
+        }) if kind == "RunnerError" && message == "failed"
     ));
     assert!(matches!(
         classify_fal_status(&request_id, "req-123", "FUTURE_STATUS", None, None, None),

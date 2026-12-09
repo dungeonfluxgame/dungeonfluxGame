@@ -44,10 +44,9 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
-use axum::Router;
 use axum::extract::DefaultBodyLimit;
-use axum::middleware;
 use axum::routing::get;
+use axum::{Router, middleware};
 use tokio::net::{TcpListener, UdpSocket};
 
 use crate::guard::Audience;

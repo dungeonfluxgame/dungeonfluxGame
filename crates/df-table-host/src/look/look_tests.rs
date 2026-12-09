@@ -1,17 +1,19 @@
-use df_playground::look::wire::{
-    BodyRegion, ControlValue, DetailKind, LockState, LookDetail, LookDraft, LookLockAsk,
-    LookVersion, PictureFailure, VersionState,
-};
-use df_playground::look::wire::{HeroPack, PackStatus};
 use serde_json::json;
+
+use df_playground::look::wire::{
+    BodyRegion, ControlValue, DetailKind, HeroPack, LockState, LookDetail, LookDraft, LookLockAsk,
+    LookVersion, PackStatus, PictureFailure, VersionState,
+};
 
 use super::catalog::{PublicHero, built_in_studio, fill};
 use super::jev::{DETAILS_INSTRUCTION, details_facts, details_schema, parse_details};
 use super::request::{AnswerCause, LookError};
 use super::store::StudioRecord;
 use super::studio::{arrive, check_details, keep_in};
-use crate::seat::book::{HeroOwner, HeroRecord, Holder};
-use crate::seat::key::KeyHash;
+use crate::seat::{
+    book::{HeroOwner, HeroRecord, Holder},
+    key::KeyHash,
+};
 use crate::test_support::{STARTER_FILES, start};
 
 fn scar() -> LookDetail {
@@ -742,18 +744,23 @@ fn a_studio_file_with_a_species_outside_the_srd_roster_or_missing_one_is_refused
     let error = parse_studio(&extra.to_string()).expect_err("refused");
     assert!(matches!(
         error,
-        LookError::StudioRejected { cause: StudioCause::ExtraRoster { ref id, .. } } if id == "homebrew"
+        LookError::StudioRejected {
+            cause: StudioCause::ExtraRoster { ref id, .. }
+        } if id == "homebrew"
     ));
     let mut missing: serde_json::Value = serde_json::from_str(built_in).unwrap();
     missing["species"].as_object_mut().unwrap().remove("gnome");
     let error = parse_studio(&missing.to_string()).expect_err("refused");
     assert!(matches!(
         error,
-        LookError::StudioRejected { cause: StudioCause::UnmappedRoster { ref id, .. } } if id == "gnome"
+        LookError::StudioRejected {
+            cause: StudioCause::UnmappedRoster { ref id, .. }
+        } if id == "gnome"
     ));
 }
 
-/// One exchange as the phone of `seat_key` with the loopback listener: the status and the JSON body.
+/// One exchange as the phone of `seat_key` with the loopback listener: the status and the JSON
+/// body.
 async fn as_phone(
     running: &crate::test_support::Running,
     method: &str,

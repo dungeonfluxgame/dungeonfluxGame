@@ -5,13 +5,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use tokio_postgres::{Client, Config, NoTls};
+
 use df_assets::{Audience, IdSource};
 use df_imagery::*;
 use df_imagery::{CompatibleCursor, MAXIMUM_COMPATIBLE_CANDIDATES};
 use df_persistence::PostgresImageJournal;
 use df_persistence::postgres_tls::PostgresTransport;
 use df_types::{AccountId, OperationId};
-use tokio_postgres::{Client, Config, NoTls};
 
 const NOW_MS: i64 = 1_700_000_000_000;
 
@@ -38,7 +39,8 @@ impl Drop for Connection {
 async fn connect(config: &Config) -> Connection {
     let (client, connection) = config.connect(NoTls).await.expect("owned PG55471");
     let task = tokio::spawn(async move {
-        // A dropped database ends its own connection with an administrator error; only the test sees it.
+        // A dropped database ends its own connection with an administrator error; only the test
+        // sees it.
         if let Err(error) = connection.await {
             eprintln!("scratch PostgreSQL connection closed: {error}");
         }
@@ -238,19 +240,23 @@ async fn real_journal_pages_legacy_history_without_cross_owner_leaks_or_interest
         .get(0);
     assert_eq!(current_versions, 66);
     raw.execute(
-        "UPDATE imagery.image_job SET compatible_key=decode(repeat('99',32),'hex'), compatible_key_version=1",
+        "UPDATE imagery.image_job \
+         SET compatible_key=decode(repeat('99',32),'hex'), compatible_key_version=1",
         &[],
     )
     .await
     .unwrap();
     raw.execute(
-        "UPDATE imagery.image_job SET compatible_key_version=NULL WHERE job_id=(SELECT job_id FROM imagery.image_job WHERE owner_scope=$1 ORDER BY job_id DESC LIMIT 1)",
+        "UPDATE imagery.image_job SET compatible_key_version=NULL \
+         WHERE job_id=(SELECT job_id FROM imagery.image_job \
+         WHERE owner_scope=$1 ORDER BY job_id DESC LIMIT 1)",
         &[&df_imagery::owner_scope_bytes(&owner(1))],
     )
     .await
     .unwrap();
     raw.execute(
-        "UPDATE imagery.image_job SET compatible_key=NULL,compatible_key_version=NULL WHERE job_id=$1",
+        "UPDATE imagery.image_job \
+         SET compatible_key=NULL,compatible_key_version=NULL WHERE job_id=$1",
         &[&oldest.job.as_bytes().as_slice()],
     )
     .await

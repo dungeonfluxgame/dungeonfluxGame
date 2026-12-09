@@ -1,7 +1,8 @@
 //! Exact bounded fixture fault SQL. No user-selected SQL identifier is interpolated.
-use df_session::submission::RepositoryError;
 use tokio::time::{Instant, timeout_at};
 use tokio_postgres::Client;
+
+use df_session::submission::RepositoryError;
 
 #[derive(Clone, Copy)]
 pub(crate) enum InsertedFamily {
@@ -21,37 +22,54 @@ impl InsertedFamily {
     fn install(self) -> &'static str {
         match self {
             Self::Checkpoint => {
-                "CREATE TRIGGER fixture_fail_family AFTER INSERT ON df_game.checkpoints FOR EACH ROW EXECUTE FUNCTION df_fixture_authority.fail_inserted_family()"
+                "CREATE TRIGGER fixture_fail_family AFTER INSERT ON df_game.checkpoints \
+                 FOR EACH ROW EXECUTE FUNCTION df_fixture_authority.fail_inserted_family()"
             }
             Self::Fact => {
-                "CREATE TRIGGER fixture_fail_family AFTER INSERT ON df_game.facts FOR EACH ROW EXECUTE FUNCTION df_fixture_authority.fail_inserted_family()"
+                "CREATE TRIGGER fixture_fail_family AFTER INSERT ON df_game.facts \
+                 FOR EACH ROW EXECUTE FUNCTION df_fixture_authority.fail_inserted_family()"
             }
             Self::Operation => {
-                "CREATE TRIGGER fixture_fail_family AFTER INSERT ON df_game.operations FOR EACH ROW EXECUTE FUNCTION df_fixture_authority.fail_inserted_family()"
+                "CREATE TRIGGER fixture_fail_family AFTER INSERT ON df_game.operations \
+                 FOR EACH ROW EXECUTE FUNCTION df_fixture_authority.fail_inserted_family()"
             }
             Self::Intent => {
-                "CREATE TRIGGER fixture_fail_family AFTER INSERT ON df_game.intents FOR EACH ROW EXECUTE FUNCTION df_fixture_authority.fail_inserted_family()"
+                "CREATE TRIGGER fixture_fail_family AFTER INSERT ON df_game.intents \
+                 FOR EACH ROW EXECUTE FUNCTION df_fixture_authority.fail_inserted_family()"
             }
             Self::FinalRevisionCas => {
-                "CREATE TRIGGER fixture_fail_final_cas BEFORE UPDATE OF in_epoch_sequence ON df_game.sessions FOR EACH ROW EXECUTE FUNCTION df_fixture_authority.refuse_final_revision_cas()"
+                "CREATE TRIGGER fixture_fail_final_cas BEFORE UPDATE OF in_epoch_sequence \
+                 ON df_game.sessions FOR EACH ROW \
+                 EXECUTE FUNCTION df_fixture_authority.refuse_final_revision_cas()"
             }
             Self::LeaseBeforeCas => {
-                "CREATE TRIGGER fixture_lease_barrier AFTER INSERT ON df_game.intents FOR EACH ROW EXECUTE FUNCTION df_fixture_authority.expire_lease_before_cas()"
+                "CREATE TRIGGER fixture_lease_barrier AFTER INSERT ON df_game.intents \
+                 FOR EACH ROW EXECUTE FUNCTION df_fixture_authority.expire_lease_before_cas()"
             }
             Self::FactOrdinal => {
-                "CREATE TRIGGER fixture_unique_projection BEFORE INSERT ON df_game.facts FOR EACH ROW EXECUTE FUNCTION df_fixture_authority.collide_projection_identity('fact-ordinal')"
+                "CREATE TRIGGER fixture_unique_projection BEFORE INSERT ON df_game.facts \
+                 FOR EACH ROW EXECUTE FUNCTION \
+                 df_fixture_authority.collide_projection_identity('fact-ordinal')"
             }
             Self::IntentSlot => {
-                "CREATE TRIGGER fixture_unique_projection BEFORE INSERT ON df_game.intents FOR EACH ROW EXECUTE FUNCTION df_fixture_authority.collide_projection_identity('intent-slot')"
+                "CREATE TRIGGER fixture_unique_projection BEFORE INSERT ON df_game.intents \
+                 FOR EACH ROW EXECUTE FUNCTION \
+                 df_fixture_authority.collide_projection_identity('intent-slot')"
             }
             Self::EffectIdentity => {
-                "CREATE TRIGGER fixture_unique_projection BEFORE INSERT ON df_game.intents FOR EACH ROW EXECUTE FUNCTION df_fixture_authority.collide_projection_identity('effect-id')"
+                "CREATE TRIGGER fixture_unique_projection BEFORE INSERT ON df_game.intents \
+                 FOR EACH ROW EXECUTE FUNCTION \
+                 df_fixture_authority.collide_projection_identity('effect-id')"
             }
             Self::CreatedJob => {
-                "CREATE TRIGGER fixture_unique_projection BEFORE INSERT ON df_game.intents FOR EACH ROW EXECUTE FUNCTION df_fixture_authority.collide_projection_identity('created-job')"
+                "CREATE TRIGGER fixture_unique_projection BEFORE INSERT ON df_game.intents \
+                 FOR EACH ROW EXECUTE FUNCTION \
+                 df_fixture_authority.collide_projection_identity('created-job')"
             }
             Self::CreatedTimer => {
-                "CREATE TRIGGER fixture_unique_projection BEFORE INSERT ON df_game.intents FOR EACH ROW EXECUTE FUNCTION df_fixture_authority.collide_projection_identity('created-timer')"
+                "CREATE TRIGGER fixture_unique_projection BEFORE INSERT ON df_game.intents \
+                 FOR EACH ROW EXECUTE FUNCTION \
+                 df_fixture_authority.collide_projection_identity('created-timer')"
             }
         }
     }

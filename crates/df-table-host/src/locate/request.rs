@@ -7,11 +7,12 @@
 use std::fmt;
 
 use axum::http::StatusCode;
+use serde::{Deserialize, Serialize};
+
 use df_imagery::identity_question::IdentifyError;
 use df_imagery::oneshot_segment::{SegmentCause, SegmentationPrompt};
 use df_providers::SendState;
 use df_scene_layout::SceneLayout;
-use serde::{Deserialize, Serialize};
 
 use super::limits::MAXIMUM_PICTURE_NAME_BYTES;
 use crate::dev_http::{BodyError, DevReply, QueryError, RouteError};
@@ -23,7 +24,7 @@ use crate::text::TextServiceCause;
 pub type LocateReply<T> = DevReply<T, LocateError>;
 
 /// What a scan looks for in a picture.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScanPrompt {
     /// Whole people (the default).

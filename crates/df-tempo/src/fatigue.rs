@@ -1,15 +1,16 @@
 //! Bounded pure fatigue staging. Content policy and authorized preferences are supplied by
 //! the native composition owner; these values do not authenticate their own provenance.
-use crate::elapsed::{
-    ElapsedDisposition, TempoAdvanceError, TempoAdvanceRequest, TempoElapsedLimits,
-    TempoElapsedPolicy, advance_elapsed,
-};
 use df_model::checkpoint::{
     Basis, Checkpoint, CheckpointPins, ContentReference, ExecutionMode, TempoState,
 };
 
+use crate::elapsed::{
+    ElapsedDisposition, TempoAdvanceError, TempoAdvanceRequest, TempoElapsedLimits,
+    TempoElapsedPolicy, advance_elapsed,
+};
+
 /// Counter units and decay are explicit authored policy, not inferred from inactivity.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EffectFatigueRule {
     pub definition: ContentReference,
     pub maximum_counter_units: u64,
@@ -17,14 +18,14 @@ pub struct EffectFatigueRule {
 }
 
 /// A permission ceiling on an already approved plan; it is not a camera command.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MotionAllowance {
     pub screen_shake: bool,
     pub forced_camera_punch: bool,
     pub readable_emphasis: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FatigueModePolicy {
     pub definition: ContentReference,
     pub effects: Vec<EffectFatigueRule>,
@@ -33,13 +34,13 @@ pub struct FatigueModePolicy {
 
 /// This input must come from the current authorized server preference producer.
 /// Basis equality provides freshness only; it does not prove membership or consent.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MotionPreference {
     pub expected_basis: Basis,
     pub reduced_motion: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FatigueAdvance {
     pub state: TempoState,
     pub elapsed_ticks: u64,
@@ -48,7 +49,7 @@ pub struct FatigueAdvance {
     pub motion: MotionAllowance,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FatigueAdvanceError {
     Elapsed(TempoAdvanceError),
     PolicyUnavailable,

@@ -40,7 +40,11 @@ pub(super) fn landing() -> Node {
                                 .attr("id", "landing-title")
                                 .class("subtitle-line"),
                         )
-                        .child(el("span").class("subtitle-rule").attr("aria-hidden", "true"))
+                        .child(
+                            el("span")
+                                .class("subtitle-rule")
+                                .attr("aria-hidden", "true"),
+                        )
                         .child(el("p").class("hero-lede").text(
                             "Create a free account and verify your email, and we add $10 of play \
                              credit for your table. No card needed.",
@@ -59,26 +63,31 @@ pub(super) fn landing() -> Node {
                                     "choice-cta",
                                 ))),
                         )
-                        .child(
-                            el("p").class("hero-fine").child(link(
-                                "Invited to a table? Enter a room code",
-                                Route::Join { token: None },
-                                "hero-link",
-                            )),
-                        ),
+                        .child(el("p").class("hero-fine").child(link(
+                            "Invited to a table? Enter a room code",
+                            Route::Join { token: None },
+                            "hero-link",
+                        ))),
                 ),
         )
         .child(
             el("section")
                 .class("page trial-steps")
                 .attr("aria-labelledby", "trial-steps-title")
-                .child(el("h2").attr("id", "trial-steps-title").text("How the free play works"))
+                .child(
+                    el("h2")
+                        .attr("id", "trial-steps-title")
+                        .text("How the free play works"),
+                )
                 .child(
                     el("ol")
                         .class("steps")
                         .child(step(
                             "Create your account",
-                            "An email address and a password. Only the host of a table needs one to pay; invited players never do.",
+                            concat!(
+                                "An email address and a password. Only the host of a table needs ",
+                                "one to pay; invited players never do.",
+                            ),
                         ))
                         .child(step(
                             "Verify your email",
@@ -86,7 +95,10 @@ pub(super) fn landing() -> Node {
                         ))
                         .child(step(
                             "Set a pace and play",
-                            "Choose how much the table may spend in an hour. Free credit is spent first, and an empty balance never deletes your story.",
+                            concat!(
+                                "Choose how much the table may spend in an hour. Free credit is ",
+                                "spent first, and an empty balance never deletes your story.",
+                            ),
                         )),
                 )
                 .child(el("p").class("fine").text(

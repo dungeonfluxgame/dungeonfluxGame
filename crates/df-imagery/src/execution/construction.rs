@@ -1,7 +1,8 @@
 //! Meaningful identity and output groups shared by execution constructors.
+use std::fmt;
+
 use super::{CheckpointAlpha, ClaimToken, ExecutionStageId, ImageJobId};
 use crate::ImageOwner;
-use std::fmt;
 
 /// One owned logical stage, before a particular dispatch is chosen.
 #[derive(Clone, Debug, Eq, PartialEq)]

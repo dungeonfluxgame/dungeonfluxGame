@@ -1,8 +1,9 @@
-use df_types::LocaleTag;
 use std::fmt;
 
+use df_types::LocaleTag;
+
 /// An owned selected locale and the facts needed to disclose preference fallback.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocaleSelection {
     selected: LocaleTag,
     used_fallback: bool,
@@ -24,7 +25,7 @@ impl LocaleSelection {
 }
 
 /// Input-free facts about a configuration that cannot select a locale.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocaleConfigurationError {
     /// The configured default is not an exact member of the supported locales.
     UnsupportedDefault,

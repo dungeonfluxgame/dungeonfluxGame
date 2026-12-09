@@ -11,8 +11,8 @@
 //! from a pending refund (the refund was cancelled by the loss) returns as available credit too.
 //!
 //! A correction never blocks the payment's settlement: cash the loss's own parts cannot account
-//! for (`unbooked_micro_dollars`, or a part the lot no longer counts as extinguished) is booked as a
-//! recovered loss and raises a `dispute_correction_unbooked` review row for an operator.
+//! for (`unbooked_micro_dollars`, or a part the lot no longer counts as extinguished) is booked as
+//! a recovered loss and raises a `dispute_correction_unbooked` review row for an operator.
 
 use crate::digest::business_key;
 use crate::dispute::{DisputeRefusal, DisputeSnapshot};
@@ -26,7 +26,7 @@ use crate::ledger::{
 use crate::plan::{ChangeKind, EventKind, FinancePlan, Row, RowChange};
 
 /// One correction of the loss booked under `dispute_ref`.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct DisputeCorrectionRequest {
     pub event_id: EventId,
     pub entry_id: EntryId,

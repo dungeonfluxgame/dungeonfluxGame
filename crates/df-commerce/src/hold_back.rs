@@ -29,7 +29,7 @@ use crate::ledger::{
 use crate::plan::{ChangeKind, EventKind, FinancePlan, Row, RowChange};
 
 /// The state of a review row.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReviewStatus {
     /// Some of the shortfall is not yet resolved by an operator.
     Open,
@@ -57,7 +57,7 @@ impl ReviewStatus {
 }
 
 /// Why a review row was raised.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReviewReason {
     /// An external refund larger than the available credit: the company absorbed the shortfall,
     /// which is held back from credit the lot later frees.
@@ -88,7 +88,7 @@ impl ReviewReason {
 
 /// One `finance.account_review` row: an external refund the available credit could not cover, or
 /// a dispute correction an operator reviews.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct AccountReviewRow {
     /// The processor that paid the refund.
     pub processor: String,
@@ -125,7 +125,7 @@ impl AccountReviewRow {
 }
 
 /// An operator's resolution of one review row.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct ReviewResolutionRequest {
     /// The event of this resolution.
     pub event_id: EventId,
@@ -307,7 +307,7 @@ enum SystemMove {
 
 /// What one dispute's losses settled on one review row, net of what its corrections reopened: the
 /// most a correction of that dispute may reopen there.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DisputeSettlement {
     /// The review row's processor.
     pub processor: String,

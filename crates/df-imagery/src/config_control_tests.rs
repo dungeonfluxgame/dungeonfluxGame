@@ -803,7 +803,13 @@ fn codex_message_limit_accumulates_atomically_and_reset_restores_launch() {
 #[test]
 fn trusted_analysis_route_edits_accumulate_clear_and_reset_to_launch() {
     use crate::config_overlay::parse_runtime_value;
-    let text = "[imagery.analysis.inspection]\naccount = \"file-analysis\"\nmodel = \"custom/file-model\"\nendpoint = \"http://localhost:9080/responses\"\nmaximum_output_tokens = 1024\n";
+    let text = concat!(
+        "[imagery.analysis.inspection]\n",
+        "account = \"file-analysis\"\n",
+        "model = \"custom/file-model\"\n",
+        "endpoint = \"http://localhost:9080/responses\"\n",
+        "maximum_output_tokens = 1024\n",
+    );
     let env = [(
         "DF_IMAGERY_ANALYSIS_INSPECTION_ACCOUNT",
         "environment-analysis",
@@ -892,7 +898,12 @@ fn trusted_analysis_route_edits_accumulate_clear_and_reset_to_launch() {
 fn purpose_model_and_quality_overrides_accumulate_then_reset_to_launch() {
     use crate::config::GenerationQuality;
     use crate::config_overlay::parse_runtime_value;
-    let text = "[imagery.purposes.animation_frame]\nbackend = \"bfl\"\nquality_override = \"low\"\nmodel_override = \"custom/file-frame\"\n";
+    let text = concat!(
+        "[imagery.purposes.animation_frame]\n",
+        "backend = \"bfl\"\n",
+        "quality_override = \"low\"\n",
+        "model_override = \"custom/file-frame\"\n",
+    );
     let mut launch = RuntimePatch::empty();
     parse_runtime_value(
         &mut launch,
@@ -1161,9 +1172,17 @@ fn trusted_defaults_precede_partial_routes_and_explicit_clears() {
             .as_str(),
         "operator-creator"
     );
-    let explicit = ConfigControl::build_with_defaults(defaults.clone(),
-        "[imagery.analysis]\nhead_locations = \"none\"\n[imagery.purposes.animation_frame]\naccount_override = \"none\"\n",
-        &[], &RuntimePatch::empty(), 1).unwrap();
+    let explicit = ConfigControl::build_with_defaults(
+        defaults.clone(),
+        concat!(
+            "[imagery.analysis]\nhead_locations = \"none\"\n",
+            "[imagery.purposes.animation_frame]\naccount_override = \"none\"\n",
+        ),
+        &[],
+        &RuntimePatch::empty(),
+        1,
+    )
+    .unwrap();
     assert!(
         explicit
             .read_effective()

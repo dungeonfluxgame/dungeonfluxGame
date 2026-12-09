@@ -3,7 +3,7 @@ use df_types::{Currency, LiabilityRate, Money, MoneyError, OperationId, Usage};
 use crate::ObservationAuthority;
 
 /// Canonical counter order for caller-bound current periods in one currency.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpendScope {
     PlatformDay,
     PlatformMonth,
@@ -24,7 +24,7 @@ const SPEND_SCOPES: [SpendScope; 6] = [
 
 /// Exact current exposure, including every reserved and Unknown worst-case maximum.
 /// Expiry, cancellation, lease loss or restore cannot subtract Unknown exposure.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpendCounter {
     pub used: Money,
     pub limit: Money,
@@ -34,7 +34,7 @@ pub struct SpendCounter {
 /// Rows are ordered platform day, platform month, supplier/account, tenant/payer,
 /// campaign, job. Both platform period caps are mandatory, with no time-based reset.
 /// The owner binds all rows to authenticated scope and locks them in this order.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpendSnapshot {
     pub currency: Currency,
     pub revision: u64,
@@ -42,14 +42,14 @@ pub struct SpendSnapshot {
 }
 
 /// Supplied current consent in exact micro-units; no price or grant is selected here.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpendConsent {
     pub revision: u64,
     pub maximum: Money,
 }
 
 /// Durable lookup status, supplied for the exact requested operation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpendOperationStatus {
     Unseen,
     Recorded,
@@ -57,7 +57,7 @@ pub enum SpendOperationStatus {
 }
 
 /// Unknown never becomes Unseen merely because of expiry, cancellation or restore.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpendOperationObservation {
     pub operation: OperationId,
     pub status: SpendOperationStatus,
@@ -65,7 +65,7 @@ pub struct SpendOperationObservation {
 
 /// The quote owner supplies a conservatively computed maximum, never an estimate.
 /// Native admission separately binds quote/price/source/provider/attempt and consent.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpendRequest {
     pub operation: OperationId,
     pub expected_revision: u64,
@@ -74,7 +74,7 @@ pub struct SpendRequest {
 }
 
 /// Refusal produces no reservation, counter changes, customer charge or dispatch.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpendRefusal {
     StaleRevision,
     StaleConsent,
@@ -97,7 +97,7 @@ impl From<MoneyError> for SpendRefusal {
 /// Its owner rechecks revisions and uniqueness and atomically commits every counter
 /// with reservation/accepted-intent linkage. Protected journal confirmation precedes
 /// egress. Rights, entitlement, expiry, units, concurrency and storage remain required.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpendProposal {
     pub operation: OperationId,
     pub before_revision: u64,
@@ -170,7 +170,7 @@ pub fn propose_spend(
 
 /// Supplied durable status of the exact reservation. The native owner binds the
 /// operation to tenant, supplier, quote and accepted intent before using it here.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpendReservationStatus {
     Dispatching,
     UnknownLiability,
@@ -180,7 +180,7 @@ pub enum SpendReservationStatus {
 }
 
 /// Caller-bound reservation, not a second ledger or proof of a provider send.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpendReservation {
     pub operation: OperationId,
     pub maximum_supplier_liability: Money,
@@ -188,7 +188,7 @@ pub struct SpendReservation {
 }
 
 /// Unknown usage retains the full reservation until same-key reconciliation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpendSettlementOutcome {
     Unknown,
     Known {
@@ -200,7 +200,7 @@ pub enum SpendSettlementOutcome {
 
 /// The native owner verifies invoice/usage, rate and operation provenance before
 /// supplying this observation. This assertion is not a verification mechanism.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpendSettlementObservation {
     pub authority: ObservationAuthority,
     pub operation: OperationId,
@@ -209,7 +209,7 @@ pub struct SpendSettlementObservation {
 }
 
 /// Refusal leaves all caller-owned state and the full reservation unchanged.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpendSettlementRefusal {
     Unverified,
     NeedsAuthoritativeRefresh,
@@ -232,7 +232,7 @@ impl From<MoneyError> for SpendSettlementRefusal {
 /// Candidate only. A native transaction rechecks operation/revision uniqueness,
 /// appends exact ledger and incident entries, and marks the reservation final once.
 /// Customer exposure never rises above its consented maximum on supplier overrun.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpendSettlementProposal {
     pub operation: OperationId,
     pub before_revision: u64,

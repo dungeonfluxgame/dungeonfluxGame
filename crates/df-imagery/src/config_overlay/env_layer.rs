@@ -9,12 +9,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::config::{
-    AccountHandle, ApiEndpoint, BackendId, CliProfileRevision, CodexExecutable, ImageConfig,
-    JobWorkDir, ModelName, OutputProfileName, PriceFileRef,
-};
-use crate::request::Purpose;
-
 use super::parse::{
     backend_env_tag, parse_backend_id, parse_count, parse_global_mode, parse_legacy_switch,
     parse_overlay_bool, profile_name_from_tag, purpose_env_tag,
@@ -24,6 +18,11 @@ use super::shared::{
     merge_profile_body, note, note_owned, profile_body, seed_profile_body,
 };
 use super::{OverlayError, OverlaySource, Provenance};
+use crate::config::{
+    AccountHandle, ApiEndpoint, BackendId, CliProfileRevision, CodexExecutable, ImageConfig,
+    JobWorkDir, ModelName, OutputProfileName, PriceFileRef,
+};
+use crate::request::Purpose;
 
 pub(super) const LEGACY_PICTURES: &str = "DF_GAMEPLAY_IMAGERY";
 pub(super) const LEGACY_PLATES: &str = "DF_GAMEPLAY_PLATES";

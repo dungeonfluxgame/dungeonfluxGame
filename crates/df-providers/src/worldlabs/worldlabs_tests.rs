@@ -1,4 +1,3 @@
-use super::*;
 use std::{
     io::{Read, Write},
     net::TcpListener,
@@ -9,6 +8,8 @@ use std::{
     thread,
     time::Instant,
 };
+
+use super::*;
 
 const KEY: &str = "fixture-secret-key-123";
 
@@ -183,7 +184,12 @@ fn done_operation() -> Value {
             "world_id": "world-1",
             "assets": {
                 "mesh": {"collider_mesh_url": "https://cdn.example/world-1/c.glb"},
-                "splats": {"semantics_metadata": {"metric_scale_factor": 1.5014322, "ground_plane_offset": 1.2088797}},
+                "splats": {
+                    "semantics_metadata": {
+                        "metric_scale_factor": 1.5014322,
+                        "ground_plane_offset": 1.2088797
+                    }
+                },
                 "thumbnail_url": "https://cdn.example/world-1/t.webp",
                 "caption": "A cloth shop."
             }
@@ -266,7 +272,10 @@ fn parse_poll_reads_proof_scale_fields_and_draft_null() {
     }
     let draft = json!({
         "done": true, "error": null,
-        "response": {"world_id": "w-draft", "assets": {"splats": {"semantics_metadata": null}, "caption": "x"}},
+        "response": {
+            "world_id": "w-draft",
+            "assets": {"splats": {"semantics_metadata": null}, "caption": "x"}
+        },
         "cost": {"total_credits": 230}
     });
     match parse_poll(&draft).unwrap() {
@@ -348,7 +357,11 @@ async fn poll_pending_then_done_parses_world() {
 async fn poll_failed_operation_returns_message() {
     let mut fixture = Fixture::new(vec![json_reply(
         200,
-        json!({"operation_id": "op-1", "done": true, "error": {"code": 400, "message": "generation failed"}}),
+        json!({
+            "operation_id": "op-1",
+            "done": true,
+            "error": {"code": 400, "message": "generation failed"}
+        }),
     )]);
     let op = OperationId::new("op-1").unwrap();
     assert_eq!(
@@ -362,7 +375,17 @@ async fn poll_failed_operation_returns_message() {
 async fn export_ply_returns_signed_url_and_sends_ply_request() {
     let mut fixture = Fixture::new(vec![json_reply(
         200,
-        json!({"operation_id": "exp-1", "done": true, "error": null, "response": {"asset_type": "splats", "format": "ply", "resolution": "500k", "url": "https://cdn.example/world-1/x.ply?sig=1"}}),
+        json!({
+            "operation_id": "exp-1",
+            "done": true,
+            "error": null,
+            "response": {
+                "asset_type": "splats",
+                "format": "ply",
+                "resolution": "500k",
+                "url": "https://cdn.example/world-1/x.ply?sig=1"
+            }
+        }),
     )]);
     let url = fixture
         .client()

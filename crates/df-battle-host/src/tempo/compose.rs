@@ -16,8 +16,9 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use df_providers::{ElevenMusicConfig, ElevenMusicError, NativeElevenMusicProvider};
 use serde::{Deserialize, Serialize};
+
+use df_providers::{ElevenMusicConfig, ElevenMusicError, NativeElevenMusicProvider};
 
 use super::limits::{COMPOSE_DEADLINE_MS, MAXIMUM_TRACK_BYTES, MINIMUM_COMPOSE_INTERVAL_MS};
 use super::record;
@@ -79,13 +80,13 @@ impl Composer for ElevenLabsComposer {
 }
 
 /// Why a composition produced no track.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ComposeError {
     pub cause: ComposeCause,
 }
 
 /// The closed causes of a failed composition. Never a prompt, audio or the supplier's text.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComposeCause {
     Rejected,
     Denied,
@@ -134,7 +135,7 @@ impl From<ElevenMusicError> for ComposeError {
 }
 
 /// One composed track in the pool.
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ComposedTrack {
     /// Its track id, also its file's stem.
@@ -146,7 +147,7 @@ pub struct ComposedTrack {
 }
 
 /// The budget's record: when the last composition was reserved and what the pool holds.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MusicLedger {
     /// When the newest composition was reserved (before its call), Unix milliseconds.
@@ -204,7 +205,7 @@ impl MusicLedger {
 }
 
 /// Why no composition started.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComposeSkip {
     /// The switch is off.
     Disabled,
@@ -231,7 +232,7 @@ impl ComposeSkip {
 }
 
 /// A reserved composition, ready to run.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComposeJob {
     pub id: String,
     pub profile: String,

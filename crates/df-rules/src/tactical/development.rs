@@ -1,7 +1,7 @@
 //! Bounded development edits to a detached battle. The session owner must commit the result.
 use super::{Battle, Cell, CombatantSpec, RuleError, Side, state::Effect};
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DevelopmentEdit {
     HitPoints(u16),
     Condition { name: String, present: bool },

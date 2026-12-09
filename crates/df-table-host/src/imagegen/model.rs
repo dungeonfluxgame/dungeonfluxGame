@@ -8,8 +8,9 @@ use std::fmt;
 use std::str::FromStr;
 use std::time::Duration;
 
-use df_providers::FORGE_IMAGE_MAXIMUM_STEPS;
 use serde::{Deserialize, Serialize};
+
+use df_providers::FORGE_IMAGE_MAXIMUM_STEPS;
 
 use super::backend::BackendLimits;
 use super::limits::{
@@ -20,7 +21,7 @@ use super::limits::{
 /// How urgent a picture is. An emergency picture (an action a character declares they are doing
 /// right now) goes first wherever the backend has a queue of its own to put it in; every other
 /// picture waits its turn.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Priority {
     #[default]

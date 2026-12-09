@@ -9,7 +9,7 @@ use std::fmt;
 use df_types::{OperationId, SessionId};
 
 /// A typed refusal that never carries a membership allocation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InvitationFailure {
     InvalidOrGuessed,
     Expired,
@@ -19,7 +19,7 @@ pub enum InvitationFailure {
 }
 
 /// Result of applying a request to one invitation's deterministic state.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InvitationUse {
     ConsumedNow,
     ExactReplay,
@@ -142,7 +142,7 @@ impl<Principal, Fingerprint> fmt::Debug for OneShotInvitation<Principal, Fingerp
 ///
 /// Only the durable owner may create this value, and only after it commits the
 /// invitation use, membership/grant, and operation receipt in one transaction.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct InvitationReceipt<Member> {
     session: SessionId,
     operation: OperationId,
@@ -174,7 +174,7 @@ impl<Member> InvitationReceipt<Member> {
 
 /// Result of an invitation owner call. Only committed or exact-replay outcomes
 /// contain a membership receipt; ambiguous and unavailable writes never do.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum InvitationOutcome<Member> {
     Committed(InvitationReceipt<Member>),
     Replayed(InvitationReceipt<Member>),

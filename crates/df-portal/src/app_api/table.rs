@@ -15,13 +15,15 @@ use axum::{
     http::HeaderMap,
     response::{IntoResponse, Response},
 };
+use tokio::time::Instant;
+
+use df_account_app::wire::{Accepted, ErrorCode};
 use df_account_app::wire_campaign::{
     GameLaunchView, OfferInput, PlacementAction, PlacementFailureKey, PlacementView, PolicyDenial,
     StartView, StopReason, TableActionRequest, TableSeenRequest, offer,
 };
 use df_customer::{AccountStore, Authenticated, EmailSender};
 use df_types::SessionId;
-use tokio::time::Instant;
 
 use super::{
     guard::{ApiBody, ApiFailure, ApiResult, SessionPost, SignedIn, reply},
@@ -30,7 +32,6 @@ use super::{
     state::{AppApiState, DispatchScope, DispatchedWork, TableTasks},
     table_origin::{LinkRefusal, TableOrigin},
 };
-use df_account_app::wire::{Accepted, ErrorCode};
 
 /// One read of the table, with its projection, must answer within this long. With the page's
 /// polling interval it bounds how long a stop can wait (`state/table_flow.rs`).
@@ -45,7 +46,7 @@ fn actor(caller: &Authenticated) -> Actor {
 }
 
 /// Why a reply was built without the table's links (the audit line carries the key only).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Rejection {
     Link(LinkRefusal),
     MissingLinks,

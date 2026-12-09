@@ -1,8 +1,9 @@
-use df_model::checkpoint::GameInput;
 use std::collections::VecDeque;
 use std::mem::size_of;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+
+use df_model::checkpoint::GameInput;
 
 pub const MAX_INBOX_ITEMS: usize = 256;
 pub const MAX_INBOX_BYTES: usize = 2 * 1024 * 1024;
@@ -41,10 +42,10 @@ pub trait Reducer<I: ActorInput> {
     fn reduce(&mut self, sequence: AdmissionSequence, input: I);
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AdmissionSequence(pub u64);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdmissionRefusal {
     Closed,
     ItemCapacity,
@@ -61,19 +62,19 @@ pub struct RefusedInput<I> {
     pub input: I,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InboxUsage {
     pub accepting: bool,
     pub retained_items: usize,
     pub retained_bytes: usize,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InboxFailure {
     Poisoned,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DrainOutcome {
     pub reduced_inputs: u64,
     pub last_sequence: Option<AdmissionSequence>,
@@ -155,9 +156,9 @@ impl<I: ActorInput> InboxHandle<I> {
         self.try_submit_since(input, Instant::now())
     }
 
-    /// Admits `input` as waiting since `since`, the first moment its caller tried to admit it. A caller
-    /// that retries after a full queue passes its first attempt, so the queue wait it reports includes
-    /// the time spent retrying.
+    /// Admits `input` as waiting since `since`, the first moment its caller tried to admit it.
+    /// A caller that retries after a full queue passes its first attempt, so the queue wait it
+    /// reports includes the time spent retrying.
     pub fn try_submit_since(
         &self,
         input: I,
@@ -258,7 +259,8 @@ impl<I: ActorInput> ActorLoop<I> {
             reduced_inputs: 0,
             last_sequence: None,
         };
-        // The deadline is recomputed only after the reducer or the wake changed state, then carried.
+        // The deadline is recomputed only after the reducer or the wake changed state, then
+        // carried.
         let mut deadline = next_wake(reducer);
         let mut stall_reported = false;
         loop {

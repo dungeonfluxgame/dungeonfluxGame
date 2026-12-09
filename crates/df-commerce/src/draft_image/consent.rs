@@ -3,13 +3,12 @@
 
 use df_types::AccountId;
 
+use super::{Binding, ConsentId, Maximums, Refusal, Scope, price_maximum};
 use crate::finance_ids::QuoteId;
 use crate::price_schedule::PriceVersion;
 
-use super::{Binding, ConsentId, Maximums, Refusal, Scope, price_maximum};
-
 /// Immutable creator-approved terms. Increasing a cap requires a fresh consent id.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Consent {
     pub id: ConsentId,
     pub scope: Scope,
@@ -20,7 +19,7 @@ pub struct Consent {
 }
 
 /// A quote can only be constructed from the existing pinned price version.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Quote {
     id: QuoteId,
     consent: ConsentId,
@@ -33,7 +32,7 @@ pub struct Quote {
 
 /// Already charged plus still reserved money, read under the account and consent locks.
 /// Unknown supplier outcomes remain in `held_micro_dollars` until reconciled.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Exposure {
     pub charged_micro_dollars: u64,
     pub held_micro_dollars: u64,

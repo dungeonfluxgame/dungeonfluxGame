@@ -95,7 +95,7 @@ pub enum JobEnd {
 }
 
 /// Counts of everything the scheduler did, for `plates`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SchedulerStats {
     pub ticks: u64,
     pub queued: u64,

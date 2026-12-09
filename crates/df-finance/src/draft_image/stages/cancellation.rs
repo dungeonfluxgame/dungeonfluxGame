@@ -1,15 +1,19 @@
 //! Proven unused-stage release on the existing account release command and journal.
+use std::{future::Future, time::Duration};
+
+use serde_json::json;
+use tokio_postgres::Transaction;
+
+use df_types::AccountId;
+
 use super::{StoredStageQuote, rows};
 use crate::ImageStagePhase;
 use crate::draft_image::{Error, Settlement};
 use crate::ports::{FencePort, MediaPort, MemberPort};
 use crate::service::FinanceService;
-use df_types::AccountId;
-use serde_json::json;
-use std::{future::Future, time::Duration};
-use tokio_postgres::Transaction;
 
-/// Canonical terminal authority is verified before releasing, then mirrored in the same transaction.
+/// Canonical terminal authority is verified before releasing, then mirrored in the same
+/// transaction.
 pub trait StageCancellationPort: Send + Sync {
     fn verify(
         &self,
@@ -41,9 +45,21 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
         let mut locked = document.clone();
         locked["action"] = json!("lock");
         rows::execute_stage(&tx, account, &locked).await?;
-        let row = tx.query_one("SELECT a.dispatch_state,a.customer_state,a.supplier_state,r.state FROM finance.provider_attempt a JOIN finance.reservation r USING(reservation_id) WHERE a.attempt_id=$1 AND a.account_id=$2",
-            &[&quote.attempt().as_bytes().as_slice(), &account.as_bytes().as_slice()])
-            .await.map_err(|error| Error::Finance(error.into()))?;
+        let row = tx
+            .query_one(
+                concat!(
+                    "SELECT a.dispatch_state,a.customer_state,a.supplier_state,r.state ",
+                    "FROM finance.provider_attempt a ",
+                    "JOIN finance.reservation r USING(reservation_id) ",
+                    "WHERE a.attempt_id=$1 AND a.account_id=$2",
+                ),
+                &[
+                    &quote.attempt().as_bytes().as_slice(),
+                    &account.as_bytes().as_slice(),
+                ],
+            )
+            .await
+            .map_err(|error| Error::Finance(error.into()))?;
         let dispatch: String = row.get(0);
         let customer: String = row.get(1);
         let supplier: String = row.get(2);
@@ -67,7 +83,8 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
             .await
             .map_err(|_| Error::PortUnavailable)??;
         if phase == ImageStagePhase::Replay {
-            // Existing release returns its exact amount; neither command nor mirror may repair rows.
+            // Existing release returns its exact amount; neither command nor mirror may repair
+            // rows.
             let result = rows::execute_stage(&tx, account, &document).await?;
             let settlement = rows::settlement(&result)?;
             if !settlement.replay {

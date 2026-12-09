@@ -1,7 +1,3 @@
-use crate::limits::{MAXIMUM_BATCH_FIELDS, MAXIMUM_MESSAGE_DEPTH, MAXIMUM_MESSAGE_FIELDS};
-use df_observe::{
-    CaptureKey, ProducerId, RecordId, Signal, SourceSequence, TelemetryError, TelemetryLimits,
-};
 use opentelemetry_proto::tonic::{
     collector::{logs::v1::ExportLogsServiceRequest, trace::v1::ExportTraceServiceRequest},
     common::v1::{KeyValue, any_value::Value},
@@ -9,6 +5,12 @@ use opentelemetry_proto::tonic::{
     trace::v1::{ResourceSpans, ScopeSpans},
 };
 use prost::Message;
+
+use df_observe::{
+    CaptureKey, ProducerId, RecordId, Signal, SourceSequence, TelemetryError, TelemetryLimits,
+};
+
+use crate::limits::{MAXIMUM_BATCH_FIELDS, MAXIMUM_MESSAGE_DEPTH, MAXIMUM_MESSAGE_FIELDS};
 
 /// Stored signal code shared by spool frames, digests and the SQLite `signal` column.
 pub(crate) fn signal_code(signal: Signal) -> u8 {
@@ -25,7 +27,7 @@ pub(crate) fn signal_from_code(code: u8) -> Option<Signal> {
         _ => None,
     }
 }
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Record {
     pub key: CaptureKey,
     pub signal: Signal,
@@ -39,7 +41,7 @@ pub(crate) struct Record {
     pub build: Option<String>,
     pub bytes: Vec<u8>,
 }
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Batch {
     pub signal: Signal,
     pub bytes: Vec<u8>,
@@ -265,7 +267,10 @@ struct Budget {
     limits: TelemetryLimits,
 }
 fn child(shape: Shape, field: u64) -> Option<Shape> {
-    use Shape::*;
+    use Shape::{
+        Array, Attribute, Event, Link, Log, LogsExport, Map, Resource, ResourceLogs, ResourceSpans,
+        Scope, ScopeLogs, ScopeSpans, Span, SpansExport, Status, Value,
+    };
     match (shape, field) {
         (LogsExport, 1) => Some(ResourceLogs),
         (SpansExport, 1) => Some(ResourceSpans),

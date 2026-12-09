@@ -158,9 +158,10 @@ fn the_navigation_verbs_are_numbered_from_one() {
 
 #[test]
 fn the_action_verbs_are_numbered_from_one() {
-    let HomeEdit::Action { number, button } = edit(
-        r#"scene home actions 1 label="Continue Campaign" subtitle="The Ashen Citadel" glyph=play variant=primary enabled=true"#,
-    )
+    let HomeEdit::Action { number, button } = edit(concat!(
+        r#"scene home actions 1 label="Continue Campaign" "#,
+        r#"subtitle="The Ashen Citadel" glyph=play variant=primary enabled=true"#,
+    ))
     .expect("reads") else {
         panic!("an action edit");
     };
@@ -355,7 +356,7 @@ async fn the_shipped_landing_script_assembles_the_page_in_order() {
         }),
         "the tour only drives the landing page: {commands:?}"
     );
-    // The shipped pictures are not in a test host's library: stand in one file for each the tour names.
+    // The shipped pictures are not in a test host's library: stand in one file per tour image.
     let pictures: std::collections::BTreeSet<&str> = commands
         .iter()
         .flat_map(|line| line.split(' '))

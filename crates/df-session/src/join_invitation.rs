@@ -6,14 +6,14 @@
 //! The unknown-token case is a store miss, not a case of this type.
 
 /// The role an admission creates.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JoinRole {
     Player,
     Contributor,
 }
 
 /// What the campaign knows about the joining account.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemberState {
     NotAMember,
     Active,
@@ -25,7 +25,7 @@ pub enum MemberState {
     RemovedNotAllowed,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JoinFailure {
     Expired,
     Revoked,
@@ -39,14 +39,14 @@ pub enum JoinFailure {
 }
 
 /// A successful admission: the role to create and whether it reactivates the same member row.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JoinUse {
     pub joins_as: JoinRole,
     pub rejoin: bool,
 }
 
 /// The facts of one admission, read under the campaign lock.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct JoinContext {
     pub member: MemberState,
     pub campaign_active: bool,
@@ -56,7 +56,7 @@ pub struct JoinContext {
     pub now_ms: u64,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct JoinInvitation {
     pub expires_at_ms: u64,
     pub max_uses: u32,

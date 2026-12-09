@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// One of the six provider-work families currently named by the subsystem plan.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestModality {
     Text,
     Stt,
@@ -30,7 +30,7 @@ pub enum RequestModality {
 ///
 /// Equality participates in the existing request's current-binding check. The opaque
 /// markers are not themselves rights evidence, access credentials, or format schemas.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct RequestBasis<Semantic> {
     pub modality: RequestModality,
     pub source: ContentDigest,
@@ -57,7 +57,7 @@ pub struct CheckedModalityRequest<Semantic> {
 }
 
 /// Typed rejection at the six-family boundary.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModalityRequestError {
     WrongModality,
     Request(RequestError),
@@ -66,7 +66,7 @@ pub enum ModalityRequestError {
 /// Text-generation context and the caller-owned output schema.
 /// The context and schema stay typed and bounded by the owner; this API does not
 /// validate prompt semantics or implement the output format.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct TextSemantics<Context, OutputSchema> {
     pub locale: LocaleTag,
     pub context: Context,
@@ -75,7 +75,7 @@ pub struct TextSemantics<Context, OutputSchema> {
 
 /// Speech-recognition input profile and partial/final transcript profile.
 /// The owner selects a supported locale and audio/transcript schemas.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SttSemantics<AudioFormat, TranscriptProfile> {
     pub locale: LocaleTag,
     pub audio_format: AudioFormat,
@@ -86,7 +86,7 @@ pub struct SttSemantics<AudioFormat, TranscriptProfile> {
 
 /// Speech synthesis text, voice, encoded output, PCM and timebase profiles.
 /// The typed profile preserves ordering metadata without prescribing a codec.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct TtsSemantics<Text, Voice, OutputFormat, PcmFormat, Timebase> {
     pub locale: LocaleTag,
     pub text: Text,
@@ -98,7 +98,7 @@ pub struct TtsSemantics<Text, Voice, OutputFormat, PcmFormat, Timebase> {
 
 /// Image prompt, caller-owned output profile, and optional canonical references.
 /// Reference values retain the canonical asset identity; readiness stays native-owned.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ImageSemantics<Prompt, OutputProfile> {
     pub locale: Option<LocaleTag>,
     pub prompt: Prompt,
@@ -108,7 +108,7 @@ pub struct ImageSemantics<Prompt, OutputProfile> {
 
 /// Video prompt, output profile, and typed caller-owned reference frames.
 /// Frame schema remains owned by the supplying caller until it is frozen upstream.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct VideoSemantics<Prompt, OutputProfile, ReferenceFrame> {
     pub locale: Option<LocaleTag>,
     pub prompt: Prompt,
@@ -118,7 +118,7 @@ pub struct VideoSemantics<Prompt, OutputProfile, ReferenceFrame> {
 
 /// Sound intent, output profile and loop metadata.
 /// Sound/music/ambience details and loop policy remain caller-owned typed values.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SoundSemantics<Intent, OutputProfile, LoopMetadata> {
     pub locale: Option<LocaleTag>,
     pub intent: Intent,

@@ -5,10 +5,11 @@
 //! call. The body refuses unknown fields and a place that is not a display name. Nothing here holds
 //! player text: the place of a target is a short display name.
 
+use serde::{Deserialize, Serialize};
+
 use df_table::lookahead::settings::LookaheadSetting;
 use df_table::lookahead::{Expectation, LookaheadReport};
 use df_table::table_state::DisplayName;
-use serde::{Deserialize, Serialize};
 
 use crate::scene_builder::request::{DevStage, SlowStage, TimedLine};
 

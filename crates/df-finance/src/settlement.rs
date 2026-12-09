@@ -18,6 +18,9 @@
 //! holds the whole cash returned. A lost dispute is written off through the dispute flow's loss
 //! path.
 
+use serde_json::json;
+use tokio_postgres::Transaction;
+
 use df_commerce::dispute::{DisputeCloseRequest, DisputeOpenRequest, DisputeOutcome};
 use df_commerce::dispute_correction::DisputeCorrectionRequest;
 use df_commerce::external_refund::{ExternalRefundRequest, booking_key};
@@ -25,8 +28,6 @@ use df_commerce::finance_ids::{EntryId, EventId, LotId};
 use df_commerce::funding_flows::{
     FundingRefusal, PurchaseRequest, PurchaseSnapshot, plan_purchase,
 };
-use serde_json::json;
-use tokio_postgres::Transaction;
 
 use crate::ports::{FencePort, MediaPort, MemberPort};
 use crate::service::{FinanceError, FinanceService, PurchaseCommand, bad_sql};
@@ -298,7 +299,10 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
             .iter()
             .filter(|dispute| holds.contains(&dispute.reference))
             .collect();
-        let keeps = matches!((&current[..], desired), ([hold], Some(amount)) if hold.micro_dollars == amount);
+        let keeps = matches!(
+            (&current[..], desired),
+            ([hold], Some(amount)) if hold.micro_dollars == amount
+        );
         if !keeps {
             for reference in holds.drain(..) {
                 Self::close_hold(&transaction, lot, &processor, reference, now_ms, &mut next)

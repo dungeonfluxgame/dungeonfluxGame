@@ -163,9 +163,10 @@ pub(super) fn search(screen: &SearchScreen) -> Node {
 
 fn account_table(rows: &[AdminAccountRow]) -> Node {
     if rows.is_empty() {
-        return empty(
-            "No accounts match that search. Check the spelling, or search with the full account id.",
-        );
+        return empty(concat!(
+            "No accounts match that search. Check the spelling, ",
+            "or search with the full account id.",
+        ));
     }
     let columns = [
         column("Email"),

@@ -1,5 +1,12 @@
 //! Versioned non-raster intent and decision snapshots. Caller ids and urgency never steer identity.
-use super::analysis_types::*;
+
+use sha2::{Digest, Sha256};
+
+use super::analysis_types::{
+    AnalysisReference, AnalysisTarget, HeadLocationsSpec, ImageAnalysisOperation,
+    ImageAnalysisRequest, PhotoInspectionSpec, SegmentationPreparation, SegmentationPrompt,
+    SegmentationSpec, StagingFacingSpec, StagingIdentitySpec,
+};
 use super::{OperationHandle, PROTOCOL_LIMITS, PROTOCOL_MAX_SNAPSHOT_BYTES};
 use crate::intent_codec::{
     CodecError, decode, encode,
@@ -9,14 +16,13 @@ use crate::{
     Audience, ExecutionMode, Freshness, ImageOwner, PrivateImageText, Purpose, PurposedUse,
     RequestLimits, SourceRef,
 };
-use sha2::{Digest, Sha256};
 
 pub(crate) const VERSION: u8 = 64;
 const RESULT_VERSION: u8 = 1;
 mod result;
 pub(crate) use result::{decode_result, encode_result};
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DecodedAnalysis {
     pub owner: ImageOwner,
     pub purpose: PurposedUse,
@@ -436,6 +442,7 @@ fn decode_operation(input: &mut Reader<'_>) -> Result<ImageAnalysisOperation, Co
 
 #[cfg(test)]
 mod tests {
+    use super::analysis_types::*;
     use super::*;
     use crate::{AssetDigest, ImageAnalysisOperation, SegmentationSpec, VariantRole};
     fn intent() -> DecodedAnalysis {

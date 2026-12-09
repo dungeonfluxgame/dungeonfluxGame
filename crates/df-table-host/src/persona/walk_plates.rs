@@ -8,6 +8,7 @@
 use std::time::Duration;
 
 use df_playground::lobby::model::SceneTitle;
+use df_scene_layout::SceneLayout;
 use df_types::saturating_millis;
 
 use super::frame::{
@@ -26,7 +27,6 @@ use crate::locate::request::{
     StoredLayout,
 };
 use crate::locate::routes::path as locate_path;
-use df_scene_layout::SceneLayout;
 
 /// How sure the identity judge must be, in thousandths, to name a region for someone a walk's
 /// plate was made with whom its scan left unnamed. The plate was painted with them in it, so the

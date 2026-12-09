@@ -2930,9 +2930,10 @@ async fn a_trader_is_stocked_as_a_shop_on_the_first_arrival_and_keeps_its_stock_
 
 #[tokio::test]
 async fn a_trader_met_again_gains_the_wares_the_place_shows_and_cannot_sell_what_is_gone() {
+    use df_rules::coins::Denomination::Cp;
+
     use super::inventory::{DealState, ShopStock, settle_deal, settle_refusal};
     use super::request::ArriveRequest;
-    use df_rules::coins::Denomination::Cp;
     let host = host().await;
     let priced = |id: &str, count: u64, price_cp: u64| InventoryItem {
         price_cp: Some(price_cp),
@@ -3086,6 +3087,74 @@ async fn an_accept_naming_other_terms_is_a_counter_and_settled_terms_are_not_off
     );
 }
 
+#[tokio::test]
+async fn an_accept_naming_only_coins_settles_open_goods_terms() {
+    use super::inventory::{DealRecord, DealState, settle_deal, unsettled_accept};
+    let host = host().await;
+    let _: Changed = done(
+        post(
+            &host,
+            path::INVENTORY_SET,
+            json!({
+                "owner": "hero-6",
+                "kind": "character",
+                "items": [coin_item("gold-piece", 10, "gp")]
+            }),
+        )
+        .await,
+    );
+    let _: Changed = done(
+        post(
+            &host,
+            path::INVENTORY_SET,
+            json!({
+                "owner": "spice_seller",
+                "kind": "shop",
+                "items": [
+                    coin_item("gold-piece", 5, "gp"),
+                    {
+                        "id": "saffron-pouch",
+                        "name": "Saffron Pouch",
+                        "look": "red-gold threads",
+                        "use": "kept",
+                        "count": 4,
+                        "price_cp": 200
+                    }
+                ]
+            }),
+        )
+        .await,
+    );
+    let present = vec!["spice_seller".to_owned(), "hero-6".to_owned()];
+    let count = |id: &str, count: u64| ItemCount {
+        item: id.to_owned(),
+        count,
+    };
+    let offer = DealRecord {
+        with: "spice_seller".to_owned(),
+        state: DealState::Offer,
+        gives: vec![count("gold-piece", 4)],
+        gets: vec![count("saffron-pouch", 2)],
+    };
+    settle_deal(&host.state, "hero-6", &offer, &present);
+    // Seller accepts naming only the coin payment, without repeating the goods.
+    let accept = DealRecord {
+        with: "hero-6".to_owned(),
+        state: DealState::Accept,
+        gives: Vec::new(),
+        gets: vec![count("gold-piece", 4)],
+    };
+    assert_eq!(
+        unsettled_accept(&host.state, "spice_seller", &accept, &present),
+        None
+    );
+    let applied = settle_deal(&host.state, "spice_seller", &accept, &present);
+    assert_eq!(applied.len(), 4);
+    let hero_bag = held(&host, "hero-6").await;
+    assert!(hero_bag.contains(&("gold-piece".to_owned(), 6)));
+    assert!(hero_bag.contains(&("saffron-pouch".to_owned(), 2)));
+}
+
 /// A coin item of `coin` (`cp`..`pp`), as an inventory's JSON holds it.
 fn coin_item(id: &str, count: u64, coin: &str) -> Value {
     json!({"id": id, "name": id.replace('-', " "), "look": "struck coins", "use": "consumed",
@@ -3189,8 +3258,9 @@ fn a_ware_is_priced_in_its_own_value_never_rounded_into_the_largest_coin() {
 
 #[tokio::test]
 async fn six_copper_from_a_purse_of_gold_is_six_copper_and_settles_with_the_change() {
-    use super::inventory::{DealState, settle_deal, settle_refusal, terms_facts};
     use df_rules::coins::Denomination::Cp;
+
+    use super::inventory::{DealState, settle_deal, settle_refusal, terms_facts};
     let host = host().await;
     produce_stall(&host, coin_item("gold-piece", 78, "gp"), true).await;
     let present = vec!["produce_vendor".to_owned(), "hero-11".to_owned()];
@@ -3275,8 +3345,9 @@ async fn six_copper_from_a_purse_of_gold_is_six_copper_and_settles_with_the_chan
 
 #[tokio::test]
 async fn an_accept_settles_the_open_price_whatever_money_it_names_and_a_counter_puts_another() {
-    use super::inventory::{DealState, settle_deal};
     use df_rules::coins::Denomination::{Cp, Sp};
+
+    use super::inventory::{DealState, settle_deal};
     let host = host().await;
     produce_stall(&host, coin_item("silver-piece", 5, "sp"), true).await;
     let present = vec!["produce_vendor".to_owned(), "hero-11".to_owned()];
@@ -3333,8 +3404,9 @@ async fn an_accept_settles_the_open_price_whatever_money_it_names_and_a_counter_
 
 #[tokio::test]
 async fn a_counter_never_turns_the_terms_around_and_a_gift_ends_open_terms() {
-    use super::inventory::{DealState, deal_miss, settle_deal};
     use df_rules::coins::Denomination::Gp;
+
+    use super::inventory::{DealState, deal_miss, settle_deal};
     let host = host().await;
     produce_stall(&host, coin_item("gold-piece", 78, "gp"), true).await;
     let present = vec!["produce_vendor".to_owned(), "hero-11".to_owned()];
@@ -3422,8 +3494,9 @@ async fn a_shops_wares_are_never_settled_for_nothing() {
 
 #[tokio::test]
 async fn terms_the_books_refuse_never_settle_and_leave_no_settled_fact() {
-    use super::inventory::{DealState, deal_miss, settle_deal, settle_refusal};
     use df_rules::coins::Denomination::{Cp, Gp};
+
+    use super::inventory::{DealState, deal_miss, settle_deal, settle_refusal};
     let host = host().await;
     // A seller with no till cannot make change for a gold piece.
     produce_stall(&host, coin_item("gold-piece", 1, "gp"), false).await;

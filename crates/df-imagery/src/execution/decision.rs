@@ -1,11 +1,13 @@
 //! Private observed decision payloads and immutable stage dependency basis.
 //! Bytes and source digests never appear in Debug; schema/validator pins are lineage, not approval.
 
+use std::fmt;
+
+use sha2::{Digest, Sha256};
+
 use super::{DispatchId, ExecutionSetupError, ExecutionStageId, ImageJobId, StageKind};
 use crate::ImageOwner;
 use crate::listed::listed_enum;
-use sha2::{Digest, Sha256};
-use std::fmt;
 
 /// Default host policy; operators may raise or lower it independently of the SQL storage ceiling.
 pub const DEFAULT_DECISION_PAYLOAD_BYTES: i64 = 262_144;

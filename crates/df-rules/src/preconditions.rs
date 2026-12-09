@@ -1,5 +1,4 @@
 //! Source-handler-declared structural dependencies over canonical model state.
-use crate::command_handler::{RulesCommandHandler, RulesCommandInput, is_same_epoch_observation};
 use df_model::checkpoint::{
     ActiveEffect, Basis, Checkpoint, CheckpointError, CheckpointPins, ContentReference, EntityId,
     GameInput, PendingInput, PendingResolution, RecordId, ReferenceInventory, ResolutionId,
@@ -8,11 +7,13 @@ use df_model::checkpoint::{
 use df_model::commands::{CommandError, CommandLimits, validate_client_command};
 use df_types::RevisionLabel;
 
+use crate::command_handler::{RulesCommandHandler, RulesCommandInput, is_same_epoch_observation};
+
 /// A trusted compiled handler's dependency, never a client assertion of mechanical legality.
 /// Keyed records compare presence as well as values. Whole-collection variants explicitly
 /// require absence/addition detection across that collection; they are not global revision locks.
 /// Source review must establish that the complete list covers this handler's prerequisites.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuleDependency {
     Entity(EntityId),
     Encounter(RecordId),
@@ -40,7 +41,7 @@ pub struct RulePreconditions<'a> {
 }
 
 /// Positive caller-selected work bounds, independent of tabletop timing or resource rules.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PreconditionLimits {
     pub maximum_dependencies: usize,
     pub maximum_comparisons: usize,
@@ -58,7 +59,7 @@ pub struct CurrentRuleContext<'a> {
 }
 
 /// Which declared dependency, bound or reference failed revalidation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreconditionError {
     CurrentCheckpoint(CheckpointError),
     PreparedCheckpoint(CheckpointError),
@@ -482,7 +483,7 @@ fn validate_bounds(
 }
 
 /// A refusal from the dependency guard, its source binding or the wrapped handler.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PreconditionedRejection<R> {
     Precondition(PreconditionError),
     HandlerSourceMismatch,

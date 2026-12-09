@@ -1,6 +1,7 @@
 use axum::http::{Method, StatusCode, header};
-use df_account_app::wire::ErrorCode;
 use serde_json::{Value, json};
+
+use df_account_app::wire::ErrorCode;
 
 use super::{
     fixtures::{Harness, Req},

@@ -1,13 +1,17 @@
+use tokio_postgres::{Row, Transaction};
+
 use df_model::checkpoint::{Basis, Checkpoint, DurableIntent, EffectKind, ExecutionMode, GameFact};
 use df_session::submission::{DecisionReceipt, OperationLookup, RepositoryError};
 use df_types::{RunId, SessionRevision};
-use tokio_postgres::{Row, Transaction};
 
 use crate::checkpoint_codec::{
     CodecLimits, STORAGE_CODEC_VERSION, decode_receipt, validate_storage_format,
 };
 use crate::native_scope::NativeScope;
-use crate::sql::*;
+use crate::sql::{
+    FINAL_REVISION_CAS, INSERT_CHECKPOINT, INSERT_FACT, INSERT_INTENT, INSERT_OPERATION,
+    LOAD_CURRENT, LOCK_SESSION, LOOKUP_OPERATION, NAMESPACE_RETIRED,
+};
 
 pub(crate) struct LockedSession {
     run: RunId,
@@ -498,13 +502,17 @@ pub(crate) fn decode_current_row(
         // The caller only learns "invalid candidate": say here which check of the stored
         // document refused, and how large it was against the limits, so a session that
         // will not load can be diagnosed from the server's log alone.
-        df_observe::record_audit_line("persistence.checkpoint_decode", format!(
-            "CHECKPOINT decode outcome=refused cause={error:?} document_bytes={} limit_bytes={} limit_items={} limit_text_bytes={}",
-            document.len(),
-            codec_limits.maximum_document_bytes,
-            codec_limits.maximum_collection_items,
-            codec_limits.maximum_text_bytes,
-        ));
+        df_observe::record_audit_line(
+            "persistence.checkpoint_decode",
+            format!(
+                "CHECKPOINT decode outcome=refused cause={error:?} document_bytes={} \
+                 limit_bytes={} limit_items={} limit_text_bytes={}",
+                document.len(),
+                codec_limits.maximum_document_bytes,
+                codec_limits.maximum_collection_items,
+                codec_limits.maximum_text_bytes,
+            ),
+        );
         // A pin mismatch means the document was written under other rules, content or
         // build than this server admits: print both sides of each pin that differs.
         if let Ok(stored) = crate::checkpoint_codec::decode_checkpoint_pins(&document, codec_limits)
@@ -513,8 +521,13 @@ pub(crate) fn decode_current_row(
                 stored.rules != pins.rules,
                 cfg!(debug_assertions),
                 std::env::var_os("DF_GAMEPLAY_DEMO_DATABASE").is_some(),
-            ).is_some() {
-                df_observe::record_audit_line("persistence.checkpoint_decode", "CHECKPOINT recovery cause=rules-pin-mismatch action=new-game".to_owned());
+            )
+            .is_some()
+            {
+                df_observe::record_audit_line(
+                    "persistence.checkpoint_decode",
+                    "CHECKPOINT recovery cause=rules-pin-mismatch action=new-game".to_owned(),
+                );
             }
             // One line per rules pin that differs, so the cause can be read at a glance
             // (a digest that differs means that part of the rules source changed between
@@ -522,8 +535,16 @@ pub(crate) fn decode_current_row(
             let (was, now) = (&stored.rules, &pins.rules);
             let fields: [(&str, String, String); 8] = [
                 ("mode", format!("{:?}", was.mode), format!("{:?}", now.mode)),
-                ("ruleset", format!("{:?}", was.ruleset), format!("{:?}", now.ruleset)),
-                ("catalog", format!("{:?}", was.catalog), format!("{:?}", now.catalog)),
+                (
+                    "ruleset",
+                    format!("{:?}", was.ruleset),
+                    format!("{:?}", now.ruleset),
+                ),
+                (
+                    "catalog",
+                    format!("{:?}", was.catalog),
+                    format!("{:?}", now.catalog),
+                ),
                 (
                     "catalog_digest",
                     format!("{:?}", was.catalog_digest),
@@ -539,7 +560,11 @@ pub(crate) fn decode_current_row(
                     format!("{:?}", was.source_manifest_digest),
                     format!("{:?}", now.source_manifest_digest),
                 ),
-                ("handler", format!("{:?}", was.handler), format!("{:?}", now.handler)),
+                (
+                    "handler",
+                    format!("{:?}", was.handler),
+                    format!("{:?}", now.handler),
+                ),
                 (
                     "handler_digest",
                     format!("{:?}", was.handler_digest),
@@ -548,22 +573,32 @@ pub(crate) fn decode_current_row(
             ];
             for (name, stored_value, admitted_value) in fields {
                 if stored_value != admitted_value {
-                    df_observe::record_audit_line("persistence.checkpoint_decode", format!(
-                        "CHECKPOINT pin_mismatch kind=rules field={name} stored={stored_value} admitted={admitted_value}"
-                    ));
+                    df_observe::record_audit_line(
+                        "persistence.checkpoint_decode",
+                        format!(
+                            "CHECKPOINT pin_mismatch kind=rules field={name} \
+                             stored={stored_value} admitted={admitted_value}"
+                        ),
+                    );
                 }
             }
             if stored.content != pins.content {
-                df_observe::record_audit_line("persistence.checkpoint_decode", format!(
-                    "CHECKPOINT pin_mismatch kind=content stored={:?} admitted={:?}",
-                    stored.content, pins.content
-                ));
+                df_observe::record_audit_line(
+                    "persistence.checkpoint_decode",
+                    format!(
+                        "CHECKPOINT pin_mismatch kind=content stored={:?} admitted={:?}",
+                        stored.content, pins.content
+                    ),
+                );
             }
             if stored.build != pins.build {
-                df_observe::record_audit_line("persistence.checkpoint_decode", format!(
-                    "CHECKPOINT pin_mismatch kind=build stored={:?} admitted={:?}",
-                    stored.build, pins.build
-                ));
+                df_observe::record_audit_line(
+                    "persistence.checkpoint_decode",
+                    format!(
+                        "CHECKPOINT pin_mismatch kind=build stored={:?} admitted={:?}",
+                        stored.build, pins.build
+                    ),
+                );
             }
         }
         RepositoryError::InvalidCandidate
@@ -577,7 +612,8 @@ fn development_rules_pin_recovery_message(
 ) -> Option<&'static str> {
     if rules_pins_differ && development_build && demo_database_configured {
         Some(
-            "this game was started by an older build of the rules; start a new game with DF_GAMEPLAY_DEMO_DATABASE=<new name> or run development/run-gameplay.sh --new-game",
+            "this game was started by an older build of the rules; start a new game with \
+             DF_GAMEPLAY_DEMO_DATABASE=<new name> or run development/run-gameplay.sh --new-game",
         )
     } else {
         None
@@ -588,7 +624,8 @@ fn development_rules_pin_recovery_message(
 mod recovery_message_tests {
     use super::development_rules_pin_recovery_message;
 
-    const MESSAGE: &str = "this game was started by an older build of the rules; start a new game with DF_GAMEPLAY_DEMO_DATABASE=<new name> or run development/run-gameplay.sh --new-game";
+    const MESSAGE: &str = "this game was started by an older build of the rules; start a new game \
+         with DF_GAMEPLAY_DEMO_DATABASE=<new name> or run development/run-gameplay.sh --new-game";
 
     #[test]
     fn development_rules_pin_mismatch_explains_fresh_game_recovery() {

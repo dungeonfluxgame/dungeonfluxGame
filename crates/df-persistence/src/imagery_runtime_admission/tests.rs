@@ -1,6 +1,4 @@
 //! Boundary regressions for exact route values and raw/effective usage semantics.
-use super::context::route_matches;
-use super::settlement::{SelectedUsage, selected};
 use df_commerce::draft_image::{PaidStageKind, StageRoute};
 use df_finance::draft_image::{StageUsageEvidence, Usability};
 use df_imagery::cost::{CostRoute, CostUnits, UsageEvidence, UsageRevision};
@@ -8,6 +6,9 @@ use df_imagery::execution::{DispatchId, ExecutionStageId};
 use df_imagery::runtime::{RuntimeError, RuntimeUsage};
 use df_imagery::{ImageJobId, ImageOwner};
 use df_types::AccountId;
+
+use super::context::route_matches;
+use super::settlement::{SelectedUsage, selected};
 
 fn route() -> StageRoute {
     StageRoute {

@@ -21,8 +21,10 @@
 
 use std::time::Instant;
 
-use df_types::saturating_millis;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader, Lines};
+
+use df_content::world_bible::is_valid_id;
+use df_types::saturating_millis;
 
 use super::cli::{
     Briefed, MoveError, arrive, brief_design, design_text, plate_inputs, present_personas,
@@ -46,7 +48,6 @@ use crate::persona::options::take_options;
 use crate::persona::request::{PersonaReply, PersonaSummary};
 use crate::persona::{Painting, make_walk_plate, show_walk_plate};
 use crate::world::WalkNoted;
-use df_content::world_bible::is_valid_id;
 
 /// How far one step toward a target `before` away can leave it: within reach still for the step
 /// that reaches it (its close-up), one band closer across the square, and as far or one band closer

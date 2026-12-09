@@ -1,3 +1,15 @@
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    fs,
+    io::{Read, Write},
+    path::Path,
+};
+
+use rusqlite::{Connection, OpenFlags, params};
+use sha2::{Digest, Sha256};
+
+use df_observe::{ProducerId, RecordId, Signal, TelemetryError, TelemetryLimits};
+
 use crate::{
     limits::{
         MAXIMUM_ROOT_RECORDS, MAXIMUM_SPOOL_FILES, MAXIMUM_SQLITE_GROWTH_RESERVE_BYTES,
@@ -5,15 +17,6 @@ use crate::{
     },
     ownership::{OwnedRoot, open_file, open_or_create_file, safe_path, sync_directory},
     wire::{Batch, Record, signal_code, signal_from_code},
-};
-use df_observe::{ProducerId, RecordId, Signal, TelemetryError, TelemetryLimits};
-use rusqlite::{Connection, OpenFlags, params};
-use sha2::{Digest, Sha256};
-use std::{
-    collections::{HashMap, HashSet, VecDeque},
-    fs,
-    io::{Read, Write},
-    path::Path,
 };
 /// Spool frame magic; the frame is magic, signal code, big-endian length, SHA-256, payload.
 const FRAME_MAGIC: &[u8; 8] = b"DFOTLP01";

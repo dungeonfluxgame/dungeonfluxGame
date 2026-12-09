@@ -9,8 +9,9 @@ mod runtime_support;
 
 use std::{collections::BTreeSet, fs, path::Path};
 
-use runtime_support::*;
 use tokio_postgres::Client;
+
+use runtime_support::*;
 
 /// Roles a runtime or service connects as, once the deployment gives them a login.
 const SERVICE_ROLES: [&str; 9] = [
@@ -82,8 +83,10 @@ async fn granted_relations(client: &Client) -> Vec<Granted> {
              WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') \
                AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast') \
                AND r.rolname = ANY ($1) \
-               AND (has_table_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') \
-                    OR has_any_column_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE, REFERENCES')) \
+               AND (has_table_privilege(r.oid, c.oid, \
+                        'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') \
+                    OR has_any_column_privilege(r.oid, c.oid, \
+                        'SELECT, INSERT, UPDATE, REFERENCES')) \
              ORDER BY 2, 3",
             &[&roles],
         )
@@ -106,7 +109,8 @@ fn problems(granted: &[Granted]) -> Vec<String> {
     let mut found = Vec::new();
     for grant in granted {
         if grant.role == "df_runtime_definer" {
-            // It owns the tables it works on, including the two that carry no row security by design.
+            // It owns the tables it works on, including the two that carry no row security by
+            // design.
             continue;
         }
         let strict = TENANT_DATA_ROLES.contains(&grant.role.as_str());
@@ -364,17 +368,20 @@ fn the_catalog_walk_flags_what_a_later_migration_could_get_wrong() {
                  CREATE TABLE df_runtime.later_other_role (id integer); \
                  ALTER TABLE df_runtime.later_other_role ENABLE ROW LEVEL SECURITY; \
                  ALTER TABLE df_runtime.later_other_role FORCE ROW LEVEL SECURITY; \
-                 CREATE POLICY only_egress ON df_runtime.later_other_role TO df_egress USING (id = 1); \
+                 CREATE POLICY only_egress ON df_runtime.later_other_role \
+                     TO df_egress USING (id = 1); \
                  GRANT SELECT ON df_runtime.later_other_role TO df_control; \
                  CREATE TABLE df_runtime.later_constant (id integer); \
                  ALTER TABLE df_runtime.later_constant ENABLE ROW LEVEL SECURITY; \
                  ALTER TABLE df_runtime.later_constant FORCE ROW LEVEL SECURITY; \
-                 CREATE POLICY everything ON df_runtime.later_constant TO df_campaign_runtime USING (true); \
+                 CREATE POLICY everything ON df_runtime.later_constant \
+                     TO df_campaign_runtime USING (true); \
                  GRANT SELECT ON df_runtime.later_constant TO df_campaign_runtime; \
                  CREATE TABLE df_runtime.later_import (id integer); \
                  ALTER TABLE df_runtime.later_import ENABLE ROW LEVEL SECURITY; \
                  ALTER TABLE df_runtime.later_import FORCE ROW LEVEL SECURITY; \
-                 CREATE POLICY everything ON df_runtime.later_import FOR INSERT TO df_importer WITH CHECK (true); \
+                 CREATE POLICY everything ON df_runtime.later_import FOR INSERT \
+                     TO df_importer WITH CHECK (true); \
                  GRANT INSERT ON df_runtime.later_import TO df_importer; \
                  CREATE TABLE df_runtime.later_expressions (id integer); \
                  ALTER TABLE df_runtime.later_expressions ENABLE ROW LEVEL SECURITY; \
@@ -399,7 +406,8 @@ fn the_catalog_walk_flags_what_a_later_migration_could_get_wrong() {
                  CREATE POLICY dispatcher_read ON df_runtime.later_dispatcher_insert FOR INSERT \
                      TO df_egress WITH CHECK (true); \
                  GRANT INSERT ON df_runtime.later_dispatcher_insert TO df_egress; \
-                 CREATE VIEW df_runtime.later_leak AS SELECT token_digest FROM df_runtime.placement_secrets; \
+                 CREATE VIEW df_runtime.later_leak AS \
+                     SELECT token_digest FROM df_runtime.placement_secrets; \
                  GRANT SELECT ON df_runtime.later_leak TO df_campaign_runtime; \
                  CREATE MATERIALIZED VIEW df_runtime.later_matview AS SELECT 1 AS one; \
                  GRANT SELECT ON df_runtime.later_matview TO df_egress; \
@@ -630,7 +638,8 @@ fn a_function_added_later_is_born_without_public_execution_and_adoption_gives_it
         let client = scratch.connect().await;
         client
             .batch_execute(
-                "CREATE FUNCTION df_runtime.added_later() RETURNS integer LANGUAGE sql AS 'SELECT 1'",
+                "CREATE FUNCTION df_runtime.added_later() RETURNS integer \
+                 LANGUAGE sql AS 'SELECT 1'",
             )
             .await
             .expect("a later migration's function");
@@ -754,7 +763,8 @@ fn every_hosted_migration_file_is_in_the_harness() {
     let unlisted: Vec<&String> = on_disk.difference(&known).collect();
     assert!(
         unlisted.is_empty(),
-        "add these migrations to runtime_support::MIGRATIONS so the catalog walk covers them: {unlisted:?}"
+        "add these migrations to runtime_support::MIGRATIONS so the catalog walk covers them: \
+         {unlisted:?}"
     );
     let missing: Vec<&String> = known.difference(&on_disk).collect();
     assert!(missing.is_empty(), "listed but absent: {missing:?}");
@@ -779,7 +789,8 @@ fn constant_expressions_are_recognised_by_parsing_and_row_scoped_ones_are_not() 
     for scoped in [
         "",
         "(id = 1)",
-        "((tenant_id, campaign_id) = ( SELECT l.tenant_id, l.campaign_id FROM df_runtime.leased_campaign() l(tenant_id, campaign_id)))",
+        "((tenant_id, campaign_id) = ( SELECT l.tenant_id, l.campaign_id FROM \
+         df_runtime.leased_campaign() l(tenant_id, campaign_id)))",
         "(outcome IS NULL)",
         "(true AND (id = 1))",
     ] {

@@ -61,7 +61,7 @@ use df_types::{IdentityError, OperationId, RevisionLabel, RevisionLabelError, Te
 macro_rules! candidate_identity {
     ($(#[$doc:meta])* $name:ident) => {
         $(#[$doc])*
-        #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub struct $name(OperationId);
 
         impl $name {
@@ -97,7 +97,7 @@ candidate_identity!(
 );
 
 /// The ruleset component a rejected label belongs to.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RulesetComponent {
     Mechanics,
     Catalog,
@@ -105,14 +105,14 @@ pub enum RulesetComponent {
 }
 
 /// Safe attribution without retaining rejected supplied text.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RulesetIdError {
     pub component: RulesetComponent,
     pub cause: RevisionLabelError,
 }
 
 /// Candidate exact three-part identity; the owning RulesPins retains digests and mode.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RulesetId {
     mechanics: RevisionLabel,
     catalog: RevisionLabel,
@@ -160,14 +160,14 @@ impl RulesetId {
 }
 
 /// Rejection of a supplied or advanced work generation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GenerationError {
     Zero,
     Exhausted,
 }
 
 /// Candidate work counter; equality alone is insufficient without its owner/run/job scope.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Generation(u64);
 
 impl Generation {

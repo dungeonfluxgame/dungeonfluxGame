@@ -2,13 +2,14 @@
 //!
 //! It owns the closed lists and the ability each skill uses (Skills table, page 9). It holds no
 //! scores and decides no proficiency; the caller supplies the numbers.
-use crate::listed::listed_enum;
 use serde::{Deserialize, Serialize};
+
+use crate::listed::listed_enum;
 
 listed_enum! {
     keyed
     /// An ability, in the order of a score array (Ability Descriptions table, page 5).
-    #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum Ability {
         Strength,
@@ -48,7 +49,7 @@ impl Ability {
 listed_enum! {
     keyed
     /// A skill of the Skills table (page 9). The key is snake_case (`animal_handling`).
-    #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum Skill {
         Acrobatics,

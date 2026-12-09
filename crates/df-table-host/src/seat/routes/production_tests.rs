@@ -4,11 +4,12 @@
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use df_table::canvas::Canvas;
-use df_table::kind::KindRegistry;
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+
+use df_table::canvas::Canvas;
+use df_table::kind::KindRegistry;
 
 use crate::event_log::EventLog;
 use crate::guard::Audience;

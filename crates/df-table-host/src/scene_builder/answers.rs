@@ -11,9 +11,10 @@
 
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 use df_table::private_data::Narration;
 use df_table::scene_plan::locate::{Instance, Region, RegionError};
-use serde::{Deserialize, Serialize};
 
 /// Why an answer was refused.
 #[derive(Debug)]

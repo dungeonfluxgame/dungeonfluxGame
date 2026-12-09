@@ -1,7 +1,6 @@
 //! Execution-boundary checks use the real immutable publication seal schema.
 //! Seal inserts below are administrator fixtures; semantic rejection and catalog cleanup are
 //! independently owned by the publication suite, and no finance ledger release is asserted.
-use super::*;
 use df_imagery::execution::{
     ExecutionScope, StageClaim, TerminalActor, TerminalAllocation, TerminalAuthority,
     TerminalCommand,
@@ -10,12 +9,21 @@ use df_persistence::imagery_execution::{
     advance_execution_gate_in, close_terminal_in, validate_terminal_tail_in,
 };
 
+use super::*;
+
 pub(super) async fn install_seal_schema(client: &Client) {
     client
         .batch_execute("SELECT pg_advisory_lock(hashtext('df_imagery_test_role_migrations'))")
         .await
         .expect("role lock");
-    client.batch_execute("CREATE TABLE IF NOT EXISTS media.schema_migration(version integer PRIMARY KEY); INSERT INTO media.schema_migration(version) SELECT generate_series(10,14) ON CONFLICT DO NOTHING").await.expect("actual media migration history");
+    client
+        .batch_execute(concat!(
+            "CREATE TABLE IF NOT EXISTS media.schema_migration(version integer PRIMARY KEY); ",
+            "INSERT INTO media.schema_migration(version) ",
+            "SELECT generate_series(10,14) ON CONFLICT DO NOTHING",
+        ))
+        .await
+        .expect("actual media migration history");
     client
         .batch_execute(include_str!(
             "../../migrations/0042_imagery_publication.sql"
@@ -86,29 +94,109 @@ pub(super) async fn fixture_seal(tx: &tokio_postgres::Transaction<'_>, command: 
         TerminalActor::ReleasedStage(_) => ("released_stage", None, None),
     };
     let revision = i64::try_from(command.expected_job_revision).expect("revision");
-    tx.execute("INSERT INTO imagery.image_no_delivery(job_id,owner_scope,actor_kind,actor_stage_id,actor_dispatch_id,actor_usage_revision,tail_kind,tail_stage_id,tail_dispatch_id,tail_usage_revision,allocation_kind,expected_job_revision,sealed_job_revision,reason,evidence_binding,decision_binding,candidates_binding,local_inspection_binding,sealed_at_ms) VALUES($1,$2,$3,$4,$5,$6,$3,$4,$5,$6,'no_allocation',$7::bigint,$7::bigint+1::bigint,'expired',$8,'[]','[]','[]',$9)",
-        &[&scope.job.as_bytes().as_slice(),&df_imagery::owner_scope_bytes(&scope.owner),&kind,&scope.stage.as_bytes().as_slice(),&dispatch,&usage,&revision,&vec![1u8],&command.now_ms]).await.expect("boundary fixture seal");
+    tx.execute(
+        concat!(
+            "INSERT INTO imagery.image_no_delivery(",
+            "job_id,owner_scope,actor_kind,actor_stage_id,actor_dispatch_id,",
+            "actor_usage_revision,tail_kind,tail_stage_id,tail_dispatch_id,tail_usage_revision,",
+            "allocation_kind,expected_job_revision,sealed_job_revision,reason,evidence_binding,",
+            "decision_binding,candidates_binding,local_inspection_binding,sealed_at_ms) ",
+            "VALUES($1,$2,$3,$4,$5,$6,$3,$4,$5,$6,'no_allocation',",
+            "$7::bigint,$7::bigint+1::bigint,'expired',$8,'[]','[]','[]',$9)",
+        ),
+        &[
+            &scope.job.as_bytes().as_slice(),
+            &df_imagery::owner_scope_bytes(&scope.owner),
+            &kind,
+            &scope.stage.as_bytes().as_slice(),
+            &dispatch,
+            &usage,
+            &revision,
+            &vec![1u8],
+            &command.now_ms,
+        ],
+    )
+    .await
+    .expect("boundary fixture seal");
 }
 
 #[test]
 fn terminal_completed_dispatch_uses_actual_original_deadline_and_rejects_stale_or_expired_claim() {
-    runtime().block_on(async{
-    let scratch=Scratch::open().await;let mut client=connect(&scratch.config()).await;setup_world(&mut client).await;
-    retain_sent_stage(&mut client,0,Some(CompletionOutcome::Failed{cause:FailureCause::InvalidOutput})).await;
-    let released = client.transaction().await.unwrap();
-    release_stage_in(&released, &ReleaseCommand::new(owner(),job_id(0x30),stage_id(0x40),ClaimToken::from_bytes(&id(0x70)).unwrap(),1,at(5)).unwrap()).await.expect("explicit terminal stage release");
-    released.commit().await.unwrap();
-    let rev=revision(&client,0x30).await;
-    let tx=client.transaction().await.expect("terminal tx");
-    let original:i64=tx.query_one("SELECT claim_lease_until_ms FROM imagery.image_dispatch_attempt WHERE dispatch_id=$1",&[&id(0x80).as_slice()]).await.expect("persisted deadline").get(0);
-    assert_eq!(original,at(1)+LEASE_MS);
-    let command=dispatch_terminal(0x30,0x40,0x80,0x70,rev,at(6));
-    let proof=validate_terminal_tail_in(&tx,&command).await.expect("released terminal original live lease");
-    assert_eq!(proof.tail.stage.state,StageState::Released);assert_eq!(proof.allocation,TerminalAllocation::NoAllocation);
-    assert_eq!(validate_terminal_tail_in(&tx,&TerminalCommand{now_ms:original,..command.clone()}).await,Err(ExecutionError::LostClaim));
-    assert_eq!(validate_terminal_tail_in(&tx,&TerminalCommand{expected_job_revision:rev-1,..command}).await,Err(ExecutionError::Stale{current_revision:rev}));
-    tx.rollback().await.expect("readonly proof");scratch.finish().await;
-});
+    runtime().block_on(async {
+        let scratch = Scratch::open().await;
+        let mut client = connect(&scratch.config()).await;
+        setup_world(&mut client).await;
+        retain_sent_stage(
+            &mut client,
+            0,
+            Some(CompletionOutcome::Failed {
+                cause: FailureCause::InvalidOutput,
+            }),
+        )
+        .await;
+        let released = client.transaction().await.unwrap();
+        release_stage_in(
+            &released,
+            &ReleaseCommand::new(
+                owner(),
+                job_id(0x30),
+                stage_id(0x40),
+                ClaimToken::from_bytes(&id(0x70)).unwrap(),
+                1,
+                at(5),
+            )
+            .unwrap(),
+        )
+        .await
+        .expect("explicit terminal stage release");
+        released.commit().await.unwrap();
+        let rev = revision(&client, 0x30).await;
+        let tx = client.transaction().await.expect("terminal tx");
+        let original: i64 = tx
+            .query_one(
+                concat!(
+                    "SELECT claim_lease_until_ms FROM imagery.image_dispatch_attempt ",
+                    "WHERE dispatch_id=$1",
+                ),
+                &[&id(0x80).as_slice()],
+            )
+            .await
+            .expect("persisted deadline")
+            .get(0);
+        assert_eq!(original, at(1) + LEASE_MS);
+        let command = dispatch_terminal(0x30, 0x40, 0x80, 0x70, rev, at(6));
+        let proof = validate_terminal_tail_in(&tx, &command)
+            .await
+            .expect("released terminal original live lease");
+        assert_eq!(proof.tail.stage.state, StageState::Released);
+        assert_eq!(proof.allocation, TerminalAllocation::NoAllocation);
+        assert_eq!(
+            validate_terminal_tail_in(
+                &tx,
+                &TerminalCommand {
+                    now_ms: original,
+                    ..command.clone()
+                },
+            )
+            .await,
+            Err(ExecutionError::LostClaim)
+        );
+        assert_eq!(
+            validate_terminal_tail_in(
+                &tx,
+                &TerminalCommand {
+                    expected_job_revision: rev - 1,
+                    ..command
+                },
+            )
+            .await,
+            Err(ExecutionError::Stale {
+                current_revision: rev
+            })
+        );
+        tx.rollback().await.expect("readonly proof");
+        scratch.finish().await;
+    });
 }
 
 #[test]
@@ -260,15 +348,61 @@ fn startup_gate_compare_and_set_preserves_monotonic_revision_across_restart_race
 
 #[test]
 fn stored_job_digests_backfill_from_actual_snapshots_and_cannot_be_caller_rewritten() {
-    runtime().block_on(async{
-    let scratch=Scratch::open().await;let mut client=connect(&scratch.config()).await;setup_world(&mut client).await;
-    client.batch_execute("ALTER TABLE imagery.image_job DROP COLUMN intent_digest, DROP COLUMN config_digest").await.expect("simulate existing pre-metadata schema");
-    accept_and_enqueue(&mut client,0x10,0x11,0x12,0x21,at(0)).await;
-    client.batch_execute(MIGRATION_0040).await.expect("metadata additive backfill");
-    let row=client.query_one("SELECT intent_digest=pg_catalog.sha256(intent_bytes),config_digest=pg_catalog.sha256(config_bytes) FROM imagery.image_job WHERE job_id=$1",&[&id(0x11).as_slice()]).await.expect("actual backfilled hashes");assert!(row.get::<_,bool>(0));assert!(row.get::<_,bool>(1));
-    assert_eq!(client.query_one("SELECT count(*) FROM pg_attribute WHERE attrelid='imagery.image_job'::regclass AND attname IN ('intent_digest','config_digest') AND attgenerated='s'",&[]).await.expect("generated columns").get::<_,i64>(0),2);
-    let error=client.execute("UPDATE imagery.image_job SET intent_digest=$1 WHERE job_id=$2",&[&vec![0u8;32],&id(0x11).as_slice()]).await.expect_err("caller digest write forbidden");assert_eq!(error.code().map(|c|c.code()),Some("428C9"));scratch.finish().await;
-});
+    runtime().block_on(async {
+        let scratch = Scratch::open().await;
+        let mut client = connect(&scratch.config()).await;
+        setup_world(&mut client).await;
+        client
+            .batch_execute(concat!(
+                "ALTER TABLE imagery.image_job ",
+                "DROP COLUMN intent_digest, DROP COLUMN config_digest",
+            ))
+            .await
+            .expect("simulate existing pre-metadata schema");
+        accept_and_enqueue(&mut client, 0x10, 0x11, 0x12, 0x21, at(0)).await;
+        client
+            .batch_execute(MIGRATION_0040)
+            .await
+            .expect("metadata additive backfill");
+        let row = client
+            .query_one(
+                concat!(
+                    "SELECT intent_digest=pg_catalog.sha256(intent_bytes),",
+                    "config_digest=pg_catalog.sha256(config_bytes) ",
+                    "FROM imagery.image_job WHERE job_id=$1",
+                ),
+                &[&id(0x11).as_slice()],
+            )
+            .await
+            .expect("actual backfilled hashes");
+        assert!(row.get::<_, bool>(0));
+        assert!(row.get::<_, bool>(1));
+        assert_eq!(
+            client
+                .query_one(
+                    concat!(
+                        "SELECT count(*) FROM pg_attribute ",
+                        "WHERE attrelid='imagery.image_job'::regclass ",
+                        "AND attname IN ('intent_digest','config_digest') ",
+                        "AND attgenerated='s'",
+                    ),
+                    &[],
+                )
+                .await
+                .expect("generated columns")
+                .get::<_, i64>(0),
+            2
+        );
+        let error = client
+            .execute(
+                "UPDATE imagery.image_job SET intent_digest=$1 WHERE job_id=$2",
+                &[&vec![0u8; 32], &id(0x11).as_slice()],
+            )
+            .await
+            .expect_err("caller digest write forbidden");
+        assert_eq!(error.code().map(|c| c.code()), Some("428C9"));
+        scratch.finish().await;
+    });
 }
 
 #[test]
@@ -311,18 +445,49 @@ fn terminal_never_acquired_planned_sentinel_is_not_cleanup_authority() {
 
 #[test]
 fn candidate_metadata_snapshot_reader_does_not_acquire_dispatch_lock_under_owned_job_lock() {
-    runtime().block_on(async{
-    let scratch=Scratch::open().await;let mut client=connect(&scratch.config()).await;setup_world(&mut client).await;let receipt=retain_candidate(&mut client,&scratch.config()).await;
-    let mut second=connect(&scratch.config()).await;let a=client.transaction().await.unwrap();a.batch_execute("SET LOCAL statement_timeout='500ms'").await.unwrap();read_stage_in(&a,&owner(),&job_id(0x11),&stage_id(0x21)).await.unwrap();
-    let b=second.transaction().await.unwrap();b.query_one("SELECT dispatch_id FROM imagery.image_dispatch_attempt WHERE dispatch_id=$1 FOR UPDATE",&[&id(0x81).as_slice()]).await.unwrap();
-    assert_eq!(df_persistence::imagery_execution::read_candidate_reference_in(&a,&owner(),&job_id(0x11),&stage_id(0x21),&dispatch_id(0x81)).await.expect("metadata read does not wait for dispatch lock"),Some(receipt));
-    b.rollback().await.unwrap();a.rollback().await.unwrap();scratch.finish().await;
-});
+    runtime().block_on(async {
+        let scratch = Scratch::open().await;
+        let mut client = connect(&scratch.config()).await;
+        setup_world(&mut client).await;
+        let receipt = retain_candidate(&mut client, &scratch.config()).await;
+        let mut second = connect(&scratch.config()).await;
+        let a = client.transaction().await.unwrap();
+        a.batch_execute("SET LOCAL statement_timeout='500ms'")
+            .await
+            .unwrap();
+        read_stage_in(&a, &owner(), &job_id(0x11), &stage_id(0x21))
+            .await
+            .unwrap();
+        let b = second.transaction().await.unwrap();
+        b.query_one(
+            concat!(
+                "SELECT dispatch_id FROM imagery.image_dispatch_attempt ",
+                "WHERE dispatch_id=$1 FOR UPDATE",
+            ),
+            &[&id(0x81).as_slice()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            df_persistence::imagery_execution::read_candidate_reference_in(
+                &a,
+                &owner(),
+                &job_id(0x11),
+                &stage_id(0x21),
+                &dispatch_id(0x81),
+            )
+            .await
+            .expect("metadata read does not wait for dispatch lock"),
+            Some(receipt)
+        );
+        b.rollback().await.unwrap();
+        a.rollback().await.unwrap();
+        scratch.finish().await;
+    });
 }
 
 #[test]
-fn sealed_unknown_retains_liability_then_accepts_late_same_dispatch_decision_and_financial_projection()
- {
+fn sealed_unknown_retains_liability_then_accepts_late_dispatch_decision_and_financial_projection() {
     runtime().block_on(async {
         use df_imagery::execution::{FinishRecoveryCommand, RecoveryDisposition};
         use df_persistence::imagery_execution::{

@@ -16,9 +16,10 @@
 
 use std::sync::{Arc, PoisonError, RwLock};
 
+use zeroize::Zeroizing;
+
 use df_campaign::table_link::SecretText;
 use df_campaign::table_link::descriptor::{ProviderCapability, ProviderGrant};
-use zeroize::Zeroizing;
 
 /// Every capability a descriptor can key, in the order of `ProviderCapability`.
 const CAPABILITIES: [ProviderCapability; 5] = [

@@ -54,72 +54,99 @@ async fn audit_lines(running: &Running) -> Vec<String> {
 /// time to every kind of field, the remote over the cards, and the cards and rows coming and going.
 /// It lives here so the verbs keep their end-to-end coverage. The banner pictures are left out,
 /// which a host started for a test has no library for.
-const SETTINGS_SEQUENCE: &str = r#"
-scene home configure panel title="Configure Session" currency="$" layout=tiles
-scene home configure preset label="Presets:" value="Balanced Adventure" options="Balanced Adventure,Rules Purist,Story First,Combat Heavy,Quick Play"
-scene home configure card-add world kind=select label="World / Setting" icon=globe
-scene home configure row-add world setting kind=select label="World / Setting" value="Arcane Sci-Fi" options="Medieval Fantasy,Arcane Sci-Fi,Steampunk,Post-Apocalyptic,Techno-Fantasy,Custom"
-scene home configure card-add tone kind=select label="Session Tone" icon=masks accent=violet
-scene home configure row-add tone tone kind=select label="Session Tone" value=Heroic options="Heroic,Dark,Mysterious,Whimsical,Serious,Chaotic"
-scene home configure card-add party kind=select label=Party icon=party accent=violet
-scene home configure row-add party players kind=select label=Party value="4 Players (Local)" options="1 Player (Local),2 Players (Local),3 Players (Local),4 Players (Local),5 Players (Local),6 Players (Local)"
-scene home configure row-add party session_length kind=select label="Session Length" value="~3-4 Hours" options="~1-2 Hours,~2-3 Hours,~3-4 Hours,~4+ Hours"
-scene home configure card-add rules kind=sliders label="Rules & Gameplay" icon=swords
-scene home configure row-add rules rules_fidelity kind=slider label="Rules Fidelity" level=80
-scene home configure row-add rules combat_intensity kind=slider label="Combat Intensity" level=60
-scene home configure row-add rules narrative_freedom kind=slider label="Narrative Freedom" level=70
-scene home configure row-add rules exploration_depth kind=slider label="Exploration Depth" level=75
-scene home configure row-add rules puzzle_complexity kind=slider label="Puzzle Complexity" level=50
-scene home configure row-add rules difficulty kind=slider label=Difficulty level=65 unit=steps steps="Relaxed,Moderate,Challenging,Punishing"
-scene home configure card-add narration kind=mixed label="AI & Narration" icon=core
-scene home configure row-add narration narrator_voice kind=select label="Narrator Voice" value="Aria (Epic)" options="Aria (Epic),Vaelin (Epic),Brakka (Gruff)"
-scene home configure row-add narration imagination kind=slider label="Imagination Level" level=80
-scene home configure row-add narration response_speed kind=select label="Response Speed" value=Balanced options="Fast,Balanced,Thoughtful"
-scene home configure row-add narration narration_style kind=select label="Narration Style" value=Cinematic options="Cinematic,Storybook,Terse"
-scene home configure row-add narration memory_depth kind=slider label="Memory Depth" level=70 unit=steps steps="Short,Standard,Long,Extended"
-scene home configure card-add budget kind=budget label="Session Budget" icon=coins accent=green
-scene home configure row-add budget balance kind=stat label=Balance money=28.40 highlight=true
-scene home configure row-add budget spend_rate kind=stat label="Spend Rate" per-hour=3.90 info=true
-scene home configure row-add budget estimate kind=stat label="Estimated (2-3 hrs)" range=7.80-11.70
-scene home configure row world setting value=Steampunk
-scene home configure row world setting value="Arcane Sci-Fi"
-scene home configure row tone tone value=Dark
-scene home configure row tone tone value=Heroic
-scene home configure row rules rules_fidelity level=30
-scene home configure row rules rules_fidelity level=100
-scene home configure row rules rules_fidelity level=80
-scene home configure row narration narrator_voice value="Vaelin (Epic)"
-scene home configure row narration narrator_voice value="Aria (Epic)"
-scene home configure row budget balance money=21.50
-scene home configure row budget balance money=28.40
-scene home configure preset value="Story First"
-scene home configure preset value="Balanced Adventure"
-scene home configure card world label="World"
-scene home configure card world label="World / Setting" accent=green
-scene home configure card world accent=cyan
-scene home configure card party icon=dice
-scene home configure card party icon=party
-scene home configure row budget balance no-value=true
-scene home configure row budget balance money=28.40
-scene home focus configure:preset
-scene home focus configure:2
-scene home focus configure:4
-scene home focus configure:6
-scene home focus none
-scene home configure card-move budget 1
-scene home configure card-move budget 6
-scene home configure row-remove rules rules_fidelity
-scene home configure row-add rules rules_fidelity kind=slider label="Rules Fidelity" level=80 at=1
-scene home configure row-move rules narrative_freedom 1
-scene home configure row-move rules narrative_freedom 3
-scene home configure card-add extras kind=sliders label=Extras icon=sparkles
-scene home configure row-add extras luck kind=slider label=Luck level=40
-scene home configure card-remove extras
-scene home configure panel title="Tonight's Table"
-scene home configure panel title="Configure Session"
-scene home configure preset-remove
-scene home configure preset value="Balanced Adventure" label="Presets:"
-"#;
+const SETTINGS_SEQUENCE: &str = concat!(
+    "scene home configure panel title=\"Configure Session\" currency=\"$\" layout=tiles\n",
+    "scene home configure preset label=\"Presets:\" value=\"Balanced Adventure\" ",
+    "options=\"Balanced Adventure,Rules Purist,Story First,Combat Heavy,Quick Play\"\n",
+    "scene home configure card-add world kind=select label=\"World / Setting\" icon=globe\n",
+    "scene home configure row-add world setting kind=select label=\"World / Setting\" ",
+    "value=\"Arcane Sci-Fi\" ",
+    "options=\"Medieval Fantasy,Arcane Sci-Fi,Steampunk,Post-Apocalyptic,Techno-Fantasy,Custom\"\n",
+    "scene home configure card-add tone kind=select label=\"Session Tone\" ",
+    "icon=masks accent=violet\n",
+    "scene home configure row-add tone tone kind=select label=\"Session Tone\" ",
+    "value=Heroic options=\"Heroic,Dark,Mysterious,Whimsical,Serious,Chaotic\"\n",
+    "scene home configure card-add party kind=select label=Party icon=party accent=violet\n",
+    "scene home configure row-add party players kind=select label=Party ",
+    "value=\"4 Players (Local)\" ",
+    "options=\"1 Player (Local),2 Players (Local),3 Players (Local),",
+    "4 Players (Local),5 Players (Local),6 Players (Local)\"\n",
+    "scene home configure row-add party session_length kind=select ",
+    "label=\"Session Length\" value=\"~3-4 Hours\" ",
+    "options=\"~1-2 Hours,~2-3 Hours,~3-4 Hours,~4+ Hours\"\n",
+    "scene home configure card-add rules kind=sliders label=\"Rules & Gameplay\" icon=swords\n",
+    "scene home configure row-add rules rules_fidelity kind=slider ",
+    "label=\"Rules Fidelity\" level=80\n",
+    "scene home configure row-add rules combat_intensity kind=slider ",
+    "label=\"Combat Intensity\" level=60\n",
+    "scene home configure row-add rules narrative_freedom kind=slider ",
+    "label=\"Narrative Freedom\" level=70\n",
+    "scene home configure row-add rules exploration_depth kind=slider ",
+    "label=\"Exploration Depth\" level=75\n",
+    "scene home configure row-add rules puzzle_complexity kind=slider ",
+    "label=\"Puzzle Complexity\" level=50\n",
+    "scene home configure row-add rules difficulty kind=slider label=Difficulty ",
+    "level=65 unit=steps steps=\"Relaxed,Moderate,Challenging,Punishing\"\n",
+    "scene home configure card-add narration kind=mixed label=\"AI & Narration\" icon=core\n",
+    "scene home configure row-add narration narrator_voice kind=select ",
+    "label=\"Narrator Voice\" value=\"Aria (Epic)\" ",
+    "options=\"Aria (Epic),Vaelin (Epic),Brakka (Gruff)\"\n",
+    "scene home configure row-add narration imagination kind=slider ",
+    "label=\"Imagination Level\" level=80\n",
+    "scene home configure row-add narration response_speed kind=select ",
+    "label=\"Response Speed\" value=Balanced options=\"Fast,Balanced,Thoughtful\"\n",
+    "scene home configure row-add narration narration_style kind=select ",
+    "label=\"Narration Style\" value=Cinematic options=\"Cinematic,Storybook,Terse\"\n",
+    "scene home configure row-add narration memory_depth kind=slider ",
+    "label=\"Memory Depth\" level=70 unit=steps steps=\"Short,Standard,Long,Extended\"\n",
+    "scene home configure card-add budget kind=budget label=\"Session Budget\" ",
+    "icon=coins accent=green\n",
+    "scene home configure row-add budget balance kind=stat label=Balance ",
+    "money=28.40 highlight=true\n",
+    "scene home configure row-add budget spend_rate kind=stat label=\"Spend Rate\" ",
+    "per-hour=3.90 info=true\n",
+    "scene home configure row-add budget estimate kind=stat ",
+    "label=\"Estimated (2-3 hrs)\" range=7.80-11.70\n",
+    "scene home configure row world setting value=Steampunk\n",
+    "scene home configure row world setting value=\"Arcane Sci-Fi\"\n",
+    "scene home configure row tone tone value=Dark\n",
+    "scene home configure row tone tone value=Heroic\n",
+    "scene home configure row rules rules_fidelity level=30\n",
+    "scene home configure row rules rules_fidelity level=100\n",
+    "scene home configure row rules rules_fidelity level=80\n",
+    "scene home configure row narration narrator_voice value=\"Vaelin (Epic)\"\n",
+    "scene home configure row narration narrator_voice value=\"Aria (Epic)\"\n",
+    "scene home configure row budget balance money=21.50\n",
+    "scene home configure row budget balance money=28.40\n",
+    "scene home configure preset value=\"Story First\"\n",
+    "scene home configure preset value=\"Balanced Adventure\"\n",
+    "scene home configure card world label=\"World\"\n",
+    "scene home configure card world label=\"World / Setting\" accent=green\n",
+    "scene home configure card world accent=cyan\n",
+    "scene home configure card party icon=dice\n",
+    "scene home configure card party icon=party\n",
+    "scene home configure row budget balance no-value=true\n",
+    "scene home configure row budget balance money=28.40\n",
+    "scene home focus configure:preset\n",
+    "scene home focus configure:2\n",
+    "scene home focus configure:4\n",
+    "scene home focus configure:6\n",
+    "scene home focus none\n",
+    "scene home configure card-move budget 1\n",
+    "scene home configure card-move budget 6\n",
+    "scene home configure row-remove rules rules_fidelity\n",
+    "scene home configure row-add rules rules_fidelity kind=slider ",
+    "label=\"Rules Fidelity\" level=80 at=1\n",
+    "scene home configure row-move rules narrative_freedom 1\n",
+    "scene home configure row-move rules narrative_freedom 3\n",
+    "scene home configure card-add extras kind=sliders label=Extras icon=sparkles\n",
+    "scene home configure row-add extras luck kind=slider label=Luck level=40\n",
+    "scene home configure card-remove extras\n",
+    "scene home configure panel title=\"Tonight's Table\"\n",
+    "scene home configure panel title=\"Configure Session\"\n",
+    "scene home configure preset-remove\n",
+    "scene home configure preset value=\"Balanced Adventure\" label=\"Presets:\"\n",
+);
 
 /// The lines of the settings sequence, one verb each.
 fn settings_lines() -> Vec<String> {
@@ -150,7 +177,8 @@ async fn panel_changes_are_applied_numbered_drawn_and_audited_without_their_text
     .expect("adds a card");
     run(
         &running,
-        "scene home configure row-add rules fidelity kind=slider label=\"Secret Fidelity\" level=80",
+        "scene home configure row-add rules fidelity \
+         kind=slider label=\"Secret Fidelity\" level=80",
     )
     .await
     .expect("adds a row");
@@ -204,7 +232,8 @@ async fn a_refused_panel_change_says_why_and_changes_nothing() {
     .expect("makes the panel with a card");
     run(
         &running,
-        "scene home configure row-add world setting kind=select label=World value=Arcane options=Arcane,Steampunk",
+        "scene home configure row-add world setting \
+         kind=select label=World value=Arcane options=Arcane,Steampunk",
     )
     .await
     .expect("adds a row");

@@ -2,7 +2,7 @@
 //! caller and what authority the store checks for it. The router is built from it and the tests
 //! walk it.
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verb {
     Get,
     Post,
@@ -10,7 +10,7 @@ pub enum Verb {
 }
 
 /// What a route needs from the caller.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthClass {
     /// No identity. A display ticket and a session are both ignored.
     Public,
@@ -23,7 +23,7 @@ pub enum AuthClass {
 }
 
 /// The authority the route checks inside the store transaction.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Gate {
     /// The role matrix: the capability for this route.
     Capability(crate::roles::Capability),
@@ -41,7 +41,7 @@ pub enum Gate {
     NotMemberAction,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RouteId {
     CreateCampaign,
     Dashboard,
@@ -80,7 +80,7 @@ pub enum RouteId {
     CancelTransfer,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct RouteSpec {
     pub id: RouteId,
     pub verb: Verb,

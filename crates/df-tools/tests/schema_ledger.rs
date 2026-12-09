@@ -75,7 +75,16 @@ fn message_records(
             .and_then(|index| value.oneof_decl.get(index))
             .and_then(|oneof| oneof.name.as_deref())
             .unwrap_or("-");
-        records.insert(format!("field {name} {number} {field_name} type={} label={} presence={} target={} oneof={oneof}", field.r#type.unwrap_or_default(),field.label.unwrap_or_default(),field.proto3_optional.unwrap_or_default(),field.type_name.as_deref().unwrap_or("-")));
+        records.insert(format!(
+            concat!(
+                "field {name} {number} {field_name} ",
+                "type={} label={} presence={} target={} oneof={oneof}",
+            ),
+            field.r#type.unwrap_or_default(),
+            field.label.unwrap_or_default(),
+            field.proto3_optional.unwrap_or_default(),
+            field.type_name.as_deref().unwrap_or("-"),
+        ));
     }
     for oneof in &value.oneof_decl {
         records.insert(format!(
@@ -253,8 +262,8 @@ fn retired_number_and_name_remain_reserved_and_cannot_be_reallocated() {
 }
 
 /// Maintenance, not a check. `cargo test -p df-tools --test schema_ledger -- --ignored --nocapture
-/// print_ledger_drift` lists what the descriptor has that the ledger lacks (`+`) and what the ledger
-/// has that the descriptor no longer does (`-`, a removal that needs a `reserved` entry).
+/// print_ledger_drift` lists what the descriptor has that the ledger lacks (`+`) and what is no
+/// longer in the descriptor (`-`, a removal that needs a `reserved` entry).
 #[test]
 #[ignore = "prints the drift between the descriptor and the ledger"]
 fn print_ledger_drift() {

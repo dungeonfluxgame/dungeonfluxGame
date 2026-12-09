@@ -5,11 +5,6 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-use crate::config::{GlobalMode, ImageConfig, SchedulerBounds};
-use crate::intent_codec::{DecodedIntent, decode_config, decode_intent, encode_config};
-use crate::journal::{ImageJobId, JournalError, OperationView, VersionedSnapshot};
-use crate::publication::{FrozenOutput, ImageResults, PublicationError, PublishedImage};
-use crate::request::{ExecutionMode, Freshness, ImageRequest};
 use df_assets::AssetVariant;
 
 use super::{
@@ -18,6 +13,11 @@ use super::{
     ServiceAction, ServiceClock, ServiceIds, checked_deadline, project_demand,
     snapshot_version_matches, stored_authorization, validate_linkage,
 };
+use crate::config::{GlobalMode, ImageConfig, SchedulerBounds};
+use crate::intent_codec::{DecodedIntent, decode_config, decode_intent, encode_config};
+use crate::journal::{ImageJobId, JournalError, OperationView, VersionedSnapshot};
+use crate::publication::{FrozenOutput, ImageResults, PublicationError, PublishedImage};
+use crate::request::{ExecutionMode, Freshness, ImageRequest};
 
 /// Maximum full job snapshots returned by one compatible lookup page.
 pub const MAXIMUM_COMPATIBLE_CANDIDATES: usize = 64;
@@ -26,7 +26,7 @@ pub const MAXIMUM_COMPATIBLE_CANDIDATES: usize = 64;
 pub const COMPATIBLE_KEY_VERSION: u16 = 2;
 
 /// An index hint plus its actual canonical encoding versions; never publication authority.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CompatibleKey {
     pub digest: [u8; 32],
     pub schema_version: u16,
@@ -47,7 +47,7 @@ const CANONICAL_SCHEDULER: SchedulerBounds = SchedulerBounds {
 };
 
 /// Stable descending keyset position; pagination never changes retained job facts.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CompatibleCursor {
     pub created_at_ms: i64,
     pub job: ImageJobId,

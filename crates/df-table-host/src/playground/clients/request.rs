@@ -4,8 +4,9 @@
 use std::fmt;
 
 use axum::http::StatusCode;
-use df_playground::timeline::ClientTimeline;
 use serde::{Deserialize, Serialize};
+
+use df_playground::timeline::ClientTimeline;
 
 use crate::dev_http::{BodyError, DevReply, QueryError, RouteError};
 

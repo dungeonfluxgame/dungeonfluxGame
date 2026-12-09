@@ -1,12 +1,14 @@
 //! Durable OAuth attempts and Google subject links. Each mutation is one bounded transaction.
 
-use crate::{AccountRecord, EmailAddress, OAuthSecret, StoreResult, TokenDigest};
-use df_types::{AccountId, WebSessionId};
 use std::{future::Future, pin::Pin};
+
+use df_types::{AccountId, WebSessionId};
+
+use crate::{AccountRecord, EmailAddress, OAuthSecret, StoreResult, TokenDigest};
 
 pub type GoogleStoreCall<'a, T> = Pin<Box<dyn Future<Output = StoreResult<T>> + Send + 'a>>;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OAuthIntent {
     SignUp,
     SignIn,
@@ -64,7 +66,7 @@ pub struct GoogleResolution {
     pub now_ms: u64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OAuthRefusal {
     Disabled,
     ConsentRequired,
@@ -138,6 +140,7 @@ pub trait GoogleStore: Send + Sync + 'static {
         generation: u64,
     ) -> GoogleStoreCall<'_, Result<(), OAuthRefusal>>;
     fn create_google_session(&self, session: GoogleSession) -> GoogleStoreCall<'_, bool>;
-    /// Outer `None`: password session. Inner `None`: ordinary Google session; `Some` is our proof expiry.
+    /// Outer `None`: password session. Inner `None`: ordinary Google session; `Some` is our
+    /// proof expiry.
     fn session_proof(&self, session: WebSessionId) -> GoogleStoreCall<'_, Option<Option<u64>>>;
 }

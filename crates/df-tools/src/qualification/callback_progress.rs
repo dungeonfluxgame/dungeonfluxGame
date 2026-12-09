@@ -5,7 +5,7 @@ pub(crate) const MAX_FRAME_SAMPLES: usize = 128;
 const TIMELINE_INTERVAL_MS: f64 = 250.0;
 const ALL_CLASSES: u8 = 0b1111;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct FramePoint {
     pub time_ms: f64,
     pub callback_bytes: usize,
@@ -19,7 +19,7 @@ struct TimelinePoint {
     preceding_gap_ms: Option<f64>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ObservationError {
     InvalidTimestamp,
     InvalidClasses,
@@ -31,12 +31,17 @@ pub(crate) enum ObservationError {
 impl fmt::Display for ObservationError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
-            Self::InvalidTimestamp => "animation timestamps are not finite, nonnegative and increasing",
+            Self::InvalidTimestamp => {
+                "animation timestamps are not finite, nonnegative and increasing"
+            }
             Self::InvalidClasses => "completed workload mask contains an unknown class",
             Self::CounterRegression => "connection callback or decode counters regressed",
             Self::CompletionRegression => "a completed workload class became active again",
             Self::SampleLimit => "animation observation reached its retained sample limit",
-            Self::NoOverlap => "no interval observed callback and decode progress between frames during active pressure",
+            Self::NoOverlap => {
+                "no interval observed callback and decode progress between frames during active \
+                 pressure"
+            }
         })
     }
 }
@@ -155,7 +160,18 @@ impl CallbackProgress {
 
     pub(crate) fn report(&self) -> String {
         let mut report = format!(
-            "Callback/render overlap observation: {:?}; delivered={} retained={} limit={} timeline_unretained={} truncated={} overlap_intervals={}\nTimeline cadence={}ms plus first/completion; every delivered frame validates timestamp/counters/classes. Exact adjacent witness is retained separately. Timeline spacing is not animation latency; sampled gap percentiles describe only retained preceding gaps.\nMaximum adjacent rAF gap across validated frames: {:?}ms\nSampled preceding adjacent rAF gaps ms: {:?}\nScope: witnessed frame/callback/decode overlap only; no production latency budget or browser engine memory claim. Native verdict tests do not prove browser behavior.\nTimeline (rAF ms, callback bytes total, callback items total, decode yields, completed class mask, actual preceding gap ms):\n",
+            "Callback/render overlap observation: {:?}; delivered={} retained={} limit={} \
+             timeline_unretained={} truncated={} overlap_intervals={}\n\
+             Timeline cadence={}ms plus first/completion; every delivered frame validates \
+             timestamp/counters/classes. Exact adjacent witness is retained separately. Timeline \
+             spacing is not animation latency; sampled gap percentiles describe only retained \
+             preceding gaps.\n\
+             Maximum adjacent rAF gap across validated frames: {:?}ms\n\
+             Sampled preceding adjacent rAF gaps ms: {:?}\n\
+             Scope: witnessed frame/callback/decode overlap only; no production latency budget or \
+             browser engine memory claim. Native verdict tests do not prove browser behavior.\n\
+             Timeline (rAF ms, callback bytes total, callback items total, decode yields, \
+             completed class mask, actual preceding gap ms):\n",
             self.qualify(),
             self.seen,
             self.points.len(),

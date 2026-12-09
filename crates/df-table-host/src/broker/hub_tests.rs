@@ -4,10 +4,6 @@ use df_table::event::FailureCause;
 use df_table::ports::{Broker, Clock, PortName, Readiness};
 use df_table::testkit::{ManualClock, correlation};
 
-use crate::engine::SinkBrokerAudit;
-use crate::event_log::EventLog;
-use crate::observe::{AttributeValue, HistoryFilter, HostEventSink, ObservedRecord};
-
 use super::events::HubName;
 use super::fixtures::{RecordingAudit, name, test_table};
 use super::hub::BrokerHub;
@@ -16,6 +12,9 @@ use super::purpose::{QueueClass, ResourceKind};
 use super::queues::QueueBounds;
 use super::request::{Epoch, ProviderCause, RequestStatus, ResourceResult, WorkerId};
 use super::scheduler::BrokerLimits;
+use crate::engine::SinkBrokerAudit;
+use crate::event_log::EventLog;
+use crate::observe::{AttributeValue, HistoryFilter, HostEventSink, ObservedRecord};
 
 struct Rig {
     hub: Arc<BrokerHub>,

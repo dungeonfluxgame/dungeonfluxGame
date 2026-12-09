@@ -16,6 +16,7 @@ use df_finance::admit::AdmissionOutcome;
 use df_finance::held::QuoteCommand;
 use df_finance::ports::{FenceVerdict, MediaVerdict};
 use df_finance::service::FinanceError;
+
 use support::world::{CURRENCY, World, credit_command, operation, payer, purchase};
 
 const TRIAL: u64 = 10_000_000;
@@ -218,7 +219,13 @@ fn a_refund_the_processor_paid_takes_only_available_credit_and_leaves_a_funded_t
         let cost: i64 = world
             .admin
             .query_one(
-                "SELECT coalesce(sum(abs(l.amount_micro_dollars)), 0)::bigint FROM finance.journal_line l                  JOIN finance.account_key k ON k.key_id = l.key_id                  JOIN finance.journal_entry e ON e.entry_id = l.entry_id                  WHERE e.kind = 'external_refund' AND k.code = 4190",
+                concat!(
+                    "SELECT coalesce(sum(abs(l.amount_micro_dollars)), 0)::bigint ",
+                    "FROM finance.journal_line l ",
+                    "JOIN finance.account_key k ON k.key_id = l.key_id ",
+                    "JOIN finance.journal_entry e ON e.entry_id = l.entry_id ",
+                    "WHERE e.kind = 'external_refund' AND k.code = 4190",
+                ),
                 &[],
             )
             .await
@@ -437,7 +444,8 @@ async fn lot_totals(world: &World) -> (i64, i64) {
     let row = world
         .admin
         .query_one(
-            "SELECT charged_back_micro_dollars, extinguished_micro_dollars FROM finance.funding_lot WHERE payment_ref = 'pay_1'",
+            "SELECT charged_back_micro_dollars, extinguished_micro_dollars \
+             FROM finance.funding_lot WHERE payment_ref = 'pay_1'",
             &[],
         )
         .await
@@ -475,7 +483,8 @@ fn a_corrected_dispute_outcome_gives_back_what_the_loss_took_and_books_a_revised
             15_000_000
         );
         assert_eq!(lot_totals(&world).await, (5_000_000, 5_000_000));
-        // The loss is revised down to $3: $2 is given back, and the same facts again change nothing.
+        // The loss is revised down to $3: $2 is given back, and the same facts again
+        // change nothing.
         let revised = dispute(3_000_000, DisputeStage::Lost);
         service
             .settle_payment(None, &corrected_facts(&revised))
@@ -738,15 +747,19 @@ fn a_refused_admission_holds_nothing_and_writes_nothing() {
             .declared_categories
             .push("image_input".into());
         unpriced.maximum_units.push(("image_input".into(), 4));
-        assert!(
-            matches!(service.admit(&unpriced).await, Err(FinanceError::Admission(Refusal::CategoryUnpriced(category))) if category == "image_input")
-        );
+        assert!(matches!(
+            service.admit(&unpriced).await,
+            Err(FinanceError::Admission(Refusal::CategoryUnpriced(category)))
+                if category == "image_input"
+        ));
         // Maximum units that leave out a declared category.
         let mut incomplete = world.admit_command(4, 1, 1);
         incomplete.maximum_units.pop();
-        assert!(
-            matches!(service.admit(&incomplete).await, Err(FinanceError::Admission(Refusal::MaximumUnitsIncomplete(category))) if category == "text_output")
-        );
+        assert!(matches!(
+            service.admit(&incomplete).await,
+            Err(FinanceError::Admission(Refusal::MaximumUnitsIncomplete(category)))
+                if category == "text_output"
+        ));
         // A pending route is refused in hosted paid mode.
         let mut pending = world.admit_command(5, 1, 1);
         pending.route.metering = df_commerce::admission::Metering::Pending;
@@ -836,7 +849,8 @@ fn the_fence_and_the_media_catalog_are_asked_after_the_entry_and_a_refusal_rolls
             before
         );
         assert_eq!(world.count("reservation").await, 0);
-        // The posted entry took its balance locks before the fence was asked, and rolled back with it.
+        // The posted entry took its balance locks before the fence was asked, and rolled back
+        // with it.
         assert_eq!(world.count("provider_attempt").await, 0);
         world.finish().await;
     });
@@ -1016,8 +1030,7 @@ fn two_payers_share_a_charge_by_their_held_amounts_and_purchased_credit_is_reven
 }
 
 #[test]
-fn a_cancel_before_dispatch_releases_the_hold_and_the_exposure_and_a_sent_attempt_cannot_be_cancelled()
- {
+fn cancel_before_dispatch_releases_hold_and_exposure_and_sent_attempt_cannot_be_cancelled() {
     support::run(async {
         let Some(world) = World::open().await else {
             return;
@@ -1254,10 +1267,13 @@ fn a_release_into_a_frozen_lot_posts_to_purchased_frozen() {
         world
             .seed(&format!(
                 "UPDATE finance.funding_lot SET state = 'frozen'; \
-                 WITH k AS (INSERT INTO finance.account_key (code, currency, lot_id, dimension_key) \
-                            VALUES (2140, 'USD', '\\x{lot}', finance.dimension_key(2140, 'USD', NULL, '\\x{lot}', NULL, NULL, NULL, NULL, NULL, NULL)) \
+                 WITH k AS (INSERT INTO finance.account_key \
+                            (code, currency, lot_id, dimension_key) \
+                            VALUES (2140, 'USD', '\\x{lot}', finance.dimension_key(2140, 'USD', \
+                            NULL, '\\x{lot}', NULL, NULL, NULL, NULL, NULL, NULL)) \
                             RETURNING key_id) \
-                 INSERT INTO finance.account_balance (key_id, natural_micro_dollars) SELECT key_id, 0 FROM k",
+                 INSERT INTO finance.account_balance (key_id, natural_micro_dollars) \
+                 SELECT key_id, 0 FROM k",
                 lot = lot.hex()
             ))
             .await;
@@ -1300,7 +1316,8 @@ fn a_quote_funds_one_admission_and_the_second_is_refused() {
             )
             .await
             .expect("allocate");
-        // 40,000,000 input tokens: supplier 4,000,000, retail 6,000,000, above the 5,000,000 threshold.
+        // 40,000,000 input tokens: supplier 4,000,000, retail 6,000,000, above the
+        // 5,000,000 threshold.
         let mut big = world.admit_command(1, 40_000_000, 0);
         use df_commerce::admission::AdmissionRefusal as Refusal;
         assert!(matches!(
@@ -1464,9 +1481,19 @@ fn finance_only_schema_keeps_ordinary_attempt_protocol_and_record_event_cas() {
                 .unwrap()
                 .get::<_, bool>(0)
         );
-        assert!(world.admin.query_one(
-            "SELECT ('4294967297'::xid8)::xid='1'::xid AND ('8589934591'::xid8)::xid='4294967295'::xid", &[],
-        ).await.unwrap().get::<_, bool>(0), "own-row xid comparison must retain low32 bits across xid epochs");
+        assert!(
+            world
+                .admin
+                .query_one(
+                    "SELECT ('4294967297'::xid8)::xid='1'::xid \
+                     AND ('8589934591'::xid8)::xid='4294967295'::xid",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get::<_, bool>(0),
+            "own-row xid comparison must retain low32 bits across xid epochs"
+        );
         let mut service = world.service().await;
         service
             .grant_trial_to_account(payer(1), key(1), CURRENCY)

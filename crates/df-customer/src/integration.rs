@@ -14,7 +14,7 @@ use std::future::Future;
 pub const MAXIMUM_ACTIVE_TOKENS: usize = 10;
 pub const DAY_MS: u64 = 86_400_000;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Scope {
     Account,
     Email,
@@ -54,7 +54,7 @@ impl Scope {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TokenMetadata {
     pub id: TokenId,
     pub account: AccountId,
@@ -82,7 +82,7 @@ pub struct SignInSession {
     pub revoked: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CreateTokenOutcome {
     Created,
     LimitReached,
@@ -128,7 +128,7 @@ pub trait PersonalTokenStore: Send + Sync + 'static {
     ) -> impl Future<Output = StoreResult<bool>> + Send;
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenRefusal {
     InvalidLabel,
     InvalidScopes,

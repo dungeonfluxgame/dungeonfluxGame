@@ -3,11 +3,12 @@
 
 use std::{sync::Arc, time::Duration};
 
-use df_customer::{operator_contract::*, operator_ports::OperatorStore};
-use df_types::{AccountId, OperationId, TenantId, WebSessionId};
 use serde_json::{Value, json};
 use tokio::{sync::Mutex, task::JoinHandle};
 use tokio_postgres::{Client, Config, Row, Transaction};
+
+use df_customer::{operator_contract::*, operator_ports::OperatorStore};
+use df_types::{AccountId, OperationId, TenantId, WebSessionId};
 
 use crate::postgres_tls::{ConnectError, PostgresTransport, check_transport, connect};
 
@@ -189,7 +190,8 @@ impl OperatorStore for PostgresOperatorStore {
             let mut slot = self.0.checkout().await?;
             let client = &mut slot.as_mut().ok_or(OperatorError::Unavailable)?.client;
             let transaction = client.transaction().await.map_err(storage_error)?;
-            // The receipt key serializes equal and conflicting retries, including different accounts.
+            // The receipt key serializes equal and conflicting retries, including different
+            // accounts.
             let operation_lock = i64::from_be_bytes(
                 command.operation().as_bytes()[..8]
                     .try_into()
@@ -872,7 +874,8 @@ fn encode_basis(basis: OperatorAuditBasis) -> Value {
         OperatorAuditBasis::Session(value) => json!({
             "account": hex(value.account.as_bytes()), "session": hex(value.session.as_bytes()),
             "credential_generation": value.credential_generation,
-            "enrolment_generation": value.enrolment_generation, "proof": hex(value.proof.as_bytes()),
+            "enrolment_generation": value.enrolment_generation,
+            "proof": hex(value.proof.as_bytes()),
             "verified_at_ms": value.verified_at_ms, "grant": hex(value.grant.0.as_bytes()),
             "grant_version": value.grant_version,
         }),

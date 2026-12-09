@@ -105,8 +105,8 @@ fn abandoning_a_leaked_input_frees_the_seat_and_says_so() {
     );
 }
 
-/// Catches: a `finish` that refuses after an abandon (the outcome is lost and a retry runs twice), or
-/// that records the late outcome twice or frees the seat a second time.
+/// Catches: a `finish` that refuses after an abandon (the outcome is lost and a retry runs twice),
+/// or that records the late outcome twice or frees the seat a second time.
 #[test]
 fn a_finish_after_the_abandon_is_recorded_once_and_a_retry_of_the_same_id_learns_it() {
     let sink = Arc::new(RecordingSink::default());

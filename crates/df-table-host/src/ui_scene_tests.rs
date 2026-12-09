@@ -69,7 +69,8 @@ fn every_field_of_the_narration_box_has_a_key_and_none_takes_it_away() {
         progress,
         ..
     }) = scene(
-        "scene narration set x speaker=Garrick badge=dice continue=Next voice=false placement=right scene=2/5:Opening",
+        "scene narration set x speaker=Garrick badge=dice \
+         continue=Next voice=false placement=right scene=2/5:Opening",
     )
     else {
         panic!("a narration");
@@ -182,8 +183,7 @@ fn every_field_of_a_seat_card_has_a_key() {
 }
 
 #[test]
-fn a_key_that_does_not_belong_a_glyph_that_is_not_drawn_or_a_bad_number_is_refused_with_the_choices()
- {
+fn invalid_narration_or_seat_key_glyph_or_number_is_refused_with_choices() {
     for line in [
         "scene narration set x colour=red",
         "scene narration set x badge=trophy",

@@ -1,8 +1,17 @@
-//! Job-locked output-only terminal tail validation; supplier and financial reconciliation remain open.
-use super::common::{bytes16, check_owner, invalid, locked_job, map_db, require_read_committed};
-use df_imagery::execution::*;
-use df_imagery::{ImageJobId, ImageOwner, owner_scope_bytes};
+//! Job-locked output-only terminal tail validation; supplier and financial reconciliation remain
+//! open.
+
 use tokio_postgres::Transaction;
+
+use df_imagery::execution::{
+    ClaimedTerminal, DispatchId, DispatchState, ExecutionError, ExecutionScope, ExecutionStageId,
+    RecoveryStage, StageClaim, StageKind, StageScope, StageState, TerminalActor,
+    TerminalAllocation, TerminalAuthority, TerminalCommand, TerminalStageSnapshot,
+    TerminalValidation, UnsentTerminal,
+};
+use df_imagery::{ImageJobId, ImageOwner, owner_scope_bytes};
+
+use super::common::{bytes16, check_owner, invalid, locked_job, map_db, require_read_committed};
 
 // Bounded metadata history; callers may rebase an older actor to the actual validated current tail.
 const MAXIMUM_TERMINAL_ANCESTORS: i64 = 128;
@@ -144,8 +153,16 @@ async fn unsent_claim(
     now_ms: i64,
 ) -> Result<(), ExecutionError> {
     let s = &claim.scope;
-    let row=tx.query_one("SELECT claim_token,claim_generation,lease_until_ms,stage_state FROM imagery.image_execution_stage WHERE job_id=$1 AND stage_id=$2",
-        &[&s.job.as_bytes().as_slice(),&s.stage.as_bytes().as_slice()]).await.map_err(map_db)?;
+    let row = tx
+        .query_one(
+            concat!(
+                "SELECT claim_token,claim_generation,lease_until_ms,stage_state ",
+                "FROM imagery.image_execution_stage WHERE job_id=$1 AND stage_id=$2",
+            ),
+            &[&s.job.as_bytes().as_slice(), &s.stage.as_bytes().as_slice()],
+        )
+        .await
+        .map_err(map_db)?;
     let matches = row.get::<_, Vec<u8>>("claim_token") == claim.token.as_bytes()
         && row.get::<_, i64>("claim_generation") == invalid(i64::try_from(claim.generation))?;
     let state: String = row.get("stage_state");
@@ -157,9 +174,24 @@ async fn unsent_claim(
         return Ok(());
     }
     if state == "released" {
-        let recorded=tx.query_opt("SELECT 1 FROM imagery.image_local_inspection WHERE owner_scope=$1 AND job_id=$2 AND stage_id=$3 AND claim_token=$4 AND claim_generation=$5",
-            &[&owner_scope_bytes(&s.owner),&s.job.as_bytes().as_slice(),&s.stage.as_bytes().as_slice(),
-            &claim.token.as_bytes().as_slice(),&invalid(i64::try_from(claim.generation))?]).await.map_err(map_db)?.is_some();
+        let recorded = tx
+            .query_opt(
+                concat!(
+                    "SELECT 1 FROM imagery.image_local_inspection WHERE owner_scope=$1 ",
+                    "AND job_id=$2 AND stage_id=$3 AND claim_token=$4 AND ",
+                    "claim_generation=$5",
+                ),
+                &[
+                    &owner_scope_bytes(&s.owner),
+                    &s.job.as_bytes().as_slice(),
+                    &s.stage.as_bytes().as_slice(),
+                    &claim.token.as_bytes().as_slice(),
+                    &invalid(i64::try_from(claim.generation))?,
+                ],
+            )
+            .await
+            .map_err(map_db)?
+            .is_some();
         if recorded {
             return Ok(());
         }
@@ -264,15 +296,33 @@ async fn descends_from(
     if start == target {
         return Ok(true);
     }
-    Ok(tx.query_opt("WITH RECURSIVE ancestry AS ( \
-        SELECT d.dispatch_id,coalesce(d.lineage_parent,s.parent_dispatch) AS parent,0::bigint AS depth,ARRAY[d.dispatch_id] AS seen \
-        FROM imagery.image_dispatch_attempt d JOIN imagery.image_execution_stage s USING(job_id,stage_id) WHERE d.job_id=$1 AND d.dispatch_id=$2 \
-        UNION ALL SELECT p.dispatch_id,coalesce(p.lineage_parent,ps.parent_dispatch),a.depth+1,a.seen||p.dispatch_id \
-        FROM ancestry a JOIN imagery.image_dispatch_attempt p ON p.dispatch_id=a.parent AND p.job_id=$1 \
-        JOIN imagery.image_execution_stage ps ON ps.job_id=p.job_id AND ps.stage_id=p.stage_id \
-        WHERE a.depth<$4 AND NOT p.dispatch_id=ANY(a.seen)) SELECT 1 FROM ancestry WHERE dispatch_id=$3 LIMIT 1",
-        &[&job.as_bytes().as_slice(),&start.as_bytes().as_slice(),&target.as_bytes().as_slice(),&MAXIMUM_TERMINAL_ANCESTORS])
-        .await.map_err(map_db)?.is_some())
+    Ok(tx
+        .query_opt(
+            concat!(
+                "WITH RECURSIVE ancestry AS ( SELECT d.dispatch_id,",
+                "coalesce(d.lineage_parent,s.parent_dispatch) AS parent,0::bigint ",
+                "AS depth,ARRAY[d.dispatch_id] AS seen FROM ",
+                "imagery.image_dispatch_attempt d JOIN ",
+                "imagery.image_execution_stage s USING(job_id,stage_id) WHERE ",
+                "d.job_id=$1 AND d.dispatch_id=$2 UNION ALL SELECT p.dispatch_id,",
+                "coalesce(p.lineage_parent,ps.parent_dispatch),a.depth+1,",
+                "a.seen||p.dispatch_id FROM ancestry a JOIN ",
+                "imagery.image_dispatch_attempt p ON p.dispatch_id=a.parent AND ",
+                "p.job_id=$1 JOIN imagery.image_execution_stage ps ON ",
+                "ps.job_id=p.job_id AND ps.stage_id=p.stage_id WHERE a.depth<$4 ",
+                "AND NOT p.dispatch_id=ANY(a.seen)) SELECT 1 FROM ancestry WHERE ",
+                "dispatch_id=$3 LIMIT 1",
+            ),
+            &[
+                &job.as_bytes().as_slice(),
+                &start.as_bytes().as_slice(),
+                &target.as_bytes().as_slice(),
+                &MAXIMUM_TERMINAL_ANCESTORS,
+            ],
+        )
+        .await
+        .map_err(map_db)?
+        .is_some())
 }
 async fn check_tail(
     tx: &Transaction<'_>,
@@ -298,9 +348,22 @@ async fn check_tail(
         }
     }
     if let Some(dispatch) = &tail.dispatch
-        && tx.query_opt("SELECT 1 FROM imagery.image_execution_stage WHERE job_id=$1 AND parent_dispatch=$2 LIMIT 1",
-            &[&scope.job.as_bytes().as_slice(),&dispatch.dispatch.as_bytes().as_slice()]).await.map_err(map_db)?.is_some() {
-            return Err(ExecutionError::Superseded)
+        && tx
+            .query_opt(
+                concat!(
+                    "SELECT 1 FROM imagery.image_execution_stage WHERE job_id=$1 AND ",
+                    "parent_dispatch=$2 LIMIT 1",
+                ),
+                &[
+                    &scope.job.as_bytes().as_slice(),
+                    &dispatch.dispatch.as_bytes().as_slice(),
+                ],
+            )
+            .await
+            .map_err(map_db)?
+            .is_some()
+    {
+        return Err(ExecutionError::Superseded);
     }
     if let Some(candidate) = command.candidate_dispatch {
         let start = tail
@@ -312,8 +375,24 @@ async fn check_tail(
         if !descends_from(tx, &scope.job, start, candidate).await? {
             return Err(ExecutionError::BasisConflict);
         }
-        if tail.basis.kind!=StageKind::LocalTransform && tx.query_opt("SELECT 1 FROM imagery.image_execution_stage WHERE job_id=$1 AND parent_dispatch=$2 AND stage_kind='local_transform' LIMIT 1",
-            &[&scope.job.as_bytes().as_slice(),&candidate.as_bytes().as_slice()]).await.map_err(map_db)?.is_some() {return Err(ExecutionError::Superseded)}
+        if tail.basis.kind != StageKind::LocalTransform
+            && tx
+                .query_opt(
+                    concat!(
+                        "SELECT 1 FROM imagery.image_execution_stage WHERE job_id=$1 AND ",
+                        "parent_dispatch=$2 AND stage_kind='local_transform' LIMIT 1",
+                    ),
+                    &[
+                        &scope.job.as_bytes().as_slice(),
+                        &candidate.as_bytes().as_slice(),
+                    ],
+                )
+                .await
+                .map_err(map_db)?
+                .is_some()
+        {
+            return Err(ExecutionError::Superseded);
+        }
     } else if matches!(
         tail.basis.kind,
         StageKind::Inspection | StageKind::Correction | StageKind::Extraction
@@ -326,8 +405,16 @@ async fn allocation(
     tx: &Transaction<'_>,
     scope: &StageScope,
 ) -> Result<TerminalAllocation, ExecutionError> {
-    let rows=tx.query("SELECT owner_scope,stage_id,asset_id,publication_attempt FROM imagery.image_publication_allocation WHERE job_id=$1 LIMIT 2",
-        &[&scope.job.as_bytes().as_slice()]).await.map_err(map_db)?;
+    let rows = tx
+        .query(
+            concat!(
+                "SELECT owner_scope,stage_id,asset_id,publication_attempt FROM ",
+                "imagery.image_publication_allocation WHERE job_id=$1 LIMIT 2",
+            ),
+            &[&scope.job.as_bytes().as_slice()],
+        )
+        .await
+        .map_err(map_db)?;
     match rows.as_slice() {
         [] => Ok(TerminalAllocation::NoAllocation),
         [row] => {
@@ -415,10 +502,30 @@ pub(crate) async fn close_terminal_in(
     let a = command.actor.scope();
     let (ak, ad) = identity(&command.actor);
     let (tk, td) = identity(&command.tail);
-    let row=tx.query_one("SELECT verdict,job_revision FROM imagery.close_terminal_output($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
-        &[&owner_scope_bytes(&s.owner),&s.job.as_bytes().as_slice(),&ak,&a.stage.as_bytes().as_slice(),&ad,
-        &tk,&s.stage.as_bytes().as_slice(),&td,&command.candidate_dispatch.map(|dispatch|dispatch.as_bytes().to_vec()),
-        &invalid(i64::try_from(command.expected_job_revision))?,&command.now_ms]).await.map_err(map_db)?;
+    let row = tx
+        .query_one(
+            concat!(
+                "SELECT verdict,job_revision FROM imagery.close_terminal_output($1,",
+                "$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+            ),
+            &[
+                &owner_scope_bytes(&s.owner),
+                &s.job.as_bytes().as_slice(),
+                &ak,
+                &a.stage.as_bytes().as_slice(),
+                &ad,
+                &tk,
+                &s.stage.as_bytes().as_slice(),
+                &td,
+                &command
+                    .candidate_dispatch
+                    .map(|dispatch| dispatch.as_bytes().to_vec()),
+                &invalid(i64::try_from(command.expected_job_revision))?,
+                &command.now_ms,
+            ],
+        )
+        .await
+        .map_err(map_db)?;
     let revision = invalid(u64::try_from(row.get::<_, i64>("job_revision")))?;
     match row.get::<_, String>("verdict").as_str() {
         "closed" | "existing" => Ok(revision),
@@ -439,11 +546,24 @@ pub(super) async fn sealed_dispatch_in(
     if !output_is_sealed_in(tx, &stage.owner, &stage.job).await? {
         return Ok(false);
     }
-    Ok(tx.query_opt("SELECT 1 FROM imagery.image_no_delivery WHERE owner_scope=$1 AND job_id=$2 \
-        AND ((actor_stage_id=$3 AND actor_dispatch_id=$4) OR (tail_stage_id=$3 AND tail_dispatch_id=$4) \
-            OR (candidate_stage_id=$3 AND candidate_dispatch_id=$4))",
-        &[&owner_scope_bytes(&stage.owner),&stage.job.as_bytes().as_slice(),&stage.stage.as_bytes().as_slice(),
-            &stage.current.dispatch.as_bytes().as_slice()]).await.map_err(map_db)?.is_some())
+    Ok(tx
+        .query_opt(
+            concat!(
+                "SELECT 1 FROM imagery.image_no_delivery WHERE owner_scope=$1 AND ",
+                "job_id=$2 AND ((actor_stage_id=$3 AND actor_dispatch_id=$4) OR ",
+                "(tail_stage_id=$3 AND tail_dispatch_id=$4) OR ",
+                "(candidate_stage_id=$3 AND candidate_dispatch_id=$4))",
+            ),
+            &[
+                &owner_scope_bytes(&stage.owner),
+                &stage.job.as_bytes().as_slice(),
+                &stage.stage.as_bytes().as_slice(),
+                &stage.current.dispatch.as_bytes().as_slice(),
+            ],
+        )
+        .await
+        .map_err(map_db)?
+        .is_some())
 }
 
 async fn dispatch_claim(
@@ -458,11 +578,25 @@ async fn dispatch_claim(
         .dispatch
         .as_ref()
         .ok_or(ExecutionError::BasisConflict)?;
-    let row=tx.query_one("SELECT s.claim_token AS current_token,s.claim_generation AS current_generation,s.lease_until_ms,s.stage_state,s.retry_dispatch_id, \
-        d.claim_token AS original_token,d.claim_generation AS original_generation,d.claim_lease_until_ms \
-        FROM imagery.image_execution_stage s JOIN imagery.image_dispatch_attempt d USING(job_id,stage_id) \
-        WHERE s.job_id=$1 AND s.stage_id=$2 AND d.dispatch_id=$3",
-        &[&s.job.as_bytes().as_slice(),&s.stage.as_bytes().as_slice(),&d.dispatch.as_bytes().as_slice()]).await.map_err(map_db)?;
+    let row = tx
+        .query_one(
+            concat!(
+                "SELECT s.claim_token AS current_token,s.claim_generation AS ",
+                "current_generation,s.lease_until_ms,s.stage_state,",
+                "s.retry_dispatch_id, d.claim_token AS original_token,",
+                "d.claim_generation AS original_generation,d.claim_lease_until_ms ",
+                "FROM imagery.image_execution_stage s JOIN ",
+                "imagery.image_dispatch_attempt d USING(job_id,stage_id) WHERE ",
+                "s.job_id=$1 AND s.stage_id=$2 AND d.dispatch_id=$3",
+            ),
+            &[
+                &s.job.as_bytes().as_slice(),
+                &s.stage.as_bytes().as_slice(),
+                &d.dispatch.as_bytes().as_slice(),
+            ],
+        )
+        .await
+        .map_err(map_db)?;
     let generation = invalid(i64::try_from(claim.generation))?;
     let current = row.get::<_, Vec<u8>>("current_token") == claim.token.as_bytes();
     let current_generation: i64 = row.get("current_generation");

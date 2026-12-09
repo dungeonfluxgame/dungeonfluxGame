@@ -25,9 +25,10 @@ pub use self::forge::segment_with_forge;
 
 use std::time::{Duration, Instant};
 
+use sha2::{Digest, Sha256};
+
 use df_providers::SendState;
 use df_types::saturating_millis;
-use sha2::{Digest, Sha256};
 
 use crate::backends::analysis::standalone::{
     PreparedSegmentation, SegmentationInput, parse_segmentation,

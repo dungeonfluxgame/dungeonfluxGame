@@ -6,7 +6,7 @@
 use crate::finance_ids::LotId;
 
 /// Where a lot's credit came from.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LotClass {
     Purchased,
     Promotional,
@@ -30,7 +30,7 @@ impl LotClass {
 }
 
 /// The promotional sources (closed).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromoSource {
     Trial,
     Goodwill,
@@ -46,7 +46,7 @@ impl PromoSource {
 }
 
 /// A lot state (7.1).
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LotState {
     Active,
     Frozen,
@@ -79,7 +79,7 @@ impl LotState {
 }
 
 /// A lot as the draw sees it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DrawableLot {
     pub lot: LotId,
     pub class: LotClass,
@@ -89,7 +89,7 @@ pub struct DrawableLot {
 }
 
 /// Why a draw was refused.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DrawRefusal {
     InsufficientCredit { available: u64, requested: u64 },
 }
@@ -133,7 +133,7 @@ pub fn plan_draw(
 }
 
 /// The trial policy (D3, ruling (b)): one per account and one per verified email address.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TrialPolicy {
     pub enabled: bool,
     pub amount_micro_dollars: u64,
@@ -148,7 +148,7 @@ impl Default for TrialPolicy {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrialDecision {
     Grant,
     AlreadyGrantedToAccount,

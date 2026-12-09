@@ -1,16 +1,18 @@
 //! Bounded recovery discovery, exclusive leases and durable completion receipts.
 //! The owned job lock serializes recovery against normal claims and dispatch changes.
 
-use super::common::{
-    bump_job_revision, invalid, locked_job, map_db, parse_dispatch, parse_owner,
-    require_read_committed, stage_kind_of,
-};
+use tokio_postgres::{Row, Transaction};
+
 use df_imagery::execution::{
     ClaimRecoveryCommand, ClaimToken, DispatchId, DispatchState, ExecutionError, ExecutionStageId,
     FinishRecoveryCommand, RecoveryDisposition, RecoveryLease, RecoveryStage,
 };
 use df_imagery::{ImageJobId, ImageOwner, owner_scope_bytes};
-use tokio_postgres::{Row, Transaction};
+
+use super::common::{
+    bump_job_revision, invalid, locked_job, map_db, parse_dispatch, parse_owner,
+    require_read_committed, stage_kind_of,
+};
 
 const MAXIMUM_RECOVERY_SCAN_LIMIT: u32 = 128;
 
@@ -39,11 +41,18 @@ async fn lock_current(
     locked_job(tx, owner, job).await?;
     let row = tx
         .query_opt(
-            "SELECT d.*, s.stage_kind, CASE WHEN d.dispatch_state='declined' THEN d.claim_lease_until_ms ELSE s.lease_until_ms END AS normal_lease_until_ms \
-         FROM imagery.image_execution_stage s \
-         JOIN imagery.image_stage_cursor c USING(job_id,stage_id) \
-         JOIN imagery.image_dispatch_attempt d ON d.job_id=s.job_id AND d.stage_id=s.stage_id \
-         WHERE s.job_id=$1 AND s.stage_id=$2 AND d.dispatch_id=$3 AND (c.current_dispatch=d.dispatch_id OR (d.dispatch_state='declined' AND EXISTS(SELECT 1 FROM imagery.image_decline_checkpoint p WHERE p.dispatch_id=d.dispatch_id))) FOR UPDATE OF s,c,d",
+            concat!(
+                "SELECT d.*, s.stage_kind, CASE WHEN d.dispatch_state='declined' ",
+                "THEN d.claim_lease_until_ms ELSE s.lease_until_ms END AS ",
+                "normal_lease_until_ms FROM imagery.image_execution_stage s JOIN ",
+                "imagery.image_stage_cursor c USING(job_id,stage_id) JOIN ",
+                "imagery.image_dispatch_attempt d ON d.job_id=s.job_id AND ",
+                "d.stage_id=s.stage_id WHERE s.job_id=$1 AND s.stage_id=$2 AND ",
+                "d.dispatch_id=$3 AND (c.current_dispatch=d.dispatch_id OR ",
+                "(d.dispatch_state='declined' AND EXISTS(SELECT 1 FROM ",
+                "imagery.image_decline_checkpoint p WHERE ",
+                "p.dispatch_id=d.dispatch_id))) FOR UPDATE OF s,c,d",
+            ),
             &[
                 &job.as_bytes().as_slice(),
                 &stage.as_bytes().as_slice(),
@@ -87,15 +96,23 @@ pub(crate) async fn scan_recovery_in(
     let after = after.map(|dispatch| dispatch.as_bytes().to_vec());
     let rows = tx
         .query(
-            "SELECT d.*, s.owner_scope, s.stage_kind FROM imagery.image_execution_stage s \
-         JOIN imagery.image_stage_cursor c USING(job_id,stage_id) \
-         JOIN imagery.image_dispatch_attempt d ON d.job_id=s.job_id AND d.stage_id=s.stage_id \
-         LEFT JOIN imagery.image_dispatch_recovery r ON r.dispatch_id=d.dispatch_id \
-         WHERE s.capacity_scope=$1 AND ($2::bytea IS NULL OR d.dispatch_id>$2) \
-         AND ((d.dispatch_state='declined' AND d.claim_lease_until_ms<=$4 AND EXISTS(SELECT 1 FROM imagery.image_decline_checkpoint p WHERE p.dispatch_id=d.dispatch_id)) OR (c.current_dispatch=d.dispatch_id AND s.lease_until_ms<=$4 AND d.dispatch_state IN ('sent','unknown','succeeded','failed'))) \
-         AND (r.dispatch_id IS NULL OR (r.recovery_state<>'completed' \
-              AND r.lease_until_ms<=$4 AND r.next_at_ms<=$4)) \
-         ORDER BY d.dispatch_id LIMIT $3",
+            concat!(
+                "SELECT d.*, s.owner_scope, s.stage_kind FROM ",
+                "imagery.image_execution_stage s JOIN imagery.image_stage_cursor c ",
+                "USING(job_id,stage_id) JOIN imagery.image_dispatch_attempt d ON ",
+                "d.job_id=s.job_id AND d.stage_id=s.stage_id LEFT JOIN ",
+                "imagery.image_dispatch_recovery r ON r.dispatch_id=d.dispatch_id ",
+                "WHERE s.capacity_scope=$1 AND ($2::bytea IS NULL OR ",
+                "d.dispatch_id>$2) AND ((d.dispatch_state='declined' AND ",
+                "d.claim_lease_until_ms<=$4 AND EXISTS(SELECT 1 FROM ",
+                "imagery.image_decline_checkpoint p WHERE ",
+                "p.dispatch_id=d.dispatch_id)) OR ",
+                "(c.current_dispatch=d.dispatch_id AND s.lease_until_ms<=$4 AND ",
+                "d.dispatch_state IN ('sent','unknown','succeeded','failed'))) AND ",
+                "(r.dispatch_id IS NULL OR (r.recovery_state<>'completed' AND ",
+                "r.lease_until_ms<=$4 AND r.next_at_ms<=$4)) ORDER BY ",
+                "d.dispatch_id LIMIT $3",
+            ),
             &[&scope, &after, &i64::from(limit), &now_ms],
         )
         .await
@@ -181,13 +198,17 @@ pub(crate) async fn claim_recovery_in(
         return Err(ExecutionError::LostClaim);
     }
     tx.execute(
-        "INSERT INTO imagery.image_dispatch_recovery \
-        (dispatch_id,job_id,stage_id,claim_token,claim_generation,lease_ms,lease_until_ms, \
-         recovery_state,next_at_ms,updated_at_ms) VALUES($1,$2,$3,$4,$5,$6,$7,'claimed',0,$8) \
-        ON CONFLICT(dispatch_id) DO UPDATE SET claim_token=EXCLUDED.claim_token, \
-        claim_generation=EXCLUDED.claim_generation,lease_ms=EXCLUDED.lease_ms, \
-        lease_until_ms=EXCLUDED.lease_until_ms,recovery_state='claimed',next_at_ms=0, \
-        updated_at_ms=EXCLUDED.updated_at_ms",
+        concat!(
+            "INSERT INTO imagery.image_dispatch_recovery (dispatch_id,job_id,",
+            "stage_id,claim_token,claim_generation,lease_ms,lease_until_ms, ",
+            "recovery_state,next_at_ms,updated_at_ms) VALUES($1,$2,$3,$4,$5,$6,",
+            "$7,'claimed',0,$8) ON CONFLICT(dispatch_id) DO UPDATE SET ",
+            "claim_token=EXCLUDED.claim_token, ",
+            "claim_generation=EXCLUDED.claim_generation,",
+            "lease_ms=EXCLUDED.lease_ms, ",
+            "lease_until_ms=EXCLUDED.lease_until_ms,recovery_state='claimed',",
+            "next_at_ms=0, updated_at_ms=EXCLUDED.updated_at_ms",
+        ),
         &[
             &command.dispatch.as_bytes().as_slice(),
             &command.job.as_bytes().as_slice(),
@@ -269,14 +290,18 @@ async fn require_completed_receipts(
     }
     let prepared_child = tx
         .query_opt(
-            "SELECT 1 FROM imagery.image_execution_stage s \
-        JOIN imagery.image_stage_cursor c USING(job_id,stage_id) \
-        JOIN imagery.image_dispatch_attempt d ON d.dispatch_id=c.current_dispatch \
-        JOIN imagery.image_execution_stage actor ON actor.job_id=s.job_id AND actor.stage_id=$3 \
-        WHERE s.job_id=$1 AND d.dispatch_state='prepared' \
-        AND (s.reconciliation_dispatch=$2 OR s.parent_dispatch=$2 \
-            OR (actor.stage_kind='inspection' AND s.stage_kind='local_transform' \
-                AND s.parent_dispatch=actor.parent_dispatch)) LIMIT 1",
+            concat!(
+                "SELECT 1 FROM imagery.image_execution_stage s JOIN ",
+                "imagery.image_stage_cursor c USING(job_id,stage_id) JOIN ",
+                "imagery.image_dispatch_attempt d ON ",
+                "d.dispatch_id=c.current_dispatch JOIN ",
+                "imagery.image_execution_stage actor ON actor.job_id=s.job_id AND ",
+                "actor.stage_id=$3 WHERE s.job_id=$1 AND ",
+                "d.dispatch_state='prepared' AND (s.reconciliation_dispatch=$2 OR ",
+                "s.parent_dispatch=$2 OR (actor.stage_kind='inspection' AND ",
+                "s.stage_kind='local_transform' AND ",
+                "s.parent_dispatch=actor.parent_dispatch)) LIMIT 1",
+            ),
             &[
                 &stage.job.as_bytes().as_slice(),
                 &stage.current.dispatch.as_bytes().as_slice(),
@@ -297,10 +322,13 @@ async fn require_completed_receipts(
     {
         let decision = tx
             .query_opt(
-                "SELECT 1 FROM imagery.image_decision_checkpoint c \
-            JOIN imagery.image_decision_observation o USING(dispatch_id,observation_version) \
-            WHERE o.owner_scope=$1 AND o.job_id=$2 AND o.stage_id=$3 AND o.dispatch_id=$4 \
-            AND c.usage_revision=o.usage_revision",
+                concat!(
+                    "SELECT 1 FROM imagery.image_decision_checkpoint c JOIN ",
+                    "imagery.image_decision_observation o USING(dispatch_id,",
+                    "observation_version) WHERE o.owner_scope=$1 AND o.job_id=$2 AND ",
+                    "o.stage_id=$3 AND o.dispatch_id=$4 AND ",
+                    "c.usage_revision=o.usage_revision",
+                ),
                 &[
                     &owner_scope_bytes(&stage.owner),
                     &stage.job.as_bytes().as_slice(),
@@ -319,10 +347,13 @@ async fn require_completed_receipts(
     }
     let candidate = tx
         .query_opt(
-            "SELECT 1 FROM imagery.image_candidate_checkpoint p \
-        JOIN imagery.image_candidate_observation o USING(dispatch_id,observation_version) \
-        WHERE o.owner_scope=$1 AND o.job_id=$2 AND o.stage_id=$3 AND o.dispatch_id=$4 \
-        AND p.usage_revision=o.usage_revision",
+            concat!(
+                "SELECT 1 FROM imagery.image_candidate_checkpoint p JOIN ",
+                "imagery.image_candidate_observation o USING(dispatch_id,",
+                "observation_version) WHERE o.owner_scope=$1 AND o.job_id=$2 AND ",
+                "o.stage_id=$3 AND o.dispatch_id=$4 AND ",
+                "p.usage_revision=o.usage_revision",
+            ),
             &[
                 &owner_scope_bytes(&stage.owner),
                 &stage.job.as_bytes().as_slice(),
@@ -336,13 +367,16 @@ async fn require_completed_receipts(
     if candidate {
         let child = tx
             .query_opt(
-                "SELECT 1 FROM imagery.image_execution_stage s \
-            LEFT JOIN imagery.image_stage_cursor c USING(job_id,stage_id) \
-            LEFT JOIN imagery.image_dispatch_attempt d ON d.dispatch_id=c.current_dispatch \
-            WHERE s.owner_scope=$1 AND s.job_id=$2 AND s.parent_dispatch=$3 \
-            AND s.stage_kind IN ('inspection','local_transform') \
-            AND ((c.current_dispatch IS NULL AND s.stage_state='planned') \
-                OR d.dispatch_state IN ('sent','unknown','succeeded','failed')) LIMIT 1",
+                concat!(
+                    "SELECT 1 FROM imagery.image_execution_stage s LEFT JOIN ",
+                    "imagery.image_stage_cursor c USING(job_id,stage_id) LEFT JOIN ",
+                    "imagery.image_dispatch_attempt d ON ",
+                    "d.dispatch_id=c.current_dispatch WHERE s.owner_scope=$1 AND ",
+                    "s.job_id=$2 AND s.parent_dispatch=$3 AND s.stage_kind IN ",
+                    "('inspection','local_transform') AND ((c.current_dispatch IS NULL ",
+                    "AND s.stage_state='planned') OR d.dispatch_state IN ('sent',",
+                    "'unknown','succeeded','failed')) LIMIT 1",
+                ),
                 &[
                     &owner_scope_bytes(&stage.owner),
                     &stage.job.as_bytes().as_slice(),
@@ -368,10 +402,12 @@ async fn require_completed_receipts(
     }
     let published = tx
         .query_opt(
-            "SELECT 1 FROM imagery.image_job_result r \
-        JOIN media.asset a ON a.asset_id=r.asset_id AND a.attempt=r.publication_attempt \
-        WHERE r.owner_scope=$1 AND r.job_id=$2 AND r.stage_id=$3 AND r.dispatch_id=$4 \
-        AND a.state='ready'",
+            concat!(
+                "SELECT 1 FROM imagery.image_job_result r JOIN media.asset a ON ",
+                "a.asset_id=r.asset_id AND a.attempt=r.publication_attempt WHERE ",
+                "r.owner_scope=$1 AND r.job_id=$2 AND r.stage_id=$3 AND ",
+                "r.dispatch_id=$4 AND a.state='ready'",
+            ),
             &[
                 &owner_scope_bytes(&stage.owner),
                 &stage.job.as_bytes().as_slice(),
@@ -400,8 +436,15 @@ pub(crate) async fn finish_recovery_in(
     locked_job(tx, &command.owner, &command.job).await?;
     let row = tx
         .query_opt(
-            "SELECT * FROM imagery.image_dispatch_recovery WHERE dispatch_id=$1 AND job_id=$2 AND stage_id=$3 FOR UPDATE",
-            &[&command.dispatch.as_bytes().as_slice(), &command.job.as_bytes().as_slice(), &command.stage.as_bytes().as_slice()],
+            concat!(
+                "SELECT * FROM imagery.image_dispatch_recovery WHERE ",
+                "dispatch_id=$1 AND job_id=$2 AND stage_id=$3 FOR UPDATE",
+            ),
+            &[
+                &command.dispatch.as_bytes().as_slice(),
+                &command.job.as_bytes().as_slice(),
+                &command.stage.as_bytes().as_slice(),
+            ],
         )
         .await
         .map_err(map_db)?
@@ -445,8 +488,11 @@ pub(crate) async fn finish_recovery_in(
         require_completed_receipts(tx, &stage).await?;
     }
     tx.execute(
-        "UPDATE imagery.image_dispatch_recovery SET recovery_state=$2, \
-        lease_until_ms=0,next_at_ms=$3,updated_at_ms=$4 WHERE dispatch_id=$1",
+        concat!(
+            "UPDATE imagery.image_dispatch_recovery SET recovery_state=$2, ",
+            "lease_until_ms=0,next_at_ms=$3,updated_at_ms=$4 WHERE ",
+            "dispatch_id=$1",
+        ),
         &[
             &command.dispatch.as_bytes().as_slice(),
             &state,

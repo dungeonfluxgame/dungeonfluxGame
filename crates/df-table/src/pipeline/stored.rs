@@ -8,13 +8,12 @@
 //! so no port is asked, no die is drawn, and the seat is told what it was told the first time. It
 //! never decides anything about the table.
 
-use crate::envelope::PendingId;
-use crate::outcome::{Decline, DeclineCode, Outcome};
-
 use super::Clarification;
 use super::books::{StoredClarification, StoredEnding, StoredOutcome};
 use super::table_access::PipelineTable;
 use super::turn::Turn;
+use crate::envelope::PendingId;
+use crate::outcome::{Decline, DeclineCode, Outcome};
 
 /// The outcome of an operation that was seen before: found in the result book (committed) or in
 /// the session's memory of inputs that committed nothing, so no port is asked, no die is drawn and

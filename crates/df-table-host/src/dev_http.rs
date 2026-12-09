@@ -13,10 +13,11 @@ use axum::extract::Query;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-/// The answer of every dev route. The page owns the type, so the envelope is one.
-pub use df_playground::dev_reply::DevReply;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+
+/// The answer of every dev route. The page owns the type, so the envelope is one.
+pub use df_playground::dev_reply::DevReply;
 
 /// A dev route module's typed error: the `error` of a `DevReply::Rejected`.
 ///

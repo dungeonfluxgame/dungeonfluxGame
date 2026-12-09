@@ -8,14 +8,10 @@
 use std::fmt;
 
 use axum::http::StatusCode;
+use serde::{Deserialize, Serialize};
+
 use df_content::persona::PersonaError as ContentError;
 use df_playground::limits::{MAXIMUM_CAPTURE_MS, MAXIMUM_QUESTION_CHARACTERS, MINIMUM_CAPTURE_MS};
-// The page reads these, so the page owns them and the JSON is one.
-pub use df_playground::voice_wire::{
-    MissingSetting, SpeechErrorKind, SpeechFeature, SpeechLimits, SpeechStatus, Transcript,
-    VoiceRow,
-};
-use serde::{Deserialize, Serialize};
 
 use super::limits::{MAXIMUM_KEY_TERM_CHARACTERS, MAXIMUM_KEY_TERM_WORDS, MAXIMUM_KEY_TERMS};
 use crate::dev_http::{BodyError, DevReply, QueryError, RouteError};
@@ -23,6 +19,12 @@ use crate::io_cause::IoCause;
 use crate::persona::PersonaError;
 use crate::persona::story::JudgeRouteError;
 use crate::playground::PlaygroundChangeError;
+
+// The page reads these, so the page owns them and the JSON is one.
+pub use df_playground::voice_wire::{
+    MissingSetting, SpeechErrorKind, SpeechFeature, SpeechLimits, SpeechStatus, Transcript,
+    VoiceRow,
+};
 
 /// The answer of a speech route: its value, or why it was refused.
 pub type SpeechReply<T> = DevReply<T, SpeechError>;
@@ -660,6 +662,12 @@ pub enum SpeechError {
     Disabled {
         feature: SpeechFeature,
     },
+    /// The daily TTS spend cap would be exceeded by this synthesis call.
+    BudgetExceeded {
+        spent_micro_dollars: u64,
+        budget_micro_dollars: u64,
+        requested_micro_dollars: u64,
+    },
     /// The task stopped without an answer.
     Stopped,
 }
@@ -699,6 +707,7 @@ impl SpeechError {
             Self::ClipsUnreadable { .. } => SpeechErrorKind::ClipsUnreadable,
             Self::Cue { .. } => SpeechErrorKind::Cue,
             Self::Disabled { .. } => SpeechErrorKind::Disabled,
+            Self::BudgetExceeded { .. } => SpeechErrorKind::BudgetExceeded,
             Self::Stopped => SpeechErrorKind::Stopped,
         }
     }
@@ -788,6 +797,17 @@ impl fmt::Display for SpeechError {
                     SpeechFeature::Stt => "speech to text",
                 }
             ),
+            Self::BudgetExceeded {
+                spent_micro_dollars,
+                budget_micro_dollars,
+                requested_micro_dollars,
+            } => write!(
+                formatter,
+                "daily TTS budget cap reached: spent {} + requested {} exceeds {} daily cap",
+                crate::audio_cost::format_usd(*spent_micro_dollars),
+                crate::audio_cost::format_usd(*requested_micro_dollars),
+                crate::audio_cost::format_usd(*budget_micro_dollars)
+            ),
             Self::Stopped => formatter.write_str("the speech task stopped without an answer"),
         }
     }
@@ -818,6 +838,7 @@ impl RouteError for SpeechError {
             Self::AudioTooLong { .. } | Self::TextTooLong { .. } => StatusCode::PAYLOAD_TOO_LARGE,
             Self::NoVoice { .. } => StatusCode::NOT_FOUND,
             Self::Disabled { .. } => StatusCode::CONFLICT,
+            Self::BudgetExceeded { .. } => StatusCode::TOO_MANY_REQUESTS,
             Self::NotConfigured { .. } => StatusCode::SERVICE_UNAVAILABLE,
             Self::Provider { .. } => StatusCode::BAD_GATEWAY,
             Self::Cue { cause } => cause.status(),

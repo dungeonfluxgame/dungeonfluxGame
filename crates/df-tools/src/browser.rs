@@ -1,14 +1,3 @@
-use df_observe::OperationContext;
-use df_protocol::transport_fixture::{
-    Sample, sample::Behavior, transport_fixture_client::TransportFixtureClient,
-};
-use df_rpc_bridge::{BrowserChannel, BrowserConnection, ConnectionSnapshot, RPC_MESSAGE_BYTES};
-use futures::{
-    FutureExt, SinkExt, Stream,
-    channel::{mpsc, oneshot},
-    future::{Either, select},
-};
-use gloo_timers::future::TimeoutFuture;
 use std::{
     cell::Cell,
     error::Error,
@@ -21,9 +10,22 @@ use std::{
     },
     task::{Context, Poll},
 };
+
+use futures::{
+    FutureExt, SinkExt, Stream,
+    channel::{mpsc, oneshot},
+    future::{Either, select},
+};
+use gloo_timers::future::TimeoutFuture;
 use tonic::{Code, Request, Status};
 use wasm_bindgen::{JsCast, prelude::*};
 use web_sys::{Document, HtmlButtonElement};
+
+use df_observe::OperationContext;
+use df_protocol::transport_fixture::{
+    Sample, sample::Behavior, transport_fixture_client::TransportFixtureClient,
+};
+use df_rpc_bridge::{BrowserChannel, BrowserConnection, ConnectionSnapshot, RPC_MESSAGE_BYTES};
 
 pub(super) type FixtureClient = TransportFixtureClient<BrowserChannel>;
 pub(super) fn sample(sequence: u32) -> Sample {
@@ -96,7 +98,10 @@ async fn run(document: Document) -> Result<(), String> {
     append(
         &document,
         &mut lines,
-        "PASS · Generated Rust browser bindings: exact protobuf fields in four modes, metadata/status/trailers/EOF, half-close/cancel and client message bounds",
+        concat!(
+            "PASS · Generated Rust browser bindings: exact protobuf fields in four modes, ",
+            "metadata/status/trailers/EOF, half-close/cancel and client message bounds"
+        ),
     );
     let reply = client
         .unary(request(sample(7))?)
@@ -330,7 +335,10 @@ async fn run(document: Document) -> Result<(), String> {
     append(
         &document,
         &mut lines,
-        "COMPLETE · Generated Rust browser binding and transport checks passed\nG02 INCONCLUSIVE · physical devices / adversarial receive memory pending",
+        concat!(
+            "COMPLETE · Generated Rust browser binding and transport checks passed\n",
+            "G02 INCONCLUSIVE · physical devices / adversarial receive memory pending"
+        ),
     );
     crate::qualification::save_report("semantics", &format!("Build: {}\n{lines}", crate::BUILD_ID))
         .await?;
@@ -513,7 +521,10 @@ async fn owned_close_checks(document: &Document, lines: &mut String) -> Result<(
     append_close(
         document,
         lines,
-        "PASS · Owned close: input_pending=true reader_pending=true repeated_close=true input_drop_before_response_drop=1 reader_terminal=error callback_owners=0",
+        concat!(
+            "PASS · Owned close: input_pending=true reader_pending=true repeated_close=true ",
+            "input_drop_before_response_drop=1 reader_terminal=error callback_owners=0"
+        ),
     );
     drop(response);
     drop(client);
@@ -610,7 +621,10 @@ async fn owned_close_checks(document: &Document, lines: &mut String) -> Result<(
     append_close(
         document,
         lines,
-        "PASS · Owned call Drop: response_pending=true input_pending=true input_drop=1 current_unary=preserved",
+        concat!(
+            "PASS · Owned call Drop: response_pending=true input_pending=true ",
+            "input_drop=1 current_unary=preserved"
+        ),
     );
 
     let owner_drop_id = js_sys::Date::now() as u64;
@@ -670,9 +684,9 @@ async fn owned_close_checks(document: &Document, lines: &mut String) -> Result<(
     append_close(
         document,
         lines,
-        &format!(
-            "PASS · Owned connection Drop: input_pending=true reader_pending=true input_drop_before_response_poll=1 retained_reader_terminal=error peer_closed=true {witness}"
-        ),
+        &format!("PASS · Owned connection Drop: input_pending=true reader_pending=true \
+                        input_drop_before_response_poll=1 retained_reader_terminal=error \
+                        peer_closed=true {witness}"),
     );
     drop(response);
     drop(client);
@@ -757,9 +771,9 @@ async fn owned_close_checks(document: &Document, lines: &mut String) -> Result<(
     append_close(
         document,
         lines,
-        &format!(
-            "PASS · Natural driver end: input_pending=true reader_pending=true input_drop_before_response_poll=1 retained_reader_terminal=error explicit_close=false callback_owners=0 completed_native_trigger=1 {witness}"
-        ),
+        &format!("PASS · Natural driver end: input_pending=true reader_pending=true \
+                        input_drop_before_response_poll=1 retained_reader_terminal=error \
+                        explicit_close=false callback_owners=0 completed_native_trigger=1 {witness}"),
     );
     drop(response);
     drop(client);
@@ -891,7 +905,10 @@ async fn run_close_reconnect(document: Document) -> Result<(), String> {
         &document,
         &mut lines,
         &format!(
-            "PASS · Preterminal WS loss: transport source present, no domain trailer, code={:?}, old_driver_failed={}, {witness}",
+            concat!(
+                "PASS · Preterminal WS loss: transport source present, no domain trailer, ",
+                "code={:?}, old_driver_failed={}, {witness}"
+            ),
             transport.code(),
             lost_snapshot.driver_failed
         ),
@@ -944,7 +961,10 @@ async fn run_close_reconnect(document: Document) -> Result<(), String> {
     append_close(
         &document,
         &mut lines,
-        "COMPLETE · Close/reconnect contract passed; preterminal operation outcome UNKNOWN, external operation-ID resync unimplemented",
+        concat!(
+            "COMPLETE · Close/reconnect contract passed; preterminal operation outcome UNKNOWN, ",
+            "external operation-ID resync unimplemented"
+        ),
     );
     crate::qualification::save_report(
         "close-reconnect",
@@ -1169,7 +1189,13 @@ pub fn start() -> Result<(), JsValue> {
         "READY · Rust/WASM initialized. Run all four RPC modes and failure checks.",
     );
     if let Some(build) = document.get_element_by_id("build") {
-        build.set_text_content(Some(&format!("Candidate: S00 transport / G02 qualification · Rust 1.98.1 · tonic 0.14.6 · h2 0.4.19 + browser clock · build {}", crate::BUILD_ID)));
+        build.set_text_content(Some(&format!(
+            concat!(
+                "Candidate: S00 transport / G02 qualification · Rust 1.98.1 · tonic 0.14.6 · ",
+                "h2 0.4.19 + browser clock · build {}"
+            ),
+            crate::BUILD_ID
+        )));
     }
     let active = Rc::new(Cell::new(false));
     crate::qualification::install(&document, active.clone())?;

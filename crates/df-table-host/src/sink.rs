@@ -153,7 +153,8 @@ impl LineEcho {
                     let lost = writer_dropped.swap(0, Ordering::Relaxed);
                     if lost > 0 {
                         write_line(&format!(
-                            "{lost} audit lines were not echoed (the terminal fell behind); see events"
+                            "{lost} audit lines were not echoed \
+                             (the terminal fell behind); see events"
                         ));
                     }
                 };

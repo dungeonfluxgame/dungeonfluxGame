@@ -5,10 +5,11 @@ use std::future::{Future, poll_fn};
 use std::io;
 use std::pin::pin;
 use std::task::Poll;
+
 use tokio::net::TcpStream;
 use tokio::time::{Instant, timeout_at};
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum ProxyError {
     Capacity,
     Protocol,
@@ -16,7 +17,7 @@ pub enum ProxyError {
     Deadline,
     ClosedBeforeCommit,
 }
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct CommitAckObservation {
     pub frontend_commit_forwarded: bool,
     pub postgres_commit_complete_observed: bool,

@@ -13,7 +13,7 @@ const REMOVED: &str = "[removed]";
 /// Longest panic message kept in a line.
 const MAXIMUM_DETAIL_CHARS: usize = 200;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event<'a> {
     Booted {
         route: &'static str,

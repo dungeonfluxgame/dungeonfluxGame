@@ -1,9 +1,11 @@
-use crate::TextKey;
-use df_types::{Currency, LocaleTag, Money, Usage, UsageUnit};
 use std::collections::BTreeMap;
 
+use df_types::{Currency, LocaleTag, Money, Usage, UsageUnit};
+
+use crate::TextKey;
+
 /// A source-declared slot kind, including its exact unit or currency discriminator.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArgumentKind {
     Text,
     Quantity(UsageUnit),
@@ -11,7 +13,7 @@ pub enum ArgumentKind {
 }
 
 /// Runtime data; text is never interpreted as a slot, key, markup, or command.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ArgumentValue {
     Text(String),
     Quantity(Usage),
@@ -19,7 +21,7 @@ pub enum ArgumentValue {
 }
 
 /// Structured catalog data, without a string template or executable language.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MessagePart {
     Literal(String),
     Argument { name: String, kind: ArgumentKind },
@@ -27,7 +29,7 @@ pub enum MessagePart {
 
 /// Semantic output; both literal and inserted text need encoding at the output sink.
 /// Numeric parts preserve exact quantities, units, money micro-units, and currency tags.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FormattedPart {
     Literal(String),
     Text(String),
@@ -36,7 +38,7 @@ pub enum FormattedPart {
 }
 
 /// A formatted catalog hit with the original key and actual lookup diagnostics.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct FormattedMessage {
     pub key: TextKey,
     pub source_locale: LocaleTag,
@@ -83,7 +85,7 @@ impl FormattedMessage {
 }
 
 /// Input-free rejection facts from source declaration or message admission.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MessageError {
     InvalidArgumentName,
     DeclarationMismatch,
@@ -92,7 +94,7 @@ pub enum MessageError {
 }
 
 /// Formatting refusals; names identify slots, never include supplied argument values.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum FormatError {
     MissingKey {
         key: TextKey,

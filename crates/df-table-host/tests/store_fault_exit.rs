@@ -293,10 +293,10 @@ fn a_restart_over_a_saved_head_serves_the_world_and_never_repeats_a_transfer_it_
             post(&address, "/dev/world/names", r#"{"name":"Mara"}"#).expect("an answer");
         assert_eq!((status, body.contains("Mara")), (200, true), "{body}");
         for (owner, count) in [("hero", 2), ("stash", 0)] {
-            let seed = format!(
-                r#"{{"owner":"{owner}","kind":"character","operation":"seed-{owner}","items":[{{"id":"rope","name":"rope",
-                "look":"a rope","count":{count}}}]}}"#
-            );
+            let seed = format!(concat!(
+                r#"{{"owner":"{owner}","kind":"character","operation":"seed-{owner}","items":"#,
+                r#"[{{"id":"rope","name":"rope","look":"a rope","count":{count}}}]}}"#,
+            ));
             let (status, body) =
                 post(&address, "/dev/world/inventory/set", &seed).expect("an answer");
             assert_eq!(status, 200, "{body}");

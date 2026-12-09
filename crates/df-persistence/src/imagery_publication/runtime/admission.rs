@@ -1,6 +1,8 @@
-//! Local admission uses the existing catalog and a guarded durable allocation, with no finance rows.
-use super::{NativeImagePublisher, catalog_error, conflict, local_stage, publication_error};
-use crate::imagery_publication::{rows, sources};
+//! Local admission uses the existing catalog and a guarded durable allocation, with no finance
+//! rows.
+
+use tokio_postgres::IsolationLevel;
+
 use df_assets::{
     Admission, AdmitOutcome, AssetId, AssetKind, AttemptId, Audience, Clock, DedupeScope,
     ObjectStore, Provenance, QuotaScope, RetentionClass,
@@ -13,7 +15,9 @@ use df_imagery::runtime::{
     retained_config,
 };
 use df_imagery::{AccountingMode, ImageJob, ImageOwner, owner_scope_bytes};
-use tokio_postgres::IsolationLevel;
+
+use super::{NativeImagePublisher, catalog_error, conflict, local_stage, publication_error};
+use crate::imagery_publication::{rows, sources};
 
 fn local_projection_error(error: tokio_postgres::Error) -> RuntimeError {
     if error.code().is_some_and(|code| code.code() == "23514") {
@@ -63,10 +67,23 @@ async fn project_candidate_in(
     };
     let usage =
         i32::try_from(economic.usage_revision()).map_err(|_| RuntimeError::InvalidRecord)?;
-    let row = tx.query_opt(
-        "SELECT evidence FROM imagery.image_dispatch_usage WHERE owner_scope=$1 AND job_id=$2 AND stage_id=$3 AND dispatch_id=$4 AND revision=$5",
-        &[&owner_scope_bytes(&job.owner), &job.job.as_bytes().as_slice(), &stage.as_bytes().as_slice(), &dispatch.as_bytes().as_slice(), &i64::from(usage)],
-    ).await.map_err(local_projection_error)?.ok_or_else(conflict)?;
+    let row = tx
+        .query_opt(
+            concat!(
+                "SELECT evidence FROM imagery.image_dispatch_usage WHERE owner_scope=$1 AND ",
+                "job_id=$2 AND stage_id=$3 AND dispatch_id=$4 AND revision=$5",
+            ),
+            &[
+                &owner_scope_bytes(&job.owner),
+                &job.job.as_bytes().as_slice(),
+                &stage.as_bytes().as_slice(),
+                &dispatch.as_bytes().as_slice(),
+                &i64::from(usage),
+            ],
+        )
+        .await
+        .map_err(local_projection_error)?
+        .ok_or_else(conflict)?;
     let expected = if row.get::<_, String>(0) == "unknown" {
         None
     } else {
@@ -298,7 +315,19 @@ impl<S: ObjectStore + 'static, I: RuntimeIds, C: Clock> ImageDispatchAdmission
         )
         .await
         .map_err(|error| publication_error(rows::database_error(error)))?;
-        let metadata=tx.query_one("SELECT intent_digest,config_digest FROM imagery.image_job WHERE owner_scope=$1 AND job_id=$2 FOR UPDATE", &[&owner_scope_bytes(&scope.owner),&scope.job.as_bytes().as_slice()]).await.map_err(|error|publication_error(rows::database_error(error)))?;
+        let metadata = tx
+            .query_one(
+                concat!(
+                    "SELECT intent_digest,config_digest FROM imagery.image_job WHERE ",
+                    "owner_scope=$1 AND job_id=$2 FOR UPDATE",
+                ),
+                &[
+                    &owner_scope_bytes(&scope.owner),
+                    &scope.job.as_bytes().as_slice(),
+                ],
+            )
+            .await
+            .map_err(|error| publication_error(rows::database_error(error)))?;
         let intent: [u8; 32] = metadata
             .get::<_, Vec<u8>>("intent_digest")
             .try_into()
@@ -586,7 +615,34 @@ impl<S: ObjectStore + 'static, I: RuntimeIds, C: Clock> ImageDispatchAdmission
             .start()
             .await
             .map_err(|error| publication_error(rows::database_error(error)))?;
-        let stored=tx.query_opt("SELECT s.stage_kind,s.stage_id,d.dispatch_state,EXISTS(SELECT 1 FROM imagery.image_candidate_checkpoint c WHERE c.dispatch_id=d.dispatch_id) AS has_candidate,EXISTS(SELECT 1 FROM imagery.image_job_result r WHERE r.owner_scope=s.owner_scope AND r.job_id=d.job_id AND r.stage_id=d.stage_id AND r.dispatch_id=d.dispatch_id AND NOT EXISTS(SELECT 1 FROM imagery.image_final_selection f WHERE f.job_id=r.job_id)) AS has_legacy_ready,EXISTS(SELECT 1 FROM imagery.image_no_delivery n WHERE n.owner_scope=s.owner_scope AND n.job_id=d.job_id AND n.actor_stage_id=d.stage_id AND n.actor_dispatch_id=d.dispatch_id AND n.reason='source_denied' AND n.legacy_output_write_id IS NOT NULL) AS has_legacy_undelivered FROM imagery.image_execution_stage s JOIN imagery.image_dispatch_attempt d USING(job_id,stage_id) WHERE s.owner_scope=$1 AND s.job_id=$2 AND d.dispatch_id=$3", &[&owner_scope_bytes(&job.owner),&job.job.as_bytes().as_slice(),&dispatch.as_bytes().as_slice()]).await.map_err(|error|publication_error(rows::database_error(error)))?.ok_or(RuntimeError::InvalidRecord)?;
+        let stored = tx
+            .query_opt(
+                concat!(
+                    "SELECT s.stage_kind,s.stage_id,d.dispatch_state,EXISTS(SELECT 1 ",
+                    "FROM imagery.image_candidate_checkpoint c WHERE ",
+                    "c.dispatch_id=d.dispatch_id) AS has_candidate,EXISTS(SELECT 1 ",
+                    "FROM imagery.image_job_result r WHERE r.owner_scope=s.owner_scope ",
+                    "AND r.job_id=d.job_id AND r.stage_id=d.stage_id AND ",
+                    "r.dispatch_id=d.dispatch_id AND NOT EXISTS(SELECT 1 FROM ",
+                    "imagery.image_final_selection f WHERE f.job_id=r.job_id)) AS ",
+                    "has_legacy_ready,EXISTS(SELECT 1 FROM imagery.image_no_delivery n ",
+                    "WHERE n.owner_scope=s.owner_scope AND n.job_id=d.job_id AND ",
+                    "n.actor_stage_id=d.stage_id AND n.actor_dispatch_id=d.dispatch_id ",
+                    "AND n.reason='source_denied' AND n.legacy_output_write_id IS NOT ",
+                    "NULL) AS has_legacy_undelivered FROM ",
+                    "imagery.image_execution_stage s JOIN ",
+                    "imagery.image_dispatch_attempt d USING(job_id,stage_id) WHERE ",
+                    "s.owner_scope=$1 AND s.job_id=$2 AND d.dispatch_id=$3",
+                ),
+                &[
+                    &owner_scope_bytes(&job.owner),
+                    &job.job.as_bytes().as_slice(),
+                    &dispatch.as_bytes().as_slice(),
+                ],
+            )
+            .await
+            .map_err(|error| publication_error(rows::database_error(error)))?
+            .ok_or(RuntimeError::InvalidRecord)?;
         let kind = StageKind::from_key(&stored.get::<_, String>("stage_kind"))
             .ok_or(RuntimeError::InvalidRecord)?;
         if stored.get::<_, String>("dispatch_state") == "declined" {

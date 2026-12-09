@@ -1,8 +1,9 @@
 //! Fixed legacy focus-mask rasterization over an authorized segmentation observation.
 //! Run projection and encoded Gray Gaussian blur preserve the existing display-mask bytes.
 
-use image::{GrayImage, ImageReader, Luma, Rgba, RgbaImage};
 use std::{io::Cursor, mem::size_of};
+
+use image::{GrayImage, ImageReader, Luma, Rgba, RgbaImage};
 
 use super::{CancelCheck, RasterError, ResolveBytes, bounds::LiveBudget, decode};
 use crate::transform::SEGMENTATION_MASK_CONTRACT_REVISION;

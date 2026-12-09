@@ -7,14 +7,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::HeaderMap;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
 use df_battle_hand::wire::{
     ActRequest, HandError, HandPhase, HandReply, HandView, HeroRequest, OptionGroupKind, OptionId,
 };
 use df_battlefield::intro::{INTRO_END_PART, INTRO_RECIPE};
 use df_battlefield::timeline::TimelineView;
 use df_battlefield::wire::{VfxLogEntry, VfxLogReport, VfxPhase};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
 
 use crate::catalog::LevelCatalog;
 use crate::catalog_tests::catalog_directory;
@@ -45,11 +46,12 @@ function turns.start()
         ecs.set(entity, "Position", { col = spec[4], row = 0 })
         ecs.set(entity, "Health", { hp = 9, max = 9, temp = 0 })
         ecs.set(entity, "Stats", { ac = 16, speed = 30 })
+        ecs.set(entity, "Derived", { ac = 16, bloodied = false })
         ecs.set(entity, "Resources",
             { action = 1, bonus_action = 1, reaction = 1, movement_ft = 30 })
     end
     ecs.set_resource("battle.turn",
-        { round = 1, order = { "hero", "goblin" }, index = 1, active = "hero" })
+        { round = 1, order = { "hero", "goblin" }, index = 1, active = "hero", acting = "hero" })
     ecs.set_resource("battle.state", { phase = "running" })
 end
 local function offers(id)
@@ -84,6 +86,7 @@ function turns.tick()
     else
         turn.active = id == "hero" and "goblin" or "hero"
         if turn.active == "hero" then turn.round = turn.round + 1 end
+        turn.acting = turn.active
         ecs.set_resource("battle.turn", turn)
     end
     return "running"
@@ -447,12 +450,12 @@ async fn after_the_battle_ends_choices_are_refused_and_the_hero_can_be_released(
 fn turns_with_opening() -> String {
     let started = r#"ecs.set_resource("battle.state", { phase = "running" })
 end"#;
-    let turn = r#"index = 1, active = "hero" })"#;
+    let turn = r#"index = 1, active = "hero", acting = "hero" })"#;
     assert!(TURNS.contains(started) && TURNS.contains(turn));
     TURNS
         .replacen(
             turn,
-            r#"index = 1, active = "hero",
+            r#"index = 1, active = "hero", acting = "hero",
             initiative = { hero = { total = 17 }, goblin = { total = 8 } } })"#,
             1,
         )
@@ -512,6 +515,7 @@ async fn while_the_opening_plays_a_phone_sees_the_turn_order_and_waits() {
             at_ms: 0.0,
             duration_ms: 0.0,
             hit: None,
+            play_ms: None,
         }],
     };
     let report = serde_json::to_string(&end).expect("json");

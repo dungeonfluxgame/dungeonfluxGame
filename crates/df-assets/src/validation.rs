@@ -1,12 +1,13 @@
 //! Bounded validation and metadata-stripping re-encoding for uploaded raster images.
 
-use image::{DynamicImage, ImageFormat, ImageReader};
 use std::io::Cursor;
+
+use image::{DynamicImage, ImageFormat, ImageReader};
 
 pub const MAX_UPLOAD_BYTES: usize = 10 * 1024 * 1024;
 pub const MAX_IMAGE_PIXELS: u64 = 20_000_000;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageRejection {
     TooLarge,
     UnsupportedFormat,
@@ -19,7 +20,7 @@ pub enum ImageRejection {
     EncodeFailed,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidatedImage {
     pub bytes: Vec<u8>,
     pub mime: &'static str,

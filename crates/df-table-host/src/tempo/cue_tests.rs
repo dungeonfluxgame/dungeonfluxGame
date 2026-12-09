@@ -246,7 +246,6 @@ fn a_roam_day_follows_the_journey_and_never_changes_inside_a_dwell() {
         let decision = journey.boundary(due, None);
         wake = Some(record(&mut changes, &journey, due, decision));
     }
-    eprintln!("{changes:?}");
     let played: std::collections::BTreeSet<&str> =
         changes.iter().map(|(_, id)| id.as_str()).collect();
     assert_eq!(

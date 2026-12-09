@@ -11,10 +11,11 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use df_customer::{AccountStore, EmailAddress, fakes::MemoryAccountStore};
-use df_portal::app_api::fakes::FakePorts;
 use serde::Deserialize;
 use serde_json::json;
+
+use df_customer::{AccountStore, EmailAddress, fakes::MemoryAccountStore};
+use df_portal::app_api::fakes::FakePorts;
 
 #[derive(Clone)]
 pub struct StaffCodes {

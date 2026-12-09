@@ -1,6 +1,6 @@
 //! The look-ahead worker over the real broker and the scripted fake providers, on a manual clock:
-//! the acceptance cases of SB-LA (hit, miss, stale, preempt, cancel). No live provider is called and
-//! nothing is spent; time is an explicit number of milliseconds and no test sleeps.
+//! the acceptance cases of SB-LA (hit, miss, stale, preempt, cancel). No live provider is called
+//! and nothing is spent; time is an explicit number of milliseconds and no test sleeps.
 
 use std::sync::Arc;
 
@@ -143,8 +143,8 @@ impl Rig {
         }
     }
 
-    /// The table enters scene `number` (a place called `place`): the world changes, the look-ahead is
-    /// asked, and the scene is opened in the builder with what it built, as the pacer does.
+    /// The table enters scene `number` (a place called `place`): the world changes, the look-ahead
+    /// is asked, and the scene is opened in the builder with what it built, as the pacer does.
     fn transition(&mut self, number: u64, place: &str) -> Take {
         self.transition_after(number, place, |_| {})
     }
@@ -272,10 +272,10 @@ fn a_changed_story_discards_the_build_in_flight_and_builds_the_new_target() {
         1
     );
     assert!(
-        rig.audit
-            .broker_events()
-            .iter()
-            .any(|event| matches!(event, BrokerEvent::Cancelled { purpose, .. } if purpose.as_str() == "lookahead_background")),
+        rig.audit.broker_events().iter().any(|event| matches!(
+            event,
+            BrokerEvent::Cancelled { purpose, .. } if purpose.as_str() == "lookahead_background"
+        )),
         "the broker request of the stale build is cancelled"
     );
     rig.run(BUILD_MS + 500, PlanView::default());
@@ -415,7 +415,8 @@ fn the_lowest_class_never_starves_a_foreground_request() {
     let baseline = alone.build_first_plate(CURRENT).expect("a plate");
     assert_eq!(
         foreground, baseline,
-        "the foreground build took {foreground} ms with a look-ahead call out and {baseline} ms alone"
+        "the foreground build took {foreground} ms with a look-ahead call out \
+         and {baseline} ms alone"
     );
     assert!(
         rig.audit.broker_events().iter().any(|event| matches!(

@@ -5,10 +5,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use serde_json::{Value, json};
+
 use df_ai::text::TextOutcome;
 use df_ai::text_fixture::ScriptedBackend;
 use df_content::persona::Persona;
-use serde_json::{Value, json};
 
 use super::routes::router_with;
 use crate::speech::fixtures::{FakePort, speech_over};

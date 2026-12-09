@@ -3,10 +3,10 @@
 //!
 //! Components are `Name`, `Kind`, `Position` and `Fields`, which every element has, `Motion`,
 //! which an element has while it travels, and the appearance components `Rotation` (a `Degrees`)
-//! and `Pivot`, which an element has once it has been turned. A name is unique and is how everything outside the
-//! world refers to an element; the entity handle never leaves this crate's internals. The world
-//! owns the structure (who exists, who moves) and never judges whether a value is valid for a
-//! kind: `canvas.rs` checks that before it changes the world.
+//! and `Pivot`, which an element has once it has been turned. A name is unique and is how
+//! everything outside the world refers to an element; the entity handle never leaves this crate's
+//! internals. The world owns the structure (who exists, who moves) and never judges whether a
+//! value is valid for a kind: `canvas.rs` checks that before it changes the world.
 //!
 //! Reads that leave the world return an `Element`, a snapshot assembled from the components, so a
 //! viewer never holds a borrow into the stores.
@@ -23,7 +23,7 @@ use crate::motion::{self, Motion};
 pub(crate) type Fields = BTreeMap<FieldName, FieldValue>;
 
 /// What one tick of motion did, in names.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Travelled {
     pub moved: usize,
     pub arrived: Vec<ElementId>,

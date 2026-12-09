@@ -23,7 +23,7 @@ use crate::registry::{Enablement, Registry};
 
 listed_enum! {
     /// The reports a host can ask for, one per stateful module.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
     #[serde(rename_all = "snake_case")]
     pub enum ReportName {
         OwnerQueue,

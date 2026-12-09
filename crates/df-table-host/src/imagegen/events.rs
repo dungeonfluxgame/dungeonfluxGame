@@ -10,11 +10,12 @@
 
 use std::time::Duration;
 
+use df_imagery::oneshot::CleanupCause;
+
 use super::backend::{BackendError, BackendTuning};
 use super::limits::MAXIMUM_NAME_CHARS;
 use super::model::{Aspect, Priority, Purpose};
 use super::request::GenerateError;
-use df_imagery::oneshot::CleanupCause;
 
 /// One thing the generator did.
 #[derive(Debug, Clone, PartialEq, Eq)]

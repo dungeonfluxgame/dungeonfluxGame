@@ -6,9 +6,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
+use tokio::sync::Notify;
+
 use df_playground::pages::wire::BuyDone;
 use df_playground::seat::wire::{SeatAction, SeatOutcome};
-use tokio::sync::Notify;
 
 use super::once;
 use crate::seat::key::KeyHash;

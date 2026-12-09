@@ -1,15 +1,16 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use serde_json::json;
+
 use df_battle_dice::FakeTumbler;
 use df_battle_dice::playback::pose_at;
 use df_battle_dice::solids::Solid;
 use df_battle_script::FeedEvent;
 use df_battlefield::dice_moment::moment_ms;
 use df_battlefield::dice_roll::{ChipTone, NaturalRoll, RollKind, RollMode, RollOutcome};
-use serde_json::json;
 
-use crate::dice::{DiceHold, DicePoll, DiceThrows, MOST_ROLLS, explained_rolls};
+use crate::dice::{CaptionHold, DiceHold, DicePoll, DiceThrows, MOST_ROLLS, explained_rolls};
 
 fn event(seq: u64, name: &str, payload: serde_json::Value) -> FeedEvent {
     FeedEvent {
@@ -39,7 +40,8 @@ fn advantage_attack(seq: u64) -> FeedEvent {
             "attacker": "vex", "target": "goblin_2", "name": "Shortbow", "mode": "ranged",
             "faces": [4, 20], "kept": 20, "roll_mode": "advantage",
             "advantage": ["unseen_attacker"], "disadvantage": [], "bonus": 5, "bless": 2,
-            "bane": 0, "exhaustion_penalty": 0, "cover": "half", "ac": 15, "total": 27,
+            "bane": 0, "exhaustion_penalty": 0, "cover": "three_quarters", "cover_bonus": 5,
+            "shield_bonus": 5, "shield": true, "ac": 15, "total": 27,
             "hit": true, "critical": true, "bonus_features": 0
         }),
     )
@@ -65,7 +67,8 @@ fn an_attack_roll_is_explained_in_words_with_its_kept_die_and_modifiers() {
             "+5 Shortbow",
             "Bless +2",
             "Advantage: Unseen Attacker",
-            "Half cover: +2 AC for Goblin 2"
+            "Three-quarters cover: +5 AC for Goblin 2",
+            "Goblin 2 casts Shield: +5 AC"
         ]
     );
     assert_eq!(roll.chips[3].tone, ChipTone::Note);
@@ -81,10 +84,10 @@ fn damage_saves_checks_and_death_saves_are_rolls_and_other_events_are_not() {
         event(
             2,
             "damage",
-            json!({ "target": "goblin_2", "source": "vex", "critical": false, "total": 9,
+            json!({ "target": "goblin_2", "source": "vex", "critical": true, "total": 9,
                 "hp_before": 11, "hp_after": 2, "max": 11,
                 "parts": [{ "dice": "1d6", "faces": [6], "bonus": 3, "total": 9,
-                    "type": "piercing", "taken": 9 }] }),
+                    "type": "piercing", "taken": 9, "doubled": true }] }),
         ),
         event(
             3,
@@ -97,7 +100,8 @@ fn damage_saves_checks_and_death_saves_are_rolls_and_other_events_are_not() {
             4,
             "death_save",
             json!({ "who": "vex", "faces": [1], "kept": 1, "dc": 10,
-                "result": "critical_failure", "successes": 0, "failures": 2, "mode": "normal" }),
+                "result": "critical_failure", "failures_added": 2, "successes": 0, "failures": 2,
+                "mode": "normal" }),
         ),
         event(
             5,
@@ -114,6 +118,7 @@ fn damage_saves_checks_and_death_saves_are_rolls_and_other_events_are_not() {
     let damage = &rolls[0];
     assert_eq!(damage.headline, "Vex deals damage to Goblin 2");
     assert_eq!(damage.dice[0].sides, 6);
+    assert_eq!(damage.chips[0].text, "Critical hit: damage dice doubled");
     let health = damage.health.as_ref().unwrap();
     assert_eq!((health.before, health.after, health.maximum), (11, 2, 11));
     let save = &rolls[1];
@@ -123,6 +128,13 @@ fn damage_saves_checks_and_death_saves_are_rolls_and_other_events_are_not() {
     assert_eq!(save.margin, Some(-2));
     assert_eq!(rolls[2].natural, Some(NaturalRoll::One));
     assert_eq!(rolls[2].outcome, Some(RollOutcome::Failure));
+    assert!(
+        rolls[2]
+            .chips
+            .iter()
+            .any(|chip| chip.text == "A 1 counts as 2 failures")
+    );
+    assert_eq!(rolls[2].need.as_ref().map(|need| need.number), Some(10));
 }
 
 #[test]
@@ -132,7 +144,7 @@ fn an_opening_initiative_is_one_throw_with_a_die_per_roller() {
             seq,
             "initiative",
             json!({ "who": who, "faces": [face], "kept": face, "bonus": bonus,
-                "total": face as i64 + bonus, "mode": "normal" }),
+                "total": face as i64 + bonus, "mode": "normal", "detail": "highest acts first" }),
         )
     };
     let events = [
@@ -147,6 +159,7 @@ fn an_opening_initiative_is_one_throw_with_a_die_per_roller() {
     assert_eq!(rolls[0].dice.len(), 2);
     assert_eq!(rolls[0].dice[1].roller.as_deref(), Some("goblin_2"));
     assert_eq!(rolls[0].dice[1].total, Some(11));
+    assert_eq!(rolls[0].detail.as_deref(), Some("highest acts first"));
 }
 
 #[test]
@@ -221,4 +234,98 @@ fn initiative_rolls_are_left_to_the_openings_hold() {
     roll.kind = df_battlefield::dice_roll::RollKind::Initiative;
     let mut hold = DiceHold::default();
     assert_eq!(hold.note(&[roll], Instant::now()), None);
+}
+
+#[test]
+fn a_dm_line_holds_the_ticks_from_the_dice_hold_s_end_for_its_caption() {
+    let now = Instant::now();
+    let dice_until = now + Duration::from_millis(4000);
+    let mut hold = CaptionHold::default();
+    assert!(hold.note(3, 7500, Some(dice_until), now));
+    assert!(!hold.note(3, 7500, Some(dice_until), now), "once a line");
+    let end = dice_until + Duration::from_millis(7500);
+    assert_eq!(hold.poll(end - Duration::from_millis(1)), DicePoll::Held);
+    assert_eq!(hold.poll(end), DicePoll::Resumed);
+    // With no dice playing it holds from now.
+    assert!(hold.note(4, 2000, None, end));
+    assert_eq!(
+        hold.poll(end + Duration::from_millis(2000)),
+        DicePoll::Resumed
+    );
+    hold.clear();
+    assert_eq!(hold.poll(end), DicePoll::Free);
+}
+
+#[test]
+fn a_hold_paused_longer_than_it_lasts_never_ends_while_paused_and_keeps_what_it_had_left() {
+    let now = Instant::now();
+    let ms = |ms: u64| Duration::from_millis(ms);
+    // A 3 s caption hold, paused 1 s in for 10 s, polled every 100 ms through the pause.
+    let mut hold = CaptionHold::default();
+    assert!(hold.note(5, 3000, None, now));
+    hold.freeze(now + ms(1000));
+    for step in 0..=100 {
+        assert_eq!(
+            hold.poll(now + ms(1000 + step * 100)),
+            DicePoll::Held,
+            "a paused hold neither runs out nor ends"
+        );
+    }
+    assert_eq!(hold.thaw(now + ms(11_000)), ms(10_000));
+    // 2 s were left when it paused, and the 1 s it had run is given back: the page may not have
+    // shown the caption yet.
+    assert_eq!(hold.poll(now + ms(13_999)), DicePoll::Held);
+    assert_eq!(hold.poll(now + ms(14_000)), DicePoll::Resumed);
+
+    // The dice hold alike, and one cleared while paused (a seek) stays paused.
+    let mut dice = DiceHold::default();
+    dice.freeze(now);
+    dice.clear_to(9);
+    assert_eq!(dice.poll(now + ms(50_000)), DicePoll::Free);
+    assert_eq!(dice.thaw(now + ms(60_000)), ms(60_000));
+}
+
+#[test]
+fn a_pause_before_the_page_shows_the_tray_still_leaves_the_whole_hold_after_the_resume() {
+    let start = Instant::now();
+    let ms = |ms: u64| Duration::from_millis(ms);
+    let roll = thrown_attack;
+    // A javelin's 3 s tray, held from the tick at 0; the page would show it at 600 ms, but the
+    // battle pauses at 450 ms (before it shows) for 17 s.
+    let mut dice = DiceHold::default();
+    assert_eq!(dice.note(&[roll(4, 3000)], start), Some((1, 3000)));
+    dice.freeze(start + ms(450));
+    let resume = start + ms(17_450);
+    assert_eq!(dice.thaw(resume), ms(17_000));
+    // The page plays the whole tray after the resume: the next turn waits for all 3 s of it.
+    assert_eq!(dice.poll(resume + ms(2_999)), DicePoll::Held);
+    assert_eq!(dice.poll(resume + ms(3_000)), DicePoll::Resumed);
+
+    // A pause late in a long hold gives back at most the page's lag, and only once: a second
+    // pause after the resume gives back nothing more.
+    let mut late = DiceHold::default();
+    late.note(&[roll(7, 6000)], start);
+    late.freeze(start + ms(5000));
+    late.thaw(start + ms(6000));
+    // 1 s was left, and 2 s (HOLD_PAGE_LAG_MS) are given back.
+    assert_eq!(late.until(), Some(start + ms(9000)));
+    late.freeze(start + ms(6500));
+    late.thaw(start + ms(7500));
+    assert_eq!(late.until(), Some(start + ms(10_000)));
+    assert_eq!(late.poll(start + ms(9_999)), DicePoll::Held);
+    assert_eq!(late.poll(start + ms(10_000)), DicePoll::Resumed);
+}
+
+#[test]
+fn a_reason_given_twice_shows_once() {
+    let mut attack = advantage_attack(7);
+    attack.payload["advantage"] = json!(["guided", "guided", "unseen_attacker"]);
+    let rolls = explained_rolls(&[attack], &name_of, &no_maximum);
+    let notes: Vec<&str> = rolls[0]
+        .chips
+        .iter()
+        .map(|chip| chip.text.as_str())
+        .filter(|text| text.starts_with("Advantage"))
+        .collect();
+    assert_eq!(notes, ["Advantage: Guided", "Advantage: Unseen Attacker"]);
 }

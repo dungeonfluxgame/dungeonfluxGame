@@ -11,8 +11,8 @@
 //! Class A (`EventClass::Always`) events are always on and never sampled. The fields of an engine
 //! class A event are a contract operators read, so they only ever grow: `table`, `scene`,
 //! `machine`, `operation_id`, `turn_seq`, `epoch`, `revision`, `length`, `evidence`, `cause`,
-//! `code`, `ms` and the other keys a test pins (`event_tests.rs`, question 89). Class B (`EventClass::Verbose`) is
-//! detail a host may leave out.
+//! `code`, `ms` and the other keys a test pins (`event_tests.rs`, question 89). Class B
+//! (`EventClass::Verbose`) is detail a host may leave out.
 
 pub(crate) mod cause;
 pub mod field;

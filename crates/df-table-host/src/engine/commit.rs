@@ -151,7 +151,7 @@ impl Parent {
 }
 
 /// The named byte strings of one checkpoint, in name order.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Segments(BTreeMap<String, Vec<u8>>);
 
 impl Segments {
@@ -481,7 +481,7 @@ pub enum PinOutcome {
 }
 
 /// What a sweep did.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SweepReport {
     /// Files removed.
     pub deleted: usize,

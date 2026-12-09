@@ -6,8 +6,9 @@
 //! What a viewer is told depends on who they are: the keeper of a stall sees all of it (ask, tiers,
 //! floor), anyone else only what the stall posts, so a customer's persona cannot repeat the floor.
 
-use df_content::world_bible::{Item, Place, PriceQuote, Stall, WorldBible, quote};
 use serde_json::{Value, json};
+
+use df_content::world_bible::{Item, Place, PriceQuote, Stall, WorldBible, quote};
 
 /// What a customer's facts say about how to get a price.
 const CUSTOMER_NOTE: &str = "Ask the keeper for a quote; only the keeper quotes a price.";

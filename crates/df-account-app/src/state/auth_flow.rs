@@ -15,7 +15,7 @@ use crate::{
     },
 };
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignUpForm {
     pub email: String,
     pub password: String,
@@ -25,7 +25,7 @@ pub struct SignUpForm {
     pub submit: Submit,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignInForm {
     pub email: String,
     pub password: String,
@@ -35,7 +35,7 @@ pub struct SignInForm {
 }
 
 /// "Check your email": the address the link went to, when this visit sent it.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifyPending {
     pub sent_to: Option<String>,
     pub resend: Submit,
@@ -44,7 +44,7 @@ pub struct VerifyPending {
 
 /// The emailed link opened: the mailbox owner chooses the account password, then verifies
 /// (link scanners never submit the form).
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifyConfirm {
     pub token: String,
     pub password: String,
@@ -53,14 +53,14 @@ pub struct VerifyConfirm {
     pub outcome: Option<VerifyOutcome>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForgotForm {
     pub email: String,
     pub submit: Submit,
     pub is_sent: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResetForm {
     pub token: Option<String>,
     pub password: String,

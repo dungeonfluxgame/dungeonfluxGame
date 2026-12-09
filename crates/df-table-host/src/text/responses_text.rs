@@ -11,13 +11,13 @@
 use std::sync::Arc;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
+use zeroize::Zeroizing;
+
 use df_ai::text::{
     TextBackend, TextOutcome, TextReceipt, TextRequest, TextUsage, UnavailableReason,
 };
-
 use df_providers::{HttpRequest, NativeHttp, NativeHttpCause, ProviderLimits};
-use serde_json::{Value, json};
-use zeroize::Zeroizing;
 
 use super::limits::MAXIMUM_RESPONSES_OUTPUT_TOKENS;
 use super::{facts_text, usage_from};

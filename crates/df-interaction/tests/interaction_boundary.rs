@@ -2,13 +2,12 @@ use std::cell::Cell;
 
 use df_interaction::conversation::*;
 use df_interaction::debts::*;
-use df_interaction::relationships::*;
-use df_interaction::speech::*;
-
 use df_interaction::reactions::{
     NoReactionReason, ReactionEntry, ReactionError, ReactionLimit, ReactionLimits, ReactionOutcome,
     ReactionPolicy, ReactionRequest, ReactionSourceOwner, ReactionSourceRefusal, react,
 };
+use df_interaction::relationships::*;
+use df_interaction::speech::*;
 use df_model::checkpoint::*;
 use df_types::{
     BuildIdentity, LocaleTag, MemberId, OperationId, RecoveryEpoch, RevisionLabel, RunId,

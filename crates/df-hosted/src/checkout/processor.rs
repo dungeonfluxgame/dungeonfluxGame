@@ -8,10 +8,11 @@
 use std::{future::Future, pin::Pin};
 
 use axum::http::HeaderMap;
+use serde_json::Value;
+
 use df_account_app::wire::{CheckoutCreated, CheckoutStatus, CheckoutView};
 use df_portal::app_api::ports::{PortError, PortResult};
 use df_types::{AccountId, CheckoutId, OperationId};
-use serde_json::Value;
 
 use super::{
     Checkout, Processor,
@@ -141,7 +142,8 @@ pub(super) async fn claim(
     let row = connection
         .client
         .query_opt(
-            "SELECT provider,amount_cents FROM hosted.checkout_provider WHERE account_id=$1 AND request_id=$2",
+            "SELECT provider,amount_cents FROM hosted.checkout_provider \
+             WHERE account_id=$1 AND request_id=$2",
             &[&&account.as_bytes()[..], &&request.as_bytes()[..]],
         )
         .await
@@ -171,14 +173,21 @@ pub(super) async fn bind(
     let name = owner.name();
     transaction
         .execute(
-            "INSERT INTO hosted.checkout_provider(account_id,request_id,provider,amount_cents) VALUES($1,$2,$3,$4) ON CONFLICT(account_id,request_id) DO NOTHING",
-            &[&&account.as_bytes()[..], &&request.as_bytes()[..], &name, &cents],
+            "INSERT INTO hosted.checkout_provider(account_id,request_id,provider,amount_cents) \
+             VALUES($1,$2,$3,$4) ON CONFLICT(account_id,request_id) DO NOTHING",
+            &[
+                &&account.as_bytes()[..],
+                &&request.as_bytes()[..],
+                &name,
+                &cents,
+            ],
         )
         .await
         .map_err(Error::Database)?;
     let row = transaction
         .query_one(
-            "SELECT provider,amount_cents FROM hosted.checkout_provider WHERE account_id=$1 AND request_id=$2",
+            "SELECT provider,amount_cents FROM hosted.checkout_provider \
+             WHERE account_id=$1 AND request_id=$2",
             &[&&account.as_bytes()[..], &&request.as_bytes()[..]],
         )
         .await
@@ -195,7 +204,8 @@ pub(super) async fn bind(
 /// The checkout this request already issued, from whichever processor started it, even one no
 /// longer configured, with whether it was issued in test mode: a replay returns the stored address
 /// and never spends quota. `Forbidden` when the replay changes the amount; `Ok(None)` when
-/// nothing was issued yet. The last flag says whether that page can still be used. A processor adds one arm to the query.
+/// nothing was issued yet. The last flag says whether that page can still be used. A processor
+/// adds one arm to the query.
 pub(super) async fn stored_checkout(
     connection: &Connection,
     account: AccountId,
@@ -208,8 +218,8 @@ pub(super) async fn stored_checkout(
         .iter()
         .map(|processor| {
             format!(
-                "SELECT operation_id,amount_cents,redirect_url,is_test_mode,replayable FROM hosted.{} \
-                 WHERE account_id=$1 AND request_id=$2 AND redirect_url IS NOT NULL",
+                "SELECT operation_id,amount_cents,redirect_url,is_test_mode,replayable \
+                 FROM hosted.{} WHERE account_id=$1 AND request_id=$2 AND redirect_url IS NOT NULL",
                 processor.table
             )
         })
@@ -240,9 +250,9 @@ pub(super) async fn stored_checkout(
     )))
 }
 
-/// Whether any processor holds a receipt for this request, issued or not (a receipt committed before the
-/// provider's page was stored has no redirect yet). Such a request is a retry the adapter recovers under
-/// its idempotency key, not a new purchase.
+/// Whether any processor holds a receipt for this request, issued or not (a receipt committed
+/// before the provider's page was stored has no redirect yet). Such a request is a retry the
+/// adapter recovers under its idempotency key, not a new purchase.
 pub(super) async fn receipt_exists(
     connection: &Connection,
     account: AccountId,
@@ -270,7 +280,8 @@ pub(super) async fn receipt_exists(
 }
 
 /// Refuses a new receipt unless the effective published price version is approved, read inside the
-/// receipt's own transaction so a proposed version taking effect mid-request cannot admit a purchase.
+/// receipt's own transaction so a proposed version taking effect mid-request cannot admit a
+/// purchase.
 pub(super) async fn require_approved_prices(
     transaction: &tokio_postgres::Transaction<'_>,
 ) -> Result<(), Error> {
@@ -327,8 +338,9 @@ pub(super) async fn stored_status(
     let taken: i64 = connection
         .client
         .query_one(
-            "SELECT (coalesce(sum(charged_back_micro_dollars + refunded_micro_dollars), 0) / 10000)::bigint \
-             FROM finance.funding_lot WHERE payment_ref = $1",
+            "SELECT (coalesce(sum(\
+                 charged_back_micro_dollars + refunded_micro_dollars\
+             ), 0) / 10000)::bigint FROM finance.funding_lot WHERE payment_ref = $1",
             &[&df_commerce::finance_ids::hex(checkout.as_bytes())],
         )
         .await

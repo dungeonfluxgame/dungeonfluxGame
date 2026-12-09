@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use tempfile::TempDir;
+
 use df_observe::{
     IngestReceipt, NativeDiagnosticSink, NativeProducer, PendingReceipt, ProducerId, Signal,
     SourceSequence, TelemetryError, TelemetryIngress, TelemetryLimits,
@@ -14,9 +16,6 @@ use df_table::ports::EventSink;
 use df_table::testkit::ManualClock;
 use df_telemetry::{DiagnosticReader, QueryFilter, Store};
 use df_types::BuildIdentity;
-use tempfile::TempDir;
-
-use crate::event_log::EventLog;
 
 use super::fixtures::{dice_drawn, operation_of, received, spawned};
 use super::shared_path::drain_verdict;
@@ -24,6 +23,7 @@ use super::{
     HostEventSink, SharedPathCause, SharedPathHealth, SharedPathOutlet, compose_shared_path,
     shared_path_line,
 };
+use crate::event_log::EventLog;
 
 const SETTLE: Duration = Duration::from_secs(10);
 

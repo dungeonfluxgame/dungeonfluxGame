@@ -6,19 +6,19 @@
 //! read. A dump names the table or one machine and prints its saved state, which only the
 //! operator's local build serves. Each read is one audited line and changes nothing.
 
+use serde::Serialize;
+
 use df_table::identity::{MachineId, SceneId};
 use df_table::inspect::{Inspect, InspectAudience, InspectView, MachinesOf, WiredPorts};
 use df_table::machine::slot::MachineSlot;
-use serde::Serialize;
 
+use super::Owner;
+use super::reads::table_dump;
 use crate::engine::audit::{DumpOf, EngineAudit};
 use crate::engine::report::reach::{DumpReport, InspectReport, MachineDump};
 use crate::engine::report::{ChaosReport, EngineError, ViewCause};
 use crate::engine::request::{DUMP_TABLE_WORD, InspectName, inspect_audience_word};
 use crate::engine::setup::WIRED_PORTS;
-
-use super::Owner;
-use super::reads::table_dump;
 
 /// A report as JSON, or the host fault of one that cannot be written.
 fn as_json(report: &impl Serialize) -> Result<serde_json::Value, EngineError> {

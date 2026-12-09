@@ -146,9 +146,8 @@ async fn cancellation_consumes_the_attempt_without_an_account_and_never_renders_
         .split('&')
         .find_map(|part| part.strip_prefix("state="))
         .unwrap();
-    let path = format!(
-        "/app/api/oauth/google/callback?state={state}&error=access_denied&error_description=provider-private-text"
-    );
+    let path = format!("/app/api/oauth/google/callback\
+                        ?state={state}&error=access_denied&error_description=provider-private-text");
     let cookie = cookies(&started);
     let answer = harness
         .send(
@@ -193,10 +192,20 @@ async fn cancellation_consumes_the_attempt_without_an_account_and_never_renders_
 }
 
 async fn start(harness: &Harness, csrf: &str, cookie: &str, origin: &str, adult: bool) -> Reply {
-    harness.send(Request::builder().method("POST").uri("/app/api/oauth/google/start")
-        .header(header::ORIGIN,origin).header("sec-fetch-site","same-origin")
-        .header(header::CONTENT_TYPE,"application/x-www-form-urlencoded").header(header::COOKIE,cookie)
-        .body(Body::from(format!("csrf={csrf}&intent=sign_up&is_adult={adult}&accepts_terms=true&terms_version=terms-2026-10"))).unwrap()).await
+    harness
+        .send(
+            Request::builder()
+                .method("POST")
+                .uri("/app/api/oauth/google/start")
+                .header(header::ORIGIN, origin)
+                .header("sec-fetch-site", "same-origin")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header(header::COOKIE, cookie)
+                .body(Body::from(format!("csrf={csrf}&intent=sign_up&is_adult={adult}\
+                        &accepts_terms=true&terms_version=terms-2026-10")))
+                .unwrap(),
+        )
+        .await
 }
 
 #[tokio::test]
@@ -300,12 +309,26 @@ async fn google_callback_signs_up_verified_clears_cookie_and_refuses_replay_or_b
         .await;
     assert_eq!(signed_in.json()["account"]["is_verified"], true);
     let operation = harness.service.new_operation().unwrap();
-    let proof_required=harness.send(Request::builder().method("POST").uri("/app/api/settings/export")
-        .header(header::ORIGIN,ORIGIN).header("sec-fetch-site","same-origin")
-        .header(header::CONTENT_TYPE,"application/json")
-        .header("x-df-csrf",signed_in.json()["csrf"].as_str().unwrap())
-        .header(header::COOKIE,cookies(&answer))
-        .body(Body::from(serde_json::json!({"password":"","operation":crate::app_api::ids::hex(operation.as_bytes())}).to_string())).unwrap()).await;
+    let proof_required = harness
+        .send(
+            Request::builder()
+                .method("POST")
+                .uri("/app/api/settings/export")
+                .header(header::ORIGIN, ORIGIN)
+                .header("sec-fetch-site", "same-origin")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-df-csrf", signed_in.json()["csrf"].as_str().unwrap())
+                .header(header::COOKIE, cookies(&answer))
+                .body(Body::from(
+                    serde_json::json!({
+                        "password": "",
+                        "operation": crate::app_api::ids::hex(operation.as_bytes()),
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await;
     assert_eq!(
         proof_required.json()["refusal"],
         "reauthentication_required"

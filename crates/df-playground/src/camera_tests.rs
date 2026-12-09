@@ -281,9 +281,10 @@ mod overlay {
     #[test]
     fn a_figure_has_a_portrait_only_when_its_portrait_field_names_one() {
         let parse = |fields: &str| -> ElementView {
-            serde_json::from_str(&format!(
-                r#"{{"id":"a","kind":"avatar","label":"A","x":1,"y":1,"color":null,"shape":"circle","width_units":9,"height_units":9{fields}}}"#
-            ))
+            serde_json::from_str(&format!(concat!(
+                r#"{{"id":"a","kind":"avatar","label":"A","x":1,"y":1,"#,
+                r#""color":null,"shape":"circle","width_units":9,"height_units":9{fields}}}"#,
+            )))
             .expect("reads")
         };
         assert_eq!(parse("").portrait(), None, "an older frame has no fields");

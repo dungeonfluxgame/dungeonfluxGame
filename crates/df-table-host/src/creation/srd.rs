@@ -1,7 +1,7 @@
 //! The SRD content the creation rules build heroes from, read at startup: the manifest
-//! (`DF_SRD_MANIFEST`, set by the launcher; no path is built into the code) names each content file by a
-//! plain file name beside it, the host reads them, `df-rules` checks them together, and the
-//! ruleset is installed for the process. A manifest or file that does not validate stops the
+//! (`DF_SRD_MANIFEST`, set by the launcher; no path is built into the code) names each content
+//! file by a plain file name beside it, the host reads them, `df-rules` checks them together, and
+//! the ruleset is installed for the process. A manifest or file that does not validate stops the
 //! host from starting with the reason; the host never serves heroes from a half-read ruleset.
 use std::fmt;
 use std::io::ErrorKind;
@@ -36,7 +36,8 @@ impl fmt::Display for SrdLoadError {
             Self::AlreadyInstalled => formatter.write_str("the SRD ruleset is already installed"),
             Self::NotConfigured => write!(
                 formatter,
-                "{SRD_MANIFEST_VARIABLE} is not set: name the SRD manifest the host builds heroes from"
+                "{SRD_MANIFEST_VARIABLE} is not set: name the SRD manifest the host builds heroes \
+                 from"
             ),
         }
     }

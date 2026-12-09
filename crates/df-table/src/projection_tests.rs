@@ -466,10 +466,7 @@ fn the_shared_caption_is_the_newest_public_line_then_the_machines_readout_then_a
 #[test]
 fn a_blank_narration_with_a_speaker_shows_the_readout_with_no_speaker() {
     let table = table_with_two_heroes();
-    for blank in [
-        "", "  
- ",
-    ] {
+    for blank in ["", "  \n "] {
         let mut attachments = Attachments::new();
         attachments
             .push_public(

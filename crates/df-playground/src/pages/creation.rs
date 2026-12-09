@@ -267,7 +267,8 @@ impl CreationErrorKind {
                  cannot change now. Choose the equipment they started with."
             }
             Self::CatalogChanged => {
-                "This table's saved heroes were made under other rules and cannot be used. Ask the host to open a fresh table."
+                "This table's saved heroes were made under other rules and cannot be used. Ask \
+                 the host to open a fresh table."
             }
             Self::Storage => "The table could not keep your hero just now. Try again.",
             Self::BackstoryFailed => {

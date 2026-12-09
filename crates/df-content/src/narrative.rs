@@ -2,7 +2,7 @@
 
 /// An authored event's intervention-unit cost or approved free-play credit.
 /// Units are narrative policy units, never money, work capacity, game time or D&D resources.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NarrativeBudgetRule<Reference> {
     pub event: Reference,
     pub units: u64,
@@ -10,7 +10,7 @@ pub struct NarrativeBudgetRule<Reference> {
 
 /// The source owner pins and admits this whole value with the content publication.
 /// No implicit rate, wall-clock accrual or default free-play trigger exists.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NarrativeBudgetPolicy<Reference> {
     pub definition: Reference,
     pub maximum: u64,

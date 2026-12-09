@@ -40,6 +40,7 @@ pub(crate) mod room;
 pub mod routes;
 #[cfg(not(feature = "dev-surfaces"))]
 pub(crate) mod routes;
+pub(crate) mod saves;
 #[cfg_attr(
     not(feature = "dev-surfaces"),
     allow(dead_code, unused_imports, reason = "dev-only")
@@ -67,8 +68,9 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 #[cfg(feature = "dev-surfaces")]
 use std::time::Duration;
 
-use df_table::ports::Clock;
 use tokio::sync::Notify;
+
+use df_table::ports::Clock;
 
 use self::book::{Book, Books, write_book};
 use self::lobby::LobbyShown;
@@ -125,6 +127,10 @@ pub struct SeatDesk {
     presence: Mutex<Presence>,
     /// The TV lobby as last put up (`lobby`). Held briefly, never across an `.await`.
     lobby: Mutex<LobbyShown>,
+    /// The save id of the running story adventure (auto-saved after each turn and on Pause & Save).
+    active_save_id: Mutex<Option<String>>,
+    /// The latest runner flow state checkpointed by `development/market-thread.sh`.
+    runner_state: Mutex<Option<saves::RunnerResumeState>>,
 }
 
 /// What a claim of the host seat came to.
@@ -159,7 +165,46 @@ impl SeatDesk {
             adventure: Mutex::new(adventure::Adventure::default()),
             presence: Mutex::new(Presence::default()),
             lobby: Mutex::new(LobbyShown::default()),
+            active_save_id: Mutex::new(None),
+            runner_state: Mutex::new(None),
         }
+    }
+
+    /// Directory holding the seat books (beside `saves/`).
+    pub(crate) fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    /// Active save id for the story currently running, if any.
+    pub(crate) fn active_save_id(&self) -> Option<String> {
+        self.active_save_id
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Sets or clears the active save id for the story currently running.
+    pub(crate) fn set_active_save_id(&self, id: Option<String>) {
+        *self
+            .active_save_id
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = id;
+    }
+
+    /// Latest runner resume checkpoint, if any.
+    pub(crate) fn runner_state(&self) -> Option<saves::RunnerResumeState> {
+        self.runner_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Replaces or clears the cached runner resume checkpoint.
+    pub(crate) fn set_runner_state(&self, state: Option<saves::RunnerResumeState>) {
+        *self
+            .runner_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = state;
     }
 
     /// The TV lobby as last put up, locked briefly.

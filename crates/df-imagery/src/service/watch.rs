@@ -7,10 +7,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use super::types::ImageServiceError;
 use crate::config::SchedulerBounds;
 use crate::request::ImageOwner;
-
-use super::types::ImageServiceError;
 
 /// The longest any single watch call may hold a connection open.
 pub const WATCH_MAX_WAIT: Duration = Duration::from_secs(30);
@@ -104,9 +103,10 @@ pub(crate) fn bounded_wait(requested: Duration) -> Duration {
 
 #[cfg(test)]
 mod tests {
+    use df_types::{AccountId, CampaignId, RunId};
+
     use super::*;
     use crate::config::ImageConfig;
-    use df_types::{AccountId, CampaignId, RunId};
 
     fn draft(byte: u8) -> ImageOwner {
         let mut bytes = [0_u8; 16];

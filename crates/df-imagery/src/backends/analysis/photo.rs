@@ -1,8 +1,9 @@
 //! Preserved closed photographic judgement instructions, schema and labels.
 
+use serde_json::{Value, json};
+
 use crate::request::{ImageInspection, InspectionKind};
 use crate::runtime::inspection_policy::{InspectionError, MAXIMUM_PICTURE_FEATURES};
-use serde_json::{Value, json};
 
 const PHOTO_QUALITY_INSTRUCTION: &str = concat!(
     "Judge this one generated image for photographic quality. Answer only using the supplied ",
@@ -75,46 +76,46 @@ const VISIBLE_FEATURES_INSTRUCTION: &str = concat!(
     "may be empty.",
 );
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PhotoFrame {
     SinglePhotograph,
     GridOrCollage,
     CutoutComposite,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PhotoMedium {
     Photograph,
     PaintingOrIllustration,
     CgiOrRender,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PhotoText {
     None,
     VisibleText,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PhotoSetting {
     Period,
     Modern,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PhotoDress {
     Period,
     ModernClothing,
     NoPeople,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PhotoPeopleCount {
     ExactlyOne,
     NotOne,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PhotoQualityAnswer {
     pub(crate) frame: PhotoFrame,
     pub(crate) medium: PhotoMedium,

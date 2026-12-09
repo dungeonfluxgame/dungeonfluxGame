@@ -1,9 +1,10 @@
-use super::*;
 use df_model::checkpoint::*;
 use df_types::{
     BuildIdentity, MemberId, OperationId, RecoveryEpoch, RevisionLabel, RunId, SessionId,
     SessionRevision,
 };
+
+use super::*;
 
 fn label(value: &str) -> RevisionLabel {
     RevisionLabel::new(Some(value)).unwrap()
@@ -272,10 +273,12 @@ fn continuity() -> ContinuityState {
     }
 }
 
+use std::cell::Cell;
+
+use df_content::catalog::{CatalogEntry, CatalogLimits, CatalogSnapshot};
+
 use crate::command_handler::InvocationError;
 use crate::dispatch::{DispatchRegistry, HandlerRegistration};
-use df_content::catalog::{CatalogEntry, CatalogLimits, CatalogSnapshot};
-use std::cell::Cell;
 
 fn input() -> GameInput {
     GameInput::Game(CommandInput {
@@ -793,7 +796,7 @@ fn repeated_declared_dependency_is_refused() {
     );
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FixtureFailure {
     Unsupported,
 }

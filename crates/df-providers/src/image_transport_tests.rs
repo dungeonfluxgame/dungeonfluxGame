@@ -49,7 +49,8 @@ fn read_request(stream: &mut std::net::TcpStream) -> String {
 fn reply(stream: &mut std::net::TcpStream, mime: &str, body: &[u8]) {
     write!(
         stream,
-        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\n\
+         Connection: close\r\n\r\n",
         body.len()
     )
     .expect("status");
@@ -59,7 +60,8 @@ fn reply(stream: &mut std::net::TcpStream, mime: &str, body: &[u8]) {
 fn reply_status(stream: &mut std::net::TcpStream, status: u16, mime: &str, body: &[u8]) {
     write!(
         stream,
-        "HTTP/1.1 {status} Fixture\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} Fixture\r\nContent-Type: {mime}\r\nContent-Length: {}\r\n\
+         Connection: close\r\n\r\n",
         body.len()
     )
     .expect("status");
@@ -78,7 +80,8 @@ fn reply_chunked(stream: &mut std::net::TcpStream, mime: &str, body: &[u8]) {
 fn reply_redirect(stream: &mut std::net::TcpStream, target: &str) {
     write!(
         stream,
-        "HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\n\
+         Connection: close\r\n\r\n",
     )
     .expect("status");
 }
@@ -350,8 +353,9 @@ async fn unsupported_delivery_bounds_are_refused_before_dns() {
 
 #[tokio::test]
 async fn retry_after_evidence_preserves_absent_invalid_duplicate_seconds_and_date() {
-    use crate::{HttpMethod, HttpRequest, NativeRetryAfterValue};
     use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+    use crate::{HttpMethod, HttpRequest, NativeRetryAfterValue};
     let date = UNIX_EPOCH + Duration::from_secs(1_445_412_480);
     for (headers, raw, expected) in [
         ("", vec![], NativeRetryAfterValue::Absent),
@@ -413,8 +417,12 @@ async fn retry_after_evidence_preserves_absent_invalid_duplicate_seconds_and_dat
                 .set_write_timeout(Some(Duration::from_secs(2)))
                 .expect("write deadline");
             let _ = read_request(&mut stream);
-            write!(stream, "HTTP/1.1 429 Fixture\r\nContent-Type: application/json\r\n{headers}Content-Length: 2\r\nConnection: close\r\n\r\n{{}}")
-                .expect("response");
+            write!(
+                stream,
+                "HTTP/1.1 429 Fixture\r\nContent-Type: application/json\r\n\
+                 {headers}Content-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            )
+            .expect("response");
         });
         let response = transport(true)
             .execute(
@@ -450,8 +458,9 @@ async fn retry_after_evidence_preserves_absent_invalid_duplicate_seconds_and_dat
 
 #[test]
 fn retry_after_delay_is_checked_and_does_not_reveal_header_prose() {
-    use crate::NativeRetryAfter;
     use std::time::UNIX_EPOCH;
+
+    use crate::NativeRetryAfter;
     let seconds = NativeRetryAfter::from_raw_values(vec![b"12".to_vec()]);
     assert_eq!(
         seconds.minimum_delay(UNIX_EPOCH),

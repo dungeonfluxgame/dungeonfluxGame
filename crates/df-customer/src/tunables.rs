@@ -4,8 +4,9 @@
 
 use std::time::Duration;
 
-use df_auth::{throttle::ThrottlePolicy, web_session_policy::SessionLifetimes};
 use serde_json::Value;
+
+use df_auth::{throttle::ThrottlePolicy, web_session_policy::SessionLifetimes};
 
 use crate::throttle::ThrottleScope;
 
@@ -60,7 +61,7 @@ pub const fn default_policy(scope: ThrottleScope) -> ThrottlePolicy {
 }
 
 /// The loaded values.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tunables {
     pub sessions: SessionLifetimes,
     /// How long a closed account can be reopened before its personal data is deleted.
@@ -201,7 +202,10 @@ mod tests {
 
     #[test]
     fn the_current_terms_version_is_loaded_from_portal_configuration() {
-        let text = r#"{"schema":"dungeonflux.portal/1","terms_version":"2026-10-r2","sign_in_failure_floor_ms":1250}"#;
+        let text = concat!(
+            r#"{"schema":"dungeonflux.portal/1","#,
+            r#""terms_version":"2026-10-r2","sign_in_failure_floor_ms":1250}"#,
+        );
         let (tunables, _) = Tunables::parse(text);
         assert_eq!(tunables.current_terms_version, "2026-10-r2");
         assert_eq!(tunables.sign_in_failure_floor, Duration::from_millis(1_250));

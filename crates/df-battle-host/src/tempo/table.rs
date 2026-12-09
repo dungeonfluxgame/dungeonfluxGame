@@ -10,10 +10,11 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use serde::Deserialize;
+
 use df_battlefield::wire::MusicPhase;
 use df_tempo::cue::{CueCondition, CueRules, Momentum, RecentCondition};
 use df_tempo::presentation::{PresentationPolicy, TempoPhase};
-use serde::Deserialize;
 
 use super::limits::{
     MAXIMUM_COMPOSE_LENGTH_MS, MAXIMUM_CROSSFADE_MS, MAXIMUM_PERMILLE, MAXIMUM_PROMPT_CHARACTERS,
@@ -22,7 +23,7 @@ use super::limits::{
 };
 
 /// A battle event as the music hears it: the closed set of impulse kinds a table may tune.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BattleImpulse {
     BattleStart,
@@ -91,7 +92,7 @@ impl BattleImpulse {
 }
 
 /// A momentum a profile may ask for.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MomentumKey {
     Rising,
@@ -125,7 +126,7 @@ impl MomentumKey {
 }
 
 /// The battle music table file.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MusicTable {
     pub version: u32,
@@ -144,7 +145,7 @@ pub struct MusicTable {
 }
 
 /// The engine's policy (the market-thread tables' `policy`): milliseconds and permille.
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PolicyData {
     pub inertia_half_life_ms: u32,
@@ -176,7 +177,7 @@ impl PolicyData {
 }
 
 /// How the director changes cues and spaces stingers.
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DirectorData {
     /// How long a cue plays before another may replace it.
@@ -190,7 +191,7 @@ pub struct DirectorData {
 
 /// How the battle's state sets the tension the tempo settles toward, in permille added to the
 /// policy's rest while the fight runs (capped at `maximum_permille`).
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TensionData {
     /// Added once the fight runs.
@@ -208,7 +209,7 @@ pub struct TensionData {
 }
 
 /// What one battle impulse does to the tempo.
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImpulseRule {
     pub kind: BattleImpulse,
@@ -220,7 +221,7 @@ pub struct ImpulseRule {
 }
 
 /// One music file by id.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TrackData {
     pub id: String,
@@ -233,7 +234,7 @@ pub struct TrackData {
 }
 
 /// When a profile applies (the market-thread tables' `when`): every field present must hold.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Condition {
     pub phases: Option<Vec<MusicPhase>>,
@@ -244,7 +245,7 @@ pub struct Condition {
 }
 
 /// An impulse of one of `kinds` within the last `within_ms`.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecentData {
     pub kinds: Vec<BattleImpulse>,
@@ -252,7 +253,7 @@ pub struct RecentData {
 }
 
 /// One cue the director can play.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
     pub id: String,
@@ -280,7 +281,7 @@ fn loops() -> bool {
 }
 
 /// A composer's prompt and the length asked for.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ComposeData {
     pub prompt: String,
@@ -288,7 +289,7 @@ pub struct ComposeData {
 }
 
 /// The stinger an impulse fires.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StingerData {
     pub kind: BattleImpulse,
@@ -325,7 +326,7 @@ impl std::fmt::Display for MusicTableError {
 impl std::error::Error for MusicTableError {}
 
 /// What in a table does not hold together.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TableCause {
     NoProfiles,
     TooMany,

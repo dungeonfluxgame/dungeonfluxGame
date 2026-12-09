@@ -24,9 +24,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use crate::limits::{CHUNK_LENGTH, ENTRIES_PER_BUCKET, MAXIMUM_BUCKETS, MINIMUM_BUCKETS};
-
 use super::digest::Fnv;
+use crate::limits::{CHUNK_LENGTH, ENTRIES_PER_BUCKET, MAXIMUM_BUCKETS, MINIMUM_BUCKETS};
 
 /// What an insert pushed out: the entry it replaced and the entries beyond the bound.
 #[derive(Debug)]

@@ -3,7 +3,7 @@ use df_types::{Currency, Money, MoneyError};
 const RENEWAL_GRACE_S: u64 = 72 * 60 * 60;
 
 /// Supplied subscription policy state, independent of gameplay already admitted.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Access {
     PendingInitial,
     Active,
@@ -16,7 +16,7 @@ pub enum Access {
 /// Caller-bound snapshot for one subscription; no ID or tenant authority is issued.
 /// Times are authoritative UTC seconds. Object revision is the native owner's
 /// monotonic latest-object refresh revision, never webhook delivery ordering.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SubscriptionState {
     pub currency: Currency,
     pub revision: u64,
@@ -28,7 +28,7 @@ pub struct SubscriptionState {
 
 /// Caller assertion about observation provenance, not a verification mechanism.
 /// A signature-verified webhook alone still requires authoritative object refresh.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ObservationAuthority {
     VerifiedLatest,
     WebhookOnly,
@@ -39,7 +39,7 @@ pub enum ObservationAuthority {
 /// The native owner binds subscription, invoice, period and selected price version,
 /// and checks the unique allowance identity in the same transaction as publication.
 /// Overlapping upgrade/proration periods require separate qualified policy.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PaidInvoice {
     pub period_start: u64,
     pub paid_through: u64,
@@ -48,7 +48,7 @@ pub struct PaidInvoice {
 }
 
 /// Known invoice outcomes; Unknown cannot create access or allowance.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaymentOutcome {
     Settled(PaidInvoice),
     InitialFailed,
@@ -57,7 +57,7 @@ pub enum PaymentOutcome {
 }
 
 /// One caller-bound latest-object observation with expected local state revision.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SubscriptionObservation {
     pub authority: ObservationAuthority,
     pub expected_revision: u64,
@@ -66,7 +66,7 @@ pub struct SubscriptionObservation {
 }
 
 /// Refusal produces no candidate, credit, grant or state effects.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubscriptionRefusal {
     Unverified,
     NeedsAuthoritativeRefresh,
@@ -83,7 +83,7 @@ pub enum SubscriptionRefusal {
 
 /// A proposal only. `allowance` is the exact once-only candidate allowance addition,
 /// not cash, earned revenue or a published entitlement. Failure does not mutate inputs.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SubscriptionTransition {
     pub before_revision: u64,
     pub next: SubscriptionState,

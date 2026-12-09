@@ -37,7 +37,7 @@ use crate::config_overlay::{
 /// to later [`ConfigControl::read_effective`] calls, but no scheduler or
 /// egress owner has acknowledged it, so a disable must not be treated as
 /// globally propagated on this receipt alone.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AppliedLocal {
     pub revision: u64,
 }
@@ -45,7 +45,7 @@ pub struct AppliedLocal {
 /// Revision-consistent capture of the effective configuration for the
 /// launcher to serialize or save. The triple travels together so a later
 /// local update cannot tear the saved snapshot.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PreparedExport {
     revision: u64,
     config: ImageConfig,
@@ -68,7 +68,7 @@ impl PreparedExport {
 
 /// Receipt for a launcher-owned save of one [`PreparedExport`]. The revision
 /// is the exact captured one, never a reread of newer state.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PersistedExport {
     pub revision: u64,
     pub path: String,
@@ -76,7 +76,7 @@ pub struct PersistedExport {
 
 /// Why a local configuration change or save was refused. Field names are
 /// echoed; values never are, so errors stay redacted.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigApplyError {
     StaleRevision { expected: u64, current: u64 },
     Invalid(OverlayError),
@@ -103,7 +103,7 @@ impl std::error::Error for ConfigApplyError {}
 /// The one crate-native configuration-state owner. Base layers, the explicit
 /// launch patch, and cumulative runtime state stay separate; the effective
 /// snapshot is recomputed from all three on every committed change.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct ConfigControl {
     base: ImageConfig,
     base_provenance: Provenance,

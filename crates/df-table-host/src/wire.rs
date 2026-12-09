@@ -5,9 +5,10 @@
 //! rename breaks the build instead of a running command. It owns the shape and nothing else: it
 //! never touches the canvas, a socket or a file.
 
+use serde::{Deserialize, Serialize};
+
 pub use df_playground::controls::ControlsReply;
 use df_playground::media::ClientReport;
-use serde::{Deserialize, Serialize};
 
 use crate::event_log::LoggedLine;
 use crate::limits::MAXIMUM_LISTED_PROBLEMS;
@@ -85,7 +86,7 @@ pub const FRAME_IDLE_NO_CONTENT: u16 = df_playground::path::FRAME_IDLE_NO_CONTEN
 pub const EVENTS_AFTER_PARAMETER: &str = "after";
 
 /// How the values in a request are written.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ValueForm {
     /// Each value is JSON of the field's type: a number is a number.

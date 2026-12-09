@@ -1,12 +1,13 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use serde_json::{Value, json};
+
 use df_battle_script::BattleSnapshot;
 use df_battlefield::intro::{
     HOLD_MARGIN_MS, INTRO_END_PART, INTRO_SKIP_PART, INTRO_START_PART, THROW_MS, hold_ms,
 };
 use df_battlefield::wire::Side;
-use serde_json::{Value, json};
 
 use crate::arena::Arena;
 use crate::catalog::LevelCatalog;
@@ -210,6 +211,82 @@ fn the_dice_moment_measures_the_throw_once_before_a_page_starts() {
     started.page_report("level", number_started, INTRO_START_PART, now);
     started.measure_throw("level", 5000);
     assert_eq!(started.view("level", now).expect("held").hold_ms, hold);
+}
+
+#[test]
+fn a_pause_stops_the_hold_and_the_page_s_place_in_the_opening() {
+    let now = Instant::now();
+    let (mut clock, number, hold) = shown_clock(now);
+    clock.page_report("level", number, INTRO_START_PART, now);
+    clock.freeze("level", after(now, 1000));
+    // Paused far past the opening's end, it still holds, and the page is where it stopped.
+    let paused = after(now, hold + HOLD_MARGIN_MS + 20_000);
+    assert!(clock.holds("level", paused));
+    assert_eq!(
+        clock.view("level", paused).expect("held").played_ms,
+        Some(1000)
+    );
+    clock.thaw("level", after(now, 21_000));
+    let resumed = clock.view("level", after(now, 22_000)).expect("held");
+    assert_eq!(resumed.played_ms, Some(2000));
+    // It ends what was left later: the 20 s paused, and the second before the pause given back
+    // (the page may not have shown it).
+    let end = hold + HOLD_MARGIN_MS + 21_000;
+    assert!(clock.holds("level", after(now, end - 1)));
+    assert!(!clock.holds("level", after(now, end)));
+}
+
+#[test]
+fn the_opening_notes_advantage_shared_rolls_ties_and_a_changed_order_in_words() {
+    let mut snapshot = opening_snapshot(1);
+    for event in &mut snapshot.feed {
+        let who = event.payload["who"].as_str().unwrap_or_default().to_owned();
+        if who == "hero_fighter" {
+            event.payload["kept"] = json!(16);
+            event.payload["total"] = json!(18);
+            event.payload["faces"] = json!([16, 4]);
+            event.payload["mode"] = json!("advantage");
+            event.payload["advantage"] = json!(["invisible"]);
+        }
+    }
+    snapshot.feed.push(df_battle_script::FeedEvent {
+        seq: 7,
+        name: "initiative_order".to_owned(),
+        payload: json!({ "order": ["hero_fighter", "goblin_1", "goblin_2", "wolf_1"],
+            "notes": ["alert"], "text": "The order of turns is set" }),
+    });
+    let opening = opening_of(&snapshot).expect("an opening");
+    let notes = |id: &str| {
+        opening
+            .rolls
+            .iter()
+            .find(|roll| roll.id == id)
+            .map(|roll| roll.notes.clone())
+            .expect("a roll")
+    };
+    assert_eq!(
+        notes("hero_fighter"),
+        vec![
+            "Advantage: Invisible".to_owned(),
+            "Tied at 18: the encounter's order breaks it".to_owned()
+        ]
+    );
+    assert_eq!(
+        notes("goblin_1"),
+        vec!["Tied at 18: the encounter's order breaks it".to_owned()]
+    );
+    assert_eq!(notes("goblin_2"), vec!["One roll for the group".to_owned()]);
+    assert!(notes("wolf_1").is_empty());
+    assert_eq!(
+        opening.order_note.as_deref(),
+        Some("The order of turns is set (Alert)")
+    );
+    assert_eq!(
+        opening_of(&opening_snapshot(1))
+            .expect("an opening")
+            .order_note,
+        None
+    );
 }
 
 /// A goblin who acts first and moves each turn, and a hero a phone may play; the battle begins

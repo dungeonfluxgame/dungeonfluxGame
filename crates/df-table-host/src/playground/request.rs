@@ -6,8 +6,9 @@
 use std::fmt;
 
 use axum::http::StatusCode;
-use df_playground::controls::ControlsReply;
 use serde::{Deserialize, Serialize};
+
+use df_playground::controls::ControlsReply;
 
 use super::controls_state::ControlsChangeError;
 use super::files::FileError;

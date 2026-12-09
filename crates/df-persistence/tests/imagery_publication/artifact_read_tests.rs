@@ -1,10 +1,13 @@
 //! Real byte proofs and native Ready publication precede every artifact read.
-use super::*;
+
+use std::sync::{Arc, Mutex};
+
 use df_imagery::publication::SourceDenial;
 use df_imagery::*;
 use df_persistence::postgres_tls::PostgresTransport;
 use df_types::OperationId;
-use std::sync::{Arc, Mutex};
+
+use super::*;
 
 #[derive(Clone, Default)]
 struct Capture(Arc<Mutex<Option<AcceptCommand>>>);
@@ -235,7 +238,14 @@ impl PublicationSourceAuthority for Authority {
     }
 }
 async fn grant(client: &Client) {
-    client.batch_execute("CREATE TABLE artifact_grant(owner_scope bytea PRIMARY KEY,allowed boolean NOT NULL);GRANT SELECT,UPDATE ON artifact_grant TO df_imagery_publication").await.unwrap();
+    client
+        .batch_execute(concat!(
+            "CREATE TABLE artifact_grant(owner_scope bytea PRIMARY KEY,allowed ",
+            "boolean NOT NULL);GRANT SELECT,UPDATE ON artifact_grant TO ",
+            "df_imagery_publication",
+        ))
+        .await
+        .unwrap();
     for run in [12, 13] {
         client
             .execute(
@@ -269,7 +279,21 @@ async fn open_store(scratch: &Scratch) -> PostgresImagePublication {
         .unwrap()
 }
 async fn counts(client: &Client) -> Vec<i64> {
-    let row=client.query_one("SELECT (SELECT count(*) FROM media.asset),(SELECT count(*) FROM media.quota_reservation),(SELECT count(*) FROM imagery.image_job),(SELECT count(*) FROM imagery.image_operation),(SELECT count(*) FROM imagery.image_interest),(SELECT count(*) FROM imagery.image_dispatch_attempt),(SELECT count(*) FROM finance.provider_attempt),(SELECT count(*) FROM imagery.image_artifact_dependency)",&[]).await.unwrap();
+    let row = client
+        .query_one(
+            concat!(
+                "SELECT (SELECT count(*) FROM media.asset),(SELECT count(*) FROM ",
+                "media.quota_reservation),(SELECT count(*) FROM imagery.image_job),",
+                "(SELECT count(*) FROM imagery.image_operation),(SELECT count(*) ",
+                "FROM imagery.image_interest),(SELECT count(*) FROM ",
+                "imagery.image_dispatch_attempt),(SELECT count(*) FROM ",
+                "finance.provider_attempt),(SELECT count(*) FROM ",
+                "imagery.image_artifact_dependency)",
+            ),
+            &[],
+        )
+        .await
+        .unwrap();
     (0..row.len()).map(|index| row.get(index)).collect()
 }
 async fn fixture(client: &Client) -> (Fixture, VersionedSnapshot) {
@@ -457,7 +481,16 @@ async fn current_grant_retention_and_exact_winning_version_refuse_live_artifact_
         )
         .await
         .unwrap();
-    client.execute("UPDATE media.asset_variant SET object_version='changed-winning-version' WHERE asset_id=$1",&[&published.asset.as_bytes().as_slice()]).await.unwrap();
+    client
+        .execute(
+            concat!(
+                "UPDATE media.asset_variant SET ",
+                "object_version='changed-winning-version' WHERE asset_id=$1",
+            ),
+            &[&published.asset.as_bytes().as_slice()],
+        )
+        .await
+        .unwrap();
     assert_eq!(
         store
             .find_ready_artifact_with_authority(&request(13), &config, NOW + 20, &authority)
@@ -511,7 +544,32 @@ async fn raw_resolved_reference_metadata_cannot_adopt_a_dispatched_producer_job(
     let recipe = retained_campaign_artifact_recipe(&intent, &config)
         .unwrap()
         .unwrap();
-    client.execute("INSERT INTO imagery.image_artifact_dependency(owner_scope,job_id,stage_id,claim_generation,semantic_recipe_revision,semantic_recipe_bytes,semantic_key,asset_id,publication_attempt,reference_state,accepted_at_ms,next_check_at_ms,resolved_at_ms,resolved_job_revision) VALUES($1,$2,$3,1,$4,$5,$6,$7,$8,'resolved',$9,$10,$10,$11)", &[&owner_scope_bytes(&fixture.owner),&fixture.command().job.as_bytes().as_slice(),&fixture.command().stage.as_bytes().as_slice(),&i64::from(recipe.semantic.revision()),&recipe.semantic.bytes(),&recipe.key.as_bytes().as_slice(),&published.asset.as_bytes().as_slice(),&published.attempt.as_bytes().as_slice(),&NOW,&(NOW+10),&i64::try_from(published.job_revision).unwrap()]).await.unwrap();
+    client
+        .execute(
+            concat!(
+                "INSERT INTO imagery.image_artifact_dependency(owner_scope,job_id,",
+                "stage_id,claim_generation,semantic_recipe_revision,",
+                "semantic_recipe_bytes,semantic_key,asset_id,publication_attempt,",
+                "reference_state,accepted_at_ms,next_check_at_ms,resolved_at_ms,",
+                "resolved_job_revision) VALUES($1,$2,$3,1,$4,$5,$6,$7,$8,",
+                "'resolved',$9,$10,$10,$11)",
+            ),
+            &[
+                &owner_scope_bytes(&fixture.owner),
+                &fixture.command().job.as_bytes().as_slice(),
+                &fixture.command().stage.as_bytes().as_slice(),
+                &i64::from(recipe.semantic.revision()),
+                &recipe.semantic.bytes(),
+                &recipe.key.as_bytes().as_slice(),
+                &published.asset.as_bytes().as_slice(),
+                &published.attempt.as_bytes().as_slice(),
+                &NOW,
+                &(NOW + 10),
+                &i64::try_from(published.job_revision).unwrap(),
+            ],
+        )
+        .await
+        .unwrap();
     let store = open_store(&scratch).await;
     assert!(
         store

@@ -1,12 +1,14 @@
 //! Registered owned-database fixture administration, never a runtime authority API.
 //! Call only with ROOT's registered isolated administrator connection and finite deadline.
+use tokio::time::{Instant, timeout_at};
+use tokio_postgres::{Client, Row, Transaction};
+
+use df_model::checkpoint::{Basis, Checkpoint, CheckpointLimits, ReferenceInventory};
+use df_session::submission::RepositoryError;
+
 use crate::checkpoint_codec::{
     CodecLimits, STORAGE_CODEC_VERSION, decode_checkpoint, encode_checkpoint,
 };
-use df_model::checkpoint::{Basis, Checkpoint, CheckpointLimits, ReferenceInventory};
-use df_session::submission::RepositoryError;
-use tokio::time::{Instant, timeout_at};
-use tokio_postgres::{Client, Row, Transaction};
 
 pub(crate) fn fixture_storage_header(magic: [u8; 4]) -> Result<[u8; 6], RepositoryError> {
     let version =
@@ -136,13 +138,25 @@ pub(crate) async fn seed_grant(
     grant: &FixtureGrant<'_>,
 ) -> Result<(), RepositoryError> {
     grant.validate()?;
-    let inserted_grant_count = transaction.execute("INSERT INTO df_fixture_authority.grants
-        (service_role, tenant_id, principal_id, campaign_id, effective_role, access_revision, active, expires_at)
+    let inserted_grant_count = transaction
+        .execute(
+            "INSERT INTO df_fixture_authority.grants
+        (service_role, tenant_id, principal_id, campaign_id, effective_role,
+         access_revision, active, expires_at)
         VALUES ($1::text::name, $2::bytea, $3::bytea, $4::bytea, $5::bytea, $6::bytea, true,
             clock_timestamp() + $7::bigint * interval '1 second')",
-        &[&grant.service_role, &grant.tenant.as_slice(), &grant.principal.as_slice(),
-            &grant.campaign.as_slice(), &grant.role, &grant.access_revision, &grant.lifetime_seconds])
-        .await.map_err(|_| RepositoryError::Unavailable)?;
+            &[
+                &grant.service_role,
+                &grant.tenant.as_slice(),
+                &grant.principal.as_slice(),
+                &grant.campaign.as_slice(),
+                &grant.role,
+                &grant.access_revision,
+                &grant.lifetime_seconds,
+            ],
+        )
+        .await
+        .map_err(|_| RepositoryError::Unavailable)?;
     if inserted_grant_count != 1 {
         return Err(RepositoryError::Unavailable);
     }
@@ -226,43 +240,70 @@ pub(crate) async fn physical_snapshot(
     let fact_header = fixture_storage_header(*b"DFFA")?;
     let receipt_header = fixture_storage_header(*b"DFRC")?;
     let intent_header = fixture_storage_header(*b"DFIT")?;
-    let row = timeout_at(deadline, client.query_one("SELECT
-        (SELECT count(*) FROM df_game.checkpoints WHERE tenant_id=$1::bytea AND session_id=$2::bytea
-            AND recovery_epoch=$3::text::numeric AND in_epoch_sequence=$4::text::numeric) AS checkpoints,
+    let row = timeout_at(
+        deadline,
+        client.query_one(
+            "SELECT
+        (SELECT count(*) FROM df_game.checkpoints \
+            WHERE tenant_id=$1::bytea AND session_id=$2::bytea
+            AND recovery_epoch=$3::text::numeric \
+            AND in_epoch_sequence=$4::text::numeric) AS checkpoints,
         (SELECT count(*) FROM df_game.facts WHERE tenant_id=$1::bytea AND session_id=$2::bytea
-            AND committed_epoch=$3::text::numeric AND committed_sequence=$4::text::numeric) AS facts,
-        (SELECT count(*) FROM df_game.operations WHERE tenant_id=$1::bytea AND session_id=$2::bytea
-            AND committed_epoch=$3::text::numeric AND committed_sequence=$4::text::numeric) AS operations,
+            AND committed_epoch=$3::text::numeric \
+            AND committed_sequence=$4::text::numeric) AS facts,
+        (SELECT count(*) FROM df_game.operations \
+            WHERE tenant_id=$1::bytea AND session_id=$2::bytea
+            AND committed_epoch=$3::text::numeric \
+            AND committed_sequence=$4::text::numeric) AS operations,
         (SELECT count(*) FROM df_game.intents WHERE tenant_id=$1::bytea AND session_id=$2::bytea
-            AND committed_epoch=$3::text::numeric AND committed_sequence=$4::text::numeric) AS intents,
-        (SELECT complete_envelope FROM df_game.checkpoints WHERE tenant_id=$1::bytea AND session_id=$2::bytea
+            AND committed_epoch=$3::text::numeric \
+            AND committed_sequence=$4::text::numeric) AS intents,
+        (SELECT complete_envelope FROM df_game.checkpoints \
+            WHERE tenant_id=$1::bytea AND session_id=$2::bytea
             AND recovery_epoch=$3::text::numeric AND in_epoch_sequence=$4::text::numeric
             AND octet_length(complete_envelope) <= $5::bigint) AS envelope,
         (SELECT receipt FROM df_game.operations WHERE tenant_id=$1::bytea AND session_id=$2::bytea
             AND committed_epoch=$3::text::numeric AND committed_sequence=$4::text::numeric
             AND octet_length(receipt) <= $5::bigint) AS receipt,
-        NOT EXISTS (SELECT 1 FROM df_game.checkpoints WHERE tenant_id=$1::bytea AND session_id=$2::bytea
+        NOT EXISTS (SELECT 1 FROM df_game.checkpoints \
+            WHERE tenant_id=$1::bytea AND session_id=$2::bytea
             AND recovery_epoch=$3::text::numeric AND in_epoch_sequence=$4::text::numeric
             AND (schema_version <> $6::integer OR codec_version <> $7::integer
                 OR substring(complete_envelope FROM 1 FOR 6) <> $8::bytea))
-        AND NOT EXISTS (SELECT 1 FROM df_game.facts WHERE tenant_id=$1::bytea AND session_id=$2::bytea
+        AND NOT EXISTS (SELECT 1 FROM df_game.facts \
+            WHERE tenant_id=$1::bytea AND session_id=$2::bytea
             AND committed_epoch=$3::text::numeric AND committed_sequence=$4::text::numeric
             AND (fact_version <> $7::integer OR substring(fact FROM 1 FOR 6) <> $9::bytea))
-        AND NOT EXISTS (SELECT 1 FROM df_game.operations WHERE tenant_id=$1::bytea AND session_id=$2::bytea
+        AND NOT EXISTS (SELECT 1 FROM df_game.operations \
+            WHERE tenant_id=$1::bytea AND session_id=$2::bytea
             AND committed_epoch=$3::text::numeric AND committed_sequence=$4::text::numeric
             AND (receipt_version <> $7::integer OR receipt IS NULL
                 OR substring(receipt FROM 1 FOR 6) <> $10::bytea))
-        AND NOT EXISTS (SELECT 1 FROM df_game.intents WHERE tenant_id=$1::bytea AND session_id=$2::bytea
+        AND NOT EXISTS (SELECT 1 FROM df_game.intents \
+            WHERE tenant_id=$1::bytea AND session_id=$2::bytea
             AND committed_epoch=$3::text::numeric AND committed_sequence=$4::text::numeric
             AND (intent_version <> $7::integer OR substring(intent FROM 1 FOR 6) <> $11::bytea))
         AS format_metadata_matches,
         (SELECT in_epoch_sequence::text FROM df_game.sessions
             WHERE tenant_id=$1::bytea AND session_id=$2::bytea) AS session_sequence",
-        &[&tenant.as_slice(), &basis.session.as_bytes().as_slice(), &epoch, &sequence, &maximum,
-          &i32::from(df_model::checkpoint::CHECKPOINT_SCHEMA), &STORAGE_CODEC_VERSION,
-          &checkpoint_header.as_slice(), &fact_header.as_slice(),
-          &receipt_header.as_slice(), &intent_header.as_slice()]))
-        .await.map_err(|_| RepositoryError::Unavailable)?.map_err(|_| RepositoryError::Unavailable)?;
+            &[
+                &tenant.as_slice(),
+                &basis.session.as_bytes().as_slice(),
+                &epoch,
+                &sequence,
+                &maximum,
+                &i32::from(df_model::checkpoint::CHECKPOINT_SCHEMA),
+                &STORAGE_CODEC_VERSION,
+                &checkpoint_header.as_slice(),
+                &fact_header.as_slice(),
+                &receipt_header.as_slice(),
+                &intent_header.as_slice(),
+            ],
+        ),
+    )
+    .await
+    .map_err(|_| RepositoryError::Unavailable)?
+    .map_err(|_| RepositoryError::Unavailable)?;
     let mut counts = [0; 4];
     for (slot, column) in ["checkpoints", "facts", "operations", "intents"]
         .iter()

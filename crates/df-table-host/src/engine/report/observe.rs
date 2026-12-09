@@ -7,9 +7,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::observe::{ObservedRecord, SinkHealth};
-
 use super::{SubmissionReport, TurnReport};
+use crate::observe::{ObservedRecord, SinkHealth};
 
 /// One retained event: the sink's number for it, when it was seen, its class and its line.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

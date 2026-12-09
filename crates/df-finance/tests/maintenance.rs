@@ -1,9 +1,9 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-//! What keeps the service healthy by itself: the bookkeeping of finished transactions is swept on a
-//! schedule an owned worker drives, the accounting periods are kept created ahead, and a cross-owner call
-//! that does not answer in time leaves nothing written (planning/finance-ledger-research.md 17.8,
-//! 19.1).
+//! What keeps the service healthy by itself: the bookkeeping of finished transactions is swept
+//! on a schedule an owned worker drives, the accounting periods are kept created ahead, and a
+//! cross-owner call that does not answer in time leaves nothing written
+//! (planning/finance-ledger-research.md 17.8, 19.1).
 
 mod support;
 
@@ -14,6 +14,7 @@ use df_finance::fakes::{FakeFence, FakeMedia, SeededIds, SystemClock};
 use df_finance::maintenance::{MaintenanceConfig, MaintenanceWorker};
 use df_finance::ports::{FenceVerdict, MediaVerdict, MemberPort, PortUnavailable};
 use df_finance::service::{FinanceConfig, FinanceError, FinanceService};
+
 use support::attack::service_client;
 use support::world::{World, payer, purchase};
 
@@ -99,7 +100,8 @@ fn the_accounting_periods_are_extended_ahead_of_the_clock_and_the_run_is_idempot
         let months_ahead: f64 = world
             .admin
             .query_one(
-                "SELECT ((max(ends_at_ms) - finance.now_ms()) / (30.4375 * 86400000.0))::float8 FROM finance.accounting_period",
+                "SELECT ((max(ends_at_ms) - finance.now_ms()) / (30.4375 * 86400000.0))::float8 \
+                 FROM finance.accounting_period",
                 &[],
             )
             .await

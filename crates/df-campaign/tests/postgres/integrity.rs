@@ -1,8 +1,9 @@
 //! What the database itself enforces about the event feed and about who may write what, so a bug
 //! in a service role's code (or a hostile statement) cannot break the feed's invariants.
 
-use df_campaign::{config::Tunables, store::CampaignStore};
 use tokio_postgres::error::SqlState;
+
+use df_campaign::{config::Tunables, store::CampaignStore};
 
 use crate::{
     campaign_store::{OpenRefusal, PgCampaignStore, TimeoutPolicy},
@@ -212,8 +213,7 @@ async fn a_service_role_cannot_rewrite_the_tenant_the_epoch_or_the_identity_of_a
 }
 
 #[tokio::test]
-async fn the_guard_trigger_refuses_an_epoch_change_by_a_member_of_a_service_role_even_with_the_column_privilege()
- {
+async fn guard_trigger_refuses_epoch_change_by_service_role_with_column_privilege() {
     // Defence in depth behind the column grants: give the privilege to a login role in
     // df_campaigns and the trigger still refuses the change, while the control plane may.
     let mut world = World::new("guardtrigger").await;

@@ -18,8 +18,9 @@ use crate::{
     store::{AccountDirectory, CampaignStore, FundingDirectory, SessionDirectory, SessionPhase},
 };
 
-/// Website Start admits membership and funding; room readiness is owned by the game (owner 2026-10-26).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Website Start admits membership and funding; room readiness is owned by the game
+/// (owner 2026-10-26).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartBlocker {
     CampaignArchived,
     SessionNotInLobby,
@@ -42,7 +43,7 @@ impl StartBlocker {
 
 /// One seated member as the lobby shows them. An unauthorized seated member (a closing or closed
 /// account) is shown as unable to play and is left out of Start.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct LobbySeatView {
     pub member: MemberRow,
     pub display_name: Option<String>,
@@ -63,7 +64,7 @@ impl LobbySeatView {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct LobbyView {
     pub campaign: CampaignRow,
     pub session: SessionId,
@@ -80,7 +81,7 @@ pub struct LobbyView {
 }
 
 /// What Start did.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartOutcome {
     Started { roster: Vec<SeatedMember> },
     Blocked(Vec<StartBlocker>),

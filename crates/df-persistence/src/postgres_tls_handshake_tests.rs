@@ -20,7 +20,7 @@ use tokio_rustls::TlsAcceptor;
 use super::{ConnectError, PostgresTransport, connect};
 
 /// What the server saw of one connection attempt.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 struct Saw {
     handshake_completed: bool,
     startup_message_received: bool,

@@ -14,9 +14,10 @@
 
 use std::sync::Arc;
 
+use serde_json::{Value, json};
+
 use df_content::persona::{BriefScope, Persona, PersonaBrief, PersonaState};
 use df_scene_layout::SceneRegion;
-use serde_json::{Value, json};
 
 use super::super::generate::{PUBLIC_NOTE, compact, personas_named};
 use super::super::handles::Handles;

@@ -2,10 +2,14 @@
 //! sessions tab, over the real routes and store.
 
 use axum::http::{Method, StatusCode};
-use df_campaign::{
-    config::Tunables, join_invitation::JoinRole, records::AccountStatus, store::SessionPhase,
-};
 use serde_json::{Value, json};
+
+use df_campaign::{
+    config::Tunables,
+    join_invitation::JoinRole,
+    records::AccountStatus,
+    store::{CampaignStore, SessionPhase},
+};
 
 use crate::{
     closure::archive,
@@ -84,7 +88,6 @@ async fn a_new_account_sees_the_empty_state_and_then_its_campaigns_drafts_and_ro
 
 #[tokio::test]
 async fn a_left_campaign_and_a_deleting_one_are_not_listed() {
-    use df_campaign::store::CampaignStore;
     let site = Site::new("dashboardgone").await;
     let host = site.person(1).await;
     let guest = site.person(2).await;
@@ -304,16 +307,35 @@ async fn the_settings_tab_shows_the_wizards_values_and_only_the_host_may_edit() 
     for (step, body) in [
         (
             1,
-            json!({"name": "Ember Court", "adventure_kind": "bundled", "content_rating": "mature", "seat_count": 3}),
+            json!({
+                "name": "Ember Court",
+                "adventure_kind": "bundled",
+                "content_rating": "mature",
+                "seat_count": 3,
+            }),
         ),
         (2, json!({"hero": "choose_in_lobby"})),
         (
             3,
-            json!({"voice_default": "off", "picture_default": "automatic", "spend_preset": "custom", "custom_hourly_micro_dollars": 3_000_000, "session_ceiling_micro_dollars": 12_000_000}),
+            json!({
+                "voice_default": "off",
+                "picture_default": "automatic",
+                "spend_preset": "custom",
+                "custom_hourly_micro_dollars": 3_000_000,
+                "session_ceiling_micro_dollars": 12_000_000,
+            }),
         ),
         (
             4,
-            json!({"default_co_host": {"invite_players": true, "start_or_pause_session": true, "export_campaign": false}, "room_codes": true, "funding_model": "named_sponsor"}),
+            json!({
+                "default_co_host": {
+                    "invite_players": true,
+                    "start_or_pause_session": true,
+                    "export_campaign": false,
+                },
+                "room_codes": true,
+                "funding_model": "named_sponsor",
+            }),
         ),
     ] {
         let saved = site

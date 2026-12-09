@@ -7,6 +7,8 @@ use std::{
 };
 
 use axum::http::{Method, StatusCode};
+use serde_json::json;
+
 use df_campaign::{
     config::Tunables,
     join_invitation::JoinRole,
@@ -17,7 +19,6 @@ use df_campaign::{
     store::{CampaignStore, SessionPhase},
 };
 use df_types::{AccountId, MemberId};
-use serde_json::json;
 
 use crate::{
     fixture::{session_id, tenant_id},
@@ -263,7 +264,11 @@ async fn the_host_only_routes_admit_the_host_and_nobody_else() {
                         "/campaigns/{campaign}/members/{}/co-host",
                         id_text(member.as_bytes())
                     ),
-                    json!({"invite_players": true, "start_or_pause_session": false, "export_campaign": false}),
+                    json!({
+                        "invite_players": true,
+                        "start_or_pause_session": false,
+                        "export_campaign": false,
+                    }),
                 ),
                 RouteId::DemoteCoHost => {
                     world

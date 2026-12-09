@@ -123,7 +123,7 @@ impl HeroProfile {
 }
 
 /// Which hero each seat plays. A seat holds at most one hero.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SeatRoster {
     heroes: BTreeMap<SeatId, HeroProfile>,
 }

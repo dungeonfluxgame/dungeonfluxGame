@@ -15,17 +15,18 @@
 //! The audit line `PERSONA said id=.. model_ms=.. total_ms=.. leak_suspect=.. retried=.. gaps=..`
 //! never holds persona text, a situation, a question or a line.
 
-use df_content::persona::backfill::{Gap, NarrativeGuidance, check_gaps, gaps_schema};
-use df_content::persona::privacy::{LEAK_REPORT_INSTRUCTION, split_leak_report, with_leak_report};
-use df_content::persona::{
-    Appraisal, BriefScope, EmotionConfig, EmotionalTrigger, Persona, PersonaBrief, PersonaState,
-};
 use std::collections::BTreeMap;
 use std::ops::Range;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::Instant;
+
+use df_content::persona::backfill::{Gap, NarrativeGuidance, check_gaps, gaps_schema};
+use df_content::persona::privacy::{LEAK_REPORT_INSTRUCTION, split_leak_report, with_leak_report};
+use df_content::persona::{
+    Appraisal, BriefScope, EmotionConfig, EmotionalTrigger, Persona, PersonaBrief, PersonaState,
+};
 
 use super::declare::{
     DECLARE_INSTRUCTION, DeclaredAction, add_declared_to, declared_miss, distinct,

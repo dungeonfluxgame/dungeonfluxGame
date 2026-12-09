@@ -1,13 +1,15 @@
 //! Real raw candidate evidence and a distinct final CPU stage over one original allocation.
-use super::*;
+
+use std::sync::Arc;
+
 use df_imagery::execution::*;
 use df_imagery::publication::FinalOutputSelection;
 use df_imagery::runtime::*;
 use df_persistence::imagery_execution::{complete_dispatch_in, record_candidate_observation_in};
 use df_persistence::media_catalog::PostgresMediaCatalog;
 use df_persistence::postgres_tls::PostgresTransport;
-use std::sync::Arc;
 
+use super::*;
 pub(super) struct Ids(AtomicU64);
 impl IdSource for Ids {
     fn next_id_bytes(&self) -> [u8; 16] {
@@ -93,8 +95,39 @@ async fn prepare_stage(
         .unwrap()
         .unwrap();
     let config_digest: [u8; 32] = Sha256::digest(job.config.bytes()).into();
-    tx.batch_execute("DELETE FROM imagery.image_dispatch_checkpoint; UPDATE imagery.image_dispatch_attempt SET dispatch_state='sent',usage_revision=0").await.unwrap();
-    tx.execute("INSERT INTO imagery.image_dispatch_usage(dispatch_id,owner_scope,job_id,stage_id,revision,provider,model,cause,detail,maxima,evidence,units,usable,observed_at_ms,raw_output) VALUES($1,$2,$3,$4,1,'fixture','fixture','image','generation','[{\"category\":\"output\",\"quantity\":1}]',$7,$8::text::jsonb,true,$5,$6)", &[&command.dispatch.as_bytes().as_slice(),&owner_scope_bytes(&fixture.owner),&command.job.as_bytes().as_slice(),&command.stage.as_bytes().as_slice(),&(NOW+1),&MASTER,&evidence,&if evidence=="unknown" {"[]"} else {"[{\"category\":\"output\",\"quantity\":1}]"}]).await.unwrap();
+    tx.batch_execute(concat!(
+        "DELETE FROM imagery.image_dispatch_checkpoint; UPDATE ",
+        "imagery.image_dispatch_attempt SET dispatch_state='sent',",
+        "usage_revision=0",
+    ))
+    .await
+    .unwrap();
+    tx.execute(
+        concat!(
+            "INSERT INTO imagery.image_dispatch_usage(dispatch_id,owner_scope,",
+            "job_id,stage_id,revision,provider,model,cause,detail,maxima,",
+            "evidence,units,usable,observed_at_ms,raw_output) VALUES($1,$2,$3,",
+            "$4,1,'fixture','fixture','image','generation',",
+            "'[{\"category\":\"output\",\"quantity\":1}]',$7,$8::text::jsonb,",
+            "true,$5,$6)",
+        ),
+        &[
+            &command.dispatch.as_bytes().as_slice(),
+            &owner_scope_bytes(&fixture.owner),
+            &command.job.as_bytes().as_slice(),
+            &command.stage.as_bytes().as_slice(),
+            &(NOW + 1),
+            &MASTER,
+            &evidence,
+            &if evidence == "unknown" {
+                "[]"
+            } else {
+                "[{\"category\":\"output\",\"quantity\":1}]"
+            },
+        ],
+    )
+    .await
+    .unwrap();
     let basis = StageBasis {
         kind: StageKind::Generation,
         input_revision: 1,
@@ -143,7 +176,15 @@ async fn prepare_stage(
     )
     .unwrap();
     complete_dispatch_in(&tx, &complete).await.unwrap();
-    tx.execute("UPDATE imagery.image_dispatch_attempt SET settlement='unknown_outstanding' WHERE dispatch_id=$1", &[&command.dispatch.as_bytes().as_slice()]).await.unwrap();
+    tx.execute(
+        concat!(
+            "UPDATE imagery.image_dispatch_attempt SET ",
+            "settlement='unknown_outstanding' WHERE dispatch_id=$1",
+        ),
+        &[&command.dispatch.as_bytes().as_slice()],
+    )
+    .await
+    .unwrap();
     let mut execution = b"resolved recipe with original plan and measured candidate".to_vec();
     execution.extend_from_slice(&recipe_digest(job.recipe.as_ref().unwrap()));
     execution.extend_from_slice(&candidate.descriptor.sha256);
@@ -187,9 +228,64 @@ async fn prepare_stage(
     let final_stage = ExecutionStageId::from_bytes(&[31; 16]).unwrap();
     let final_dispatch = DispatchId::from_bytes(&[33; 16]).unwrap();
     let final_claim = ExecutionClaim::from_bytes(&[32; 16]).unwrap();
-    tx.execute("INSERT INTO imagery.image_execution_stage(job_id,stage_id,owner_scope,stage_kind,stage_state,claim_token,claim_generation,lease_until_ms,input_revision,input_digest,config_revision,config_digest,capacity_scope,local_accounting,parent_stage_id,parent_dispatch,created_at_ms,updated_at_ms) SELECT job_id,$1,owner_scope,'local_transform','admitted',$2,1,$7,$3,$4,config_revision,config_digest,capacity_scope,true,$6,$5,created_at_ms,updated_at_ms FROM imagery.image_execution_stage WHERE stage_id=$6", &[&final_stage.as_bytes().as_slice(),&final_claim.as_bytes().as_slice(),&i64::from(recipe.revision()),&recipe_digest(&recipe).as_slice(),&command.dispatch.as_bytes().as_slice(),&command.stage.as_bytes().as_slice(),&(NOW+1000)]).await.unwrap();
-    tx.execute("INSERT INTO imagery.image_dispatch_attempt(dispatch_id,job_id,stage_id,dispatch_seq,dispatch_state,usage_revision,book_call_id,claim_token,claim_generation,claim_lease_until_ms,local_accounting,created_at_ms,updated_at_ms) VALUES($1,$2,$3,0,'prepared',0,$4,$5,1,$7,true,$6,$6)", &[&final_dispatch.as_bytes().as_slice(),&command.job.as_bytes().as_slice(),&final_stage.as_bytes().as_slice(),&book_call_id_for(&final_dispatch),&final_claim.as_bytes().as_slice(),&NOW,&(NOW+1000)]).await.unwrap();
-    tx.execute("INSERT INTO imagery.image_stage_cursor(job_id,stage_id,current_dispatch,updated_at_ms) VALUES($1,$2,$3,$4)", &[&command.job.as_bytes().as_slice(),&final_stage.as_bytes().as_slice(),&final_dispatch.as_bytes().as_slice(),&NOW]).await.unwrap();
+    tx.execute(
+        concat!(
+            "INSERT INTO imagery.image_execution_stage(job_id,stage_id,",
+            "owner_scope,stage_kind,stage_state,claim_token,claim_generation,",
+            "lease_until_ms,input_revision,input_digest,config_revision,",
+            "config_digest,capacity_scope,local_accounting,parent_stage_id,",
+            "parent_dispatch,created_at_ms,updated_at_ms) SELECT job_id,$1,",
+            "owner_scope,'local_transform','admitted',$2,1,$7,$3,$4,",
+            "config_revision,config_digest,capacity_scope,true,$6,$5,",
+            "created_at_ms,updated_at_ms FROM imagery.image_execution_stage ",
+            "WHERE stage_id=$6",
+        ),
+        &[
+            &final_stage.as_bytes().as_slice(),
+            &final_claim.as_bytes().as_slice(),
+            &i64::from(recipe.revision()),
+            &recipe_digest(&recipe).as_slice(),
+            &command.dispatch.as_bytes().as_slice(),
+            &command.stage.as_bytes().as_slice(),
+            &(NOW + 1000),
+        ],
+    )
+    .await
+    .unwrap();
+    tx.execute(
+        concat!(
+            "INSERT INTO imagery.image_dispatch_attempt(dispatch_id,job_id,",
+            "stage_id,dispatch_seq,dispatch_state,usage_revision,book_call_id,",
+            "claim_token,claim_generation,claim_lease_until_ms,",
+            "local_accounting,created_at_ms,updated_at_ms) VALUES($1,$2,$3,0,",
+            "'prepared',0,$4,$5,1,$7,true,$6,$6)",
+        ),
+        &[
+            &final_dispatch.as_bytes().as_slice(),
+            &command.job.as_bytes().as_slice(),
+            &final_stage.as_bytes().as_slice(),
+            &book_call_id_for(&final_dispatch),
+            &final_claim.as_bytes().as_slice(),
+            &NOW,
+            &(NOW + 1000),
+        ],
+    )
+    .await
+    .unwrap();
+    tx.execute(
+        concat!(
+            "INSERT INTO imagery.image_stage_cursor(job_id,stage_id,",
+            "current_dispatch,updated_at_ms) VALUES($1,$2,$3,$4)",
+        ),
+        &[
+            &command.job.as_bytes().as_slice(),
+            &final_stage.as_bytes().as_slice(),
+            &final_dispatch.as_bytes().as_slice(),
+            &NOW,
+        ],
+    )
+    .await
+    .unwrap();
     let receipts = df_persistence::imagery_runtime::read_sources_in(&tx, &candidate.scope)
         .await
         .unwrap()
@@ -206,7 +302,15 @@ async fn prepare_stage(
     )
     .await
     .unwrap();
-    tx.execute("UPDATE media.asset SET state='uploading',step=NULL,step_owner=NULL,step_lease_until_ms=NULL WHERE asset_id=$1", &[&fixture.held.asset.as_bytes().as_slice()]).await.unwrap();
+    tx.execute(
+        concat!(
+            "UPDATE media.asset SET state='uploading',step=NULL,",
+            "step_owner=NULL,step_lease_until_ms=NULL WHERE asset_id=$1",
+        ),
+        &[&fixture.held.asset.as_bytes().as_slice()],
+    )
+    .await
+    .unwrap();
     let stage = df_persistence::imagery_execution::read_stage_in(
         &tx,
         &fixture.owner,
@@ -293,12 +397,32 @@ pub(super) async fn inspect(
     let stage = ExecutionStageId::from_bytes(&[41; 16]).unwrap();
     let dispatch = DispatchId::from_bytes(&[43; 16]).unwrap();
     let claim = ExecutionClaim::from_bytes(&[42; 16]).unwrap();
-    let answer = serde_json::json!({"frame":if matches!(outcome,Inspection::Rejected){"grid_or_collage"}else{"single_photograph"},
-        "medium":"photograph","text":"none","dress":"no_people","setting":"period","people_present":"none"});
+    let answer = serde_json::json!({
+        "frame": if matches!(outcome, Inspection::Rejected) {
+            "grid_or_collage"
+        } else {
+            "single_photograph"
+        },
+        "medium": "photograph",
+        "text": "none",
+        "dress": "no_people",
+        "setting": "period",
+        "people_present": "none",
+    });
     let body = serde_json::json!({"choices":[{"message":{"content":answer.to_string()}}]})
         .to_string()
         .into_bytes();
-    let raw=serde_json::json!({"schema_revision":1,"status":if matches!(outcome,Inspection::Unjudged|Inspection::UnjudgedKnown){503}else{200},"body":body}).to_string().into_bytes();
+    let raw = serde_json::json!({
+        "schema_revision": 1,
+        "status": if matches!(outcome, Inspection::Unjudged | Inspection::UnjudgedKnown) {
+            503
+        } else {
+            200
+        },
+        "body": body,
+    })
+    .to_string()
+    .into_bytes();
     let (verdict, failure, unjudged) = match outcome {
         Inspection::Pass => ("pass", serde_json::Value::Null, serde_json::Value::Null),
         Inspection::Rejected => (
@@ -312,13 +436,100 @@ pub(super) async fn inspect(
             serde_json::json!("provider"),
         ),
     };
-    let payload=serde_json::json!({"schema_revision":1,"contract_revision":1,"verdict":verdict,"failure":failure,
-        "unjudged_reason":unjudged,"visible_features":[],"source_binding":null}).to_string().into_bytes();
+    let payload = serde_json::json!({
+        "schema_revision": 1,
+        "contract_revision": 1,
+        "verdict": verdict,
+        "failure": failure,
+        "unjudged_reason": unjudged,
+        "visible_features": [],
+        "source_binding": null,
+    })
+    .to_string()
+    .into_bytes();
     let tx = client.transaction().await.unwrap();
-    tx.execute("INSERT INTO imagery.image_execution_stage(job_id,stage_id,owner_scope,stage_kind,stage_state,claim_token,claim_generation,lease_until_ms,input_revision,input_digest,config_revision,config_digest,capacity_scope,local_accounting,parent_stage_id,parent_dispatch,created_at_ms,updated_at_ms) SELECT job_id,$1,owner_scope,'inspection','admitted',$2,1,$6,1,$3,config_revision,config_digest,capacity_scope,true,stage_id,$4,created_at_ms,updated_at_ms FROM imagery.image_execution_stage WHERE stage_id=$5", &[&stage.as_bytes().as_slice(),&claim.as_bytes().as_slice(),&candidate.descriptor.sha256.as_slice(),&candidate.scope.dispatch.as_bytes().as_slice(),&candidate.scope.stage.as_bytes().as_slice(),&(NOW+1000)]).await.unwrap();
-    tx.execute("INSERT INTO imagery.image_dispatch_attempt(dispatch_id,job_id,stage_id,dispatch_seq,dispatch_state,usage_revision,book_call_id,claim_token,claim_generation,claim_lease_until_ms,local_accounting,created_at_ms,updated_at_ms) VALUES($1,$2,$3,0,'sent',0,$4,$5,1,$7,true,$6,$6)", &[&dispatch.as_bytes().as_slice(),&context.job.job.as_bytes().as_slice(),&stage.as_bytes().as_slice(),&book_call_id_for(&dispatch),&claim.as_bytes().as_slice(),&NOW,&(NOW+1000)]).await.unwrap();
-    tx.execute("INSERT INTO imagery.image_stage_cursor(job_id,stage_id,current_dispatch,updated_at_ms) VALUES($1,$2,$3,$4)", &[&context.job.job.as_bytes().as_slice(),&stage.as_bytes().as_slice(),&dispatch.as_bytes().as_slice(),&NOW]).await.unwrap();
-    tx.execute("INSERT INTO imagery.image_dispatch_usage(dispatch_id,owner_scope,job_id,stage_id,revision,provider,model,cause,detail,maxima,evidence,units,usable,observed_at_ms,raw_output) VALUES($1,$2,$3,$4,1,'openai','fixture-model','image','inspection','[{\"category\":\"output\",\"quantity\":1}]',$5,'[{\"category\":\"output\",\"quantity\":1}]',$6,$7,$8)", &[&dispatch.as_bytes().as_slice(),&owner_scope_bytes(&context.job.owner),&context.job.job.as_bytes().as_slice(),&stage.as_bytes().as_slice(),&if matches!(outcome,Inspection::Unjudged){"unknown"}else{"reported"},&!matches!(outcome,Inspection::Unjudged|Inspection::UnjudgedKnown),&(NOW+3),&raw]).await.unwrap();
+    tx.execute(
+        concat!(
+            "INSERT INTO imagery.image_execution_stage(job_id,stage_id,",
+            "owner_scope,stage_kind,stage_state,claim_token,claim_generation,",
+            "lease_until_ms,input_revision,input_digest,config_revision,",
+            "config_digest,capacity_scope,local_accounting,parent_stage_id,",
+            "parent_dispatch,created_at_ms,updated_at_ms) SELECT job_id,$1,",
+            "owner_scope,'inspection','admitted',$2,1,$6,1,$3,config_revision,",
+            "config_digest,capacity_scope,true,stage_id,$4,created_at_ms,",
+            "updated_at_ms FROM imagery.image_execution_stage WHERE stage_id=$5",
+        ),
+        &[
+            &stage.as_bytes().as_slice(),
+            &claim.as_bytes().as_slice(),
+            &candidate.descriptor.sha256.as_slice(),
+            &candidate.scope.dispatch.as_bytes().as_slice(),
+            &candidate.scope.stage.as_bytes().as_slice(),
+            &(NOW + 1000),
+        ],
+    )
+    .await
+    .unwrap();
+    tx.execute(
+        concat!(
+            "INSERT INTO imagery.image_dispatch_attempt(dispatch_id,job_id,",
+            "stage_id,dispatch_seq,dispatch_state,usage_revision,book_call_id,",
+            "claim_token,claim_generation,claim_lease_until_ms,",
+            "local_accounting,created_at_ms,updated_at_ms) VALUES($1,$2,$3,0,",
+            "'sent',0,$4,$5,1,$7,true,$6,$6)",
+        ),
+        &[
+            &dispatch.as_bytes().as_slice(),
+            &context.job.job.as_bytes().as_slice(),
+            &stage.as_bytes().as_slice(),
+            &book_call_id_for(&dispatch),
+            &claim.as_bytes().as_slice(),
+            &NOW,
+            &(NOW + 1000),
+        ],
+    )
+    .await
+    .unwrap();
+    tx.execute(
+        concat!(
+            "INSERT INTO imagery.image_stage_cursor(job_id,stage_id,",
+            "current_dispatch,updated_at_ms) VALUES($1,$2,$3,$4)",
+        ),
+        &[
+            &context.job.job.as_bytes().as_slice(),
+            &stage.as_bytes().as_slice(),
+            &dispatch.as_bytes().as_slice(),
+            &NOW,
+        ],
+    )
+    .await
+    .unwrap();
+    tx.execute(
+        concat!(
+            "INSERT INTO imagery.image_dispatch_usage(dispatch_id,owner_scope,",
+            "job_id,stage_id,revision,provider,model,cause,detail,maxima,",
+            "evidence,units,usable,observed_at_ms,raw_output) VALUES($1,$2,$3,",
+            "$4,1,'openai','fixture-model','image','inspection',",
+            "'[{\"category\":\"output\",\"quantity\":1}]',$5,",
+            "'[{\"category\":\"output\",\"quantity\":1}]',$6,$7,$8)",
+        ),
+        &[
+            &dispatch.as_bytes().as_slice(),
+            &owner_scope_bytes(&context.job.owner),
+            &context.job.job.as_bytes().as_slice(),
+            &stage.as_bytes().as_slice(),
+            &if matches!(outcome, Inspection::Unjudged) {
+                "unknown"
+            } else {
+                "reported"
+            },
+            &!matches!(outcome, Inspection::Unjudged | Inspection::UnjudgedKnown),
+            &(NOW + 3),
+            &raw,
+        ],
+    )
+    .await
+    .unwrap();
     let basis = df_persistence::imagery_execution::read_stage_basis_in(
         &tx,
         &context.job.owner,

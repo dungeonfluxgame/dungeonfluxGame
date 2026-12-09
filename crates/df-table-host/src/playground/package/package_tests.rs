@@ -1,5 +1,6 @@
-use df_playground::kit::roll_card::DieArt;
 use sha2::{Digest, Sha256};
+
+use df_playground::kit::roll_card::DieArt;
 
 #[path = "../../../tests/support/wasm.rs"]
 mod wasm;
@@ -597,7 +598,8 @@ fn the_page_must_load_the_boot_module_and_carry_no_script_of_its_own() {
     let refused = [
         // An inline module, even one that runs the loader: a strict policy refuses it.
         format!(
-            r#"<script type="module">const {{ default: init }} = await import("/playground/pkg/{SCRIPT}"); await init();</script>"#
+            "<script type=\"module\">const {{ default: init }} = \
+             await import(\"/playground/pkg/{SCRIPT}\"); await init();</script>"
         ),
         // The boot module and an inline script beside it.
         format!(r#"{PAGE}<script>1</script>"#),
@@ -728,7 +730,8 @@ fn what_a_comment_or_an_unreachable_branch_says_does_not_count() {
         // The call under a condition, or in a function that is never called.
         format!(r#"const {{ default: init }} = await import("{loader}"); if (false) init();"#),
         format!(
-            r#"const {{ default: init }} = await import("{loader}"); function later() {{ init(); }}"#
+            "const {{ default: init }} = await import(\"{loader}\"); \
+             function later() {{ init(); }}"
         ),
     ];
     for boot in refused {

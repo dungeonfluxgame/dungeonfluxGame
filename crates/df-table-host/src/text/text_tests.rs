@@ -1,11 +1,12 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use serde_json::json;
+
 use df_ai::text::{
     TextImage, TextImageType, TextOutcome, TextProfile, TextPurpose, TextRequest, UnavailableReason,
 };
 use df_ai::text_attempts::Submission;
-use serde_json::json;
 
 use super::responses_text::{body, receipt};
 use super::{BackendChoice, TextRuntime, usage_from};

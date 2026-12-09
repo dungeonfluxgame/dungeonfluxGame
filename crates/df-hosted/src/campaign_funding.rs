@@ -1,7 +1,8 @@
 //! Funding readiness reads the finance owner's persisted allocations and consent.
 //! A wallet balance or a campaign's sponsor intention never substitutes for that consent.
 
-use crate::database::Connection;
+use tokio::sync::Mutex;
+
 use df_campaign::{
     errors::{StoreError, StoreResult},
     lobby_state::StartReadiness,
@@ -9,7 +10,8 @@ use df_campaign::{
 };
 use df_finance::host_funding::HostFunding;
 use df_types::{AccountId, CampaignId, SessionId};
-use tokio::sync::Mutex;
+
+use crate::database::Connection;
 
 const FEED_BATCH: i64 = 256;
 
@@ -45,14 +47,35 @@ impl Funding {
             .map_err(failure)?
             .ok_or(StoreError::InvalidRecord)?;
         let epoch: Vec<u8> = head.try_get(0).map_err(|_| StoreError::InvalidRecord)?;
-        tx.execute("INSERT INTO finance.funding_feed_position (campaign_id, last_event_seq, feed_epoch, updated_at_ms) VALUES ($1, 0, $2, 0) ON CONFLICT DO NOTHING", &[&campaign.as_bytes().as_slice(), &epoch]).await.map_err(failure)?;
-        let position = tx.query_one("SELECT last_event_seq, feed_epoch FROM finance.funding_feed_position WHERE campaign_id = $1 FOR UPDATE", &[&campaign.as_bytes().as_slice()]).await.map_err(failure)?;
+        tx.execute(
+            "INSERT INTO finance.funding_feed_position \
+             (campaign_id, last_event_seq, feed_epoch, updated_at_ms) \
+             VALUES ($1, 0, $2, 0) ON CONFLICT DO NOTHING",
+            &[&campaign.as_bytes().as_slice(), &epoch],
+        )
+        .await
+        .map_err(failure)?;
+        let position = tx
+            .query_one(
+                "SELECT last_event_seq, feed_epoch FROM finance.funding_feed_position \
+                 WHERE campaign_id = $1 FOR UPDATE",
+                &[&campaign.as_bytes().as_slice()],
+            )
+            .await
+            .map_err(failure)?;
         let after: i64 = position.try_get(0).map_err(|_| StoreError::InvalidRecord)?;
         let previous: Vec<u8> = position.try_get(1).map_err(|_| StoreError::InvalidRecord)?;
         if epoch != previous {
             return Err(StoreError::InvalidRecord);
         }
-        let events = tx.query("SELECT event_seq, kind, member_id, feed_epoch FROM campaigns.campaign_event WHERE campaign_id = $1 AND event_seq > $2 ORDER BY event_seq LIMIT $3", &[&campaign.as_bytes().as_slice(), &after, &FEED_BATCH]).await.map_err(failure)?;
+        let events = tx
+            .query(
+                "SELECT event_seq, kind, member_id, feed_epoch FROM campaigns.campaign_event \
+                 WHERE campaign_id = $1 AND event_seq > $2 ORDER BY event_seq LIMIT $3",
+                &[&campaign.as_bytes().as_slice(), &after, &FEED_BATCH],
+            )
+            .await
+            .map_err(failure)?;
         let mut next = after;
         for event in events {
             let seq: i64 = event.try_get(0).map_err(|_| StoreError::InvalidRecord)?;
@@ -73,7 +96,17 @@ impl Funding {
                 let member: Option<Vec<u8>> =
                     event.try_get(2).map_err(|_| StoreError::InvalidRecord)?;
                 let member = member.ok_or(StoreError::InvalidRecord)?;
-                let allocation = tx.query_one("SELECT EXISTS (SELECT 1 FROM finance.allocation a JOIN finance.session_funding s USING (session_id) JOIN campaigns.campaign_member m ON m.account_id = a.payer_account_id AND m.campaign_id = s.campaign_id WHERE s.campaign_id = $1 AND m.member_id = $2 AND a.status = 'active')", &[&campaign.as_bytes().as_slice(), &member]).await.map_err(failure)?;
+                let allocation = tx
+                    .query_one(
+                        "SELECT EXISTS (SELECT 1 FROM finance.allocation a \
+                         JOIN finance.session_funding s USING (session_id) \
+                         JOIN campaigns.campaign_member m \
+                         ON m.account_id = a.payer_account_id AND m.campaign_id = s.campaign_id \
+                         WHERE s.campaign_id = $1 AND m.member_id = $2 AND a.status = 'active')",
+                        &[&campaign.as_bytes().as_slice(), &member],
+                    )
+                    .await
+                    .map_err(failure)?;
                 if allocation
                     .try_get::<_, bool>(0)
                     .map_err(|_| StoreError::InvalidRecord)?
@@ -82,10 +115,26 @@ impl Funding {
                     return Err(StoreError::Unavailable);
                 }
             }
-            tx.execute("INSERT INTO finance.funding_effect (campaign_id, event_seq, effect, applied_at_ms) VALUES ($1, $2, 'none', (extract(epoch FROM clock_timestamp()) * 1000)::bigint) ON CONFLICT DO NOTHING", &[&campaign.as_bytes().as_slice(), &seq]).await.map_err(failure)?;
+            tx.execute(
+                "INSERT INTO finance.funding_effect \
+                 (campaign_id, event_seq, effect, applied_at_ms) \
+                 VALUES ($1, $2, 'none', (extract(epoch FROM clock_timestamp()) * 1000)::bigint) \
+                 ON CONFLICT DO NOTHING",
+                &[&campaign.as_bytes().as_slice(), &seq],
+            )
+            .await
+            .map_err(failure)?;
             next = seq;
         }
-        tx.execute("UPDATE finance.funding_feed_position SET last_event_seq = $2, updated_at_ms = (extract(epoch FROM clock_timestamp()) * 1000)::bigint WHERE campaign_id = $1", &[&campaign.as_bytes().as_slice(), &next]).await.map_err(failure)?;
+        tx.execute(
+            "UPDATE finance.funding_feed_position \
+             SET last_event_seq = $2, \
+             updated_at_ms = (extract(epoch FROM clock_timestamp()) * 1000)::bigint \
+             WHERE campaign_id = $1",
+            &[&campaign.as_bytes().as_slice(), &next],
+        )
+        .await
+        .map_err(failure)?;
         tx.commit().await.map_err(|error| {
             failure(error);
             StoreError::Unknown

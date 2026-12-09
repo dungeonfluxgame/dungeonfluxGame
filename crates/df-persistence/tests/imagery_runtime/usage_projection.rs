@@ -1,5 +1,6 @@
-use super::*;
 use df_imagery::runtime::usage_projection::{ImageUsageAmount, UsageProjectionLimits};
+
+use super::*;
 
 #[tokio::test]
 async fn usage_projection_reads_scoped_latest_bounded_metadata_without_supplier_payloads() {
@@ -7,7 +8,14 @@ async fn usage_projection_reads_scoped_latest_bounded_metadata_without_supplier_
     let config = scratch.config.clone();
     let transport = PostgresTransport::PlaintextLoopbackOnly;
     let mut client = connect(&config).await;
-    client.batch_execute("CREATE TABLE IF NOT EXISTS imagery.schema_migration(version integer PRIMARY KEY,applied_at timestamptz NOT NULL DEFAULT now()); INSERT INTO imagery.schema_migration(version) VALUES(38),(40) ON CONFLICT DO NOTHING").await.unwrap();
+    client
+        .batch_execute(
+            "CREATE TABLE IF NOT EXISTS imagery.schema_migration\
+            (version integer PRIMARY KEY,applied_at timestamptz NOT NULL DEFAULT now()); \
+            INSERT INTO imagery.schema_migration(version) VALUES(38),(40) ON CONFLICT DO NOTHING",
+        )
+        .await
+        .unwrap();
     let ids = TestIds(Arc::new(AtomicU64::new(500)));
     let execution = PostgresImageExecution::open(config.clone(), transport.clone(), 1)
         .await
@@ -217,10 +225,17 @@ async fn usage_projection_reads_scoped_latest_bounded_metadata_without_supplier_
     latest.raw_output = Some(vec![42; 65_536]);
     usage.record_usage(&latest).await.unwrap();
     let retry = df_imagery::execution::DispatchId::from_bytes(&[15; 16]).unwrap();
-    let basis=client.query_one(
-        "SELECT input_revision,input_digest,config_revision,config_digest FROM imagery.image_execution_stage WHERE job_id=$1 AND stage_id=$2",
-        &[&view.job.as_bytes().as_slice(),&queued.stage.as_bytes().as_slice()],
-    ).await.unwrap();
+    let basis = client
+        .query_one(
+            "SELECT input_revision,input_digest,config_revision,config_digest \
+            FROM imagery.image_execution_stage WHERE job_id=$1 AND stage_id=$2",
+            &[
+                &view.job.as_bytes().as_slice(),
+                &queued.stage.as_bytes().as_slice(),
+            ],
+        )
+        .await
+        .unwrap();
     let second_stage = df_imagery::execution::ExecutionStageId::from_bytes(&[16; 16]).unwrap();
     execution
         .enqueue(
@@ -308,8 +323,17 @@ async fn usage_projection_reads_scoped_latest_bounded_metadata_without_supplier_
         Err(JournalError::InvalidRecord)
     ));
     tx.commit().await.unwrap();
-    assert!(client.execute("UPDATE imagery.image_dispatch_attempt SET book_call_id='wrong-book-call' WHERE dispatch_id=$1",
-        &[&retry.as_bytes().as_slice()]).await.is_err(),"immutable dispatch lineage must reject call identity changes");
+    assert!(
+        client
+            .execute(
+                "UPDATE imagery.image_dispatch_attempt SET book_call_id='wrong-book-call' \
+                WHERE dispatch_id=$1",
+                &[&retry.as_bytes().as_slice()],
+            )
+            .await
+            .is_err(),
+        "immutable dispatch lineage must reject call identity changes"
+    );
     let tx = client.transaction().await.unwrap();
     let canonical = read_usage_projection_in(&tx, &owner(), view.job, limits)
         .await

@@ -82,7 +82,7 @@ fn store_on(fs: &SimFs, root: &str) -> FileCommitStore<SimFs> {
 }
 
 /// What a scenario was told before it was cut short.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 struct Acknowledged {
     /// The newest commit answered `Committed`.
     commit: u64,

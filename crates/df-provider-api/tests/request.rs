@@ -486,7 +486,7 @@ fn queued_request_rechecks_owner_state_and_cannot_be_revived_by_an_old_receipt_w
 
 #[test]
 fn diagnostic_formatting_never_calls_the_private_semantic_key_formatter() {
-    #[derive(Eq, PartialEq)]
+    #[derive(PartialEq, Eq)]
     struct PrivateKey;
     let candidate = binding(ExecutionMode::PreparedOnly);
     let current = RequestBinding {
@@ -759,7 +759,7 @@ fn complete_events(current: &RequestBinding<RecordingKey>) -> Vec<RecordingInput
     ]
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RecordingFailure {
     Denied,
     Storage,

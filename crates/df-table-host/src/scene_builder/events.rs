@@ -357,7 +357,8 @@ impl SceneBuilderEvent {
                 requests,
             } => write!(
                 out,
-                "stage_requested scene={scene} generation={generation} job={job} stage={} purpose={purpose} requests={requests}",
+                "stage_requested scene={scene} generation={generation} job={job} stage={} \
+                 purpose={purpose} requests={requests}",
                 stage.key()
             ),
             Self::StageStored {
@@ -369,7 +370,8 @@ impl SceneBuilderEvent {
                 ms,
             } => write!(
                 out,
-                "stage_stored scene={scene} generation={generation} job={job} stage={} source={} ms={ms}",
+                "stage_stored scene={scene} generation={generation} job={job} stage={} \
+                 source={} ms={ms}",
                 stage.key(),
                 source.key()
             ),
@@ -402,7 +404,8 @@ impl SceneBuilderEvent {
                 prompts,
             } => write!(
                 out,
-                "locate_round scene={scene} generation={generation} job={job} round={round} prompts={prompts}"
+                "locate_round scene={scene} generation={generation} job={job} round={round} \
+                 prompts={prompts}"
             ),
             Self::Located {
                 scene,
@@ -411,7 +414,8 @@ impl SceneBuilderEvent {
                 counts,
             } => write!(
                 out,
-                "located scene={scene} generation={generation} job={job} figures={} unlocated_figures={} items={} own_picture_items={} unlocated_items={}",
+                "located scene={scene} generation={generation} job={job} figures={} \
+                 unlocated_figures={} items={} own_picture_items={} unlocated_items={}",
                 counts.located_figures,
                 counts.unlocated_figures,
                 counts.located_items,
@@ -488,7 +492,8 @@ impl SceneBuilderEvent {
             Self::Swapped { scene, swap } => {
                 write!(
                     out,
-                    "swapped scene={scene} from={} to={} dissolve_ms={} slot_late_ms={} content_age_ms={}",
+                    "swapped scene={scene} from={} to={} dissolve_ms={} slot_late_ms={} \
+                     content_age_ms={}",
                     OptionalNumber(swap.from),
                     swap.to,
                     swap.dissolve_ms,
@@ -520,7 +525,8 @@ impl SceneBuilderEvent {
                 oldest_outstanding_age_ms,
             } => write!(
                 out,
-                "late scene={scene} slot_late_ms={slot_late_ms} oldest_outstanding_age_ms={oldest_outstanding_age_ms}"
+                "late scene={scene} slot_late_ms={slot_late_ms} \
+                 oldest_outstanding_age_ms={oldest_outstanding_age_ms}"
             ),
             Self::CatchingUp { scene, on, age_ms } => write!(
                 out,
@@ -626,7 +632,8 @@ impl SceneBuilderEvent {
                 book_age_s,
             } => write!(
                 out,
-                "settings enabled={enabled} depth={depth} start_s={start_s} deadline_s={deadline_s} book_age_s={book_age_s}"
+                "settings enabled={enabled} depth={depth} start_s={start_s} \
+                 deadline_s={deadline_s} book_age_s={book_age_s}"
             ),
         }
     }

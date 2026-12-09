@@ -1,6 +1,7 @@
 //! Shared capture identities; these values grant no authority.
-use df_types::BuildRevision;
 use std::fmt;
+
+use df_types::BuildRevision;
 
 /// Resource schema URL of every native and browser capture.
 pub(crate) const RESOURCE_SCHEMA_URL: &str = "https://dungeonflux.local/telemetry/native-v1";
@@ -33,10 +34,10 @@ pub(crate) fn is_capture_identity_attribute(name: &str) -> bool {
 }
 
 /// Caller-owned source lifecycle identity; uniqueness across lifetimes is a caller duty.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ProducerId([u8; 16]);
 /// Stable record identity captured before SDK dispatch and retained for retries.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RecordId([u8; 16]);
 macro_rules! identity {
     ($name:ident) => {
@@ -92,7 +93,7 @@ pub(crate) fn is_lower_hex(text: &str) -> bool {
 }
 
 /// Positive per-producer record sequence; a missing value is a visible source gap.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SourceSequence(i64);
 impl SourceSequence {
     /// Refuse zero and negative sequences.
@@ -107,21 +108,21 @@ impl SourceSequence {
     }
 }
 /// Full identity of one captured record: retry identity plus ordering sequence.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CaptureKey {
     pub producer: ProducerId,
     pub record: RecordId,
     pub sequence: SourceSequence,
 }
 /// The OTLP signal a captured batch carries.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Signal {
     Logs,
     Spans,
 }
 
 /// Typed capture, ingress and storage outcomes; none carries private payload text.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TelemetryError {
     InvalidIdentity,
     SequenceExhausted,

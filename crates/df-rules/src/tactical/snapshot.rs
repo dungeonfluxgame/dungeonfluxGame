@@ -1,12 +1,14 @@
 //! Complete versioned detached state. Decode requires the caller's admitted immutable map.
 //! This codec grants no source, actor or persistence authority.
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+
 use super::{
     Battle, BattleMap, RuleError,
     species::MAXIMUM_SPECIES_DAMAGE_RECORDS,
     state::{Combatant, HelpEffect, MAXIMUM_COMBATANTS, MAXIMUM_HELP_EFFECTS, PendingMove},
 };
-use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
 
 /// 3 writes every closed key in snake_case. Version 2 wrote them in PascalCase; no version-2
 /// snapshot was ever persisted (only tests round-trip snapshots), so it is refused by version
@@ -15,7 +17,7 @@ const VERSION: u16 = 3;
 /// Largest snapshot `Battle::snapshot` emits and `Battle::from_snapshot` accepts, in bytes.
 const MAXIMUM_SNAPSHOT_BYTES: usize = 1024 * 1024;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Snapshot {
     version: u16,

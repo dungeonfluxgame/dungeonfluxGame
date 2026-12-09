@@ -53,7 +53,8 @@ impl fmt::Display for HomeError {
         match self {
             Self::Number { what, number, next } => write!(
                 formatter,
-                "there is no {what} number {number}: they are numbered from 1, and the next free number is {next}"
+                "there is no {what} number {number}: \
+                        they are numbered from 1, and the next free number is {next}"
             ),
             Self::TooMany { what, limit } => {
                 write!(formatter, "{what} holds at most {limit} entries")
@@ -67,7 +68,8 @@ impl fmt::Display for HomeError {
             ),
             Self::InvalidFocus(id) => write!(
                 formatter,
-                "'{id}' is not a focus id: use lower case letters, digits, colons and dashes, such as actions:1 or nav:2"
+                "'{id}' is not a focus id: use lower case letters, digits, colons and \
+                        dashes, such as actions:1 or nav:2"
             ),
             Self::Configure(error) => write!(formatter, "{error}"),
             Self::Adventure(error) => write!(formatter, "{error}"),

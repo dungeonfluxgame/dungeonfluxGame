@@ -16,7 +16,7 @@ use df_types::{
     SubscriptionId, Usage, UsageUnit,
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Reservation {
     scope: u64,
     grant_revision: u64,
@@ -29,7 +29,7 @@ struct Reservation {
     revision: u64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Refusal {
     Commerce(SpendRefusal),
     Scope,
@@ -39,12 +39,12 @@ enum Refusal {
     Reservation,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Failure {
     Storage,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Acknowledgement {
     Current,
     Pending,

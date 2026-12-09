@@ -15,9 +15,10 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
 };
+use serde::{Serialize, de::DeserializeOwned};
+
 use df_account_app::wire::{ApiError, CSRF_FORM, CSRF_HEADER, DEVICE_HEADER, ErrorCode};
 use df_customer::{Authenticated, CsrfSecret, ServiceError};
-use serde::{Serialize, de::DeserializeOwned};
 
 use crate::security::{PRESESSION_COOKIE, SESSION_COOKIE, cookie, presession};
 
@@ -83,7 +84,7 @@ fn json_response(status: StatusCode, body: &impl Serialize, cookies: Vec<HeaderV
 }
 
 /// A refusal in the API envelope, with the cookies to set or clear alongside it.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApiFailure {
     pub error: ApiError,
     cookies: Vec<HeaderValue>,
@@ -181,7 +182,7 @@ pub async fn api_headers(request: Request, next: axum::middleware::Next) -> Resp
 }
 
 /// Why a request failed the shape checks. Only for tests and audit; the caller sees `csrf_refused`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refused {
     ContentType,
     FetchSite,
@@ -420,7 +421,7 @@ pub fn clear_secret_cookie(name: &str, same_site: SameSite) -> HeaderValue {
     secret_cookie(name, "", 0, same_site)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SameSite {
     Lax,
     Strict,

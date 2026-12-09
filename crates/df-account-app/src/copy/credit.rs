@@ -5,8 +5,6 @@
 use super::{Lang, Problem, Tr};
 use crate::wire::{CheckoutStatus, PacePreset};
 
-// ---------------------------------------------------------------------------------- add credit
-
 pub const ADD_CREDIT_LEDE: Tr = Tr::new([
     "Credit pays for table time, narration and pictures when you play. You pay on a secure \
         payment page, then come back here.",
@@ -157,8 +155,6 @@ pub fn will_pay_with(lang: Lang, method: &str) -> String {
         Lang::Fr => format!("Vous paierez avec {method}."),
     }
 }
-
-// ------------------------------------------------------------------------------ payment return
 
 pub const NO_PAYMENT_TO_SHOW: Tr = Tr::new([
     "We could not find a payment to show. No payment was started from this link.",
@@ -330,8 +326,6 @@ const EXPIRED_FIX: Tr = Tr::new([
     "Beginne erneut bei Guthaben aufladen.",
     "Recommencez depuis Ajouter du crédit.",
 ]);
-
-// ------------------------------------------------------------------------------ spending limits
 
 pub const FUNDING_LEDE: Tr = Tr::new([
     "The pace is the most a table may spend in an hour of play. You pay for what is used, never \

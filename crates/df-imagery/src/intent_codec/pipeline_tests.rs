@@ -1,11 +1,12 @@
+use df_assets::Audience;
+use df_types::{AccountId, OperationId};
+
 use super::{CodecError, decode_intent, encode_intent};
 use crate::config::{AccountHandle, ApiEndpoint, ModelName};
 use crate::output::{
     AlphaHandling, Dimensions, Encoding, LossyQuality, OutputProfile, RasterOutputSpec,
 };
 use crate::request::*;
-use df_assets::Audience;
-use df_types::{AccountId, OperationId};
 
 fn route() -> AnalysisRoute {
     AnalysisRoute {

@@ -9,11 +9,12 @@
 use std::fmt;
 
 use axum::http::StatusCode;
+use serde::{Deserialize, Serialize};
+
 use df_table::director::error::DirectorError as DecisionError;
 use df_table::director::log::DirectorReport;
 use df_table::director::reason::{MAXIMUM_CAMERA_MS, Reason};
 use df_table::element::ElementId;
-use serde::{Deserialize, Serialize};
 
 use crate::dev_http::{BodyError, DevReply, RouteError};
 use crate::playground::PlaygroundChangeError;
@@ -246,7 +247,7 @@ impl From<&PlaygroundChangeError> for ApplyCause {
 
 /// What a verb did: the audit lines it wrote (the same lines `director show` is built from) and
 /// anything the host could not apply.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ActReply {
     pub lines: Vec<String>,
     /// A move the Director made that the playground refused (no fixture, a stale scene).

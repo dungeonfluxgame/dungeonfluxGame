@@ -1,9 +1,12 @@
 //! Real locked source changes close delivery; malformed facts and outages do not become denials.
-use super::*;
+
+use std::sync::Arc;
+
 use df_imagery::execution::*;
 use df_imagery::publication::{FinalOutputSelection, SourceClosure, SourceDenial};
 use df_imagery::runtime::{ImageDispatchAdmission, ImagePublisher, PublicationContext};
-use std::sync::Arc;
+
+use super::*;
 
 struct Authority(ImageOwner);
 impl PublicationSourceAuthority for Authority {
@@ -128,15 +131,25 @@ async fn locked_source_denial_seals_once_and_preserves_unknown_supplier_liabilit
     for (change, unknown) in [
         ("UPDATE source_grant SET allowed=false", false),
         (
-            "UPDATE media.asset_variant SET object_version='changed-version' WHERE asset_id=decode(repeat('15',16),'hex')",
+            concat!(
+                "UPDATE media.asset_variant SET object_version='changed-version' ",
+                "WHERE asset_id=decode(repeat('15',16),'hex')",
+            ),
             false,
         ),
         (
-            "UPDATE media.asset SET retention_class='personal' WHERE asset_id=decode(repeat('15',16),'hex')",
+            concat!(
+                "UPDATE media.asset SET retention_class='personal' WHERE ",
+                "asset_id=decode(repeat('15',16),'hex')",
+            ),
             true,
         ),
         (
-            "INSERT INTO media.tombstone(asset_id,suppression_generation,reason,at_ms) VALUES(decode(repeat('15',16),'hex'),1,'restore_replay',1700000000001)",
+            concat!(
+                "INSERT INTO media.tombstone(asset_id,suppression_generation,",
+                "reason,at_ms) VALUES(decode(repeat('15',16),'hex'),1,",
+                "'restore_replay',1700000000001)",
+            ),
             true,
         ),
     ] {
@@ -291,7 +304,20 @@ async fn malformed_catalog_and_unavailable_authority_never_become_source_denial_
             Arc::new(Authority(fixture.owner.clone()))
         };
         if !unavailable {
-            client.batch_execute("INSERT INTO media.asset_variant(asset_id,attempt,write_id,variant,owner,state,object_domain,object_key,object_version,byte_length,sha256,created_at_ms) SELECT asset_id,attempt,decode(repeat('63',16),'hex'),variant,owner,state,object_domain,object_key,object_version,byte_length,sha256,created_at_ms FROM media.asset_variant WHERE asset_id=decode(repeat('15',16),'hex'); UPDATE media.asset SET winning_writes=array_append(winning_writes,decode(repeat('63',16),'hex')) WHERE asset_id=decode(repeat('15',16),'hex')").await.unwrap();
+            client
+                .batch_execute(concat!(
+                    "INSERT INTO media.asset_variant(asset_id,attempt,write_id,variant,",
+                    "owner,state,object_domain,object_key,object_version,byte_length,",
+                    "sha256,created_at_ms) SELECT asset_id,attempt,decode(repeat('63',",
+                    "16),'hex'),variant,owner,state,object_domain,object_key,",
+                    "object_version,byte_length,sha256,created_at_ms FROM ",
+                    "media.asset_variant WHERE asset_id=decode(repeat('15',16),'hex'); ",
+                    "UPDATE media.asset SET winning_writes=array_append(winning_writes,",
+                    "decode(repeat('63',16),'hex')) WHERE asset_id=decode(repeat('15',",
+                    "16),'hex')",
+                ))
+                .await
+                .unwrap();
         }
         let publisher = selection_fixture::publisher(&scratch, &fixture)
             .await
@@ -343,7 +369,13 @@ async fn source_denial_locks_and_all_catalog_changes_rollback_together() {
     let fixture = Fixture::create(&client, false, true).await;
     source_fixture::install(&client, &fixture).await;
     let (context, selected) = selection_fixture::prepare(&mut client, &fixture).await;
-    client.batch_execute("UPDATE media.asset_variant SET object_version='changed-version' WHERE asset_id=decode(repeat('15',16),'hex')").await.unwrap();
+    client
+        .batch_execute(concat!(
+            "UPDATE media.asset_variant SET object_version='changed-version' ",
+            "WHERE asset_id=decode(repeat('15',16),'hex')",
+        ))
+        .await
+        .unwrap();
     let tx = client.transaction().await.unwrap();
     tx.batch_execute("SET LOCAL ROLE df_imagery_output")
         .await
@@ -360,8 +392,14 @@ async fn source_denial_locks_and_all_catalog_changes_rollback_together() {
     ));
     for query in [
         "SELECT allowed FROM source_grant FOR UPDATE NOWAIT",
-        "SELECT asset_id FROM media.asset WHERE asset_id=decode(repeat('15',16),'hex') FOR UPDATE NOWAIT",
-        "SELECT asset_id FROM media.asset WHERE asset_id=decode(repeat('05',16),'hex') FOR UPDATE NOWAIT",
+        concat!(
+            "SELECT asset_id FROM media.asset WHERE ",
+            "asset_id=decode(repeat('15',16),'hex') FOR UPDATE NOWAIT",
+        ),
+        concat!(
+            "SELECT asset_id FROM media.asset WHERE ",
+            "asset_id=decode(repeat('05',16),'hex') FOR UPDATE NOWAIT",
+        ),
     ] {
         let second = competing.transaction().await.unwrap();
         assert_eq!(

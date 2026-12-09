@@ -8,12 +8,11 @@
 //! `trace` finds the host's own record of an input beside the table's events for it; a commit
 //! covers a batch and names none.
 
-use crate::observe::{AttributeValue, HostEventSink, RecordClass, RecordDraft, RecordSeverity};
-
 use super::audit::{EngineAudit, WireIntentOutcome};
 use super::labels::sender_label;
 use super::projection_adapter::audience_label;
 use super::request::inspect_audience_word;
+use crate::observe::{AttributeValue, HostEventSink, RecordClass, RecordDraft, RecordSeverity};
 
 pub(super) fn text(value: &str) -> AttributeValue {
     AttributeValue::Text(value.to_owned())

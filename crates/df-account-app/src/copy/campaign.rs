@@ -2,9 +2,10 @@
 //! (`planning/i18n-account-app.md`): `[English, Spanish, German, French]` per line, English the
 //! source.
 
+use std::fmt::Display;
+
 use super::{Lang, Tr};
 use crate::wire_campaign::{CampaignRole, InvitationKind, StartBlocker};
-use std::fmt::Display;
 
 pub const SESSION: Tr = Tr::new(["Session", "Sesión", "Sitzung", "Session"]);
 pub const OPENING_SESSION: Tr = Tr::new([

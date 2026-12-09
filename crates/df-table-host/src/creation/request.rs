@@ -4,8 +4,9 @@
 use std::fmt;
 
 use axum::http::StatusCode;
-use df_table::creation::{CreationError, DesignMark, HeroStart, SeatCreationState};
 use serde::{Deserialize, Serialize};
+
+use df_table::creation::{CreationError, DesignMark, HeroStart, SeatCreationState};
 
 use crate::dev_http::{BodyError, DevReply, QueryError, RouteError};
 use crate::io_cause::IoCause;

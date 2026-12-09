@@ -227,7 +227,8 @@ fn playground_alone_shows_and_set_reads_each_key_by_its_choices() {
     assert_eq!(parse(&words("playground")), Ok(Command::Playground));
     assert_eq!(
         playground_changes(
-            "playground set fixture=a.json device=tv pace=slow status=rolling unavailable=true grid=off"
+            "playground set fixture=a.json device=tv pace=slow \
+             status=rolling unavailable=true grid=off"
         ),
         vec![
             ControlsChange::Fixture("a.json".into()),
@@ -356,7 +357,8 @@ fn the_help_text_and_the_errors_are_built_from_the_limit_constants() {
     );
     assert!(
         help.contains(&format!(
-            "{MINIMUM_ZOOM_PERCENT} to {MAXIMUM_ZOOM_PERCENT} percent, over is 0 to {MAXIMUM_CAMERA_MS} ms"
+            "{MINIMUM_ZOOM_PERCENT} to {MAXIMUM_ZOOM_PERCENT} percent, \
+             over is 0 to {MAXIMUM_CAMERA_MS} ms"
         )),
         "{help}"
     );

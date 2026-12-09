@@ -11,6 +11,8 @@ use std::pin::Pin;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use tokio_postgres::Transaction;
+
 use df_commerce::admission::{AdmissionRefusal, WorkClass};
 use df_commerce::finance_ids::{AttemptId, EffectId};
 use df_finance::admit::AdmissionOutcome;
@@ -23,8 +25,8 @@ use df_finance::{
     OwnerScope, PublicationAttemptId, StageRefusal, image_stage_quote_digest,
     image_stage_request_digest,
 };
+
 use support::world::{CURRENCY, Service, World, operation, payer, route};
-use tokio_postgres::Transaction;
 
 const LINK_DDL: &str = "CREATE TABLE image_stage_link (
     operation_id bytea PRIMARY KEY,

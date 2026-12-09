@@ -9,7 +9,7 @@ use crate::request::{ExecutionMode, Purpose};
 /// Everything the decision may inspect besides the frozen config: the
 /// resolved route, the request execution mode, which stages the recipe needs,
 /// and whether a compatible ready result already exists.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PolicyInput {
     pub purpose: Purpose,
     pub backend: BackendId,
@@ -42,7 +42,7 @@ impl PolicyInput {
 
 /// Admit new work, reuse a compatible ready result, or refuse with a reason
 /// the caller can branch on. Refusal never starts provider or pixel work.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PolicyDecision {
     Admit,
     ReuseReady,
@@ -50,7 +50,7 @@ pub enum PolicyDecision {
 }
 
 /// Closed refusal reasons in evaluation order.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
     ServiceOff,
     PurposeDisabled,

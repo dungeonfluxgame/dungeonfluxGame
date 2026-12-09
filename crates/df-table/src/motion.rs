@@ -23,7 +23,8 @@ impl fmt::Display for SpeedError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "a speed is a number above 0 and at most {MAXIMUM_SPEED} canvas units per second, not {}",
+            "a speed is a number above 0 and at most {MAXIMUM_SPEED} \
+             canvas units per second, not {}",
             self.0
         )
     }
@@ -56,7 +57,7 @@ pub struct Motion {
 }
 
 /// What one tick of the motion system did.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct MotionReport {
     /// Entities whose position changed.
     pub moved: usize,

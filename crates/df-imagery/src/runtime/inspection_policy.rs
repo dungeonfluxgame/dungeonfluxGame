@@ -4,17 +4,18 @@
 //! Malformed/unavailable judgements remain unjudged at the runtime owner;
 //! only closed observed labels determine a photographic defect.
 
+use serde_json::{Value, json};
+
 use crate::backends::analysis::photo::{
     PhotoDress, PhotoFrame, PhotoMedium, PhotoPeopleCount, PhotoSetting, PhotoText,
     parse_photo_answer,
 };
 use crate::request::{ImageInspection, InspectionKind};
-use serde_json::{Value, json};
 
 /// Bound preserved from the existing scene photograph evidence contract.
 pub(crate) const MAXIMUM_PICTURE_FEATURES: usize = 8;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InspectionError {
     InvalidRequest,
     InvalidAnswer,
@@ -31,7 +32,7 @@ impl std::fmt::Display for InspectionError {
 
 impl std::error::Error for InspectionError {}
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PhotoCheckCause {
     GridOrCollage,
     CutoutComposite,
@@ -121,7 +122,7 @@ impl PhotoCheckCause {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UnjudgedReason {
     Preparation,
     Transport,
@@ -146,14 +147,14 @@ impl UnjudgedReason {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InspectionVerdict {
     Pass,
     Failed(PhotoCheckCause),
     Unjudged(UnjudgedReason),
 }
 
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct VisibleFeature {
     pub(crate) name: String,
     pub(crate) look: String,
@@ -169,7 +170,7 @@ impl std::fmt::Debug for VisibleFeature {
             .finish_non_exhaustive()
     }
 }
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct FeatureBinding {
     pub(crate) place: String,
     pub(crate) source_hash: String,
@@ -183,7 +184,7 @@ impl std::fmt::Debug for FeatureBinding {
 }
 
 /// The policy reading stays bound to the retained candidate by the runtime.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct InspectionAssessment {
     pub(crate) contract_revision: u32,
     pub(crate) verdict: InspectionVerdict,

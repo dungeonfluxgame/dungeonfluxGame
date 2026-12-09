@@ -2,9 +2,15 @@
 //! consumer intent and for one config snapshot. Excluded fields stay out here:
 //! the operation id, caller fingerprint and urgency never reach these bytes.
 
-use df_assets::{Audience, MemberSet};
 use sha2::{Digest, Sha256};
 
+use df_assets::{Audience, MemberSet};
+
+use super::primitives::{
+    ENCODED_STEP_REVISION, MIN_MEMBER_BYTES, Writer, encode_moderation, encode_optional_route,
+    prompt_byte_bound,
+};
+use super::{CONFIG_CODEC_VERSION, CodecError, EncodedConfig, EncodedIntent, INTENT_CODEC_VERSION};
 use crate::config::{
     Accounting, AccountingMode, AnalysisPreparationLimits, BackendGate, BackendId,
     GenerationQuality, GlobalMode, ImageConfig, NamedOutputProfile, PurposeGate, RetryPolicy,
@@ -21,12 +27,6 @@ use crate::transform::{
     MaskMode, MaskSource, MaskSpec, ResizeMode, RotateSpec, TransformError, TransformField,
     TransformSource, TransformSpec,
 };
-
-use super::primitives::{
-    ENCODED_STEP_REVISION, MIN_MEMBER_BYTES, Writer, encode_moderation, encode_optional_route,
-    prompt_byte_bound,
-};
-use super::{CONFIG_CODEC_VERSION, CodecError, EncodedConfig, EncodedIntent, INTENT_CODEC_VERSION};
 
 /// Encodes the consumer intent of `request` under `limits` without exceeding
 /// `max_bytes`. The operation id, caller fingerprint and urgency are excluded

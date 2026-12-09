@@ -34,7 +34,7 @@ const DESTRUCTIVE: [OperatorAuditAction; 4] = [
 /// One staff action as asked: what, on whom, under which operation id and why. `inputs` are the
 /// request's other fields in a fixed encoding (the same request gives the same bytes); with the
 /// action and target they make the fingerprint a replay must match.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct StaffActionRequest {
     pub action: OperatorAuditAction,
     pub capability: OperatorCapability,
@@ -443,7 +443,7 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
 }
 
 /// One row of the console's audit log.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct AuditLogRow {
     pub operator: AccountId,
     /// Masked; `None` once the staff account is closed.

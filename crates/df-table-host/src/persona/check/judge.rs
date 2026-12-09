@@ -17,10 +17,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
+use serde_json::{Value, json};
+
 use df_rules::hero::Tool;
 use df_rules::influence::{ModeSource, combine_sources};
 use df_rules::roll::{Ability, RollMode, Skill};
-use serde_json::{Value, json};
 
 use super::request::{
     AnswerField, AttackMode, CheckCall, CheckError, CheckJudgeRequest, CheckJudged, CheckKind,
@@ -499,7 +500,7 @@ fn call_of(
 /// Disadvantage on Dexterity (Stealth) checks when its Stealth entry says so (SRD 5.2.1 p. 92,
 /// Armor table), and a tool check has Advantage when the character is proficient with the tool and
 /// with the skill used with it (p. 93, Tools).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) struct SheetModes {
     pub(super) armor_penalty: bool,
     pub(super) tool_and_skill: bool,

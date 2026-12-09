@@ -6,17 +6,19 @@
 //! actual encoder bytes so output facts are exact. Every fixture accept and
 //! join is bounded so an early refusal never hangs the process.
 
-use super::fal::{FalConfig, FalExecutor};
-use super::{ApiError, ImageBackground, ImageEdit, ImageFormat, ImageModeration, ImageQuality};
-use super::{ImageEditModel, OperationalBounds};
-use df_providers::NativeHttpCause;
 use std::{
-    io::{Read, Write},
+    io::{ErrorKind, Read, Write},
     net::TcpListener,
     sync::Arc,
     sync::atomic::{AtomicUsize, Ordering},
     time::{Duration, Instant},
 };
+
+use df_providers::NativeHttpCause;
+
+use super::fal::{FalConfig, FalExecutor};
+use super::{ApiError, ImageBackground, ImageEdit, ImageFormat, ImageModeration, ImageQuality};
+use super::{ImageEditModel, OperationalBounds};
 
 fn bounds() -> OperationalBounds {
     OperationalBounds::compatibility_defaults()
@@ -85,7 +87,7 @@ fn accept_next(listener: &TcpListener, timeout: Duration) -> std::net::TcpStream
                     .expect("timeout");
                 return stream;
             }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
                 if Instant::now() >= deadline {
                     panic!("fixture accept timed out");
                 }
@@ -137,7 +139,8 @@ fn read_request(stream: &mut std::net::TcpStream) -> String {
 fn reply(stream: &mut std::net::TcpStream, status: u16, body: &[u8]) {
     write!(
         stream,
-        "HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\n\
+                        Content-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     )
     .expect("status line");
@@ -166,8 +169,14 @@ async fn an_opaque_generation_is_one_stage_with_its_own_receipt() {
     let server = std::thread::spawn(move || {
         let body = serde_json::json!({
             "request_id": "req-1",
-            "status_url": "https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/req-1/status",
-            "response_url": "https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/req-1/response",
+            "status_url": concat!(
+                "https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/",
+                "req-1/status",
+            ),
+            "response_url": concat!(
+                "https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/",
+                "req-1/response",
+            ),
         })
         .to_string();
         let mut stream = accept_next(&listener, Duration::from_secs(10));
@@ -223,8 +232,14 @@ async fn a_transparent_edit_carries_generation_and_alpha_receipts() {
     let server = std::thread::spawn(move || {
         let submit = serde_json::json!({
             "request_id": "gen-1",
-            "status_url": "https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/gen-1/status",
-            "response_url": "https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/gen-1/response",
+            "status_url": concat!(
+                "https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/",
+                "gen-1/status",
+            ),
+            "response_url": concat!(
+                "https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/",
+                "gen-1/response",
+            ),
         })
         .to_string();
         let mut stream = accept_next(&listener, Duration::from_secs(10));
@@ -245,7 +260,10 @@ async fn a_transparent_edit_carries_generation_and_alpha_receipts() {
         let alpha_submit = serde_json::json!({
             "request_id": "alpha-1",
             "status_url": "https://queue.fal.run/fal-ai/birefnet/v2/requests/alpha-1/status",
-            "response_url": "https://queue.fal.run/fal-ai/birefnet/v2/requests/alpha-1/response",
+            "response_url": concat!(
+                "https://queue.fal.run/fal-ai/birefnet/v2/requests/alpha-1/",
+                "response",
+            ),
         })
         .to_string();
         let mut stream = accept_next(&listener, Duration::from_secs(10));
@@ -353,8 +371,17 @@ async fn an_endless_queue_is_an_unknown_deadline_without_resubmission() {
     let server = std::thread::spawn(move || {
         let body = serde_json::json!({
             "request_id": "req-wait",
-            "status_url": "https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/req-wait/status",
-            "response_url": "https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/req-wait/response",
+            "status_url": concat!(
+                "https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/",
+                "req-wait/status",
+            ),
+            "response_url": concat!(
+                concat!(
+                "https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/",
+                "req-wait/",
+            ),
+                "response",
+            ),
         })
         .to_string();
         let mut stream = accept_next(&listener, Duration::from_secs(10));
@@ -396,8 +423,14 @@ async fn a_hosted_result_url_is_an_output_failure_not_a_fetch() {
     let server = std::thread::spawn(move || {
         let body = serde_json::json!({
             "request_id": "req-h",
-            "status_url": "https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/req-h/status",
-            "response_url": "https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/req-h/response",
+            "status_url": concat!(
+                "https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/",
+                "req-h/status",
+            ),
+            "response_url": concat!(
+                "https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/",
+                "req-h/response",
+            ),
         })
         .to_string();
         let mut stream = accept_next(&listener, Duration::from_secs(10));
@@ -450,8 +483,14 @@ async fn submit_persist_recreate_resume_makes_one_post() {
     let server = std::thread::spawn(move || {
         let body = serde_json::json!({
             "request_id": "req-resume-1",
-            "status_url": "https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/req-resume-1/status",
-            "response_url": "https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/req-resume-1/response",
+            "status_url": concat!(
+                "https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/",
+                "req-resume-1/status",
+            ),
+            "response_url": concat!(
+                "https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/",
+                "req-resume-1/response",
+            ),
         })
         .to_string();
         let mut stream = accept_next(&listener, Duration::from_secs(10));
@@ -522,8 +561,14 @@ async fn alpha_submit_persist_recreate_resume_makes_one_post() {
     let server = std::thread::spawn(move || {
         let body = serde_json::json!({
             "request_id": "alpha-resume-1",
-            "status_url": "https://queue.fal.run/fal-ai/birefnet/v2/requests/alpha-resume-1/status",
-            "response_url": "https://queue.fal.run/fal-ai/birefnet/v2/requests/alpha-resume-1/response",
+            "status_url": concat!(
+                "https://queue.fal.run/fal-ai/birefnet/v2/requests/",
+                "alpha-resume-1/status",
+            ),
+            "response_url": concat!(
+                "https://queue.fal.run/fal-ai/birefnet/v2/requests/",
+                "alpha-resume-1/response",
+            ),
         })
         .to_string();
         let mut stream = accept_next(&listener, Duration::from_secs(10));
@@ -590,11 +635,32 @@ async fn a_forged_checkpoint_is_rejected_before_any_egress() {
     )
     .expect("executor");
     for forged in [
-        "fal-generation-v2|http://127.0.0.1:9|fal-ai/flux-pro/v1.1-ultra|req-1|https://evil.test/x|/fal-ai/a/requests/req-1/response",
-        "fal-generation-v2|http://127.0.0.1:9|fal-ai/flux-pro/v1.1-ultra|req-1|/fal-ai/a/requests/req-1/status?x=1|/fal-ai/a/requests/req-1/response",
-        "fal-generation-v2|http://127.0.0.1:9|fal-ai/flux-pro/v1.1-ultra|other|/fal-ai/a/requests/req-1/status|/fal-ai/a/requests/req-1/response",
-        "fal-generation-v2|http://127.0.0.1:9|fal-ai/flux-pro/v1.1-ultra|req-1|/fal-ai/a/requests/req-1/status|/fal-ai/a/requests/req-1/response|extra",
-        "fal-generation-v1|fal-ai/flux-pro/v1.1-ultra|req-1|/fal-ai/a/requests/req-1/status|/fal-ai/a/requests/req-1/response",
+        concat!(
+            "fal-generation-v2|http://127.0.0.1:9|fal-ai/flux-pro/",
+            "v1.1-ultra|req-1|https://evil.test/x|/fal-ai/a/requests/req-1/response",
+        ),
+        concat!(
+            "fal-generation-v2|http://127.0.0.1:9|fal-ai/flux-pro/",
+            concat!(
+                "v1.1-ultra|req-1|/fal-ai/a/requests/req-1/status?x=1|",
+                "/fal-ai/a/requests/req-1/response",
+            ),
+        ),
+        concat!(
+            "fal-generation-v2|http://127.0.0.1:9|fal-ai/flux-pro/",
+            "v1.1-ultra|other|/fal-ai/a/requests/req-1/status|/fal-ai/a/requests/req-1/response",
+        ),
+        concat!(
+            "fal-generation-v2|http://127.0.0.1:9|fal-ai/flux-pro/",
+            concat!(
+                "v1.1-ultra|req-1|/fal-ai/a/requests/req-1/status|",
+                "/fal-ai/a/requests/req-1/response|extra",
+            ),
+        ),
+        concat!(
+            "fal-generation-v1|fal-ai/flux-pro/v1.1-ultra|req-1|/fal-ai/a/requests/",
+            "req-1/status|/fal-ai/a/requests/req-1/response",
+        ),
         "not-a-checkpoint",
     ] {
         match super::fal::FalGenerationCheckpoint::decode(forged) {
@@ -621,8 +687,17 @@ async fn a_deadline_during_resume_never_resubmits() {
     let server = std::thread::spawn(move || {
         let body = serde_json::json!({
             "request_id": "req-slow",
-            "status_url": "https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/req-slow/status",
-            "response_url": "https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/req-slow/response",
+            "status_url": concat!(
+                "https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/",
+                "req-slow/status",
+            ),
+            "response_url": concat!(
+                concat!(
+                "https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/",
+                "req-slow/",
+            ),
+                "response",
+            ),
         })
         .to_string();
         let mut stream = accept_next(&listener, Duration::from_secs(10));
@@ -677,8 +752,14 @@ async fn a_rejected_status_during_resume_never_resubmits() {
     let server = std::thread::spawn(move || {
         let body = serde_json::json!({
             "request_id": "req-bad",
-            "status_url": "https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/req-bad/status",
-            "response_url": "https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/req-bad/response",
+            "status_url": concat!(
+                "https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/",
+                "req-bad/status",
+            ),
+            "response_url": concat!(
+                "https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/",
+                "req-bad/response",
+            ),
         })
         .to_string();
         let mut stream = accept_next(&listener, Duration::from_secs(10));
@@ -795,8 +876,14 @@ async fn a_custom_generation_slug_flows_through_the_submit_path() {
         assert!(request.starts_with("POST /fal-ai/custom-gen/v9 "));
         let body = serde_json::json!({
             "request_id": "req-custom",
-            "status_url": "https://queue.fal.run/fal-ai/custom-gen/v9/requests/req-custom/status",
-            "response_url": "https://queue.fal.run/fal-ai/custom-gen/v9/requests/req-custom/response",
+            "status_url": concat!(
+                "https://queue.fal.run/fal-ai/custom-gen/v9/requests/",
+                "req-custom/status",
+            ),
+            "response_url": concat!(
+                "https://queue.fal.run/fal-ai/custom-gen/v9/requests/",
+                "req-custom/response",
+            ),
         })
         .to_string();
         reply(&mut stream, 200, body.as_bytes());
@@ -933,8 +1020,14 @@ async fn a_generation_checkpoint_rebound_to_another_model_or_origin_is_refused()
     let server = std::thread::spawn(move || {
         let body = serde_json::json!({
             "request_id": "req-rebind-1",
-            "status_url": "https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/req-rebind-1/status",
-            "response_url": "https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/req-rebind-1/response",
+            "status_url": concat!(
+                "https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/",
+                "req-rebind-1/status",
+            ),
+            "response_url": concat!(
+                "https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/",
+                "req-rebind-1/response",
+            ),
         })
         .to_string();
         let mut stream = accept_next(&listener, Duration::from_secs(10));
@@ -1064,9 +1157,7 @@ async fn invalid_fal_polling_routes_are_rejected_at_submit_decode_and_resume() {
                 Err(ApiError::InvalidRequest)
             );
         }
-        assert!(
-            matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
-        );
+        assert!(matches!(listener.accept(), Err(error) if error.kind() == ErrorKind::WouldBlock));
         let body = serde_json::json!({
             "request_id": "x", "status_url": format!("{origin}{status_path}"),
             "response_url": format!("{origin}{result_path}"),
@@ -1091,9 +1182,7 @@ async fn invalid_fal_polling_routes_are_rejected_at_submit_decode_and_resume() {
             "{status_route:?}, {result_route:?}"
         );
         let listener = server.join().expect("server");
-        assert!(
-            matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
-        );
+        assert!(matches!(listener.accept(), Err(error) if error.kind() == ErrorKind::WouldBlock));
     }
 }
 
@@ -1105,9 +1194,11 @@ async fn fal_normalized_queue_routes_roundtrip_and_resume_without_resubmit() {
         listener.set_nonblocking(true).expect("nonblocking");
         let address = listener.local_addr().expect("address");
         let body = serde_json::json!({
-            "request_id": "normalized", "status_url": format!("https://queue.fal.run/{route}/requests/normalized/status"),
+            "request_id": "normalized",
+            "status_url": format!("https://queue.fal.run/{route}/requests/normalized/status"),
             "response_url": format!("https://queue.fal.run/{route}/requests/normalized"),
-        }).to_string();
+        })
+        .to_string();
         let status_line = format!("GET /{route}/requests/normalized/status ");
         let server = std::thread::spawn(move || {
             let mut stream = accept_next(&listener, Duration::from_secs(3));
@@ -1144,9 +1235,7 @@ async fn fal_normalized_queue_routes_roundtrip_and_resume_without_resubmit() {
             Err(ApiError::Provider(500))
         );
         let listener = server.join().expect("server");
-        assert!(
-            matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
-        );
+        assert!(matches!(listener.accept(), Err(error) if error.kind() == ErrorKind::WouldBlock));
     }
 }
 
@@ -1242,7 +1331,22 @@ async fn observed_queue_decline_is_closed_and_accepted_poll_never_reauthorizes_s
             let mut stream = accept_next(&listener, Duration::from_secs(5));
             assert!(read_request(&mut stream).starts_with("POST "));
             if accepted {
-                reply(&mut stream,200,br#"{"request_id":"req-1","status_url":"https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/req-1/status","response_url":"https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/req-1/response"}"#);
+                reply(
+                    &mut stream,
+                    200,
+                    concat!(
+                        r#"{"request_id":"req-1","#,
+                        r#""status_url":concat!(
+                "https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/",
+                "req-1/status",
+            ),"#,
+                        r#""response_url":concat!(
+                "https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/",
+                "req-1/response",
+            )}"#,
+                    )
+                    .as_bytes(),
+                );
                 let mut stream = accept_next(&listener, Duration::from_secs(5));
                 assert!(read_request(&mut stream).starts_with("GET "));
                 reply(&mut stream, 429, body);

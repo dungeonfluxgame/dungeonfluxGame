@@ -13,9 +13,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
+
 use df_table::identity::{OperationId, SceneId, SeatId};
 use df_table::pipeline::PipelineTable;
-use serde::{Deserialize, Serialize};
 
 use super::commit::{CheckpointError, StoreCause};
 use super::limits::{MAXIMUM_CLAIM_HOLDS, MAXIMUM_CLAIM_KEYS};
@@ -213,7 +214,7 @@ impl FenceUpdate {
 }
 
 /// The counters, holds, revocations and departures now in force.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FenceState {
     counters: BTreeMap<FenceKey, u64>,
     holds: BTreeSet<HoldKey>,

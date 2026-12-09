@@ -6,18 +6,16 @@
 //! the repl and from a script. `cli` dispatches to the functions here; nothing in this file knows
 //! what an event or a setting is beyond the shape of its request.
 
+use super::{fetch, send, whole_number, with_query};
 use crate::command::CommandError;
 use crate::dev::DevError;
 use crate::engine::format::observe::{format_config, format_history, format_replay, format_trace};
 use crate::engine::request::{
     ClassFilter, ConfigControl, HistoryRequest, ReplayRequest, TraceOperation,
 };
-use crate::engine::routes::path;
 use crate::engine::routes::{
-    AREA_PARAMETER, CLASS_PARAMETER, LIMIT_PARAMETER, OPERATION_PARAMETER,
+    AREA_PARAMETER, CLASS_PARAMETER, LIMIT_PARAMETER, OPERATION_PARAMETER, path,
 };
-
-use super::{fetch, send, whole_number, with_query};
 
 pub const HISTORY_USAGE: &str = "history [--limit N] [--area AREA] [--class a|b]";
 pub const TRACE_USAGE: &str = "trace <operation>";

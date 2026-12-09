@@ -5,7 +5,7 @@ use std::{net::SocketAddr, path::PathBuf, time::Duration};
 use df_customer::{HostConfig, LinkStyle, MailIdentity, PublicOrigin};
 use df_persistence::postgres_tls::{PostgresTransport, check_transport};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Profile {
     Development,
     Demo,
@@ -66,7 +66,7 @@ pub struct Config {
 }
 
 /// Configuration failures identify names only; they never retain an environment value.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigError {
     Missing(&'static str),
     Invalid(&'static str),
@@ -86,11 +86,11 @@ fn required(
 }
 
 impl Config {
-    /// Checkout readiness as this configuration validates it, for `df-portal-hosted --check-config`: the
-    /// profile, whether accounts are open, whether a processor is configured and live, the price catalog
-    /// file's version and approval, and the effective published price version in the database (the one
-    /// quotes use). `purchases_open` is true only for live-mode checkout on open accounts with an
-    /// approved price version. It holds no secret.
+    /// Checkout readiness as this configuration validates it, for `df-portal-hosted
+    /// --check-config`: the profile, whether accounts are open, whether a processor is configured
+    /// and live, the price catalog file's version and approval, and the effective published price
+    /// version in the database (the one quotes use). `purchases_open` is true only for live-mode
+    /// checkout on open accounts with an approved price version. It holds no secret.
     pub async fn checkout_readiness_json(&self) -> String {
         let live = [
             self.stripe.as_ref().map(|settings| settings.is_test_mode),

@@ -13,16 +13,16 @@ use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::response::Response;
-use df_table::inspect::InspectAudience;
 use tokio::time::Instant;
 
+use df_table::inspect::InspectAudience;
+
+use super::{EngineRoutes, answer, engine};
+use crate::dev_http::{read_body, read_query};
 use crate::engine::report::EngineError;
 use crate::engine::report::reach::EventLevelReport;
 use crate::engine::request::{EventLevelRequest, InspectName, InspectQuery};
 use crate::observe::EventLevel;
-
-use super::{EngineRoutes, answer, engine};
-use crate::dev_http::{read_body, read_query};
 
 pub(super) async fn inspect(
     State(routes): State<EngineRoutes>,

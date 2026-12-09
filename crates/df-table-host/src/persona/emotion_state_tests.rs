@@ -1,11 +1,12 @@
 //! Tests of the emotional layer's host side: the emotion list as data, the state store, the state
 //! and temperament routes and the new `persona` verbs. The text service is a scripted fake.
 
+use serde_json::{Value, json};
+
 use df_content::persona::{
     Appraisal, Attention, EmotionDelta, EmotionalTrigger, Noticed, PersonaEdit, PersonaId,
     PersonaState, StateCondition, TemperamentField,
 };
-use serde_json::{Value, json};
 
 use super::cli::PersonaCommand;
 use super::emotion_routes::path;

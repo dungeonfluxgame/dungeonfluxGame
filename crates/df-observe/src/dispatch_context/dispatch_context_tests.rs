@@ -1,4 +1,5 @@
-use super::*;
+use std::sync::{Arc, Mutex};
+
 use opentelemetry::{
     Value,
     trace::{SpanId, TracerProvider},
@@ -7,11 +8,12 @@ use opentelemetry_sdk::{
     error::OTelSdkResult,
     trace::{SdkTracerProvider, SpanData, SpanExporter},
 };
-use std::sync::{Arc, Mutex};
+
+use super::*;
 
 const TRACE_PARENT: &str = "00-11111111111111111111111111111111-2222222222222222-01";
 
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Clone, Default)]
 struct TestExporter {
     spans: Arc<Mutex<Vec<SpanData>>>,
 }

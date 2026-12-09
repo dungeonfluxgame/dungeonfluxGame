@@ -20,8 +20,9 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::response::Response;
 use axum::routing::{get, post};
-use df_table::plate::timing::PlateTiming;
 use serde::Serialize;
+
+use df_table::plate::timing::PlateTiming;
 
 use super::lookahead::LookaheadRequest;
 use super::request::{BuildRequest, RunRequest, SceneBuilderError, TimingRequest};

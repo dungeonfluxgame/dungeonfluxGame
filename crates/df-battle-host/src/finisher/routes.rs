@@ -7,8 +7,9 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use df_battlefield::finisher::{FinisherList, FinisherLogReport};
 use serde::Deserialize;
+
+use df_battlefield::finisher::{FinisherList, FinisherLogReport};
 
 use crate::routes::{BattleHost, send_file};
 use crate::view::{combatant_view, number_shared_names};

@@ -11,7 +11,7 @@ use df_types::{OperationId, SessionId};
 
 use crate::inbox::{ActorInput, AdmissionSequence, Reducer};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RepositoryError {
     Unauthorized,
     InputBinding,
@@ -32,14 +32,15 @@ pub enum RepositoryError {
 /// Safe diagnostic facts from synchronous candidate admission on the session owner's thread.
 /// Callers supply static stage names and typed error variants/counts only, never source text.
 /// The owner clears this slot before every reduction; the innermost failure wins.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RefusalDiagnostic {
     pub step: &'static str,
     pub cause: String,
     pub outer: Option<&'static str>,
 }
 thread_local! {
-    static REFUSAL_DIAGNOSTIC: std::cell::RefCell<Option<RefusalDiagnostic>> = const { std::cell::RefCell::new(None) };
+    static REFUSAL_DIAGNOSTIC: std::cell::RefCell<Option<RefusalDiagnostic>> =
+        const { std::cell::RefCell::new(None) };
 }
 pub fn note_refusal_diagnostic(step: &'static str, cause: String) {
     REFUSAL_DIAGNOSTIC.with_borrow_mut(|slot| {
@@ -117,7 +118,7 @@ pub trait OperationScope: ActorInput {
 
 /// Exact committed domain result. Scope authorization and retention belong to the repository.
 /// Construction validates binding and owned capacity, never asserts a database commit.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct DecisionReceipt {
     basis: Basis,
     decision: AcceptedDecision,
@@ -194,14 +195,14 @@ fn receipt_retained_bytes(decision: &AcceptedDecision) -> Option<usize> {
         )
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum CommitOutcome {
     Confirmed(DecisionReceipt),
     PreviouslyCommitted(DecisionReceipt),
     Indeterminate,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum OperationLookup {
     Committed(DecisionReceipt),
     Conflict,
@@ -279,7 +280,7 @@ pub trait SessionEngine<S: OperationScope> {
     fn validate_recovery(&mut self, checkpoint: &Checkpoint) -> Result<(), RepositoryError>;
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeliveryError {
     Unavailable,
     AccessRevoked,
@@ -298,7 +299,7 @@ pub trait PublicationOwner<S: OperationScope> {
     fn wake_committed_intents(&mut self, operation: &S) -> Result<(), DeliveryError>;
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum SubmissionOutcome {
     Confirmed(DecisionReceipt),
     OperationConflict,
@@ -768,7 +769,8 @@ where
                     df_observe::record_audit_line(
                         "session.receipt_mismatch",
                         format!(
-                            "COMMIT receipt_mismatch op={} rev={}:{} receipt_rev={}:{} check={check} mode={mode:?}",
+                            "COMMIT receipt_mismatch op={} rev={}:{} \
+                             receipt_rev={}:{} check={check} mode={mode:?}",
                             df_observe::operation_hash(operation.operation().as_bytes()),
                             revision.epoch().get(),
                             revision.sequence(),
@@ -802,7 +804,8 @@ where
                 df_observe::record_audit_line(
                     "session.publication",
                     format!(
-                        "COMMIT published={published} intents_woken={intents_woken} op={} rev={}:{}",
+                        "COMMIT published={published} intents_woken={intents_woken} \
+                         op={} rev={}:{}",
                         df_observe::operation_hash(operation.operation().as_bytes()),
                         revision.epoch().get(),
                         revision.sequence(),
@@ -1007,7 +1010,8 @@ where
                     df_observe::record_audit_line(
                         "session.receipt_mismatch",
                         format!(
-                            "COMMIT receipt_mismatch op={} rev={}:{} receipt_rev={}:{} check={check} mode=submit",
+                            "COMMIT receipt_mismatch op={} rev={}:{} \
+                             receipt_rev={}:{} check={check} mode=submit",
                             df_observe::operation_hash(operation.operation().as_bytes()),
                             revision.epoch().get(),
                             revision.sequence(),
@@ -1041,7 +1045,8 @@ where
                 df_observe::record_audit_line(
                     "session.publication",
                     format!(
-                        "COMMIT published={published} intents_woken={intents_woken} op={} rev={}:{}",
+                        "COMMIT published={published} intents_woken={intents_woken} \
+                         op={} rev={}:{}",
                         df_observe::operation_hash(operation.operation().as_bytes()),
                         revision.epoch().get(),
                         revision.sequence(),
@@ -1082,7 +1087,7 @@ where
 /// Which chain rule a commit must satisfy: player and override commits only
 /// extend history, while a development rewind re-commits a saved moment's full
 /// state (DEVCTL-001) and must satisfy the prefix rule in [`validate_rewind`].
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CommitMode {
     Extend,
     Rewind,
@@ -1096,7 +1101,7 @@ enum CommitMode {
 pub const DEV_REWIND_POLICY: &str = "dev-rewind-1";
 
 /// How a rewind candidate's chains relate to the current chains, per chain.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RewindDirection {
     /// Restored chains are a strict-or-equal prefix: stepping (or staying).
     Back,

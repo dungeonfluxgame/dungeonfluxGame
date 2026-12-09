@@ -1,14 +1,17 @@
 //! Proven unused-stage release reuses the campaign NotDispatched release planner.
+use std::{future::Future, time::Duration};
+
+use serde_json::json;
+use tokio_postgres::Transaction;
+
+use df_commerce::finance_ids::{EntryId, EventId};
+use df_commerce::settlement::{ReleaseReason, ReleaseRequest, plan_release};
+
 use super::{ImageStagePhase, ProviderStageBinding};
 use crate::ports::{FencePort, MediaPort, MemberPort};
 use crate::service::{Committed, FinanceError, FinanceService};
-use df_commerce::finance_ids::{EntryId, EventId};
-use df_commerce::settlement::{ReleaseReason, ReleaseRequest, plan_release};
-use serde_json::json;
-use std::{future::Future, time::Duration};
-use tokio_postgres::Transaction;
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub enum ProviderCancellationOutcome {
     Applied(Committed),
     Replay,
@@ -44,10 +47,24 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
         let tx = Self::start(&mut self.client).await?;
         let snapshot = Self::lock(&tx, "release", json!({"attempt":binding.attempt.hex()})).await?;
         let held = crate::wire::parse_held_snapshot(&snapshot)?;
-        let row = tx.query_opt("SELECT a.dispatch_state,a.customer_state,a.supplier_state,r.state FROM finance.provider_attempt a JOIN finance.reservation r USING(reservation_id) WHERE a.attempt_id=$1 AND a.campaign_id=$2 AND a.tenant_id=$3 AND r.operation_id=$4 AND r.session_id=$5 AND a.effect_id=$6",
-            &[&binding.attempt.as_bytes().as_slice(), &binding.campaign.as_bytes().as_slice(),
-            &binding.tenant.as_bytes().as_slice(), &binding.operation.as_bytes().as_slice(),
-            &binding.session.as_bytes().as_slice(), &binding.effect.as_bytes().as_slice()]).await?.ok_or(FinanceError::ImageStageConflict)?;
+        let row = tx
+            .query_opt(
+                "SELECT a.dispatch_state,a.customer_state,a.supplier_state,r.state \
+                 FROM finance.provider_attempt a \
+                 JOIN finance.reservation r USING(reservation_id) \
+                 WHERE a.attempt_id=$1 AND a.campaign_id=$2 AND a.tenant_id=$3 \
+                 AND r.operation_id=$4 AND r.session_id=$5 AND a.effect_id=$6",
+                &[
+                    &binding.attempt.as_bytes().as_slice(),
+                    &binding.campaign.as_bytes().as_slice(),
+                    &binding.tenant.as_bytes().as_slice(),
+                    &binding.operation.as_bytes().as_slice(),
+                    &binding.session.as_bytes().as_slice(),
+                    &binding.effect.as_bytes().as_slice(),
+                ],
+            )
+            .await?
+            .ok_or(FinanceError::ImageStageConflict)?;
         let dispatch: String = row.get(0);
         let customer: String = row.get(1);
         let supplier: String = row.get(2);

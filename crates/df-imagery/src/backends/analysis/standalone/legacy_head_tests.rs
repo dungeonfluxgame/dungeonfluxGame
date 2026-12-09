@@ -1,9 +1,10 @@
 //! Exact parser/request cases relocated from the retired provider head locator.
 
+use serde_json::Value;
+
+use super::heads::parse_heads;
 use super::{ReadError, heads};
 use crate::{AnalysisRoute, AnalysisTarget, PrivateImageText};
-use heads::parse_heads;
-use serde_json::Value;
 
 fn targets() -> Vec<AnalysisTarget> {
     [
@@ -47,7 +48,11 @@ fn heads_are_read_from_plain_or_fenced_json_and_unasked_or_repeated_entries_are_
     assert_eq!(plain[0].head.coordinates()[0], 0.328);
     assert_eq!(plain[1].id.text(), "hero-1");
     let fenced = parse_heads(
-        "```json\n{\"heads\":[{\"id\":\"speaker\",\"left\":0.1,\"top\":0.2,\"right\":0.2,\"bottom\":0.35}]}\n```",
+        concat!(
+            "```json\n",
+            r#"{"heads":[{"id":"speaker","left":0.1,"top":0.2,"right":0.2,"bottom":0.35}]}"#,
+            "\n```",
+        ),
         &targets(),
     );
     assert_eq!(fenced.unwrap().len(), 1);

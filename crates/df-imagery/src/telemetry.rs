@@ -1,11 +1,6 @@
 //! Content-free image lifecycle observations over the shared OTEL capture boundary.
 //! Events never carry prompts, reference bytes, paths, supplier prose or money authority.
 
-use crate::execution::{DispatchId, ExecutionStageId, StageKind, StageView};
-use crate::listed::listed_enum;
-use crate::{AssetId, BackendId, ImageInterestId, ImageJob, ImageJobId, ImageOwner, Purpose};
-use df_observe::{AnyValue, DiagnosticRecord, DiagnosticSink, LogInput, Severity};
-use df_types::{OperationId, RunId, saturating_millis};
 use std::{
     sync::{
         Arc, Mutex,
@@ -14,8 +9,15 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use df_observe::{AnyValue, DiagnosticRecord, DiagnosticSink, LogInput, Severity};
+use df_types::{OperationId, RunId, saturating_millis};
+
+use crate::execution::{DispatchId, ExecutionStageId, StageKind, StageView};
+use crate::listed::listed_enum;
+use crate::{AssetId, BackendId, ImageInterestId, ImageJob, ImageJobId, ImageOwner, Purpose};
+
 /// An opaque delivery identity, independent of image content and credentials.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeliveryId([u8; 16]);
 
 impl DeliveryId {
@@ -26,7 +28,7 @@ impl DeliveryId {
 }
 
 /// Immutable provenance captured by the owner before asynchronous work is transferred.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct EventContext {
     pub operation: Option<OperationId>,
     pub request: Option<ImageInterestId>,
@@ -71,7 +73,7 @@ impl EventContext {
 }
 
 /// Closed lifecycle vocabulary keeps event names finite and private data out of labels.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventKind {
     Requested,
     Recorded,
@@ -194,7 +196,7 @@ impl EventKind {
 listed_enum! {
     keyed
     /// Diagnostic classification only; none of these codes authorizes retry or money movement.
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum FailureKind {
         Authorization,
         Validation,
@@ -241,7 +243,7 @@ impl FailureKind {
 listed_enum! {
     keyed
     /// Closed supplier protocol position; neither supplier URLs nor raw errors are accepted.
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum ProviderStep {
         Submit,
         Poll,
@@ -268,7 +270,7 @@ impl ProviderStep {
 listed_enum! {
     keyed
     /// Closed semantic operation names; private targets, instructions and decisions stay out.
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum AnalysisKind {
         CreatorClassification,
         Inspection,
@@ -297,7 +299,7 @@ impl AnalysisKind {
 listed_enum! {
     keyed
     /// Diagnostic verdict only; it neither stores private decision payloads nor qualifies billing.
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum AnalysisVerdict {
         Accepted,
         Rejected,
@@ -320,7 +322,7 @@ impl AnalysisVerdict {
 listed_enum! {
     keyed
     /// An acknowledged durable dispatch outcome, separate from whole-job publication or settlement.
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum StageOutcome {
         OutputStored,
         Decision,
@@ -345,7 +347,7 @@ impl StageOutcome {
 }
 
 /// Scalar measurements use explicit units and never contain private image content.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Measurements {
     pub queue_depth: Option<u64>,
     pub input_bytes: Option<u64>,
@@ -377,7 +379,7 @@ pub struct Measurements {
 }
 
 /// Owned event with a local monotonic duration, never a subtraction of different wall clocks.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct ImageEvent {
     pub kind: EventKind,
     pub context: EventContext,
@@ -579,7 +581,7 @@ fn text(value: &str) -> AnyValue {
 }
 
 /// Enabled levels are captured independently of whether any trace is sampled or installed.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum ImageLogLevel {
     Off = 0,
@@ -608,7 +610,7 @@ pub trait ImageObserver: Send + Sync {
 }
 
 /// Selection and admission health remain readable even during a disabled or failed interval.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ObserverHealth {
     pub level: ImageLogLevel,
     pub filtered: u64,
@@ -632,7 +634,7 @@ pub const RECENT_EVENT_CAPACITY: usize = 4_096;
 
 /// A safe, bounded view of one enabled event for operators and agents: names, labels, safe
 /// identifiers and measurements. It never carries prompts, paths, credentials or supplier bodies.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecentImageEvent {
     /// Monotonic per observer; a reader resumes after the last sequence it saw.
     pub sequence: u64,

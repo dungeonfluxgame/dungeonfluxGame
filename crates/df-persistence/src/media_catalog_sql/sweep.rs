@@ -1,13 +1,18 @@
 //! What the sweeper reads and changes: rows without a live lease, orphaned variant writes and
 //! staged objects, and the settlement outbox.
 
-use super::rows::*;
+use tokio_postgres::Transaction;
+
 use df_assets::{
     AssetState, AttemptId, CatalogError, DeletionMark, DueRow, ObjectKey, ObjectVersion,
     OrphanStaged, OrphanVariant, OutboxEntry, StorageDomain, SweepRow, SweepWrite,
     is_write_deletable,
 };
-use tokio_postgres::Transaction;
+
+use super::rows::{
+    ASSET_COLUMNS, OPEN_STATES, asset_of, attempt_of, claim_of, outbox_of, record_of, unavailable,
+    variant_of,
+};
 
 pub(crate) async fn due_rows_in(
     tx: &Transaction<'_>,

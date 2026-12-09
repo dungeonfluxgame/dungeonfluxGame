@@ -1,9 +1,10 @@
 //! Generic finance APIs preserve the canonical stage protocol and money-lock order.
 use std::collections::BTreeSet;
 
+use tokio_postgres::Transaction;
+
 use df_commerce::finance_ids::{AttemptId, ReservationId, UsageEventId, unhex};
 use df_commerce::plan::{ChangeKind, FinancePlan, Value};
-use tokio_postgres::Transaction;
 
 use crate::ports::{FencePort, MediaPort, MemberPort};
 use crate::service::{FinanceError, FinanceService, bad_sql};
@@ -148,7 +149,16 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
                 if !locked.inserted.contains(&attempt) {
                     return Err(FinanceError::Stale);
                 }
-                let owned: bool = tx.query_one("SELECT xmin=pg_current_xact_id()::xid FROM finance.provider_attempt WHERE attempt_id=$1", &[&bytes]).await?.get(0);
+                let owned: bool = tx
+                    .query_one(
+                        concat!(
+                            "SELECT xmin=pg_current_xact_id()::xid ",
+                            "FROM finance.provider_attempt WHERE attempt_id=$1",
+                        ),
+                        &[&bytes],
+                    )
+                    .await?
+                    .get(0);
                 if !owned {
                     return Err(FinanceError::Stale);
                 }

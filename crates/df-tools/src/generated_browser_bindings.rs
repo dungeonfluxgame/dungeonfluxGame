@@ -1,11 +1,6 @@
 //! Finite qualification of the existing experimental generated client in real WASM.
 //! Production game methods are absent and are not qualified by these checks.
 
-use crate::browser::{request, require, wait_for_cancellation};
-use df_protocol::transport_fixture::{
-    Sample, sample::Behavior, transport_fixture_client::TransportFixtureClient,
-};
-use df_rpc_bridge::BrowserChannel;
 use futures::{
     FutureExt, SinkExt, StreamExt, TryStreamExt,
     channel::mpsc,
@@ -13,6 +8,13 @@ use futures::{
     stream::{self, Fuse},
 };
 use tonic::{Code, Status, Streaming};
+
+use df_protocol::transport_fixture::{
+    Sample, sample::Behavior, transport_fixture_client::TransportFixtureClient,
+};
+use df_rpc_bridge::BrowserChannel;
+
+use crate::browser::{request, require, wait_for_cancellation};
 
 type BrowserFixtureClient = TransportFixtureClient<BrowserChannel>;
 type BrowserFixtureStream = Fuse<Streaming<Sample>>;
@@ -256,7 +258,10 @@ pub(super) fn verify(client: &mut BrowserFixtureClient) -> LocalBoxFuture<'_, Re
             require(
                 status.code() == Code::OutOfRange,
                 &format!(
-                    "generated browser client {direction} message limit expected OutOfRange; actual code={:?}; message={}; details_bytes={}",
+                    concat!(
+                        "generated browser client {direction} message limit expected OutOfRange; ",
+                        "actual code={:?}; message={}; details_bytes={}"
+                    ),
                     status.code(),
                     status.message(),
                     status.details().len(),

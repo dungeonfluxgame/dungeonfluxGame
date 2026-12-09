@@ -39,14 +39,14 @@ pub enum PasswordChangeResult {
     Throttled,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResetRequestOutcome {
     /// The same page for every address.
     Accepted,
     Throttled,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResetConfirmOutcome {
     Reset,
     Mismatch,
@@ -58,7 +58,7 @@ pub enum ResetConfirmOutcome {
     Throttled,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmailChangeResult {
     /// The identity provider holds the address; changing it is not offered yet.
     ProviderManaged,
@@ -71,7 +71,7 @@ pub enum EmailChangeResult {
     Throttled,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmailConfirmResult {
     AwaitingOtherAddress,
     Changed,

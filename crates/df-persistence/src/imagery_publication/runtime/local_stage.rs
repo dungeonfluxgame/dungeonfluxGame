@@ -1,10 +1,12 @@
 //! Local stage admission verifies durable claims while preserving the one publication anchor.
-use super::{conflict, publication_error};
-use crate::imagery_publication::rows;
-use df_imagery::owner_scope_bytes;
-use df_imagery::runtime::{DispatchAdmission, RuntimeError};
 use sha2::{Digest, Sha256};
 use tokio_postgres::{Row, Transaction};
+
+use df_imagery::owner_scope_bytes;
+use df_imagery::runtime::{DispatchAdmission, RuntimeError};
+
+use super::{conflict, publication_error};
+use crate::imagery_publication::rows;
 
 pub(super) async fn check_claim_in(
     tx: &Transaction<'_>,
@@ -22,7 +24,21 @@ pub(super) async fn check_claim_in(
         .await
         .map_err(|error| publication_error(rows::database_error(error)))?
         .ok_or(RuntimeError::InvalidRecord)?;
-    let stage=tx.query_opt("SELECT * FROM imagery.image_execution_stage WHERE job_id=$1 AND stage_id=$2 AND owner_scope=$3 FOR UPDATE", &[&input.job.job.as_bytes().as_slice(),&input.stage.stage.as_bytes().as_slice(),&owner_scope_bytes(&input.job.owner)]).await.map_err(|error|publication_error(rows::database_error(error)))?.ok_or(RuntimeError::InvalidRecord)?;
+    let stage = tx
+        .query_opt(
+            concat!(
+                "SELECT * FROM imagery.image_execution_stage WHERE job_id=$1 AND stage_id=$2 AND ",
+                "owner_scope=$3 FOR UPDATE",
+            ),
+            &[
+                &input.job.job.as_bytes().as_slice(),
+                &input.stage.stage.as_bytes().as_slice(),
+                &owner_scope_bytes(&input.job.owner),
+            ],
+        )
+        .await
+        .map_err(|error| publication_error(rows::database_error(error)))?
+        .ok_or(RuntimeError::InvalidRecord)?;
     if job.get::<_, Vec<u8>>("intent_bytes") != input.job.intent.bytes()
         || job.get::<_, i64>("intent_revision") != i64::from(input.job.intent.revision())
         || job.get::<_, Vec<u8>>("config_bytes") != input.job.config.bytes()
@@ -41,7 +57,17 @@ pub(super) async fn check_claim_in(
     {
         return Err(conflict());
     }
-    let demand:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM imagery.image_interest WHERE job_id=$1 AND state='attached')", &[&input.job.job.as_bytes().as_slice()]).await.map_err(|error|publication_error(rows::database_error(error)))?.get(0);
+    let demand: bool = tx
+        .query_one(
+            concat!(
+                "SELECT EXISTS(SELECT 1 FROM imagery.image_interest WHERE job_id=$1 AND ",
+                "state='attached')",
+            ),
+            &[&input.job.job.as_bytes().as_slice()],
+        )
+        .await
+        .map_err(|error| publication_error(rows::database_error(error)))?
+        .get(0);
     if !demand {
         return Err(conflict());
     }
@@ -102,7 +128,23 @@ async fn check_existing_allocation(
         .stage
         .planned_publication
         .ok_or(RuntimeError::InvalidRecord)?;
-    let allocation=tx.query_opt("SELECT * FROM imagery.image_publication_allocation WHERE owner_scope=$1 AND job_id=$2 AND stage_id=$3 AND asset_id=$4 AND publication_attempt=$5", &[&owner_scope_bytes(&input.job.owner),&input.job.job.as_bytes().as_slice(),&anchor,&planned.asset.as_slice(),&planned.attempt.as_slice()]).await.map_err(|error|publication_error(rows::database_error(error)))?.ok_or(RuntimeError::InvalidRecord)?;
+    let allocation = tx
+        .query_opt(
+            concat!(
+                "SELECT * FROM imagery.image_publication_allocation WHERE owner_scope=$1 AND ",
+                "job_id=$2 AND stage_id=$3 AND asset_id=$4 AND publication_attempt=$5",
+            ),
+            &[
+                &owner_scope_bytes(&input.job.owner),
+                &input.job.job.as_bytes().as_slice(),
+                &anchor,
+                &planned.asset.as_slice(),
+                &planned.attempt.as_slice(),
+            ],
+        )
+        .await
+        .map_err(|error| publication_error(rows::database_error(error)))?
+        .ok_or(RuntimeError::InvalidRecord)?;
     if allocation.get::<_, Vec<u8>>("original_recipe_key")
         != job
             .get::<_, Option<Vec<u8>>>("resolved_recipe_key")

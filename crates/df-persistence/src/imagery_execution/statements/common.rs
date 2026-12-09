@@ -10,12 +10,13 @@
 //! gate before capacity bounds. Finance, fence and quota/catalog locks precede
 //! imagery locks. Failed commits are Unknown and never authorize a resend.
 
+use tokio_postgres::{Row, Transaction};
+
 use df_imagery::execution::{
     CheckpointAlpha, DispatchView, ExecutionError, ExecutionStageId, FinanceTuple,
     OutputCheckpoint, StageKind, StageState, SupplierCheckpoint,
 };
 use df_imagery::{ImageJobId, ImageOwner, owner_of_bytes, owner_scope_bytes};
-use tokio_postgres::{Row, Transaction};
 
 pub(crate) fn record_execution_failure(error: &tokio_postgres::Error) {
     let sqlstate = error.code().map_or("none", |code| code.code());
@@ -303,11 +304,13 @@ pub(crate) async fn locked_job(
 > {
     let row = tx
         .query_opt(
-            "SELECT owner_scope, revision, absolute_deadline_ms, state, \
-             planned_publication_asset, planned_publication_attempt, \
-             octet_length(intent_bytes) AS intent_len, \
-             octet_length(config_bytes) AS config_len \
-             FROM imagery.image_job WHERE job_id = $1 FOR UPDATE",
+            concat!(
+                "SELECT owner_scope, revision, absolute_deadline_ms, state, ",
+                "planned_publication_asset, planned_publication_attempt, ",
+                "octet_length(intent_bytes) AS intent_len, ",
+                "octet_length(config_bytes) AS config_len FROM imagery.image_job ",
+                "WHERE job_id = $1 FOR UPDATE",
+            ),
             &[&job.as_bytes().as_slice()],
         )
         .await
@@ -342,8 +345,10 @@ pub(crate) async fn bump_job_revision(
 ) -> Result<u64, ExecutionError> {
     let row = tx
         .query_one(
-            "UPDATE imagery.image_job SET revision = revision + 1, updated_at_ms = $2 \
-             WHERE job_id = $1 RETURNING revision",
+            concat!(
+                "UPDATE imagery.image_job SET revision = revision + 1, ",
+                "updated_at_ms = $2 WHERE job_id = $1 RETURNING revision",
+            ),
             &[&job.as_bytes().as_slice(), &now_ms],
         )
         .await
@@ -386,8 +391,10 @@ pub(crate) async fn attached_interest_count(
 ) -> Result<i64, ExecutionError> {
     let row = tx
         .query_one(
-            "SELECT COUNT(*) FROM imagery.image_interest \
-             WHERE job_id = $1 AND state = 'attached'",
+            concat!(
+                "SELECT COUNT(*) FROM imagery.image_interest WHERE job_id = $1 AND ",
+                "state = 'attached'",
+            ),
             &[&job.as_bytes().as_slice()],
         )
         .await
@@ -406,10 +413,12 @@ pub(crate) async fn reserve_pending_in(
 ) -> Result<(), ExecutionError> {
     let reserved = tx
         .execute(
-            "UPDATE imagery.image_execution_capacity SET pending_jobs = pending_jobs + 1, \
-             pending_bytes = pending_bytes + $2, updated_at_ms = $3 \
-             WHERE capacity_scope = $1 AND pending_jobs < pending_jobs_bound \
-             AND pending_bytes + $2 <= pending_bytes_bound",
+            concat!(
+                "UPDATE imagery.image_execution_capacity SET pending_jobs = ",
+                "pending_jobs + 1, pending_bytes = pending_bytes + $2, ",
+                "updated_at_ms = $3 WHERE capacity_scope = $1 AND pending_jobs < ",
+                "pending_jobs_bound AND pending_bytes + $2 <= pending_bytes_bound",
+            ),
             &[&scope, &job_bytes, &now_ms],
         )
         .await
@@ -430,9 +439,11 @@ pub(crate) async fn release_pending_in(
 ) -> Result<(), ExecutionError> {
     let released = tx
         .execute(
-            "UPDATE imagery.image_execution_capacity SET pending_jobs = pending_jobs - 1, \
-             pending_bytes = pending_bytes - $2, updated_at_ms = $3 \
-             WHERE capacity_scope = $1",
+            concat!(
+                "UPDATE imagery.image_execution_capacity SET pending_jobs = ",
+                "pending_jobs - 1, pending_bytes = pending_bytes - $2, ",
+                "updated_at_ms = $3 WHERE capacity_scope = $1",
+            ),
             &[&scope, &job_bytes, &now_ms],
         )
         .await
@@ -453,10 +464,13 @@ pub(crate) async fn move_pending_to_active_in(
 ) -> Result<(), ExecutionError> {
     let moved = tx
         .execute(
-            "UPDATE imagery.image_execution_capacity SET pending_jobs = pending_jobs - 1, \
-             pending_bytes = pending_bytes - $2, in_flight = in_flight + 1, \
-             updated_at_ms = $3 WHERE capacity_scope = $1 AND in_flight < bound \
-             AND pending_jobs<=pending_jobs_bound AND pending_bytes<=pending_bytes_bound",
+            concat!(
+                "UPDATE imagery.image_execution_capacity SET pending_jobs = ",
+                "pending_jobs - 1, pending_bytes = pending_bytes - $2, in_flight = ",
+                "in_flight + 1, updated_at_ms = $3 WHERE capacity_scope = $1 AND ",
+                "in_flight < bound AND pending_jobs<=pending_jobs_bound AND ",
+                "pending_bytes<=pending_bytes_bound",
+            ),
             &[&scope, &job_bytes, &now_ms],
         )
         .await
@@ -477,9 +491,12 @@ pub(crate) async fn reserve_active_in(
 ) -> Result<(), ExecutionError> {
     let reserved = tx
         .execute(
-            "UPDATE imagery.image_execution_capacity SET in_flight = in_flight + 1, \
-             updated_at_ms = $2 WHERE capacity_scope = $1 AND in_flight < bound \
-             AND pending_jobs<=pending_jobs_bound AND pending_bytes<=pending_bytes_bound",
+            concat!(
+                "UPDATE imagery.image_execution_capacity SET in_flight = in_flight ",
+                "+ 1, updated_at_ms = $2 WHERE capacity_scope = $1 AND in_flight < ",
+                "bound AND pending_jobs<=pending_jobs_bound AND ",
+                "pending_bytes<=pending_bytes_bound",
+            ),
             &[&scope, &now_ms],
         )
         .await
@@ -498,8 +515,11 @@ pub(crate) async fn release_capacity_slot(
     now_ms: i64,
 ) -> Result<(), ExecutionError> {
     tx.execute(
-        "UPDATE imagery.image_execution_capacity SET in_flight = in_flight - 1, \
-         updated_at_ms = $2 WHERE capacity_scope = $1 AND in_flight > 0",
+        concat!(
+            "UPDATE imagery.image_execution_capacity SET in_flight = in_flight ",
+            "- 1, updated_at_ms = $2 WHERE capacity_scope = $1 AND in_flight > ",
+            "0",
+        ),
         &[&scope, &now_ms],
     )
     .await
@@ -516,8 +536,10 @@ pub(crate) async fn read_gate_in(
 ) -> Result<(u64, bool), ExecutionError> {
     let row = tx
         .query_opt(
-            "SELECT applied_revision, enabled FROM imagery.image_execution_gate \
-             WHERE gate_scope = $1 FOR SHARE",
+            concat!(
+                "SELECT applied_revision, enabled FROM ",
+                "imagery.image_execution_gate WHERE gate_scope = $1 FOR SHARE",
+            ),
             &[&scope],
         )
         .await
@@ -582,11 +604,13 @@ pub(crate) async fn locked_claim(
 ) -> Result<Row, ExecutionError> {
     let row = tx
         .query_opt(
-            "SELECT job_id, stage_id, owner_scope, stage_kind, stage_state, \
-             claim_token, claim_generation, claim_config_revision, lease_until_ms, capacity_scope, \
-             capacity_reserved, local_accounting \
-             FROM imagery.image_execution_stage \
-             WHERE job_id = $1 AND stage_id = $2 FOR UPDATE",
+            concat!(
+                "SELECT job_id, stage_id, owner_scope, stage_kind, stage_state, ",
+                "claim_token, claim_generation, claim_config_revision, ",
+                "lease_until_ms, capacity_scope, capacity_reserved, ",
+                "local_accounting FROM imagery.image_execution_stage WHERE job_id ",
+                "= $1 AND stage_id = $2 FOR UPDATE",
+            ),
             &[&job.as_bytes().as_slice(), &stage.as_bytes().as_slice()],
         )
         .await
@@ -634,11 +658,14 @@ pub(crate) async fn locked_dispatch(
 ) -> Result<Row, ExecutionError> {
     let row = tx
         .query_opt(
-            "SELECT job_id, stage_id, dispatch_id, dispatch_seq, dispatch_state, \
-             failure_cause, settlement, finance_attempt, finance_operation, finance_effect, \
-             supplier_job_id, usage_revision, book_call_id, claim_token, claim_generation, \
-             local_accounting, created_at_ms, updated_at_ms \
-             FROM imagery.image_dispatch_attempt WHERE dispatch_id = $1 FOR UPDATE",
+            concat!(
+                "SELECT job_id, stage_id, dispatch_id, dispatch_seq, ",
+                "dispatch_state, failure_cause, settlement, finance_attempt, ",
+                "finance_operation, finance_effect, supplier_job_id, ",
+                "usage_revision, book_call_id, claim_token, claim_generation, ",
+                "local_accounting, created_at_ms, updated_at_ms FROM ",
+                "imagery.image_dispatch_attempt WHERE dispatch_id = $1 FOR UPDATE",
+            ),
             &[&dispatch.as_bytes().as_slice()],
         )
         .await
@@ -660,15 +687,17 @@ pub(crate) async fn read_dispatch_view(
 ) -> Result<DispatchView, ExecutionError> {
     let row = tx
         .query_opt(
-            "SELECT d.dispatch_id, d.job_id, d.stage_id, d.dispatch_seq, d.dispatch_state, \
-             d.failure_cause, d.settlement, d.finance_attempt, d.finance_operation, \
-             d.finance_effect, d.supplier_job_id, d.usage_revision, d.book_call_id, \
-             d.lineage_parent, d.claim_token, d.claim_generation, d.local_accounting, \
-             d.created_at_ms, d.updated_at_ms, s.owner_scope AS owner_scope \
-             FROM imagery.image_dispatch_attempt d \
-             JOIN imagery.image_execution_stage s \
-             ON s.job_id = d.job_id AND s.stage_id = d.stage_id \
-             WHERE d.dispatch_id = $1",
+            concat!(
+                "SELECT d.dispatch_id, d.job_id, d.stage_id, d.dispatch_seq, ",
+                "d.dispatch_state, d.failure_cause, d.settlement, ",
+                "d.finance_attempt, d.finance_operation, d.finance_effect, ",
+                "d.supplier_job_id, d.usage_revision, d.book_call_id, ",
+                "d.lineage_parent, d.claim_token, d.claim_generation, ",
+                "d.local_accounting, d.created_at_ms, d.updated_at_ms, ",
+                "s.owner_scope AS owner_scope FROM imagery.image_dispatch_attempt ",
+                "d JOIN imagery.image_execution_stage s ON s.job_id = d.job_id AND ",
+                "s.stage_id = d.stage_id WHERE d.dispatch_id = $1",
+            ),
             &[&dispatch.as_bytes().as_slice()],
         )
         .await

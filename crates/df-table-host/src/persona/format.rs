@@ -7,12 +7,11 @@ use df_content::persona::{
     PublicPersona, Voice,
 };
 
-use crate::speech::format_voiced;
-
 use super::request::{
     Answered, BackfillOutcome, BackfillRecord, Backfilled, CastOutcome, Covered, PersonaSummary,
     QuoteReport, Spoken,
 };
+use crate::speech::format_voiced;
 
 pub(super) fn format_list(list: &[PersonaSummary]) -> String {
     if list.is_empty() {

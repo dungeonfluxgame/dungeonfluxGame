@@ -4,7 +4,7 @@ use crate::config::{AccountHandle, ApiEndpoint, ModelName};
 use crate::request::AnalysisRoute;
 
 /// Partial trusted route settings; absent fields inherit the lower configured route.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AnalysisRouteFields {
     pub account: Option<AccountHandle>,
     pub model: Option<ModelName>,
@@ -28,7 +28,7 @@ impl AnalysisRouteFields {
     }
 }
 /// Clears a trusted route, or changes its supplied nonsecret fields atomically.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AnalysisRoutePatch {
     Clear,
     Fields(AnalysisRouteFields),

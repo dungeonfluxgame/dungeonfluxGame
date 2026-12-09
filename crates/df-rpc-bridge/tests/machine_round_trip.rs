@@ -14,14 +14,7 @@ use std::{
     time::Duration,
 };
 
-use df_api::machine::{AdmittedPayload, check_machine_view, sample};
-use df_protocol::common as wire;
-use df_protocol::common::{
-    action_service_client::ActionServiceClient, session_service_client::SessionServiceClient,
-};
-use df_rpc_bridge::{FRAME_BYTES, MESSAGE_BYTES, NativeIncoming, RPC_MESSAGE_BYTES};
 use futures::{SinkExt, StreamExt};
-use machine_support::server::{SampleMachineService, serve_grpc, tunnel_router};
 use prost::Message;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -29,6 +22,15 @@ use tokio::{
     task::JoinHandle,
 };
 use tokio_tungstenite::tungstenite::Message as SocketMessage;
+
+use df_api::machine::{AdmittedPayload, check_machine_view, sample};
+use df_protocol::common::{
+    self as wire, action_service_client::ActionServiceClient,
+    session_service_client::SessionServiceClient,
+};
+use df_rpc_bridge::{FRAME_BYTES, MESSAGE_BYTES, NativeIncoming, RPC_MESSAGE_BYTES};
+
+use machine_support::server::{SampleMachineService, serve_grpc, tunnel_router};
 
 /// Longest any step of the exchange may take before the test calls it hung.
 const STEP_LIMIT: Duration = Duration::from_secs(30);

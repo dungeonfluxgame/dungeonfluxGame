@@ -5,10 +5,11 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use df_customer::{EmailGrantKey, StoreError, StoreResult};
-use df_types::AccountId;
 use tokio::{sync::Mutex, task::JoinHandle};
 use tokio_postgres::{Client, Config};
+
+use df_customer::{EmailGrantKey, StoreError, StoreResult};
+use df_types::AccountId;
 
 use crate::{
     account_closure::{self, ClosureParticipant, TimeoutPolicy, TimeoutRefusal},
@@ -103,7 +104,7 @@ pub(super) const SESSION_SETTINGS: &str = "SET statement_timeout = '5s'; SET loc
 pub(super) const UNIQUE_VIOLATION: &str = "23505";
 
 /// Opening the store failed; nothing was migrated or the database was unreachable.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountStoreOpenError {
     /// The transport policy refused the configuration (plaintext to a remote host, bad CA).
     Transport(TransportRefusal),
@@ -249,7 +250,7 @@ async fn other_release_sessions(client: &Client) -> Result<i64, AccountStoreOpen
 }
 
 /// What the account store records about an account's trial.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TrialStanding {
     /// The address already received a trial: the account never gets one.
     pub is_barred: bool,
@@ -480,10 +481,10 @@ impl PostgresAccountStore {
 
     /// Accounts whose trial is due: they got a verified address and no trial has been granted or
     /// refused yet, in account order. A verified account whose address key was never recorded, or
-    /// was recorded for another address than it has now (an older release verified or changed
-    /// the address after the startup backfill), is listed too, so the grant step can repair it. Barred and closed
-    /// accounts are cleared from the list here, since no trial will be given to them; a closing account stays due (it may reopen)
-    /// but is not listed.
+    /// was recorded for another address than it has now (an older release verified or changed the
+    /// address after the startup backfill), is listed too, so the grant step can repair it. Barred
+    /// and closed accounts are cleared from the list here, since no trial will be given to them; a
+    /// closing account stays due (it may reopen) but is not listed.
     ///
     /// At most `limit` accounts come back, those after `after` in account order (`None` starts
     /// from the first), so a caller can walk the whole list in fixed-size batches.
@@ -588,9 +589,12 @@ impl PostgresAccountStore {
                 .map_err(|_| StoreError::Unavailable)?;
             let row = transaction
                 .query_opt(
-                    "SELECT email_normalized, verified_email_key, verified_key_address                      FROM account \
-                     WHERE account_id = $1 AND email_verified_at_ms IS NOT NULL \
-                     AND email_normalized IS NOT NULL AND status <> 'closed' FOR UPDATE",
+                    concat!(
+                        "SELECT email_normalized, verified_email_key, verified_key_address",
+                        "                      FROM account ",
+                        "WHERE account_id = $1 AND email_verified_at_ms IS NOT NULL ",
+                        "AND email_normalized IS NOT NULL AND status <> 'closed' FOR UPDATE",
+                    ),
                     &[&&account.as_bytes()[..]],
                 )
                 .await

@@ -1,9 +1,12 @@
 //! Protected, bounded inspection of intermediate supplier images, without a catalog asset.
 //! Persisted projections expose metadata only; only inspect() constructs recordable observations.
-use super::{CheckpointAlpha, ExecutionScope, ObservationReceipt, StageBasis, StageKind};
-use df_assets::{ImageAlpha, ImageIntent, ImageProof, ImageProofError, ImageProofLimits};
-use sha2::{Digest, Sha256};
 use std::fmt;
+
+use sha2::{Digest, Sha256};
+
+use df_assets::{ImageAlpha, ImageIntent, ImageProof, ImageProofError, ImageProofLimits};
+
+use super::{CheckpointAlpha, ExecutionScope, ObservationReceipt, StageBasis, StageKind};
 
 /// Revision of the bounded decoder/actual-alpha validator used for candidate observations.
 pub const CANDIDATE_VALIDATOR_REVISION: u32 = 1;

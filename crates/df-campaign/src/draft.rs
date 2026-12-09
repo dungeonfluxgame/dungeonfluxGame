@@ -21,7 +21,7 @@ pub const MAXIMUM_CUSTOM_HOURLY_MICRO_DOLLARS: u64 = 1_000_000_000;
 /// The largest per-session ceiling a custom spend preset may carry (10,000 dollars).
 pub const MAXIMUM_SESSION_CEILING_MICRO_DOLLARS: u64 = 10_000_000_000;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VoiceDefault {
     On,
     Off,
@@ -44,7 +44,7 @@ impl VoiceDefault {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PictureDefault {
     ExistingArt,
     Automatic,
@@ -69,7 +69,7 @@ impl PictureDefault {
 
 /// The spend presets are F's catalog; this is the closed set the table stores. F supplies the
 /// labels and the amounts, and a preset other than `Custom` carries no figures here.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpendPreset {
     Story,
     Immersive,
@@ -100,7 +100,7 @@ impl SpendPreset {
 
 /// An intention only: F records the sponsor's consent, and Start stays blocked until F's
 /// `start_readiness` says so.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FundingModel {
     NamedSponsor,
     SharedPot,
@@ -126,7 +126,7 @@ impl FundingModel {
 /// A draft campaign: every value the wizard collects, with the column defaults until a step saves
 /// its own. It becomes a campaign when `finish` flips it, and has no members and no events until
 /// then.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct DraftRow {
     pub id: CampaignId,
     pub owner: AccountId,
@@ -152,7 +152,7 @@ pub struct DraftRow {
 }
 
 /// The wizard's values on a finished campaign, as the settings tab shows them.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CampaignSettings {
     pub adventure_kind: String,
     pub voice_default: VoiceDefault,
@@ -168,13 +168,13 @@ pub struct CampaignSettings {
 ///
 /// TODO(S1-09): a template choice belongs to the characters owner (O2); until their template
 /// reference exists the only choice is to pick in the lobby.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeroChoice {
     ChooseInLobby,
 }
 
 /// One step's values. Saving a step writes only the columns of that step.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DraftStepData {
     About {
         name: String,
@@ -474,7 +474,7 @@ mod tests {
 }
 
 /// Host-edited campaign defaults; finance still owns admission and consent for each session.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct SettingsUpdate {
     pub name: String,
     pub content_rating: ContentRating,
@@ -495,7 +495,7 @@ pub struct SettingsUpdate {
 }
 
 /// The operation a settings change was made under (see [`SettingsUpdate::receipt`]).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SettingsReceipt {
     pub operation: df_types::OperationId,
     /// A digest of what the operation asks for, so a repeat can be told from a different request.

@@ -4,6 +4,7 @@
 //! A tap carries a `PageTap` as its `data-action`; moving between pages is the kit's navigation
 //! (`phone_kit::nav::page_action`). A page that is not one of these is left to the kit's samples.
 
+use super::wire::{BagItem, BagLoad, Kept, KeptKind, Person, SeatPages};
 use crate::clues::ClueBoard;
 use crate::lobby::model::BubbleTone;
 use crate::look::studio::{LookViewer, ViewItem};
@@ -14,8 +15,6 @@ use crate::phone_kit::shell::{ButtonKind, ButtonSpec, EmptyState, PillTone, TabB
 use crate::phone_kit::talk::{TalkPanel, ThreadLine};
 use crate::seat::wire::{SeatView, StoryLine};
 use crate::speaker_card::Portrait;
-
-use super::wire::{BagItem, BagLoad, Kept, KeptKind, Person, SeatPages};
 
 /// The page of what the character carries.
 pub const BAG_PAGE: &str = "bag";

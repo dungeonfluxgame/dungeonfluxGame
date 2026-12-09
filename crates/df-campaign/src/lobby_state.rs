@@ -10,7 +10,7 @@ use crate::{
 };
 
 /// How the member wants to talk: the browser asks for the microphone, or they type.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MicrophonePreference {
     Ask,
     TypedOnly,
@@ -35,7 +35,7 @@ impl MicrophonePreference {
 
 /// What the browser said when asked for the microphone. `Declined`, `Unsupported` or a typed
 /// preference leaves typed play.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MicrophoneReport {
     Unknown,
     Granted,
@@ -66,7 +66,7 @@ impl MicrophoneReport {
 
 /// A seated member's lobby state for one session. A member with no row has the defaults:
 /// undecided, not ready, `ask`, `unknown`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LobbyMemberRow {
     pub session: SessionId,
     pub member: MemberId,
@@ -84,7 +84,7 @@ pub struct LobbyMemberRow {
 }
 
 /// A live display ticket of the session, as the lobby lists displays (no secret of any kind).
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LobbyDisplay {
     pub ticket: TicketId,
     pub label: DeviceLabel,
@@ -93,7 +93,7 @@ pub struct LobbyDisplay {
 }
 
 /// Everything the lobby view and `decide_start` are built from.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct LobbyRows {
     pub campaign: CampaignRow,
     /// Active members that hold a seat, host first, then by join time, with their lobby row.
@@ -102,7 +102,7 @@ pub struct LobbyRows {
 }
 
 /// F's typed answer to "may this session start", never computed here.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StartReadiness {
     pub ready: bool,
     /// A named sponsor has not yet approved: the lobby says it is waiting for them.
@@ -112,7 +112,7 @@ pub struct StartReadiness {
 }
 
 /// One seated, authorized member handed to the session owner at Start.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SeatedMember {
     pub member: MemberId,
     pub account: df_types::AccountId,

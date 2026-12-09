@@ -1,8 +1,8 @@
 //! Quotes and the attempt's dispatch arrows (planning/finance-ledger-research.md 9.3, 11.3): the
 //! small flows around admission. A quote is stored, approved once and used once; an attempt moves
 //! `Reserved -> DispatchPrepared -> Sent`, each step arming the deadline that would undo it.
-//! TODO(FIN-06): the dispatcher-identity checks of 11.4 (`current_dispatcher()`, the worker match) are
-//! O1's definers; the pure arrows are here.
+//! TODO(FIN-06): the dispatcher-identity checks of 11.4 (`current_dispatcher()`, the worker
+//! match) are O1's definers; the pure arrows are here.
 
 use crate::admission::{Route, WorkClass};
 use crate::finance_ids::{EventId, QuoteId, SessionKey};
@@ -11,7 +11,7 @@ use crate::price_schedule::{PriceVersion, UnitsRefusal, units_cover_route};
 use crate::snapshot::{AttemptRow, DispatchState, QuoteRow, QuoteStatus};
 
 /// Why a quote or an attempt step was refused.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LifecycleRefusal {
     Units(UnitsRefusal),
     QuoteNotOpen,
@@ -28,7 +28,7 @@ impl From<UnitsRefusal> for LifecycleRefusal {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct QuoteRequest {
     pub event_id: EventId,
     pub quote: QuoteId,
@@ -133,7 +133,7 @@ fn clear(kind: &'static str, attempt: &AttemptRow) -> RowChange {
 }
 
 /// The deadlines of 12.3 in milliseconds.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Deadlines {
     pub prepared_expiry_ms: i64,
     pub sent_reconcile_ms: i64,

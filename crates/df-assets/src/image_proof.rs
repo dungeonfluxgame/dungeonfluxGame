@@ -1,12 +1,14 @@
 //! Proof of decoded image bytes, bound to one immutable written catalog variant.
 
-use crate::{AssetVariant, VariantRecord, VariantState};
-use image::{ImageFormat, ImageReader, Limits};
-use sha2::{Digest, Sha256};
 use std::io::Cursor;
 
+use image::{ImageFormat, ImageReader, Limits};
+use sha2::{Digest, Sha256};
+
+use crate::{AssetVariant, VariantRecord, VariantState};
+
 /// Runtime-injected publication bounds; generation does not inherit upload resource policy.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImageProofLimits {
     maximum_encoded_bytes: u64,
     maximum_pixels: u64,
@@ -53,14 +55,14 @@ impl Default for ImageProofLimits {
 }
 
 /// Whether any decoded pixel is less than fully opaque.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageAlpha {
     Opaque,
     Transparent,
 }
 
 /// Frozen alpha policy is distinct from the actual alpha measured in decoded pixels.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageAlphaRequirement {
     Preserve,
     Opaque,
@@ -85,7 +87,7 @@ impl ImageAlphaRequirement {
 }
 
 /// Exact output properties required by the frozen image recipe.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImageIntent {
     mime: &'static str,
     width_px: u32,
@@ -142,7 +144,7 @@ impl ImageIntent {
 }
 
 /// Only `decode` can construct this proof; caller metadata cannot attest byte properties.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageProof {
     record: VariantRecord,
     recipe_digest: [u8; 32],
@@ -151,7 +153,7 @@ pub struct ImageProof {
 }
 
 /// A typed rejection before any publication facts are emitted.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageProofError {
     InvalidLimits,
     NotWritten,

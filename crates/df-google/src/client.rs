@@ -3,11 +3,12 @@
 use std::{sync::Arc, time::Duration};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use reqwest::{Client, Url, redirect::Policy};
+use serde::Deserialize;
+
 use df_customer::{
     OAuthAuthorize, OAuthCall, OAuthExchange, OAuthFailure, OAuthProvider, OAuthSecret,
 };
-use reqwest::{Client, Url, redirect::Policy};
-use serde::Deserialize;
 
 use crate::keys::{CertsEndpoint, JwksFile, KeySource, Keys};
 
@@ -17,7 +18,7 @@ const MAXIMUM_RESPONSE_BYTES: usize = 64 * 1024;
 const EXCHANGE_DEADLINE: Duration = Duration::from_secs(10);
 
 /// Where Google's ID-token signing keys come from; hosted configuration chooses.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeySourceConfig {
     /// Google's published certificate endpoint (the default).
     GoogleCerts,
@@ -33,7 +34,7 @@ pub struct Config {
     key_source: KeySourceConfig,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigError {
     Invalid,
     Transport,

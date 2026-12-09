@@ -1,6 +1,8 @@
 //! Typed support records. Untrusted email text only formats through its explicit prompt wrapper.
-use serde::{Deserialize, Serialize};
+
 use std::fmt;
+
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 macro_rules! string_id {
@@ -8,7 +10,7 @@ macro_rules! string_id {
         string_id!($name, 128);
     };
     ($name:ident, $maximum:literal) => {
-        #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+        #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
         #[serde(transparent)]
         pub struct $name(String);
 
@@ -51,7 +53,7 @@ string_id!(JobId);
 string_id!(PageCursor, 256);
 
 /// Failure while creating or validating a support contract value.
-#[derive(Clone, Debug, Eq, Error, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ContractError {
     #[error("identifier is empty or too long")]
     InvalidIdentifier,
@@ -74,7 +76,7 @@ pub enum ContractError {
 }
 
 /// Email body bytes interpreted as untrusted text, with no formatting or serialization interface.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct UntrustedEmailContent(String);
 
 impl UntrustedEmailContent {
@@ -105,7 +107,7 @@ impl fmt::Display for DelimitedEmailContent<'_> {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TicketStatus {
     New,
@@ -153,14 +155,14 @@ impl TicketStatus {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MessageDirection {
     Inbound,
     Outbound,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Party {
     pub id: PartyId,
@@ -169,7 +171,7 @@ pub struct Party {
     pub is_verified: bool,
 }
 
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SupportMessage {
     pub id: MessageId,
     pub direction: MessageDirection,
@@ -179,7 +181,7 @@ pub struct SupportMessage {
     pub content: UntrustedEmailContent,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MessagePageRequest {
     pub cursor: Option<PageCursor>,
     pub page_size: u8,
@@ -194,13 +196,13 @@ impl MessagePageRequest {
     }
 }
 
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct MessagePage {
     pub messages: Vec<SupportMessage>,
     pub next_cursor: Option<PageCursor>,
 }
 
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SupportTicket {
     pub id: TicketId,
     pub mailbox_id: MailboxId,
@@ -211,7 +213,7 @@ pub struct SupportTicket {
     pub last_inbound_at_unix_s: i64,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ServiceDeadlineKind {
     CriticalAcknowledgement,
@@ -221,7 +223,7 @@ pub enum ServiceDeadlineKind {
     UnclassifiedReview,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceDeadline {
     pub kind: ServiceDeadlineKind,
@@ -229,7 +231,7 @@ pub struct ServiceDeadline {
     pub based_on_received_at_unix_s: i64,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClassificationCategory {
     BillingRefund,
@@ -245,7 +247,7 @@ pub enum ClassificationCategory {
     Undetermined,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Urgency {
     Critical,
@@ -255,7 +257,7 @@ pub enum Urgency {
     Undetermined,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Language {
     En,
@@ -271,7 +273,7 @@ pub enum Language {
     Undetermined,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Sentiment {
     Positive,
@@ -282,7 +284,7 @@ pub enum Sentiment {
     Undetermined,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Concern {
     Yes,
@@ -290,7 +292,7 @@ pub enum Concern {
     Uncertain,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClassificationConcerns {
     pub privacy: Concern,
@@ -299,7 +301,7 @@ pub struct ClassificationConcerns {
 }
 
 /// Closed Jev response record. Candidate strings are untrusted handles until server resolution.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JevClassification {
     pub category: ClassificationCategory,
@@ -334,9 +336,27 @@ impl JevClassification {
     }
 }
 
-pub const JEV_CLASSIFICATION_SCHEMA: &str = r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","title":"dungeonflux.support-classification/1","type":"object","additionalProperties":false,"required":["category","urgency","language","sentiment","confidence","concerns","account_candidate","campaign_candidate","session_candidate"],"properties":{"category":{"enum":["billing_refund","payment_dispute","bug_report","account_access","privacy_data_request","legal_notice_takedown_ip","abuse_safety","feedback","sales_press","spam","undetermined"]},"urgency":{"enum":["critical","high","normal","low","undetermined"]},"language":{"enum":["en","es","fr","de","pt","ja","zh","ar","hi","other","undetermined"]},"sentiment":{"enum":["positive","neutral","frustrated","distressed","mixed","undetermined"]},"confidence":{"type":"number","minimum":0,"maximum":1},"concerns":{"type":"object","additionalProperties":false,"required":["privacy","legal","safety"],"properties":{"privacy":{"enum":["yes","no","uncertain"]},"legal":{"enum":["yes","no","uncertain"]},"safety":{"enum":["yes","no","uncertain"]}}},"account_candidate":{"type":["string","null"],"maxLength":80},"campaign_candidate":{"type":["string","null"],"maxLength":80},"session_candidate":{"type":["string","null"],"maxLength":80}}}"#;
+pub const JEV_CLASSIFICATION_SCHEMA: &str = concat!(
+    r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","#,
+    r#""title":"dungeonflux.support-classification/1","type":"object","#,
+    r#""additionalProperties":false,"required":["category","urgency","language","#,
+    r#""sentiment","confidence","concerns","account_candidate","campaign_candidate","#,
+    r#""session_candidate"],"properties":{"category":{"enum":["billing_refund","#,
+    r#""payment_dispute","bug_report","account_access","privacy_data_request","#,
+    r#""legal_notice_takedown_ip","abuse_safety","feedback","sales_press","spam","#,
+    r#""undetermined"]},"urgency":{"enum":["critical","high","normal","low","#,
+    r#""undetermined"]},"language":{"enum":["en","es","fr","de","pt","ja","zh","ar","#,
+    r#""hi","other","undetermined"]},"sentiment":{"enum":["positive","neutral","#,
+    r#""frustrated","distressed","mixed","undetermined"]},"confidence":{"type":"number","#,
+    r#""minimum":0,"maximum":1},"concerns":{"type":"object","additionalProperties":false,"#,
+    r#""required":["privacy","legal","safety"],"properties":{"privacy":{"enum":["yes","#,
+    r#""no","uncertain"]},"legal":{"enum":["yes","no","uncertain"]},"safety":{"enum":["#,
+    r#""yes","no","uncertain"]}}},"account_candidate":{"type":["string","null"],"#,
+    r#""maxLength":80},"campaign_candidate":{"type":["string","null"],"maxLength":80},"#,
+    r#""session_candidate":{"type":["string","null"],"maxLength":80}}}"#,
+);
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RightsKind {
     Access,
@@ -347,7 +367,7 @@ pub enum RightsKind {
     Other,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RightsJurisdiction {
     EuGdpr,
@@ -355,7 +375,7 @@ pub enum RightsJurisdiction {
 }
 
 /// A Gregorian calendar date with validated month and day fields.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CalendarDate {
     pub year: i32,
@@ -456,7 +476,7 @@ fn days_in_month(year: i32, month: u8) -> u8 {
 }
 
 /// Deadlines computed from first observed receipt and the selected, counsel-approved policy.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PrivacyDeadlines {
     pub acknowledged_by: Option<CalendarDate>,
@@ -480,14 +500,14 @@ pub fn compute_privacy_deadlines(
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Evidence {
     pub message_ids: Vec<MessageId>,
     pub explanation: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ActionProposal {
     Refund {
@@ -545,7 +565,7 @@ pub enum ActionProposal {
     },
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProposalStatus {
     Draft,
@@ -583,7 +603,7 @@ impl ProposalStatus {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActionProposalRecord {
     pub id: ProposalId,
@@ -598,7 +618,7 @@ pub struct ActionProposalRecord {
 }
 
 /// One typed model proposal with evidence and display text, without server-owned authority.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelActionProposal {
     pub action: ActionProposal,
     pub evidence_message_ids: Vec<MessageId>,
@@ -606,7 +626,7 @@ pub struct ModelActionProposal {
 }
 
 /// Bounded model output; approval state and required capabilities are added by the server.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActionProposalBatch {
     source_revision: u64,
     proposals: Vec<ModelActionProposal>,
@@ -636,7 +656,7 @@ impl ActionProposalBatch {
 }
 
 /// Approval evidence binding a human operator, capability and fresh action-bound MFA proof.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApprovalRecord {
     pub operator_id: OperatorId,
@@ -649,7 +669,7 @@ pub struct ApprovalRecord {
 }
 
 /// Executable action can only be formed together with explicit approval evidence.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovedAction {
     proposal: ActionProposalRecord,
     approval: ApprovalRecord,
@@ -681,7 +701,7 @@ impl ApprovedAction {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "decision", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ProposalDecision {
     Approve {
@@ -702,7 +722,7 @@ pub enum ProposalDecision {
     },
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AuditEvent {
     ContentRead {
@@ -729,7 +749,7 @@ pub enum AuditEvent {
     },
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExecutionOutcome {
     Queued,
@@ -739,7 +759,7 @@ pub enum ExecutionOutcome {
     Unknown,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MeteredCall {
     pub call_id: CallId,
@@ -757,7 +777,7 @@ pub struct MeteredCall {
     pub uncertainty: bool,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MeterOutcome {
     Completed,
@@ -768,7 +788,7 @@ pub enum MeterOutcome {
 
 /// Manual status/category correction. Category references the classification
 /// source revision it corrects; it never overwrites prior model evidence.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TriageCommand {
     pub operation_id: OperationId,
     pub ticket_id: TicketId,
@@ -816,7 +836,7 @@ impl TriageCommand {
 }
 
 /// Durable receipt of one applied (or replayed) triage operation.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TriageReceipt {
     pub operation_id: OperationId,
     pub ticket_id: TicketId,
@@ -830,13 +850,13 @@ pub struct TriageReceipt {
 }
 
 /// Closed queue filters. Absent fields match every ticket.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct QueueFilter {
     pub status: Option<TicketStatus>,
     pub category: Option<ClassificationCategory>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueuePageRequest {
     pub filter: QueueFilter,
     pub cursor: Option<PageCursor>,
@@ -862,7 +882,7 @@ impl QueuePageRequest {
 
 /// Server-resolved ordinary content permission, with explicit restricted ticket scope.
 /// The caller rechecks current capabilities and MFA before constructing this value.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueueContentGrant {
     pub operator_id: OperatorId,
     pub audit_id: AuditId,
@@ -870,7 +890,7 @@ pub struct QueueContentGrant {
 }
 
 /// One redacted queue row. Restricted content fields stay `None` without a grant.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueueEntry {
     pub ticket_id: TicketId,
     pub status: TicketStatus,
@@ -886,7 +906,7 @@ pub struct QueueEntry {
     pub last_inbound_at_unix_s: i64,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueuePage {
     pub entries: Vec<QueueEntry>,
     pub next_cursor: Option<PageCursor>,

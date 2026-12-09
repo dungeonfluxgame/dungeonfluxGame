@@ -9,7 +9,7 @@ use crate::service::FinanceError;
 pub mod reserve;
 
 /// One journal side for deterministic cents-based exports.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JournalSide {
     pub entry_id: String,
     pub line_no: i16,
@@ -32,7 +32,8 @@ pub async fn journal_sides(
     let rows = client
         .query(
             "SELECT encode(e.entry_id, 'hex'), l.line_no, e.period_id, \
-                    to_char(to_timestamp(e.recorded_at_ms / 1000.0) AT TIME ZONE finance.time_zone_at(e.recorded_at_ms), 'YYYY-MM-DD'), \
+                    to_char(to_timestamp(e.recorded_at_ms / 1000.0) \
+                    AT TIME ZONE finance.time_zone_at(e.recorded_at_ms), 'YYYY-MM-DD'), \
                     e.kind, a.code, a.name, l.amount_micro_dollars \
                FROM finance.journal_entry e \
                JOIN finance.journal_line l ON l.entry_id = e.entry_id \

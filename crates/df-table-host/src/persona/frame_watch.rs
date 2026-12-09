@@ -72,13 +72,15 @@ use std::collections::VecDeque;
 use std::sync::PoisonError;
 use std::time::{Duration, Instant};
 
-use df_content::persona::backfill::Gap;
-use df_content::persona::{PersonaEdit, PersonaField};
-use df_playground::lobby::model::SceneTitle;
-use df_types::saturating_millis;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
+
+use df_content::persona::backfill::Gap;
+use df_content::persona::{PersonaEdit, PersonaField};
+use df_content::world_bible::Thing;
+use df_playground::lobby::model::SceneTitle;
+use df_types::saturating_millis;
 
 use super::converse::{Speaker, speakers_of};
 use super::declare::{
@@ -112,7 +114,6 @@ use crate::movement::brief::BriefStyle;
 use crate::world::request::{PlaceSet, ThingPicture, WorldReply};
 use crate::world::routes::path as world_path;
 use crate::world::{InventoryItem, PlaceItem};
-use df_content::world_bible::Thing;
 
 /// How long a frame stays at least before the next one starts, by default.
 pub(super) const DEFAULT_HOLD_SECONDS: u64 = 30;

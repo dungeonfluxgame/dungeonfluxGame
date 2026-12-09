@@ -1,12 +1,16 @@
-//! Bounded queue keyset pages preserve priority/age order without repeatedly scanning a denied prefix.
-use super::common::{
-    invalid, map_db, parse_owner, require_read_committed, stage_kind_of, stage_state_of,
-};
+//! Bounded queue keyset pages preserve priority/age order without repeatedly scanning a denied
+//! prefix.
+
+use tokio_postgres::Transaction;
+
 use df_imagery::ImageJobId;
 use df_imagery::execution::{
     ExecutionError, ExecutionStageId, QueueCursor, QueuePage, QueuedStage,
 };
-use tokio_postgres::Transaction;
+
+use super::common::{
+    invalid, map_db, parse_owner, require_read_committed, stage_kind_of, stage_state_of,
+};
 const MAXIMUM_QUEUE_PAGE_SIZE: u32 = 128;
 pub(crate) async fn scan_queue_after_in(
     tx: &Transaction<'_>,
@@ -39,21 +43,54 @@ pub(crate) async fn scan_queue_after_in(
     let deadline = after.map(|c| c.deadline_ms);
     let stage = after.map(|c| c.stage.as_bytes().to_vec());
     let job = after.map(|c| c.job.as_bytes().to_vec());
-    let rows=tx.query("WITH eligible AS (SELECT s.job_id,s.stage_id,s.owner_scope,s.stage_kind,s.stage_state, \
-        s.claim_generation,s.lease_until_ms,s.created_at_ms,j.absolute_deadline_ms, \
-        GREATEST(0::bigint,schedule.urgency-LEAST(2::bigint,GREATEST(0::bigint,$4::bigint-s.created_at_ms)/policy.urgency_promotion_ms)) AS effective_urgency \
-        FROM imagery.image_execution_stage s JOIN imagery.image_job j ON j.job_id=s.job_id \
-        JOIN imagery.image_execution_capacity policy ON policy.capacity_scope=s.capacity_scope \
-        JOIN LATERAL(SELECT MIN(COALESCE(h.urgency,1))::bigint AS urgency FROM imagery.image_interest i \
-            LEFT JOIN imagery.image_interest_schedule h ON h.interest_id=i.interest_id WHERE i.job_id=s.job_id AND i.state='attached') schedule ON true \
-        LEFT JOIN imagery.image_stage_cursor c ON c.job_id=s.job_id AND c.stage_id=s.stage_id \
-        WHERE s.capacity_scope=$1 AND s.stage_state IN ('planned','admitted') AND j.state<>'retired' AND j.absolute_deadline_ms>$3 \
-        AND s.lease_until_ms<=$3 AND s.queued_not_before_ms<=$3 AND (c.current_dispatch IS NULL OR (s.retry_dispatch_id=c.current_dispatch AND EXISTS(SELECT 1 FROM imagery.image_dispatch_attempt retry JOIN imagery.image_decline_checkpoint proof ON proof.dispatch_id=retry.dispatch_id WHERE retry.dispatch_id=c.current_dispatch AND retry.dispatch_state='declined'))) \
-        AND EXISTS(SELECT 1 FROM imagery.image_interest i WHERE i.job_id=s.job_id AND i.state='attached')) \
-        SELECT * FROM eligible WHERE ($5::bigint IS NULL OR (effective_urgency,created_at_ms,absolute_deadline_ms,stage_id,job_id)> \
-            ($5::bigint,$6::bigint,$7::bigint,$8::bytea,$9::bytea)) \
-        ORDER BY effective_urgency,created_at_ms,absolute_deadline_ms,stage_id,job_id LIMIT $2",
-        &[&scope,&i64::from(limit),&now_ms,&ranking_at_ms,&rank,&created,&deadline,&stage,&job]).await.map_err(map_db)?;
+    let rows = tx
+        .query(
+            concat!(
+                "WITH eligible AS (SELECT s.job_id,s.stage_id,s.owner_scope,",
+                "s.stage_kind,s.stage_state, s.claim_generation,s.lease_until_ms,",
+                "s.created_at_ms,j.absolute_deadline_ms, GREATEST(0::bigint,",
+                "schedule.urgency-LEAST(2::bigint,GREATEST(0::bigint,",
+                "$4::bigint-s.created_at_ms)/policy.urgency_promotion_ms)) AS ",
+                "effective_urgency FROM imagery.image_execution_stage s JOIN ",
+                "imagery.image_job j ON j.job_id=s.job_id JOIN ",
+                "imagery.image_execution_capacity policy ON ",
+                "policy.capacity_scope=s.capacity_scope JOIN LATERAL(SELECT ",
+                "MIN(COALESCE(h.urgency,1))::bigint AS urgency FROM ",
+                "imagery.image_interest i LEFT JOIN ",
+                "imagery.image_interest_schedule h ON h.interest_id=i.interest_id ",
+                "WHERE i.job_id=s.job_id AND i.state='attached') schedule ON true ",
+                "LEFT JOIN imagery.image_stage_cursor c ON c.job_id=s.job_id AND ",
+                "c.stage_id=s.stage_id WHERE s.capacity_scope=$1 AND s.stage_state ",
+                "IN ('planned','admitted') AND j.state<>'retired' AND ",
+                "j.absolute_deadline_ms>$3 AND s.lease_until_ms<=$3 AND ",
+                "s.queued_not_before_ms<=$3 AND (c.current_dispatch IS NULL OR ",
+                "(s.retry_dispatch_id=c.current_dispatch AND EXISTS(SELECT 1 FROM ",
+                "imagery.image_dispatch_attempt retry JOIN ",
+                "imagery.image_decline_checkpoint proof ON ",
+                "proof.dispatch_id=retry.dispatch_id WHERE ",
+                "retry.dispatch_id=c.current_dispatch AND ",
+                "retry.dispatch_state='declined'))) AND EXISTS(SELECT 1 FROM ",
+                "imagery.image_interest i WHERE i.job_id=s.job_id AND ",
+                "i.state='attached')) SELECT * FROM eligible WHERE ($5::bigint IS ",
+                "NULL OR (effective_urgency,created_at_ms,absolute_deadline_ms,",
+                "stage_id,job_id)> ($5::bigint,$6::bigint,$7::bigint,$8::bytea,",
+                "$9::bytea)) ORDER BY effective_urgency,created_at_ms,",
+                "absolute_deadline_ms,stage_id,job_id LIMIT $2",
+            ),
+            &[
+                &scope,
+                &i64::from(limit),
+                &now_ms,
+                &ranking_at_ms,
+                &rank,
+                &created,
+                &deadline,
+                &stage,
+                &job,
+            ],
+        )
+        .await
+        .map_err(map_db)?;
     let mut stages = Vec::with_capacity(rows.len());
     let mut last = None;
     for row in &rows {

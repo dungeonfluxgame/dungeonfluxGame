@@ -1,7 +1,10 @@
 //! Qualification of source-addressed consequences, not execution of rewards.
+
+use std::cell::Cell;
+
 use df_encounter::challenge::*;
 use df_encounter::participants::{ParticipantOwner, ParticipantStatus};
-use std::cell::Cell;
+
 include!("objectives/fixture.rs");
 
 fn definitions() -> Vec<ContentReference> {

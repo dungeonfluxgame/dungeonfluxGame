@@ -17,19 +17,19 @@
 //! `wire_view` line with its size on the wire; the read a wire intent's route makes to fill the
 //! intent is part of that intent's own `wire_intent` line and writes none.
 
+use prost::Message;
+
 use df_protocol::common as wire;
 use df_table::identity::SeatId;
 use df_table::pipeline::PipelineTable;
 use df_table::ports::Audience;
 use df_table::projection::ProjectionError;
-use prost::Message;
 
+use super::{Owner, ViewUse};
 use crate::engine::audit::EngineAudit;
 use crate::engine::projection_adapter::{ViewError, project_machine_view};
 use crate::engine::report::{EngineError, ViewCause};
 use crate::engine::request::AudienceSpec;
-
-use super::{Owner, ViewUse};
 
 /// The hero name of a seat that has not sat down.
 fn guest_name(seat: SeatId) -> String {

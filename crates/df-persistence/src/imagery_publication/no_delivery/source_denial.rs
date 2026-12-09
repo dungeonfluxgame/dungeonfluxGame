@@ -1,9 +1,8 @@
-//! Current locked source refusals close only the actual output allocation, never supplier liability.
-use super::{commit_in, evidence, rows};
-use crate::imagery_publication::rows::database_error;
-use crate::imagery_publication::{
-    PublicationSourceAuthority, commit_publication, selection, sources,
-};
+//! Current locked source refusals close only the actual output allocation, never supplier
+//! liability.
+use serde_json::{Value, json};
+use tokio_postgres::Transaction;
+
 use df_assets::AssetId;
 use df_imagery::execution::{
     ExecutionScope, ExecutionStageId, TerminalActor, TerminalAllocation, TerminalCommand,
@@ -13,8 +12,12 @@ use df_imagery::publication::{
 };
 use df_imagery::runtime::NoDeliveryReason;
 use df_imagery::{ImageJob, owner_scope_bytes};
-use serde_json::{Value, json};
-use tokio_postgres::Transaction;
+
+use super::{commit_in, evidence, rows};
+use crate::imagery_publication::rows::database_error;
+use crate::imagery_publication::{
+    PublicationSourceAuthority, commit_publication, selection, sources,
+};
 
 const DOMAIN: &str = "df-imagery/source-denied-v1";
 
@@ -51,7 +54,22 @@ async fn read_input(
         (None, TerminalActor::Dispatch(actor)) => actor.dispatch,
         _ => return Err(PublicationError::BindingConflict),
     };
-    let row=tx.query_opt("SELECT d.stage_id FROM imagery.image_dispatch_attempt d JOIN imagery.image_execution_stage s USING(job_id,stage_id) WHERE s.owner_scope=$1 AND d.job_id=$2 AND d.dispatch_id=$3", &[&owner_scope_bytes(&scope.owner),&scope.job.as_bytes().as_slice(),&dispatch.as_bytes().as_slice()]).await.map_err(database_error)?.ok_or(PublicationError::BindingConflict)?;
+    let row = tx
+        .query_opt(
+            concat!(
+                "SELECT d.stage_id FROM imagery.image_dispatch_attempt d JOIN ",
+                "imagery.image_execution_stage s USING(job_id,stage_id) WHERE s.owner_scope=$1 ",
+                "AND d.job_id=$2 AND d.dispatch_id=$3",
+            ),
+            &[
+                &owner_scope_bytes(&scope.owner),
+                &scope.job.as_bytes().as_slice(),
+                &dispatch.as_bytes().as_slice(),
+            ],
+        )
+        .await
+        .map_err(database_error)?
+        .ok_or(PublicationError::BindingConflict)?;
     let candidate = ExecutionScope {
         owner: scope.owner.clone(),
         job: scope.job,
@@ -67,7 +85,20 @@ async fn read_input(
         .await
         .map_err(|_| PublicationError::Unavailable)?
         .ok_or(PublicationError::BindingConflict)?;
-    let row=tx.query_opt("SELECT stage_id,asset_id,publication_attempt FROM imagery.image_publication_allocation WHERE owner_scope=$1 AND job_id=$2", &[&owner_scope_bytes(&scope.owner),&scope.job.as_bytes().as_slice()]).await.map_err(database_error)?.ok_or(PublicationError::BindingConflict)?;
+    let row = tx
+        .query_opt(
+            concat!(
+                "SELECT stage_id,asset_id,publication_attempt FROM ",
+                "imagery.image_publication_allocation WHERE owner_scope=$1 AND job_id=$2",
+            ),
+            &[
+                &owner_scope_bytes(&scope.owner),
+                &scope.job.as_bytes().as_slice(),
+            ],
+        )
+        .await
+        .map_err(database_error)?
+        .ok_or(PublicationError::BindingConflict)?;
     let asset = AssetId::from_bytes(&row.get::<_, Vec<u8>>("asset_id"))
         .map_err(|_| PublicationError::InvalidRecord)?;
     let allocation = TerminalAllocation::Existing {
@@ -142,10 +173,32 @@ async fn witness_in(
         .ok_or(PublicationError::InvalidRecord)?;
     let mut audience = Vec::new();
     record.audience.encode_into(&mut audience);
-    let variant=access.locked.sources.iter().find(|fact|fact.asset.asset==asset).map(|fact|json!({"write":fact.master.write.as_bytes(),"version":fact.master.version.as_ref().map(|value|value.as_str()),"sha256":fact.master.manifest.map(|value|value.sha256)}));
-    Ok(
-        json!({"asset":asset.as_bytes(),"attempt":record.attempt.as_bytes(),"state":record.state.label(),"audience":audience,"suppression_generation":record.suppression_generation,"retention":record.retention.label(),"winning_writes":record.winning_writes.iter().map(|write|*write.as_bytes()).collect::<Vec<_>>(),"variant":variant}),
-    )
+    let variant = access
+        .locked
+        .sources
+        .iter()
+        .find(|fact| fact.asset.asset == asset)
+        .map(|fact| {
+            json!({
+                "write": fact.master.write.as_bytes(),
+                "version": fact.master.version.as_ref().map(|value| value.as_str()),
+                "sha256": fact.master.manifest.map(|value| value.sha256),
+            })
+        });
+    Ok(json!({
+        "asset": asset.as_bytes(),
+        "attempt": record.attempt.as_bytes(),
+        "state": record.state.label(),
+        "audience": audience,
+        "suppression_generation": record.suppression_generation,
+        "retention": record.retention.label(),
+        "winning_writes": record
+            .winning_writes
+            .iter()
+            .map(|write| *write.as_bytes())
+            .collect::<Vec<_>>(),
+        "variant": variant,
+    }))
 }
 
 /// Rechecks real source authority in the closure transaction; no caller supplies a denial flag.
@@ -245,8 +298,25 @@ pub async fn no_delivery_if_sources_denied_in(
         .as_ref()
         .map(selection::candidate_binding)
         .transpose()?;
-    let legacy_binding = legacy_output.as_ref().map(|output| json!({"write":output.write.as_bytes(),"version":output.version.as_str(),"sha256":output.sha256,"recipe_digest":output.recipe_digest}));
-    let binding=json!({"domain":DOMAIN,"command":input.command,"source_digest":input.source_digest,"candidate":candidate,"legacy_output":legacy_binding,"denial":label(reason),"current":witness_in(tx,&access).await?}).to_string().into_bytes();
+    let legacy_binding = legacy_output.as_ref().map(|output| {
+        json!({
+            "write": output.write.as_bytes(),
+            "version": output.version.as_str(),
+            "sha256": output.sha256,
+            "recipe_digest": output.recipe_digest,
+        })
+    });
+    let binding = json!({
+        "domain": DOMAIN,
+        "command": input.command,
+        "source_digest": input.source_digest,
+        "candidate": candidate,
+        "legacy_output": legacy_binding,
+        "denial": label(reason),
+        "current": witness_in(tx, &access).await?,
+    })
+    .to_string()
+    .into_bytes();
     if binding.len() > MAXIMUM_RECIPE_BYTES {
         return Err(PublicationError::InvalidRecord);
     }
@@ -283,7 +353,41 @@ async fn legacy_output_in(
     };
     // A legacy supplier result has no Candidate receipt. Its exact immutable output checkpoint
     // must instead identify one actual written Master in this allocation; ambiguity is structural.
-    let rows=tx.query("SELECT v.write_id,p.object_version,p.sha256,p.recipe_digest FROM imagery.image_dispatch_attempt d JOIN imagery.image_execution_stage s USING(job_id,stage_id) JOIN imagery.image_stage_cursor c ON c.job_id=d.job_id AND c.stage_id=d.stage_id AND c.current_dispatch=d.dispatch_id JOIN imagery.image_dispatch_checkpoint p ON p.dispatch_id=d.dispatch_id AND p.usage_revision=d.usage_revision AND p.book_call_id=d.book_call_id JOIN imagery.image_dispatch_usage u ON u.owner_scope=s.owner_scope AND u.job_id=d.job_id AND u.stage_id=d.stage_id AND u.dispatch_id=d.dispatch_id AND u.revision=d.usage_revision JOIN media.asset_variant v ON v.asset_id=$5 AND v.attempt=$6 AND v.variant='master' AND v.state='written' AND v.object_domain='private_media' AND v.object_key=p.storage_key AND v.object_version=p.object_version AND v.byte_length=p.byte_len AND v.sha256=p.sha256 WHERE s.owner_scope=$1 AND d.job_id=$2 AND d.stage_id=$3 AND d.dispatch_id=$4 AND d.dispatch_state='succeeded' AND s.stage_kind IN ('generation','edit','correction','extraction') AND p.recipe_digest=$7 AND NOT EXISTS(SELECT 1 FROM imagery.image_candidate_checkpoint x WHERE x.dispatch_id=d.dispatch_id) AND NOT EXISTS(SELECT 1 FROM imagery.image_final_selection x WHERE x.job_id=d.job_id) AND NOT EXISTS(SELECT 1 FROM imagery.image_job_result x WHERE x.job_id=d.job_id)", &[&owner_scope_bytes(&job.owner),&job.job.as_bytes().as_slice(),&input.source_scope.stage.as_bytes().as_slice(),&input.source_scope.dispatch.as_bytes().as_slice(),&input.asset.as_bytes().as_slice(),&attempt.as_slice(),&digest.as_slice()]).await.map_err(database_error)?;
+    let rows = tx
+        .query(
+            concat!(
+                "SELECT v.write_id,p.object_version,p.sha256,p.recipe_digest FROM ",
+                "imagery.image_dispatch_attempt d JOIN imagery.image_execution_stage s ",
+                "USING(job_id,stage_id) JOIN imagery.image_stage_cursor c ON c.job_id=d.job_id ",
+                "AND c.stage_id=d.stage_id AND c.current_dispatch=d.dispatch_id JOIN ",
+                "imagery.image_dispatch_checkpoint p ON p.dispatch_id=d.dispatch_id AND ",
+                "p.usage_revision=d.usage_revision AND p.book_call_id=d.book_call_id JOIN ",
+                "imagery.image_dispatch_usage u ON u.owner_scope=s.owner_scope AND ",
+                "u.job_id=d.job_id AND u.stage_id=d.stage_id AND u.dispatch_id=d.dispatch_id AND ",
+                "u.revision=d.usage_revision JOIN media.asset_variant v ON v.asset_id=$5 AND ",
+                "v.attempt=$6 AND v.variant='master' AND v.state='written' AND ",
+                "v.object_domain='private_media' AND v.object_key=p.storage_key AND ",
+                "v.object_version=p.object_version AND v.byte_length=p.byte_len AND ",
+                "v.sha256=p.sha256 WHERE s.owner_scope=$1 AND d.job_id=$2 AND d.stage_id=$3 AND ",
+                "d.dispatch_id=$4 AND d.dispatch_state='succeeded' AND s.stage_kind IN ",
+                "('generation','edit','correction','extraction') AND p.recipe_digest=$7 AND NOT ",
+                "EXISTS(SELECT 1 FROM imagery.image_candidate_checkpoint x WHERE ",
+                "x.dispatch_id=d.dispatch_id) AND NOT EXISTS(SELECT 1 FROM ",
+                "imagery.image_final_selection x WHERE x.job_id=d.job_id) AND NOT EXISTS(SELECT ",
+                "1 FROM imagery.image_job_result x WHERE x.job_id=d.job_id)",
+            ),
+            &[
+                &owner_scope_bytes(&job.owner),
+                &job.job.as_bytes().as_slice(),
+                &input.source_scope.stage.as_bytes().as_slice(),
+                &input.source_scope.dispatch.as_bytes().as_slice(),
+                &input.asset.as_bytes().as_slice(),
+                &attempt.as_slice(),
+                &digest.as_slice(),
+            ],
+        )
+        .await
+        .map_err(database_error)?;
     if rows.len() != 1 {
         return Err(PublicationError::BindingConflict);
     }

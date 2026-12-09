@@ -1,17 +1,23 @@
 //! Prepared one-call spatial questions and pure result interpretation.
+use std::time::{Duration, Instant};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use df_providers::{HttpRequest, NativeHttp, NativeHttpCause, NativeHttpResponse, ProviderLimits};
+
 use super::{Question, geometry, heads, pictures, reference_label, staging};
 use crate::{
     backends::api::{check_credential, check_endpoint_url},
     config::AnalysisPreparationLimits,
     request::{AnalysisRoute, SourceRef},
     runtime::RuntimeError,
-    service::analysis_types::*,
+    service::analysis_types::{
+        AnalysisFacing, AnalysisFacingDirection, AnalysisIdentityMatch, ImageAnalysisOperation,
+        ImageAnalysisResult, StagingIdentitySpec,
+    },
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD};
-use df_providers::{HttpRequest, NativeHttp, NativeHttpCause, NativeHttpResponse, ProviderLimits};
-use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use std::time::{Duration, Instant};
 
 /// Authorized source bytes and resolved dependencies for one frozen spatial question.
 pub(crate) struct StandaloneChatInput<'a> {

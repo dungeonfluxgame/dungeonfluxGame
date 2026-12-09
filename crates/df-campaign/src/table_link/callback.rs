@@ -18,13 +18,14 @@ use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use df_types::OperationId;
+
 use super::descriptor::{CreditSignal, MembershipSnapshot, SafetyProfile};
 use super::status::StartPhase;
 use super::token::{ControlKey, LinkKey, TokenNonce};
 use super::{PlacementId, SecretBuffer, SecretText, WireId, WireIdentity};
 use crate::clock::{Clock, InstantClock, MonotonicClock};
 use crate::secrets::{hex, unhex};
-use df_types::OperationId;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -34,7 +35,7 @@ pub const CONTROL_SKEW_S: u64 = 30;
 pub const CONTROL_NONCE_CAPACITY: usize = 1_024;
 
 /// A call the host makes on the portal socket, the last path segment.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PortalCall {
     /// Lifecycle outbox: a Start was requested.
@@ -109,7 +110,7 @@ impl PortalCall {
 }
 
 /// Who is connected to the table.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Presence {
     /// Whether a display is connected.
@@ -119,7 +120,7 @@ pub struct Presence {
 }
 
 /// What the host has applied of the portal's last answers.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AppliedState {
     /// The link generation in force.
@@ -133,7 +134,7 @@ pub struct AppliedState {
 }
 
 /// The heartbeat request: every second until the fence arrives, then every 15 s.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HeartbeatReport {
     /// The placement generation.
@@ -153,7 +154,7 @@ pub struct HeartbeatReport {
 }
 
 /// The link state the portal wants the host to hold.
-#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LinkState {
     /// The link generation.
@@ -165,7 +166,7 @@ pub struct LinkState {
 }
 
 /// What a drain asks for (6.5); `abandon` has no host drain.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DrainIntent {
     /// A host's End.
@@ -179,7 +180,7 @@ pub enum DrainIntent {
 }
 
 /// A pending drain.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DrainOrder {
     /// The durable intent's id; the host's `ended` echoes it.
@@ -190,7 +191,7 @@ pub struct DrainOrder {
 
 /// The heartbeat answer: all the host learns from the portal. `Debug` prints revisions and counts
 /// only (the link key, the join token and the safety text are private).
-#[derive(Deserialize, Eq, PartialEq, Serialize)]
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HeartbeatAnswer {
     /// The report's nonce, echoed.
@@ -249,7 +250,7 @@ impl HeartbeatAnswer {
 /// a [`SecretBuffer`] without any intermediate copy of the credential. Deserialize it from a slice
 /// or string (`serde_json::from_slice`, `from_str`); a decoder that cannot borrow (`from_reader`,
 /// `from_value`) or a text with escapes is refused. Wiped on drop, no `Clone`, redacted `Debug`.
-#[derive(Eq, PartialEq)]
+#[derive(PartialEq, Eq)]
 pub struct SealedBody(SecretBuffer);
 
 impl SealedBody {
@@ -346,7 +347,7 @@ struct WireAnswer {
 /// [`SealedAnswer::from_slice`], which refuses any input containing a backslash before a decoder
 /// can unescape (and so copy) anything, decodes the hex straight from the borrowed input, and
 /// reports a typed cause that never contains any of the input.
-#[derive(Eq, PartialEq, Serialize)]
+#[derive(PartialEq, Eq, Serialize)]
 pub struct SealedAnswer {
     /// The JSON of a [`HeartbeatAnswer`]; the MAC covers these exact bytes.
     pub body: SealedBody,
@@ -392,7 +393,7 @@ impl fmt::Debug for SealedAnswer {
 }
 
 /// Why a control request or heartbeat answer is refused.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControlAuthCause {
     /// The header or answer is not in the documented shape.
     Malformed,
@@ -410,7 +411,7 @@ pub enum ControlAuthCause {
 }
 
 /// A refused control request or heartbeat answer.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ControlAuthError {
     /// The closed reason.
     pub cause: ControlAuthCause,
@@ -432,7 +433,7 @@ impl fmt::Display for ControlAuthError {
 impl std::error::Error for ControlAuthError {}
 
 /// The parts of a request the MAC covers.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ControlRequest<'a> {
     /// The HTTP method, as sent.
     pub method: &'a str,
@@ -443,7 +444,7 @@ pub struct ControlRequest<'a> {
 }
 
 /// An `Authorization` header value, `HMAC <ts>.<nonce>.<mac>`.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ControlAuthorization(String);
 
 impl ControlAuthorization {

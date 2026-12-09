@@ -1,8 +1,10 @@
-use super::*;
-use serde_json::json;
 use std::pin::pin;
 use std::sync::Mutex;
 use std::task::{Context, Waker};
+
+use serde_json::json;
+
+use super::*;
 
 /// Every test future here completes on its first poll, so one poll with a no-op waker suffices.
 fn block_on<F: Future>(future: F) -> F::Output {

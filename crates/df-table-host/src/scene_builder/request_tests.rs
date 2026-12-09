@@ -2,9 +2,10 @@
 //! and the inbound bodies are strict and typed.
 
 use axum::http::StatusCode;
-use df_table::lookahead::Expectation;
 use serde::Serialize;
 use serde_json::json;
+
+use df_table::lookahead::Expectation;
 
 use super::lookahead::request::{LookaheadRequest, LookaheadSettingName};
 use super::request::{

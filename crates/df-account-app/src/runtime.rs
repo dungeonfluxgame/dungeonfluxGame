@@ -1,5 +1,5 @@
-//! The browser runtime: owns the `Model`, the current `Node` tree, every listener, request and timer,
-//! and feeds messages through `Model::update`.
+//! The browser runtime: owns the `Model`, the current `Node` tree, every listener, request and
+//! timer, and feeds messages through `Model::update`.
 //!
 //! One dispatch loop: `dispatch_all` queues messages, runs `Model::update` for each, performs the
 //! returned effects, then renders once, synchronously (a background tab starves
@@ -301,8 +301,6 @@ impl App {
         self.state.borrow_mut().retired.push(timeout);
     }
 
-    // ---- events ------------------------------------------------------------------------------
-
     fn target_path(&self, event: &Event) -> Option<patch::Path> {
         let target = event.target()?.dyn_into::<web_sys::Node>().ok()?;
         self.dom.path_of(&target)
@@ -425,8 +423,8 @@ impl App {
         let key = location_key(&location);
         {
             let mut state = self.state.borrow_mut();
-            // A fragment that carries a token is a new link opened in this tab: handle it so the token
-            // is used and removed from the address bar.
+            // A fragment that carries a token is a new link opened in this tab: handle it so the
+            // token is used and removed from the address bar.
             if state.location_key == key && !location.fragment.contains("token=") {
                 return;
             }
@@ -435,8 +433,6 @@ impl App {
         let route = Route::parse(&location.path, &location.query, &location.fragment);
         self.dispatch(Msg::LocationChanged(route));
     }
-
-    // ---- dispatch ----------------------------------------------------------------------------
 
     fn dispatch(&self, message: Msg) {
         self.dispatch_all(vec![message]);
@@ -584,8 +580,6 @@ impl App {
         }
         true
     }
-
-    // ---- effects -----------------------------------------------------------------------------
 
     fn perform(&self, effect: Effect, focus: &mut Option<FocusTarget>) {
         match effect {
@@ -1277,8 +1271,8 @@ fn copy_text(window: &Window, text: &str) {
 }
 
 /// Hands a text file to the browser through a temporary object URL and anchor. The browser reports
-/// nothing back about the download itself: `true` means the link was prepared and clicked, not that a
-/// file was saved.
+/// nothing back about the download itself: `true` means the link was prepared and clicked, not
+/// that a file was saved.
 fn download_text(window: &Window, filename: &str, content: &str) -> bool {
     let parts = js_sys::Array::new();
     parts.push(&JsValue::from_str(content));

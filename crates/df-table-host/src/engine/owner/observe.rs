@@ -10,13 +10,15 @@
 //! the owner reads once at start (the three seat limits of the queue) is refused with a typed error
 //! and not accepted and ignored, because a value shown as set that does nothing would be a lie.
 
+use serde_json::{Map, Value};
+
 use df_table::config::{CostEffect, SettingId, SettingOwner, SettingUnit, Settings};
 use df_table::envelope::Sender;
 use df_table::event::TableEvent;
 use df_table::identity::{OperationId, SeatId};
 use df_table::owner_queue::OperationStatus;
-use serde_json::{Map, Value};
 
+use super::Owner;
 use crate::engine::audit::EngineAudit;
 use crate::engine::fence::{DeliveryFilter, Recipient};
 use crate::engine::labels::sender_label;
@@ -30,8 +32,6 @@ use crate::observe::{
     DEFAULT_HISTORY_RECORDS, HistoryFilter, MAXIMUM_RECORDS_PER_HISTORY_ANSWER, RecordClass,
     Retention,
 };
-
-use super::Owner;
 
 fn class_of(filter: ClassFilter) -> RecordClass {
     match filter {

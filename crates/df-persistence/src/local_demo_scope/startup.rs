@@ -1,8 +1,9 @@
 //! Trusted local startup. Stored bytes never admit a new inventory or owner.
+use tokio_postgres::{Client, Transaction};
+
 use df_model::checkpoint::Checkpoint;
 use df_session::submission::RepositoryError;
 use df_types::SessionId;
-use tokio_postgres::{Client, Transaction};
 
 use super::{
     CAMPAIGN, DISPLAY, DemoInitializationError, PLAYER, TENANT, initialize_with_adventure,
@@ -56,8 +57,17 @@ pub async fn admit_startup_with_adventure(
     if fence == [0; 16] {
         return Err(error("configured_identity", RepositoryError::Unauthorized));
     }
-    let row = client.query_one("SELECT current_database(), to_regnamespace('df_game') IS NOT NULL AS game, to_regnamespace('df_local_demo') IS NOT NULL AS local", &[])
-        .await.map_err(|_| error("startup_catalog", RepositoryError::Unavailable))?;
+    let row = client
+        .query_one(
+            concat!(
+                "SELECT current_database(), ",
+                "to_regnamespace('df_game') IS NOT NULL AS game, ",
+                "to_regnamespace('df_local_demo') IS NOT NULL AS local",
+            ),
+            &[],
+        )
+        .await
+        .map_err(|_| error("startup_catalog", RepositoryError::Unavailable))?;
     let database: String = row
         .try_get(0)
         .map_err(|_| error("startup_catalog", RepositoryError::Unavailable))?;
@@ -134,7 +144,11 @@ async fn previous_owner_lease_seconds(
 ) -> Result<i64, DemoInitializationError> {
     let row = client
         .query_opt(
-            "SELECT GREATEST(0, CEIL(EXTRACT(EPOCH FROM lease_until - clock_timestamp())))::bigint AS remaining FROM df_game.sessions WHERE tenant_id=$1::bytea AND session_id=$2::bytea",
+            concat!(
+                "SELECT GREATEST(0, CEIL(EXTRACT(EPOCH FROM lease_until - clock_timestamp())))",
+                "::bigint AS remaining FROM df_game.sessions ",
+                "WHERE tenant_id=$1::bytea AND session_id=$2::bytea",
+            ),
             &[&TENANT.as_slice(), &session.as_bytes().as_slice()],
         )
         .await
@@ -151,7 +165,16 @@ pub async fn stored_startup_configuration(
     cold: &Checkpoint,
     codec: NativeCodecLimits,
 ) -> Result<Option<df_types::RevisionLabel>, RepositoryError> {
-    let catalog = client.query_one("SELECT to_regnamespace('df_game') IS NOT NULL, to_regnamespace('df_local_demo') IS NOT NULL", &[]).await.map_err(|_| RepositoryError::Unavailable)?;
+    let catalog = client
+        .query_one(
+            concat!(
+                "SELECT to_regnamespace('df_game') IS NOT NULL, ",
+                "to_regnamespace('df_local_demo') IS NOT NULL",
+            ),
+            &[],
+        )
+        .await
+        .map_err(|_| RepositoryError::Unavailable)?;
     let game: bool = catalog
         .try_get(0)
         .map_err(|_| RepositoryError::InvalidCandidate)?;
@@ -250,7 +273,24 @@ async fn restore(
     }
     let seconds = i64::try_from(super::lease_seconds())
         .map_err(|_| error("owner_claim", RepositoryError::Capacity))?;
-    let count = tx.execute("UPDATE df_game.sessions SET owner_fence=$3::bytea, lease_until=clock_timestamp()+($5::bigint * interval '1 second') WHERE tenant_id=$1::bytea AND session_id=$2::bytea AND owner_fence=$4::bytea AND lease_until<=clock_timestamp()", &[&TENANT.as_slice(), &session.as_bytes().as_slice(), &fence.as_slice(), &old_fence, &seconds]).await.map_err(|_| error("owner_claim", RepositoryError::Unavailable))?;
+    let count = tx
+        .execute(
+            concat!(
+                "UPDATE df_game.sessions SET owner_fence=$3::bytea, ",
+                "lease_until=clock_timestamp()+($5::bigint * interval '1 second') ",
+                "WHERE tenant_id=$1::bytea AND session_id=$2::bytea ",
+                "AND owner_fence=$4::bytea AND lease_until<=clock_timestamp()",
+            ),
+            &[
+                &TENANT.as_slice(),
+                &session.as_bytes().as_slice(),
+                &fence.as_slice(),
+                &old_fence,
+                &seconds,
+            ],
+        )
+        .await
+        .map_err(|_| error("owner_claim", RepositoryError::Unavailable))?;
     if count != 1 {
         return Err(error("owner_claim", RepositoryError::RevisionConflict));
     }
@@ -308,10 +348,19 @@ fn admitted_credential(bytes: Vec<u8>) -> Result<[u8; 32], DemoInitializationErr
 /// outlives the server that wrote it. The owner claim in the same transaction renews them.
 /// FOR SHARE makes a concurrent revocation wait for this transaction, so a stale credential is
 /// never handed back after its grant was deactivated.
-const RETAINED_GRANT_SQL: &str = "SELECT CASE WHEN octet_length(credential)=32 THEN credential END AS credential FROM df_local_demo.grants WHERE tenant_id=$1::bytea AND session_id=$2::bytea AND campaign_id=$3::bytea AND principal_id=$4::bytea AND effective_role=$5::bytea AND active LIMIT 2 FOR SHARE";
+const RETAINED_GRANT_SQL: &str = concat!(
+    "SELECT CASE WHEN octet_length(credential)=32 THEN credential END AS credential ",
+    "FROM df_local_demo.grants WHERE tenant_id=$1::bytea AND session_id=$2::bytea ",
+    "AND campaign_id=$3::bytea AND principal_id=$4::bytea AND effective_role=$5::bytea ",
+    "AND active LIMIT 2 FOR SHARE",
+);
 /// Extends every active grant of the claimed session under the new owner fence. It updates the
 /// existing rows in place, so the same credentials and members are kept and none is minted.
-const REISSUE_SESSION_GRANTS_SQL: &str = "UPDATE df_local_demo.grants SET expires_at=clock_timestamp()+($3::bigint * interval '1 second') WHERE tenant_id=$1::bytea AND session_id=$2::bytea AND active";
+const REISSUE_SESSION_GRANTS_SQL: &str = concat!(
+    "UPDATE df_local_demo.grants ",
+    "SET expires_at=clock_timestamp()+($3::bigint * interval '1 second') ",
+    "WHERE tenant_id=$1::bytea AND session_id=$2::bytea AND active",
+);
 
 async fn credential(
     tx: &Transaction<'_>,
@@ -353,7 +402,23 @@ pub async fn release_owner(
     if fence == [0; 16] {
         return Err(RepositoryError::Unauthorized);
     }
-    let count = tokio::time::timeout(std::time::Duration::from_secs(2), client.execute("UPDATE df_game.sessions SET lease_until=LEAST(lease_until,clock_timestamp()) WHERE tenant_id=$1::bytea AND session_id=$2::bytea AND owner_fence=$3::bytea", &[&TENANT.as_slice(), &session.as_bytes().as_slice(), &fence.as_slice()])).await.map_err(|_| RepositoryError::Unavailable)?.map_err(|_| RepositoryError::Unavailable)?;
+    let count = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        client.execute(
+            concat!(
+                "UPDATE df_game.sessions SET lease_until=LEAST(lease_until,clock_timestamp()) ",
+                "WHERE tenant_id=$1::bytea AND session_id=$2::bytea AND owner_fence=$3::bytea",
+            ),
+            &[
+                &TENANT.as_slice(),
+                &session.as_bytes().as_slice(),
+                &fence.as_slice(),
+            ],
+        ),
+    )
+    .await
+    .map_err(|_| RepositoryError::Unavailable)?
+    .map_err(|_| RepositoryError::Unavailable)?;
     if count != 1 {
         return Err(RepositoryError::RevisionConflict);
     }

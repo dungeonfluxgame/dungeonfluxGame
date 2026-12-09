@@ -4,8 +4,9 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use df_table::testkit::ManualClock;
 use futures_util::future::BoxFuture;
+
+use df_table::testkit::ManualClock;
 
 use super::backend::{BackendError, ImageBackend};
 use super::model::{BackendRequest, GeneratedImage};

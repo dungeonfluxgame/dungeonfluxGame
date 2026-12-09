@@ -2,8 +2,9 @@
 //! on a fresh world, the same result twice, and a refusal for every way a recording can be
 //! tampered with. The format and the recorder are in `replay_session_tests`.
 
-use crate::envelope::{EngineControl, EngineInput, InputOrigin, PendingId, PlayerInput};
-use crate::envelope::{TimerName, UtteranceId};
+use crate::envelope::{
+    EngineControl, EngineInput, InputOrigin, PendingId, PlayerInput, TimerName, UtteranceId,
+};
 use crate::golden::{
     CountingDice, Ending, Expect, GoldenInput, GoldenStep, StateChange, World, WorldError,
 };

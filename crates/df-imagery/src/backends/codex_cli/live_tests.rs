@@ -2,12 +2,13 @@
 //! Runs only with `DF_LIVE_CODEX=1`, because it spends Codex quota. `DF_CODEX_EXE` may name the
 //! binary; the default is the Desktop install.
 
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
 use super::*;
 use crate::backends::codex_cli::process::TokioProcessRunner;
 use crate::output::{Dimensions, OutputFormat};
 use crate::request::TextPrompt;
-use std::path::PathBuf;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[tokio::test]
 async fn live_codex_generates_one_png() {

@@ -11,7 +11,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::checks::labelled;
-use crate::fixture::RollView;
+use crate::fixture::{RollTarget, RollView};
 use crate::limits::{
     MAXIMUM_ROLL_DICE, MAXIMUM_ROLL_MODIFIERS, MAXIMUM_ROLL_TUMBLE_MS, MINIMUM_ROLL_HOLD_MS,
     MINIMUM_ROLL_TUMBLE_MS, ROLL_CALL_MS, ROLL_EXIT_MS, ROLL_SETTLE_MS, ROLL_VERDICT_DELAY_MS,
@@ -45,6 +45,58 @@ pub struct ShownRoll {
     /// sets it; leave it out of a scene file.
     #[serde(default)]
     pub elapsed_ms: u64,
+}
+
+/// A roll the table waits for a player to make, shown on the shared screen as its call with who
+/// is waited for and the time left (`SceneChange::RollWait`, `view::roll`). The host puts it up
+/// when it asks a seated hero's player to roll and takes it down when the roll is made, given up
+/// or passes; the page counts nothing down on its own clock but the time the host gives.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RollWaiting {
+    /// The id of the call, the roll the seat's phone shows.
+    pub roll_id: String,
+    /// The name of the hero whose player is to roll ("Waiting for Wren to roll").
+    pub hero: String,
+    /// The test called, as the phone names it ("Investigation (Intelligence)").
+    pub title: String,
+    #[serde(default)]
+    pub target: Option<RollTarget>,
+    /// How long after the call the moment passes, in milliseconds.
+    pub passes_ms: u64,
+    /// The host's clock, in milliseconds since it started, when the wait began. The host sets
+    /// it; leave it out of a scene file.
+    #[serde(default)]
+    pub began_ms: u64,
+    /// How long ago the wait began, as the host's clock read when it built the answer. The host
+    /// sets it; leave it out of a scene file.
+    #[serde(default)]
+    pub elapsed_ms: u64,
+}
+
+impl RollWaiting {
+    /// Checks the wait the way a live change is checked: a plain id, and a hero and a test named.
+    pub fn check(&self) -> Result<(), SceneError> {
+        if !is_plain_file_name(&self.roll_id) {
+            return Err(SceneError::InvalidRollId(self.roll_id.clone()));
+        }
+        labelled("the hero waited for", &self.hero)?;
+        labelled("a roll's title", &self.title)?;
+        if let Some(target) = &self.target {
+            labelled("a roll target's label", &target.label)?;
+        }
+        Ok(())
+    }
+
+    /// The words under the call: who the table waits for.
+    pub fn waiting_words(&self) -> String {
+        format!("Waiting for {} to roll", self.hero)
+    }
+
+    /// The time left before the moment passes, in milliseconds, `age_ms` after the wait began.
+    pub fn left_ms(&self, age_ms: u64) -> u64 {
+        self.passes_ms.saturating_sub(age_ms)
+    }
 }
 
 impl RollView {

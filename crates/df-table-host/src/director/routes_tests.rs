@@ -25,7 +25,9 @@ fn inline_fixture(ids: &[&str]) -> String {
         .iter()
         .map(|id| {
             format!(
-                r##"{{ "id": "{id}", "kind": "character", "label": "{id}", "x": 50, "y": 40, "color": "#d9a441", "shape": "circle", "width_units": 5, "height_units": 5 }}"##
+                r##"{{ "id": "{id}", "kind": "character", "label": "{id}", \
+                     "x": 50, "y": 40, "color": "#d9a441", "shape": "circle", \
+                     "width_units": 5, "height_units": 5 }}"##
             )
         })
         .collect();

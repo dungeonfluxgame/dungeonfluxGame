@@ -1,6 +1,8 @@
-use super::*;
-use df_observe::TelemetryError;
 use std::sync::Mutex;
+
+use df_observe::TelemetryError;
+
+use super::*;
 
 #[derive(Default)]
 struct Collected(Mutex<Vec<DiagnosticRecord>>);
@@ -132,9 +134,10 @@ fn local_transform_has_lineage_but_no_supplier_cost_call() {
 
 #[test]
 fn stage_projection_cannot_forward_snapshot_account_or_supplier_payloads() {
+    use df_types::AccountId;
+
     use crate::execution::StageState;
     use crate::{JobState, SharingIdentity, VersionedSnapshot};
-    use df_types::AccountId;
 
     let private = b"private-prompt reference-bytes player-words token=secret stderr-prose";
     let job = ImageJob {

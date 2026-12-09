@@ -53,7 +53,7 @@ pub const CAMPAIGN: [u8; 16] = [0x32; 16];
 pub const PLAYER: [u8; 16] = [0x33; 16];
 pub const DISPLAY: [u8; 16] = [0x34; 16];
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocalDemoRole {
     Player,
     Display,
@@ -81,7 +81,10 @@ pub fn lease_seconds() -> u64 {
     LEASE_SECONDS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-const VERIFY: &str = "SELECT p.*, g.active AND g.expires_at > clock_timestamp() AS permission_current FROM df_local_demo.scope_proofs p JOIN df_local_demo.grants g ON g.credential = p.credential WHERE p.binding = $1::bytea AND p.session_id = $2::bytea";
+const VERIFY: &str = "SELECT p.*, g.active AND g.expires_at > clock_timestamp() \
+    AS permission_current FROM df_local_demo.scope_proofs p \
+    JOIN df_local_demo.grants g ON g.credential = p.credential \
+    WHERE p.binding = $1::bytea AND p.session_id = $2::bytea";
 
 pub fn verifier() -> NativeVerifierSource {
     NativeVerifierSource {
@@ -117,21 +120,56 @@ impl MembershipAuthority for LocalDemoAuthority {
         request: MembershipRequest<'_, Self>,
     ) -> Result<Option<MembershipRecord<Self>>, RepositoryError> {
         self.runtime.block_on(async {
-            let row = tokio::time::timeout(Duration::from_secs(2), self.client()?.query_opt(
-                "SELECT principal_id, tenant_id, campaign_id, effective_role, access_revision, active, extract(epoch from expires_at)::bigint AS expires_unix FROM df_local_demo.grants WHERE tenant_id = $1::bytea AND principal_id = $2::bytea AND campaign_id = $3::bytea AND effective_role = $4::bytea AND active LIMIT 1",
-                &[&request.tenant.as_slice(), &request.principal.as_slice(), &request.campaign.as_slice(), &request.role.as_slice()]))
-                .await.map_err(|_| RepositoryError::Unavailable)?
-                .map_err(|_| RepositoryError::Unavailable)?;
-            let Some(row) = row else { return Ok(None); };
-            let identity = |name| -> Result<[u8;16], RepositoryError> {
-                row.try_get::<_,Vec<u8>>(name).map_err(|_| RepositoryError::Unauthorized)?
-                    .try_into().map_err(|_| RepositoryError::Unauthorized)
+            let row = tokio::time::timeout(
+                Duration::from_secs(2),
+                self.client()?.query_opt(
+                    "SELECT principal_id, tenant_id, campaign_id, effective_role, \
+                     access_revision, active, extract(epoch from expires_at)::bigint \
+                     AS expires_unix FROM df_local_demo.grants \
+                     WHERE tenant_id = $1::bytea AND principal_id = $2::bytea \
+                     AND campaign_id = $3::bytea AND effective_role = $4::bytea \
+                     AND active LIMIT 1",
+                    &[
+                        &request.tenant.as_slice(),
+                        &request.principal.as_slice(),
+                        &request.campaign.as_slice(),
+                        &request.role.as_slice(),
+                    ],
+                ),
+            )
+            .await
+            .map_err(|_| RepositoryError::Unavailable)?
+            .map_err(|_| RepositoryError::Unavailable)?;
+            let Some(row) = row else {
+                return Ok(None);
             };
-            Ok(Some(MembershipRecord { principal: identity("principal_id")?, tenant: identity("tenant_id")?,
-                campaign: identity("campaign_id")?, role: row.try_get("effective_role").map_err(|_| RepositoryError::Unauthorized)?,
-                revision: row.try_get("access_revision").map_err(|_| RepositoryError::Unauthorized)?,
-                active: row.try_get("active").map_err(|_| RepositoryError::Unauthorized)?,
-                expires_at: Some(u64::try_from(row.try_get::<_,i64>("expires_unix").map_err(|_| RepositoryError::Unauthorized)?).map_err(|_| RepositoryError::Unauthorized)?) }))
+            let identity = |name| -> Result<[u8; 16], RepositoryError> {
+                row.try_get::<_, Vec<u8>>(name)
+                    .map_err(|_| RepositoryError::Unauthorized)?
+                    .try_into()
+                    .map_err(|_| RepositoryError::Unauthorized)
+            };
+            Ok(Some(MembershipRecord {
+                principal: identity("principal_id")?,
+                tenant: identity("tenant_id")?,
+                campaign: identity("campaign_id")?,
+                role: row
+                    .try_get("effective_role")
+                    .map_err(|_| RepositoryError::Unauthorized)?,
+                revision: row
+                    .try_get("access_revision")
+                    .map_err(|_| RepositoryError::Unauthorized)?,
+                active: row
+                    .try_get("active")
+                    .map_err(|_| RepositoryError::Unauthorized)?,
+                expires_at: Some(
+                    u64::try_from(
+                        row.try_get::<_, i64>("expires_unix")
+                            .map_err(|_| RepositoryError::Unauthorized)?,
+                    )
+                    .map_err(|_| RepositoryError::Unauthorized)?,
+                ),
+            }))
         })
     }
 }
@@ -158,10 +196,14 @@ mod input_bounds;
 /// Only the already-validated creation command needs room for versioned cosmetic chunks.
 /// Authentication, source admission and every other command's 8 KiB bound are unchanged.
 pub fn input_retained_bytes_max(input: &GameInput) -> usize {
-    input_bounds::maximum(
-        matches!(input, GameInput::Game(command) if matches!(&command.command,
-        df_model::checkpoint::GameCommand::ProposeAction { action, .. } if action.entry.as_str() == "create-character")),
-    )
+    input_bounds::maximum(matches!(
+        input,
+        GameInput::Game(command) if matches!(
+            &command.command,
+            df_model::checkpoint::GameCommand::ProposeAction { action, .. }
+                if action.entry.as_str() == "create-character"
+        )
+    ))
 }
 impl LocalDemoScopeIssuer {
     /// Extends this owner's session lease and every active access grant of the session by the
@@ -186,8 +228,15 @@ impl LocalDemoScopeIssuer {
                 .map_err(|_| RepositoryError::Unavailable)?;
             let renewed = transaction
                 .execute(
-                    "UPDATE df_game.sessions SET lease_until=clock_timestamp()+($3::bigint * interval '1 second') WHERE tenant_id=$1::bytea AND session_id=$2::bytea AND owner_fence=$4::bytea",
-                    &[&TENANT.as_slice(), &session.as_bytes().as_slice(), &seconds, &fence.as_slice()],
+                    "UPDATE df_game.sessions \
+                     SET lease_until=clock_timestamp()+($3::bigint * interval '1 second') \
+                     WHERE tenant_id=$1::bytea AND session_id=$2::bytea AND owner_fence=$4::bytea",
+                    &[
+                        &TENANT.as_slice(),
+                        &session.as_bytes().as_slice(),
+                        &seconds,
+                        &fence.as_slice(),
+                    ],
                 )
                 .await
                 .map_err(|_| RepositoryError::Unavailable)?;
@@ -196,7 +245,9 @@ impl LocalDemoScopeIssuer {
             }
             transaction
                 .execute(
-                    "UPDATE df_local_demo.grants SET expires_at=clock_timestamp()+($3::bigint * interval '1 second') WHERE tenant_id=$1::bytea AND session_id=$2::bytea AND active",
+                    "UPDATE df_local_demo.grants \
+                     SET expires_at=clock_timestamp()+($3::bigint * interval '1 second') \
+                     WHERE tenant_id=$1::bytea AND session_id=$2::bytea AND active",
                     &[&TENANT.as_slice(), &session.as_bytes().as_slice(), &seconds],
                 )
                 .await
@@ -240,52 +291,173 @@ impl LocalDemoScopeIssuer {
         let runtime = self.authority.runtime.clone();
         runtime.block_on(async {
             let result = tokio::time::timeout(Duration::from_secs(2), async {
-                let statement = self.authority.client()?.prepare(VERIFY).await.map_err(|_| RepositoryError::Unavailable)?;
-                let verifier = DatabaseBindingVerifier { statement:Some(statement), maximum_binding_bytes:32,
-                    maximum_authority_value_bytes:128, maximum_namespace_bytes:128 };
-                let transaction = self.authority.client_mut()?.transaction().await.map_err(|_| RepositoryError::Unavailable)?;
-                verifier.verify(&transaction,scope).await?;
-                let locked = crate::decision_rows::lock_session(&transaction,scope).await?;
+                let statement = self
+                    .authority
+                    .client()?
+                    .prepare(VERIFY)
+                    .await
+                    .map_err(|_| RepositoryError::Unavailable)?;
+                let verifier = DatabaseBindingVerifier {
+                    statement: Some(statement),
+                    maximum_binding_bytes: 32,
+                    maximum_authority_value_bytes: 128,
+                    maximum_namespace_bytes: 128,
+                };
+                let transaction = self
+                    .authority
+                    .client_mut()?
+                    .transaction()
+                    .await
+                    .map_err(|_| RepositoryError::Unavailable)?;
+                verifier.verify(&transaction, scope).await?;
+                let locked = crate::decision_rows::lock_session(&transaction, scope).await?;
                 // A grant can expire or be revoked while this transaction waits for the row.
-                verifier.verify(&transaction,scope).await?;
-                let accepted = crate::decision_rows::lookup_locked(&transaction,scope,codec_limits,RECEIPT_RETAINED_BYTES_MAX).await?;
+                verifier.verify(&transaction, scope).await?;
+                let accepted = crate::decision_rows::lookup_locked(
+                    &transaction,
+                    scope,
+                    codec_limits,
+                    RECEIPT_RETAINED_BYTES_MAX,
+                )
+                .await?;
                 let epoch = scope.epoch.get().to_string();
                 let parameters: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[
-                    &scope.tenant.as_slice(), &scope.session.as_bytes().as_slice(),
-                    &scope.principal.as_slice(), &scope.namespace.as_slice(), &epoch,
-                    &scope.operation.as_bytes().as_slice()];
-                let rejected = transaction.query_opt(&format!("SELECT fingerprint_version, typed_receipt_version, canonical_fingerprint, typed_receipt IS NULL AS tombstone, octet_length(typed_receipt)::bigint AS receipt_bytes, CASE WHEN octet_length(typed_receipt) <= {RECEIPT_RETAINED_BYTES_MAX} THEN typed_receipt END AS typed_receipt FROM df_local_demo.rejected_operations WHERE tenant_id=$1 AND session_id=$2 AND principal_id=$3 AND command_namespace=$4 AND recovery_epoch=$5::text::numeric AND operation_id=$6"),parameters).await.map_err(|_|RepositoryError::Unavailable)?;
+                    &scope.tenant.as_slice(),
+                    &scope.session.as_bytes().as_slice(),
+                    &scope.principal.as_slice(),
+                    &scope.namespace.as_slice(),
+                    &epoch,
+                    &scope.operation.as_bytes().as_slice(),
+                ];
+                let rejected = transaction
+                    .query_opt(
+                        &format!(
+                            "SELECT fingerprint_version, typed_receipt_version, \
+                             canonical_fingerprint, typed_receipt IS NULL AS tombstone, \
+                             octet_length(typed_receipt)::bigint AS receipt_bytes, \
+                             CASE WHEN octet_length(typed_receipt) <= {RECEIPT_RETAINED_BYTES_MAX} \
+                             THEN typed_receipt END AS typed_receipt \
+                             FROM df_local_demo.rejected_operations \
+                             WHERE tenant_id=$1 AND session_id=$2 AND principal_id=$3 \
+                             AND command_namespace=$4 AND recovery_epoch=$5::text::numeric \
+                             AND operation_id=$6"
+                        ),
+                        parameters,
+                    )
+                    .await
+                    .map_err(|_| RepositoryError::Unavailable)?;
                 use df_session::submission::OperationLookup;
-                let has_accepted = matches!(accepted,OperationLookup::Committed(_) | OperationLookup::Conflict);
-                if has_accepted && rejected.is_some() { return Err(RepositoryError::InvalidReceipt); }
-                let outcome = if has_accepted { LocalRejectedLookup::Accepted }
-                else if matches!(accepted,OperationLookup::ExpiredOrIndeterminate | OperationLookup::InProgress) { LocalRejectedLookup::Expired }
-                else if let Some(row)=rejected {
-                    let version:i32=row.try_get("fingerprint_version").map_err(|_|RepositoryError::InvalidReceipt)?;
-                    if row.try_get::<_,i32>("typed_receipt_version").map_err(|_|RepositoryError::InvalidReceipt)? != 1 { return Err(RepositoryError::InvalidReceipt); }
-                    let fingerprint:Vec<u8>=row.try_get("canonical_fingerprint").map_err(|_|RepositoryError::InvalidReceipt)?;
-                    if version!=1 || fingerprint.as_slice()!=scope.fingerprint { LocalRejectedLookup::Conflict }
-                    else if row.try_get::<_,bool>("tombstone").map_err(|_|RepositoryError::InvalidReceipt)? { LocalRejectedLookup::Expired }
-                    else {
-                        let length:i64=row.try_get("receipt_bytes").map_err(|_|RepositoryError::InvalidReceipt)?;
-                        if !(1..=RECEIPT_RETAINED_BYTES_MAX as i64).contains(&length) { return Err(RepositoryError::InvalidReceipt); }
-                        LocalRejectedLookup::Committed(row.try_get("typed_receipt").map_err(|_|RepositoryError::InvalidReceipt)?)
+                let has_accepted = matches!(
+                    accepted,
+                    OperationLookup::Committed(_) | OperationLookup::Conflict
+                );
+                if has_accepted && rejected.is_some() {
+                    return Err(RepositoryError::InvalidReceipt);
+                }
+                let outcome = if has_accepted {
+                    LocalRejectedLookup::Accepted
+                } else if matches!(
+                    accepted,
+                    OperationLookup::ExpiredOrIndeterminate | OperationLookup::InProgress
+                ) {
+                    LocalRejectedLookup::Expired
+                } else if let Some(row) = rejected {
+                    let version: i32 = row
+                        .try_get("fingerprint_version")
+                        .map_err(|_| RepositoryError::InvalidReceipt)?;
+                    if row
+                        .try_get::<_, i32>("typed_receipt_version")
+                        .map_err(|_| RepositoryError::InvalidReceipt)?
+                        != 1
+                    {
+                        return Err(RepositoryError::InvalidReceipt);
                     }
-                } else if let Some(bytes)=new_receipt {
-                    locked.validate_new_decision(scope,current)?;
-                    verifier.verify(&transaction,scope).await?;
-                    let current_epoch=current.revision.epoch().get().to_string();
-                    let current_sequence=current.revision.sequence().to_string();
+                    let fingerprint: Vec<u8> = row
+                        .try_get("canonical_fingerprint")
+                        .map_err(|_| RepositoryError::InvalidReceipt)?;
+                    if version != 1 || fingerprint.as_slice() != scope.fingerprint {
+                        LocalRejectedLookup::Conflict
+                    } else if row
+                        .try_get::<_, bool>("tombstone")
+                        .map_err(|_| RepositoryError::InvalidReceipt)?
+                    {
+                        LocalRejectedLookup::Expired
+                    } else {
+                        let length: i64 = row
+                            .try_get("receipt_bytes")
+                            .map_err(|_| RepositoryError::InvalidReceipt)?;
+                        if !(1..=RECEIPT_RETAINED_BYTES_MAX as i64).contains(&length) {
+                            return Err(RepositoryError::InvalidReceipt);
+                        }
+                        LocalRejectedLookup::Committed(
+                            row.try_get("typed_receipt")
+                                .map_err(|_| RepositoryError::InvalidReceipt)?,
+                        )
+                    }
+                } else if let Some(bytes) = new_receipt {
+                    locked.validate_new_decision(scope, current)?;
+                    verifier.verify(&transaction, scope).await?;
+                    let current_epoch = current.revision.epoch().get().to_string();
+                    let current_sequence = current.revision.sequence().to_string();
                     // Recheck the live lease at the write boundary, without advancing game state.
-                    let fence = transaction.query_opt("UPDATE df_game.sessions SET lease_until=lease_until WHERE tenant_id=$1::bytea AND session_id=$2::bytea AND run_id=$3::bytea AND owner_fence=$4::bytea AND recovery_epoch=$5::text::numeric AND in_epoch_sequence=$6::text::numeric AND lease_until>clock_timestamp() RETURNING session_id", &[&scope.tenant.as_slice(),&scope.session.as_bytes().as_slice(),&current.run.as_bytes().as_slice(),&scope.owner_fence.as_slice(),&current_epoch,&current_sequence]).await.map_err(|_|RepositoryError::Unavailable)?;
-                    if fence.is_none() { return Err(RepositoryError::RevisionConflict); }
-                    transaction.execute("INSERT INTO df_local_demo.rejected_operations (tenant_id,session_id,principal_id,command_namespace,recovery_epoch,operation_id,fingerprint_version,canonical_fingerprint,checkpoint_epoch,checkpoint_sequence,typed_receipt_version,typed_receipt) VALUES ($1,$2,$3,$4,$5::text::numeric,$6,1,$7,$8::text::numeric,$9::text::numeric,1,$10)", &[&scope.tenant.as_slice(),&scope.session.as_bytes().as_slice(),&scope.principal.as_slice(),&scope.namespace.as_slice(),&epoch,&scope.operation.as_bytes().as_slice(),&scope.fingerprint.as_slice(),&current_epoch,&current_sequence,&bytes]).await.map_err(|_|RepositoryError::Unavailable)?;
+                    let fence = transaction
+                        .query_opt(
+                            "UPDATE df_game.sessions SET lease_until=lease_until \
+                             WHERE tenant_id=$1::bytea AND session_id=$2::bytea \
+                             AND run_id=$3::bytea AND owner_fence=$4::bytea \
+                             AND recovery_epoch=$5::text::numeric \
+                             AND in_epoch_sequence=$6::text::numeric \
+                             AND lease_until>clock_timestamp() RETURNING session_id",
+                            &[
+                                &scope.tenant.as_slice(),
+                                &scope.session.as_bytes().as_slice(),
+                                &current.run.as_bytes().as_slice(),
+                                &scope.owner_fence.as_slice(),
+                                &current_epoch,
+                                &current_sequence,
+                            ],
+                        )
+                        .await
+                        .map_err(|_| RepositoryError::Unavailable)?;
+                    if fence.is_none() {
+                        return Err(RepositoryError::RevisionConflict);
+                    }
+                    transaction
+                        .execute(
+                            "INSERT INTO df_local_demo.rejected_operations \
+                             (tenant_id,session_id,principal_id,command_namespace,recovery_epoch,\
+                             operation_id,fingerprint_version,canonical_fingerprint,\
+                             checkpoint_epoch,\
+                             checkpoint_sequence,typed_receipt_version,typed_receipt) \
+                             VALUES ($1,$2,$3,$4,$5::text::numeric,$6,1,$7,$8::text::numeric,\
+                             $9::text::numeric,1,$10)",
+                            &[
+                                &scope.tenant.as_slice(),
+                                &scope.session.as_bytes().as_slice(),
+                                &scope.principal.as_slice(),
+                                &scope.namespace.as_slice(),
+                                &epoch,
+                                &scope.operation.as_bytes().as_slice(),
+                                &scope.fingerprint.as_slice(),
+                                &current_epoch,
+                                &current_sequence,
+                                &bytes,
+                            ],
+                        )
+                        .await
+                        .map_err(|_| RepositoryError::Unavailable)?;
                     LocalRejectedLookup::Committed(bytes.to_vec())
-                } else { LocalRejectedLookup::NotRecorded };
-                transaction.commit().await.map_err(|_|RepositoryError::UnresolvedCommit)?;
+                } else {
+                    LocalRejectedLookup::NotRecorded
+                };
+                transaction
+                    .commit()
+                    .await
+                    .map_err(|_| RepositoryError::UnresolvedCommit)?;
                 Ok(outcome)
-            }).await;
-            result.map_err(|_|RepositoryError::UnresolvedCommit)?
+            })
+            .await;
+            result.map_err(|_| RepositoryError::UnresolvedCommit)?
         })
     }
     /// Construction is native configuration and must run on the dedicated actor thread.
@@ -322,16 +494,38 @@ impl LocalDemoScopeIssuer {
         credential: &[u8; 32],
     ) -> Result<(LocalDemoRole, [u8; 16]), RepositoryError> {
         self.authority.runtime.block_on(async {
-            let row = tokio::time::timeout(Duration::from_secs(2), self.authority.client()?.query_opt(
-                "SELECT principal_id, effective_role FROM df_local_demo.grants WHERE credential = $1::bytea AND session_id = $2::bytea AND tenant_id = $3::bytea AND campaign_id = $4::bytea AND active AND expires_at > clock_timestamp()",
-                &[&credential.as_slice(), &self.session.as_bytes().as_slice(), &TENANT.as_slice(), &CAMPAIGN.as_slice()]))
-                .await.map_err(|_| RepositoryError::Unavailable)?.map_err(|_| RepositoryError::Unavailable)?
-                .ok_or(RepositoryError::Unauthorized)?;
-            let principal: Vec<u8> = row.try_get("principal_id").map_err(|_| RepositoryError::Unauthorized)?;
-            let role: Vec<u8> = row.try_get("effective_role").map_err(|_| RepositoryError::Unauthorized)?;
-            let principal: [u8; 16] = principal.try_into().map_err(|_| RepositoryError::Unauthorized)?;
+            let row = tokio::time::timeout(
+                Duration::from_secs(2),
+                self.authority.client()?.query_opt(
+                    "SELECT principal_id, effective_role FROM df_local_demo.grants \
+                     WHERE credential = $1::bytea AND session_id = $2::bytea \
+                     AND tenant_id = $3::bytea AND campaign_id = $4::bytea \
+                     AND active AND expires_at > clock_timestamp()",
+                    &[
+                        &credential.as_slice(),
+                        &self.session.as_bytes().as_slice(),
+                        &TENANT.as_slice(),
+                        &CAMPAIGN.as_slice(),
+                    ],
+                ),
+            )
+            .await
+            .map_err(|_| RepositoryError::Unavailable)?
+            .map_err(|_| RepositoryError::Unavailable)?
+            .ok_or(RepositoryError::Unauthorized)?;
+            let principal: Vec<u8> = row
+                .try_get("principal_id")
+                .map_err(|_| RepositoryError::Unauthorized)?;
+            let role: Vec<u8> = row
+                .try_get("effective_role")
+                .map_err(|_| RepositoryError::Unauthorized)?;
+            let principal: [u8; 16] = principal
+                .try_into()
+                .map_err(|_| RepositoryError::Unauthorized)?;
             match (principal.as_slice(), role.as_slice()) {
-                (p, b"player") if p.len() == 16 && p != DISPLAY => Ok((LocalDemoRole::Player, principal)),
+                (p, b"player") if p.len() == 16 && p != DISPLAY => {
+                    Ok((LocalDemoRole::Player, principal))
+                }
                 (p, b"display") if p == DISPLAY => Ok((LocalDemoRole::Display, principal)),
                 _ => Err(RepositoryError::Unauthorized),
             }
@@ -341,13 +535,29 @@ impl LocalDemoScopeIssuer {
     /// Resolve the principal from an actual live native grant, never an RPC role or member.
     pub fn principal(&self, credential: &[u8; 32]) -> Result<[u8; 16], RepositoryError> {
         self.authority.runtime.block_on(async {
-            let row = tokio::time::timeout(Duration::from_secs(2), self.authority.client()?.query_opt(
-                "SELECT principal_id FROM df_local_demo.grants WHERE credential=$1::bytea AND session_id=$2::bytea AND tenant_id=$3::bytea AND campaign_id=$4::bytea AND active AND expires_at>clock_timestamp()",
-                &[&credential.as_slice(),&self.session.as_bytes().as_slice(),&TENANT.as_slice(),&CAMPAIGN.as_slice()]
-            )).await.map_err(|_|RepositoryError::Unavailable)?.map_err(|_|RepositoryError::Unavailable)?
-                .ok_or(RepositoryError::Unauthorized)?;
-            row.try_get::<_,Vec<u8>>("principal_id").map_err(|_|RepositoryError::Unauthorized)?
-                .try_into().map_err(|_|RepositoryError::Unauthorized)
+            let row = tokio::time::timeout(
+                Duration::from_secs(2),
+                self.authority.client()?.query_opt(
+                    "SELECT principal_id FROM df_local_demo.grants \
+                     WHERE credential=$1::bytea AND session_id=$2::bytea \
+                     AND tenant_id=$3::bytea AND campaign_id=$4::bytea \
+                     AND active AND expires_at>clock_timestamp()",
+                    &[
+                        &credential.as_slice(),
+                        &self.session.as_bytes().as_slice(),
+                        &TENANT.as_slice(),
+                        &CAMPAIGN.as_slice(),
+                    ],
+                ),
+            )
+            .await
+            .map_err(|_| RepositoryError::Unavailable)?
+            .map_err(|_| RepositoryError::Unavailable)?
+            .ok_or(RepositoryError::Unauthorized)?;
+            row.try_get::<_, Vec<u8>>("principal_id")
+                .map_err(|_| RepositoryError::Unauthorized)?
+                .try_into()
+                .map_err(|_| RepositoryError::Unauthorized)
         })
     }
 
@@ -385,61 +595,147 @@ impl LocalDemoScopeIssuer {
             encode_checkpoint(current, codec).map_err(|_| RepositoryError::InvalidCandidate)?;
         let runtime = self.authority.runtime.clone();
         runtime.block_on(async {
-            tokio::time::timeout(Duration::from_secs(2),async {
-                let statement=self.authority.client()?.prepare(VERIFY).await.map_err(|_|RepositoryError::Unavailable)?;
-                let verifier=DatabaseBindingVerifier {statement:Some(statement),maximum_binding_bytes:32,
-                    maximum_authority_value_bytes:128,maximum_namespace_bytes:128};
-                let transaction=self.authority.client_mut()?.transaction().await.map_err(|_|RepositoryError::Unavailable)?;
-                verifier.verify(&transaction,scope).await?;
-                let locked=crate::decision_rows::lock_session(&transaction,scope).await?;
-                verifier.verify(&transaction,scope).await?;
-                locked.validate_new_decision(scope,current.basis())?;
-                let committed=crate::decision_rows::lookup_locked(&transaction,scope,codec,4096).await?;
-                let df_session::submission::OperationLookup::Committed(receipt)=committed else {
+            tokio::time::timeout(Duration::from_secs(2), async {
+                let statement = self
+                    .authority
+                    .client()?
+                    .prepare(VERIFY)
+                    .await
+                    .map_err(|_| RepositoryError::Unavailable)?;
+                let verifier = DatabaseBindingVerifier {
+                    statement: Some(statement),
+                    maximum_binding_bytes: 32,
+                    maximum_authority_value_bytes: 128,
+                    maximum_namespace_bytes: 128,
+                };
+                let transaction = self
+                    .authority
+                    .client_mut()?
+                    .transaction()
+                    .await
+                    .map_err(|_| RepositoryError::Unavailable)?;
+                verifier.verify(&transaction, scope).await?;
+                let locked = crate::decision_rows::lock_session(&transaction, scope).await?;
+                verifier.verify(&transaction, scope).await?;
+                locked.validate_new_decision(scope, current.basis())?;
+                let committed =
+                    crate::decision_rows::lookup_locked(&transaction, scope, codec, 4096).await?;
+                let df_session::submission::OperationLookup::Committed(receipt) = committed else {
                     return Err(RepositoryError::OperationConflict);
                 };
-                if receipt.decision().source_policy.as_str()!="local-room-join-1"
-                    || receipt.decision().semantic_output.as_deref()!=Some(expected.as_str())
-                { return Err(RepositoryError::InvalidReceipt); }
-                let row=transaction.query_one(crate::sql::LOAD_CURRENT,&[
-                    &scope.tenant.as_slice(),&scope.session.as_bytes().as_slice(),
-                    &(codec.maximum_document_bytes as i64)
-                ]).await.map_err(|_|RepositoryError::Unavailable)?;
-                let actual:Vec<u8>=row.try_get("complete_envelope").map_err(|_|RepositoryError::InvalidCandidate)?;
-                if actual!=encoded {return Err(RepositoryError::RevisionConflict);}
-                let prior=transaction.query_opt(
-                    "SELECT j.canonical_fingerprint,j.principal_id,g.credential,g.active AND g.expires_at>clock_timestamp() AS permission_current FROM df_local_demo.room_grants j JOIN df_local_demo.grants g ON g.credential=j.credential WHERE j.operation_id=$1::bytea AND g.session_id=$2::bytea",
-                    &[&scope.operation.as_bytes().as_slice(),&scope.session.as_bytes().as_slice()]
-                ).await.map_err(|_|RepositoryError::Unavailable)?;
-                let credential=if let Some(prior)=prior {
-                    if !prior.try_get::<_,bool>("permission_current").map_err(|_|RepositoryError::InvalidReceipt)? {return Err(RepositoryError::Unauthorized);}
-                    let fingerprint:Vec<u8>=prior.try_get("canonical_fingerprint").map_err(|_|RepositoryError::InvalidReceipt)?;
-                    let principal:Vec<u8>=prior.try_get("principal_id").map_err(|_|RepositoryError::InvalidReceipt)?;
-                    if fingerprint!=scope.fingerprint || principal!=member {return Err(RepositoryError::OperationConflict);}
-                    prior.try_get::<_,Vec<u8>>("credential").map_err(|_|RepositoryError::InvalidReceipt)?
-                        .try_into().map_err(|_|RepositoryError::InvalidReceipt)?
+                if receipt.decision().source_policy.as_str() != "local-room-join-1"
+                    || receipt.decision().semantic_output.as_deref() != Some(expected.as_str())
+                {
+                    return Err(RepositoryError::InvalidReceipt);
+                }
+                let row = transaction
+                    .query_one(
+                        crate::sql::LOAD_CURRENT,
+                        &[
+                            &scope.tenant.as_slice(),
+                            &scope.session.as_bytes().as_slice(),
+                            &(codec.maximum_document_bytes as i64),
+                        ],
+                    )
+                    .await
+                    .map_err(|_| RepositoryError::Unavailable)?;
+                let actual: Vec<u8> = row
+                    .try_get("complete_envelope")
+                    .map_err(|_| RepositoryError::InvalidCandidate)?;
+                if actual != encoded {
+                    return Err(RepositoryError::RevisionConflict);
+                }
+                let prior = transaction
+                    .query_opt(
+                        "SELECT j.canonical_fingerprint,j.principal_id,g.credential,\
+                         g.active AND g.expires_at>clock_timestamp() AS permission_current \
+                         FROM df_local_demo.room_grants j \
+                         JOIN df_local_demo.grants g ON g.credential=j.credential \
+                         WHERE j.operation_id=$1::bytea AND g.session_id=$2::bytea",
+                        &[
+                            &scope.operation.as_bytes().as_slice(),
+                            &scope.session.as_bytes().as_slice(),
+                        ],
+                    )
+                    .await
+                    .map_err(|_| RepositoryError::Unavailable)?;
+                let credential = if let Some(prior) = prior {
+                    if !prior
+                        .try_get::<_, bool>("permission_current")
+                        .map_err(|_| RepositoryError::InvalidReceipt)?
+                    {
+                        return Err(RepositoryError::Unauthorized);
+                    }
+                    let fingerprint: Vec<u8> = prior
+                        .try_get("canonical_fingerprint")
+                        .map_err(|_| RepositoryError::InvalidReceipt)?;
+                    let principal: Vec<u8> = prior
+                        .try_get("principal_id")
+                        .map_err(|_| RepositoryError::InvalidReceipt)?;
+                    if fingerprint != scope.fingerprint || principal != member {
+                        return Err(RepositoryError::OperationConflict);
+                    }
+                    prior
+                        .try_get::<_, Vec<u8>>("credential")
+                        .map_err(|_| RepositoryError::InvalidReceipt)?
+                        .try_into()
+                        .map_err(|_| RepositoryError::InvalidReceipt)?
                 } else {
                     // Current lease is checked at the actual write, not only before waiting.
-                    let written=transaction.execute(
-                        "INSERT INTO df_local_demo.grants SELECT $1::bytea,$2::bytea,$3::bytea,$4::bytea,$5::bytea,$6::bytea,$7::bytea,true,lease_until FROM df_game.sessions WHERE tenant_id=$2::bytea AND session_id=$7::bytea AND run_id=$8::bytea AND owner_fence=$9::bytea AND recovery_epoch=$10::text::numeric AND in_epoch_sequence=$11::text::numeric AND lease_until>clock_timestamp()",
-                        &[&new_credential.as_slice(),&TENANT.as_slice(),&member.as_slice(),
-                          &CAMPAIGN.as_slice(),&b"player".as_slice(),&b"local-demo-access-1".as_slice(),
-                          &scope.session.as_bytes().as_slice(),&current.basis().run.as_bytes().as_slice(),
-                          &scope.owner_fence.as_slice(),&current.basis().revision.epoch().get().to_string(),
-                          &current.basis().revision.sequence().to_string()]
-                    ).await.map_err(|_|RepositoryError::Unavailable)?;
-                    if written!=1 {return Err(RepositoryError::ExpiredOwner);}
-                    transaction.execute(
-                        "INSERT INTO df_local_demo.room_grants VALUES ($1::bytea,$2::bytea,$3::bytea,$4::bytea)",
-                        &[&scope.operation.as_bytes().as_slice(),&scope.fingerprint.as_slice(),
-                          &member.as_slice(),&new_credential.as_slice()]
-                    ).await.map_err(|_|RepositoryError::Unavailable)?;
+                    let written = transaction
+                        .execute(
+                            "INSERT INTO df_local_demo.grants \
+                             SELECT $1::bytea,$2::bytea,$3::bytea,$4::bytea,$5::bytea,\
+                             $6::bytea,$7::bytea,true,lease_until \
+                             FROM df_game.sessions \
+                             WHERE tenant_id=$2::bytea AND session_id=$7::bytea \
+                             AND run_id=$8::bytea AND owner_fence=$9::bytea \
+                             AND recovery_epoch=$10::text::numeric \
+                             AND in_epoch_sequence=$11::text::numeric \
+                             AND lease_until>clock_timestamp()",
+                            &[
+                                &new_credential.as_slice(),
+                                &TENANT.as_slice(),
+                                &member.as_slice(),
+                                &CAMPAIGN.as_slice(),
+                                &b"player".as_slice(),
+                                &b"local-demo-access-1".as_slice(),
+                                &scope.session.as_bytes().as_slice(),
+                                &current.basis().run.as_bytes().as_slice(),
+                                &scope.owner_fence.as_slice(),
+                                &current.basis().revision.epoch().get().to_string(),
+                                &current.basis().revision.sequence().to_string(),
+                            ],
+                        )
+                        .await
+                        .map_err(|_| RepositoryError::Unavailable)?;
+                    if written != 1 {
+                        return Err(RepositoryError::ExpiredOwner);
+                    }
+                    transaction
+                        .execute(
+                            "INSERT INTO df_local_demo.room_grants \
+                             VALUES ($1::bytea,$2::bytea,$3::bytea,$4::bytea)",
+                            &[
+                                &scope.operation.as_bytes().as_slice(),
+                                &scope.fingerprint.as_slice(),
+                                &member.as_slice(),
+                                &new_credential.as_slice(),
+                            ],
+                        )
+                        .await
+                        .map_err(|_| RepositoryError::Unavailable)?;
                     new_credential
                 };
-                verifier.verify(&transaction,scope).await?;
-                transaction.commit().await.map_err(|_|RepositoryError::UnresolvedCommit)?;
+                verifier.verify(&transaction, scope).await?;
+                transaction
+                    .commit()
+                    .await
+                    .map_err(|_| RepositoryError::UnresolvedCommit)?;
                 Ok(credential)
-            }).await.map_err(|_|RepositoryError::UnresolvedCommit)?
+            })
+            .await
+            .map_err(|_| RepositoryError::UnresolvedCommit)?
         })
     }
 
@@ -531,11 +827,46 @@ impl LocalDemoScopeIssuer {
         // Read a server-owned active grant and original durable declaration. Neither an
         // inbox item nor a caller-provided checkpoint can fabricate this causal association.
         let credential: [u8; 32] = self.authority.runtime.block_on(async {
-            let row = tokio::time::timeout(Duration::from_secs(2), self.authority.client()?.query_opt(
-                "SELECT g.credential FROM df_local_demo.grants AS g JOIN df_game.intents AS i ON i.tenant_id=g.tenant_id AND i.session_id=g.session_id AND i.principal_id=g.principal_id WHERE g.tenant_id=$1::bytea AND g.session_id=$2::bytea AND g.principal_id=$3::bytea AND g.campaign_id=$4::bytea AND g.effective_role=$5::bytea AND g.active AND g.expires_at>clock_timestamp() AND i.effect_id=$6::bytea AND i.job_id=$7::bytea AND i.operation_id=$8::bytea AND i.run_id=$9::bytea AND i.process_generation=$10::text::numeric AND i.execution_mode=2 AND i.intent_kind=1 AND i.recovery_epoch=$11::text::numeric AND i.committed_epoch=$11::text::numeric AND i.committed_sequence=$12::text::numeric",
-                &[&TENANT.as_slice(), &self.session.as_bytes().as_slice(), &principal.as_slice(), &CAMPAIGN.as_slice(), &b"player".as_slice(), &intent.id.as_bytes().as_slice(), &completion.job.as_bytes().as_slice(), &completion.operation.as_bytes().as_slice(), &completion.basis.run.as_bytes().as_slice(), &completion.generation.to_string(), &completion.basis.revision.epoch().get().to_string(), &completion.basis.revision.sequence().to_string()]
-            )).await.map_err(|_| RepositoryError::Unavailable)?.map_err(|_| RepositoryError::Unavailable)?.ok_or(RepositoryError::Unauthorized)?;
-            row.try_get::<_,Vec<u8>>("credential").map_err(|_| RepositoryError::Unauthorized)?.try_into().map_err(|_| RepositoryError::Unauthorized)
+            let row = tokio::time::timeout(
+                Duration::from_secs(2),
+                self.authority.client()?.query_opt(
+                    "SELECT g.credential FROM df_local_demo.grants AS g \
+                     JOIN df_game.intents AS i ON i.tenant_id=g.tenant_id \
+                     AND i.session_id=g.session_id AND i.principal_id=g.principal_id \
+                     WHERE g.tenant_id=$1::bytea AND g.session_id=$2::bytea \
+                     AND g.principal_id=$3::bytea AND g.campaign_id=$4::bytea \
+                     AND g.effective_role=$5::bytea AND g.active \
+                     AND g.expires_at>clock_timestamp() AND i.effect_id=$6::bytea \
+                     AND i.job_id=$7::bytea AND i.operation_id=$8::bytea \
+                     AND i.run_id=$9::bytea AND i.process_generation=$10::text::numeric \
+                     AND i.execution_mode=2 AND i.intent_kind=1 \
+                     AND i.recovery_epoch=$11::text::numeric \
+                     AND i.committed_epoch=$11::text::numeric \
+                     AND i.committed_sequence=$12::text::numeric",
+                    &[
+                        &TENANT.as_slice(),
+                        &self.session.as_bytes().as_slice(),
+                        &principal.as_slice(),
+                        &CAMPAIGN.as_slice(),
+                        &b"player".as_slice(),
+                        &intent.id.as_bytes().as_slice(),
+                        &completion.job.as_bytes().as_slice(),
+                        &completion.operation.as_bytes().as_slice(),
+                        &completion.basis.run.as_bytes().as_slice(),
+                        &completion.generation.to_string(),
+                        &completion.basis.revision.epoch().get().to_string(),
+                        &completion.basis.revision.sequence().to_string(),
+                    ],
+                ),
+            )
+            .await
+            .map_err(|_| RepositoryError::Unavailable)?
+            .map_err(|_| RepositoryError::Unavailable)?
+            .ok_or(RepositoryError::Unauthorized)?;
+            row.try_get::<_, Vec<u8>>("credential")
+                .map_err(|_| RepositoryError::Unauthorized)?
+                .try_into()
+                .map_err(|_| RepositoryError::Unauthorized)
         })?;
         self.issue_bound(
             &credential,
@@ -608,11 +939,36 @@ impl LocalDemoScopeIssuer {
         let revision = capability.revision().clone();
         let epoch_text = epoch.get().to_string();
         self.authority.runtime.block_on(async {
-            tokio::time::timeout(Duration::from_secs(2), self.authority.client()?.execute(
-                "INSERT INTO df_local_demo.scope_proofs (binding, credential, tenant_id, principal_id, campaign_id, effective_role, access_revision, session_id, operation_id, command_namespace, recovery_epoch, fingerprint_version, canonical_fingerprint, owner_fence, execution_mode, lookup_only) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,1,$12,$13,2,false)",
-                &[&proof_binding.as_slice(), &credential.as_slice(), &TENANT.as_slice(), &principal.as_slice(), &CAMPAIGN.as_slice(), &role.as_slice(), &revision.as_slice(), &self.session.as_bytes().as_slice(), &operation.as_bytes().as_slice(), &namespace.as_slice(), &epoch_text, &fingerprint.as_slice(), &self.fence.as_slice()]))
-                .await.map_err(|_| RepositoryError::Unavailable)?.map_err(|_| RepositoryError::Unavailable)?;
-            Ok::<_,RepositoryError>(())
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                self.authority.client()?.execute(
+                    "INSERT INTO df_local_demo.scope_proofs \
+                     (binding, credential, tenant_id, principal_id, campaign_id, effective_role, \
+                      access_revision, session_id, operation_id, command_namespace, \
+                      recovery_epoch, fingerprint_version, canonical_fingerprint, owner_fence, \
+                      execution_mode, lookup_only) \
+                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,1,$12,$13,2,false)",
+                    &[
+                        &proof_binding.as_slice(),
+                        &credential.as_slice(),
+                        &TENANT.as_slice(),
+                        &principal.as_slice(),
+                        &CAMPAIGN.as_slice(),
+                        &role.as_slice(),
+                        &revision.as_slice(),
+                        &self.session.as_bytes().as_slice(),
+                        &operation.as_bytes().as_slice(),
+                        &namespace.as_slice(),
+                        &epoch_text,
+                        &fingerprint.as_slice(),
+                        &self.fence.as_slice(),
+                    ],
+                ),
+            )
+            .await
+            .map_err(|_| RepositoryError::Unavailable)?
+            .map_err(|_| RepositoryError::Unavailable)?;
+            Ok::<_, RepositoryError>(())
         })?;
         Ok(NativeScope {
             capability,
@@ -727,11 +1083,58 @@ async fn initialize_with_adventure(
             stage: "local_transaction",
             class: RepositoryError::Unavailable,
         })?;
-    transaction.batch_execute("CREATE SCHEMA df_local_demo; REVOKE ALL ON SCHEMA df_local_demo FROM PUBLIC;
-        CREATE TABLE df_local_demo.grants (credential bytea PRIMARY KEY CHECK(octet_length(credential)=32), tenant_id bytea NOT NULL, principal_id bytea NOT NULL, campaign_id bytea NOT NULL, effective_role bytea NOT NULL, access_revision bytea NOT NULL, session_id bytea NOT NULL, active boolean NOT NULL, expires_at timestamptz NOT NULL);
-        CREATE TABLE df_local_demo.room_grants (operation_id bytea PRIMARY KEY CHECK(octet_length(operation_id)=16), canonical_fingerprint bytea NOT NULL CHECK(octet_length(canonical_fingerprint)=32), principal_id bytea NOT NULL UNIQUE CHECK(octet_length(principal_id)=16), credential bytea NOT NULL UNIQUE REFERENCES df_local_demo.grants);
-        CREATE TABLE df_local_demo.scope_proofs (binding bytea PRIMARY KEY CHECK(octet_length(binding)=32), credential bytea REFERENCES df_local_demo.grants, tenant_id bytea NOT NULL, principal_id bytea NOT NULL, campaign_id bytea NOT NULL, effective_role bytea NOT NULL, access_revision bytea NOT NULL, session_id bytea NOT NULL, operation_id bytea NOT NULL, command_namespace bytea NOT NULL, recovery_epoch text NOT NULL, fingerprint_version integer NOT NULL, canonical_fingerprint bytea NOT NULL, owner_fence bytea NOT NULL, execution_mode smallint NOT NULL, lookup_only boolean NOT NULL);").await.map_err(|_| DemoInitializationError { stage:"local_schema",class:RepositoryError::Unavailable })?;
-    transaction.batch_execute(&format!("CREATE TABLE df_local_demo.rejected_operations (tenant_id bytea NOT NULL, session_id bytea NOT NULL, principal_id bytea NOT NULL, command_namespace bytea NOT NULL, recovery_epoch numeric(20,0) NOT NULL, operation_id bytea NOT NULL, fingerprint_version integer NOT NULL CHECK(fingerprint_version=1), canonical_fingerprint bytea NOT NULL CHECK(octet_length(canonical_fingerprint)=32), checkpoint_epoch numeric(20,0) NOT NULL, checkpoint_sequence numeric(20,0) NOT NULL, typed_receipt_version integer NOT NULL CHECK(typed_receipt_version=1), typed_receipt bytea CHECK(octet_length(typed_receipt)<={RECEIPT_RETAINED_BYTES_MAX}), PRIMARY KEY(tenant_id,session_id,principal_id,command_namespace,recovery_epoch,operation_id), FOREIGN KEY(tenant_id,session_id,checkpoint_epoch,checkpoint_sequence) REFERENCES df_game.checkpoints(tenant_id,session_id,recovery_epoch,in_epoch_sequence));")).await.map_err(|_|DemoInitializationError { stage:"rejected_schema",class:RepositoryError::Unavailable })?;
+    transaction
+        .batch_execute(
+            "CREATE SCHEMA df_local_demo; REVOKE ALL ON SCHEMA df_local_demo FROM PUBLIC;
+        CREATE TABLE df_local_demo.grants (credential bytea PRIMARY KEY \
+            CHECK(octet_length(credential)=32), tenant_id bytea NOT NULL, \
+            principal_id bytea NOT NULL, campaign_id bytea NOT NULL, \
+            effective_role bytea NOT NULL, access_revision bytea NOT NULL, \
+            session_id bytea NOT NULL, active boolean NOT NULL, \
+            expires_at timestamptz NOT NULL);
+        CREATE TABLE df_local_demo.room_grants (operation_id bytea PRIMARY KEY \
+            CHECK(octet_length(operation_id)=16), canonical_fingerprint bytea NOT NULL \
+            CHECK(octet_length(canonical_fingerprint)=32), principal_id bytea NOT NULL UNIQUE \
+            CHECK(octet_length(principal_id)=16), \
+            credential bytea NOT NULL UNIQUE REFERENCES df_local_demo.grants);
+        CREATE TABLE df_local_demo.scope_proofs (binding bytea PRIMARY KEY \
+            CHECK(octet_length(binding)=32), credential bytea REFERENCES df_local_demo.grants, \
+            tenant_id bytea NOT NULL, principal_id bytea NOT NULL, campaign_id bytea NOT NULL, \
+            effective_role bytea NOT NULL, access_revision bytea NOT NULL, \
+            session_id bytea NOT NULL, operation_id bytea NOT NULL, \
+            command_namespace bytea NOT NULL, recovery_epoch text NOT NULL, \
+            fingerprint_version integer NOT NULL, canonical_fingerprint bytea NOT NULL, \
+            owner_fence bytea NOT NULL, execution_mode smallint NOT NULL, \
+            lookup_only boolean NOT NULL);",
+        )
+        .await
+        .map_err(|_| DemoInitializationError {
+            stage: "local_schema",
+            class: RepositoryError::Unavailable,
+        })?;
+    transaction
+        .batch_execute(&format!(
+            "CREATE TABLE df_local_demo.rejected_operations (\
+             tenant_id bytea NOT NULL, session_id bytea NOT NULL, principal_id bytea NOT NULL, \
+             command_namespace bytea NOT NULL, recovery_epoch numeric(20,0) NOT NULL, \
+             operation_id bytea NOT NULL, \
+             fingerprint_version integer NOT NULL CHECK(fingerprint_version=1), \
+             canonical_fingerprint bytea NOT NULL CHECK(octet_length(canonical_fingerprint)=32), \
+             checkpoint_epoch numeric(20,0) NOT NULL, \
+             checkpoint_sequence numeric(20,0) NOT NULL, \
+             typed_receipt_version integer NOT NULL CHECK(typed_receipt_version=1), \
+             typed_receipt bytea CHECK(octet_length(typed_receipt)<={RECEIPT_RETAINED_BYTES_MAX}), \
+             PRIMARY KEY(tenant_id,session_id,principal_id,command_namespace,recovery_epoch,\
+             operation_id), \
+             FOREIGN KEY(tenant_id,session_id,checkpoint_epoch,checkpoint_sequence) \
+             REFERENCES df_game.checkpoints\
+             (tenant_id,session_id,recovery_epoch,in_epoch_sequence));"
+        ))
+        .await
+        .map_err(|_| DemoInitializationError {
+            stage: "rejected_schema",
+            class: RepositoryError::Unavailable,
+        })?;
     transaction
         .batch_execute(include_str!("../migrations/0002_local_room_reclaim.sql"))
         .await
@@ -745,7 +1148,28 @@ async fn initialize_with_adventure(
     let basis = checkpoint.basis();
     let epoch = basis.revision.epoch().get().to_string();
     let sequence = basis.revision.sequence().to_string();
-    transaction.execute(&format!("INSERT INTO df_game.sessions VALUES ($1::bytea,$2::bytea,$3::bytea,$4::text::numeric,$5::text::numeric,$6::bytea,clock_timestamp()+interval '{} seconds')", lease_seconds()), &[&TENANT.as_slice(), &basis.session.as_bytes().as_slice(), &basis.run.as_bytes().as_slice(), &epoch, &sequence, &fence.as_slice()]).await.map_err(|_| DemoInitializationError { stage:"session_seed",class:RepositoryError::InputBinding })?;
+    transaction
+        .execute(
+            &format!(
+                "INSERT INTO df_game.sessions VALUES (\
+                 $1::bytea,$2::bytea,$3::bytea,$4::text::numeric,$5::text::numeric,$6::bytea,\
+                 clock_timestamp()+interval '{} seconds')",
+                lease_seconds()
+            ),
+            &[
+                &TENANT.as_slice(),
+                &basis.session.as_bytes().as_slice(),
+                &basis.run.as_bytes().as_slice(),
+                &epoch,
+                &sequence,
+                &fence.as_slice(),
+            ],
+        )
+        .await
+        .map_err(|_| DemoInitializationError {
+            stage: "session_seed",
+            class: RepositoryError::InputBinding,
+        })?;
     let bytes =
         encode_checkpoint(checkpoint, codec_limits).map_err(|_| DemoInitializationError {
             stage: "checkpoint_encoding",
@@ -782,7 +1206,28 @@ async fn initialize_with_adventure(
         (player_credential, PLAYER, LocalDemoRole::Player),
         (display_credential, DISPLAY, LocalDemoRole::Display),
     ] {
-        transaction.execute(&format!("INSERT INTO df_local_demo.grants VALUES ($1,$2,$3,$4,$5,$6,$7,true,clock_timestamp()+interval '{} seconds')", lease_seconds()), &[&credential.as_slice(), &TENANT.as_slice(), &principal.as_slice(), &CAMPAIGN.as_slice(), &role.bytes(), &b"local-demo-access-1".as_slice(), &basis.session.as_bytes().as_slice()]).await.map_err(|_| DemoInitializationError { stage:"grant_seed",class:RepositoryError::Unavailable })?;
+        transaction
+            .execute(
+                &format!(
+                    "INSERT INTO df_local_demo.grants VALUES (\
+                     $1,$2,$3,$4,$5,$6,$7,true,clock_timestamp()+interval '{} seconds')",
+                    lease_seconds()
+                ),
+                &[
+                    &credential.as_slice(),
+                    &TENANT.as_slice(),
+                    &principal.as_slice(),
+                    &CAMPAIGN.as_slice(),
+                    &role.bytes(),
+                    &b"local-demo-access-1".as_slice(),
+                    &basis.session.as_bytes().as_slice(),
+                ],
+            )
+            .await
+            .map_err(|_| DemoInitializationError {
+                stage: "grant_seed",
+                class: RepositoryError::Unavailable,
+            })?;
     }
     transaction
         .commit()
@@ -801,7 +1246,16 @@ pub fn encode_owned_demo_checkpoint(
     limits: NativeCodecLimits,
 ) -> Result<Vec<u8>, RepositoryError> {
     encode_checkpoint(checkpoint, limits).map_err(|error| {
-        df_observe::record_audit_line("persistence.checkpoint_encode", format!("CHECKPOINT encode_refused cause={error:?} limit_bytes={} limit_items={} limit_text_bytes={}", limits.maximum_document_bytes, limits.maximum_collection_items, limits.maximum_text_bytes));
+        df_observe::record_audit_line(
+            "persistence.checkpoint_encode",
+            format!(
+                "CHECKPOINT encode_refused cause={error:?} limit_bytes={} limit_items={} \
+                 limit_text_bytes={}",
+                limits.maximum_document_bytes,
+                limits.maximum_collection_items,
+                limits.maximum_text_bytes
+            ),
+        );
         RepositoryError::InvalidCandidate
     })
 }

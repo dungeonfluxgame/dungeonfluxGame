@@ -21,7 +21,7 @@ use tokio::sync::Semaphore;
 use crate::tokens::{PasswordHash, random_bytes};
 
 /// Argon2id cost parameters.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HashingParameters {
     pub memory_kib: u32,
     pub passes: u32,
@@ -45,7 +45,7 @@ impl HashingParameters {
     };
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HashError {
     /// No permit within the wait deadline: too many hashes in flight.
     Busy,
@@ -54,7 +54,7 @@ pub enum HashError {
 }
 
 /// The result of a verification. `needs_rehash` asks the caller to store a fresh hash.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Verification {
     pub is_match: bool,
     pub needs_rehash: bool,

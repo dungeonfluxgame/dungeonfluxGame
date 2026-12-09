@@ -24,11 +24,12 @@ use axum::extract::State;
 use axum::response::Response;
 #[cfg(feature = "dev-surfaces")]
 use axum::routing::post;
+use tokio::sync::Mutex;
+
 use df_playground::media::{MediaEntry, MediaKind};
 #[cfg(feature = "dev-surfaces")]
 use df_playground::scene::SceneChange;
 use df_types::saturating_millis;
-use tokio::sync::Mutex;
 
 use super::backend::{Composer, ElevenLabsComposer};
 use super::limits::{COMPOSE_DEADLINE, COMPOSED_EXTENSION};
@@ -155,9 +156,14 @@ async fn compose_and_store(
     let stored = match composed {
         Ok(audio) => {
             let directory = media_directory(app.playground().files());
+            let cached_key =
+                match super::cache::store(app, &request.prompt, request.length_seconds, &audio) {
+                    Ok(key) => key,
+                    Err(_) => super::cache::cache_key(&request.prompt, request.length_seconds),
+                };
             store_bytes(directory, file, &audio)
                 .await
-                .map(|_| u64::try_from(audio.len()).unwrap_or(u64::MAX))
+                .map(|_| (u64::try_from(audio.len()).unwrap_or(u64::MAX), cached_key))
                 .map_err(|error| MusicError::Unstored {
                     cause: add_cause(error),
                 })
@@ -166,13 +172,26 @@ async fn compose_and_store(
     };
     let compose_ms = saturating_millis(started.elapsed());
     match stored {
-        Ok(bytes) => {
+        Ok((bytes, cache_key)) => {
+            let recorded = app
+                .audio_cost()
+                .record_music_generation(request.length_seconds);
             app.record_line_and_echo(format!(
                 concat!(
                     "MUSIC stored name={} file={} bytes={} length_ms={} duration_ms={} ",
-                    "provider={} model={}"
+                    "provider={} model={} cache_key={} cost_micro_dollars={} ",
+                    "today_music_micro_dollars={}"
                 ),
-                request.name, file, bytes, length_ms, compose_ms, provider, model
+                request.name,
+                file,
+                bytes,
+                length_ms,
+                compose_ms,
+                provider,
+                model,
+                cache_key,
+                recorded.cost_micro_dollars,
+                recorded.today_music_micro_dollars
             ));
             Ok(Composed {
                 bytes,
@@ -251,8 +270,9 @@ async fn ensure_in_turn(
     let entries = library_entries(app).await?;
     match choose_track(&request.name, &entries) {
         Track::Library { file, bytes } => {
+            let hits = app.audio_cost().record_music_cache_hit();
             app.record_line(format!(
-                "MUSIC reused name={} file={file} bytes={bytes}",
+                "MUSIC reused name={} file={file} bytes={bytes} cache=library cache_hits={hits}",
                 request.name
             ));
             Ok(Ensured {
@@ -264,6 +284,30 @@ async fn ensure_in_turn(
             })
         }
         Track::Compose { file } => {
+            if let Some((cache_key, audio)) =
+                super::cache::lookup(app, &request.prompt, request.length_seconds)
+            {
+                let directory = media_directory(app.playground().files());
+                store_bytes(directory, &file, &audio)
+                    .await
+                    .map_err(|error| MusicError::Unstored {
+                        cause: add_cause(error),
+                    })?;
+                let bytes = u64::try_from(audio.len()).unwrap_or(u64::MAX);
+                let hits = app.audio_cost().record_music_cache_hit();
+                app.record_line_and_echo(format!(
+                    "MUSIC cache_hit name={} file={file} cache_key={cache_key} bytes={bytes} \
+                     cache_hits={hits}",
+                    request.name
+                ));
+                return Ok(Ensured {
+                    file,
+                    source: MusicSource::Library,
+                    bytes,
+                    length_ms: None,
+                    compose_ms: None,
+                });
+            }
             // The one place a track is paid for, so the switch is checked here: nothing is sent to
             // the composer while the music is off, whoever asks.
             if !app.playground().snapshot().controls.audio.music_on {

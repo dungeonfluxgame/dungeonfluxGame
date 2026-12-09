@@ -62,7 +62,10 @@ fn a_misspelt_key_is_refused_with_the_line_and_column_of_the_mistake() {
 fn a_status_is_a_tagged_object_and_can_carry_who_is_waited_for() {
     let text = MINIMAL.replace(
         r#""phone": {"hero": "Pip", "status": {"kind": "ok"}}"#,
-        r#""phone": {"hero": "Pip", "status": {"kind": "waiting_for", "who": "Pip", "what": "to answer a reaction"}}"#,
+        concat!(
+            r#""phone": {"hero": "Pip", "status": {"kind": "waiting_for", "#,
+            r#""who": "Pip", "what": "to answer a reaction"}}"#,
+        ),
     );
     let fixture = Fixture::parse(&text).expect("parses");
     assert_eq!(

@@ -13,10 +13,9 @@ use crate::pipeline_fixtures_tests::{
     action, allows, changes, d8, d20, failures_of, lines, lines_after, phase_of, ran, seat,
     steps_of, window_of, world_of,
 };
-use crate::ports::Clock;
 use crate::ports::{
-    Awaiting, AwaitingKind, ConfirmationReason, Interpretation, Offer, PortName, Preparation,
-    Resolution, RulingAnswer, RulingKey, RulingOption, RulingScope, RulingTier,
+    Awaiting, AwaitingKind, Clock, ConfirmationReason, Interpretation, Offer, PortName,
+    Preparation, Resolution, RulingAnswer, RulingKey, RulingOption, RulingScope, RulingTier,
 };
 use crate::table_state::Presence;
 use crate::testkit::{RulesCall, ScriptedInterpreter, ScriptedRulesOwner, correlation};
@@ -386,8 +385,7 @@ fn two_seats_answering_one_window_resume_once_with_the_answers_in_the_order_of_t
 }
 
 #[test]
-fn a_seat_answering_twice_a_seat_with_no_offer_and_an_unoffered_choice_are_declined_and_change_nothing()
- {
+fn duplicate_answer_unoffered_seat_and_unoffered_choice_are_declined_without_changes() {
     let offers = vec![
         Offer {
             seat: seat(2),
@@ -655,8 +653,11 @@ fn m2_d7_an_unbound_trigger_is_a_pending_ruling_and_a_concentration_that_breaks_
     assert_eq!(world.table.rulings().len(), 1);
     assert!(
         lines(&world).contains(
-            &"RULING stored scene=1 machine=scene key=ready_trigger_unbound tier=ordinary source=host"
-                .to_owned()
+            &concat!(
+                "RULING stored scene=1 machine=scene key=ready_trigger_unbound ",
+                "tier=ordinary source=host"
+            )
+            .to_owned()
         )
     );
 }
@@ -707,10 +708,15 @@ fn a_reviewed_automatic_ruling_settles_at_once_and_is_stored_for_reuse() {
     assert_eq!(settled.outcome, Outcome::Applied);
     assert!(world.table.pending().is_empty());
     assert_eq!(world.table.rulings().len(), 1);
-    assert!(lines(&world).contains(
-        &"RULING stored scene=1 machine=scene key=ready_trigger_unbound tier=ordinary source=reviewed_automatic"
+    assert!(
+        lines(&world).contains(
+            &concat!(
+                "RULING stored scene=1 machine=scene key=ready_trigger_unbound ",
+                "tier=ordinary source=reviewed_automatic"
+            )
             .to_owned()
-    ));
+        )
+    );
 }
 
 #[test]
@@ -1203,7 +1209,10 @@ fn replaying_the_input_after_a_restart_finds_its_stored_result_and_runs_nothing(
 
     assert!(replayed.record.replayed);
     assert!(
-        matches!(replayed.outcome, Outcome::Declined(ref decline) if decline.code() == DeclineCode::WindowClosed),
+        matches!(
+            replayed.outcome,
+            Outcome::Declined(ref decline) if decline.code() == DeclineCode::WindowClosed
+        ),
         "the pending resolved since: the seat is not told it is still waiting"
     );
     assert_eq!(replayed.pending, None, "no phantom pending");

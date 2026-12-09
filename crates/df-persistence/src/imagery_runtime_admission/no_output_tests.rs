@@ -1,5 +1,4 @@
 //! Known standalone failure uses a real published Canvas source and the canonical money boundary.
-use super::*;
 use df_imagery::runtime::{
     DispatchNoOutputSettlement, StandaloneUsageCapture, capture_standalone_usage, qualify_no_output,
 };
@@ -7,6 +6,8 @@ use df_imagery::{
     AnalysisTarget, HeadLocationsSpec, ImageAnalysisOperation, ImageAnalysisRequest,
     PrivateImageText, StoredAnalysisAuthorization,
 };
+
+use super::*;
 struct AnalysisAuthority {
     grant: Authority,
     source: SourceReceipt,
@@ -119,8 +120,8 @@ impl ImageAuthorizer for AnalysisDemandAuthority {
     }
 }
 #[test]
-fn standalone_known_no_output_releases_customer_and_records_actual_supplier_loss_while_unknown_stays_held()
- {
+fn standalone_known_no_output_releases_customer_and_records_supplier_loss_while_unknown_stays_held()
+{
     support::run(async {
         for evidence in [UsageEvidence::Reported, UsageEvidence::Unknown] {
             let Some(world) = world().await else { return };
@@ -131,18 +132,40 @@ fn standalone_known_no_output_releases_customer_and_records_actual_supplier_loss
             ] {
                 world.admin.batch_execute(sql).await.unwrap();
             }
-            let seal_privileges = world.admin.query_one(
-                "SELECT has_column_privilege('df_imagery_admission', 'imagery.image_analysis_checkpoint', 'owner_scope', 'SELECT'), has_column_privilege('df_imagery_admission', 'imagery.image_analysis_checkpoint', 'job_id', 'SELECT'), has_column_privilege('df_imagery_admission', 'imagery.image_analysis_checkpoint', 'result', 'SELECT')",
-                &[],
-            ).await.unwrap();
+            let seal_privileges = world
+                .admin
+                .query_one(
+                    concat!(
+                        "SELECT ",
+                        "has_column_privilege('df_imagery_admission', ",
+                        "'imagery.image_analysis_checkpoint', 'owner_scope', 'SELECT'), ",
+                        "has_column_privilege('df_imagery_admission', ",
+                        "'imagery.image_analysis_checkpoint', 'job_id', 'SELECT'), ",
+                        "has_column_privilege('df_imagery_admission', ",
+                        "'imagery.image_analysis_checkpoint', 'result', 'SELECT')",
+                    ),
+                    &[],
+                )
+                .await
+                .unwrap();
             assert!(seal_privileges.get::<_, bool>(0));
             assert!(seal_privileges.get::<_, bool>(1));
             assert!(!seal_privileges.get::<_, bool>(2));
             for table in ["media.tombstone", "media.asset_variant"] {
-                let privileges=world.admin.query_one(
-                    "SELECT has_table_privilege('df_imagery_admission',$1,'SELECT'),has_any_column_privilege('df_imagery_admission',$1,'UPDATE'),has_table_privilege('df_imagery_admission',$1,'INSERT'),has_table_privilege('df_imagery_admission',$1,'DELETE')",
-                    &[&table],
-                ).await.unwrap();
+                let privileges = world
+                    .admin
+                    .query_one(
+                        concat!(
+                            "SELECT ",
+                            "has_table_privilege('df_imagery_admission',$1,'SELECT'),",
+                            "has_any_column_privilege('df_imagery_admission',$1,'UPDATE'),",
+                            "has_table_privilege('df_imagery_admission',$1,'INSERT'),",
+                            "has_table_privilege('df_imagery_admission',$1,'DELETE')",
+                        ),
+                        &[&table],
+                    )
+                    .await
+                    .unwrap();
                 assert!(privileges.get::<_, bool>(0));
                 for denied in 1..4 {
                     assert!(!privileges.get::<_, bool>(denied));
@@ -489,7 +512,23 @@ fn standalone_known_no_output_releases_customer_and_records_actual_supplier_loss
                 adapter.outcome_no_output(&settlement).await.unwrap();
                 assert_eq!(world.natural(2150, Some(payer(1)), None, None).await, 0);
                 assert_eq!(world.line_sum(9100).await, 0);
-                let row=world.admin.query_one("SELECT r.charged_micro_dollars,r.released_micro_dollars,a.supplier_cost_micro_dollars,a.usability,a.supplier_state,d.settlement FROM finance.provider_attempt a JOIN finance.reservation r USING(reservation_id) JOIN imagery.image_dispatch_attempt d ON d.finance_attempt=a.attempt_id WHERE d.dispatch_id=$1",&[&dispatch.as_bytes().as_slice()]).await.unwrap();
+                let row = world
+                    .admin
+                    .query_one(
+                        concat!(
+                            "SELECT r.charged_micro_dollars,r.released_micro_dollars,",
+                            "a.supplier_cost_micro_dollars,a.usability,",
+                            "a.supplier_state,d.settlement ",
+                            "FROM finance.provider_attempt a ",
+                            "JOIN finance.reservation r USING(reservation_id) ",
+                            "JOIN imagery.image_dispatch_attempt d ",
+                            "ON d.finance_attempt=a.attempt_id ",
+                            "WHERE d.dispatch_id=$1",
+                        ),
+                        &[&dispatch.as_bytes().as_slice()],
+                    )
+                    .await
+                    .unwrap();
                 assert_eq!(
                     (
                         row.get::<_, i64>(0),
@@ -501,7 +540,21 @@ fn standalone_known_no_output_releases_customer_and_records_actual_supplier_loss
                 assert_eq!(row.get::<_, String>(3), "no_usable_output");
                 assert_eq!(row.get::<_, String>(4), "cost_recorded");
                 assert_eq!(row.get::<_, String>(5), "unusable_settled");
-                assert_eq!(world.admin.query_one("SELECT sum(micro_dollars)::bigint FROM finance.company_loss WHERE attempt_id=$1",&[&mode.finance().unwrap().attempt.as_slice()]).await.unwrap().get::<_,Option<i64>>(0),Some(60));
+                assert_eq!(
+                    world
+                        .admin
+                        .query_one(
+                            concat!(
+                                "SELECT sum(micro_dollars)::bigint ",
+                                "FROM finance.company_loss WHERE attempt_id=$1",
+                            ),
+                            &[&mode.finance().unwrap().attempt.as_slice()],
+                        )
+                        .await
+                        .unwrap()
+                        .get::<_, Option<i64>>(0),
+                    Some(60)
+                );
                 let settled = snapshot_rows(&world).await;
                 adapter.outcome_no_output(&settlement).await.unwrap();
                 assert_eq!(
@@ -510,7 +563,21 @@ fn standalone_known_no_output_releases_customer_and_records_actual_supplier_loss
                     "negative proof replay cannot post twice"
                 );
             }
-            let row=world.admin.query_one("SELECT (SELECT count(*) FROM imagery.image_publication_allocation WHERE job_id=$1),(SELECT count(*) FROM imagery.image_no_delivery WHERE job_id=$1),(SELECT count(*) FROM imagery.image_analysis_checkpoint WHERE job_id=$1),(SELECT count(*) FROM media.asset)",&[&job.as_bytes().as_slice()]).await.unwrap();
+            let row = world
+                .admin
+                .query_one(
+                    concat!(
+                        "SELECT ",
+                        "(SELECT count(*) FROM imagery.image_publication_allocation ",
+                        "WHERE job_id=$1),",
+                        "(SELECT count(*) FROM imagery.image_no_delivery WHERE job_id=$1),",
+                        "(SELECT count(*) FROM imagery.image_analysis_checkpoint WHERE job_id=$1),",
+                        "(SELECT count(*) FROM media.asset)",
+                    ),
+                    &[&job.as_bytes().as_slice()],
+                )
+                .await
+                .unwrap();
             assert_eq!(
                 (
                     row.get::<_, i64>(0),
@@ -627,20 +694,29 @@ async fn capture_response(
             let (mut socket, peer) = listener.accept().await.unwrap();
             assert!(peer.ip().is_loopback());
             let mut request = Vec::new();
-            let mut chunk = [0u8;8192];
+            let mut chunk = [0u8; 8192];
             loop {
                 let count = socket.read(&mut chunk).await.unwrap();
-                assert!(count > 0, "transport closed before prepared request completed");
+                assert!(
+                    count > 0,
+                    "transport closed before prepared request completed"
+                );
                 request.extend_from_slice(&chunk[..count]);
                 assert!(request.len() <= 4_194_304);
-                if let Some(header_end) = request.windows(4).position(|bytes| bytes == b"\r\n\r\n") {
+                if let Some(header_end) = request.windows(4).position(|bytes| bytes == b"\r\n\r\n")
+                {
                     let header = std::str::from_utf8(&request[..header_end]).unwrap();
-                    let length = header.lines().find_map(|line| {
-                        let (name,value) = line.split_once(':')?;
-                        name.eq_ignore_ascii_case("content-length")
-                            .then(|| value.trim().parse::<usize>().unwrap())
-                    }).expect("prepared JSON request has a content length");
-                    if request.len() >= header_end + 4 + length { break; }
+                    let length = header
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().unwrap())
+                        })
+                        .expect("prepared JSON request has a content length");
+                    if request.len() >= header_end + 4 + length {
+                        break;
+                    }
                 }
             }
             if evidence == UsageEvidence::Unknown {
@@ -648,12 +724,27 @@ async fn capture_response(
                 return;
             }
             assert_eq!(evidence, UsageEvidence::Reported);
-            let body = br#"{"choices":[{"message":{"content":"invalid analytical JSON"},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":100,"total_tokens":200}}"#;
-            let header = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            let body = concat!(
+                r#"{"choices":[{"message":{"content":"invalid analytical JSON"},"#,
+                r#""finish_reason":"stop"}],"usage":{"#,
+                r#""prompt_tokens":100,"completion_tokens":100,"total_tokens":200}}"#,
+            )
+            .as_bytes();
+            let header = format!(
+                concat!(
+                    "HTTP/1.1 200 OK\r\n",
+                    "Content-Type: application/json\r\n",
+                    "Content-Length: {}\r\n",
+                    "Connection: close\r\n\r\n",
+                ),
+                body.len()
+            );
             socket.write_all(header.as_bytes()).await.unwrap();
             socket.write_all(body).await.unwrap();
             socket.shutdown().await.unwrap();
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
     });
     (address, task)
 }

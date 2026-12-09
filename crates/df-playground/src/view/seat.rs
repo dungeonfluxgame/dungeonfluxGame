@@ -209,19 +209,24 @@ fn name_field(document: &Document, field_label: Option<&str>) -> Result<Element,
             field_label.unwrap_or("Name"),
         )?,
     )?;
-    let input = element(document, "input", "ph-join-name")?;
-    input.set_attribute("id", NAME_FIELD_ID)?;
-    input.set_attribute("type", "text")?;
-    input.set_attribute("autocomplete", "nickname")?;
-    input.set_attribute("enterkeyhint", "go")?;
-    input.set_attribute(
-        "placeholder",
-        if field_label.is_some() {
-            "Describe the adventure you want"
-        } else {
-            "Your name"
-        },
-    )?;
+    let input = if field_label.is_some() {
+        let area = element(document, "textarea", "ph-join-name")?;
+        area.set_attribute("id", NAME_FIELD_ID)?;
+        area.set_attribute("rows", "5")?;
+        area.set_attribute(
+            "placeholder",
+            "Enter your premise and plot points (one per line)...",
+        )?;
+        area
+    } else {
+        let field = element(document, "input", "ph-join-name")?;
+        field.set_attribute("id", NAME_FIELD_ID)?;
+        field.set_attribute("type", "text")?;
+        field.set_attribute("autocomplete", "nickname")?;
+        field.set_attribute("enterkeyhint", "go")?;
+        field.set_attribute("placeholder", "Your name")?;
+        field
+    };
     append(&label, &input)?;
     Ok(label)
 }

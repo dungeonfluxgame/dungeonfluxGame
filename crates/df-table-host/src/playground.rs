@@ -51,6 +51,7 @@ use axum::routing::get;
 #[cfg(feature = "dev-surfaces")]
 use axum::routing::post;
 use axum::{Json, Router};
+
 use df_playground::controls::{ControlsChange, ControlsReply};
 use df_playground::fixture::{ElementSource, Fixture, FixtureError};
 use df_playground::scene::{ImageSlot, SceneChange};
@@ -64,6 +65,7 @@ pub use self::clients::{ClientNameError, ClientTimelineReply, ClientsError, chec
 pub use self::controls_state::{
     ControlsChangeError, ControlsRefusal, PlaygroundState, SceneChangeError,
 };
+#[cfg(feature = "dev-surfaces")]
 use self::files::current_fixture_names;
 pub(crate) use self::files::spawn_files_watch;
 use self::files::{FIXTURE_DIRECTORY, FIXTURE_EXTENSIONS};

@@ -1,8 +1,10 @@
+use sha2::{Digest, Sha256};
+
+use df_types::{AccountId, OperationId};
+
 use super::operator_review::*;
 use crate::asset_lifecycle::AssetState;
 use crate::media_ids::{AssetId, AttemptId};
-use df_types::{AccountId, OperationId};
-use sha2::{Digest, Sha256};
 
 fn id(byte: u8) -> [u8; 16] {
     let mut bytes = [0_u8; 16];

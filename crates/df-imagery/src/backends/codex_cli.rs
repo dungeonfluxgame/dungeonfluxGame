@@ -57,7 +57,7 @@ pub(crate) use protocol::ObservedUsage;
 pub const ADAPTER_REVISION: u32 = 2;
 
 /// Why backend configuration was refused; the prior snapshot stays live.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CodexConfigError {
     InvalidField {
         field: &'static str,
@@ -80,7 +80,7 @@ impl std::error::Error for CodexConfigError {}
 /// Normal selectable backend configuration: an absolute executable, an
 /// optional agent-model override, and operator-tunable bounds. No exact
 /// version, hash, model allowlist, or local-only restriction lives here.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CodexCliConfig {
     executable: PathBuf,
     agent_model: Option<String>,
@@ -249,7 +249,7 @@ fn nonzero(field: &'static str, value: u64) -> Result<(), CodexConfigError> {
 
 /// One service-staged immutable reference: an absolute path inside the owned
 /// input directory plus the digest recorded when the service staged it.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StagedReference {
     path: PathBuf,
     sha256_hex: String,
@@ -287,7 +287,7 @@ impl StagedReference {
 }
 
 /// Generate needs text alone; Edit needs at least the base image first.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageKind {
     Generate,
     Edit,
@@ -295,14 +295,14 @@ pub enum ImageKind {
 
 /// Required alpha handling for the delivered bytes: either any validated
 /// raster is acceptable, or transparency must be present in the artifact.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AlphaRequirement {
     PreserveAlpha,
     Either,
 }
 
 /// Why a backend request was refused before any child work.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CodexRequestError {
     PromptTooLong { len_chars: usize, max_chars: usize },
     TooManyReferences { count: usize },
@@ -331,7 +331,7 @@ impl std::error::Error for CodexRequestError {}
 
 /// The one backend request: private prompt text, ordered staged references,
 /// and the explicit output contract the service froze.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CodexImageRequest {
     prompt: TextPrompt,
     kind: ImageKind,
@@ -382,7 +382,7 @@ impl CodexImageRequest {
 
 /// Service-owned attempt directories: working scratch, staged inputs, and
 /// the only directory artifacts may be verified from.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttemptDirs {
     scratch: PathBuf,
     inputs: PathBuf,
@@ -438,7 +438,7 @@ impl AttemptDirs {
 /// Verified artifact receipt: the owned import path, recorded digest, decoded
 /// facts. The path always names the service-owned import, never the original
 /// mutable helper claim.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ArtifactReceipt {
     thread_id: String,
     turn_id: String,
@@ -497,7 +497,7 @@ impl ArtifactReceipt {
 }
 
 /// How generation was refused or failed with evidence.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum CodexError {
     Configuration(CodexConfigError),
     Request(CodexRequestError),
@@ -549,21 +549,21 @@ impl std::error::Error for CodexError {
 }
 
 /// Evidenced failure detail: usage limits are proven, anything else is not.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum GenerationFailureKind {
     UsageLimited { limit_id: Option<String> },
     Reported { kind: String },
 }
 
 /// Receipt shapes the schema cannot turn into bytes.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnsupportedKind {
     FileIdOnly,
     ResultEncoding,
 }
 
 /// Why an outcome after possible dispatch stays unknown instead of retried.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnknownReason {
     Deadline,
     Cancelled,
@@ -573,7 +573,7 @@ pub enum UnknownReason {
 
 /// The backend outcome: verified bytes, a typed failure, or uncertainty that
 /// the caller must not automatically retry or reroute.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum CodexOutcome {
     Ready {
         receipt: ArtifactReceipt,

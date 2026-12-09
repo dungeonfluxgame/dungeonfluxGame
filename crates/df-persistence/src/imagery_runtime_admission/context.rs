@@ -1,11 +1,6 @@
 //! Canonical paid-call descriptor and the existing catalog/execution admission hook.
-use super::{
-    DraftFunding, FundedImageAdmission, RuntimeFunding, RuntimeImageAuthority, draft_error,
-    finance_error, stage_error,
-};
-use crate::imagery_draft_admission::{
-    CanonicalStagePort, Config, StageAllocation, StageAuthority, StageConfig, StagePayer,
-};
+use tokio_postgres::{Client, Transaction};
+
 use df_assets::{
     Admission, AssetId, AssetKind, AttemptId, Audience, DedupeScope, Provenance, QuotaScope,
     RetentionClass,
@@ -21,7 +16,15 @@ use df_imagery::runtime::{
     retained_config,
 };
 use df_imagery::{AccountingMode, ImageOwner, owner_scope_bytes};
-use tokio_postgres::{Client, Transaction};
+
+use crate::imagery_draft_admission::{
+    CanonicalStagePort, Config, StageAllocation, StageAuthority, StageConfig, StagePayer,
+};
+
+use super::{
+    DraftFunding, FundedImageAdmission, RuntimeFunding, RuntimeImageAuthority, draft_error,
+    finance_error, stage_error,
+};
 
 pub(super) fn validate(input: &DispatchAdmission<'_>) -> Result<bool, RuntimeError> {
     if retained_config(input.job)? != *input.config
@@ -83,8 +86,12 @@ pub(super) async fn call(
 ) -> Result<StageCall, RuntimeError> {
     let row = client
         .query_opt(
-            "SELECT stage_kind,input_revision,input_digest,config_revision,config_digest,parent_dispatch \
-             FROM imagery.image_execution_stage WHERE owner_scope=$1 AND job_id=$2 AND stage_id=$3",
+            concat!(
+                "SELECT stage_kind,input_revision,input_digest,",
+                "config_revision,config_digest,parent_dispatch ",
+                "FROM imagery.image_execution_stage ",
+                "WHERE owner_scope=$1 AND job_id=$2 AND stage_id=$3",
+            ),
             &[
                 &owner_scope_bytes(&input.job.owner),
                 &input.job.job.as_bytes().as_slice(),

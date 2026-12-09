@@ -24,9 +24,8 @@ use crate::imagegen::format::{format_ended, format_refusal};
 use crate::imagegen::request::{GenerateError, JobView};
 use crate::limits::UPLOAD_PIECE_BYTES;
 use crate::locate::request::LocateError;
-use crate::persona::EmotionError;
 use crate::persona::request::PersonaError;
-use crate::persona::{ConverseError, PlateStep};
+use crate::persona::{ConverseError, EmotionError, PlateStep};
 use crate::playground::{
     ChangeReply, ClientsError, FixtureNameError, PlaygroundChangeError, fixture_file_name,
 };

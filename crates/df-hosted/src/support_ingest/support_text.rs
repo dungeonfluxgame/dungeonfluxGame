@@ -6,16 +6,16 @@
 //! paying again, and a send whose result was lost stays Unknown and is never resent.
 //!
 //! The two private backends below are the only raw model egress in df-hosted: credentials, the
-//! endpoint, the bearer header, bounded reads and the wire shapes stay here. The feature's own check
-//! of an answer (listed labels and confidences for the judge; the draft schema and agreement with
-//! Jev's decision for the draft) is the verdict the transport hands to `qualify`.
+//! endpoint, the bearer header, bounded reads and the wire shapes stay here. The feature's own
+//! check of an answer (listed labels and confidences for the judge; the draft schema and
+//! agreement with Jev's decision for the draft) is the verdict the transport hands to `qualify`.
 //!
 //! Judge convention. `output_schema` has one required property per question id; each is an object
 //! `{"choice": <one of the listed labels>, "confidence": <0 to 1>}`. The confidence rides along
 //! because the classification record stores it and the service owns no other place for it.
 //! `instructions` is the one instruction text every question shares and `facts` is
-//! `{"state": <the email state>, "criteria": {<id>: {<label>: <sentence>}}}`. The backend turns that
-//! into the batched `/v1/systemone` body and back into `{<id>: {"choice", "confidence"}}`.
+//! `{"state": <the email state>, "criteria": {<id>: {<label>: <sentence>}}}`. The backend turns
+//! that into the batched `/v1/systemone` body and back into `{<id>: {"choice", "confidence"}}`.
 //! Draft convention. `facts` is `{"state", "classification", "concerns"}`, `output_schema` is the
 //! support schema and the answer is the drafted record itself.
 
@@ -26,6 +26,9 @@ use std::{
     },
     time::Duration,
 };
+
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
 use df_ai::{
     text::{
@@ -49,8 +52,6 @@ use df_support::{
     ingest::{ClassificationDraft, ClassificationJudge, JudgeError},
     ports::Meter,
 };
-use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 
 const JUDGE_PROFILE: &str = "support-jev";
 const DRAFT_PROFILE: &str = "support-draft";
@@ -98,7 +99,7 @@ pub(super) fn route(get: &impl Fn(&str) -> Option<String>, prefix: &str) -> Opti
 }
 
 /// What was read of a response body.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 enum Body {
     Complete(Vec<u8>),
     /// The supplier sent more than the bound allows.
@@ -131,7 +132,7 @@ async fn read_body(mut response: reqwest::Response) -> Body {
 }
 
 /// How a request that produced no response ended.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SendFailure {
     /// The request could not be built.
     Builder,
@@ -158,21 +159,21 @@ fn send_failure(error: &reqwest::Error) -> SendFailure {
 /// Both backends map their exchange to a [`TextOutcome`] with this table. Usage is kept whenever
 /// the supplier reported it. Nothing here retries or resends.
 ///
-/// | What happened                                                          | Outcome                     |
-/// | ---------------------------------------------------------------------- | --------------------------- |
-/// | no route, or a request the backend cannot encode (never left)          | Unavailable(Configuration)  |
-/// | request could not be built (never left)                                | Unavailable(Configuration)  |
-/// | connection refused or failed before any send                           | Unavailable(Interrupted)    |
-/// | deadline elapsed while connecting                                      | Deadline                    |
-/// | 401 or 403                                                             | Unavailable(Authentication) |
-/// | 1xx or 3xx (redirects are off, so the request was not served)          | Unavailable(Configuration)  |
-/// | other 4xx or 5xx, with a complete or oversized body                    | Invalid                     |
-/// | other 4xx or 5xx, body cut short                                       | Unknown                     |
-/// | 2xx, complete body that is not the expected answer                     | Invalid                     |
-/// | 2xx, oversized body                                                    | Invalid                     |
-/// | 2xx, body cut short                                                    | Unknown                     |
-/// | 2xx, complete body that is the expected answer                         | Answered                    |
-/// | timeout or drop after the request left, no response                    | Unknown                     |
+/// | What happened                                                 | Outcome                     |
+/// | ------------------------------------------------------------- | --------------------------- |
+/// | no route, or request backend cannot encode (never left)       | Unavailable(Configuration)  |
+/// | request could not be built (never left)                       | Unavailable(Configuration)  |
+/// | connection refused or failed before any send                  | Unavailable(Interrupted)    |
+/// | deadline elapsed while connecting                             | Deadline                    |
+/// | 401 or 403                                                    | Unavailable(Authentication) |
+/// | 1xx or 3xx (redirects are off, so the request was not served) | Unavailable(Configuration)  |
+/// | other 4xx or 5xx, with a complete or oversized body           | Invalid                     |
+/// | other 4xx or 5xx, body cut short                              | Unknown                     |
+/// | 2xx, complete body that is not the expected answer            | Invalid                     |
+/// | 2xx, oversized body                                           | Invalid                     |
+/// | 2xx, body cut short                                           | Unknown                     |
+/// | 2xx, complete body that is the expected answer                | Answered                    |
+/// | timeout or drop after the request left, no response           | Unknown                     |
 fn outcome_of(
     status: u16,
     body: &Body,
@@ -233,7 +234,7 @@ fn token_count(value: &Value, pointer: &str) -> Option<u64> {
 }
 
 /// The supplier's tokens as `TextUsage`. Unreported categories stay unknown. Without a supplier
-/// total, the total is the sum of the reported input and output; a sum that does not fit is unknown,
+/// total, the total is the sum of reported input and output; a sum that does not fit is unknown,
 /// never clamped.
 fn text_usage(
     total: Option<u64>,
@@ -787,7 +788,7 @@ impl TextAttemptStore for SupportAttemptStore {
 type Service<B, S, O> = DurableTextService<B, Arc<S>, Arc<MailboxAuthority>, O>;
 
 /// Why the worker's text composition could not be built.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SetupError {
     Mailbox(LabelError),
     Owner,

@@ -1,18 +1,21 @@
 //! One prepared photographic inspection exchange, with no retry or settlement owner.
 
+use std::{
+    io::{Cursor, Write},
+    time::{Duration, Instant},
+};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+use df_providers::{HttpRequest, NativeHttp, NativeHttpCause, NativeHttpResponse, ProviderLimits};
+
 use super::photo;
 use crate::backends::api::{check_credential, check_endpoint_url};
 use crate::config::AnalysisPreparationLimits;
 use crate::request::{ImageInspection, SourceRef};
 use crate::runtime::RuntimeError;
-use base64::{Engine as _, engine::general_purpose::STANDARD};
-use df_providers::{HttpRequest, NativeHttp, NativeHttpCause, NativeHttpResponse, ProviderLimits};
-use serde_json::json;
-use sha2::{Digest, Sha256};
-use std::{
-    io::{Cursor, Write},
-    time::{Duration, Instant},
-};
 
 const MAXIMUM_INSTRUCTION_CHARACTERS: usize = 6000;
 const MAXIMUM_VISION_WIDTH: u32 = 1024;

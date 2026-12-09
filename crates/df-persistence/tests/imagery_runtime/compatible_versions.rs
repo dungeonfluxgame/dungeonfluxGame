@@ -1,10 +1,12 @@
 //! Genuine historical config snapshots publish real native assets before current-codec lookup.
-use super::*;
+use tokio_postgres::Transaction;
+
 use df_imagery::publication::{ImageResults, PublicationError, PublishedImage};
 use df_persistence::imagery_publication::{
     PublicationAuthorityFuture, PublicationSource, PublicationSourceAuthority,
 };
-use tokio_postgres::Transaction;
+
+use super::*;
 
 fn legacy_config(snapshot: &VersionedSnapshot, revision: u8) -> VersionedSnapshot {
     assert_eq!(
@@ -168,7 +170,15 @@ async fn real_v10_and_v11_ready_reuse_v12_after_restart_with_no_new_work_or_writ
         let config = scratch.config.clone();
         let transport = PostgresTransport::PlaintextLoopbackOnly;
         let client = connect(&config).await;
-        client.batch_execute("CREATE TABLE IF NOT EXISTS imagery.schema_migration(version integer PRIMARY KEY,applied_at timestamptz NOT NULL DEFAULT now()); INSERT INTO imagery.schema_migration(version) VALUES(38),(40) ON CONFLICT DO NOTHING").await.unwrap();
+        client
+            .batch_execute(
+                "CREATE TABLE IF NOT EXISTS imagery.schema_migration\
+                (version integer PRIMARY KEY,applied_at timestamptz NOT NULL DEFAULT now()); \
+                INSERT INTO imagery.schema_migration(version) VALUES(38),(40) \
+                ON CONFLICT DO NOTHING",
+            )
+            .await
+            .unwrap();
         let ids = TestIds(Arc::new(AtomicU64::new(100)));
         let execution = PostgresImageExecution::open(config.clone(), transport.clone(), 2)
             .await
@@ -286,10 +296,18 @@ async fn real_v10_and_v11_ready_reuse_v12_after_restart_with_no_new_work_or_writ
             i16::try_from(COMPATIBLE_KEY_VERSION).unwrap()
         };
         let old_key = [0x77_u8; 32];
-        client.execute(
-            "UPDATE imagery.image_job SET compatible_key=$2,compatible_key_version=$3 WHERE job_id=$1",
-            &[&accepted.job.as_bytes().as_slice(), &old_key.as_slice(), &old_key_version],
-        ).await.unwrap();
+        client
+            .execute(
+                "UPDATE imagery.image_job SET compatible_key=$2,compatible_key_version=$3 \
+                WHERE job_id=$1",
+                &[
+                    &accepted.job.as_bytes().as_slice(),
+                    &old_key.as_slice(),
+                    &old_key_version,
+                ],
+            )
+            .await
+            .unwrap();
         drop(service);
         let before = row_counts(&client).await;
         let before_view = journal

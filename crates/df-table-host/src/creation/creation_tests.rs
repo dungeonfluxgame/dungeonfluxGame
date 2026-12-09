@@ -7,14 +7,13 @@ use std::collections::BTreeMap;
 use std::str::FromStr;
 use std::sync::Arc;
 
+use df_playground::pages::creation::{BuildChoose, BuildPick, BuildState};
 use df_rules::roll::{Ability, DiceExpression, ModifierLabel, Skill};
 use df_table::creation::{
     BuildDraft, CreationTable, CreationTransition, Derivation, HeroStart, SeatCreationState,
 };
 use df_table::identity::SeatId;
 use df_table::machine::{CarryItem, Entry};
-
-use df_playground::pages::creation::{BuildChoose, BuildPick, BuildState};
 
 use super::cli::{CreationCommand, SeatStep, parse};
 use super::desk::{summary_of, transition_line};
@@ -879,8 +878,7 @@ async fn a_claim_whose_lobby_never_committed_is_recovered_and_one_that_did_is_en
 
 #[cfg(feature = "dev-surfaces")]
 #[tokio::test]
-async fn a_start_launches_only_the_heroes_creation_claimed_and_a_committed_claim_survives_in_the_record()
- {
+async fn start_launches_only_claimed_heroes_and_committed_claim_survives_in_record() {
     use super::desk::{
         StartClaim, claim_start_with, end_launch, ensure, mark_committed, party_matches,
         start_committed,
@@ -945,8 +943,7 @@ async fn a_start_launches_only_the_heroes_creation_claimed_and_a_committed_claim
 
 #[cfg(feature = "dev-surfaces")]
 #[tokio::test]
-async fn a_commit_intent_recorded_before_the_lobby_commit_is_released_when_the_lobby_never_committed()
- {
+async fn commit_intent_before_lobby_commit_is_released_when_lobby_never_committed() {
     use super::desk::{
         StartClaim, claim_start_with, mark_committed, release_start, start_committed,
     };

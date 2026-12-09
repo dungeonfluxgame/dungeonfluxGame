@@ -11,7 +11,7 @@ pub use df_assets::MAX_IMAGE_PIXELS as MAXIMUM_OUTPUT_PIXELS;
 pub const DEFAULT_JPEG_QUALITY_0_100: u8 = 85;
 
 /// Why a size failed the shared pixel check; each contract maps it to its own error.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PixelBoundError {
     ZeroDimension,
     TooManyPixels { pixels: u64 },
@@ -44,7 +44,7 @@ pub(crate) fn check_pixel_bound(width_px: u32, height_px: u32) -> Result<(), Pix
 listed_enum! {
     keyed
     /// Initial output formats; each must be verified in the chosen encoder.
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum OutputFormat {
         Png,
         Jpeg,
@@ -77,7 +77,7 @@ impl OutputFormat {
 }
 
 /// Explicit pixel dimensions; construction refuses zero or over-bound sizes.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Dimensions {
     width_px: u32,
     height_px: u32,
@@ -110,7 +110,7 @@ impl Dimensions {
 }
 
 /// Opaque sRGB matte color for flattening onto formats without alpha.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rgb {
     pub red: u8,
     pub green: u8,
@@ -120,7 +120,7 @@ pub struct Rgb {
 /// How alpha is handled at encode time. `Matte` names the explicit flatten
 /// color used when the delivered pixels carry no alpha; it is meaningful on
 /// every format, including alpha-capable ones flattened onto an opaque matte.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AlphaHandling {
     Opaque,
     PreserveAlpha,
@@ -128,7 +128,7 @@ pub enum AlphaHandling {
 }
 
 /// Lossy quality on a uniform 1..=100 scale; codecs map it explicitly.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LossyQuality(u8);
 
 impl LossyQuality {
@@ -149,7 +149,7 @@ impl LossyQuality {
 
 /// One final encode. Lossy and lossless are distinct; a JPEG quality number
 /// is never reused as a PNG compression level.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Encoding {
     Jpeg { quality: LossyQuality },
     WebP { quality: Option<LossyQuality> },
@@ -172,7 +172,7 @@ impl Encoding {
 
 /// One delivered variant: explicit dimensions, alpha and encoding.
 /// Construction validates; fields stay private so literals cannot bypass it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RasterOutputSpec {
     dimensions: Dimensions,
     alpha: AlphaHandling,
@@ -234,7 +234,7 @@ impl RasterOutputSpec {
 /// `Provider` carries the provider-native generation size plus the delivered
 /// variant; `Local` carries only the delivered variant, so a local canvas or
 /// asset transform needs no fictitious generated size.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputProfile {
     Provider {
         generated: Dimensions,
@@ -272,7 +272,7 @@ impl OutputProfile {
 }
 
 /// Why an output contract was refused before any work starts.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputError {
     ZeroDimension,
     TooManyPixels { pixels: u64 },

@@ -1,9 +1,11 @@
 //! Durable pre-egress Unjudged inspection evidence, with retained BestEffort policy proof.
+use std::fmt;
+
+use sha2::{Digest, Sha256};
+
 use super::{DispatchId, ExecutionScope, StageBasis, StageClaim, StageScope};
 use crate::listed::listed_enum;
 use crate::{ImageJob, InspectionRequirement};
-use sha2::{Digest, Sha256};
-use std::fmt;
 
 listed_enum! {
     keyed

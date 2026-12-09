@@ -1,8 +1,9 @@
+use df_model::checkpoint::{ActualDraw, ResolutionId, RuleReference, WindowId};
+use df_types::OperationId;
+
 use super::state::CombatantSpec;
 use super::state::{Effect, HelpEffect, PendingMove};
 use super::{Battle, Cell, Cover, CreatureKind, DamageType, Mastery, RuleError, Weapon};
-use df_model::checkpoint::{ActualDraw, ResolutionId, RuleReference, WindowId};
-use df_types::OperationId;
 
 /// Bind actual supplied records to their caller-owned durable pending operation/window.
 #[derive(Clone, Copy)]
@@ -14,7 +15,7 @@ pub struct DrawBinding<'a> {
     pub next_ordinal: u32,
 }
 /// What an attack spends from the attacker's turn.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttackSpend {
     Action,
     LightBonus,
@@ -22,7 +23,7 @@ pub enum AttackSpend {
     Multiattack,
 }
 /// Explicit wielding choice: Finesse may select Dexterity, Versatile may use two hands.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AttackUse {
     pub weapon: Weapon,
     pub ranged: bool,
@@ -35,13 +36,13 @@ pub struct AttackUse {
     pub use_mastery: bool,
 }
 /// What a Help action aids.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HelpPurpose {
     Attack { ally: u32, target: u32 },
     Stabilize { target: u32 },
 }
 /// How a dying creature was stabilised: a Medicine check or a Healer's Kit use.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StabilizationOutcome {
     Medicine {
         die: u32,
@@ -54,21 +55,21 @@ pub enum StabilizationOutcome {
     },
 }
 /// A resolved stabilisation attempt.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StabilizationSummary {
     pub helper: u32,
     pub target: u32,
     pub outcome: StabilizationOutcome,
 }
 /// A resolved Help action.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HelpSummary {
     pub helper: u32,
     pub ally: u32,
     pub target: u32,
 }
 /// The kind of d20 Test a reroll applied to.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum D20Test {
     Attack,
     DeathSave,
@@ -77,7 +78,7 @@ pub enum D20Test {
     SavingThrow,
 }
 /// One Halfling Luck reroll: who rerolled which test, the discarded face and the new one.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct D20Reroll {
     pub actor: u32,
     pub test: D20Test,
@@ -85,7 +86,7 @@ pub struct D20Reroll {
     pub replacement: u32,
 }
 /// One action a combatant takes on its turn or as a reaction.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     Move(Vec<Cell>),
     Stand,
@@ -134,7 +135,7 @@ pub enum Action {
     PickUpWeapon(Weapon),
 }
 /// A source of Advantage or Disadvantage carried on an attack outcome.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttackReason {
     LongRange,
     HostileNearby,
@@ -155,7 +156,7 @@ pub enum AttackReason {
     Sap,
 }
 /// Reasons combine by presence, never by counting; both signs cancel even with unequal counts.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttackSummary {
     pub actor: u32,
     pub target: u32,
@@ -195,7 +196,7 @@ pub struct AttackSummary {
 /// Squares a mover actually entered in one resolution, in order, and what they cost in feet
 /// (SRD p13-14: every square 5 ft, Difficult Terrain and crawling add 5 ft each). A move that
 /// pauses for an Opportunity Attack offer reports only the squares entered before the pause.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MoveSummary {
     pub actor: u32,
     pub from: Cell,
@@ -205,7 +206,7 @@ pub struct MoveSummary {
     pub remaining_ft: u16,
 }
 /// How a Death Saving Throw changed the dying hero (SRD p17-18).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeathSaveResult {
     Success,
     Failure,
@@ -219,7 +220,7 @@ pub enum DeathSaveResult {
     Revived,
 }
 /// One Death Saving Throw: the d20 face and the running counts after it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeathSaveSummary {
     pub actor: u32,
     pub die: u32,
@@ -228,14 +229,14 @@ pub struct DeathSaveSummary {
     pub result: DeathSaveResult,
 }
 /// A Stable hero back on 1 Hit Point after the hours the d4 gave.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecoverySummary {
     pub actor: u32,
     pub hours: u32,
 }
 /// A staged successor and exact consumed records. Caller commits state and draws together.
 /// Any rejection leaves caller state and supplied immutable draws unchanged.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resolution {
     pub battle: Battle,
     pub draws: Vec<ActualDraw>,
@@ -251,7 +252,7 @@ pub struct Resolution {
 
 /// Source-specific actions remain separate from the existing weapon/movement protocol.
 /// The session owner offers and authorizes these typed decisions, then commits this successor.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SpeciesAction {
     BreathWeapon {
         shape: super::BreathShape,
@@ -1699,7 +1700,7 @@ fn attack(
     })
 }
 /// The damage types a creature resists, is immune to or is vulnerable to (SRD 5.2.1 p. 17).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DamageDefenses<'a> {
     pub resistances: &'a [DamageType],
     pub immunities: &'a [DamageType],

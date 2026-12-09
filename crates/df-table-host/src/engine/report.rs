@@ -13,6 +13,8 @@ pub mod reach;
 use std::fmt;
 
 use axum::http::StatusCode;
+use serde::{Deserialize, Serialize};
+
 use df_table::config::SettingCause;
 use df_table::event::FailureCause;
 use df_table::outcome::{DeclineCode, OutcomeKind};
@@ -20,16 +22,14 @@ use df_table::owner_queue::{Lane, NotDeclinedCause};
 use df_table::pipeline::PipelineRecord;
 use df_table::ports::{PortError, PortName};
 use df_table::private_data::LengthClass;
-use serde::{Deserialize, Serialize};
-
-use crate::dev_http::{BodyError, DevReply, QueryError, RouteError};
-use crate::observe::SinkHealth;
 
 use self::observe::NotBuiltVerb;
 use super::commit::{CheckpointError, StoreCause};
 use super::fence::WithholdReason;
 use super::setup::StartCause;
 use super::verb_set::VerbLine;
+use crate::dev_http::{BodyError, DevReply, QueryError, RouteError};
+use crate::observe::SinkHealth;
 
 /// The table's shared facts, as `dump` shows them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

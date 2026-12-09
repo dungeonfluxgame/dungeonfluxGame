@@ -1,26 +1,29 @@
 //! Fixture-only actual DB membership producer. The production issuer remains unqualified.
 //! Its owned connection uses the injected existing runtime, joined driver and finite deadlines.
-use crate::native_connection::{OwnedConnection, actor_block_on};
-use crate::native_scope::AuthKeyMapping;
+use std::time::Duration;
+
+use tokio::runtime::Handle;
+use tokio::time::{Instant, timeout_at};
+use tokio_postgres::Row;
+
 use df_auth::membership::{
     MembershipAuthority, MembershipCapability, MembershipRecord, MembershipRequest,
 };
 use df_observe::OperationContext;
 use df_session::submission::RepositoryError;
-use std::time::Duration;
-use tokio::runtime::Handle;
-use tokio::time::{Instant, timeout_at};
-use tokio_postgres::Row;
 
-#[derive(Eq, PartialEq)]
+use crate::native_connection::{OwnedConnection, actor_block_on};
+use crate::native_scope::AuthKeyMapping;
+
+#[derive(PartialEq, Eq)]
 pub(crate) struct FixturePrincipal(pub(crate) [u8; 16]);
-#[derive(Eq, PartialEq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct FixtureTenant(pub(crate) [u8; 16]);
-#[derive(Eq, PartialEq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct FixtureCampaign(pub(crate) [u8; 16]);
-#[derive(Eq, PartialEq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct FixtureRole(pub(crate) Vec<u8>);
-#[derive(Eq, PartialEq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct FixtureRevision(pub(crate) Vec<u8>);
 
 pub(crate) struct FixtureMembershipAuthority {
@@ -71,10 +74,20 @@ impl FixtureMembershipAuthority {
             .checked_add(self.query_bound)
             .ok_or(RepositoryError::Capacity)?;
         let client = self.connection.take_client()?;
-        let result = timeout_at(deadline, client.query_opt(
-            "SELECT * FROM df_fixture_authority.read_membership($1::bytea, $2::bytea, $3::bytea, $4::bytea)",
-            &[&request.tenant.0.as_slice(), &request.principal.0.as_slice(),
-              &request.campaign.0.as_slice(), &request.role.0.as_slice()])).await;
+        let result = timeout_at(
+            deadline,
+            client.query_opt(
+                "SELECT * FROM df_fixture_authority.read_membership(\
+                 $1::bytea, $2::bytea, $3::bytea, $4::bytea)",
+                &[
+                    &request.tenant.0.as_slice(),
+                    &request.principal.0.as_slice(),
+                    &request.campaign.0.as_slice(),
+                    &request.role.0.as_slice(),
+                ],
+            ),
+        )
+        .await;
         let row = match result {
             Ok(Ok(row)) => row,
             Ok(Err(_)) | Err(_) => {

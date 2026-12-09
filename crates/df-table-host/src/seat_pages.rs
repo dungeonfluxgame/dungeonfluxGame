@@ -26,6 +26,8 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::get;
+use serde::{Deserialize, Serialize};
+
 use df_playground::fixture::{ImageRef, PlateKind};
 use df_playground::overlay::Edit;
 use df_playground::pages::wire::{
@@ -35,7 +37,6 @@ use df_playground::pages::wire::{
 use df_playground::path::PLAY_SEAT_PAGES;
 use df_playground::seat::wire::SeatAsk;
 use df_rules::coins::{Denomination, Price};
-use serde::{Deserialize, Serialize};
 
 use crate::blocking::run_blocking;
 use crate::dev_http::{RouteError, reply};

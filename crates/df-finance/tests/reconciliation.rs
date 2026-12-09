@@ -2,12 +2,13 @@
 
 mod support;
 
+use tokio::time::{Duration, timeout};
+
 use df_commerce::ledger::AccountCode;
 use df_finance::reconciliation::{
     FakeReconciliationSource, ReconciliationPorts, SourceLine, reconcile_period,
     verify_journal_hash_chain,
 };
-use tokio::time::{Duration, timeout};
 
 #[test]
 fn ops_04_detects_unexplained_account_imbalance_and_serializes_period_runs() {

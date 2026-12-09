@@ -1,8 +1,6 @@
 //! First Sent commits finance and execution together; replay only verifies retained state.
-use super::context::{self, Guard};
-use super::records::{self, AdmittedFunding};
-use super::{FundedImageAdmission, RuntimeImageAuthority, draft_error, finance_error};
-use crate::imagery_draft_admission::CanonicalStageSend;
+use tokio_postgres::Transaction;
+
 use df_finance::draft_image::{Error, StageSendPort, StoredStageQuote};
 use df_finance::ports::{FencePort, MediaPort, MemberPort};
 use df_finance::service::FinanceError;
@@ -11,7 +9,12 @@ use df_imagery::execution::{DispatchMode, DispatchState, FinanceTuple, MarkSentC
 use df_imagery::runtime::{
     DispatchAdmission, ImageDispatchAdmission, RuntimeError, SendAuthorization,
 };
-use tokio_postgres::Transaction;
+
+use crate::imagery_draft_admission::CanonicalStageSend;
+
+use super::context::{self, Guard};
+use super::records::{self, AdmittedFunding};
+use super::{FundedImageAdmission, RuntimeImageAuthority, draft_error, finance_error};
 
 struct SendPort<'a, A> {
     canonical: CanonicalStageSend<Guard<'a, A>>,

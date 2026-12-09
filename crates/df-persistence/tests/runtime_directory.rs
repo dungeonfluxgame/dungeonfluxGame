@@ -4,10 +4,12 @@
 
 mod runtime_support;
 
-use runtime_support::*;
 use tokio_postgres::Client;
 
-const REPLACED_FUNDING_COVERS_AN_HOUR: &str = "CREATE OR REPLACE FUNCTION df_runtime.meter_funded_until(\
+use runtime_support::*;
+
+const REPLACED_FUNDING_COVERS_AN_HOUR: &str = "\
+    CREATE OR REPLACE FUNCTION df_runtime.meter_funded_until(\
     p_tenant_id bytea, p_campaign_id bytea, p_session_id bytea) RETURNS timestamptz \
     LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, df_runtime, pg_temp \
     AS $$ SELECT clock_timestamp() + interval '1 hour' $$";
@@ -33,7 +35,8 @@ async fn open_session_with_segment(
     let session = vec![0x5e; 16];
     client
         .execute(
-            "INSERT INTO df_runtime.table_sessions (tenant_id, campaign_id, session_id, phase, created_at) \
+            "INSERT INTO df_runtime.table_sessions \
+             (tenant_id, campaign_id, session_id, phase, created_at) \
              VALUES ($1, $2, $3, 'active', clock_timestamp())",
             &[&table.tenant, &table.campaign, &session],
         )
@@ -66,7 +69,13 @@ fn a_placement_request_creates_one_released_owner_row_and_repeating_it_changes_n
             ("released", 1, 0)
         );
         assert_eq!(
-            count(&client, "SELECT count(*) FROM df_runtime.placement_requests WHERE tenant_id = $1 AND campaign_id = $2", &table).await,
+            count(
+                &client,
+                "SELECT count(*) FROM df_runtime.placement_requests \
+                 WHERE tenant_id = $1 AND campaign_id = $2",
+                &table
+            )
+            .await,
             1
         );
         scratch.finish().await;
@@ -96,7 +105,13 @@ fn placing_a_released_table_records_the_placement_and_a_second_runner_changes_no
         assert_eq!(owner.state, "placing");
         assert_eq!(owner.placement_id, Some(first.id.clone()));
         assert_eq!(
-            count(&client, "SELECT count(*) FROM df_runtime.placement_requests WHERE tenant_id = $1 AND campaign_id = $2", &table).await,
+            count(
+                &client,
+                "SELECT count(*) FROM df_runtime.placement_requests \
+                 WHERE tenant_id = $1 AND campaign_id = $2",
+                &table
+            )
+            .await,
             0,
             "a placed request is consumed"
         );
@@ -133,7 +148,8 @@ fn two_runners_racing_for_one_table_start_one_owner() {
         );
         let live = count(
             &client,
-            "SELECT count(*) FROM df_runtime.placements WHERE tenant_id = $1 AND campaign_id = $2 AND ended_at IS NULL",
+            "SELECT count(*) FROM df_runtime.placements \
+             WHERE tenant_id = $1 AND campaign_id = $2 AND ended_at IS NULL",
             &table,
         )
         .await;
@@ -286,7 +302,8 @@ fn the_fence_needs_all_three_parts_and_paid_work_needs_a_reconciled_state() {
         assert!(!fence_is_current(&client, &table, fence, &[0x99; 16], "game").await);
         client
             .execute(
-                "UPDATE df_runtime.campaign_owners SET money_state = 'reconstructing', reconstruction_id = $3 \
+                "UPDATE df_runtime.campaign_owners \
+                 SET money_state = 'reconstructing', reconstruction_id = $3 \
                  WHERE tenant_id = $1 AND campaign_id = $2",
                 &[&table.tenant, &table.campaign, &vec![0xee_u8; 16]],
             )
@@ -485,9 +502,16 @@ fn claim_and_renew_project_the_fence_and_lease_into_the_game_session_and_a_missi
         assert!(registered[0].get::<_, bool>(0));
         client
             .execute(
-                "INSERT INTO df_game.sessions (tenant_id, session_id, run_id, recovery_epoch, in_epoch_sequence, owner_fence, lease_until) \
-                 VALUES ($1::bytea, $2::bytea, $3::bytea, 1, 0, $4::bytea, clock_timestamp() - interval '1 hour')",
-                &[&table.tenant, &game_session, &vec![0x01_u8; 16], &vec![0x02_u8; 16]],
+                "INSERT INTO df_game.sessions (tenant_id, session_id, run_id, recovery_epoch, \
+                 in_epoch_sequence, owner_fence, lease_until) \
+                 VALUES ($1::bytea, $2::bytea, $3::bytea, 1, 0, $4::bytea, \
+                 clock_timestamp() - interval '1 hour')",
+                &[
+                    &table.tenant,
+                    &game_session,
+                    &vec![0x01_u8; 16],
+                    &vec![0x02_u8; 16],
+                ],
             )
             .await
             .expect("game session");
@@ -497,9 +521,16 @@ fn claim_and_renew_project_the_fence_and_lease_into_the_game_session_and_a_missi
             .fence;
         let projected: bool = client
             .query_one(
-                "SELECT owner_fence = df_runtime.fence_digest($3, $4, $5) AND lease_until > clock_timestamp() \
+                "SELECT owner_fence = df_runtime.fence_digest($3, $4, $5) \
+                 AND lease_until > clock_timestamp() \
                  FROM df_game.sessions WHERE tenant_id = $1::bytea AND session_id = $2::bytea",
-                &[&table.tenant, &game_session, &fence.recovery_epoch, &fence.claim_seq, &placement.id],
+                &[
+                    &table.tenant,
+                    &game_session,
+                    &fence.recovery_epoch,
+                    &fence.claim_seq,
+                    &placement.id,
+                ],
             )
             .await
             .expect("projection")
@@ -516,7 +547,11 @@ fn claim_and_renew_project_the_fence_and_lease_into_the_game_session_and_a_missi
             .await
             .expect("renewed");
         let extended: bool = client
-            .query_one("SELECT lease_until > clock_timestamp() + interval '20 seconds' FROM df_game.sessions", &[])
+            .query_one(
+                "SELECT lease_until > clock_timestamp() + interval '20 seconds' \
+                 FROM df_game.sessions",
+                &[],
+            )
             .await
             .expect("lease")
             .get(0);
@@ -797,8 +832,9 @@ fn a_rolling_renewal_closes_at_the_last_progress_and_opens_the_next_segment_at_t
         assert!(rows[1].get::<_, bool>(1), "the next segment is open");
         let touching: bool = client
             .query_one(
-                "SELECT (SELECT closed_at FROM df_runtime.meter_segments WHERE closed_at IS NOT NULL) \
-                      = (SELECT opened_at FROM df_runtime.meter_segments WHERE closed_at IS NULL)",
+                "SELECT (SELECT closed_at FROM df_runtime.meter_segments \
+                 WHERE closed_at IS NOT NULL) \
+                 = (SELECT opened_at FROM df_runtime.meter_segments WHERE closed_at IS NULL)",
                 &[],
             )
             .await
@@ -827,7 +863,8 @@ fn a_segment_opened_after_the_last_progress_rolls_closed_and_empty() {
             .expect("renewed");
         let empty: bool = client
             .query_one(
-                "SELECT closed_at = opened_at FROM df_runtime.meter_segments ORDER BY segment_id LIMIT 1",
+                "SELECT closed_at = opened_at FROM df_runtime.meter_segments \
+                 ORDER BY segment_id LIMIT 1",
                 &[],
             )
             .await
@@ -886,7 +923,11 @@ fn an_error_in_the_roll_loses_only_the_roll_and_never_the_lease_renewal() {
             "the lease renewal still happened"
         );
         let segments = client
-            .query_one("SELECT count(*), count(*) FILTER (WHERE closed_at IS NULL) FROM df_runtime.meter_segments", &[])
+            .query_one(
+                "SELECT count(*), count(*) FILTER (WHERE closed_at IS NULL) \
+                 FROM df_runtime.meter_segments",
+                &[],
+            )
             .await
             .expect("segments");
         assert_eq!(

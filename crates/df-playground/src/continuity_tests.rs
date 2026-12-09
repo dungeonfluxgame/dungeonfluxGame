@@ -163,9 +163,10 @@ fn the_reply_carries_the_boot_id_and_reads_without_one() {
 
 #[test]
 fn a_reply_says_how_long_ago_each_move_began_by_the_hosts_clock() {
-    let base = crate::fixture::Fixture::parse(
-        r#"{"name":"B","tv":{"place":"P","status":{"kind":"ok"},"elements":[]},"phone":{"hero":"H","status":{"kind":"ok"}}}"#,
-    )
+    let base = crate::fixture::Fixture::parse(concat!(
+        r#"{"name":"B","tv":{"place":"P","status":{"kind":"ok"},"elements":[]},"#,
+        r#""phone":{"hero":"H","status":{"kind":"ok"}}}"#,
+    ))
     .expect("reads");
     let mut overlay = SceneOverlay::default();
     overlay
@@ -464,8 +465,7 @@ mod camera_moves {
     }
 
     #[test]
-    fn a_target_that_goes_away_shows_the_whole_stage_and_the_same_frame_always_draws_the_same_picture()
-     {
+    fn a_missing_target_shows_the_whole_stage_and_the_same_frame_always_draws_the_same_picture() {
         let mut clock = CameraClock::default();
         let look = camera(Some("finn"), 3, 1_000, 0);
         let zoomed = plan(&mut clock, 0.0, &look, &finn());

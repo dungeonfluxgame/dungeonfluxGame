@@ -1,7 +1,8 @@
+use sha2::{Digest, Sha256};
+
 use df_assets::AssetManifest;
 use df_client::cache::{AssetCache, CacheError, CacheKey, CacheLimits, CacheScope};
 use df_types::{ClientBindingId, RecoveryEpoch, RevisionLabel, RunId, SessionId, SessionRevision};
-use sha2::{Digest, Sha256};
 
 fn scope(binding: u8) -> CacheScope {
     CacheScope {

@@ -2,6 +2,9 @@
 //! (the shared contract suite runs against both) under one mutex, so every operation is atomic.
 //! It is never an authority for existence; PostgreSQL is (decision 2).
 
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
 use crate::asset_lifecycle::{
     AssetState, FinalizeOutcome, RejectReason, SweepRow, SweepWrite, is_write_deletable,
 };
@@ -23,8 +26,6 @@ use crate::upload_ticket::{
     validate_upload_ticket_binding,
 };
 use crate::{QuotaRefusal, QuotaScope};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// The bytes one admission holds against its scope until its attempt ends.
 #[derive(Clone, Copy)]

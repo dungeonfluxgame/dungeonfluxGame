@@ -11,7 +11,7 @@ use crate::{
 };
 
 /// The campaign lifecycle. `Draft` belongs to the create wizard (a later round).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CampaignStatus {
     Draft,
     Active,
@@ -40,7 +40,7 @@ impl CampaignStatus {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoomCodes {
     Off,
     WithApproval,
@@ -67,7 +67,7 @@ impl RoomCodes {
 /// preview shows.
 pub use df_campaign_wire::ContentRating;
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct CampaignRow {
     pub id: CampaignId,
     pub tenant: TenantId,
@@ -90,7 +90,7 @@ pub struct CampaignRow {
 }
 
 /// What a creator supplies; everything else is set by the store.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct NewCampaign {
     pub tenant: TenantId,
     pub owner: AccountId,
@@ -103,7 +103,7 @@ pub struct NewCampaign {
     pub default_co_host_delegations: Delegations,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemberStatus {
     Active,
     Left,
@@ -150,7 +150,7 @@ pub fn parse_role(text: &str) -> Option<CampaignRole> {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct MemberRow {
     pub member: MemberId,
     pub campaign: CampaignId,
@@ -168,14 +168,14 @@ pub struct MemberRow {
 }
 
 /// Seats and contributor slots in use, counted under the campaign lock.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SeatCounts {
     pub seats_in_use: u32,
     pub contributors_in_use: u32,
 }
 
 /// The account states the campaign service distinguishes. `Missing` counts as not active.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountStatus {
     Active,
     Closing,
@@ -200,7 +200,7 @@ impl AccountStatus {
 
 /// The one read the edge, O2, F and B use (5.1). `authorized` is false for a member whose
 /// account is not active, whatever the member row says.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct MemberSnapshot {
     pub member: MemberId,
     pub account: AccountId,
@@ -218,7 +218,7 @@ pub struct MemberSnapshot {
     pub event_seq: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct InvitationRow {
     pub id: InvitationId,
     pub campaign: CampaignId,
@@ -232,7 +232,7 @@ pub struct InvitationRow {
     pub revoked_at_ms: Option<u64>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct CodeRow {
     pub code_digest: [u8; 32],
     pub campaign: CampaignId,
@@ -241,7 +241,7 @@ pub struct CodeRow {
     pub revoked_at_ms: Option<u64>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestState {
     Pending,
     Approved,
@@ -270,7 +270,7 @@ impl RequestState {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct RequestRow {
     pub id: RequestId,
     pub campaign: CampaignId,
@@ -282,7 +282,7 @@ pub struct RequestRow {
     pub decided_at_ms: Option<u64>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransferKind {
     Host,
     Ownership,
@@ -305,7 +305,7 @@ impl TransferKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProposalState {
     Proposed,
     Accepted,
@@ -335,13 +335,13 @@ impl ProposalState {
 }
 
 /// What the displaced host becomes in a host transfer.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OldHostBecomes {
     Player,
     CoHost,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct ProposalRow {
     pub id: ProposalId,
     pub campaign: CampaignId,
@@ -384,7 +384,7 @@ pub fn parse_pairing_state(text: &str) -> Option<PairingState> {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct PairingRow {
     pub id: PairingId,
     pub campaign: Option<CampaignId>,
@@ -405,7 +405,7 @@ pub struct PairingRow {
 }
 
 /// Why a display ticket was revoked (a closed set).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RevokeReason {
     Unpaired,
     HostTransferred,
@@ -443,7 +443,7 @@ impl RevokeReason {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct TicketRow {
     pub id: TicketId,
     pub token_digest: [u8; 32],
@@ -460,7 +460,7 @@ pub struct TicketRow {
 }
 
 /// Who an event concerns (5.1): a member, a display ticket, or the whole campaign.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventScope {
     Member,
     Ticket,
@@ -488,7 +488,7 @@ impl EventScope {
 
 /// The closed set of event kinds. A consumer that meets an unknown kind treats it as a
 /// campaign-scope revocation and alerts (5.1).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventKind {
     Joined,
     Rejoined,
@@ -612,7 +612,7 @@ impl EventKind {
 
 /// An event to append. The constructors keep the scope columns consistent with the kind; the
 /// database CHECK constraint refuses any other shape.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct NewEvent {
     pub kind: EventKind,
     pub member: Option<(MemberId, u64)>,
@@ -675,7 +675,7 @@ impl NewEvent {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct EventRow {
     pub campaign: CampaignId,
     pub event_seq: u64,
@@ -692,7 +692,7 @@ pub struct EventRow {
 }
 
 /// A campaign's head in the feed: where its events end and which epoch they belong to.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CampaignHead {
     pub campaign: CampaignId,
     pub event_seq: u64,
@@ -700,7 +700,7 @@ pub struct CampaignHead {
 }
 
 /// One entry of the discovery hint read.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CampaignChange {
     pub campaign: CampaignId,
     pub event_seq: u64,
@@ -709,7 +709,7 @@ pub struct CampaignChange {
 }
 
 /// Where a chunk of `leave_all` stopped (8.7 step 7).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LeaveChunk {
     /// More memberships may remain; resume after this campaign.
     Continue(CampaignId),
@@ -720,7 +720,7 @@ pub enum LeaveChunk {
 }
 
 /// What a chunk did, for the caller's audit lines and alerts.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChunkReport {
     pub outcome: LeaveChunk,
     pub left: Vec<CampaignId>,
@@ -737,7 +737,7 @@ pub struct ChunkReport {
 }
 
 /// What reopening did to the scheduled deletions of an account's owned campaigns.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CancelReport {
     pub cancelled: Vec<CampaignId>,
     /// Already `deleting`: the cancellation is refused and the person is told.
@@ -745,7 +745,7 @@ pub struct CancelReport {
 }
 
 /// One line of the dashboard: a campaign the account is an active member of.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct DashboardRow {
     pub id: CampaignId,
     pub name: String,
@@ -762,7 +762,7 @@ pub struct DashboardRow {
 
 /// What the overview and settings tabs are built from, read in one statement so the roster, the
 /// counts and the settings agree.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct OverviewRows {
     pub campaign: CampaignRow,
     pub settings: crate::draft::CampaignSettings,

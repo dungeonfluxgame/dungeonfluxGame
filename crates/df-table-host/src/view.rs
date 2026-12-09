@@ -10,6 +10,8 @@
 
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 use df_playground::fixture::ElementShape;
 pub use df_playground::fixture::{ElementView, PivotView, TravelView};
 use df_playground::frame::FrameCanvas;
@@ -17,7 +19,6 @@ use df_table::canvas::Canvas;
 use df_table::element::{Color, Element, FieldValue, Pivot};
 use df_table::field_type::FieldType;
 use df_table::kind::{KindDefinition, Shape};
-use serde::{Deserialize, Serialize};
 
 /// Size drawn for an element whose kind has since been removed, in canvas units.
 const FALLBACK_SIZE_UNITS: f32 = 4.0;

@@ -28,6 +28,8 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use tokio_postgres::{Client, Config, NoTls};
+
 use df_imagery::execution::{
     CancelCommand, CapacityBounds, CapacityScope, CheckpointAlpha, ClaimCommand, ClaimToken,
     CompleteCommand, CompletionOutcome, DispatchId, DispatchMode, DispatchSettlement,
@@ -50,7 +52,6 @@ use df_persistence::imagery_execution::{
 };
 use df_persistence::postgres_tls::PostgresTransport;
 use df_types::{AccountId, CampaignId, OperationId, RunId};
-use tokio_postgres::{Client, Config, NoTls};
 
 const NOW_MS: i64 = 1_700_000_000_000;
 const DEADLINE_MS: i64 = NOW_MS + 50_000;
@@ -4298,51 +4299,164 @@ fn definitive_unusable_completion_requires_known_scoped_usage_without_fabricated
 #[test]
 fn expired_candidate_local_recovery_waits_for_sent_and_replays_one_canonical_child() {
     runtime().block_on(async {
-        use df_imagery::execution::{ReconciliationCommand,FinishRecoveryCommand,RecoveryDisposition};
-        use df_persistence::imagery_execution::{claim_recovery_in,prepare_reconciliation_in,
-            mark_local_sent_in,LocalSentOutcome,finish_recovery_in,read_stage_basis_in,read_current_dispatch_in};
-        let scratch=Scratch::open().await;let mut client=connect(&scratch.config()).await;
-        setup_world(&mut client).await;let candidate=retain_candidate(&mut client,&scratch.config()).await;
-        client.execute("UPDATE imagery.image_job SET state='retired'",&[]).await.expect("retire");
-        let tx=client.transaction().await.expect("recovery");
-        set_execution_gate_in(&tx,"local/transform",GATE_REVISION+1,false,at(60_000)).await.expect("disabled");
-        let lease=claim_recovery_in(&tx,&recovery_command(0x11,0x21,0x81,0x91,at(60_001))).await.expect("paid recovery");
-        let mut forged=lease.clone();forged.lease_until_ms=at(900_000);
-        let command=ReconciliationCommand {candidate_dispatch:candidate.scope.dispatch,child:stage_id(0x22),
-            dispatch:dispatch_id(0x82),claim:ClaimToken::from_bytes(&id(0x72)).expect("child claim"),
-            capacity:CapacityScope::new("local/transform").expect("local scope"),
-            recipe_revision:4,recipe_digest:[0xa7;32],now_ms:at(60_002)};
-        let child=prepare_reconciliation_in(&tx,&forged,&command).await.expect("local child");
-        assert_eq!(child.current.state,DispatchState::Prepared);assert!(child.current.local_accounting);
-        assert!(child.current.finance.is_none());assert_eq!(child.stage.lease_until_ms,lease.lease_until_ms);
-        let basis=read_stage_basis_in(&tx,&owner(),&job_id(0x11),&child.stage.stage).await.expect("basis");
-        assert_eq!(basis.parent_dispatch,Some(candidate.scope.dispatch));assert_eq!(basis.input_revision,4);
-        assert_eq!(basis.input_digest,[0xa7;32]);assert_ne!(basis.input_digest,candidate.descriptor.sha256);
-        assert_eq!(basis.config_revision,candidate.basis.config_revision);
-        let ack=FinishRecoveryCommand {owner:owner(),job:job_id(0x11),stage:stage_id(0x21),dispatch:dispatch_id(0x81),
-            claim:lease.token,claim_generation:lease.generation,disposition:RecoveryDisposition::Completed,now_ms:at(60_003)};
-        assert_eq!(finish_recovery_in(&tx,&ack).await,Err(ExecutionError::OperationConflict));
-        tx.commit().await.expect("prepared crash boundary");drop(client);
-        let mut client=connect(&scratch.config()).await;let tx=client.transaction().await.expect("restart replay");
-        let mut replay=command.clone();replay.child=stage_id(0x23);replay.dispatch=dispatch_id(0x83);
-        replay.claim=ClaimToken::from_bytes(&id(0x73)).expect("fresh candidate claim");replay.now_ms=at(60_004);
-        let restored=prepare_reconciliation_in(&tx,&lease,&replay).await.expect("canonical replay");
-        assert_eq!(restored.stage.stage,child.stage.stage);assert_eq!(restored.current,child.current);assert_eq!(restored.claim,child.claim);
-        let mark=MarkSentCommand::new(owner(),job_id(0x11),child.stage.stage,child.current.dispatch,
-            child.claim.token,child.claim.generation,at(60_005)).expect("local marker");
-        assert_eq!(mark_local_sent_in(&tx,&mark).await.expect("source transaction gate"),LocalSentOutcome::New);
-        tx.commit().await.expect("Sent crash boundary");drop(client);
-        let mut client=connect(&scratch.config()).await;let tx=client.transaction().await.expect("lost sent ack");
-        assert_eq!(mark_local_sent_in(&tx,&mark).await.expect("no second egress"),LocalSentOutcome::AlreadySent);
-        assert_eq!(read_current_dispatch_in(&tx,&owner(),&job_id(0x11),&child.stage.stage).await.expect("exact child cursor").expect("child").state,DispatchState::Sent);
-        finish_recovery_in(&tx,&FinishRecoveryCommand{now_ms:at(60_006),..ack}).await.expect("discoverable sent child allows ack");
+        use df_imagery::execution::{
+            FinishRecoveryCommand, ReconciliationCommand, RecoveryDisposition,
+        };
+        use df_persistence::imagery_execution::{
+            LocalSentOutcome, claim_recovery_in, finish_recovery_in, mark_local_sent_in,
+            prepare_reconciliation_in, read_current_dispatch_in, read_stage_basis_in,
+        };
+        let scratch = Scratch::open().await;
+        let mut client = connect(&scratch.config()).await;
+        setup_world(&mut client).await;
+        let candidate = retain_candidate(&mut client, &scratch.config()).await;
+        client
+            .execute("UPDATE imagery.image_job SET state='retired'", &[])
+            .await
+            .expect("retire");
+        let tx = client.transaction().await.expect("recovery");
+        set_execution_gate_in(&tx, "local/transform", GATE_REVISION + 1, false, at(60_000))
+            .await
+            .expect("disabled");
+        let lease = claim_recovery_in(&tx, &recovery_command(0x11, 0x21, 0x81, 0x91, at(60_001)))
+            .await
+            .expect("paid recovery");
+        let mut forged = lease.clone();
+        forged.lease_until_ms = at(900_000);
+        let command = ReconciliationCommand {
+            candidate_dispatch: candidate.scope.dispatch,
+            child: stage_id(0x22),
+            dispatch: dispatch_id(0x82),
+            claim: ClaimToken::from_bytes(&id(0x72)).expect("child claim"),
+            capacity: CapacityScope::new("local/transform").expect("local scope"),
+            recipe_revision: 4,
+            recipe_digest: [0xa7; 32],
+            now_ms: at(60_002),
+        };
+        let child = prepare_reconciliation_in(&tx, &forged, &command)
+            .await
+            .expect("local child");
+        assert_eq!(child.current.state, DispatchState::Prepared);
+        assert!(child.current.local_accounting);
+        assert!(child.current.finance.is_none());
+        assert_eq!(child.stage.lease_until_ms, lease.lease_until_ms);
+        let basis = read_stage_basis_in(&tx, &owner(), &job_id(0x11), &child.stage.stage)
+            .await
+            .expect("basis");
+        assert_eq!(basis.parent_dispatch, Some(candidate.scope.dispatch));
+        assert_eq!(basis.input_revision, 4);
+        assert_eq!(basis.input_digest, [0xa7; 32]);
+        assert_ne!(basis.input_digest, candidate.descriptor.sha256);
+        assert_eq!(basis.config_revision, candidate.basis.config_revision);
+        let ack = FinishRecoveryCommand {
+            owner: owner(),
+            job: job_id(0x11),
+            stage: stage_id(0x21),
+            dispatch: dispatch_id(0x81),
+            claim: lease.token,
+            claim_generation: lease.generation,
+            disposition: RecoveryDisposition::Completed,
+            now_ms: at(60_003),
+        };
+        assert_eq!(
+            finish_recovery_in(&tx, &ack).await,
+            Err(ExecutionError::OperationConflict)
+        );
+        tx.commit().await.expect("prepared crash boundary");
+        drop(client);
+        let mut client = connect(&scratch.config()).await;
+        let tx = client.transaction().await.expect("restart replay");
+        let mut replay = command.clone();
+        replay.child = stage_id(0x23);
+        replay.dispatch = dispatch_id(0x83);
+        replay.claim = ClaimToken::from_bytes(&id(0x73)).expect("fresh candidate claim");
+        replay.now_ms = at(60_004);
+        let restored = prepare_reconciliation_in(&tx, &lease, &replay)
+            .await
+            .expect("canonical replay");
+        assert_eq!(restored.stage.stage, child.stage.stage);
+        assert_eq!(restored.current, child.current);
+        assert_eq!(restored.claim, child.claim);
+        let mark = MarkSentCommand::new(
+            owner(),
+            job_id(0x11),
+            child.stage.stage,
+            child.current.dispatch,
+            child.claim.token,
+            child.claim.generation,
+            at(60_005),
+        )
+        .expect("local marker");
+        assert_eq!(
+            mark_local_sent_in(&tx, &mark)
+                .await
+                .expect("source transaction gate"),
+            LocalSentOutcome::New
+        );
+        tx.commit().await.expect("Sent crash boundary");
+        drop(client);
+        let mut client = connect(&scratch.config()).await;
+        let tx = client.transaction().await.expect("lost sent ack");
+        assert_eq!(
+            mark_local_sent_in(&tx, &mark)
+                .await
+                .expect("no second egress"),
+            LocalSentOutcome::AlreadySent
+        );
+        assert_eq!(
+            read_current_dispatch_in(&tx, &owner(), &job_id(0x11), &child.stage.stage)
+                .await
+                .expect("exact child cursor")
+                .expect("child")
+                .state,
+            DispatchState::Sent
+        );
+        finish_recovery_in(
+            &tx,
+            &FinishRecoveryCommand {
+                now_ms: at(60_006),
+                ..ack
+            },
+        )
+        .await
+        .expect("discoverable sent child allows ack");
         tx.commit().await.expect("ack commit");
-        let tx=client.transaction().await.expect("old proof");
-        assert_eq!(prepare_reconciliation_in(&tx,&lease,&replay).await,Err(ExecutionError::LostClaim));tx.rollback().await.expect("rollback");
-        assert_eq!(dispatch_count(&client,0x11,0x21).await,1);assert_eq!(dispatch_count(&client,0x11,0x22).await,1);
-        assert_eq!(client.query_one("SELECT count(*) FROM imagery.image_dispatch_attempt WHERE NOT local_accounting",&[]).await.expect("paid sends").get::<_,i64>(0),1);
-        assert_eq!(client.query_one("SELECT count(*) FROM media.asset",&[]).await.expect("no assets").get::<_,i64>(0),0);
-        assert_eq!(client.query_one("SELECT count(*) FROM imagery.image_interest",&[]).await.expect("no new demand").get::<_,i64>(0),1);
+        let tx = client.transaction().await.expect("old proof");
+        assert_eq!(
+            prepare_reconciliation_in(&tx, &lease, &replay).await,
+            Err(ExecutionError::LostClaim)
+        );
+        tx.rollback().await.expect("rollback");
+        assert_eq!(dispatch_count(&client, 0x11, 0x21).await, 1);
+        assert_eq!(dispatch_count(&client, 0x11, 0x22).await, 1);
+        assert_eq!(
+            client
+                .query_one(
+                    "SELECT count(*) FROM imagery.image_dispatch_attempt \
+                     WHERE NOT local_accounting",
+                    &[]
+                )
+                .await
+                .expect("paid sends")
+                .get::<_, i64>(0),
+            1
+        );
+        assert_eq!(
+            client
+                .query_one("SELECT count(*) FROM media.asset", &[])
+                .await
+                .expect("no assets")
+                .get::<_, i64>(0),
+            0
+        );
+        assert_eq!(
+            client
+                .query_one("SELECT count(*) FROM imagery.image_interest", &[])
+                .await
+                .expect("no new demand")
+                .get::<_, i64>(0),
+            1
+        );
         scratch.finish().await;
     });
 }
@@ -4559,50 +4673,191 @@ fn urgency_is_immutable_per_interest_and_age_promotes_fifo_without_changing_cont
 #[test]
 fn direct_winning_inspection_recovery_finalizes_exact_candidate_without_reopening_paid_work() {
     runtime().block_on(async {
-        use df_imagery::execution::{DecisionBasis,DecisionKind,DecisionObservation,ObservationReceipt,ExecutionScope,ReconciliationCommand};
-        use df_persistence::imagery_execution::{read_stage_basis_in,record_decision_observation_in,
-            claim_recovery_in,prepare_reconciliation_in,mark_local_sent_in,LocalSentOutcome};
-        let scratch=Scratch::open().await;let mut client=connect(&scratch.config()).await;
-        setup_world(&mut client).await;let candidate=retain_candidate(&mut client,&scratch.config()).await;
-        let tx=client.transaction().await.expect("inspection child");
-        let mut enqueue=enqueue_command(0x11,0x22,at(7)).with_parent(candidate.scope.dispatch);enqueue.kind=StageKind::Inspection;
-        enqueue_stage_in(&tx,&enqueue).await.expect("real child");tx.commit().await.expect("enqueue commit");
-        claim(&mut client,0x11,0x22,0x72,0,at(8)).await;
-        let tx=client.transaction().await.expect("inspection Sent");
-        prepare_dispatch_in(&tx,&prepare_command(0x11,0x22,0x82,0x72,1,hosted_mode(0x82),at(9))).await.expect("prepare");
-        mark_sent_in(&tx,&mark_sent_command(0x11,0x22,0x82,0x72,1,at(10))).await.expect("inspection send marker");
-        let basis=read_stage_basis_in(&tx,&owner(),&job_id(0x11),&stage_id(0x22)).await.expect("actual parent basis");
+        use df_imagery::execution::{
+            DecisionBasis, DecisionKind, DecisionObservation, ExecutionScope, ObservationReceipt,
+            ReconciliationCommand,
+        };
+        use df_persistence::imagery_execution::{
+            LocalSentOutcome, claim_recovery_in, mark_local_sent_in, prepare_reconciliation_in,
+            read_stage_basis_in, record_decision_observation_in,
+        };
+        let scratch = Scratch::open().await;
+        let mut client = connect(&scratch.config()).await;
+        setup_world(&mut client).await;
+        let candidate = retain_candidate(&mut client, &scratch.config()).await;
+        let tx = client.transaction().await.expect("inspection child");
+        let mut enqueue =
+            enqueue_command(0x11, 0x22, at(7)).with_parent(candidate.scope.dispatch);
+        enqueue.kind = StageKind::Inspection;
+        enqueue_stage_in(&tx, &enqueue).await.expect("real child");
+        tx.commit().await.expect("enqueue commit");
+        claim(&mut client, 0x11, 0x22, 0x72, 0, at(8)).await;
+        let tx = client.transaction().await.expect("inspection Sent");
+        prepare_dispatch_in(
+            &tx,
+            &prepare_command(0x11, 0x22, 0x82, 0x72, 1, hosted_mode(0x82), at(9)),
+        )
+        .await
+        .expect("prepare");
+        mark_sent_in(&tx, &mark_sent_command(0x11, 0x22, 0x82, 0x72, 1, at(10)))
+            .await
+            .expect("inspection send marker");
+        let basis = read_stage_basis_in(&tx, &owner(), &job_id(0x11), &stage_id(0x22))
+            .await
+            .expect("actual parent basis");
         tx.commit().await.expect("Sent commit");
-        let scope=ExecutionScope{owner:owner(),job:job_id(0x11),stage:stage_id(0x22),dispatch:dispatch_id(0x82)};
-        let payload=br#"{"accepted":true}"#.to_vec();
-        record_raw_usage(&scratch.config(),&scope,1,Some(payload.clone()),df_imagery::cost::UsageEvidence::Reported,true).await;
-        let observation=DecisionObservation::new(scope,DecisionKind::Inspection,1,
-            DecisionBasis{schema_revision:1,validator_revision:1,stage:basis},payload,
-            ObservationReceipt{usage_revision:1,observed_at_ms:at(11)},1024).expect("decision evidence");
-        let tx=client.transaction().await.expect("inspection decision");
-        record_decision_observation_in(&tx,&observation).await.expect("durable decision");
-        complete_dispatch_in(&tx,&finish_command(0x11,0x22,0x82,0x72,1,CompletionOutcome::Decision{observation_version:1,usage_revision:1},at(12))).await.expect("inspection win");
-        mirror_settlement_in(&tx,&owner(),&job_id(0x11),&stage_id(0x22),&dispatch_id(0x82),DispatchSettlement::Settled,at(13)).await.expect("inspection settlement");
+        let scope = ExecutionScope {
+            owner: owner(),
+            job: job_id(0x11),
+            stage: stage_id(0x22),
+            dispatch: dispatch_id(0x82),
+        };
+        let payload = br#"{"accepted":true}"#.to_vec();
+        record_raw_usage(
+            &scratch.config(),
+            &scope,
+            1,
+            Some(payload.clone()),
+            df_imagery::cost::UsageEvidence::Reported,
+            true,
+        )
+        .await;
+        let observation = DecisionObservation::new(
+            scope,
+            DecisionKind::Inspection,
+            1,
+            DecisionBasis {
+                schema_revision: 1,
+                validator_revision: 1,
+                stage: basis,
+            },
+            payload,
+            ObservationReceipt {
+                usage_revision: 1,
+                observed_at_ms: at(11),
+            },
+            1024,
+        )
+        .expect("decision evidence");
+        let tx = client.transaction().await.expect("inspection decision");
+        record_decision_observation_in(&tx, &observation)
+            .await
+            .expect("durable decision");
+        complete_dispatch_in(
+            &tx,
+            &finish_command(
+                0x11,
+                0x22,
+                0x82,
+                0x72,
+                1,
+                CompletionOutcome::Decision {
+                    observation_version: 1,
+                    usage_revision: 1,
+                },
+                at(12),
+            ),
+        )
+        .await
+        .expect("inspection win");
+        mirror_settlement_in(
+            &tx,
+            &owner(),
+            &job_id(0x11),
+            &stage_id(0x22),
+            &dispatch_id(0x82),
+            DispatchSettlement::Settled,
+            at(13),
+        )
+        .await
+        .expect("inspection settlement");
         tx.commit().await.expect("decision commit");
-        client.execute("UPDATE imagery.image_job SET state='retired'",&[]).await.expect("retire");
-        let tx=client.transaction().await.expect("inspection recovery");
-        let lease=claim_recovery_in(&tx,&recovery_command(0x11,0x22,0x82,0x92,at(60_001))).await.expect("direct inspection recovery");
-        let command=ReconciliationCommand{candidate_dispatch:candidate.scope.dispatch,child:stage_id(0x23),dispatch:dispatch_id(0x83),
-            claim:ClaimToken::from_bytes(&id(0x73)).expect("claim"),capacity:CapacityScope::new("local/transform").expect("scope"),
-            recipe_revision:4,recipe_digest:[0xa8;32],now_ms:at(60_002)};
-        let child=prepare_reconciliation_in(&tx,&lease,&command).await.expect("one-hop local child");
-        assert_eq!(df_persistence::imagery_execution::finish_recovery_in(&tx,
-            &df_imagery::execution::FinishRecoveryCommand{owner:owner(),job:job_id(0x11),stage:stage_id(0x22),dispatch:dispatch_id(0x82),
-                claim:lease.token,claim_generation:lease.generation,disposition:df_imagery::execution::RecoveryDisposition::Completed,now_ms:at(60_003)}).await,
-            Err(ExecutionError::OperationConflict));
-        let final_basis=read_stage_basis_in(&tx,&owner(),&job_id(0x11),&child.stage.stage).await.expect("final basis");
-        assert_eq!(final_basis.parent_dispatch,Some(candidate.scope.dispatch));assert_ne!(final_basis.parent_dispatch,Some(lease.stage.current.dispatch));
-        assert_eq!(child.current.state,DispatchState::Prepared);
-        assert_eq!(mark_local_sent_in(&tx,&MarkSentCommand::new(owner(),job_id(0x11),child.stage.stage,
-            child.current.dispatch,child.claim.token,child.claim.generation,at(60_003)).expect("marker")).await.expect("exact actor gate"),LocalSentOutcome::New);
+        client
+            .execute("UPDATE imagery.image_job SET state='retired'", &[])
+            .await
+            .expect("retire");
+        let tx = client.transaction().await.expect("inspection recovery");
+        let lease = claim_recovery_in(&tx, &recovery_command(0x11, 0x22, 0x82, 0x92, at(60_001)))
+            .await
+            .expect("direct inspection recovery");
+        let command = ReconciliationCommand {
+            candidate_dispatch: candidate.scope.dispatch,
+            child: stage_id(0x23),
+            dispatch: dispatch_id(0x83),
+            claim: ClaimToken::from_bytes(&id(0x73)).expect("claim"),
+            capacity: CapacityScope::new("local/transform").expect("scope"),
+            recipe_revision: 4,
+            recipe_digest: [0xa8; 32],
+            now_ms: at(60_002),
+        };
+        let child = prepare_reconciliation_in(&tx, &lease, &command)
+            .await
+            .expect("one-hop local child");
+        assert_eq!(
+            df_persistence::imagery_execution::finish_recovery_in(
+                &tx,
+                &df_imagery::execution::FinishRecoveryCommand {
+                    owner: owner(),
+                    job: job_id(0x11),
+                    stage: stage_id(0x22),
+                    dispatch: dispatch_id(0x82),
+                    claim: lease.token,
+                    claim_generation: lease.generation,
+                    disposition: df_imagery::execution::RecoveryDisposition::Completed,
+                    now_ms: at(60_003),
+                }
+            )
+            .await,
+            Err(ExecutionError::OperationConflict)
+        );
+        let final_basis = read_stage_basis_in(&tx, &owner(), &job_id(0x11), &child.stage.stage)
+            .await
+            .expect("final basis");
+        assert_eq!(final_basis.parent_dispatch, Some(candidate.scope.dispatch));
+        assert_ne!(
+            final_basis.parent_dispatch,
+            Some(lease.stage.current.dispatch)
+        );
+        assert_eq!(child.current.state, DispatchState::Prepared);
+        assert_eq!(
+            mark_local_sent_in(
+                &tx,
+                &MarkSentCommand::new(
+                    owner(),
+                    job_id(0x11),
+                    child.stage.stage,
+                    child.current.dispatch,
+                    child.claim.token,
+                    child.claim.generation,
+                    at(60_003)
+                )
+                .expect("marker")
+            )
+            .await
+            .expect("exact actor gate"),
+            LocalSentOutcome::New
+        );
         tx.commit().await.expect("local commit");
-        assert_eq!(client.query_one("SELECT count(*) FROM imagery.image_dispatch_attempt WHERE NOT local_accounting",&[]).await.expect("original paid count").get::<_,i64>(0),2);
-        assert_eq!(client.query_one("SELECT count(*) FROM media.asset",&[]).await.expect("journal never publishes").get::<_,i64>(0),0);
+        assert_eq!(
+            client
+                .query_one(
+                    "SELECT count(*) FROM imagery.image_dispatch_attempt \
+                     WHERE NOT local_accounting",
+                    &[]
+                )
+                .await
+                .expect("original paid count")
+                .get::<_, i64>(0),
+            2
+        );
+        assert_eq!(
+            client
+                .query_one("SELECT count(*) FROM media.asset", &[])
+                .await
+                .expect("journal never publishes")
+                .get::<_, i64>(0),
+            0
+        );
         scratch.finish().await;
     });
 }

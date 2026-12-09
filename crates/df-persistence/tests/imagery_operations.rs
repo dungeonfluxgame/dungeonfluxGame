@@ -8,17 +8,18 @@
 
 mod runtime_support;
 
+use tokio_postgres::{Client, Config, NoTls};
+
 use df_imagery::{
     AcceptCommand, AcceptOutcome, AcceptTarget, FreezeCommand, FreezeOutcome, ImageInterestId,
-    ImageJobId, ImageJournal, InterestState, JobState, JoinRefusal, JournalError, SharingIdentity,
-    VersionedSnapshot, WithdrawOutcome,
+    ImageJobId, ImageJournal, ImageOwner, InterestState, JobState, JoinRefusal, JournalError,
+    OperationIdentity, SharingIdentity, VersionedSnapshot, WithdrawOutcome,
 };
-use df_imagery::{ImageOwner, OperationIdentity};
 use df_persistence::PostgresImageJournal;
 use df_persistence::postgres_tls::PostgresTransport;
 use df_types::{AccountId, CampaignId, OperationId, RunId};
+
 use runtime_support::run;
-use tokio_postgres::{Client, Config, NoTls};
 
 /// Never these ports: the game's and the other owned test servers.
 const FORBIDDEN_PORTS: [u16; 4] = [0, 55517, 55439, 63309];
@@ -1246,7 +1247,9 @@ fn schema_rejects_dangling_cross_owner_and_wrong_job_links() {
         let dangling = client
             .execute(
                 "INSERT INTO imagery.image_operation (owner_scope, operation_id, fingerprint, \
-                 job_id, interest_id, created_at_ms) VALUES ($1, $2, '\\x0101010101010101010101010101010101010101010101010101010101010101', $3, $4, 1000)",
+                 job_id, interest_id, created_at_ms) VALUES ($1, $2, \
+                 '\\x0101010101010101010101010101010101010101010101010101010101010101', \
+                 $3, $4, 1000)",
                 &[&scope, &unknown_operation, &unknown_job, &unknown_interest],
             )
             .await
@@ -1260,7 +1263,9 @@ fn schema_rejects_dangling_cross_owner_and_wrong_job_links() {
         let cross_owner = client
             .execute(
                 "INSERT INTO imagery.image_operation (owner_scope, operation_id, fingerprint, \
-                 job_id, interest_id, created_at_ms) VALUES ($1, $2, '\\x0101010101010101010101010101010101010101010101010101010101010101', $3, $4, 1000)",
+                 job_id, interest_id, created_at_ms) VALUES ($1, $2, \
+                 '\\x0101010101010101010101010101010101010101010101010101010101010101', \
+                 $3, $4, 1000)",
                 &[&other_scope, &unknown_operation, &job1, &unknown_interest],
             )
             .await
@@ -1276,7 +1281,9 @@ fn schema_rejects_dangling_cross_owner_and_wrong_job_links() {
         let tx = client.transaction().await.expect("transaction");
         tx.execute(
             "INSERT INTO imagery.image_operation (owner_scope, operation_id, fingerprint, \
-             job_id, interest_id, created_at_ms) VALUES ($1, $2, '\\x0101010101010101010101010101010101010101010101010101010101010101', $3, $4, 1000)",
+             job_id, interest_id, created_at_ms) VALUES ($1, $2, \
+             '\\x0101010101010101010101010101010101010101010101010101010101010101', \
+             $3, $4, 1000)",
             &[&scope, &unknown_operation, &job1, &unknown_interest],
         )
         .await

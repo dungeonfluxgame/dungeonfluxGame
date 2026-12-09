@@ -6,10 +6,11 @@
 
 use std::sync::Arc;
 
+use serde_json::{Value, json};
+
 use df_playground::fixture::RollOutcome;
 use df_playground::path::PLAY_SEAT_ROLL;
 use df_playground::seat::wire::{SeatCheck, SeatRoll, SeatRolled};
-use serde_json::{Value, json};
 
 use super::fixtures::{
     VirtualClock, athletics_answer, dice_showing, line_answer, routes_over, sheet, table,

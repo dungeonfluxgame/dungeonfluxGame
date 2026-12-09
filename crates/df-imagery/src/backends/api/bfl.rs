@@ -10,15 +10,16 @@ use std::{net::SocketAddr, time::Duration};
 
 use serde_json::{Value, json};
 
+use df_providers::{
+    EncodedMediaFacts, HttpMethod, HttpRequest, NativeHttp, NativeHttpCause, TextSchemaLimits,
+    inspect_png_off_worker, parse_unique_json,
+};
+
 use super::codec::jpeg_size;
 use super::{
     ApiCallError, ApiError, ApiExchange, DeclineContract, GeneratedImage, ImageBackground,
     ImageEdit, ImageFormat, ImageUsage, OperationalBounds, check_credential,
     check_credentialed_origin, check_endpoint_url, check_model_slug,
-};
-use df_providers::{
-    EncodedMediaFacts, HttpMethod, HttpRequest, NativeHttp, NativeHttpCause, TextSchemaLimits,
-    inspect_png_off_worker, parse_unique_json,
 };
 
 pub(crate) use df_providers::BFL_FLUX3_IMAGE;
@@ -96,7 +97,7 @@ impl std::fmt::Debug for BflConfig {
 /// `request_id` is the bounded opaque supplier correlation extracted from
 /// the polling locator; the locator itself is revalidated on resume.
 /// Locators never appear in diagnostics.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct BflPortraitCheckpoint {
     pub(crate) origin: String,
     pub(crate) model_route: String,

@@ -1,5 +1,6 @@
-use super::*;
 use std::sync::atomic::{AtomicI64, Ordering};
+
+use super::*;
 
 struct Clock(AtomicI64);
 impl ServiceClock for Clock {

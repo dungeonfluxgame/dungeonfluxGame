@@ -6,11 +6,12 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
 use df_playground::look::wire::{
     LockState, LookDetail, LookStudioView, PictureFailure, VersionState,
 };
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
 
 use super::catalog::LOOK_DIRECTORY;
 use super::request::{LookError, PosesView};
@@ -23,7 +24,7 @@ const POSES_FILE: &str = "poses.json";
 
 /// One seat's studio as its file keeps it: the view the phone is shown, and the number the next
 /// version takes (never reused, so a version's picture is never overwritten).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct StudioRecord {
     pub(crate) next_version: u64,

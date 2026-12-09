@@ -1,4 +1,11 @@
 //! Intermediate candidates and honest local finalization over one retained publication anchor.
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+use sha2::{Digest, Sha256};
+
+use df_assets::{AssetVariant, ImageAlphaRequirement, ImageIntent, ImageProofLimits};
+
 use super::{dispatch, ports::*, worker::NativeImageRuntime};
 use crate::cost::{ImageCostProjection, UsageRevision};
 use crate::execution::*;
@@ -7,10 +14,6 @@ use crate::publication::{
     FinalDecisionRef, FinalOutputSelection, FrozenOutput, PublishedImage, recipe_digest,
 };
 use crate::{BackendId, ImageConfig, ImageJob, ImageJournal, JobState, ServiceClock};
-use df_assets::{AssetVariant, ImageAlphaRequirement, ImageIntent, ImageProofLimits};
-use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
-use std::time::Duration;
 
 /// The size a generated candidate is checked against.
 ///

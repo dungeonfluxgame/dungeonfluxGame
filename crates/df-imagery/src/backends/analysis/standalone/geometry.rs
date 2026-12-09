@@ -1,12 +1,13 @@
 //! Legacy score filtering, mask overlap pairing, left-to-right numbering and locator matching.
+use df_providers::{HeadBox, MaskRows, PixelBox, SegmentInstance};
+
 use super::ReadError;
 use crate::runtime::RuntimeError;
 use crate::service::analysis_types::{AnalysisMaskSet, ImageAnalysisResult, SegmentationPrompt};
-use df_providers::{HeadBox, MaskRows, PixelBox, SegmentInstance};
 const MINIMUM_SCORE: f32 = 0.5;
 const HEAD_INSIDE_PERSON: f64 = 0.6;
 const MINIMUM_LOCATOR_OVERLAP: f32 = 0.3;
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct SegmentedPerson {
     pub(super) candidate: usize,
     pub(super) body: HeadBox,

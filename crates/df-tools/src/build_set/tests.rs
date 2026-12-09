@@ -1,13 +1,15 @@
-use super::*;
-use filesystem::{Phase, Publisher, resolve, seal};
-use sha2::{Digest, Sha256};
+// Unix-only file properties (modes, symlinks) keep their assertions on Unix.
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::{
     fs,
     sync::atomic::{AtomicUsize, Ordering},
 };
-// Unix-only file properties (modes, symlinks) keep their assertions on Unix.
-#[cfg(unix)]
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+
+use sha2::{Digest, Sha256};
+
+use super::*;
+use filesystem::{Phase, Publisher, resolve, seal};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
@@ -70,7 +72,8 @@ fn candidate(base: &Path, generation: usize) -> (PathBuf, Manifest) {
     let asset = format!("asset-{generation}").into_bytes();
     fs::write(input.join("web/assets/map.png"), &asset).unwrap();
     let content = format!(
-        "DF-BUILD-CONTENT-V1\nrevision=content-{generation}\nasset:map\tweb/assets/map.png\t{}\t{}\n",
+        "DF-BUILD-CONTENT-V1\nrevision=content-{generation}\n\
+         asset:map\tweb/assets/map.png\t{}\t{}\n",
         asset.len(),
         hex(&Sha256::digest(&asset).into())
     );
@@ -176,9 +179,10 @@ fn publication_recovery_boundary() {
             .unwrap()
             .replace(&format!("{name}={name}-1"), &format!("{name}=different"));
         let changed = parse_identity(value.as_bytes()).unwrap();
-        assert!(
-            matches!(compare_identity(&identity(1), &changed), Err(BuildSetError::RevisionMismatch(r)) if r == revision)
-        );
+        assert!(matches!(
+            compare_identity(&identity(1), &changed),
+            Err(BuildSetError::RevisionMismatch(r)) if r == revision
+        ));
     }
     for value in ["", "bad label", "λ", &"x".repeat(129)] {
         let bytes = identity_bytes(&identity(1));

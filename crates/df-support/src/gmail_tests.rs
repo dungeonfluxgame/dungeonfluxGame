@@ -1,5 +1,6 @@
-use super::*;
 use serde_json::json;
+
+use super::*;
 
 #[test]
 fn parses_a_gmail_message_and_decodes_its_plain_text_body() {

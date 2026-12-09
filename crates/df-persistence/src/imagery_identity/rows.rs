@@ -319,10 +319,22 @@ pub(super) async fn rotate_host_seat(
     if seat.get::<_, Vec<u8>>("generation").as_slice() != old_generation.as_slice() {
         return Err(IdentityError::Conflict);
     }
-    transaction.execute(
-        "INSERT INTO imagery.image_host_seat_rotation VALUES ($1::bytea,$2::bytea,$3::bytea,$4::bytea,$5::bytea,$6::bytea,$7::bytea)",
-        &[&bytes(tenant),&bytes(campaign),&bytes(hosted_session),&bytes(account),&bytes(member),&bytes(old_generation),&bytes(new_generation)],
-    ).await.map_err(statement_failure)?;
+    transaction
+        .execute(
+            "INSERT INTO imagery.image_host_seat_rotation \
+             VALUES ($1::bytea,$2::bytea,$3::bytea,$4::bytea,$5::bytea,$6::bytea,$7::bytea)",
+            &[
+                &bytes(tenant),
+                &bytes(campaign),
+                &bytes(hosted_session),
+                &bytes(account),
+                &bytes(member),
+                &bytes(old_generation),
+                &bytes(new_generation),
+            ],
+        )
+        .await
+        .map_err(statement_failure)?;
     transaction
         .execute(
             "UPDATE imagery.image_host_seat_binding SET generation=$6::bytea,updated_at_ms=$7 \
@@ -445,7 +457,8 @@ pub(super) async fn insert_local_guest(
             "INSERT INTO imagery.image_local_guest \
              (member_id, session_id, guest_account_id, operation_id, fingerprint, \
              generation, created_at_ms, updated_at_ms) \
-             VALUES ($6::bytea, $7::bytea, $1::bytea, $2::bytea, $3::bytea, $4::bytea, $5, $5) ON CONFLICT DO NOTHING",
+             VALUES ($6::bytea, $7::bytea, $1::bytea, $2::bytea, $3::bytea, $4::bytea, $5, $5) \
+             ON CONFLICT DO NOTHING",
             &[
                 &bytes(&binding.account),
                 &bytes(&binding.operation),

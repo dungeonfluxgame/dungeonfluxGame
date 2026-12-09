@@ -1,27 +1,28 @@
 //! SRD 5.2.1 Species: optional ancestry triggers and Dragonborn saving-throw area damage.
+use serde::{Deserialize, Serialize};
+
 use super::resolve::{D20Reroll, D20Test, Draws, take_d20};
 use super::{Battle, Cell, DamageType, RuleError, Size};
 use crate::listed::listed_enum;
 use crate::species::{Ancestry, GiantAncestry};
-use serde::{Deserialize, Serialize};
 
 /// Most species-damage records one battle retains; a new record beyond this is refused.
 pub(super) const MAXIMUM_SPECIES_DAMAGE_RECORDS: usize = 64;
 
 /// The area of a Dragonborn Breath Weapon.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BreathShape {
     Cone,
     Line,
 }
 /// One of eight grid directions. Validation rejects zero or nonunit components.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BreathDirection {
     pub column: i8,
     pub row: i8,
 }
 /// One target's saving throw against a species area effect.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SavingThrowSummary {
     pub target: u32,
     pub die: u32,
@@ -34,7 +35,7 @@ pub struct SavingThrowSummary {
 listed_enum! {
     keyed
     /// A species reaction a battle may wait on.
-    #[derive(Deserialize, Serialize, Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum SpeciesReaction {
         StoneEndurance,
@@ -50,7 +51,7 @@ impl SpeciesReaction {
         }
     }
 }
-#[derive(Deserialize, Serialize, Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SpeciesDamage {
     pub source: u32,
