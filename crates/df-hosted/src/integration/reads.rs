@@ -20,7 +20,7 @@ impl Reads {
     }
 }
 fn id(row: &Row, index: usize) -> Result<TokenId, ReadFailure> {
-    let bytes: Vec<u8> = row.try_get(index).map_err(|_| ReadFailure)?;
+    let bytes: &[u8] = row.try_get(index).map_err(|_| ReadFailure)?;
     Ok(TokenId(bytes.try_into().map_err(|_| ReadFailure)?))
 }
 fn role(
@@ -72,7 +72,7 @@ impl IntegrationReads for Reads {
                 ),
                 &[
                     &account.as_bytes().as_slice(),
-                    &after.map(|id| id.0.to_vec()),
+                    &after.as_ref().map(|id| id.0.as_slice()),
                     &i64::from(limit.min(100) + 1),
                 ],
             )
@@ -117,7 +117,7 @@ impl IntegrationReads for Reads {
                  AND ($2::bytea IS NULL OR s.session_id>$2) ORDER BY s.session_id LIMIT $3",
                 &[
                     &account.as_bytes().as_slice(),
-                    &after.map(|id| id.0.to_vec()),
+                    &after.as_ref().map(|id| id.0.as_slice()),
                     &i64::from(limit.min(100) + 1),
                 ],
             )

@@ -4,12 +4,17 @@
 //! address, an account id or a client IP, so an unknown address throttles exactly like a known one
 //! and no address or IP is held in memory in the clear.
 
-use std::{collections::HashMap, net::IpAddr, sync::Mutex};
+use std::{
+    collections::HashMap,
+    io::{Cursor, Write as _},
+    net::IpAddr,
+    sync::Mutex,
+};
 
 use df_auth::throttle::{ThrottleDecision, ThrottlePolicy, Window, counted, decide};
 use df_types::{AccountId, saturating_millis};
 
-use crate::tokens::{RandomUnavailable, keyed_digest, random_bytes};
+use crate::tokens::{RandomUnavailable, keyed_digest, keyed_digest_parts, random_bytes};
 
 /// Keys tracked at once; at the bound, expired windows go first, then the oldest.
 pub const MAXIMUM_TRACKED_KEYS: usize = 65_536;
@@ -136,15 +141,23 @@ impl Throttles {
     }
 
     fn key(&self, scope: ThrottleScope, subject: Subject<'_>) -> Key {
-        let material = match subject {
-            Subject::Email(email) => [b"email:".as_slice(), email.as_bytes()].concat(),
+        let digest = match subject {
+            Subject::Email(email) => keyed_digest_parts(&self.key, &[b"email:", email.as_bytes()]),
             // A request without a peer address shares one counter: the deployment must pass
             // connection info for per-IP limits to be per IP.
-            Subject::Ip(None) => b"ip:none".to_vec(),
-            Subject::Ip(Some(ip)) => format!("ip:{ip}").into_bytes(),
-            Subject::Account(account) => [b"account:".as_slice(), account.as_bytes()].concat(),
+            Subject::Ip(None) => keyed_digest(&self.key, b"ip:none"),
+            Subject::Ip(Some(ip)) => {
+                // `ip:` + longest IPv6 text (45 bytes) fits in 64 bytes.
+                let mut buf = [0_u8; 64];
+                let mut cursor = Cursor::new(&mut buf[..]);
+                let _ = write!(cursor, "ip:{ip}");
+                let len = usize::try_from(cursor.position()).unwrap_or(buf.len());
+                keyed_digest(&self.key, &buf[..len])
+            }
+            Subject::Account(account) => {
+                keyed_digest_parts(&self.key, &[b"account:", account.as_bytes()])
+            }
         };
-        let digest = keyed_digest(&self.key, &material);
         let mut short = [0_u8; 16];
         short.copy_from_slice(&digest[..16]);
         Key {

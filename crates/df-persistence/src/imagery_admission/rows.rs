@@ -82,11 +82,11 @@ fn statement_failure(error: tokio_postgres::Error) -> FinanceError {
 /// The transaction must run at `READ COMMITTED`: row locks carry the
 /// guarantees and no caller may inherit a stricter default.
 pub(super) async fn require_read_committed(tx: &Transaction<'_>) -> Result<(), FinanceError> {
-    let setting: String = tx
+    let row = tx
         .query_one("SELECT current_setting('transaction_isolation', true)", &[])
         .await
-        .map_err(|error| unavailable_of(&error))?
-        .get(0);
+        .map_err(|error| unavailable_of(&error))?;
+    let setting: &str = row.get(0);
     if setting == "read committed" {
         return Ok(());
     }
@@ -126,16 +126,16 @@ pub(super) async fn check_finance_mapping(
     let Some(row) = row else {
         return Err(conflict_of("provider_attempt_missing"));
     };
-    let reservation: Vec<u8> = row.get("reservation_id");
-    let effect: Vec<u8> = row.get("effect_id");
-    let campaign: Option<Vec<u8>> = row.get("campaign_id");
-    let tenant: Option<Vec<u8>> = row.get("tenant_id");
-    let media_asset: Option<Vec<u8>> = row.get("media_asset_id");
-    if reservation.as_slice() != receipt.reservation.as_bytes().as_slice()
-        || effect.as_slice() != binding.effect.as_bytes().as_slice()
-        || campaign.as_deref() != Some(binding.campaign.as_bytes().as_slice())
-        || tenant.as_deref() != Some(binding.tenant.as_bytes().as_slice())
-        || media_asset.as_deref() != Some(binding.asset.as_bytes().as_slice())
+    let reservation: &[u8] = row.get("reservation_id");
+    let effect: &[u8] = row.get("effect_id");
+    let campaign: Option<&[u8]> = row.get("campaign_id");
+    let tenant: Option<&[u8]> = row.get("tenant_id");
+    let media_asset: Option<&[u8]> = row.get("media_asset_id");
+    if reservation != receipt.reservation.as_bytes().as_slice()
+        || effect != binding.effect.as_bytes().as_slice()
+        || campaign != Some(binding.campaign.as_bytes().as_slice())
+        || tenant != Some(binding.tenant.as_bytes().as_slice())
+        || media_asset != Some(binding.asset.as_bytes().as_slice())
     {
         return Err(conflict_of("provider_attempt_mismatch"));
     }
@@ -146,8 +146,8 @@ pub(super) async fn check_finance_mapping(
         )
         .await
         .map_err(statement_failure)?;
-    let session: Option<Vec<u8>> = row.map(|row| row.get("session_id"));
-    if session.as_deref() != Some(binding.session.as_bytes().as_slice()) {
+    let session: Option<&[u8]> = row.as_ref().map(|row| row.get("session_id"));
+    if session != Some(binding.session.as_bytes().as_slice()) {
         return Err(conflict_of("reservation_session_mismatch"));
     }
     let row = tx
@@ -164,8 +164,8 @@ pub(super) async fn check_finance_mapping(
     let Some(row) = row else {
         return Err(conflict_of("operation_receipt_missing"));
     };
-    let fingerprint: Vec<u8> = row.get("fingerprint");
-    if fingerprint.as_slice() != receipt.fingerprint.as_slice() {
+    let fingerprint: &[u8] = row.get("fingerprint");
+    if fingerprint != receipt.fingerprint.as_slice() {
         return Err(conflict_of("operation_receipt_mismatch"));
     }
     Ok(())
@@ -212,17 +212,17 @@ pub(crate) async fn check_catalog_identity(
     let Some(row) = row else {
         return Err(conflict_of("catalog_asset_missing"));
     };
-    let attempt: Vec<u8> = row.get("attempt");
-    let scope_kind: String = row.get("charge_scope_kind");
-    let scope_id: Vec<u8> = row.get("charge_scope_id");
-    let origin: Option<Vec<u8>> = row.get("origin_account");
-    let campaign: Option<Vec<u8>> = row.get("campaign_id");
-    let dedupe: Vec<u8> = row.get("dedupe_scope");
-    let audience_kind: String = row.get("audience_kind");
-    let audience_campaign: Option<Vec<u8>> = row.get("audience_campaign");
-    let audience_account: Option<Vec<u8>> = row.get("audience_account");
-    let audience_members: Option<Vec<Vec<u8>>> = row.get("audience_members");
-    let request_key: Option<Vec<u8>> = row.get("request_key");
+    let attempt: &[u8] = row.get("attempt");
+    let scope_kind: &str = row.get("charge_scope_kind");
+    let scope_id: &[u8] = row.get("charge_scope_id");
+    let origin: Option<&[u8]> = row.get("origin_account");
+    let campaign: Option<&[u8]> = row.get("campaign_id");
+    let dedupe: &[u8] = row.get("dedupe_scope");
+    let audience_kind: &str = row.get("audience_kind");
+    let audience_campaign: Option<&[u8]> = row.get("audience_campaign");
+    let audience_account: Option<&[u8]> = row.get("audience_account");
+    let audience_members: Option<Vec<&[u8]>> = row.get("audience_members");
+    let request_key: Option<&[u8]> = row.get("request_key");
     let expected_campaign = admission
         .campaign
         .as_ref()
@@ -241,30 +241,30 @@ pub(crate) async fn check_catalog_identity(
                 audience_campaign.is_none() && audience_account.is_none()
             }
             df_assets::Audience::CampaignShared(id) | df_assets::Audience::Host(id) => {
-                audience_campaign.as_deref() == Some(id.as_bytes().as_slice())
-                    && audience_account.is_none()
+                audience_campaign == Some(id.as_bytes().as_slice()) && audience_account.is_none()
             }
             df_assets::Audience::Members(id, members) => {
-                let expected: Vec<Vec<u8>> = members
-                    .members()
-                    .iter()
-                    .map(|member| member.as_bytes().to_vec())
-                    .collect();
-                audience_campaign.as_deref() == Some(id.as_bytes().as_slice())
-                    && audience_members.as_ref() == Some(&expected)
+                audience_campaign == Some(id.as_bytes().as_slice())
+                    && audience_members.as_deref().is_some_and(|actual| {
+                        actual.len() == members.members().len()
+                            && actual
+                                .iter()
+                                .zip(members.members())
+                                .all(|(stored, expected)| *stored == expected.as_bytes().as_slice())
+                    })
             }
             df_assets::Audience::OwnerPrivate(account) => {
-                audience_account.as_deref() == Some(account.as_bytes().as_slice())
+                audience_account == Some(account.as_bytes().as_slice())
             }
         };
-    if attempt.as_slice() != admission.attempt.as_bytes().as_slice()
+    if attempt != admission.attempt.as_bytes().as_slice()
         || scope_kind != "campaign"
-        || scope_id.as_slice() != expected_campaign.unwrap_or(&[])
-        || origin.as_deref() != expected_origin
-        || campaign.as_deref() != expected_campaign
+        || scope_id != expected_campaign.unwrap_or(&[])
+        || origin != expected_origin
+        || campaign != expected_campaign
         || !audience_ok
-        || request_key.as_deref() != expected_key
-        || dedupe.as_slice() != admission.dedupe_scope.as_bytes().as_slice()
+        || request_key != expected_key
+        || dedupe != admission.dedupe_scope.as_bytes().as_slice()
     {
         return Err(conflict_of("catalog_identity_mismatch"));
     }
@@ -324,11 +324,11 @@ pub(crate) async fn check_frozen_job(
     let Some(row) = row else {
         return Err(conflict_of("job_missing_or_foreign_owner"));
     };
-    let stored_scope: Vec<u8> = row.get("owner_scope");
-    if stored_scope.as_slice() != owner_scope {
+    let stored_scope: &[u8] = row.get("owner_scope");
+    if stored_scope != owner_scope {
         return Err(conflict_of("job_owner_mismatch"));
     }
-    let state: String = row.get("state");
+    let state: &str = row.get("state");
     if state == "retired" {
         return Err(other_refusal("job_retired"));
     }
@@ -347,16 +347,16 @@ pub(crate) async fn check_frozen_job(
     if revision != expected_revision {
         return Err(other_refusal("job_stale"));
     }
-    let key: Option<Vec<u8>> = row.get("resolved_recipe_key");
+    let key: Option<&[u8]> = row.get("resolved_recipe_key");
     let recipe_revision: Option<i64> = row.get("recipe_revision");
-    let recipe_bytes: Option<Vec<u8>> = row.get("recipe_bytes");
+    let recipe_bytes: Option<&[u8]> = row.get("recipe_bytes");
     let config_revision: i64 = row.get("config_revision");
-    let config_bytes: Vec<u8> = row.get("config_bytes");
-    let same_recipe = key.as_deref() == Some(recipe_key.as_bytes().as_slice())
+    let config_bytes: &[u8] = row.get("config_bytes");
+    let same_recipe = key == Some(recipe_key.as_bytes().as_slice())
         && recipe_revision == Some(i64::from(recipe.revision()))
-        && recipe_bytes.as_deref() == Some(recipe.bytes())
+        && recipe_bytes == Some(recipe.bytes())
         && config_revision == i64::from(config.revision())
-        && config_bytes.as_slice() == config.bytes();
+        && config_bytes == config.bytes();
     if !same_recipe {
         return Err(conflict_of("job_recipe_mismatch"));
     }
@@ -537,43 +537,43 @@ pub(super) async fn verify_stored_linkage(
     let Some(row) = row else {
         return Err(FinanceError::ImageStageMissingLink);
     };
-    let stored: Vec<u8> = row.get("publication_attempt");
-    let job: Vec<u8> = row.get("job_id");
-    let stage: Vec<u8> = row.get("stage_id");
-    let asset: Vec<u8> = row.get("asset_id");
-    let owner_scope: Vec<u8> = row.get("owner_scope");
-    let tenant: Vec<u8> = row.get("tenant_id");
-    let campaign: Vec<u8> = row.get("campaign_id");
-    let session: Vec<u8> = row.get("session_id");
-    let operation: Vec<u8> = row.get("operation_id");
-    let effect: Vec<u8> = row.get("effect_id");
-    let namespace: String = row.get("receipt_namespace");
-    let fingerprint: Vec<u8> = row.get("receipt_fingerprint");
-    let reservation: Vec<u8> = row.get("reservation_id");
-    let stored_key: Vec<u8> = row.get("original_recipe_key");
+    let stored: &[u8] = row.get("publication_attempt");
+    let job: &[u8] = row.get("job_id");
+    let stage: &[u8] = row.get("stage_id");
+    let asset: &[u8] = row.get("asset_id");
+    let owner_scope: &[u8] = row.get("owner_scope");
+    let tenant: &[u8] = row.get("tenant_id");
+    let campaign: &[u8] = row.get("campaign_id");
+    let session: &[u8] = row.get("session_id");
+    let operation: &[u8] = row.get("operation_id");
+    let effect: &[u8] = row.get("effect_id");
+    let namespace: &str = row.get("receipt_namespace");
+    let fingerprint: &[u8] = row.get("receipt_fingerprint");
+    let reservation: &[u8] = row.get("reservation_id");
+    let stored_key: &[u8] = row.get("original_recipe_key");
     let stored_recipe_revision: i64 = row.get("original_recipe_revision");
-    let stored_recipe: Vec<u8> = row.get("original_recipe_bytes");
+    let stored_recipe: &[u8] = row.get("original_recipe_bytes");
     let stored_config_revision: i64 = row.get("original_config_revision");
-    let stored_config: Vec<u8> = row.get("original_config_bytes");
-    if stored.as_slice() != binding.publication_attempt.as_bytes().as_slice()
-        || job.as_slice() != binding.job.as_bytes().as_slice()
-        || stage.as_slice() != binding.stage.as_bytes().as_slice()
-        || asset.as_slice() != binding.asset.as_bytes().as_slice()
-        || owner_scope.as_slice() != binding.owner_scope.as_bytes()
-        || tenant.as_slice() != binding.tenant.as_bytes().as_slice()
-        || campaign.as_slice() != binding.campaign.as_bytes().as_slice()
-        || session.as_slice() != binding.session.as_bytes().as_slice()
-        || operation.as_slice() != binding.operation.as_bytes().as_slice()
-        || effect.as_slice() != binding.effect.as_bytes().as_slice()
+    let stored_config: &[u8] = row.get("original_config_bytes");
+    if stored != binding.publication_attempt.as_bytes().as_slice()
+        || job != binding.job.as_bytes().as_slice()
+        || stage != binding.stage.as_bytes().as_slice()
+        || asset != binding.asset.as_bytes().as_slice()
+        || owner_scope != binding.owner_scope.as_bytes()
+        || tenant != binding.tenant.as_bytes().as_slice()
+        || campaign != binding.campaign.as_bytes().as_slice()
+        || session != binding.session.as_bytes().as_slice()
+        || operation != binding.operation.as_bytes().as_slice()
+        || effect != binding.effect.as_bytes().as_slice()
         || namespace != "admission"
-        || fingerprint.as_slice() != receipt.fingerprint.as_slice()
-        || reservation.as_slice() != receipt.reservation.as_bytes().as_slice()
+        || fingerprint != receipt.fingerprint.as_slice()
+        || reservation != receipt.reservation.as_bytes().as_slice()
         || receipt.attempt.as_bytes() != binding.attempt.as_bytes()
-        || stored_key.as_slice() != recipe_key.as_bytes().as_slice()
+        || stored_key != recipe_key.as_bytes().as_slice()
         || stored_recipe_revision != i64::from(recipe.revision())
-        || stored_recipe.as_slice() != recipe.bytes()
+        || stored_recipe != recipe.bytes()
         || stored_config_revision != i64::from(config.revision())
-        || stored_config.as_slice() != config.bytes()
+        || stored_config != config.bytes()
     {
         return Err(conflict_of("replay_mismatch"));
     }

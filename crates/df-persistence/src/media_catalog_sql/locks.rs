@@ -9,7 +9,7 @@ use df_assets::{
 };
 
 use super::rows::{
-    ASSET_COLUMNS, record_of, scope_columns, scope_of, to_u64, unavailable, usage_of,
+    asset_columns, record_of, scope_columns, scope_of, to_u64, unavailable, usage_of,
 };
 
 /// Creates the scope's usage row if absent, then locks it `FOR UPDATE` (10).
@@ -21,7 +21,7 @@ pub(crate) async fn lock_quota(
     tx.execute(
         "INSERT INTO media.quota_usage (scope_kind, scope_id) VALUES ($1, $2) \
          ON CONFLICT DO NOTHING",
-        &[&kind, &id],
+        &[&kind, &id.as_slice()],
     )
     .await
     .map_err(unavailable)?;
@@ -29,7 +29,7 @@ pub(crate) async fn lock_quota(
         .query_one(
             "SELECT committed_bytes, reserved_bytes, in_flight_uploads, template_count \
              FROM media.quota_usage WHERE scope_kind = $1 AND scope_id = $2 FOR UPDATE",
-            &[&kind, &id],
+            &[&kind, &id.as_slice()],
         )
         .await
         .map_err(unavailable)?;
@@ -50,7 +50,7 @@ pub(super) async fn adjust_usage(
          WHERE scope_kind = $1 AND scope_id = $2",
         &[
             &kind,
-            &id,
+            &id.as_slice(),
             &reserved_delta,
             &committed_delta,
             &uploads_delta,
@@ -70,7 +70,7 @@ pub(crate) async fn quota_usage_in(
         .query_opt(
             "SELECT committed_bytes, reserved_bytes, in_flight_uploads, template_count \
              FROM media.quota_usage WHERE scope_kind = $1 AND scope_id = $2",
-            &[&kind, &id],
+            &[&kind, &id.as_slice()],
         )
         .await
         .map_err(unavailable)?;
@@ -90,9 +90,9 @@ pub(super) async fn charge_scope_of(
         .await
         .map_err(unavailable)?;
     row.map(|row| {
-        let kind: String = row.get(0);
-        let id: Vec<u8> = row.get(1);
-        scope_of(&kind, &id)
+        let kind: &str = row.get(0);
+        let id: &[u8] = row.get(1);
+        scope_of(kind, id)
     })
     .transpose()
 }
@@ -120,7 +120,11 @@ pub(super) async fn lock_asset(
 ) -> Result<Option<AssetRecord>, CatalogError> {
     let row = tx
         .query_opt(
-            &format!("SELECT {ASSET_COLUMNS} FROM media.asset WHERE asset_id = $1 FOR UPDATE"),
+            concat!(
+                "SELECT ",
+                asset_columns!(),
+                " FROM media.asset WHERE asset_id = $1 FOR UPDATE",
+            ),
             &[&asset.as_bytes().as_slice()],
         )
         .await
@@ -145,12 +149,12 @@ pub(super) async fn release_reservation(
     let Some(row) = row else {
         return Ok(0);
     };
-    let kind: String = row.get("scope_kind");
-    let id: Vec<u8> = row.get("scope_id");
+    let kind: &str = row.get("scope_kind");
+    let id: &[u8] = row.get("scope_id");
     let reserved: i64 = row.get("reserved_bytes");
     let counts_upload: bool = row.get("counts_upload");
     let uploads_delta = if counts_upload { -1 } else { 0 };
-    adjust_usage(tx, scope_of(&kind, &id)?, -reserved, 0, uploads_delta).await?;
+    adjust_usage(tx, scope_of(kind, id)?, -reserved, 0, uploads_delta).await?;
     to_u64(reserved)
 }
 
@@ -218,8 +222,8 @@ pub(super) async fn loss_of(
     let Some(row) = row else {
         return Ok(LeaseOutcome::Superseded);
     };
-    let attempt: Vec<u8> = row.get(0);
-    let state: String = row.get(1);
+    let attempt: &[u8] = row.get(0);
+    let state: &str = row.get(1);
     Ok(
         if attempt == held.attempt.as_bytes() && state != "rejected" {
             LeaseOutcome::LeaseLost

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use df_types::AccountId;
 
-use crate::digest::business_key;
+use crate::digest::{BusinessKeyHasher, business_key};
 use crate::finance_ids::PriceVersionId;
 use crate::price_schedule::{PriceVersion, UnitsRefusal};
 
@@ -122,24 +122,22 @@ impl Scope {
     }
 
     pub fn digest(&self) -> [u8; 32] {
-        let mut parts: Vec<Vec<u8>> = vec![
-            self.account.as_bytes().to_vec(),
-            self.draft.0.to_vec(),
-            self.draft_revision.to_be_bytes().to_vec(),
-            self.job.0.to_vec(),
-            self.source_digest.to_vec(),
-            self.config_digest.to_vec(),
-            self.provider.as_bytes().to_vec(),
-            self.model.as_bytes().to_vec(),
-            self.route.as_bytes().to_vec(),
-            self.price_version.to_vec(),
-        ];
+        let mut hasher = BusinessKeyHasher::new("df-commerce/draft-image-consent-v1");
+        hasher.field(self.account.as_bytes());
+        hasher.field(&self.draft.0);
+        hasher.field(&self.draft_revision.to_be_bytes());
+        hasher.field(&self.job.0);
+        hasher.field(&self.source_digest);
+        hasher.field(&self.config_digest);
+        hasher.field(self.provider.as_bytes());
+        hasher.field(self.model.as_bytes());
+        hasher.field(self.route.as_bytes());
+        hasher.field(&self.price_version);
         for (category, quantity) in &self.maximum_units {
-            parts.push(category.as_bytes().to_vec());
-            parts.push(quantity.to_be_bytes().to_vec());
+            hasher.field(category.as_bytes());
+            hasher.field(&quantity.to_be_bytes());
         }
-        let refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
-        business_key("df-commerce/draft-image-consent-v1", &refs)
+        hasher.finish()
     }
 }
 

@@ -43,11 +43,11 @@ pub(crate) fn map_db(error: tokio_postgres::Error) -> ExecutionError {
 /// guarantees and no caller may inherit a stricter default. A transaction at
 /// another level is refused before it reads or writes anything.
 pub(crate) async fn require_read_committed(tx: &Transaction<'_>) -> Result<(), ExecutionError> {
-    let setting: String = tx
+    let row = tx
         .query_one("SELECT current_setting('transaction_isolation', true)", &[])
         .await
-        .map_err(map_db)?
-        .get(0);
+        .map_err(map_db)?;
+    let setting: &str = row.get(0);
     if setting == "read committed" {
         return Ok(());
     }
@@ -106,10 +106,10 @@ pub(crate) fn alpha_of(label: &str) -> Result<CheckpointAlpha, ExecutionError> {
 }
 
 pub(crate) fn cause_of(
-    value: Option<String>,
+    value: Option<&str>,
 ) -> Result<Option<df_imagery::execution::FailureCause>, ExecutionError> {
     value
-        .map(|text| invalid(df_imagery::execution::FailureCause::from_key(&text).ok_or(())))
+        .map(|text| invalid(df_imagery::execution::FailureCause::from_key(text).ok_or(())))
         .transpose()
 }
 
@@ -127,21 +127,22 @@ pub(crate) fn parse_stage(
     job_revision: u64,
     planned: Option<df_imagery::execution::PublicationIdentity>,
 ) -> Result<df_imagery::execution::StageView, ExecutionError> {
-    let job_bytes: Vec<u8> = row.get("job_id");
-    let stage_bytes: Vec<u8> = row.get("stage_id");
-    let kind_text: String = row.get("stage_kind");
-    let state_text: String = row.get("stage_state");
+    let job_bytes: &[u8] = row.get("job_id");
+    let stage_bytes: &[u8] = row.get("stage_id");
+    let kind_text: &str = row.get("stage_kind");
+    let state_text: &str = row.get("stage_state");
     let generation: i64 = row.get("claim_generation");
     let lease_until_ms: i64 = row.get("lease_until_ms");
-    if stage_kind_of(&kind_text)?.is_standalone() != planned.is_none() {
+    let kind = stage_kind_of(kind_text)?;
+    if kind.is_standalone() != planned.is_none() {
         return Err(ExecutionError::PlannedIdentityConflict);
     }
     Ok(df_imagery::execution::StageView {
         owner: owner.clone(),
-        job: invalid(ImageJobId::from_bytes(&job_bytes))?,
-        stage: invalid(ExecutionStageId::from_bytes(&stage_bytes))?,
-        kind: stage_kind_of(&kind_text)?,
-        state: stage_state_of(&state_text)?,
+        job: invalid(ImageJobId::from_bytes(job_bytes))?,
+        stage: invalid(ExecutionStageId::from_bytes(stage_bytes))?,
+        kind,
+        state: stage_state_of(state_text)?,
         claim_generation: invalid(u64::try_from(generation))?,
         lease_until_ms,
         local_accounting: row.get("local_accounting"),
@@ -154,26 +155,25 @@ pub(crate) fn parse_dispatch(
     row: &Row,
     owner: &ImageOwner,
 ) -> Result<DispatchView, ExecutionError> {
-    let dispatch_bytes: Vec<u8> = row.get("dispatch_id");
-    let job_bytes: Vec<u8> = row.get("job_id");
-    let stage_bytes: Vec<u8> = row.get("stage_id");
-    let state_text: String = row.get("dispatch_state");
-    let cause_text: Option<String> = row.get("failure_cause");
-    let settlement_text: String = row.get("settlement");
-    let finance_attempt: Option<Vec<u8>> = row.get("finance_attempt");
-    let finance_operation: Option<Vec<u8>> = row.get("finance_operation");
-    let finance_effect: Option<Vec<u8>> = row.get("finance_effect");
+    let dispatch_bytes: &[u8] = row.get("dispatch_id");
+    let job_bytes: &[u8] = row.get("job_id");
+    let stage_bytes: &[u8] = row.get("stage_id");
+    let state_text: &str = row.get("dispatch_state");
+    let cause_text: Option<&str> = row.get("failure_cause");
+    let settlement_text: &str = row.get("settlement");
+    let finance_attempt: Option<&[u8]> = row.get("finance_attempt");
+    let finance_operation: Option<&[u8]> = row.get("finance_operation");
+    let finance_effect: Option<&[u8]> = row.get("finance_effect");
     let finance = match (finance_attempt, finance_operation, finance_effect) {
         (Some(attempt), Some(operation), Some(effect)) => {
-            let tuple =
-                FinanceTuple::new(bytes16(&attempt)?, bytes16(&operation)?, bytes16(&effect)?)
-                    .map_err(|_| {
-                        df_observe::record_audit_line(
-                            "IMAGERY",
-                            "IMAGERY execution_record_invalid".to_owned(),
-                        );
-                        ExecutionError::InvalidRecord
-                    })?;
+            let tuple = FinanceTuple::new(bytes16(attempt)?, bytes16(operation)?, bytes16(effect)?)
+                .map_err(|_| {
+                    df_observe::record_audit_line(
+                        "IMAGERY",
+                        "IMAGERY execution_record_invalid".to_owned(),
+                    );
+                    ExecutionError::InvalidRecord
+                })?;
             Some(tuple)
         }
         (None, None, None) => None,
@@ -182,20 +182,20 @@ pub(crate) fn parse_dispatch(
     let usage: i32 = row.get("usage_revision");
     let generation: i64 = row.get("claim_generation");
     let sequence: i32 = row.get("dispatch_seq");
-    let parent: Option<Vec<u8>> = row.get("lineage_parent");
+    let parent: Option<&[u8]> = row.get("lineage_parent");
     Ok(DispatchView {
         owner: owner.clone(),
-        job: invalid(ImageJobId::from_bytes(&job_bytes))?,
-        stage: invalid(ExecutionStageId::from_bytes(&stage_bytes))?,
+        job: invalid(ImageJobId::from_bytes(job_bytes))?,
+        stage: invalid(ExecutionStageId::from_bytes(stage_bytes))?,
         dispatch: invalid(df_imagery::execution::DispatchId::from_bytes(
-            &dispatch_bytes,
+            dispatch_bytes,
         ))?,
         sequence: invalid(u32::try_from(sequence))?,
-        state: dispatch_state_of(&state_text)?,
+        state: dispatch_state_of(state_text)?,
         cause: cause_of(cause_text)?,
-        settlement: settlement_of(&settlement_text)?,
+        settlement: settlement_of(settlement_text)?,
         lineage_parent: parent
-            .map(|bytes| invalid(df_imagery::execution::DispatchId::from_bytes(&bytes)))
+            .map(|bytes| invalid(df_imagery::execution::DispatchId::from_bytes(bytes)))
             .transpose()?,
         finance,
         local_accounting: row.get("local_accounting"),
@@ -215,14 +215,14 @@ pub(crate) fn parse_checkpoint(
     let storage_key: String = row.get("storage_key");
     let object_version: String = row.get("object_version");
     let byte_len: i64 = row.get("byte_len");
-    let sha256: Vec<u8> = row.get("sha256");
-    let recipe_digest: Vec<u8> = row.get("recipe_digest");
+    let sha256: &[u8] = row.get("sha256");
+    let recipe_digest: &[u8] = row.get("recipe_digest");
     let mime: String = row.get("mime");
     let width_px: Option<i32> = row.get("width_px");
     let height_px: Option<i32> = row.get("height_px");
-    let alpha_text: String = row.get("alpha");
+    let alpha_text: &str = row.get("alpha");
     let usage_revision: i32 = row.get("usage_revision");
-    let book_call_id: String = row.get("book_call_id");
+    let book_call_id: &str = row.get("book_call_id");
     if book_call_id != df_imagery::execution::book_call_id_for(dispatch) {
         return Err(ExecutionError::InvalidRecord);
     }
@@ -240,15 +240,15 @@ pub(crate) fn parse_checkpoint(
             storage_key,
             object_version,
             byte_len: invalid(u64::try_from(byte_len))?,
-            sha256: bytes32(&sha256)?,
+            sha256: bytes32(sha256)?,
         },
         df_imagery::execution::OutputImage {
             mime,
             width_px,
             height_px,
-            alpha: alpha_of(&alpha_text)?,
+            alpha: alpha_of(alpha_text)?,
         },
-        bytes32(&recipe_digest)?,
+        bytes32(recipe_digest)?,
         invalid(u32::try_from(usage_revision))?,
     )
     .map_err(|_| ExecutionError::InvalidRecord)?;
@@ -616,9 +616,9 @@ pub(crate) async fn locked_claim(
         .await
         .map_err(map_db)?
         .ok_or(ExecutionError::NotFound)?;
-    let stored_scope: Vec<u8> = row.get("owner_scope");
-    check_owner(&stored_scope, owner)?;
-    let stage_state: String = row.get("stage_state");
+    let stored_scope: &[u8] = row.get("owner_scope");
+    check_owner(stored_scope, owner)?;
+    let stage_state: &str = row.get("stage_state");
     if stage_state != "admitted" {
         let job_row = tx
             .query_one(
@@ -632,7 +632,7 @@ pub(crate) async fn locked_claim(
             current_revision: invalid(u64::try_from(revision))?,
         });
     }
-    let stored_token = bytes16(&row.get::<_, Vec<u8>>("claim_token"))?;
+    let stored_token = bytes16(row.get::<_, &[u8]>("claim_token"))?;
     let stored_generation = invalid(u64::try_from(row.get::<_, i64>("claim_generation")))?;
     let stored_lease: i64 = row.get("lease_until_ms");
     if !df_imagery::execution::lease_is_live(stored_lease, now_ms)
@@ -671,9 +671,9 @@ pub(crate) async fn locked_dispatch(
         .await
         .map_err(map_db)?
         .ok_or(ExecutionError::NotFound)?;
-    let row_job: Vec<u8> = row.get("job_id");
-    let row_stage: Vec<u8> = row.get("stage_id");
-    if row_job.as_slice() != job.as_bytes() || row_stage.as_slice() != stage.as_bytes() {
+    let row_job: &[u8] = row.get("job_id");
+    let row_stage: &[u8] = row.get("stage_id");
+    if row_job != job.as_bytes() || row_stage != stage.as_bytes() {
         return Err(ExecutionError::NotFound);
     }
     Ok(row)
@@ -703,7 +703,7 @@ pub(crate) async fn read_dispatch_view(
         .await
         .map_err(map_db)?
         .ok_or(ExecutionError::NotFound)?;
-    let scope: Vec<u8> = row.get("owner_scope");
-    check_owner(&scope, owner)?;
+    let scope: &[u8] = row.get("owner_scope");
+    check_owner(scope, owner)?;
     parse_dispatch(&row, owner)
 }

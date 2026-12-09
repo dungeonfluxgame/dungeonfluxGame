@@ -41,8 +41,8 @@ pub(crate) async fn scan_queue_after_in(
     let rank = after.map(|c| i64::from(c.effective_urgency));
     let created = after.map(|c| c.created_at_ms);
     let deadline = after.map(|c| c.deadline_ms);
-    let stage = after.map(|c| c.stage.as_bytes().to_vec());
-    let job = after.map(|c| c.job.as_bytes().to_vec());
+    let stage = after.as_ref().map(|c| c.stage.as_bytes().as_slice());
+    let job = after.as_ref().map(|c| c.job.as_bytes().as_slice());
     let rows = tx
         .query(
             concat!(
@@ -94,16 +94,16 @@ pub(crate) async fn scan_queue_after_in(
     let mut stages = Vec::with_capacity(rows.len());
     let mut last = None;
     for row in &rows {
-        let job = invalid(ImageJobId::from_bytes(&row.get::<_, Vec<u8>>("job_id")))?;
+        let job = invalid(ImageJobId::from_bytes(row.get::<_, &[u8]>("job_id")))?;
         let stage = invalid(ExecutionStageId::from_bytes(
-            &row.get::<_, Vec<u8>>("stage_id"),
+            row.get::<_, &[u8]>("stage_id"),
         ))?;
         stages.push(QueuedStage {
-            owner: parse_owner(&row.get::<_, Vec<u8>>("owner_scope"))?,
+            owner: parse_owner(row.get::<_, &[u8]>("owner_scope"))?,
             job,
             stage,
-            kind: stage_kind_of(&row.get::<_, String>("stage_kind"))?,
-            state: stage_state_of(&row.get::<_, String>("stage_state"))?,
+            kind: stage_kind_of(row.get::<_, &str>("stage_kind"))?,
+            state: stage_state_of(row.get::<_, &str>("stage_state"))?,
             claim_generation: invalid(u64::try_from(row.get::<_, i64>("claim_generation")))?,
             lease_until_ms: row.get("lease_until_ms"),
             created_at_ms: row.get("created_at_ms"),

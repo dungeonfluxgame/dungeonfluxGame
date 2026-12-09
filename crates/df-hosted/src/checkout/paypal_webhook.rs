@@ -30,28 +30,24 @@ pub(super) fn router(checkout: Checkout) -> Router {
 }
 
 fn query(uri: &Uri) -> Result<(df_types::CheckoutId, Option<String>), StatusCode> {
-    let fields: Vec<_> = uri
-        .query()
-        .ok_or(StatusCode::BAD_REQUEST)?
-        .split('&')
-        .collect();
-    let mut operations = fields
-        .iter()
-        .filter_map(|field| field.strip_prefix("checkout="));
-    let operation = operations.next().ok_or(StatusCode::BAD_REQUEST)?;
-    if operations.next().is_some() {
-        return Err(StatusCode::BAD_REQUEST);
+    let query = uri.query().ok_or(StatusCode::BAD_REQUEST)?;
+    let mut operation = None;
+    let mut order = None;
+    for field in query.split('&') {
+        if let Some(value) = field.strip_prefix("checkout=") {
+            if operation.replace(value).is_some() {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+        } else if let Some(value) = field.strip_prefix("token=")
+            && order.replace(value).is_some()
+        {
+            return Err(StatusCode::BAD_REQUEST);
+        }
     }
+    let operation = operation.ok_or(StatusCode::BAD_REQUEST)?;
     let operation =
         df_types::CheckoutId::from_hex(operation).map_err(|_| StatusCode::BAD_REQUEST)?;
-    let mut tokens = fields
-        .iter()
-        .filter_map(|field| field.strip_prefix("token="));
-    let order = tokens.next().map(str::to_owned);
-    if tokens.next().is_some() {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-    Ok((operation, order))
+    Ok((operation, order.map(str::to_owned)))
 }
 
 fn destination(operation: df_types::CheckoutId) -> Redirect {

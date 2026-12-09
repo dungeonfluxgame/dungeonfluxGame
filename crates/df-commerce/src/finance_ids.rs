@@ -47,7 +47,17 @@ macro_rules! finance_id {
             }
 
             pub fn from_hex(text: &str) -> Option<Self> {
-                Self::from_slice(&unhex(text)?)
+                let bytes = text.as_bytes();
+                if bytes.len() != 32 {
+                    return None;
+                }
+                let mut out = [0_u8; 16];
+                for (slot, pair) in out.iter_mut().zip(bytes.chunks_exact(2)) {
+                    let high = char::from(pair[0]).to_digit(16)?;
+                    let low = char::from(pair[1]).to_digit(16)?;
+                    *slot = u8::try_from(high * 16 + low).ok()?;
+                }
+                Some(Self(out))
             }
 
             pub fn as_bytes(&self) -> &[u8; 16] {

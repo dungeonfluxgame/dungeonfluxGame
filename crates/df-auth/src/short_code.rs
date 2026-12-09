@@ -72,13 +72,23 @@ impl ShortCode {
 
     /// The text shown to a person: `ABCD-EFGH`.
     pub fn display_form(&self) -> String {
-        let text: String = self.0.iter().map(|byte| char::from(*byte)).collect();
-        format!("{}-{}", &text[..4], &text[4..])
+        let mut out = String::with_capacity(LENGTH + 1);
+        for (index, byte) in self.0.iter().enumerate() {
+            if index == 4 {
+                out.push('-');
+            }
+            out.push(char::from(*byte));
+        }
+        out
     }
 
     /// The eight canonical symbols as text, for storage columns.
     pub fn canonical_text(&self) -> String {
-        self.0.iter().map(|byte| char::from(*byte)).collect()
+        let mut out = String::with_capacity(LENGTH);
+        for byte in self.0 {
+            out.push(char::from(byte));
+        }
+        out
     }
 }
 

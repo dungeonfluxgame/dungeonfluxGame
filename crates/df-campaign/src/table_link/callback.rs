@@ -25,7 +25,7 @@ use super::status::StartPhase;
 use super::token::{ControlKey, LinkKey, TokenNonce};
 use super::{PlacementId, SecretBuffer, SecretText, WireId, WireIdentity};
 use crate::clock::{Clock, InstantClock, MonotonicClock};
-use crate::secrets::{hex, unhex};
+use crate::secrets::{hex, parse_hex};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -489,10 +489,7 @@ fn answer_mac(key: &ControlKey, nonce: &TokenNonce, body: &[u8]) -> HmacSha256 {
 }
 
 fn mac_bytes(text: &str) -> Option<[u8; 32]> {
-    if text.len() != 64 {
-        return None;
-    }
-    unhex(text)?.try_into().ok()
+    parse_hex::<32>(text)
 }
 
 /// The nonces seen inside the skew window, bounded. A nonce is recorded only after its MAC
@@ -616,20 +613,25 @@ impl ControlKey {
         let Some(rest) = header.strip_prefix("HMAC ") else {
             return fail(ControlAuthCause::Malformed);
         };
-        let fields: Vec<&str> = rest.split('.').collect();
-        let [ts, nonce, mac] = fields[..] else {
+        let Some((ts, rest)) = rest.split_once('.') else {
             return fail(ControlAuthCause::Malformed);
         };
-        let parsed = ts
-            .parse::<u64>()
-            .ok()
-            .filter(|value| value.to_string() == ts)
-            .zip(nonce.len().eq(&32).then(|| unhex(nonce)).flatten())
-            .zip(mac_bytes(mac));
-        let Some(((ts_s, nonce_bytes), mac)) = parsed else {
+        let Some((nonce, mac)) = rest.split_once('.') else {
             return fail(ControlAuthCause::Malformed);
         };
-        let Ok(nonce_array) = <[u8; 16]>::try_from(nonce_bytes) else {
+        if mac.contains('.') {
+            return fail(ControlAuthCause::Malformed);
+        }
+        let is_canonical_ts = !ts.is_empty()
+            && ts.bytes().all(|byte| byte.is_ascii_digit())
+            && (ts.len() == 1 || !ts.starts_with('0'));
+        let Some(ts_s) = is_canonical_ts.then(|| ts.parse::<u64>().ok()).flatten() else {
+            return fail(ControlAuthCause::Malformed);
+        };
+        let Some(nonce_array) = parse_hex::<16>(nonce) else {
+            return fail(ControlAuthCause::Malformed);
+        };
+        let Some(mac) = mac_bytes(mac) else {
             return fail(ControlAuthCause::Malformed);
         };
         let nonce = TokenNonce::from_bytes(nonce_array);

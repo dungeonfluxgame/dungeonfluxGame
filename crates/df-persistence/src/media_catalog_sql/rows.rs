@@ -12,20 +12,40 @@ use df_assets::{
 };
 use df_types::{AccountId, CampaignId, MemberId};
 
-pub(super) const OPEN_STATES: &str = "('uploading', 'quarantined', 'validated')";
-pub(super) const LIVE_STATES: &str = "('uploading', 'quarantined', 'validated', 'ready')";
+macro_rules! open_states {
+    () => {
+        "('uploading', 'quarantined', 'validated')"
+    };
+}
+pub(super) use open_states;
 
-pub(super) const ASSET_COLUMNS: &str = "\
-    asset_id, kind, provenance, charge_scope_kind, charge_scope_id, \
-    origin_account, campaign_id, audience_kind, audience_campaign, audience_account, \
-    audience_members, dedupe_scope, request_key, retention_class, state, reject_reason, attempt, \
-    step, step_owner, step_lease_until_ms, staged_key, staged_version, staged_byte_length, \
-    staged_sha256, staged_at_ms, winning_writes, mime, byte_length, sha256, width_px, height_px, \
-    suppression_generation, ready_at_ms, created_at_ms, updated_at_ms";
+macro_rules! live_states {
+    () => {
+        "('uploading', 'quarantined', 'validated', 'ready')"
+    };
+}
+pub(super) use live_states;
 
-pub(super) const VARIANT_COLUMNS: &str = "\
-    asset_id, attempt, write_id, variant, owner, state, object_domain, \
-    object_key, object_version, byte_length, sha256, created_at_ms";
+macro_rules! asset_columns {
+    () => {
+        "asset_id, kind, provenance, charge_scope_kind, charge_scope_id, \
+         origin_account, campaign_id, audience_kind, audience_campaign, audience_account, \
+         audience_members, dedupe_scope, request_key, retention_class, state, reject_reason, \
+         attempt, step, step_owner, step_lease_until_ms, staged_key, staged_version, \
+         staged_byte_length, staged_sha256, staged_at_ms, winning_writes, mime, byte_length, \
+         sha256, width_px, height_px, suppression_generation, ready_at_ms, created_at_ms, \
+         updated_at_ms"
+    };
+}
+pub(super) use asset_columns;
+
+macro_rules! variant_columns {
+    () => {
+        "asset_id, attempt, write_id, variant, owner, state, object_domain, \
+         object_key, object_version, byte_length, sha256, created_at_ms"
+    };
+}
+pub(super) use variant_columns;
 
 /// The one place a database error becomes `Unavailable`: the SQLSTATE is recorded so a CHECK
 /// violation or a deadlock is not mistaken for an outage. No statement text or value is logged.
@@ -70,8 +90,8 @@ pub(super) fn write_of(bytes: &[u8]) -> Result<WriteId, CatalogError> {
     invalid(WriteId::from_bytes(bytes))
 }
 
-pub(super) fn scope_columns(scope: QuotaScope) -> (&'static str, Vec<u8>) {
-    (scope.kind_label(), scope.id_bytes().to_vec())
+pub(super) fn scope_columns(scope: QuotaScope) -> (&'static str, [u8; 16]) {
+    (scope.kind_label(), *scope.id_bytes())
 }
 
 pub(super) fn scope_of(kind: &str, id: &[u8]) -> Result<QuotaScope, CatalogError> {
@@ -82,31 +102,31 @@ pub(super) fn scope_of(kind: &str, id: &[u8]) -> Result<QuotaScope, CatalogError
     }
 }
 
-pub(super) struct AudienceColumns {
+pub(super) struct AudienceColumns<'a> {
     pub(super) kind: &'static str,
-    pub(super) campaign: Option<Vec<u8>>,
-    pub(super) account: Option<Vec<u8>>,
-    pub(super) members: Option<Vec<Vec<u8>>>,
+    pub(super) campaign: Option<&'a [u8]>,
+    pub(super) account: Option<&'a [u8]>,
+    pub(super) members: Option<Vec<&'a [u8]>>,
 }
 
-pub(super) fn audience_columns(audience: &Audience) -> AudienceColumns {
+pub(super) fn audience_columns(audience: &Audience) -> AudienceColumns<'_> {
     let (campaign, account, members) = match audience {
         Audience::PublicStatic | Audience::Withheld => (None, None, None),
         Audience::CampaignShared(campaign) | Audience::Host(campaign) => {
-            (Some(campaign.as_bytes().to_vec()), None, None)
+            (Some(campaign.as_bytes().as_slice()), None, None)
         }
         Audience::Members(campaign, members) => (
-            Some(campaign.as_bytes().to_vec()),
+            Some(campaign.as_bytes().as_slice()),
             None,
             Some(
                 members
                     .members()
                     .iter()
-                    .map(|member| member.as_bytes().to_vec())
+                    .map(|member| member.as_bytes().as_slice())
                     .collect(),
             ),
         ),
-        Audience::OwnerPrivate(account) => (None, Some(account.as_bytes().to_vec()), None),
+        Audience::OwnerPrivate(account) => (None, Some(account.as_bytes().as_slice()), None),
     };
     AudienceColumns {
         kind: audience.label(),
@@ -117,14 +137,14 @@ pub(super) fn audience_columns(audience: &Audience) -> AudienceColumns {
 }
 
 pub(super) fn audience_of(row: &Row) -> Result<Audience, CatalogError> {
-    let kind: String = row.get("audience_kind");
-    let campaign: Option<Vec<u8>> = row.get("audience_campaign");
-    let account: Option<Vec<u8>> = row.get("audience_account");
-    let members: Option<Vec<Vec<u8>>> = row.get("audience_members");
+    let kind: &str = row.get("audience_kind");
+    let campaign: Option<&[u8]> = row.get("audience_campaign");
+    let account: Option<&[u8]> = row.get("audience_account");
+    let members: Option<Vec<&[u8]>> = row.get("audience_members");
     let campaign = campaign
-        .map(|bytes| invalid(CampaignId::from_bytes(&bytes)))
+        .map(|bytes| invalid(CampaignId::from_bytes(bytes)))
         .transpose()?;
-    match (kind.as_str(), campaign) {
+    match (kind, campaign) {
         ("public_static", _) => Ok(Audience::PublicStatic),
         ("withheld", _) => Ok(Audience::Withheld),
         ("campaign_shared", Some(campaign)) => Ok(Audience::CampaignShared(campaign)),
@@ -141,7 +161,7 @@ pub(super) fn audience_of(row: &Row) -> Result<Audience, CatalogError> {
         ("owner_private", _) => {
             let account = account.ok_or(CatalogError::InvalidRecord)?;
             Ok(Audience::OwnerPrivate(invalid(AccountId::from_bytes(
-                &account,
+                account,
             ))?))
         }
         _ => Err(CatalogError::InvalidRecord),
@@ -153,29 +173,29 @@ pub(super) fn label<T>(
     column: &str,
     parse: fn(&str) -> Option<T>,
 ) -> Result<T, CatalogError> {
-    let text: String = row.get(column);
-    parse(&text).ok_or(CatalogError::InvalidRecord)
+    let text: &str = row.get(column);
+    parse(text).ok_or(CatalogError::InvalidRecord)
 }
 
 pub(super) fn record_of(row: &Row) -> Result<AssetRecord, CatalogError> {
-    let scope_kind: String = row.get("charge_scope_kind");
-    let scope_id: Vec<u8> = row.get("charge_scope_id");
-    let origin: Option<Vec<u8>> = row.get("origin_account");
-    let campaign: Option<Vec<u8>> = row.get("campaign_id");
-    let dedupe: Vec<u8> = row.get("dedupe_scope");
-    let request_key: Option<Vec<u8>> = row.get("request_key");
-    let reject: Option<String> = row.get("reject_reason");
-    let attempt: Vec<u8> = row.get("attempt");
+    let scope_kind: &str = row.get("charge_scope_kind");
+    let scope_id: &[u8] = row.get("charge_scope_id");
+    let origin: Option<&[u8]> = row.get("origin_account");
+    let campaign: Option<&[u8]> = row.get("campaign_id");
+    let dedupe: &[u8] = row.get("dedupe_scope");
+    let request_key: Option<&[u8]> = row.get("request_key");
+    let reject: Option<&str> = row.get("reject_reason");
+    let attempt: &[u8] = row.get("attempt");
     Ok(AssetRecord {
-        asset: asset_of(&row.get::<_, Vec<u8>>("asset_id"))?,
+        asset: asset_of(row.get::<_, &[u8]>("asset_id"))?,
         kind: label(row, "kind", AssetKind::from_label)?,
         provenance: label(row, "provenance", Provenance::from_label)?,
-        charge_scope: scope_of(&scope_kind, &scope_id)?,
+        charge_scope: scope_of(scope_kind, scope_id)?,
         origin_account: origin
-            .map(|bytes| invalid(AccountId::from_bytes(&bytes)))
+            .map(|bytes| invalid(AccountId::from_bytes(bytes)))
             .transpose()?,
         campaign: campaign
-            .map(|bytes| invalid(CampaignId::from_bytes(&bytes)))
+            .map(|bytes| invalid(CampaignId::from_bytes(bytes)))
             .transpose()?,
         audience: audience_of(row)?,
         dedupe_scope: DedupeScope::from_bytes(
@@ -188,13 +208,13 @@ pub(super) fn record_of(row: &Row) -> Result<AssetRecord, CatalogError> {
         retention: label(row, "retention_class", RetentionClass::from_label)?,
         state: label(row, "state", AssetState::from_label)?,
         reject_reason: reject
-            .map(|text| RejectReason::from_label(&text).ok_or(CatalogError::InvalidRecord))
+            .map(|text| RejectReason::from_label(text).ok_or(CatalogError::InvalidRecord))
             .transpose()?,
-        attempt: attempt_of(&attempt)?,
+        attempt: attempt_of(attempt)?,
         lease: lease_of(row)?,
         staged: staged_of(row)?,
         winning_writes: row
-            .get::<_, Option<Vec<Vec<u8>>>>("winning_writes")
+            .get::<_, Option<Vec<&[u8]>>>("winning_writes")
             .unwrap_or_default()
             .iter()
             .map(|bytes| write_of(bytes))
@@ -208,13 +228,13 @@ pub(super) fn record_of(row: &Row) -> Result<AssetRecord, CatalogError> {
 }
 
 pub(super) fn lease_of(row: &Row) -> Result<Option<StepLease>, CatalogError> {
-    let step: Option<String> = row.get("step");
-    let owner: Option<Vec<u8>> = row.get("step_owner");
+    let step: Option<&str> = row.get("step");
+    let owner: Option<&[u8]> = row.get("step_owner");
     let until: Option<i64> = row.get("step_lease_until_ms");
     match (step, owner, until) {
         (Some(step), Some(owner), Some(until_ms)) => Ok(Some(StepLease {
-            step: Step::from_label(&step).ok_or(CatalogError::InvalidRecord)?,
-            owner: claim_of(&owner)?,
+            step: Step::from_label(step).ok_or(CatalogError::InvalidRecord)?,
+            owner: claim_of(owner)?,
             until_ms,
         })),
         (None, None, None) => Ok(None),
@@ -223,15 +243,15 @@ pub(super) fn lease_of(row: &Row) -> Result<Option<StepLease>, CatalogError> {
 }
 
 pub(super) fn staged_of(row: &Row) -> Result<Option<StagedObjectRecord>, CatalogError> {
-    let key: Option<String> = row.get("staged_key");
+    let key: Option<&str> = row.get("staged_key");
     let Some(key) = key else {
         return Ok(None);
     };
     let version: String = row.get("staged_version");
     let length: i64 = row.get("staged_byte_length");
-    let sha256: Vec<u8> = row.get("staged_sha256");
+    let sha256: &[u8] = row.get("staged_sha256");
     Ok(Some(StagedObjectRecord {
-        key: ObjectKey::from_stored(StorageDomain::Quarantine, &key)
+        key: ObjectKey::from_stored(StorageDomain::Quarantine, key)
             .ok_or(CatalogError::InvalidRecord)?,
         version: ObjectVersion::new(version).ok_or(CatalogError::InvalidRecord)?,
         manifest: AssetManifest {
@@ -246,7 +266,7 @@ pub(super) fn published_of(row: &Row) -> Result<Option<PublishedFacts>, CatalogE
     let Some(length) = row.get::<_, Option<i64>>("byte_length") else {
         return Ok(None);
     };
-    let sha256: Vec<u8> = row.get("sha256");
+    let sha256: &[u8] = row.get("sha256");
     let dimension = |column: &str| -> Result<Option<u32>, CatalogError> {
         row.get::<_, Option<i32>>(column)
             .map(|value| u32::try_from(value).map_err(|_| CatalogError::InvalidRecord))
@@ -262,11 +282,11 @@ pub(super) fn published_of(row: &Row) -> Result<Option<PublishedFacts>, CatalogE
 }
 
 pub(super) fn variant_of(row: &Row) -> Result<VariantRecord, CatalogError> {
-    let domain: String = row.get("object_domain");
-    let key: String = row.get("object_key");
+    let domain: &str = row.get("object_domain");
+    let key: &str = row.get("object_key");
     let version: Option<String> = row.get("object_version");
     let length: Option<i64> = row.get("byte_length");
-    let sha256: Option<Vec<u8>> = row.get("sha256");
+    let sha256: Option<&[u8]> = row.get("sha256");
     let manifest = match (length, sha256) {
         (Some(length), Some(sha256)) => Some(AssetManifest {
             byte_len: to_u64(length)?,
@@ -274,16 +294,16 @@ pub(super) fn variant_of(row: &Row) -> Result<VariantRecord, CatalogError> {
         }),
         _ => None,
     };
-    let variant: String = row.get("variant");
+    let variant: &str = row.get("variant");
     Ok(VariantRecord {
-        asset: asset_of(&row.get::<_, Vec<u8>>("asset_id"))?,
-        attempt: attempt_of(&row.get::<_, Vec<u8>>("attempt"))?,
-        write: write_of(&row.get::<_, Vec<u8>>("write_id"))?,
-        variant: variant_from_label(&variant)?,
-        owner: claim_of(&row.get::<_, Vec<u8>>("owner"))?,
+        asset: asset_of(row.get::<_, &[u8]>("asset_id"))?,
+        attempt: attempt_of(row.get::<_, &[u8]>("attempt"))?,
+        write: write_of(row.get::<_, &[u8]>("write_id"))?,
+        variant: variant_from_label(variant)?,
+        owner: claim_of(row.get::<_, &[u8]>("owner"))?,
         state: label(row, "state", VariantState::from_label)?,
-        key: StorageDomain::from_label(&domain)
-            .and_then(|domain| ObjectKey::from_stored(domain, &key))
+        key: StorageDomain::from_label(domain)
+            .and_then(|domain| ObjectKey::from_stored(domain, key))
             .ok_or(CatalogError::InvalidRecord)?,
         version: version
             .map(|text| ObjectVersion::new(text).ok_or(CatalogError::InvalidRecord))
@@ -302,12 +322,12 @@ pub(super) fn variant_from_label(text: &str) -> Result<AssetVariant, CatalogErro
 }
 
 pub(super) fn outbox_of(row: &Row) -> Result<OutboxEntry, CatalogError> {
-    let outcome: String = row.get("outcome");
-    let reason: Option<String> = row.get("reason");
+    let outcome: &str = row.get("outcome");
+    let reason: Option<&str> = row.get("reason");
     let reason = reason
-        .map(|text| RejectReason::from_label(&text).ok_or(CatalogError::InvalidRecord))
+        .map(|text| RejectReason::from_label(text).ok_or(CatalogError::InvalidRecord))
         .transpose()?;
-    let outcome = match (outcome.as_str(), reason) {
+    let outcome = match (outcome, reason) {
         ("ready", None) => FinalizeOutcome::Ready,
         ("superseded", None) => FinalizeOutcome::Superseded,
         ("rejected", Some(reason)) => FinalizeOutcome::Rejected(reason),
@@ -316,8 +336,8 @@ pub(super) fn outbox_of(row: &Row) -> Result<OutboxEntry, CatalogError> {
     };
     Ok(OutboxEntry {
         sequence: row.get("outbox_seq"),
-        attempt: attempt_of(&row.get::<_, Vec<u8>>("attempt"))?,
-        asset: asset_of(&row.get::<_, Vec<u8>>("asset_id"))?,
+        attempt: attempt_of(row.get::<_, &[u8]>("attempt"))?,
+        asset: asset_of(row.get::<_, &[u8]>("asset_id"))?,
         outcome,
         at_ms: row.get("at_ms"),
         is_consumed: row.get::<_, Option<i64>>("consumed_at_ms").is_some(),

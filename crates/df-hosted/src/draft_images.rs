@@ -181,12 +181,12 @@ fn check_snapshot(
     sessions: df_auth::web_session_policy::SessionLifetimes,
     now_ms: u64,
 ) -> Result<(), DraftDeliveryError> {
-    let row_account: Vec<u8> = row.try_get(5).map_err(column_failed)?;
-    if row_account.as_slice() != owner.as_bytes() {
+    let row_account: &[u8] = row.try_get(5).map_err(column_failed)?;
+    if row_account != owner.as_bytes() {
         return Err(DraftDeliveryError::NotFound);
     }
-    let status: String = row.try_get(6).map_err(column_failed)?;
-    if AccountStatus::parse(&status) != Some(AccountStatus::Active) {
+    let status: &str = row.try_get(6).map_err(column_failed)?;
+    if AccountStatus::parse(status) != Some(AccountStatus::Active) {
         return Err(DraftDeliveryError::NotFound);
     }
     let stored = StoredSession {
@@ -209,14 +209,14 @@ fn check_snapshot(
     if absolute_expires_ms <= now_ms {
         return Err(DraftDeliveryError::NotFound);
     }
-    let text = |index: usize| -> Result<String, DraftDeliveryError> {
+    let text = |index: usize| -> Result<&str, DraftDeliveryError> {
         row.try_get(index).map_err(column_failed)
     };
     if text(8)? != "ready"
         || text(9)? != "image"
         || text(10)? != "generated"
         || row
-            .try_get::<_, Option<Vec<u8>>>(11)
+            .try_get::<_, Option<&[u8]>>(11)
             .map_err(column_failed)?
             .is_some()
     {
@@ -225,23 +225,23 @@ fn check_snapshot(
     if text(12)? != "account" {
         return Err(DraftDeliveryError::NotFound);
     }
-    let scope: Vec<u8> = row.try_get(13).map_err(column_failed)?;
-    if scope.as_slice() != owner.as_bytes() {
+    let scope: &[u8] = row.try_get(13).map_err(column_failed)?;
+    if scope != owner.as_bytes() {
         return Err(DraftDeliveryError::NotFound);
     }
-    let origin: Option<Vec<u8>> = row.try_get(14).map_err(column_failed)?;
-    if origin.as_deref() != Some(owner.as_bytes().as_slice()) {
+    let origin: Option<&[u8]> = row.try_get(14).map_err(column_failed)?;
+    if origin != Some(owner.as_bytes().as_slice()) {
         return Err(DraftDeliveryError::NotFound);
     }
     if text(15)? != "owner_private" {
         return Err(DraftDeliveryError::NotFound);
     }
-    let audience: Option<Vec<u8>> = row.try_get(16).map_err(column_failed)?;
-    if audience.as_deref() != Some(owner.as_bytes().as_slice()) {
+    let audience: Option<&[u8]> = row.try_get(16).map_err(column_failed)?;
+    if audience != Some(owner.as_bytes().as_slice()) {
         return Err(DraftDeliveryError::NotFound);
     }
-    let attempt: Vec<u8> = row.try_get(17).map_err(column_failed)?;
-    if attempt.as_slice() != basis.attempt().as_bytes() {
+    let attempt: &[u8] = row.try_get(17).map_err(column_failed)?;
+    if attempt != basis.attempt().as_bytes() {
         return Err(DraftDeliveryError::NotFound);
     }
     let winners: Option<Vec<Vec<u8>>> = row.try_get(18).map_err(column_failed)?;
@@ -252,22 +252,19 @@ fn check_snapshot(
     {
         return Err(DraftDeliveryError::NotFound);
     }
-    let mime: Option<String> = row.try_get(19).map_err(column_failed)?;
-    if mime.as_deref() != Some(basis.mime()) {
+    let mime: Option<&str> = row.try_get(19).map_err(column_failed)?;
+    if mime != Some(basis.mime()) {
         return Err(DraftDeliveryError::NotFound);
     }
-    if mime
-        .as_deref()
-        .is_none_or(|mime| !ALLOWED_IMAGE_MIMES.contains(&mime))
-    {
+    if mime.is_none_or(|mime| !ALLOWED_IMAGE_MIMES.contains(&mime)) {
         return Err(DraftDeliveryError::NotFound);
     }
     let aggregate_len: Option<i64> = row.try_get(20).map_err(column_failed)?;
     if aggregate_len != i64::try_from(basis.published_byte_len()).ok() {
         return Err(DraftDeliveryError::NotFound);
     }
-    let aggregate_digest: Option<Vec<u8>> = row.try_get(21).map_err(column_failed)?;
-    if aggregate_digest.as_deref() != Some(basis.published_digest().as_slice()) {
+    let aggregate_digest: Option<&[u8]> = row.try_get(21).map_err(column_failed)?;
+    if aggregate_digest != Some(basis.published_digest().as_slice()) {
         return Err(DraftDeliveryError::NotFound);
     }
     if as_u64(row.try_get(22).map_err(column_failed)?)? != basis.suppression_generation() {
@@ -276,16 +273,16 @@ fn check_snapshot(
     if text(23)? != "written" || text(24)? != "private_media" {
         return Err(DraftDeliveryError::NotFound);
     }
-    let version: Option<String> = row.try_get(25).map_err(column_failed)?;
-    if version.as_deref() != Some(basis.version()) {
+    let version: Option<&str> = row.try_get(25).map_err(column_failed)?;
+    if version != Some(basis.version()) {
         return Err(DraftDeliveryError::NotFound);
     }
     let stored_len: Option<i64> = row.try_get(26).map_err(column_failed)?;
     if stored_len != i64::try_from(basis.byte_len()).ok() {
         return Err(DraftDeliveryError::NotFound);
     }
-    let stored_digest: Option<Vec<u8>> = row.try_get(27).map_err(column_failed)?;
-    if stored_digest.as_deref() != Some(basis.digest().as_slice()) {
+    let stored_digest: Option<&[u8]> = row.try_get(27).map_err(column_failed)?;
+    if stored_digest != Some(basis.digest().as_slice()) {
         return Err(DraftDeliveryError::NotFound);
     }
     Ok(())

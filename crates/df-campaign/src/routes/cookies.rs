@@ -17,7 +17,7 @@ pub fn clear_cookie(name: &str) -> String {
 }
 
 /// The value of a cookie by name, across every `Cookie` header.
-pub fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
+fn cookie_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers
         .get_all(header::COOKIE)
         .iter()
@@ -25,7 +25,12 @@ pub fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
         .flat_map(|line| line.split(';'))
         .filter_map(|pair| pair.trim().split_once('='))
         .find(|(key, _)| *key == name)
-        .map(|(_, value)| value.to_owned())
+        .map(|(_, value)| value)
+}
+
+/// The value of a cookie by name, across every `Cookie` header.
+pub fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
+    cookie_str(headers, name).map(str::to_owned)
 }
 
 /// Why a display request was refused before it reached the service.
@@ -77,7 +82,7 @@ pub fn check_display_request(
     if !json {
         return Err(DisplayRequestRefusal::NotJson);
     }
-    if cookie_value(headers, DEVICE_COOKIE).is_none() {
+    if cookie_str(headers, DEVICE_COOKIE).is_none() {
         return Err(DisplayRequestRefusal::MissingDeviceCookie);
     }
     Ok(())

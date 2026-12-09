@@ -1,6 +1,7 @@
 //! Read-only accounting exports and operator liability reports.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 use tokio_postgres::Client;
 
@@ -61,74 +62,105 @@ pub async fn journal_sides(
 
 /// Returns the generic double-entry journal CSV with stable ids and integer cents.
 pub fn generic_journal_csv(sides: &[JournalSide]) -> String {
-    let mut csv = String::from(
+    let mut csv = String::with_capacity(96 + sides.len() * 128);
+    csv.push_str(
         "line_id,period_id,date,entry_id,line_no,description,account_code,account,amount_cents\n",
     );
-    for side in export_sides(sides) {
+    let mut entry_totals = BTreeMap::<&str, (i64, &JournalSide)>::new();
+    for side in sides {
         let cents = rounded_cents(side.micro_dollars);
-        let fields = [
-            format!("{}-{}", side.entry_id, side.line_no),
-            side.period_id.to_string(),
-            csv_field(&side.date),
-            side.entry_id.clone(),
-            side.line_no.to_string(),
-            csv_field(&side.description),
-            side.account_code.to_string(),
-            csv_field(&side.account_name),
-            cents.to_string(),
-        ];
-        csv.push_str(&fields.join(","));
-        csv.push('\n');
+        let entry = entry_totals
+            .entry(side.entry_id.as_str())
+            .or_insert((0, side));
+        entry.0 += cents;
+        write_generic_row(
+            &mut csv,
+            &side.entry_id,
+            side.line_no,
+            side.period_id,
+            &side.date,
+            &side.description,
+            side.account_code,
+            &side.account_name,
+            cents,
+        );
+    }
+    for (entry_id, (cents, source)) in entry_totals {
+        if cents != 0 {
+            let rounding_cents = rounded_cents(-cents * 10_000);
+            let _infallible = write!(csv, "{entry_id}-0,{},", source.period_id);
+            write_csv_field(&mut csv, &source.date);
+            let _infallible = write!(csv, ",{entry_id},0,");
+            write_csv_field_suffixed(&mut csv, &source.description, " cent rounding");
+            csv.push_str(",5700,rounding,");
+            let _infallible = writeln!(csv, "{rounding_cents}");
+        }
     }
     csv
 }
 
 /// Returns the Wave transaction import CSV: one account/amount row per entry side.
 pub fn wave_transaction_csv(sides: &[JournalSide], account_map: &[(i16, String)]) -> String {
-    let mut csv = String::from("date,description,account,amount,line_id\n");
-    for side in export_sides(sides) {
+    let mut csv = String::with_capacity(48 + sides.len() * 96);
+    csv.push_str("date,description,account,amount,line_id\n");
+    let mut entry_totals = BTreeMap::<&str, (i64, &JournalSide)>::new();
+    for side in sides {
+        let cents = rounded_cents(side.micro_dollars);
+        let entry = entry_totals
+            .entry(side.entry_id.as_str())
+            .or_insert((0, side));
+        entry.0 += cents;
         let account = account_map
             .iter()
             .find(|(code, _)| *code == side.account_code)
-            .map(|(_, name)| name.as_str())
-            .unwrap_or(side.account_name.as_str());
-        csv.push_str(&format!(
-            "{},{},{},{},{}-{}\n",
-            csv_field(&side.date),
-            csv_field(&side.description),
-            csv_field(account),
-            rounded_cents(side.micro_dollars),
-            side.entry_id,
-            side.line_no
-        ));
+            .map_or(side.account_name.as_str(), |(_, name)| name.as_str());
+        write_csv_field(&mut csv, &side.date);
+        csv.push(',');
+        write_csv_field(&mut csv, &side.description);
+        csv.push(',');
+        write_csv_field(&mut csv, account);
+        let _infallible = writeln!(csv, ",{cents},{}-{}", side.entry_id, side.line_no);
+    }
+    for (entry_id, (cents, source)) in entry_totals {
+        if cents != 0 {
+            let rounding_cents = rounded_cents(-cents * 10_000);
+            let account = account_map
+                .iter()
+                .find(|(code, _)| *code == 5700)
+                .map_or("rounding", |(_, name)| name.as_str());
+            write_csv_field(&mut csv, &source.date);
+            csv.push(',');
+            write_csv_field_suffixed(&mut csv, &source.description, " cent rounding");
+            csv.push(',');
+            write_csv_field(&mut csv, account);
+            let _infallible = writeln!(csv, ",{rounding_cents},{entry_id}-0");
+        }
     }
     csv
 }
 
-fn export_sides(sides: &[JournalSide]) -> Vec<JournalSide> {
-    let mut export = sides.to_vec();
-    let mut entry_totals = BTreeMap::<String, (i64, &JournalSide)>::new();
-    for side in sides {
-        let entry = entry_totals
-            .entry(side.entry_id.clone())
-            .or_insert((0, side));
-        entry.0 += rounded_cents(side.micro_dollars);
-    }
-    for (entry_id, (cents, source)) in entry_totals {
-        if cents != 0 {
-            export.push(JournalSide {
-                entry_id,
-                line_no: 0,
-                period_id: source.period_id,
-                date: source.date.clone(),
-                description: format!("{} cent rounding", source.description),
-                account_code: 5700,
-                account_name: "rounding".to_owned(),
-                micro_dollars: -cents * 10_000,
-            });
-        }
-    }
-    export
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Internal CSV row writer takes the exact 8 column values of JournalSide."
+)]
+fn write_generic_row(
+    csv: &mut String,
+    entry_id: &str,
+    line_no: i16,
+    period_id: i32,
+    date: &str,
+    description: &str,
+    account_code: i16,
+    account_name: &str,
+    cents: i64,
+) {
+    let _infallible = write!(csv, "{entry_id}-{line_no},{period_id},");
+    write_csv_field(csv, date);
+    let _infallible = write!(csv, ",{entry_id},{line_no},");
+    write_csv_field(csv, description);
+    let _infallible = write!(csv, ",{account_code},");
+    write_csv_field(csv, account_name);
+    let _infallible = writeln!(csv, ",{cents}");
 }
 
 fn rounded_cents(micro_dollars: i64) -> i64 {
@@ -143,11 +175,38 @@ fn rounded_cents(micro_dollars: i64) -> i64 {
     }
 }
 
-fn csv_field(value: &str) -> String {
+fn write_csv_field(out: &mut String, value: &str) {
     if value.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", value.replace('"', "\"\""))
+        out.push('"');
+        for ch in value.chars() {
+            if ch == '"' {
+                out.push_str("\"\"");
+            } else {
+                out.push(ch);
+            }
+        }
+        out.push('"');
     } else {
-        value.to_owned()
+        out.push_str(value);
+    }
+}
+
+fn write_csv_field_suffixed(out: &mut String, value: &str, suffix: &str) {
+    if value.contains([',', '"', '\n', '\r']) || suffix.contains([',', '"', '\n', '\r']) {
+        out.push('"');
+        for part in [value, suffix] {
+            for ch in part.chars() {
+                if ch == '"' {
+                    out.push_str("\"\"");
+                } else {
+                    out.push(ch);
+                }
+            }
+        }
+        out.push('"');
+    } else {
+        out.push_str(value);
+        out.push_str(suffix);
     }
 }
 

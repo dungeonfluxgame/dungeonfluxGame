@@ -136,6 +136,32 @@ impl Encoder {
         self.bytes.extend_from_slice(bytes);
         Ok(())
     }
+    fn write_collection<'a, T: Wire + 'a>(
+        &mut self,
+        len: usize,
+        items: impl Iterator<Item = &'a T>,
+    ) -> Result<(), CodecError> {
+        self.items_remaining = self.items_remaining.checked_sub(len).ok_or_else(|| {
+            budget_failure(
+                "collection_items",
+                self.items_limit
+                    .saturating_sub(self.items_remaining)
+                    .saturating_add(len),
+                self.items_limit,
+            )
+        })?;
+        self.allocate(
+            len.checked_mul(size_of::<T>())
+                .ok_or(CodecError::Capacity)?,
+        )?;
+        u32::try_from(len)
+            .map_err(|_| CodecError::Capacity)?
+            .write(self)?;
+        for item in items {
+            item.write(self)?;
+        }
+        Ok(())
+    }
 }
 struct Decoder<'a> {
     bytes: &'a [u8],
@@ -213,32 +239,7 @@ impl<const N: usize> Wire for [u8; N] {
 }
 impl<T: Wire> Wire for Vec<T> {
     fn write(&self, output: &mut Encoder) -> Result<(), CodecError> {
-        output.items_remaining =
-            output
-                .items_remaining
-                .checked_sub(self.len())
-                .ok_or_else(|| {
-                    budget_failure(
-                        "collection_items",
-                        output
-                            .items_limit
-                            .saturating_sub(output.items_remaining)
-                            .saturating_add(self.len()),
-                        output.items_limit,
-                    )
-                })?;
-        output.allocate(
-            self.len()
-                .checked_mul(size_of::<T>())
-                .ok_or(CodecError::Capacity)?,
-        )?;
-        u32::try_from(self.len())
-            .map_err(|_| CodecError::Capacity)?
-            .write(output)?;
-        for item in self {
-            item.write(output)?;
-        }
-        Ok(())
+        output.write_collection(self.len(), self.iter())
     }
     fn read(input: &mut Decoder<'_>) -> Result<Self, CodecError> {
         let count = usize::try_from(u32::read(input)?).map_err(|_| CodecError::Capacity)?;
@@ -529,13 +530,11 @@ pub(crate) fn encode_checkpoint(
     checkpoint.pins().write(&mut output)?;
     checkpoint.state().write(&mut output)?;
     if tactical {
-        let snapshots = checkpoint
-            .state()
-            .encounters
-            .iter()
-            .map(|encounter| encounter.tactical.clone())
-            .collect::<Vec<_>>();
-        snapshots.write(&mut output)?;
+        let encounters = &checkpoint.state().encounters;
+        output.write_collection(
+            encounters.len(),
+            encounters.iter().map(|encounter| &encounter.tactical),
+        )?;
     }
     Ok(output.bytes)
 }

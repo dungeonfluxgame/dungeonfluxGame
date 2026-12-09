@@ -144,11 +144,11 @@ impl LaunchSecret {
     pub fn sign(&self, entry: &Entry) -> Option<String> {
         let bytes = serde_json::to_vec(entry).ok()?;
         let signature = self.derive(b"campaign entry v1", &bytes);
-        Some(format!(
-            "{}.{}",
-            crate::secrets::hex(&bytes),
-            crate::secrets::hex(&signature)
-        ))
+        let mut out = String::with_capacity(bytes.len() * 2 + 1 + 64);
+        crate::secrets::push_hex(&mut out, &bytes);
+        out.push('.');
+        crate::secrets::push_hex(&mut out, &signature);
+        Some(out)
     }
 
     pub fn verify(&self, token: &str, now_unix_seconds: u64) -> Option<Entry> {
@@ -157,7 +157,7 @@ impl LaunchSecret {
         }
         let (message, signature) = token.split_once('.')?;
         let bytes = crate::secrets::unhex(message)?;
-        let signature = crate::secrets::unhex(signature)?;
+        let signature = crate::secrets::parse_hex::<32>(signature)?;
         self.mac(b"campaign entry v1", &bytes)
             .verify_slice(&signature)
             .ok()?;

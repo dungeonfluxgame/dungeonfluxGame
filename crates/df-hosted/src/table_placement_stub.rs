@@ -6,7 +6,7 @@
 //! the page would show for the session changes, so one revision is one state.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -38,7 +38,7 @@ struct Shown {
 #[derive(Default)]
 struct Revisions {
     by_session: HashMap<SessionId, (Shown, u64)>,
-    order: Vec<SessionId>,
+    order: VecDeque<SessionId>,
 }
 
 impl Revisions {
@@ -50,12 +50,13 @@ impl Revisions {
             }
             return *revision;
         }
-        if self.order.len() >= MAXIMUM_SESSIONS {
-            let oldest = self.order.remove(0);
+        if self.order.len() >= MAXIMUM_SESSIONS
+            && let Some(oldest) = self.order.pop_front()
+        {
             self.by_session.remove(&oldest);
         }
         let revision = REVISIONS.fetch_add(1, Ordering::Relaxed);
-        self.order.push(session);
+        self.order.push_back(session);
         self.by_session.insert(session, (shown, revision));
         revision
     }

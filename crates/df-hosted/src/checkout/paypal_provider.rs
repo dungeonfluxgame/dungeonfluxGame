@@ -173,7 +173,12 @@ pub(super) fn cents(amount: &Amount) -> Option<u64> {
     {
         return None;
     }
-    let fraction: u64 = format!("{fraction:0<2}").parse().ok()?;
+    let fraction_bytes = fraction.as_bytes();
+    let tens = u64::from(fraction_bytes[0] - b'0');
+    let ones = fraction_bytes
+        .get(1)
+        .map_or(0, |&byte| u64::from(byte - b'0'));
+    let fraction = tens * 10 + ones;
     whole
         .parse::<u64>()
         .ok()?

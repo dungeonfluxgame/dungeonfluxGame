@@ -667,14 +667,17 @@ async fn pages(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respon
             ask.as_ref(),
         );
         if places.is_empty()
-            && let Some(current) = place.as_ref()
             && let Some(backdrop) = shown
                 .as_ref()
                 .filter(|image| image.plate != PlateKind::CloseUp)
         {
+            let name = place
+                .clone()
+                .or_else(|| backdrop.caption.clone())
+                .unwrap_or_else(|| "Current scene".to_owned());
             places.push(MapPlace {
                 id: "current".to_owned(),
-                name: current.clone(),
+                name,
                 plate: Some(backdrop.media.clone()),
                 here: true,
                 refused: None,

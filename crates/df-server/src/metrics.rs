@@ -354,7 +354,7 @@ impl MetricsRegistry {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
         families.sort_by_key(|family| family.name);
-        let mut text = String::new();
+        let mut text = String::with_capacity(families.len() * 256);
         for family in families {
             render_family(&family, &mut text);
         }
@@ -368,7 +368,11 @@ fn render_family(family: &Family, text: &mut String) {
         Kind::Gauge => "gauge",
         Kind::Histogram(_) => "histogram",
     };
-    let _ = writeln!(text, "# HELP {} {}", family.name, escape_help(family.help));
+    text.push_str("# HELP ");
+    text.push_str(family.name);
+    text.push(' ');
+    write_escaped_help(text, family.help);
+    text.push('\n');
     let _ = writeln!(text, "# TYPE {} {kind}", family.name);
     let series = family
         .series
@@ -377,72 +381,118 @@ fn render_family(family: &Family, text: &mut String) {
     for (values, cell) in series.iter() {
         match (&**cell, family.kind) {
             (Cell::Counter(count), _) => {
-                let labels = labels(family.label_names, values, None);
-                let _ = writeln!(
-                    text,
-                    "{}{labels} {}",
-                    family.name,
-                    count.load(Ordering::Relaxed)
-                );
+                text.push_str(family.name);
+                write_labels(text, family.label_names, values, None);
+                let _ = writeln!(text, " {}", count.load(Ordering::Relaxed));
             }
             (Cell::Gauge(bits), _) => {
-                let labels = labels(family.label_names, values, None);
-                let value = number(f64::from_bits(bits.load(Ordering::Relaxed)));
-                let _ = writeln!(text, "{}{labels} {value}", family.name);
+                text.push_str(family.name);
+                write_labels(text, family.label_names, values, None);
+                text.push(' ');
+                write_number(text, f64::from_bits(bits.load(Ordering::Relaxed)));
+                text.push('\n');
             }
             (Cell::Histogram { counts, sum_bits }, Kind::Histogram(bounds)) => {
                 let mut cumulative = 0u64;
                 for (slot, count) in counts.iter().enumerate() {
                     cumulative += count.load(Ordering::Relaxed);
-                    let bound = bounds
-                        .get(slot)
-                        .map_or_else(|| "+Inf".to_string(), |b| number(*b));
-                    let labels = labels(family.label_names, values, Some(&bound));
-                    let _ = writeln!(text, "{}_bucket{labels} {cumulative}", family.name);
+                    text.push_str(family.name);
+                    text.push_str("_bucket");
+                    write_labels(
+                        text,
+                        family.label_names,
+                        values,
+                        Some(bounds.get(slot).copied()),
+                    );
+                    let _ = writeln!(text, " {cumulative}");
                 }
-                let plain = labels(family.label_names, values, None);
-                let sum = number(f64::from_bits(sum_bits.load(Ordering::Relaxed)));
-                let _ = writeln!(text, "{}_sum{plain} {sum}", family.name);
-                let _ = writeln!(text, "{}_count{plain} {cumulative}", family.name);
+                text.push_str(family.name);
+                text.push_str("_sum");
+                write_labels(text, family.label_names, values, None);
+                text.push(' ');
+                write_number(text, f64::from_bits(sum_bits.load(Ordering::Relaxed)));
+                text.push('\n');
+                text.push_str(family.name);
+                text.push_str("_count");
+                write_labels(text, family.label_names, values, None);
+                let _ = writeln!(text, " {cumulative}");
             }
             (Cell::Histogram { .. }, _) => {}
         }
     }
 }
 
-fn labels(names: &[&str], values: &[&str], bucket_bound: Option<&str>) -> String {
+fn write_labels(
+    text: &mut String,
+    names: &[&str],
+    values: &[&str],
+    bucket_bound: Option<Option<f64>>,
+) {
     if names.is_empty() && bucket_bound.is_none() {
-        return String::new();
+        return;
     }
-    let mut pairs: Vec<String> = names
-        .iter()
-        .zip(values)
-        .map(|(name, value)| format!("{name}=\"{}\"", escape_label_value(value)))
-        .collect();
+    text.push('{');
+    let mut wrote_any = false;
+    for (name, value) in names.iter().zip(values) {
+        if wrote_any {
+            text.push(',');
+        }
+        text.push_str(name);
+        text.push_str("=\"");
+        write_escaped_label_value(text, value);
+        text.push('"');
+        wrote_any = true;
+    }
     if let Some(bound) = bucket_bound {
-        pairs.push(format!("le=\"{bound}\""));
+        if wrote_any {
+            text.push(',');
+        }
+        text.push_str("le=\"");
+        match bound {
+            Some(bound) => write_number(text, bound),
+            None => text.push_str("+Inf"),
+        }
+        text.push('"');
     }
-    format!("{{{}}}", pairs.join(","))
+    text.push('}');
 }
 
-fn escape_label_value(value: &str) -> String {
-    value
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\n', "\\n")
+fn write_escaped_label_value(text: &mut String, value: &str) {
+    if !value.contains(['\\', '"', '\n']) {
+        text.push_str(value);
+        return;
+    }
+    for ch in value.chars() {
+        match ch {
+            '\\' => text.push_str("\\\\"),
+            '"' => text.push_str("\\\""),
+            '\n' => text.push_str("\\n"),
+            other => text.push(other),
+        }
+    }
 }
 
-fn escape_help(help: &str) -> String {
-    help.replace('\\', "\\\\").replace('\n', "\\n")
+fn write_escaped_help(text: &mut String, help: &str) {
+    if !help.contains(['\\', '\n']) {
+        text.push_str(help);
+        return;
+    }
+    for ch in help.chars() {
+        match ch {
+            '\\' => text.push_str("\\\\"),
+            '\n' => text.push_str("\\n"),
+            other => text.push(other),
+        }
+    }
 }
 
-fn number(value: f64) -> String {
+fn write_number(text: &mut String, value: f64) {
     if value.is_nan() {
-        "NaN".to_string()
+        text.push_str("NaN");
     } else if value.is_infinite() {
-        if value > 0.0 { "+Inf" } else { "-Inf" }.to_string()
+        text.push_str(if value > 0.0 { "+Inf" } else { "-Inf" });
     } else {
-        value.to_string()
+        let _ = write!(text, "{value}");
     }
 }
 

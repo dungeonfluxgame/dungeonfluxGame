@@ -17,7 +17,7 @@ use df_types::AccountId;
 use crate::{
     config::Tunables,
     keyed_throttle::{KeyedWindows, Throttle},
-    secrets::{IP_KEY_TAG, keyed_digest, unhex},
+    secrets::{IP_KEY_TAG, keyed_digest, parse_hex},
     throttle::ThrottlePolicy,
 };
 
@@ -43,11 +43,7 @@ impl ServiceKeys {
     /// The configured keys, each 64 lowercase hexadecimal digits (32 random bytes). Equal or
     /// all-zero keys are refused.
     pub fn from_hex(ip_key: &str, code_key: &str) -> Result<Self, KeysRefusal> {
-        let parse = |text: &str| -> Result<[u8; 32], KeysRefusal> {
-            unhex(text)
-                .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
-                .ok_or(KeysRefusal::Malformed)
-        };
+        let parse = |text: &str| parse_hex::<32>(text).ok_or(KeysRefusal::Malformed);
         let (ip_key, code_key) = (parse(ip_key)?, parse(code_key)?);
         if ip_key == [0; 32] || code_key == [0; 32] || ip_key == code_key {
             return Err(KeysRefusal::Weak);
@@ -85,24 +81,33 @@ pub struct IpKeys {
 
 pub fn ip_keys(key: &[u8; 32], ip: IpAddr) -> IpKeys {
     let ip = ip.to_canonical();
-    let (family, tight, loose): (u8, Vec<u8>, Vec<u8>) = match ip {
+    let mut tight_buf = [0_u8; 10];
+    let mut loose_buf = [0_u8; 8];
+    let (tight_len, loose_len) = match ip {
         IpAddr::V4(address) => {
             let octets = address.octets();
-            (4, octets.to_vec(), octets[..3].to_vec())
+            tight_buf[0] = 4;
+            tight_buf[1] = 0;
+            tight_buf[2..6].copy_from_slice(&octets);
+            loose_buf[0] = 4;
+            loose_buf[1] = 1;
+            loose_buf[2..5].copy_from_slice(&octets[..3]);
+            (6, 5)
         }
         IpAddr::V6(address) => {
             let octets = address.octets();
-            (6, octets[..8].to_vec(), octets[..6].to_vec())
+            tight_buf[0] = 6;
+            tight_buf[1] = 0;
+            tight_buf[2..10].copy_from_slice(&octets[..8]);
+            loose_buf[0] = 6;
+            loose_buf[1] = 1;
+            loose_buf[2..8].copy_from_slice(&octets[..6]);
+            (10, 8)
         }
     };
-    let keyed = |scope: u8, bytes: &[u8]| {
-        let mut data = vec![family, scope];
-        data.extend_from_slice(bytes);
-        keyed_digest(key, IP_KEY_TAG, &data)
-    };
     IpKeys {
-        tight: keyed(0, &tight),
-        loose: keyed(1, &loose),
+        tight: keyed_digest(key, IP_KEY_TAG, &tight_buf[..tight_len]),
+        loose: keyed_digest(key, IP_KEY_TAG, &loose_buf[..loose_len]),
     }
 }
 

@@ -59,9 +59,9 @@ pub(crate) async fn finalize_in(
     }
     release_reservation(tx, held.asset).await?;
     adjust_usage(tx, record.charge_scope, 0, to_i64(totals.bytes)?, 0).await?;
-    let writes: Vec<Vec<u8>> = winner_writes
+    let writes: Vec<&[u8]> = winner_writes
         .iter()
-        .map(|write| write.as_bytes().to_vec())
+        .map(|write| write.as_bytes().as_slice())
         .collect();
     let width = request
         .width_px
@@ -127,9 +127,9 @@ pub(super) async fn written_winners(
     let mut master_sha256 = None;
     for winner in &request.winners {
         let found = rows.iter().find(|row| {
-            row.get::<_, Vec<u8>>("write_id") == winner.write.as_bytes()
-                && row.get::<_, String>("variant") == winner.variant.label()
-                && row.get::<_, String>("state") == "written"
+            row.get::<_, &[u8]>("write_id") == winner.write.as_bytes()
+                && row.get::<_, &str>("variant") == winner.variant.label()
+                && row.get::<_, &str>("state") == "written"
         });
         let Some(row) = found else {
             return Ok(Winners::Missing(winner.variant));
@@ -138,7 +138,7 @@ pub(super) async fn written_winners(
             .checked_add(to_u64(row.get("byte_length"))?)
             .ok_or(CatalogError::InvalidRecord)?;
         if winner.variant == AssetVariant::Master {
-            let sha256: Vec<u8> = row.get("sha256");
+            let sha256: &[u8] = row.get("sha256");
             master_sha256 =
                 Some(<[u8; 32]>::try_from(sha256).map_err(|_| CatalogError::InvalidRecord)?);
         }

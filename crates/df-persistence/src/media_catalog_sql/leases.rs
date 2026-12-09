@@ -9,7 +9,7 @@ use df_assets::{
 };
 
 use super::locks::loss_of;
-use super::rows::{OPEN_STATES, to_i64, unavailable};
+use super::rows::{open_states, to_i64, unavailable};
 
 pub(crate) async fn claim_step_in(
     tx: &Transaction<'_>,
@@ -46,8 +46,8 @@ pub(crate) async fn claim_step_in(
     let Some(row) = row else {
         return Ok(ClaimOutcome::Stale);
     };
-    let attempt: Vec<u8> = row.get(0);
-    let state: String = row.get(1);
+    let attempt: &[u8] = row.get(0);
+    let state: &str = row.get(1);
     let until: Option<i64> = row.get(2);
     Ok(match until {
         Some(until_ms)
@@ -67,10 +67,10 @@ pub(crate) async fn renew_step_in(
 ) -> Result<LeaseOutcome, CatalogError> {
     let updated = tx
         .execute(
-            &format!(
+            concat!(
                 "UPDATE media.asset SET step_lease_until_ms = $4, updated_at_ms = $5 \
-                 WHERE asset_id = $1 AND attempt = $2 AND step_owner = $3 \
-                 AND state IN {OPEN_STATES}"
+                 WHERE asset_id = $1 AND attempt = $2 AND step_owner = $3 AND state IN ",
+                open_states!(),
             ),
             &[
                 &held.asset.as_bytes().as_slice(),
@@ -131,12 +131,12 @@ pub(crate) async fn record_staged_in(
     let Some(row) = row else {
         return Ok(StageOutcome::NotCurrent);
     };
-    let current: Vec<u8> = row.get(0);
-    let state: String = row.get(1);
+    let current: &[u8] = row.get(0);
+    let state: &str = row.get(1);
     if current != attempt.as_bytes() {
         return Ok(StageOutcome::NotCurrent);
     }
-    Ok(match state.as_str() {
+    Ok(match state {
         "quarantined" | "validated" => StageOutcome::AlreadyStaged,
         other => StageOutcome::NotAccepting {
             state: AssetState::from_label(other).ok_or(CatalogError::InvalidRecord)?,

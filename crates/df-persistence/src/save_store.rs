@@ -219,22 +219,28 @@ impl MemorySaveStore {
         }
     }
 
-    fn insert_point(&mut self, point: SavePoint, operation: CreateSavePoint) {
+    fn insert_point(
+        &mut self,
+        point: SavePoint,
+        operation_id: OperationId,
+        fingerprint: [u8; 32],
+        result_bytes: Vec<u8>,
+    ) -> StoredResult {
         let key = (point.tenant_id, point.campaign_id, point.branch_id);
-        self.heads.insert(key, point.save_point_id);
-        self.order.push(point.save_point_id);
+        let save_point_id = point.save_point_id;
+        self.heads.insert(key, save_point_id);
+        self.order.push(save_point_id);
+        let result = StoredResult {
+            save_point_id,
+            result_bytes,
+            committed_now: true,
+        };
         self.operations.insert(
-            (point.tenant_id, point.campaign_id, operation.operation_id),
-            (
-                operation.fingerprint,
-                StoredResult {
-                    save_point_id: point.save_point_id,
-                    result_bytes: operation.result_bytes.clone(),
-                    committed_now: true,
-                },
-            ),
+            (point.tenant_id, point.campaign_id, operation_id),
+            (fingerprint, result.clone()),
         );
-        self.points.insert(point.save_point_id, point);
+        self.points.insert(save_point_id, point);
+        result
     }
 }
 
@@ -250,16 +256,15 @@ impl SaveStore for MemorySaveStore {
             campaign_id: request.campaign_id,
             branch_id: request.branch_id,
             parent_save_point_id: request.parent_save_point_id,
-            checkpoint: request.checkpoint.clone(),
-            links: request.links.clone(),
+            checkpoint: request.checkpoint,
+            links: request.links,
         };
-        let result = StoredResult {
-            save_point_id: point.save_point_id,
-            result_bytes: request.result_bytes.clone(),
-            committed_now: true,
-        };
-        self.insert_point(point, request);
-        Ok(result)
+        Ok(self.insert_point(
+            point,
+            request.operation_id,
+            request.fingerprint,
+            request.result_bytes,
+        ))
     }
 
     fn branch_from(&mut self, request: BranchRequest) -> Result<StoredResult, SaveError> {
@@ -284,25 +289,12 @@ impl SaveStore for MemorySaveStore {
             checkpoint: source.checkpoint.clone(),
             links: source.links.clone(),
         };
-        let operation = CreateSavePoint {
-            save_point_id: request.new_save_point_id,
-            tenant_id: request.tenant_id,
-            campaign_id: request.campaign_id,
-            branch_id: request.new_branch_id,
-            parent_save_point_id: Some(request.source_save_point_id),
-            checkpoint: point.checkpoint.clone(),
-            links: point.links.clone(),
-            operation_id: request.operation_id,
-            fingerprint: request.fingerprint,
-            result_bytes: request.result_bytes,
-        };
-        let result = StoredResult {
-            save_point_id: request.new_save_point_id,
-            result_bytes: operation.result_bytes.clone(),
-            committed_now: true,
-        };
-        self.insert_point(point, operation);
-        Ok(result)
+        Ok(self.insert_point(
+            point,
+            request.operation_id,
+            request.fingerprint,
+            request.result_bytes,
+        ))
     }
 
     fn latest_save_point(

@@ -9,7 +9,7 @@
 //! Persistence of spent nonces and display issuance is the host's (H3); this module only asks the
 //! book through [`SpentNonces`].
 
-use std::fmt;
+use std::fmt::{self, Write as _};
 
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
@@ -19,7 +19,7 @@ use df_types::{MemberId, SessionId};
 
 use super::{PlacementId, secret_32};
 use crate::clock::Clock;
-use crate::secrets::{RandomUnavailable, hex, random_bytes, unhex};
+use crate::secrets::{RandomUnavailable, hex, parse_hex, push_hex, random_bytes};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -68,14 +68,15 @@ fn derive(root: &KeyRoot, info: &[u8]) -> [u8; 32] {
 
 /// The derivation input: a length-prefixed label, then fixed-width fields, so no two labels or
 /// field lists can produce the same bytes.
-fn info(label: &str, identity: &[u8; 16], generation: u64) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(label.len() + 26);
+fn derive_for(root: &KeyRoot, label: &str, identity: &[u8; 16], generation: u64) -> [u8; 32] {
+    let mut info = [0_u8; 64];
+    let len = label.len() + 25;
     // Labels are short constants of this module.
-    bytes.push(u8::try_from(label.len()).unwrap_or(u8::MAX));
-    bytes.extend_from_slice(label.as_bytes());
-    bytes.extend_from_slice(identity);
-    bytes.extend_from_slice(&generation.to_be_bytes());
-    bytes
+    info[0] = u8::try_from(label.len()).unwrap_or(u8::MAX);
+    info[1..1 + label.len()].copy_from_slice(label.as_bytes());
+    info[1 + label.len()..17 + label.len()].copy_from_slice(identity);
+    info[17 + label.len()..len].copy_from_slice(&generation.to_be_bytes());
+    derive(root, &info[..len])
 }
 
 impl KeyRoot {
@@ -87,33 +88,41 @@ impl KeyRoot {
     /// `HKDF(root, "df-link" || session || link_generation)`: per session and generation, so a
     /// display credential, a seat grant and every seat key survive a wake or re-placement.
     pub fn link_key(&self, session: &SessionId, link_generation: u64) -> LinkKey {
-        LinkKey::from_bytes(derive(
+        LinkKey::from_bytes(derive_for(
             self,
-            &info("df-link", session.as_bytes(), link_generation),
+            "df-link",
+            session.as_bytes(),
+            link_generation,
         ))
     }
 
     /// The control key of one placement generation.
     pub fn control_key(&self, placement: &PlacementId, generation: u64) -> ControlKey {
-        ControlKey::from_bytes(derive(
+        ControlKey::from_bytes(derive_for(
             self,
-            &info("df-control", placement.as_bytes(), generation),
+            "df-control",
+            placement.as_bytes(),
+            generation,
         ))
     }
 
     /// The edge token of one placement generation.
     pub fn edge_token(&self, placement: &PlacementId, generation: u64) -> EdgeToken {
-        EdgeToken::from_bytes(derive(
+        EdgeToken::from_bytes(derive_for(
             self,
-            &info("df-edge", placement.as_bytes(), generation),
+            "df-edge",
+            placement.as_bytes(),
+            generation,
         ))
     }
 
     /// The callback bearer of one placement generation.
     pub fn callback_token(&self, placement: &PlacementId, generation: u64) -> CallbackToken {
-        CallbackToken::from_bytes(derive(
+        CallbackToken::from_bytes(derive_for(
             self,
-            &info("df-callback", placement.as_bytes(), generation),
+            "df-callback",
+            placement.as_bytes(),
+            generation,
         ))
     }
 }
@@ -339,21 +348,21 @@ impl fmt::Debug for LinkToken {
     }
 }
 
-/// Appends the unsigned fields (everything but the MAC) of `claims`, each followed by a dot.
-fn signed_text(claims: &TokenClaims) -> String {
-    let member = claims
-        .member
-        .as_ref()
-        .map_or_else(|| "0".repeat(32), |member| hex(member.as_bytes()));
-    format!(
-        "{TOKEN_VERSION}.{}.{}.{}.{}.{}.{}.{member}",
-        claims.role.key(),
-        hex(claims.session.as_bytes()),
-        claims.link_generation,
-        claims.epoch,
-        claims.expires_s,
-        hex(claims.nonce.as_bytes()),
-    )
+/// Appends the unsigned fields (everything but the MAC) of `claims` into `out`.
+fn append_signed_text(out: &mut String, claims: &TokenClaims) {
+    let _ = write!(out, "{TOKEN_VERSION}.{}.", claims.role.key());
+    push_hex(out, claims.session.as_bytes());
+    let _ = write!(
+        out,
+        ".{}.{}.{}.",
+        claims.link_generation, claims.epoch, claims.expires_s
+    );
+    push_hex(out, claims.nonce.as_bytes());
+    out.push('.');
+    match claims.member {
+        Some(member) => push_hex(out, member.as_bytes()),
+        None => out.push_str("00000000000000000000000000000000"),
+    }
 }
 
 fn mac_of(key: &LinkKey, signed: &str) -> HmacSha256 {
@@ -378,10 +387,11 @@ impl LinkKey {
         if let Some(cause) = cause {
             return Err(TokenIssueError { cause });
         }
-        let mut text = signed_text(claims);
+        let mut text = String::with_capacity(240);
+        append_signed_text(&mut text, claims);
         let mac: [u8; 32] = mac_of(self, &text).finalize().into_bytes().into();
         text.push('.');
-        text.push_str(&hex(&mac));
+        push_hex(&mut text, &mac);
         Ok(LinkToken(Zeroizing::new(text)))
     }
 
@@ -427,38 +437,53 @@ impl LinkKey {
 
 /// A decimal number in its canonical spelling: digits only, no sign, no leading zero.
 fn canonical_u64(text: &str) -> Option<u64> {
-    let value: u64 = text.parse().ok()?;
-    (value.to_string() == text).then_some(value)
+    if text.is_empty()
+        || !text.bytes().all(|byte| byte.is_ascii_digit())
+        || (text.len() > 1 && text.starts_with('0'))
+    {
+        return None;
+    }
+    text.parse().ok()
 }
 
 fn fixed_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
-    if text.len() != N * 2 {
-        return None;
-    }
-    unhex(text)?.try_into().ok()
+    parse_hex::<N>(text)
 }
 
 /// Reads the nine fields; nothing is trusted until the MAC verifies.
 fn parse(text: &str) -> Result<(TokenClaims, [u8; 32]), TokenCause> {
-    let fields: Vec<&str> = text.split('.').collect();
-    if fields.first() != Some(&TOKEN_VERSION) {
-        return Err(if fields.len() > 1 && fields[0].starts_with('v') {
-            TokenCause::UnknownVersion
-        } else {
-            TokenCause::Malformed
-        });
+    let mut fields = text.split('.');
+    let version = fields.next();
+    if version != Some(TOKEN_VERSION) {
+        return Err(
+            if version.is_some_and(|v| v.starts_with('v')) && fields.next().is_some() {
+                TokenCause::UnknownVersion
+            } else {
+                TokenCause::Malformed
+            },
+        );
     }
-    let [
-        _,
-        role,
-        session,
-        generation,
-        epoch,
-        expires,
-        nonce,
-        member,
-        mac,
-    ] = fields[..]
+    let (
+        Some(role),
+        Some(session),
+        Some(generation),
+        Some(epoch),
+        Some(expires),
+        Some(nonce),
+        Some(member),
+        Some(mac),
+        None,
+    ) = (
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+    )
     else {
         return Err(TokenCause::Malformed);
     };

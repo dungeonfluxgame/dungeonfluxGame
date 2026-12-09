@@ -10,7 +10,8 @@
 //!
 //! The schema is `df_story` (migrations 0003 and 0004). 0003 is core and always applies; 0004
 //! needs the pgvector extension and its failure only disables the semantic half.
-use std::{fmt, time::Duration};
+use std::fmt::{self, Write as _};
+use std::time::Duration;
 
 use tokio::{sync::Mutex, task::JoinHandle, time::timeout};
 use tokio_postgres::{Client, Config, NoTls, Row, types::ToSql};
@@ -217,22 +218,34 @@ impl Entities {
     /// Trimmed, lowercase, de-duplicated, bounded ids.
     #[must_use]
     pub fn normalised(self) -> Self {
-        fn clean(ids: Vec<String>) -> Vec<String> {
-            let mut out: Vec<String> = Vec::new();
-            for id in ids {
-                let id: String = id.trim().to_lowercase().chars().take(128).collect();
-                if !id.is_empty() && !out.contains(&id) && out.len() < MAXIMUM_ENTITIES_PER_KIND {
-                    out.push(id);
-                }
-            }
-            out
+        normalised_entities(&self)
+    }
+}
+
+fn clean_entity_ids(ids: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(ids.len().min(MAXIMUM_ENTITIES_PER_KIND));
+    for id in ids {
+        if out.len() >= MAXIMUM_ENTITIES_PER_KIND {
+            break;
         }
-        Self {
-            npc: clean(self.npc),
-            hero: clean(self.hero),
-            place: clean(self.place),
-            item: clean(self.item),
+        let trimmed = id.trim();
+        if trimmed.is_empty() {
+            continue;
         }
+        let id: String = trimmed.to_lowercase().chars().take(128).collect();
+        if !id.is_empty() && !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    out
+}
+
+fn normalised_entities(entities: &Entities) -> Entities {
+    Entities {
+        npc: clean_entity_ids(&entities.npc),
+        hero: clean_entity_ids(&entities.hero),
+        place: clean_entity_ids(&entities.place),
+        item: clean_entity_ids(&entities.item),
     }
 }
 
@@ -478,7 +491,7 @@ pub fn vector_literal(vector: &[f32]) -> Result<String, StoryMemoryError> {
         if index > 0 {
             text.push(',');
         }
-        text.push_str(&value.to_string());
+        let _ = write!(text, "{value}");
     }
     text.push(']');
     Ok(text)
@@ -525,25 +538,27 @@ impl Params {
     }
 }
 
-fn event_columns(vector: bool) -> String {
-    let embedding = if vector {
-        "embedding_model, (embedding IS NOT NULL) AS embedded"
-    } else {
-        "NULL::text AS embedding_model, false AS embedded"
-    };
-    format!(
+fn event_columns(vector: bool) -> &'static str {
+    if vector {
         "event_id, run_id, natural_key, source, game_revision, \
          (extract(epoch FROM created_at) * 1000)::bigint AS created_ms, kind, visibility, \
          private_to, body, scene, npc_ids, hero_ids, place_ids, item_ids, rebuildable, status, \
-         supersedes_id, superseded_by, retired_reason, {embedding}"
-    )
+         supersedes_id, superseded_by, retired_reason, \
+         embedding_model, (embedding IS NOT NULL) AS embedded"
+    } else {
+        "event_id, run_id, natural_key, source, game_revision, \
+         (extract(epoch FROM created_at) * 1000)::bigint AS created_ms, kind, visibility, \
+         private_to, body, scene, npc_ids, hero_ids, place_ids, item_ids, rebuildable, status, \
+         supersedes_id, superseded_by, retired_reason, \
+         NULL::text AS embedding_model, false AS embedded"
+    }
 }
 
 fn event_from_row(row: &Row) -> Result<StoredEvent, StoryMemoryError> {
     let invalid_stored_row = |_| StoryMemoryError::Invalid("stored event shape");
-    let kind: String = row.try_get("kind").map_err(invalid_stored_row)?;
-    let visibility: String = row.try_get("visibility").map_err(invalid_stored_row)?;
-    let status: String = row.try_get("status").map_err(invalid_stored_row)?;
+    let kind: &str = row.try_get("kind").map_err(invalid_stored_row)?;
+    let visibility: &str = row.try_get("visibility").map_err(invalid_stored_row)?;
+    let status: &str = row.try_get("status").map_err(invalid_stored_row)?;
     Ok(StoredEvent {
         event_id: row.try_get("event_id").map_err(invalid_stored_row)?,
         run_id: row.try_get("run_id").map_err(invalid_stored_row)?,
@@ -551,8 +566,8 @@ fn event_from_row(row: &Row) -> Result<StoredEvent, StoryMemoryError> {
         source: row.try_get("source").map_err(invalid_stored_row)?,
         game_revision: row.try_get("game_revision").map_err(invalid_stored_row)?,
         created_ms: row.try_get("created_ms").map_err(invalid_stored_row)?,
-        kind: EventKind::parse(&kind).ok_or(StoryMemoryError::Invalid("stored kind"))?,
-        visibility: Visibility::parse(&visibility)
+        kind: EventKind::parse(kind).ok_or(StoryMemoryError::Invalid("stored kind"))?,
+        visibility: Visibility::parse(visibility)
             .ok_or(StoryMemoryError::Invalid("stored visibility"))?,
         private_to: row.try_get("private_to").map_err(invalid_stored_row)?,
         text: row.try_get("body").map_err(invalid_stored_row)?,
@@ -591,12 +606,8 @@ fn scope_clause(scope: &Scope, params: &mut Params) -> String {
          AND ({include_superseded_parameter}::boolean OR status = 'active')"
     );
     if !scope.kinds.is_empty() {
-        let kinds: Vec<String> = scope
-            .kinds
-            .iter()
-            .map(|kind| kind.label().to_owned())
-            .collect();
-        clause.push_str(&format!(" AND kind = ANY({}::text[])", params.add(kinds)));
+        let kinds: Vec<&'static str> = scope.kinds.iter().map(|kind| kind.label()).collect();
+        let _ = write!(clause, " AND kind = ANY({}::text[])", params.add(kinds));
     }
     clause
 }
@@ -627,8 +638,14 @@ fn limit_of(limit: usize) -> i64 {
 fn or_query(text: &str) -> String {
     let mut words: Vec<String> = Vec::new();
     for word in text.split(|c: char| !c.is_alphanumeric()) {
+        if words.len() >= 48 {
+            break;
+        }
+        if word.is_empty() {
+            continue;
+        }
         let word = word.to_lowercase();
-        if word.chars().count() >= 2 && !words.contains(&word) && words.len() < 48 {
+        if word.chars().count() >= 2 && !words.contains(&word) {
             words.push(word);
         }
     }
@@ -746,7 +763,7 @@ impl StoryMemoryDb {
                 .map_err(database)?;
             let mut out = Vec::with_capacity(events.len());
             for event in events {
-                let entities = event.entities.clone().normalised();
+                let entities = normalised_entities(&event.entities);
                 let row = transaction
                     .query_opt(
                         &insert,
@@ -1010,7 +1027,7 @@ impl StoryMemoryDb {
             let mut params = Params::default();
             let mut clause = scope_clause(scope, &mut params);
             if let Some(extra) = relevance_clause(relevance, &mut params) {
-                clause.push_str(&format!(" AND {extra}"));
+                let _ = write!(clause, " AND {extra}");
             }
             let sql = format!(
                 "SELECT {} FROM df_story.story_memory WHERE {clause} \
@@ -1110,7 +1127,7 @@ impl StoryMemoryDb {
             }
             rows.iter()
                 .map(|row| {
-                    let status: String = row.try_get(1).map_err(database)?;
+                    let status: &str = row.try_get(1).map_err(database)?;
                     Ok((
                         row.try_get(0).map_err(database)?,
                         if status == "active" {
@@ -1482,7 +1499,10 @@ impl StoryMemoryDb {
                 .client
                 .as_ref()
                 .ok_or(StoryMemoryError::Invalid("no client"))?;
-            let query: String = record.query_text.chars().take(600).collect();
+            let query = match record.query_text.char_indices().nth(600) {
+                Some((byte_index, _)) => &record.query_text[..byte_index],
+                None => record.query_text.as_str(),
+            };
             let row = client
                 .query_one(
                     "INSERT INTO df_story.memory_recalls \

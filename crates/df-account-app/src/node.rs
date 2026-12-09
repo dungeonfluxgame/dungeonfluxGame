@@ -101,7 +101,14 @@ impl Node {
     pub fn text_content(&self) -> String {
         let mut collected = String::new();
         self.collect_text(&mut collected);
-        collected.split_whitespace().collect::<Vec<_>>().join(" ")
+        let mut out = String::with_capacity(collected.len());
+        for word in collected.split_whitespace() {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(word);
+        }
+        out
     }
 
     fn collect_text(&self, collected: &mut String) {

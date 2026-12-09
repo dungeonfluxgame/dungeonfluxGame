@@ -48,21 +48,21 @@ pub(super) const JOB_COLUMNS: &str = "j.job_id, j.owner_scope, j.sharing_identit
     j.created_at_ms, j.updated_at_ms";
 
 pub(super) fn parse_job(row: &Row) -> Result<ImageJob, JournalError> {
-    let job_bytes: Vec<u8> = row.get("job_id");
-    let scope_bytes: Vec<u8> = row.get("owner_scope");
-    let sharing_bytes: Vec<u8> = row.get("sharing_identity");
+    let job_bytes: &[u8] = row.get("job_id");
+    let scope_bytes: &[u8] = row.get("owner_scope");
+    let sharing_bytes: &[u8] = row.get("sharing_identity");
     let intent_bytes: Vec<u8> = row.get("intent_bytes");
     let config_bytes: Vec<u8> = row.get("config_bytes");
-    let state_text: String = row.get("state");
+    let state_text: &str = row.get("state");
     let revision_int: i64 = row.get("revision");
-    let key_bytes: Option<Vec<u8>> = row.get("resolved_recipe_key");
+    let key_bytes: Option<&[u8]> = row.get("resolved_recipe_key");
     let recipe_revision: Option<i64> = row.get("recipe_revision");
     let recipe_bytes: Option<Vec<u8>> = row.get("recipe_bytes");
-    let owner = invalid(owner_of_bytes(&scope_bytes).ok_or(()))?;
-    let state = invalid(JobState::from_key(&state_text).ok_or(()))?;
+    let owner = invalid(owner_of_bytes(scope_bytes).ok_or(()))?;
+    let state = invalid(JobState::from_key(state_text).ok_or(()))?;
     let resolved_key = key_bytes
         .map(|bytes| {
-            let array: [u8; 32] = invalid(bytes.as_slice().try_into())?;
+            let array: [u8; 32] = invalid(bytes.try_into())?;
             Ok(MediaRequestKey::from_bytes(array))
         })
         .transpose()?;
@@ -89,9 +89,9 @@ pub(super) fn parse_job(row: &Row) -> Result<ImageJob, JournalError> {
         }
     }
     Ok(ImageJob {
-        job: invalid(ImageJobId::from_bytes(&job_bytes))?,
+        job: invalid(ImageJobId::from_bytes(job_bytes))?,
         owner,
-        sharing: invalid(SharingIdentity::from_bytes(&sharing_bytes))?,
+        sharing: invalid(SharingIdentity::from_bytes(sharing_bytes))?,
         intent: snapshot_of(row.get("intent_revision"), intent_bytes)?,
         config: snapshot_of(row.get("config_revision"), config_bytes)?,
         absolute_deadline_ms: row.get("absolute_deadline_ms"),
@@ -110,13 +110,13 @@ pub(super) fn parse_lookup_receipt(
     operation: OperationId,
     job: ImageJobId,
 ) -> Result<df_imagery::OperationReceipt, JournalError> {
-    let actual_owner: Vec<u8> = row.get("op_owner");
-    let actual_operation: Vec<u8> = row.get("op_operation");
-    let actual_job: Vec<u8> = row.get("op_job");
-    let fingerprint_bytes: Vec<u8> = row.get("op_fingerprint");
-    let interest_bytes: Vec<u8> = row.get("op_interest");
+    let actual_owner: &[u8] = row.get("op_owner");
+    let actual_operation: &[u8] = row.get("op_operation");
+    let actual_job: &[u8] = row.get("op_job");
+    let fingerprint_bytes: &[u8] = row.get("op_fingerprint");
+    let interest_bytes: &[u8] = row.get("op_interest");
     let expected_scope = df_imagery::owner_scope_bytes(owner);
-    if actual_owner != expected_scope {
+    if actual_owner != expected_scope.as_slice() {
         return Err(JournalError::InvalidRecord);
     }
     if actual_operation != operation.as_bytes().as_slice() {
@@ -125,13 +125,13 @@ pub(super) fn parse_lookup_receipt(
     if actual_job != job.as_bytes().as_slice() {
         return Err(JournalError::InvalidRecord);
     }
-    let fingerprint: [u8; 32] = invalid(fingerprint_bytes.as_slice().try_into())?;
+    let fingerprint: [u8; 32] = invalid(fingerprint_bytes.try_into())?;
     Ok(df_imagery::OperationReceipt {
         owner: owner.clone(),
         operation,
         fingerprint,
         job,
-        interest: invalid(df_imagery::ImageInterestId::from_bytes(&interest_bytes))?,
+        interest: invalid(df_imagery::ImageInterestId::from_bytes(interest_bytes))?,
     })
 }
 
@@ -146,9 +146,9 @@ pub(super) fn parse_lookup_interest(
     operation: OperationId,
     interest: df_imagery::ImageInterestId,
 ) -> Result<ImageInterest, JournalError> {
-    let actual_owner: Vec<u8> = row.get("int_owner");
-    let actual_job: Vec<u8> = row.get("int_job");
-    if actual_owner != df_imagery::owner_scope_bytes(owner) {
+    let actual_owner: &[u8] = row.get("int_owner");
+    let actual_job: &[u8] = row.get("int_job");
+    if actual_owner != df_imagery::owner_scope_bytes(owner).as_slice() {
         return Err(JournalError::InvalidRecord);
     }
     if actual_job != job.as_bytes().as_slice() {
@@ -175,9 +175,9 @@ pub(super) fn parse_interest_row(
     owner: &df_imagery::ImageOwner,
     job: ImageJobId,
 ) -> Result<ImageInterest, JournalError> {
-    let actual_owner: Vec<u8> = row.get("owner_scope");
-    let actual_job: Vec<u8> = row.get("job_id");
-    if actual_owner != df_imagery::owner_scope_bytes(owner) {
+    let actual_owner: &[u8] = row.get("owner_scope");
+    let actual_job: &[u8] = row.get("job_id");
+    if actual_owner != df_imagery::owner_scope_bytes(owner).as_slice() {
         return Err(JournalError::InvalidRecord);
     }
     if actual_job != job.as_bytes().as_slice() {
@@ -218,11 +218,11 @@ fn parse_interest_parts(
     columns: &InterestColumns,
     expected_link: Option<ExpectedLink>,
 ) -> Result<ImageInterest, JournalError> {
-    let interest_bytes: Vec<u8> = row.get(columns.id);
-    let operation_bytes: Vec<u8> = row.get(columns.operation);
-    let state_text: String = row.get(columns.state);
-    let interest = invalid(df_imagery::ImageInterestId::from_bytes(&interest_bytes))?;
-    let operation = invalid(OperationId::from_bytes(&operation_bytes))?;
+    let interest_bytes: &[u8] = row.get(columns.id);
+    let operation_bytes: &[u8] = row.get(columns.operation);
+    let state_text: &str = row.get(columns.state);
+    let interest = invalid(df_imagery::ImageInterestId::from_bytes(interest_bytes))?;
+    let operation = invalid(OperationId::from_bytes(operation_bytes))?;
     if expected_link
         .is_some_and(|expected| operation != expected.operation || interest != expected.interest)
     {
@@ -233,7 +233,7 @@ fn parse_interest_parts(
         owner: owner.clone(),
         job,
         operation,
-        state: invalid(InterestState::from_key(&state_text).ok_or(()))?,
+        state: invalid(InterestState::from_key(state_text).ok_or(()))?,
         created_at_ms: row.get(columns.created),
         withdrawn_at_ms: row.get(columns.withdrawn),
     })

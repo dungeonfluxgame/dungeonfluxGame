@@ -72,7 +72,8 @@ impl PostgresSaveStore {
                     &request.branch_id.as_bytes().as_slice(),
                     &request
                         .parent_save_point_id
-                        .map(|id| id.as_bytes().as_slice().to_vec()),
+                        .as_ref()
+                        .map(|id| id.as_bytes().as_slice()),
                     &i32::try_from(request.checkpoint.codec_version)
                         .map_err(|_| SaveError::InvalidId)?,
                     &i32::try_from(request.checkpoint.schema_version)
@@ -158,7 +159,7 @@ impl PostgresSaveStore {
             .await
             .map_err(|_| SaveError::Unavailable)?
             .ok_or(SaveError::SavePointNotFound)?;
-        let checkpoint: Vec<u8> = row.get(3);
+        let checkpoint: &[u8] = row.get(3);
         transaction
             .execute(
                 "INSERT INTO df_save.save_points (save_point_id, tenant_id, campaign_id, \
@@ -173,7 +174,7 @@ impl PostgresSaveStore {
                     &row.get::<_, i32>(0),
                     &row.get::<_, i32>(1),
                     &row.get::<_, i32>(2),
-                    &checkpoint.as_slice(),
+                    &checkpoint,
                 ],
             )
             .await
@@ -306,13 +307,13 @@ async fn lookup_operation(
         .await
         .map_err(|_| SaveError::Unavailable)?;
     let Some(row) = row else { return Ok(None) };
-    let fingerprint: Vec<u8> = row.get(0);
-    if fingerprint.as_slice() != request.fingerprint.as_slice() {
+    let fingerprint: &[u8] = row.get(0);
+    if fingerprint != request.fingerprint.as_slice() {
         return Err(SaveError::OperationConflict);
     }
-    let bytes: Vec<u8> = row.get(1);
+    let bytes: &[u8] = row.get(1);
     Ok(Some(StoredResult {
-        save_point_id: SavePointId::from_bytes(&bytes)?,
+        save_point_id: SavePointId::from_bytes(bytes)?,
         result_bytes: row.get(2),
         committed_now: false,
     }))

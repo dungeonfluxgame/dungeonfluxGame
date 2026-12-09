@@ -13,21 +13,42 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
 /// The hash of one posted entry in a stream chain: version 1 is
 /// `SHA-256("df-ledger/1" || prev_hash || canonical_v1)`.
 pub fn entry_hash_v1(prev_hash: &[u8; 32], canonical: &[u8]) -> [u8; 32] {
-    let mut input = b"df-ledger/1".to_vec();
-    input.extend_from_slice(prev_hash);
-    input.extend_from_slice(canonical);
-    sha256(&input)
+    let mut hasher = Sha256::new();
+    hasher.update(b"df-ledger/1");
+    hasher.update(prev_hash);
+    hasher.update(canonical);
+    hasher.finalize().into()
+}
+
+/// Incremental domain-separated SHA-256 hasher matching [`business_key`] without allocating.
+pub(crate) struct BusinessKeyHasher(Sha256);
+
+impl BusinessKeyHasher {
+    pub(crate) fn new(domain: &str) -> Self {
+        let mut hasher = Self(Sha256::new());
+        hasher.field(domain.as_bytes());
+        hasher
+    }
+
+    pub(crate) fn field(&mut self, bytes: &[u8]) {
+        self.0
+            .update(u32::try_from(bytes.len()).unwrap_or(u32::MAX).to_be_bytes());
+        self.0.update(bytes);
+    }
+
+    pub(crate) fn finish(self) -> [u8; 32] {
+        self.0.finalize().into()
+    }
 }
 
 /// A business key (20): SHA-256 over a domain tag and the fields, each length-prefixed, so no two
 /// different field lists encode the same bytes.
 pub fn business_key(domain: &str, fields: &[&[u8]]) -> [u8; 32] {
-    let mut input = Vec::new();
-    for field in std::iter::once(domain.as_bytes()).chain(fields.iter().copied()) {
-        input.extend_from_slice(&u32::try_from(field.len()).unwrap_or(u32::MAX).to_be_bytes());
-        input.extend_from_slice(field);
+    let mut hasher = BusinessKeyHasher::new(domain);
+    for field in fields {
+        hasher.field(field);
     }
-    sha256(&input)
+    hasher.finish()
 }
 
 #[cfg(test)]

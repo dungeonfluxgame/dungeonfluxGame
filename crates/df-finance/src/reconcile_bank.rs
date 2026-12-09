@@ -145,34 +145,34 @@ fn reconcile_rows(
     let processor_by_id = processor
         .iter()
         .enumerate()
-        .map(|(index, payout)| (payout.payout_id.clone(), index))
+        .map(|(index, payout)| (payout.payout_id.as_str(), index))
         .collect::<BTreeMap<_, _>>();
     let ledger_by_id = ledger
         .iter()
         .enumerate()
-        .map(|(index, payout)| (payout.payout_id.clone(), index))
+        .map(|(index, payout)| (payout.payout_id.as_str(), index))
         .collect::<BTreeMap<_, _>>();
-    let mut matched_processor = BTreeSet::new();
-    let mut matched_ledger = BTreeSet::new();
-    let mut matched_bank = BTreeSet::new();
+    let mut matched_processor = vec![false; processor.len()];
+    let mut matched_ledger = vec![false; ledger.len()];
+    let mut matched_bank = vec![false; bank.len()];
     let mut matched_payout_ids = BTreeSet::new();
     for (bank_index, bank_line) in bank.iter().enumerate() {
-        let Some(processor_index) = processor_by_id.get(bank_line.reference.as_str()) else {
+        let Some(&processor_index) = processor_by_id.get(bank_line.reference.as_str()) else {
             continue;
         };
-        let Some(ledger_index) = ledger_by_id.get(bank_line.reference.as_str()) else {
+        let Some(&ledger_index) = ledger_by_id.get(bank_line.reference.as_str()) else {
             continue;
         };
-        let processor_payout = &processor[*processor_index];
-        let ledger_payout = &ledger[*ledger_index];
+        let processor_payout = &processor[processor_index];
+        let ledger_payout = &ledger[ledger_index];
         if bank_line.amount_cents == processor_payout.amount_cents
             && bank_line.amount_cents == ledger_payout.amount_cents
             && bank_line.currency == processor_payout.currency
             && bank_line.currency == ledger_payout.currency
         {
-            matched_bank.insert(bank_index);
-            matched_processor.insert(*processor_index);
-            matched_ledger.insert(*ledger_index);
+            matched_bank[bank_index] = true;
+            matched_processor[processor_index] = true;
+            matched_ledger[ledger_index] = true;
             matched_payout_ids.insert(bank_line.reference.clone());
         }
     }
@@ -182,19 +182,19 @@ fn reconcile_rows(
         unmatched_bank_lines: bank
             .into_iter()
             .enumerate()
-            .filter(|(index, _)| !matched_bank.contains(index))
+            .filter(|(index, _)| !matched_bank[*index])
             .map(|(_, line)| line)
             .collect(),
         unmatched_processor_payouts: processor
             .into_iter()
             .enumerate()
-            .filter(|(index, _)| !matched_processor.contains(index))
+            .filter(|(index, _)| !matched_processor[*index])
             .map(|(_, payout)| payout)
             .collect(),
         unmatched_ledger_payouts: ledger
             .into_iter()
             .enumerate()
-            .filter(|(index, _)| !matched_ledger.contains(index))
+            .filter(|(index, _)| !matched_ledger[*index])
             .map(|(_, payout)| payout)
             .collect(),
     }

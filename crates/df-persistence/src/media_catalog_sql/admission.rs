@@ -3,7 +3,7 @@
 // Root wires the shared `df_assets` re-exports for these two helpers; the SQL adapter
 // calls them by their final exported paths once `lib.rs` gains them.
 // Expected `df_assets` additions: `admission_owner`, `record_owner`, `StorageOwner`.
-use tokio_postgres::{Row, Transaction};
+use tokio_postgres::Transaction;
 
 use df_assets::{
     Admission, AdmitOutcome, AssetId, AssetRecord, CatalogError, CatalogLookup, DedupeScope,
@@ -12,8 +12,8 @@ use df_assets::{
 
 use super::locks::{adjust_usage, lock_quota};
 use super::rows::{
-    ASSET_COLUMNS, LIVE_STATES, VARIANT_COLUMNS, asset_of, attempt_of, audience_columns, record_of,
-    scope_columns, to_i64, unavailable, variant_of,
+    asset_columns, asset_of, attempt_of, audience_columns, live_states, record_of, scope_columns,
+    to_i64, unavailable, variant_columns, variant_of,
 };
 
 /// Reserves quota and inserts the row, inside the caller's transaction (F's admission calls this
@@ -30,7 +30,18 @@ pub(crate) async fn admit_in(
     let usage = lock_quota(tx, admission.charge_scope).await?;
     let (scope_kind, scope_id) = scope_columns(admission.charge_scope);
     let audience = audience_columns(&admission.audience);
-    let request_key = admission.request_key.map(|key| key.as_bytes().to_vec());
+    let request_key = admission
+        .request_key
+        .as_ref()
+        .map(|key| key.as_bytes().as_slice());
+    let origin_account = admission
+        .origin_account
+        .as_ref()
+        .map(|account| account.as_bytes().as_slice());
+    let campaign = admission
+        .campaign
+        .as_ref()
+        .map(|campaign| campaign.as_bytes().as_slice());
     let inserted = tx
         .query_opt(
             "INSERT INTO media.asset (asset_id, kind, provenance, charge_scope_kind, \
@@ -46,13 +57,9 @@ pub(crate) async fn admit_in(
                 &admission.kind.label(),
                 &admission.provenance.label(),
                 &scope_kind,
-                &scope_id,
-                &admission
-                    .origin_account
-                    .map(|account| account.as_bytes().to_vec()),
-                &admission
-                    .campaign
-                    .map(|campaign| campaign.as_bytes().to_vec()),
+                &scope_id.as_slice(),
+                &origin_account,
+                &campaign,
                 &audience.kind,
                 &audience.campaign,
                 &audience.account,
@@ -105,7 +112,7 @@ pub(crate) async fn admit_in(
         &[
             &admission.asset.as_bytes().as_slice(),
             &scope_kind,
-            &scope_id,
+            &scope_id.as_slice(),
             &reserved,
             &counts_upload,
         ],
@@ -128,16 +135,19 @@ pub(super) async fn conflicting_row(
     admission: &Admission,
     incoming: Option<df_assets::StorageOwner>,
 ) -> Result<AdmitOutcome, CatalogError> {
+    let request_key = admission
+        .request_key
+        .as_ref()
+        .map(|key| key.as_bytes().as_slice());
     let row = tx
         .query_opt(
-            &format!(
-                "SELECT {ASSET_COLUMNS} FROM media.asset WHERE dedupe_scope = $1 \
-                 AND request_key = $2 AND state IN {LIVE_STATES}"
+            concat!(
+                "SELECT ",
+                asset_columns!(),
+                " FROM media.asset WHERE dedupe_scope = $1 AND request_key = $2 AND state IN ",
+                live_states!(),
             ),
-            &[
-                &admission.dedupe_scope.as_bytes().as_slice(),
-                &admission.request_key.map(|key| key.as_bytes().to_vec()),
-            ],
+            &[&admission.dedupe_scope.as_bytes().as_slice(), &request_key],
         )
         .await
         .map_err(unavailable)?;
@@ -179,32 +189,31 @@ pub(crate) async fn lookup_in(
         )
         .await
         .map_err(unavailable)?;
-    let states: Vec<(String, Row)> = rows.into_iter().map(|row| (row.get(2), row)).collect();
-    let live = states.iter().find(|(state, _)| {
+    let live = rows.iter().find(|row| {
         matches!(
-            state.as_str(),
+            row.get::<_, &str>(2),
             "uploading" | "quarantined" | "validated" | "ready"
         )
     });
-    if let Some((state, row)) = live {
-        return Ok(if state == "ready" {
+    if let Some(row) = live {
+        return Ok(if row.get::<_, &str>(2) == "ready" {
             CatalogLookup::Ready {
-                asset: asset_of(&row.get::<_, Vec<u8>>(0))?,
+                asset: asset_of(row.get::<_, &[u8]>(0))?,
             }
         } else {
             CatalogLookup::InFlight {
-                attempt: attempt_of(&row.get::<_, Vec<u8>>(1))?,
+                attempt: attempt_of(row.get::<_, &[u8]>(1))?,
             }
         });
     }
-    if let Some((_, row)) = states.iter().find(|(state, _)| state == "archived") {
+    if let Some(row) = rows.iter().find(|row| row.get::<_, &str>(2) == "archived") {
         return Ok(CatalogLookup::Archived {
-            asset: asset_of(&row.get::<_, Vec<u8>>(0))?,
+            asset: asset_of(row.get::<_, &[u8]>(0))?,
         });
     }
-    let suppressed = states
+    let suppressed = rows
         .iter()
-        .any(|(state, _)| matches!(state.as_str(), "deleted" | "purging" | "purged"));
+        .any(|row| matches!(row.get::<_, &str>(2), "deleted" | "purging" | "purged"));
     Ok(if suppressed {
         CatalogLookup::Suppressed
     } else {
@@ -218,7 +227,11 @@ pub(crate) async fn asset_in(
 ) -> Result<Option<AssetRecord>, CatalogError> {
     let row = tx
         .query_opt(
-            &format!("SELECT {ASSET_COLUMNS} FROM media.asset WHERE asset_id = $1"),
+            concat!(
+                "SELECT ",
+                asset_columns!(),
+                " FROM media.asset WHERE asset_id = $1",
+            ),
             &[&asset.as_bytes().as_slice()],
         )
         .await
@@ -232,9 +245,11 @@ pub(crate) async fn variants_in(
 ) -> Result<Vec<VariantRecord>, CatalogError> {
     let rows = tx
         .query(
-            &format!(
-                "SELECT {VARIANT_COLUMNS} FROM media.asset_variant WHERE asset_id = $1 \
-                 ORDER BY created_at_ms, write_id, variant"
+            concat!(
+                "SELECT ",
+                variant_columns!(),
+                " FROM media.asset_variant WHERE asset_id = $1 \
+                 ORDER BY created_at_ms, write_id, variant",
             ),
             &[&asset.as_bytes().as_slice()],
         )

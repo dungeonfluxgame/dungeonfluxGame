@@ -7,7 +7,7 @@ use df_types::AccountId;
 use super::{
     AssetId, ConsentId, DraftId, JobId, PublicationId, Refusal, Scope, StageId, account_serde,
 };
-use crate::digest::business_key;
+use crate::digest::{BusinessKeyHasher, business_key};
 
 /// Maximum pinned routes in one creator job grant.
 pub const MAXIMUM_STAGE_ROUTES: usize = 16;
@@ -102,22 +102,20 @@ impl StageRoute {
     }
 
     pub fn digest(&self) -> [u8; 32] {
-        let mut parts = vec![
-            self.key.to_vec(),
-            self.kind.label().as_bytes().to_vec(),
-            self.provider.as_bytes().to_vec(),
-            self.model.as_bytes().to_vec(),
-            self.route.as_bytes().to_vec(),
-            self.cause.as_bytes().to_vec(),
-            self.detail.as_bytes().to_vec(),
-            self.price_version.to_vec(),
-        ];
+        let mut hasher = BusinessKeyHasher::new("df-commerce/image-stage-route-v1");
+        hasher.field(&self.key);
+        hasher.field(self.kind.label().as_bytes());
+        hasher.field(self.provider.as_bytes());
+        hasher.field(self.model.as_bytes());
+        hasher.field(self.route.as_bytes());
+        hasher.field(self.cause.as_bytes());
+        hasher.field(self.detail.as_bytes());
+        hasher.field(&self.price_version);
         for (category, maximum) in &self.maximum_units {
-            parts.push(category.as_bytes().to_vec());
-            parts.push(maximum.to_be_bytes().to_vec());
+            hasher.field(category.as_bytes());
+            hasher.field(&maximum.to_be_bytes());
         }
-        let refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
-        business_key("df-commerce/image-stage-route-v1", &refs)
+        hasher.finish()
     }
     pub fn allows(&self, actual: &Self) -> bool {
         self.key == actual.key
@@ -196,24 +194,41 @@ impl JobScope {
     }
     pub fn digest(&self) -> [u8; 32] {
         // The closed serialized shape has deterministic struct order and no maps.
-        let mut parts = vec![
-            self.account.as_bytes().to_vec(),
-            self.draft.0.to_vec(),
-            self.draft_revision.to_be_bytes().to_vec(),
-            self.job.0.to_vec(),
-            self.source_digest.to_vec(),
-            self.config_revision.to_be_bytes().to_vec(),
-            self.config_digest.to_vec(),
-        ];
+        let mut hasher = BusinessKeyHasher::new("df-commerce/draft-job-scope-v1");
+        hasher.field(self.account.as_bytes());
+        hasher.field(&self.draft.0);
+        hasher.field(&self.draft_revision.to_be_bytes());
+        hasher.field(&self.job.0);
+        hasher.field(&self.source_digest);
+        hasher.field(&self.config_revision.to_be_bytes());
+        hasher.field(&self.config_digest);
         for route in &self.routes {
-            parts.push(route.key.to_vec());
-            parts.push(route.kind.label().as_bytes().to_vec());
-            parts.push(self.selected_scope(route).digest().to_vec());
-            parts.push(route.cause.as_bytes().to_vec());
-            parts.push(route.detail.as_bytes().to_vec());
+            hasher.field(&route.key);
+            hasher.field(route.kind.label().as_bytes());
+            hasher.field(&self.selected_scope_digest(route));
+            hasher.field(route.cause.as_bytes());
+            hasher.field(route.detail.as_bytes());
         }
-        let refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
-        business_key("df-commerce/draft-job-scope-v1", &refs)
+        hasher.finish()
+    }
+
+    fn selected_scope_digest(&self, route: &StageRoute) -> [u8; 32] {
+        let mut hasher = BusinessKeyHasher::new("df-commerce/draft-image-consent-v1");
+        hasher.field(self.account.as_bytes());
+        hasher.field(&self.draft.0);
+        hasher.field(&self.draft_revision.to_be_bytes());
+        hasher.field(&self.job.0);
+        hasher.field(&self.source_digest);
+        hasher.field(&self.config_digest);
+        hasher.field(route.provider.as_bytes());
+        hasher.field(route.model.as_bytes());
+        hasher.field(route.route.as_bytes());
+        hasher.field(&route.price_version);
+        for (category, quantity) in &route.maximum_units {
+            hasher.field(category.as_bytes());
+            hasher.field(&quantity.to_be_bytes());
+        }
+        hasher.finish()
     }
 }
 

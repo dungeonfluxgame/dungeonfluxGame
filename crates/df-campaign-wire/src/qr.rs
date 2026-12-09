@@ -47,21 +47,40 @@ impl QrModules {
 /// The room code `typed` names, written as the table writes it (capitals, without the spaces or
 /// dashes a player may type between), or `None` when it is not one.
 pub fn room_code(typed: &str) -> Option<String> {
-    let code: String = typed
+    let mut code = [0_u8; ROOM_CODE_CHARACTERS];
+    let mut count = 0;
+    for character in typed
         .chars()
         .filter(|character| !character.is_whitespace() && *character != '-')
-        .map(|character| character.to_ascii_uppercase())
-        .collect();
-    is_room_code(&code).then_some(code)
+    {
+        if count == ROOM_CODE_CHARACTERS {
+            return None;
+        }
+        let byte = u8::try_from(character.to_ascii_uppercase()).ok()?;
+        if !ROOM_CODE_ALPHABET.as_bytes().contains(&byte) {
+            return None;
+        }
+        code[count] = byte;
+        count += 1;
+    }
+    if count != ROOM_CODE_CHARACTERS {
+        return None;
+    }
+    let mut out = String::with_capacity(ROOM_CODE_CHARACTERS);
+    for byte in code {
+        out.push(char::from(byte));
+    }
+    Some(out)
 }
 
 /// Whether `text` is exactly a room code as the table writes it: `ROOM_CODE_CHARACTERS` characters
 /// of `ROOM_CODE_ALPHABET`, capitals only, nothing to normalize.
 pub fn is_room_code(text: &str) -> bool {
-    text.chars().count() == ROOM_CODE_CHARACTERS
+    text.len() == ROOM_CODE_CHARACTERS
         && text
-            .chars()
-            .all(|character| ROOM_CODE_ALPHABET.contains(character))
+            .as_bytes()
+            .iter()
+            .all(|byte| ROOM_CODE_ALPHABET.as_bytes().contains(byte))
 }
 
 #[cfg(test)]

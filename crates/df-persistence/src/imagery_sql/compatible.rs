@@ -27,7 +27,9 @@ pub(crate) async fn compatible_candidates_in(
     let config_revision = i64::from(key.config_revision);
     let owner_scope = owner_scope_bytes(owner);
     let after_ms = after.map(|cursor| cursor.created_at_ms);
-    let after_job = after.map(|cursor| cursor.job.as_bytes().to_vec());
+    let after_job = after
+        .as_ref()
+        .map(|cursor| cursor.job.as_bytes().as_slice());
     let limit =
         i64::try_from(MAXIMUM_COMPATIBLE_CANDIDATES).map_err(|_| JournalError::InvalidRecord)?;
     let query = format!(
@@ -69,8 +71,8 @@ pub(crate) async fn compatible_candidates_in(
         .map_err(unavailable)?;
     rows.iter()
         .map(|row| {
-            let operation_bytes: Vec<u8> = row.get("op_operation");
-            let operation = OperationId::from_bytes(&operation_bytes)
+            let operation_bytes: &[u8] = row.get("op_operation");
+            let operation = OperationId::from_bytes(operation_bytes)
                 .map_err(|_| JournalError::InvalidRecord)?;
             let job = parse_job(row)?;
             if job.owner != *owner {

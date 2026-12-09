@@ -5,7 +5,7 @@ use subtle::ConstantTimeEq;
 
 use crate::{
     ServiceError,
-    tokens::{hex, keyed_digest, random_bytes},
+    tokens::{hex, keyed_digest, keyed_digest_parts, parse_hex, random_bytes},
 };
 
 /// Opaque public lookup id, never the bearer secret.
@@ -18,18 +18,7 @@ impl TokenId {
     }
 
     pub fn parse(text: &str) -> Option<Self> {
-        if text.len() != 32
-            || !text
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
-            return None;
-        }
-        let mut bytes = [0; 16];
-        for (out, pair) in bytes.iter_mut().zip(text.as_bytes().chunks_exact(2)) {
-            *out = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
-        }
-        Some(Self(bytes))
+        parse_hex::<16>(text).map(Self)
     }
 }
 
@@ -63,14 +52,24 @@ impl PersonalToken {
             return Err(TokenParseRefusal::Shape);
         }
         let id = TokenId::parse(&text[10..42]).ok_or(TokenParseRefusal::Shape)?;
-        let secret: [u8; 32] = URL_SAFE_NO_PAD
-            .decode(&text[43..86])
-            .map_err(|_| TokenParseRefusal::SecretEncoding)?
-            .try_into()
+        let mut decoded = [0_u8; 33];
+        let decoded_len = URL_SAFE_NO_PAD
+            .decode_slice(&text[43..86], &mut decoded)
             .map_err(|_| TokenParseRefusal::SecretEncoding)?;
-        let check = hex(&Sha256::digest(secret)[..4]);
+        if decoded_len != 32 {
+            return Err(TokenParseRefusal::SecretEncoding);
+        }
+        let mut secret = [0_u8; 32];
+        secret.copy_from_slice(&decoded[..32]);
+        let digest = Sha256::digest(secret);
+        const DIGITS: &[u8; 16] = b"0123456789abcdef";
+        let mut check = [0_u8; 8];
+        for (index, byte) in digest[..4].iter().enumerate() {
+            check[index * 2] = DIGITS[usize::from(byte >> 4)];
+            check[index * 2 + 1] = DIGITS[usize::from(byte & 0x0f)];
+        }
         // The complete format is 10 + 32 + 1 + 43 + 1 + 8 bytes.
-        if !bool::from(check.as_bytes().ct_eq(text[87..].as_bytes())) {
+        if !bool::from(check.ct_eq(text[87..].as_bytes())) {
             return Err(TokenParseRefusal::Checksum);
         }
         Ok(Self { id, secret })
@@ -180,23 +179,29 @@ impl Peppers {
         if expires <= now_ms || expires > now_ms.saturating_add(super::DAY_MS) {
             return None;
         }
-        let context = format!("df_cursor_v1:{}:{endpoint}:{body}", hex(account));
-        let active = bool::from(
-            hex(&keyed_digest(&self.active.key, context.as_bytes()))
-                .as_bytes()
-                .ct_eq(mac.as_bytes()),
-        );
+        let Some(mac_bytes) = parse_hex::<32>(mac) else {
+            return None;
+        };
+        const DIGITS: &[u8; 16] = b"0123456789abcdef";
+        let mut account_hex = [0_u8; 32];
+        for (index, byte) in account.iter().enumerate() {
+            account_hex[index * 2] = DIGITS[usize::from(byte >> 4)];
+            account_hex[index * 2 + 1] = DIGITS[usize::from(byte & 0x0f)];
+        }
+        let parts = [
+            b"df_cursor_v1:".as_slice(),
+            &account_hex,
+            b":",
+            endpoint.as_bytes(),
+            b":",
+            body.as_bytes(),
+        ];
+        let active = bool::from(keyed_digest_parts(&self.active.key, &parts).ct_eq(&mac_bytes));
         let retiring = self
             .retiring
             .as_ref()
             .filter(|p| p.expires_at_ms.is_some_and(|expires| now_ms < expires))
-            .is_some_and(|p| {
-                bool::from(
-                    hex(&keyed_digest(&p.key, context.as_bytes()))
-                        .as_bytes()
-                        .ct_eq(mac.as_bytes()),
-                )
-            });
+            .is_some_and(|p| bool::from(keyed_digest_parts(&p.key, &parts).ct_eq(&mac_bytes)));
         if !(active | retiring) {
             return None;
         }

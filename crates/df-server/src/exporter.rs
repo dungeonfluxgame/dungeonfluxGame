@@ -4,7 +4,7 @@
 //! Connections are bounded, every read has a deadline, and the accept loop and its connection
 //! tasks stop together when the handle drops.
 
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{borrow::Cow, fmt::Write as _, net::SocketAddr, sync::Arc, time::Duration};
 
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -30,7 +30,7 @@ const METRICS_CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
 struct Response {
     status: &'static str,
     content_type: &'static str,
-    body: String,
+    body: Cow<'static, str>,
 }
 
 /// Owns the accept loop; dropping the handle stops it and every connection it started.
@@ -90,16 +90,21 @@ async fn answer(mut stream: TcpStream, registry: Arc<MetricsRegistry>, board: Ar
         return;
     };
     let response = route(&head, &registry, &board);
-    let message = format!(
+    let mut header = String::with_capacity(160);
+    let _ = write!(
+        header,
         "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n\
-         Cache-Control: no-store\r\nConnection: close\r\n\r\n{}",
+         Cache-Control: no-store\r\nConnection: close\r\n\r\n",
         response.status,
         response.content_type,
         response.body.len(),
-        response.body
     );
     // The scraper may already be gone; there is nobody to tell.
-    let _ignored = timeout(REQUEST_DEADLINE, stream.write_all(message.as_bytes())).await;
+    let _ignored = timeout(REQUEST_DEADLINE, async {
+        stream.write_all(header.as_bytes()).await?;
+        stream.write_all(response.body.as_bytes()).await
+    })
+    .await;
     let _ignored = stream.shutdown().await;
 }
 
@@ -107,7 +112,12 @@ async fn answer(mut stream: TcpStream, registry: Arc<MetricsRegistry>, board: Ar
 async fn read_request_head(stream: &mut TcpStream) -> Option<Vec<u8>> {
     let mut head = Vec::with_capacity(256);
     let mut chunk = [0u8; 256];
-    while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+    let mut scan_from = 0;
+    while !head[scan_from..]
+        .windows(4)
+        .any(|window| window == b"\r\n\r\n")
+    {
+        scan_from = head.len().saturating_sub(3);
         let read = stream.read(&mut chunk).await.ok()?;
         if read == 0 || head.len() + read > MAXIMUM_REQUEST_HEAD_BYTES {
             return None;
@@ -122,36 +132,40 @@ fn route(head: &[u8], registry: &MetricsRegistry, board: &HealthBoard) -> Respon
     let mut words = line.split(|byte| *byte == b' ');
     let (method, target) = (words.next(), words.next());
     if method != Some(b"GET") {
-        return text("405 Method Not Allowed", "method not allowed\n");
+        return text(
+            "405 Method Not Allowed",
+            Cow::Borrowed("method not allowed\n"),
+        );
     }
     match target.and_then(|target| std::str::from_utf8(target).ok()) {
         Some("/metrics") => Response {
             status: "200 OK",
             content_type: METRICS_CONTENT_TYPE,
-            body: registry.render(),
+            body: Cow::Owned(registry.render()),
         },
         Some(path) => match path.strip_prefix("/healthz/").and_then(Signal::from_name) {
             Some(signal) => health_response(board.state(signal)),
-            None => text("404 Not Found", "not found\n"),
+            None => text("404 Not Found", Cow::Borrowed("not found\n")),
         },
-        None => text("400 Bad Request", "bad request\n"),
+        None => text("400 Bad Request", Cow::Borrowed("bad request\n")),
     }
 }
 
 fn health_response(state: SignalState) -> Response {
     match state {
-        SignalState::Healthy => text("200 OK", "ok\n"),
-        SignalState::NotApplicable => text("200 OK", "not_applicable\n"),
-        SignalState::Unhealthy(reason) => {
-            text("503 Service Unavailable", &format!("unhealthy: {reason}\n"))
-        }
+        SignalState::Healthy => text("200 OK", Cow::Borrowed("ok\n")),
+        SignalState::NotApplicable => text("200 OK", Cow::Borrowed("not_applicable\n")),
+        SignalState::Unhealthy(reason) => text(
+            "503 Service Unavailable",
+            Cow::Owned(format!("unhealthy: {reason}\n")),
+        ),
     }
 }
 
-fn text(status: &'static str, body: &str) -> Response {
+fn text(status: &'static str, body: Cow<'static, str>) -> Response {
     Response {
         status,
         content_type: "text/plain; charset=utf-8",
-        body: body.to_string(),
+        body,
     }
 }

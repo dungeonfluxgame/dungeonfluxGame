@@ -134,6 +134,7 @@ struct PendingExport {
 struct RequestMeasurement<'a> {
     route: &'a str,
     method: &'static str,
+    correlation_id: &'a str,
     status: u16,
     start: SystemTime,
     elapsed: Duration,
@@ -325,6 +326,10 @@ impl HostedTelemetry {
             }
         }
         let now = SystemTime::now();
+        attributes.insert(
+            0,
+            ("df.operation".to_owned(), AnyValue::String(event.into())),
+        );
         if !self.capture(trace.clone(), |producer, key| {
             producer.emit_log(
                 key,
@@ -333,12 +338,7 @@ impl HostedTelemetry {
                     observed_timestamp: now,
                     severity,
                     body: AnyValue::String(event.into()),
-                    attributes: std::iter::once((
-                        "df.operation".to_owned(),
-                        AnyValue::String(event.into()),
-                    ))
-                    .chain(attributes)
-                    .collect(),
+                    attributes,
                     trace: trace.clone(),
                 },
             )
@@ -490,6 +490,7 @@ impl HostedTelemetry {
         let RequestMeasurement {
             route,
             method,
+            correlation_id,
             status,
             start,
             elapsed,
@@ -503,16 +504,13 @@ impl HostedTelemetry {
                     "http.route".to_owned(),
                     AnyValue::String(route.to_owned().into()),
                 ),
-                (
-                    "http.method".to_owned(),
-                    AnyValue::String(method.to_owned().into()),
-                ),
+                ("http.method".to_owned(), AnyValue::String(method.into())),
                 ("http.status".to_owned(), AnyValue::Int(i64::from(status))),
                 ("metric.request_count".to_owned(), AnyValue::Int(1)),
                 ("metric.duration_ms".to_owned(), AnyValue::Int(duration_ms)),
                 (
                     "correlation.id".to_owned(),
-                    AnyValue::String(context.span.trace_id().to_string().into()),
+                    AnyValue::String(correlation_id.to_owned().into()),
                 ),
                 (
                     "telemetry.export_failures".to_owned(),
@@ -534,7 +532,7 @@ impl HostedTelemetry {
                     links: Vec::new(),
                     attributes: vec![
                         KeyValue::new("http.route", route.to_owned()),
-                        KeyValue::new("http.method", method.to_owned()),
+                        KeyValue::new("http.method", method),
                         KeyValue::new("http.status", i64::from(status)),
                     ],
                 },
@@ -750,22 +748,22 @@ const FAILURE_CAUSES: &[&str] = &[
 
 /// The `sqlstate=` of an audit line when it is a SQLSTATE (five digits or capitals), else `none`.
 fn sqlstate_value(line: &str) -> (String, AnyValue) {
-    let value: String = line
+    let value = line
         .split_ascii_whitespace()
         .filter_map(|field| field.split_once('='))
         .find(|(field, _)| *field == "sqlstate")
-        .map(|(_, value)| value.to_owned())
+        .map(|(_, value)| value)
         .filter(|value| {
             value.len() == 5
                 && value
                     .bytes()
                     .all(|byte| byte.is_ascii_digit() || byte.is_ascii_uppercase())
         })
-        .unwrap_or_else(|| "none".to_owned());
-    (
-        "failure.sqlstate".to_owned(),
-        AnyValue::String(value.into()),
-    )
+        .map_or_else(
+            || AnyValue::String("none".into()),
+            |v| AnyValue::String(v.to_owned().into()),
+        );
+    ("failure.sqlstate".to_owned(), value)
 }
 
 fn closed_value(
@@ -857,8 +855,11 @@ fn identity_bytes() -> [u8; 16] {
     let nanos = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos());
-    let hash =
-        df_observe::operation_hash(format!("{}:{nanos}:{sequence}", std::process::id()).as_bytes());
+    let mut buffer = [0u8; 80];
+    let mut cursor = std::io::Cursor::new(&mut buffer[..]);
+    let _ = write!(cursor, "{}:{nanos}:{sequence}", std::process::id());
+    let written = usize::try_from(cursor.position()).unwrap_or(buffer.len());
+    let hash = df_observe::operation_hash(&buffer[..written]);
     let mut bytes = [0; 16];
     bytes[..8].copy_from_slice(&hash.to_be_bytes());
     bytes[8..].copy_from_slice(&sequence.to_be_bytes());
@@ -935,11 +936,7 @@ pub(crate) async fn observe(
         "OPTIONS" => "OPTIONS",
         _ => "OTHER",
     };
-    let route = request
-        .extensions()
-        .get::<MatchedPath>()
-        .map_or("unmatched", MatchedPath::as_str)
-        .to_owned();
+    let matched_route = request.extensions().get::<MatchedPath>().cloned();
     let correlation = CorrelationId(trace.to_string());
     request.extensions_mut().insert(correlation.clone());
     request.extensions_mut().insert(context.clone());
@@ -953,28 +950,37 @@ pub(crate) async fn observe(
         }));
     // What the router runs under is a child of this request's span: a handler that opens its own
     // operation span (the table action's) reads the parent from this header and joins the trace.
-    if let Ok(value) = HeaderValue::from_str(&format!("00-{trace}-{}-01", context.span.span_id())) {
-        request.headers_mut().insert("traceparent", value);
+    let mut traceparent_buf = [0u8; 55];
+    let traceparent = {
+        let mut cursor = std::io::Cursor::new(&mut traceparent_buf[..]);
+        let _ = write!(cursor, "00-{trace}-{}-01", context.span.span_id());
+        let written = usize::try_from(cursor.position()).unwrap_or(traceparent_buf.len());
+        HeaderValue::from_bytes(&traceparent_buf[..written]).ok()
+    };
+    if let Some(value) = traceparent.as_ref() {
+        request.headers_mut().insert("traceparent", value.clone());
     }
     let start = SystemTime::now();
     let started = Instant::now();
     context
         .scope(async {
             let mut response = next.run(request).await;
+            let route = matched_route
+                .as_ref()
+                .map_or("unmatched", MatchedPath::as_str);
             telemetry.finish_request(
                 &context,
                 parent,
                 RequestMeasurement {
-                    route: &route,
+                    route,
                     method,
+                    correlation_id: &correlation.0,
                     status: response.status().as_u16(),
                     start,
                     elapsed: started.elapsed(),
                 },
             );
-            if let Ok(value) =
-                HeaderValue::from_str(&format!("00-{}-{}-01", trace, context.span.span_id()))
-            {
+            if let Some(value) = traceparent {
                 response.headers_mut().insert("traceparent", value);
             }
             if let Ok(value) = HeaderValue::from_str(&correlation.0) {

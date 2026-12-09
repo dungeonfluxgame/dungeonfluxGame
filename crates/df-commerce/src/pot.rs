@@ -72,30 +72,28 @@ pub fn split_capped<K: Copy + Ord>(
         return Err(SplitRefusal::CapsTooSmall);
     }
     let mut fixed: Vec<Option<u64>> = vec![None; weights.len()];
+    let mut open_indices: Vec<usize> = Vec::with_capacity(weights.len());
+    let mut open_weights: Vec<(K, u64)> = Vec::with_capacity(weights.len());
     loop {
         let fixed_total: u64 = fixed.iter().flatten().sum();
-        let open: Vec<(usize, K, u64)> = weights
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| fixed[*index].is_none())
-            .map(|(index, (key, weight, _))| (index, *key, *weight))
-            .collect();
+        open_indices.clear();
+        open_weights.clear();
+        for (index, (key, weight, _)) in weights.iter().enumerate() {
+            if fixed[index].is_none() {
+                open_indices.push(index);
+                open_weights.push((*key, *weight));
+            }
+        }
         let rest = amount.saturating_sub(fixed_total);
-        if open.is_empty() {
+        if open_indices.is_empty() {
             break;
         }
-        let split = split_exactly(
-            rest,
-            &open
-                .iter()
-                .map(|(_, key, weight)| (*key, *weight))
-                .collect::<Vec<_>>(),
-        )?;
+        let split = split_exactly(rest, &open_weights)?;
         let mut over = false;
-        for ((index, _, _), (_, share)) in open.iter().zip(&split) {
-            let cap = weights[*index].2;
-            if *share > cap {
-                fixed[*index] = Some(cap);
+        for (&index, &(_, share)) in open_indices.iter().zip(&split) {
+            let cap = weights[index].2;
+            if share > cap {
+                fixed[index] = Some(cap);
                 over = true;
             }
         }

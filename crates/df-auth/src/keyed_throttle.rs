@@ -45,11 +45,10 @@ impl<K: Eq + Hash> KeyedWindows<K> {
     /// Counts one attempt for `key` at `now_ms` and says whether it may proceed. A throttled
     /// attempt is not counted again.
     pub fn attempt(&mut self, key: K, now_ms: u64) -> Throttle {
-        if let Some(window) = self.windows.get(&key).copied() {
-            return match decide(self.policy, Some(window), now_ms) {
+        if let Some(window) = self.windows.get_mut(&key) {
+            return match decide(self.policy, Some(*window), now_ms) {
                 ThrottleDecision::Allowed => {
-                    self.windows
-                        .insert(key, counted(self.policy, Some(window), now_ms));
+                    *window = counted(self.policy, Some(*window), now_ms);
                     Throttle::Allowed
                 }
                 ThrottleDecision::Throttled { retry_after_ms } => {

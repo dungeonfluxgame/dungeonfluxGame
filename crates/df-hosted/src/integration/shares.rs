@@ -125,8 +125,8 @@ async fn preview(
     let mut included = Vec::new();
     let mut consented = Vec::new();
     for person in people {
-        let bytes: Vec<u8> = person.try_get(0).map_err(failed)?;
-        let account = hex(&bytes);
+        let bytes: &[u8] = person.try_get(0).map_err(failed)?;
+        let account = hex(bytes);
         included.push(SharePerson {
             account_id: account.clone(),
             public_name: person.try_get(1).map_err(failed)?,
@@ -150,16 +150,17 @@ async fn preview(
         .map_err(failed)?
         .iter()
         .map(|r| {
-            let bytes: Vec<u8> = r.try_get(0).map_err(failed)?;
+            let bytes: &[u8] = r.try_get(0).map_err(failed)?;
             Ok(SharePerson {
-                account_id: hex(&bytes),
+                account_id: hex(bytes),
                 public_name: r.try_get(1).map_err(failed)?,
             })
         })
         .collect::<Result<Vec<_>>>()?;
+    let account_hex = hex(account.as_bytes());
     let can_consent = included
         .iter()
-        .any(|person| person.account_id == hex(account.as_bytes()));
+        .any(|person| person.account_id == account_hex);
     Ok(SharePreview {
         session_id: hex(session),
         revision: row.try_get(0).map_err(failed)?,
@@ -178,9 +179,9 @@ async fn preview(
     })
 }
 fn link(row: &Row) -> Result<ShareLinkView> {
-    let bytes: Vec<u8> = row.try_get(0).map_err(failed)?;
+    let bytes: &[u8] = row.try_get(0).map_err(failed)?;
     Ok(ShareLinkView {
-        link_id: hex(&bytes),
+        link_id: hex(bytes),
         expires_at_ms: u64::try_from(row.try_get::<_, i64>(1).map_err(failed)?)
             .map_err(|_| ShareFailure::Unavailable)?,
         revoked: row.try_get(2).map_err(failed)?,

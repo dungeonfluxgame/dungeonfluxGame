@@ -60,17 +60,21 @@ pub fn operation_issued_at_ms(operation: &OperationId) -> u64 {
     u64::from_be_bytes(time)
 }
 
-pub(crate) fn hex(bytes: &[u8]) -> String {
+pub(crate) fn push_hex(out: &mut String, bytes: &[u8]) {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut text = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
-        text.push(char::from(DIGITS[usize::from(byte >> 4)]));
-        text.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+        out.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        out.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
     }
+}
+
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len() * 2);
+    push_hex(&mut text, bytes);
     text
 }
 
-fn parse_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
+pub(crate) fn parse_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
     let encoded = text.as_bytes();
     if encoded.len() != N * 2 {
         return None;
@@ -186,10 +190,17 @@ impl EmailGrantKey {
 
 /// HMAC-SHA256 of `data` under `key`.
 pub(crate) fn keyed_digest(key: &[u8], data: &[u8]) -> [u8; 32] {
+    keyed_digest_parts(key, &[data])
+}
+
+/// HMAC-SHA256 of concatenated `parts` under `key` without intermediate allocation.
+pub(crate) fn keyed_digest_parts(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
     // HMAC accepts keys of any length, so construction cannot fail.
     let mut mac = <HmacSha256 as KeyInit>::new_from_slice(key)
         .unwrap_or_else(|_| unreachable!("HMAC takes keys of any length"));
-    mac.update(data);
+    for part in parts {
+        mac.update(part);
+    }
     mac.finalize().into_bytes().into()
 }
 

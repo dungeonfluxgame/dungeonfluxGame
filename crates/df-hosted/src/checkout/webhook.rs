@@ -81,7 +81,7 @@ async fn receive(State(checkout): State<Checkout>, headers: HeaderMap, body: Byt
         );
         return StatusCode::BAD_REQUEST;
     }
-    let Ok(event) = serde_json::from_slice::<Event>(&body) else {
+    let Ok(mut event) = serde_json::from_slice::<Event>(&body) else {
         return StatusCode::BAD_REQUEST;
     };
     // A well-signed event this handler does not act on is acknowledged so the processor stops
@@ -154,7 +154,14 @@ async fn receive(State(checkout): State<Checkout>, headers: HeaderMap, body: Byt
     if event.id.is_empty() || event.id.len() > 255 {
         return StatusCode::BAD_REQUEST;
     }
-    let Ok(session) = serde_json::from_value::<PaidSession>(object.clone()) else {
+    let Some(object) = event
+        .data
+        .as_object_mut()
+        .and_then(|data| data.remove("object"))
+    else {
+        return StatusCode::BAD_REQUEST;
+    };
+    let Ok(session) = serde_json::from_value::<PaidSession>(object) else {
         return StatusCode::BAD_REQUEST;
     };
     match stripe.credit(&event.id, session, &checkout.finance).await {

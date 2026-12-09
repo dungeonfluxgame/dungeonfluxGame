@@ -59,67 +59,6 @@ pub(super) fn draft(row: domain::DraftRow) -> PortResult<wire::CampaignDraft> {
     })
 }
 
-pub(super) fn step(number: u8, draft: wire::CampaignDraft) -> PortResult<domain::DraftStepData> {
-    Ok(match number {
-        1 => domain::DraftStepData::About {
-            name: draft.name,
-            adventure_kind: draft.adventure_id.ok_or(PortError::Forbidden)?,
-            content_rating: match draft.content_rating.ok_or(PortError::Forbidden)? {
-                wire::ContentRating::Teen => ContentRating::Standard,
-                wire::ContentRating::Mature => ContentRating::Mature,
-            },
-            seat_count: u32::from(draft.seat_count),
-        },
-        2 => domain::DraftStepData::Hero(domain::HeroChoice::ChooseInLobby),
-        3 => domain::DraftStepData::Table {
-            voice_default: if draft.has_voice {
-                domain::VoiceDefault::On
-            } else {
-                domain::VoiceDefault::Off
-            },
-            picture_default: match draft.pictures {
-                wire::PictureDefault::Automatic => domain::PictureDefault::Automatic,
-                wire::PictureDefault::ExistingArtOnly => domain::PictureDefault::ExistingArt,
-            },
-            spend_preset: match draft.pace {
-                PacePreset::Story => domain::SpendPreset::Story,
-                PacePreset::Immersive => domain::SpendPreset::Immersive,
-                PacePreset::Cinematic => domain::SpendPreset::Cinematic,
-                PacePreset::Custom => domain::SpendPreset::Custom,
-            },
-            custom_hourly_micro_dollars: draft
-                .custom_ceiling_cents_per_hour
-                .map(|value| u64::from(value) * 10_000),
-            session_ceiling_micro_dollars: None,
-        },
-        4 => {
-            let mut delegations = Delegations::NONE;
-            if draft.co_hosts_can_invite {
-                delegations = delegations.with(Delegation::InvitePlayers);
-            }
-            if draft.co_hosts_can_start {
-                delegations = delegations.with(Delegation::StartOrPauseSession);
-            }
-            if draft.co_hosts_can_export {
-                delegations = delegations.with(Delegation::ExportCampaign);
-            }
-            domain::DraftStepData::Joining {
-                default_co_host_delegations: delegations,
-                room_codes: match draft.join_mode {
-                    wire::JoinMode::LinkOnly => RoomCodes::Off,
-                    wire::JoinMode::LinkAndRoomCode => RoomCodes::WithApproval,
-                },
-                funding_model: match draft.funding {
-                    wire::FundingModel::Sponsor => domain::FundingModel::NamedSponsor,
-                    wire::FundingModel::SharedPot => domain::FundingModel::SharedPot,
-                },
-            }
-        }
-        5 => domain::DraftStepData::Review,
-        _ => return Err(PortError::NotFound),
-    })
-}
-
 pub(super) fn lobby(view: df_campaign::service::LobbyView) -> PortResult<wire::LobbyView> {
     use df_campaign::service::StartBlocker;
     // A session that ended is over: nothing in its lobby can be done, whatever else blocked it.
@@ -173,37 +112,52 @@ pub(super) fn settings_update(
     draft: wire::CampaignDraft,
     account: df_types::AccountId,
 ) -> PortResult<domain::SettingsUpdate> {
-    let domain::DraftStepData::About {
-        name,
-        adventure_kind,
-        content_rating,
-        seat_count,
-    } = step(1, draft.clone())?
-    else {
-        return Err(PortError::Forbidden);
+    let adventure_kind = draft.adventure_id.ok_or(PortError::Forbidden)?;
+    let content_rating = match draft.content_rating.ok_or(PortError::Forbidden)? {
+        wire::ContentRating::Teen => ContentRating::Standard,
+        wire::ContentRating::Mature => ContentRating::Mature,
     };
-    let domain::DraftStepData::Table {
-        voice_default,
-        picture_default,
-        spend_preset,
-        custom_hourly_micro_dollars,
-        session_ceiling_micro_dollars,
-    } = step(3, draft.clone())?
-    else {
-        return Err(PortError::Forbidden);
+    let voice_default = if draft.has_voice {
+        domain::VoiceDefault::On
+    } else {
+        domain::VoiceDefault::Off
     };
-    let domain::DraftStepData::Joining {
-        default_co_host_delegations,
-        room_codes,
-        funding_model,
-    } = step(4, draft)?
-    else {
-        return Err(PortError::Forbidden);
+    let picture_default = match draft.pictures {
+        wire::PictureDefault::Automatic => domain::PictureDefault::Automatic,
+        wire::PictureDefault::ExistingArtOnly => domain::PictureDefault::ExistingArt,
+    };
+    let spend_preset = match draft.pace {
+        PacePreset::Story => domain::SpendPreset::Story,
+        PacePreset::Immersive => domain::SpendPreset::Immersive,
+        PacePreset::Cinematic => domain::SpendPreset::Cinematic,
+        PacePreset::Custom => domain::SpendPreset::Custom,
+    };
+    let custom_hourly_micro_dollars = draft
+        .custom_ceiling_cents_per_hour
+        .map(|value| u64::from(value) * 10_000);
+    let mut default_co_host_delegations = Delegations::NONE;
+    if draft.co_hosts_can_invite {
+        default_co_host_delegations = default_co_host_delegations.with(Delegation::InvitePlayers);
+    }
+    if draft.co_hosts_can_start {
+        default_co_host_delegations =
+            default_co_host_delegations.with(Delegation::StartOrPauseSession);
+    }
+    if draft.co_hosts_can_export {
+        default_co_host_delegations = default_co_host_delegations.with(Delegation::ExportCampaign);
+    }
+    let room_codes = match draft.join_mode {
+        wire::JoinMode::LinkOnly => RoomCodes::Off,
+        wire::JoinMode::LinkAndRoomCode => RoomCodes::WithApproval,
+    };
+    let funding_model = match draft.funding {
+        wire::FundingModel::Sponsor => domain::FundingModel::NamedSponsor,
+        wire::FundingModel::SharedPot => domain::FundingModel::SharedPot,
     };
     Ok(domain::SettingsUpdate {
-        name,
+        name: draft.name,
         content_rating,
-        seat_count,
+        seat_count: u32::from(draft.seat_count),
         room_codes,
         default_co_host_delegations,
         settings: domain::CampaignSettings {
@@ -212,7 +166,7 @@ pub(super) fn settings_update(
             picture_default,
             spend_preset,
             custom_hourly_micro_dollars,
-            session_ceiling_micro_dollars,
+            session_ceiling_micro_dollars: None,
             funding_model,
             sponsor: domain::sponsor_of(funding_model, account),
         },

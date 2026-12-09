@@ -40,8 +40,8 @@ pub(crate) async fn read_stage_in(
         .await
         .map_err(super::common::map_db)?
         .ok_or(ExecutionError::NotFound)?;
-    let stored_scope: Vec<u8> = row.get("owner_scope");
-    check_owner(&stored_scope, owner)?;
+    let stored_scope: &[u8] = row.get("owner_scope");
+    check_owner(stored_scope, owner)?;
     parse_stage(&row, owner, revision, planned)
 }
 
@@ -76,7 +76,7 @@ pub(crate) async fn read_current_dispatch_in(
         .map_err(super::common::map_db)?;
     let Some(row) = row else { return Ok(None) };
     let dispatch = super::common::invalid(DispatchId::from_bytes(
-        &row.get::<_, Vec<u8>>("current_dispatch"),
+        row.get::<_, &[u8]>("current_dispatch"),
     ))?;
     let view = read_dispatch_view(tx, owner, &dispatch).await?;
     if view.job != *job || view.stage != *stage {
@@ -143,7 +143,7 @@ pub(crate) async fn read_child_stage_in(
         .map_err(super::common::map_db)?;
     let Some(row) = row else { return Ok(None) };
     let stage = super::common::invalid(ExecutionStageId::from_bytes(
-        &row.get::<_, Vec<u8>>("stage_id"),
+        row.get::<_, &[u8]>("stage_id"),
     ))?;
     read_stage_in(tx, owner, job, &stage).await.map(Some)
 }

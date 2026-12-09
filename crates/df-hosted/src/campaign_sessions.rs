@@ -93,16 +93,15 @@ impl Sessions {
         // The host is read again under the campaign lock: a host change that committed since the
         // first read means the lock taken above was the wrong host's, so nothing is opened and the
         // call may be repeated.
-        let host_now: Option<Vec<u8>> = tx
+        let host_now = tx
             .query_opt(
                 "SELECT account_id FROM campaigns.campaign_member \
                  WHERE campaign_id = $1 AND role = 'host' AND status = 'active'",
                 &[&campaign.as_bytes().as_slice()],
             )
             .await
-            .map_err(query_error)?
-            .map(|row| row.get(0));
-        if host_now.as_deref() != Some(owner.as_slice()) {
+            .map_err(query_error)?;
+        if host_now.as_ref().map(|row| row.get::<_, &[u8]>(0)) != Some(owner.as_slice()) {
             return Err(StoreError::Retryable);
         }
         // (4) An existing live session is returned untouched; a session is inserted only when
@@ -178,19 +177,19 @@ fn phase(value: &str) -> StoreResult<SessionPhase> {
 }
 
 fn facts(row: Row) -> StoreResult<(SessionId, SessionFacts)> {
-    let session: Vec<u8> = row
+    let session: &[u8] = row
         .try_get("session_id")
         .map_err(|_| StoreError::InvalidRecord)?;
-    let campaign: Vec<u8> = row
+    let campaign: &[u8] = row
         .try_get("campaign_id")
         .map_err(|_| StoreError::InvalidRecord)?;
     let state: &str = row
         .try_get("phase")
         .map_err(|_| StoreError::InvalidRecord)?;
     Ok((
-        SessionId::from_bytes(&session).map_err(|_| StoreError::InvalidRecord)?,
+        SessionId::from_bytes(session).map_err(|_| StoreError::InvalidRecord)?,
         SessionFacts {
-            campaign: CampaignId::from_bytes(&campaign).map_err(|_| StoreError::InvalidRecord)?,
+            campaign: CampaignId::from_bytes(campaign).map_err(|_| StoreError::InvalidRecord)?,
             phase: phase(state)?,
         },
     ))
@@ -334,16 +333,15 @@ impl SessionDirectory for Sessions {
         // The host read above is checked again under the campaign lock: a transfer that committed
         // in between means the account locked was the old host's, so nothing starts and the call
         // may be repeated.
-        let host_now: Option<Vec<u8>> = tx
+        let host_now = tx
             .query_opt(
                 "SELECT account_id FROM campaigns.campaign_member \
                  WHERE campaign_id = $1 AND role = 'host' AND status = 'active'",
                 &[&campaign.as_bytes().as_slice()],
             )
             .await
-            .map_err(query_error)?
-            .map(|row| row.get(0));
-        if host_now.as_deref() != Some(host.as_slice()) {
+            .map_err(query_error)?;
+        if host_now.as_ref().map(|row| row.get::<_, &[u8]>(0)) != Some(host.as_slice()) {
             return Err(StoreError::Retryable);
         }
         let current = tx
@@ -400,8 +398,8 @@ impl SessionDirectory for Sessions {
             return Err(StoreError::InvalidRecord);
         }
         for row in rows {
-            let member: Vec<u8> = row.try_get(0).map_err(|_| StoreError::InvalidRecord)?;
-            let account: Vec<u8> = row.try_get(1).map_err(|_| StoreError::InvalidRecord)?;
+            let member: &[u8] = row.try_get(0).map_err(|_| StoreError::InvalidRecord)?;
+            let account: &[u8] = row.try_get(1).map_err(|_| StoreError::InvalidRecord)?;
             if !roster.iter().any(|seat| {
                 seat.member.as_bytes().as_slice() == member
                     && seat.account.as_bytes().as_slice() == account
@@ -501,7 +499,9 @@ impl Sessions {
         limit: i64,
     ) -> StoreResult<Vec<PlayedSession>> {
         let after_at = after.map(|(at, _)| at);
-        let after_session = after.map(|(_, session)| session.as_bytes().to_vec());
+        let after_session = after
+            .as_ref()
+            .map(|(_, session)| session.as_bytes().as_slice());
         let rows = self
             .0
             .lock()
@@ -528,12 +528,12 @@ impl Sessions {
             .map_err(query_error)?;
         rows.iter()
             .map(|row| {
-                let session: Vec<u8> = row.try_get(0).map_err(|_| StoreError::InvalidRecord)?;
-                let campaign: Vec<u8> = row.try_get(1).map_err(|_| StoreError::InvalidRecord)?;
+                let session: &[u8] = row.try_get(0).map_err(|_| StoreError::InvalidRecord)?;
+                let campaign: &[u8] = row.try_get(1).map_err(|_| StoreError::InvalidRecord)?;
                 Ok(PlayedSession {
-                    session: SessionId::from_bytes(&session)
+                    session: SessionId::from_bytes(session)
                         .map_err(|_| StoreError::InvalidRecord)?,
-                    campaign: CampaignId::from_bytes(&campaign)
+                    campaign: CampaignId::from_bytes(campaign)
                         .map_err(|_| StoreError::InvalidRecord)?,
                     campaign_name: row.try_get(2).map_err(|_| StoreError::InvalidRecord)?,
                     started_at_ms: row.try_get(3).map_err(|_| StoreError::InvalidRecord)?,

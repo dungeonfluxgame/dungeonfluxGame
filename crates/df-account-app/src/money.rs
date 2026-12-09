@@ -37,16 +37,33 @@ pub fn charge(micro_dollars: u64) -> String {
 
 /// Whole cents: `$1,234.05`.
 pub fn cents(cents: u64) -> String {
-    let dollars = cents / 100;
-    let digits = dollars.to_string();
-    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            grouped.push(',');
+    let mut dollars = cents / 100;
+    let mut buf = [0_u8; 20];
+    let mut start = buf.len();
+    if dollars == 0 {
+        start -= 1;
+        buf[start] = b'0';
+    } else {
+        while dollars > 0 {
+            start -= 1;
+            buf[start] = b'0' + u8::try_from(dollars % 10).unwrap_or(0);
+            dollars /= 10;
         }
-        grouped.push(digit);
     }
-    format!("${grouped}.{:02}", cents % 100)
+    let digits = &buf[start..];
+    let mut out = String::with_capacity(1 + digits.len() + digits.len() / 3 + 3);
+    out.push('$');
+    for (index, &digit) in digits.iter().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(char::from(digit));
+    }
+    out.push('.');
+    let rem = cents % 100;
+    out.push(char::from(b'0' + u8::try_from(rem / 10).unwrap_or(0)));
+    out.push(char::from(b'0' + u8::try_from(rem % 10).unwrap_or(0)));
+    out
 }
 
 /// A whole-dollar amount when it is one (`$20`), else with cents (`$7.50`): for offers and prices.

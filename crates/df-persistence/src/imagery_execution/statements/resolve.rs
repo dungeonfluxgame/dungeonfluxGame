@@ -38,12 +38,12 @@ async fn resolve_stage(
         .map_err(map_db)?;
     let (current_id, refetch_id): (Option<DispatchId>, Option<DispatchId>) = match cursor {
         Some(row) => {
-            let current: Vec<u8> = row.get("current_dispatch");
-            let refetch: Option<Vec<u8>> = row.get("refetch_dispatch");
+            let current: &[u8] = row.get("current_dispatch");
+            let refetch: Option<&[u8]> = row.get("refetch_dispatch");
             (
-                Some(invalid(DispatchId::from_bytes(&current))?),
+                Some(invalid(DispatchId::from_bytes(current))?),
                 refetch
-                    .map(|bytes| invalid(DispatchId::from_bytes(&bytes)))
+                    .map(|bytes| invalid(DispatchId::from_bytes(bytes)))
                     .transpose()?,
             )
         }
@@ -107,9 +107,9 @@ pub(crate) async fn resolve_execution_in(
         .await
         .map_err(map_db)?
         .ok_or(ExecutionError::NotFound)?;
-    let scope: Vec<u8> = row.get("owner_scope");
-    check_owner(&scope, owner)?;
-    let job = invalid(ImageJobId::from_bytes(&row.get::<_, Vec<u8>>("job_id")))?;
+    let scope: &[u8] = row.get("owner_scope");
+    check_owner(scope, owner)?;
+    let job = invalid(ImageJobId::from_bytes(row.get::<_, &[u8]>("job_id")))?;
     // Publication may have committed while this read waited for the job lock.
     let allocation = tx
         .query_opt(
@@ -125,13 +125,13 @@ pub(crate) async fn resolve_execution_in(
         )
         .await
         .map_err(map_db)?;
-    let stage = match allocation {
-        Some(allocation) => allocation.get::<_, Vec<u8>>("stage_id"),
+    let stage = match &allocation {
+        Some(allocation) => allocation.get::<_, &[u8]>("stage_id"),
         None => row
-            .get::<_, Option<Vec<u8>>>("planned_output_stage")
+            .get::<_, Option<&[u8]>>("planned_output_stage")
             .ok_or(ExecutionError::NotFound)?,
     };
-    let stage = invalid(df_imagery::execution::ExecutionStageId::from_bytes(&stage))?;
+    let stage = invalid(df_imagery::execution::ExecutionStageId::from_bytes(stage))?;
     let exists = tx
         .query_opt(
             "SELECT 1 FROM imagery.image_execution_stage WHERE job_id = $1 AND stage_id = $2",

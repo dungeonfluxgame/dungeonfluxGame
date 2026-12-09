@@ -40,11 +40,14 @@ impl MoneyView {
 /// someone typed: `pv-` and five characters of lowercase base 32.
 pub fn price_version_label(id: PriceVersionId) -> String {
     const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
-    let mut input = b"price_version_label".to_vec();
-    input.extend_from_slice(id.as_bytes());
+    const PREFIX: &[u8; 19] = b"price_version_label";
+    let mut input = [0_u8; 35];
+    input[..PREFIX.len()].copy_from_slice(PREFIX);
+    input[PREFIX.len()..].copy_from_slice(id.as_bytes());
     let digest = sha256(&input);
     let bits = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]);
-    let mut label = String::from("pv-");
+    let mut label = String::with_capacity(8);
+    label.push_str("pv-");
     for shift in [27_u32, 22, 17, 12, 7] {
         label.push(char::from(
             ALPHABET[usize::try_from((bits >> shift) & 31).unwrap_or(0)],

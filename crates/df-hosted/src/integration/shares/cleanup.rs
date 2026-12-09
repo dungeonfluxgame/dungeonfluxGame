@@ -42,8 +42,10 @@ impl Shares {
                 {
                     Ok(Ok((links, previews))) => df_observe::record_audit_line(
                         "campaign.share_cleanup",
-                        format!("CAMPAIGN share_cleanup status=ready \
-                        links={links} previews={previews} retention_days={retention_days}"),
+                        format!(
+                            "CAMPAIGN share_cleanup status=ready \
+                        links={links} previews={previews} retention_days={retention_days}"
+                        ),
                     ),
                     Ok(Err(_)) => {}
                     Err(_) => df_observe::record_audit_line(

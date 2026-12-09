@@ -155,16 +155,14 @@ impl CreateBody {
     /// The JSON body Docker's create endpoint takes (names as in Docker's API, `Tmpfs` an object).
     pub fn to_docker_json(&self) -> Value {
         let host = &self.host_config;
-        let tmpfs: Map<String, Value> = host
-            .tmpfs
-            .iter()
-            .map(|(path, options)| (path.clone(), Value::String(options.clone())))
-            .collect();
-        let labels: Map<String, Value> = self
-            .labels
-            .iter()
-            .map(|(key, value)| (key.clone(), Value::String(value.clone())))
-            .collect();
+        let mut tmpfs = Map::with_capacity(host.tmpfs.len());
+        for (path, options) in &host.tmpfs {
+            tmpfs.insert(path.clone(), Value::String(options.clone()));
+        }
+        let mut labels = Map::with_capacity(self.labels.len());
+        for (key, value) in &self.labels {
+            labels.insert(key.clone(), Value::String(value.clone()));
+        }
         json!({
             "Image": self.image,
             "User": self.user,

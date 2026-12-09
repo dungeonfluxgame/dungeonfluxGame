@@ -29,7 +29,7 @@ macro_rules! local_identity {
 
             /// Parses 32 lowercase hexadecimal digits.
             pub fn parse(text: &str) -> Option<Self> {
-                let bytes = crate::secrets::unhex(text)?;
+                let bytes = crate::secrets::parse_hex::<16>(text)?;
                 Self::from_bytes(&bytes)
             }
         }

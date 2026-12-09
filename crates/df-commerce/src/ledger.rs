@@ -6,10 +6,11 @@
 //! amounts are micro-dollars: positive is a debit, negative a credit.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 use crate::finance_ids::{
     AllocationId, AttemptId, CampaignKey, EntryId, EventId, LotId, PayerId, PriceVersionId,
-    ReservationId, SessionKey, hex,
+    ReservationId, SessionKey,
 };
 
 /// The three books of 5.
@@ -41,6 +42,21 @@ pub enum Dimension {
     LossClass,
     Jurisdiction,
     PromoSource,
+}
+
+impl Dimension {
+    const fn bit(self) -> u8 {
+        match self {
+            Self::Payer => 1 << 0,
+            Self::Lot => 1 << 1,
+            Self::Allocation => 1 << 2,
+            Self::Provider => 1 << 3,
+            Self::Processor => 1 << 4,
+            Self::LossClass => 1 << 5,
+            Self::Jurisdiction => 1 << 6,
+            Self::PromoSource => 1 << 7,
+        }
+    }
 }
 
 /// The closed chart of accounts (5).
@@ -279,33 +295,33 @@ pub struct Dimensions {
 }
 
 impl Dimensions {
-    fn present(&self) -> Vec<Dimension> {
-        let mut present = Vec::new();
+    fn mask(&self) -> u8 {
+        let mut mask = 0_u8;
         if self.payer.is_some() {
-            present.push(Dimension::Payer);
+            mask |= Dimension::Payer.bit();
         }
         if self.lot.is_some() {
-            present.push(Dimension::Lot);
+            mask |= Dimension::Lot.bit();
         }
         if self.allocation.is_some() {
-            present.push(Dimension::Allocation);
+            mask |= Dimension::Allocation.bit();
         }
         if self.provider.is_some() {
-            present.push(Dimension::Provider);
+            mask |= Dimension::Provider.bit();
         }
         if self.processor.is_some() {
-            present.push(Dimension::Processor);
+            mask |= Dimension::Processor.bit();
         }
         if self.loss_class.is_some() {
-            present.push(Dimension::LossClass);
+            mask |= Dimension::LossClass.bit();
         }
         if self.jurisdiction.is_some() {
-            present.push(Dimension::Jurisdiction);
+            mask |= Dimension::Jurisdiction.bit();
         }
         if self.promo_source.is_some() {
-            present.push(Dimension::PromoSource);
+            mask |= Dimension::PromoSource.bit();
         }
-        present
+        mask
     }
 }
 
@@ -392,11 +408,12 @@ impl AccountKey {
 
     /// The key carries exactly the dimensions its code names.
     pub fn validate_shape(&self) -> Result<(), EntryRefusal> {
-        let mut required: Vec<Dimension> = self.code.dimensions().to_vec();
-        required.sort();
-        let mut present = self.dims.present();
-        present.sort();
-        if required == present {
+        let required = self
+            .code
+            .dimensions()
+            .iter()
+            .fold(0_u8, |mask, dim| mask | dim.bit());
+        if required == self.dims.mask() {
             Ok(())
         } else {
             Err(EntryRefusal::KeyShape(self.code))
@@ -831,7 +848,7 @@ pub struct PostingContext {
 /// Version 1 canonical bytes of a posted entry (17.7 item 2), frozen: a later field is version 2
 /// beside this function, never an edit of it. `finance.entry_canonical_v1` writes the same bytes.
 pub fn canonical_v1(entry: &JournalEntry, context: PostingContext) -> Vec<u8> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(256 + entry.lines.len() * 96);
     put_bytes(&mut out, entry.entry_id.as_bytes());
     put_bytes(&mut out, context.event_id.as_bytes());
     put_text(&mut out, entry.kind.label());
@@ -939,15 +956,26 @@ pub fn canonical_v1(entry: &JournalEntry, context: PostingContext) -> Vec<u8> {
 
 /// A one-line audit description of a key, for logs and refusals: ids as hex, no free text.
 pub fn describe_key(key: &AccountKey) -> String {
-    let mut text = format!("{}", key.code.number());
+    let mut text = String::with_capacity(32);
+    // Writing to a String is infallible.
+    let _infallible = write!(text, "{}", key.code.number());
     if let Some(payer) = key.dims.payer {
-        text.push_str(&format!(" payer={}", &hex(payer.as_bytes())[..8]));
+        text.push_str(" payer=");
+        push_short_hex(&mut text, payer.as_bytes());
     }
     if let Some(lot) = key.dims.lot {
-        text.push_str(&format!(" lot={}", &hex(lot.as_bytes())[..8]));
+        text.push_str(" lot=");
+        push_short_hex(&mut text, lot.as_bytes());
     }
     if let Some(allocation) = key.dims.allocation {
-        text.push_str(&format!(" allocation={}", &hex(allocation.as_bytes())[..8]));
+        text.push_str(" allocation=");
+        push_short_hex(&mut text, allocation.as_bytes());
     }
     text
+}
+
+fn push_short_hex(out: &mut String, bytes: &[u8; 16]) {
+    for byte in &bytes[..4] {
+        let _infallible = write!(out, "{byte:02x}");
+    }
 }
