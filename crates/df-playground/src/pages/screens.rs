@@ -780,6 +780,7 @@ pub fn shop_cards(pages: &SeatPages) -> Vec<PickCard> {
     pages
         .shops
         .iter()
+        .filter(|shop| !shop.lines.is_empty())
         .map(|shop| PickCard {
             action: Some(page_action(&shop_page(&shop.id))),
             ..card(

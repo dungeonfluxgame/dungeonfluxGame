@@ -101,6 +101,13 @@ impl Batch {
                     for scope in resource.scope_logs {
                         for log in scope.log_records {
                             let key = key(&log.attributes)?;
+                            let timestamp = log.time_unix_nano;
+                            let observed = Some(log.observed_time_unix_nano);
+                            let severity = log.severity_number;
+                            let trace = log.trace_id.clone();
+                            let span = log.span_id.clone();
+                            let session = text(&log.attributes, "df.session");
+                            let operation = text(&log.attributes, "df.operation");
                             let single = ExportLogsServiceRequest {
                                 resource_logs: vec![ResourceLogs {
                                     resource: resource.resource.clone(),
@@ -108,20 +115,20 @@ impl Batch {
                                     scope_logs: vec![ScopeLogs {
                                         scope: scope.scope.clone(),
                                         schema_url: scope.schema_url.clone(),
-                                        log_records: vec![log.clone()],
+                                        log_records: vec![log],
                                     }],
                                 }],
                             };
                             records.push(Record {
                                 key,
                                 signal,
-                                timestamp: log.time_unix_nano,
-                                observed: Some(log.observed_time_unix_nano),
-                                severity: log.severity_number,
-                                trace: log.trace_id,
-                                span: log.span_id,
-                                session: text(&log.attributes, "df.session"),
-                                operation: text(&log.attributes, "df.operation"),
+                                timestamp,
+                                observed,
+                                severity,
+                                trace,
+                                span,
+                                session,
+                                operation,
                                 build: build.clone(),
                                 bytes: single.encode_to_vec(),
                             });
@@ -140,6 +147,11 @@ impl Batch {
                     for scope in resource.scope_spans {
                         for span in scope.spans {
                             let key = key(&span.attributes)?;
+                            let timestamp = span.start_time_unix_nano;
+                            let trace = span.trace_id.clone();
+                            let span_id = span.span_id.clone();
+                            let session = text(&span.attributes, "df.session");
+                            let operation = text(&span.attributes, "df.operation");
                             let single = ExportTraceServiceRequest {
                                 resource_spans: vec![ResourceSpans {
                                     resource: resource.resource.clone(),
@@ -147,20 +159,20 @@ impl Batch {
                                     scope_spans: vec![ScopeSpans {
                                         scope: scope.scope.clone(),
                                         schema_url: scope.schema_url.clone(),
-                                        spans: vec![span.clone()],
+                                        spans: vec![span],
                                     }],
                                 }],
                             };
                             records.push(Record {
                                 key,
                                 signal,
-                                timestamp: span.start_time_unix_nano,
+                                timestamp,
                                 observed: None,
                                 severity: 0,
-                                trace: span.trace_id,
-                                span: span.span_id,
-                                session: text(&span.attributes, "df.session"),
-                                operation: text(&span.attributes, "df.operation"),
+                                trace,
+                                span: span_id,
+                                session,
+                                operation,
                                 build: build.clone(),
                                 bytes: single.encode_to_vec(),
                             });

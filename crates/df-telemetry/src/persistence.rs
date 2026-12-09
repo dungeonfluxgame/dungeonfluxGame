@@ -51,7 +51,7 @@ const INSERT_RECORD: &str = concat!(
     "VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
 );
 /// Retry identity `(producer, record)` mapped to its source sequence and content digest.
-type IdentityIndex = HashMap<(ProducerId, RecordId), (i64, Vec<u8>)>;
+type IdentityIndex = HashMap<(ProducerId, RecordId), (i64, [u8; 32])>;
 /// Ordering identity `(producer, sequence)` mapped to the record that owns it.
 type SequenceIndex = HashMap<(ProducerId, i64), RecordId>;
 pub(crate) struct Persistence {
@@ -185,7 +185,7 @@ impl Persistence {
             .join(format!("{position:020}.spool"))
     }
     pub fn check_conflicts(&self, records: &[Record]) -> Result<(), TelemetryError> {
-        let digests: Vec<Vec<u8>> = records.iter().map(digest).collect();
+        let digests: Vec<[u8; 32]> = records.iter().map(digest).collect();
         for (record, digest) in records.iter().zip(&digests) {
             for (prior, prior_digest) in records.iter().zip(&digests) {
                 if record.key.producer == prior.key.producer
@@ -377,7 +377,7 @@ fn scan_spool(
             if position <= checkpoint {
                 scan.checkpointed.insert(pair);
             }
-            if let Some(prior) = scan.identities.insert(pair, value.clone())
+            if let Some(prior) = scan.identities.insert(pair, value)
                 && prior != value
             {
                 return Err(TelemetryError::Corrupt);
@@ -420,14 +420,13 @@ fn verify_committed_rows(
         let record = RecordId::new(record.try_into().map_err(|_| TelemetryError::Corrupt)?)
             .map_err(|_| TelemetryError::Corrupt)?;
         let sequence: i64 = row.get(2).map_err(corrupt)?;
-        let stored_digest = row
+        let stored_digest: [u8; 32] = row
             .get_ref(3)
             .map_err(corrupt)?
             .as_blob()
+            .map_err(|_| TelemetryError::Corrupt)?
+            .try_into()
             .map_err(|_| TelemetryError::Corrupt)?;
-        if stored_digest.len() != 32 {
-            return Err(TelemetryError::Corrupt);
-        }
         let signal: i64 = row.get(4).map_err(corrupt)?;
         let signal = u8::try_from(signal)
             .ok()
@@ -439,7 +438,7 @@ fn verify_committed_rows(
         }
         let bytes: Vec<u8> = row.get(6).map_err(corrupt)?;
         if content_digest(signal, &bytes) != stored_digest
-            || identities.get(&(producer, record)) != Some(&(sequence, stored_digest.to_vec()))
+            || identities.get(&(producer, record)) != Some(&(sequence, stored_digest))
         {
             return Err(TelemetryError::Corrupt);
         }
@@ -461,15 +460,15 @@ pub(crate) fn read_checkpoint(root: &Path) -> Result<u64, TelemetryError> {
         .map_err(|_| TelemetryError::Corrupt)?;
     Ok(u64::from_be_bytes(bytes))
 }
-fn digest(record: &Record) -> Vec<u8> {
+fn digest(record: &Record) -> [u8; 32] {
     content_digest(record.signal, &record.bytes)
 }
 /// Signal-qualified SHA-256 of one single-record OTLP request, as stored in `digest`.
-fn content_digest(signal: Signal, bytes: &[u8]) -> Vec<u8> {
+fn content_digest(signal: Signal, bytes: &[u8]) -> [u8; 32] {
     let mut digest = Sha256::new();
     digest.update([signal_code(signal)]);
     digest.update(bytes);
-    digest.finalize().to_vec()
+    digest.finalize().into()
 }
 pub(crate) fn read_frame(path: &Path, limits: TelemetryLimits) -> Result<Batch, TelemetryError> {
     let mut file = open_file(path, false, false)?;

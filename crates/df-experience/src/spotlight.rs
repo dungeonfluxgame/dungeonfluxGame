@@ -179,13 +179,13 @@ pub fn recommend<EventId: Copy + Eq>(
         run: request.basis.run,
     };
     for candidate in request.candidates {
-        let participant = request
-            .participants
-            .iter()
-            .find(|participant| participant.member == candidate.hook.member);
         let reason = if candidate.hook.audience != AudienceScope::Shared {
             Some(SpotlightReason::PrivateHook)
         } else {
+            let participant = request
+                .participants
+                .iter()
+                .find(|participant| participant.member == candidate.hook.member);
             match participant {
                 None => Some(SpotlightReason::NotParticipating),
                 Some(participant) if !participant.opted_in => {
@@ -235,9 +235,11 @@ pub fn recommend<EventId: Copy + Eq>(
     }
     eligible.sort_unstable_by_key(|(count, member, id, _)| (*count, *member, *id));
     for (count, member, id, candidate) in eligible {
+        // `eligible` is sorted by `(count, member, id)` and `count` is constant per member,
+        // so all eligible candidates for a given member are contiguous.
         let reason = if recommendations
-            .iter()
-            .any(|prior: &SpotlightRecommendation| prior.member == member)
+            .last()
+            .is_some_and(|prior: &SpotlightRecommendation| prior.member == member)
         {
             SpotlightReason::Alternative
         } else if recommendations.len() == limits.max_recommendations {

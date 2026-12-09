@@ -498,14 +498,12 @@ pub(crate) fn stage_thread_progress(
             }
             narrative.accepted_facts.push(canonical.id);
             if consequence.disposition == ThreadDisposition::Resolve {
-                let mut retained = Vec::with_capacity(narrative.open_threads.len());
-                for thread in &narrative.open_threads {
+                for _ in 0..narrative.open_threads.len() {
                     work.charge()?;
-                    if thread != consequence.thread {
-                        retained.push(thread.clone());
-                    }
                 }
-                narrative.open_threads = retained;
+                narrative
+                    .open_threads
+                    .retain(|thread| thread != consequence.thread);
             }
             evidence.push(ThreadProgressEvidence {
                 thread: consequence.thread.clone(),

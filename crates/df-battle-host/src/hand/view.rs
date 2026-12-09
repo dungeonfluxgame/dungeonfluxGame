@@ -4,6 +4,7 @@
 //! map, or the dice it is asked to roll, and its newest roll explained (`crate::dice`). Nothing
 //! here judges a rule; it only words and places what the scripts wrote.
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 
 use serde_json::Value;
 
@@ -72,18 +73,18 @@ impl Fighter<'_> {
 }
 
 fn fighters(snapshot: &BattleSnapshot) -> Vec<Fighter<'_>> {
-    let mut readable: Vec<(CombatantView, &CombatantSnapshot)> = snapshot
-        .combatants
-        .iter()
-        .filter_map(|raw| combatant_view(raw).ok().map(|view| (view, raw)))
-        .collect();
-    let mut views: Vec<CombatantView> = readable.iter().map(|(view, _)| view.clone()).collect();
-    number_shared_names(&mut views);
-    for ((view, _), named) in readable.iter_mut().zip(views) {
-        *view = named;
+    let mut views = Vec::with_capacity(snapshot.combatants.len());
+    let mut raws = Vec::with_capacity(snapshot.combatants.len());
+    for raw in &snapshot.combatants {
+        if let Ok(view) = combatant_view(raw) {
+            views.push(view);
+            raws.push(raw);
+        }
     }
-    readable
+    number_shared_names(&mut views);
+    views
         .into_iter()
+        .zip(raws)
         .map(|(view, raw)| Fighter { view, raw })
         .collect()
 }
@@ -118,30 +119,27 @@ pub fn hand_view(
             .get(id)
             .map_or_else(|| id.to_owned(), |name| (*name).to_owned())
     };
-    let field = |value: Option<&Value>, key: &str| {
-        value
-            .and_then(|value| value.get(key))
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-    };
     let state = snapshot.state.as_ref();
     let turn = snapshot.turn.as_ref();
-    let phase = match field(state, "phase").as_deref() {
+    fn str_field<'a>(value: Option<&'a Value>, key: &str) -> Option<&'a str> {
+        value?.get(key)?.as_str()
+    }
+    let phase = match str_field(state, "phase") {
         Some("running") => HandPhase::Running,
         Some("ended") => HandPhase::Ended,
         _ => HandPhase::Starting,
     };
-    let active = field(turn, "active");
+    let active = str_field(turn, "active");
     HandView {
         level: context.level.to_owned(),
         phase,
-        winner: field(state, "winner"),
+        winner: str_field(state, "winner").map(str::to_owned),
         round: turn
             .and_then(|turn| turn.get("round"))
             .and_then(Value::as_u64)
             .and_then(|round| u32::try_from(round).ok())
             .unwrap_or(0),
-        turn: active.as_deref().and_then(|active| {
+        turn: active.and_then(|active| {
             let fighter = fighters.iter().find(|fighter| fighter.view.id == active)?;
             Some(TurnView {
                 id: fighter.view.id.clone(),
@@ -478,27 +476,32 @@ fn offer(
                 drag,
                 climb_ft,
                 fall_ft,
-            } => {
-                let step = steps.entry((col, row)).or_insert(MapStep {
-                    col,
-                    row,
-                    cost_ft,
-                    option: id,
-                    drag: None,
-                    climb_ft,
-                    fall_ft,
-                    words: move_words(cost_ft, climb_ft, fall_ft),
-                });
-                if drag {
-                    step.drag = Some(id);
-                } else {
-                    step.option = id;
-                    step.cost_ft = cost_ft;
-                    step.climb_ft = climb_ft;
-                    step.fall_ft = fall_ft;
-                    step.words = move_words(cost_ft, climb_ft, fall_ft);
+            } => match steps.entry((col, row)) {
+                Entry::Vacant(slot) => {
+                    slot.insert(MapStep {
+                        col,
+                        row,
+                        cost_ft,
+                        option: id,
+                        drag: drag.then_some(id),
+                        climb_ft,
+                        fall_ft,
+                        words: move_words(cost_ft, climb_ft, fall_ft),
+                    });
                 }
-            }
+                Entry::Occupied(mut slot) => {
+                    let step = slot.get_mut();
+                    if drag {
+                        step.drag = Some(id);
+                    } else {
+                        step.option = id;
+                        step.cost_ft = cost_ft;
+                        step.climb_ft = climb_ft;
+                        step.fall_ft = fall_ft;
+                        step.words = move_words(cost_ft, climb_ft, fall_ft);
+                    }
+                }
+            },
             Placement::Listed {
                 group,
                 label,

@@ -188,7 +188,7 @@ impl KeyLayout {
     ) -> ObjectKey {
         self.key(
             StorageDomain::PrivateMedia,
-            format!(
+            format_args!(
                 "users/{}/characters/{}/{}/{}/{}/{}/{}",
                 hex(owner.account.as_bytes()),
                 owner.template.to_hex(),
@@ -212,7 +212,7 @@ impl KeyLayout {
     ) -> ObjectKey {
         self.key(
             StorageDomain::PrivateMedia,
-            format!(
+            format_args!(
                 "users/{}/draft-assets/{}/{}/{}/{}",
                 hex(account.as_bytes()),
                 asset.to_hex(),
@@ -253,7 +253,7 @@ impl KeyLayout {
     ) -> ObjectKey {
         self.key(
             StorageDomain::PrivateMedia,
-            format!(
+            format_args!(
                 "campaigns/{}/assets/{}/{}/{}/{}",
                 hex(campaign.as_bytes()),
                 asset.to_hex(),
@@ -268,7 +268,7 @@ impl KeyLayout {
     pub fn staged(&self, asset: AssetId, attempt: AttemptId, write: WriteId) -> ObjectKey {
         self.key(
             StorageDomain::Quarantine,
-            format!(
+            format_args!(
                 "staged/{}/{}/{}",
                 asset.to_hex(),
                 attempt.to_hex(),
@@ -281,7 +281,7 @@ impl KeyLayout {
     pub fn quarantine_source(&self, upload: UploadId, write: WriteId) -> ObjectKey {
         self.key(
             StorageDomain::Quarantine,
-            format!("uploads/{}/{}", upload.to_hex(), write.to_hex()),
+            format_args!("uploads/{}/{}", upload.to_hex(), write.to_hex()),
         )
     }
 
@@ -293,7 +293,7 @@ impl KeyLayout {
         }
     }
 
-    fn key(&self, domain: StorageDomain, rest: String) -> ObjectKey {
+    fn key(&self, domain: StorageDomain, rest: std::fmt::Arguments<'_>) -> ObjectKey {
         ObjectKey {
             domain,
             path: format!("{}/{rest}", self.environment.0),

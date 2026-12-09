@@ -90,8 +90,8 @@ pub fn lookup_affordances<'a>(
     if output_bytes > limits.output_bytes {
         return Err(AffordanceLookupError::Capacity);
     }
-    let mut count = 0usize;
-    for (index, record) in source_admitted.iter().enumerate() {
+    let mut matched: Vec<&Affordance> = Vec::new();
+    for record in source_admitted {
         if !current
             .state()
             .entities
@@ -127,22 +127,20 @@ pub fn lookup_affordances<'a>(
         if record.actor != query.actor || record.action != *query.action {
             continue;
         }
-        if let Some(previous_match) = source_admitted.iter().take(index).find(|previous| {
-            previous.actor == query.actor
-                && previous.action == *query.action
-                && previous.target.as_ref().map(|target| target.id)
-                    == record.target.as_ref().map(|target| target.id)
-        }) {
+        let record_target_id = record.target.as_ref().map(|target| target.id);
+        if let Some(previous_match) = matched
+            .iter()
+            .find(|previous| previous.target.as_ref().map(|target| target.id) == record_target_id)
+        {
             if previous_match.source != record.source {
                 return Err(AffordanceLookupError::AmbiguousSource);
             }
             continue;
         }
-        if source_admitted.iter().take(index).any(|previous| {
-            previous.actor == query.actor
-                && previous.action == *query.action
-                && previous.target.is_some() != record.target.is_some()
-        }) {
+        if matched
+            .first()
+            .is_some_and(|first| first.target.is_some() != record.target.is_some())
+        {
             return Err(AffordanceLookupError::ConflictingTargetPolicy);
         }
         output_bytes = output_bytes
@@ -152,27 +150,16 @@ pub fn lookup_affordances<'a>(
                     .ok_or(AffordanceLookupError::Capacity)?,
             )
             .ok_or(AffordanceLookupError::Capacity)?;
-        if output_bytes > limits.output_bytes || count >= limits.candidates {
+        if output_bytes > limits.output_bytes || matched.len() >= limits.candidates {
             return Err(AffordanceLookupError::Capacity);
         }
-        count += 1;
+        matched.push(record);
     }
     let mut matches = Vec::new();
     matches
-        .try_reserve_exact(count)
+        .try_reserve_exact(matched.len())
         .map_err(|_| AffordanceLookupError::AllocationCapacity)?;
-    for (index, record) in source_admitted.iter().enumerate() {
-        if record.actor == query.actor
-            && record.action == *query.action
-            && !source_admitted.iter().take(index).any(|previous| {
-                previous.actor == query.actor
-                    && previous.action == *query.action
-                    && previous.target == record.target
-            })
-        {
-            matches.push(record.clone());
-        }
-    }
+    matches.extend(matched.into_iter().cloned());
     matches.sort_unstable_by_key(|affordance| {
         affordance
             .target

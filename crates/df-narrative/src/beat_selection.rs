@@ -145,7 +145,7 @@ pub fn stage_checkpoint_beat_selection(
             return Err(BeatSelectionError::UnadmittedContent);
         }
     }
-    if state.narrative.active_beats.as_slice() != [selected.from.clone()]
+    if !matches!(state.narrative.active_beats.as_slice(), [active] if active == selected.from)
         || selected.from == selected.to
         || selected.causes.is_empty()
         || state

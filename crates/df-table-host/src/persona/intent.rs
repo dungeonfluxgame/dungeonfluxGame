@@ -1562,46 +1562,50 @@ fn settle_move(
 /// The closed schema of the answer: every field present, the ids the scene's and the ways the
 /// scenario's (or null).
 fn intent_schema(scene: &IntentScene, ways: &[IntentWay], visited: &[VisitedPlace]) -> Value {
-    let mut targets: Vec<Value> = scene
-        .things
-        .iter()
-        .map(|thing| Value::from(thing.id.as_str()))
-        .chain(
-            scene
-                .people
-                .iter()
-                .map(|person| Value::from(person.id.as_str())),
-        )
-        .collect();
-    let mut candidates: Vec<Value> = targets.clone();
+    let mut targets: Vec<Value> = Vec::with_capacity(scene.things.len() + scene.people.len() + 1);
+    targets.extend(
+        scene
+            .things
+            .iter()
+            .map(|thing| Value::from(thing.id.as_str())),
+    );
+    targets.extend(
+        scene
+            .people
+            .iter()
+            .map(|person| Value::from(person.id.as_str())),
+    );
+    let mut candidates: Vec<Value> =
+        Vec::with_capacity(targets.len() + ways.len() + Direction::ALL.len());
+    candidates.extend(targets.iter().cloned());
     candidates.extend(ways.iter().map(|way| Value::from(way.id.as_str())));
     candidates.extend(Direction::ALL.map(|direction| Value::from(direction.key())));
     targets.push(Value::Null);
-    let mut way_ids: Vec<Value> = ways
-        .iter()
-        .map(|way| Value::from(way.id.as_str()))
-        .collect();
+    let mut way_ids: Vec<Value> = Vec::with_capacity(ways.len() + 1);
+    way_ids.extend(ways.iter().map(|way| Value::from(way.id.as_str())));
     way_ids.push(Value::Null);
-    let mut place_ids: Vec<Value> = visited
-        .iter()
-        .map(|place| Value::from(place.id.as_str()))
-        .collect();
+    let mut place_ids: Vec<Value> = Vec::with_capacity(visited.len() + 1);
+    place_ids.extend(visited.iter().map(|place| Value::from(place.id.as_str())));
     place_ids.push(Value::Null);
-    let mut things: Vec<Value> = scene
-        .things
-        .iter()
-        .map(|thing| Value::from(thing.id.as_str()))
-        .collect();
+    let mut things: Vec<Value> = Vec::with_capacity(scene.things.len() + 1);
+    things.extend(
+        scene
+            .things
+            .iter()
+            .map(|thing| Value::from(thing.id.as_str())),
+    );
     things.push(Value::Null);
     let addressable: Vec<Value> = scene
         .people
         .iter()
         .map(|person| Value::from(person.id.as_str()))
         .collect();
-    let mut people = addressable.clone();
+    let mut people = Vec::with_capacity(addressable.len() + 1);
+    people.extend(addressable.iter().cloned());
     people.push(Value::Null);
-    let closed = |keys: Vec<&'static str>| {
-        let mut values: Vec<Value> = keys.into_iter().map(Value::from).collect();
+    let closed = |keys: &[&'static str]| {
+        let mut values = Vec::with_capacity(keys.len() + 1);
+        values.extend(keys.iter().copied().map(Value::from));
         values.push(Value::Null);
         values
     };
@@ -1622,7 +1626,7 @@ fn intent_schema(scene: &IntentScene, ways: &[IntentWay], visited: &[VisitedPlac
             "target": {"type": ["string", "null"], "enum": targets},
             "way": {"type": ["string", "null"], "enum": way_ids},
             "revisit": {"type": ["string", "null"], "enum": place_ids},
-            "pace": {"type": ["string", "null"], "enum": closed(Pace::ALL.map(Pace::key).to_vec())},
+            "pace": {"type": ["string", "null"], "enum": closed(&Pace::ALL.map(Pace::key))},
             "away": {"type": "boolean"},
             "affects": {"type": ["string", "null"], "enum": people},
             "enter": {"type": ["string", "null"], "enum": things},
@@ -1632,19 +1636,19 @@ fn intent_schema(scene: &IntentScene, ways: &[IntentWay], visited: &[VisitedPlac
             "words": {"type": ["string", "null"]},
             "sets": {
                 "type": ["string", "null"],
-                "enum": closed(ThingState::ALL.map(ThingState::key).to_vec())
+                "enum": closed(&ThingState::ALL.map(ThingState::key))
             },
             "renamed": {"type": ["string", "null"]},
             "pose": {"type": ["string", "null"]},
             "spoken": {"type": ["string", "null"]},
             "direction": {
                 "type": ["string", "null"],
-                "enum": closed(Direction::ALL.map(Direction::key).to_vec())
+                "enum": closed(&Direction::ALL.map(Direction::key))
             },
             "toward": {"type": ["string", "null"]},
             "distance": {
                 "type": ["string", "null"],
-                "enum": closed(Distance::ALL.map(Distance::key).to_vec())
+                "enum": closed(&Distance::ALL.map(Distance::key))
             },
             "candidates": {"type": "array", "items": {"type": "string", "enum": candidates}},
             "addressees": {"type": "array", "items": {"type": "string", "enum": addressable}},
@@ -1763,7 +1767,7 @@ pub(crate) async fn scene_of(app: &Arc<AppState>, speaker: &str) -> IntentScene 
             .map(|summary| (summary.id, summary.job))
             .collect();
     let mut looks = super::story::authored_looks(app).await;
-    let mut people = Vec::new();
+    let mut people = Vec::with_capacity(ids.len());
     for person in crate::seat_pages::people_of(app, speaker, ids).await {
         let sells = crate::world::inventory::shop_view(app, &person.id)
             .await

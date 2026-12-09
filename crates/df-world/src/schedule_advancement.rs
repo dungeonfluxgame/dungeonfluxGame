@@ -123,21 +123,23 @@ pub fn stage_schedule_advancement<'a>(
         }
     }
 
-    let movement_count = due
-        .events
-        .iter()
-        .filter(|event| {
-            destinations
+    let mut matched = Vec::new();
+    if !destinations.is_empty() {
+        for event in &due.events {
+            if let Some(destination) = destinations
                 .iter()
-                .any(|destination| destination.event == event.id)
-        })
-        .count();
-    if movement_count > limits.movements {
+                .find(|destination| destination.event == event.id)
+            {
+                matched.push((event.id, destination));
+            }
+        }
+    }
+    if matched.len() > limits.movements {
         return Err(ScheduleAdvancementError::Capacity);
     }
     let mut movements: Vec<ScheduledLocationChange> = Vec::new();
     movements
-        .try_reserve_exact(movement_count)
+        .try_reserve_exact(matched.len())
         .map_err(|_| ScheduleAdvancementError::AllocationCapacity)?;
     let accounted_output_bytes = size_of::<ScheduledLocationChange>()
         .checked_mul(movements.capacity())
@@ -147,13 +149,7 @@ pub fn stage_schedule_advancement<'a>(
     if accounted_output_bytes > limits.output_bytes {
         return Err(ScheduleAdvancementError::Capacity);
     }
-    for event in &due.events {
-        let Some(destination) = destinations
-            .iter()
-            .find(|destination| destination.event == event.id)
-        else {
-            continue;
-        };
+    for (event_id, destination) in matched {
         let entity = state
             .entities
             .iter()
@@ -168,7 +164,7 @@ pub fn stage_schedule_advancement<'a>(
             return Err(ScheduleAdvancementError::StaleLocation);
         }
         movements.push(ScheduledLocationChange {
-            event: event.id,
+            event: event_id,
             entity: entity.id,
             before,
             after: destination.destination,

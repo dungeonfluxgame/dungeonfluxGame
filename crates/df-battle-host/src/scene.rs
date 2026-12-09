@@ -7,6 +7,7 @@
 //! pages show when they ask for none.
 use std::path::{Path, PathBuf};
 
+use serde::Deserialize;
 use serde_json::Value;
 
 use df_battlefield::wire::{
@@ -123,42 +124,37 @@ fn scene_view(battle: &Value) -> Result<SceneView, String> {
         .and_then(Value::as_str)
         .ok_or("no scene_id")?
         .to_owned();
-    let read = |pointer: &str| -> Result<Option<Value>, String> {
-        Ok(battle
-            .pointer(pointer)
-            .filter(|value| !value.is_null())
-            .cloned())
-    };
-    let cutaway = read("/cutaway")?
-        .map(serde_json::from_value::<CutawaySettings>)
+    let read = |pointer: &str| battle.pointer(pointer).filter(|value| !value.is_null());
+    let cutaway = read("/cutaway")
+        .map(CutawaySettings::deserialize)
         .transpose()
         .map_err(|error| format!("cutaway: {error}"))?;
-    let tilt_shift = read("/post/tilt_shift")?
-        .map(serde_json::from_value::<TiltShiftSettings>)
+    let tilt_shift = read("/post/tilt_shift")
+        .map(TiltShiftSettings::deserialize)
         .transpose()
         .map_err(|error| format!("post.tilt_shift: {error}"))?;
-    let grade = read("/post/grade")?
-        .map(serde_json::from_value::<GradeSettings>)
+    let grade = read("/post/grade")
+        .map(GradeSettings::deserialize)
         .transpose()
         .map_err(|error| format!("post.grade: {error}"))?;
-    let patina = read("/post/patina")?
-        .map(serde_json::from_value::<PatinaSettings>)
+    let patina = read("/post/patina")
+        .map(PatinaSettings::deserialize)
         .transpose()
         .map_err(|error| format!("post.patina: {error}"))?;
-    let follow = read("/camera/follow")?
-        .map(serde_json::from_value::<FollowSettings>)
+    let follow = read("/camera/follow")
+        .map(FollowSettings::deserialize)
         .transpose()
         .map_err(|error| format!("camera.follow: {error}"))?;
-    let ambience = read("/audio/ambience")?
-        .map(serde_json::from_value::<String>)
+    let ambience = read("/audio/ambience")
+        .map(String::deserialize)
         .transpose()
         .map_err(|error| format!("audio.ambience: {error}"))?;
-    let mix = read("/audio/mix")?
-        .map(serde_json::from_value::<AudioMix>)
+    let mix = read("/audio/mix")
+        .map(AudioMix::deserialize)
         .transpose()
         .map_err(|error| format!("audio.mix: {error}"))?;
-    let footsteps = read("/footsteps")?
-        .map(serde_json::from_value::<FootstepSettings>)
+    let footsteps = read("/footsteps")
+        .map(FootstepSettings::deserialize)
         .transpose()
         .map_err(|error| format!("footsteps: {error}"))?;
     Ok(SceneView {

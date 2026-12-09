@@ -14,20 +14,26 @@ pub const HIDDEN_EVENTS: &[&str] = &["turn_end", "legendary_window"];
 /// Payload fields naming the combatant an event is by, the first present one counting.
 const ACTOR_FIELDS: &[&str] = &["attacker", "caster", "mover", "who", "source", "reactor"];
 
-/// The combatant `payload`'s event is by, when a field names one.
-pub fn actor_of(payload: &Value) -> Option<String> {
+/// Borrowed actor id from `payload`, when a field names one.
+pub(crate) fn actor_str(payload: &Value) -> Option<&str> {
     ACTOR_FIELDS
         .iter()
         .find_map(|key| payload.get(*key).and_then(Value::as_str))
-        .map(str::to_owned)
+}
+
+/// The combatant `payload`'s event is by, when a field names one.
+pub fn actor_of(payload: &Value) -> Option<String> {
+    actor_str(payload).map(str::to_owned)
+}
+
+/// Borrowed target id from `payload`, when it names one.
+pub(crate) fn target_str(payload: &Value) -> Option<&str> {
+    payload.get("target").and_then(Value::as_str)
 }
 
 /// The combatant `payload`'s event is aimed at, when it names one.
 pub fn target_of(payload: &Value) -> Option<String> {
-    payload
-        .get("target")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
+    target_str(payload).map(str::to_owned)
 }
 
 /// The squares of a move's `path` (`[{col, row, ...}]`), in order; squares that are not on the grid
@@ -184,7 +190,6 @@ pub fn cue_of(name: &str, payload: &Value, later: &[&FeedEvent]) -> Option<CueVi
     let text = |key: &str| payload.get(key).and_then(Value::as_str).map(str::to_owned);
     let named_type =
         || text("damage_type").or_else(|| area_of(payload).and_then(|area| area.damage_type));
-    let actor = actor_of(payload);
     let cue = |kind: CueKind| CueView {
         kind,
         spell: text("spell"),
@@ -199,26 +204,27 @@ pub fn cue_of(name: &str, payload: &Value, later: &[&FeedEvent]) -> Option<CueVi
     };
     match name {
         ATTACK_EVENT => {
-            let kind = if text("mode").as_deref() == Some("melee") {
+            let kind = if payload.get("mode").and_then(Value::as_str) == Some("melee") {
                 CueKind::Melee
             } else {
                 CueKind::Ranged
             };
-            let target = target_of(payload);
+            let target = target_str(payload);
             Some(CueView {
                 attack: text("attack"),
                 damage_type: named_type()
-                    .or_else(|| damage_type_after(later, target.as_deref(), &[ATTACK_EVENT])),
+                    .or_else(|| damage_type_after(later, target, &[ATTACK_EVENT])),
                 thrown: bool_of(payload.get("thrown")),
                 heavy: bool_of(payload.get("heavy")),
                 ..cue(kind)
             })
         }
         SPELL_EVENT => {
+            let actor = actor_str(payload);
             let rolled = later
                 .iter()
                 .take_while(|event| !CAST_ENDS.contains(&event.name.as_str()))
-                .any(|event| event.name == ATTACK_EVENT && actor_of(&event.payload) == actor);
+                .any(|event| event.name == ATTACK_EVENT && actor_str(&event.payload) == actor);
             let aimed = !shots_of(name, payload).is_empty();
             let kind = match (payload.get("area").is_some(), rolled, aimed) {
                 (true, _, _) => CueKind::Area,
@@ -266,7 +272,7 @@ pub fn cue_of(name: &str, payload: &Value, later: &[&FeedEvent]) -> Option<CueVi
             spell: None,
             damage_type: text("type"),
             feature: Some(name.to_owned()),
-            ..cue(if target_of(payload).is_some() {
+            ..cue(if target_str(payload).is_some() {
                 CueKind::Target
             } else {
                 CueKind::Caster
@@ -289,7 +295,7 @@ fn damage_type_after(
             !CAST_ENDS.contains(&event.name.as_str()) && !also_ends.contains(&event.name.as_str())
         })
         .filter(|event| event.name == DAMAGE_EVENT)
-        .filter(|event| target.is_none() || target_of(&event.payload).as_deref() == target)
+        .filter(|event| target.is_none() || target_str(&event.payload) == target)
         .find_map(|event| {
             event
                 .payload

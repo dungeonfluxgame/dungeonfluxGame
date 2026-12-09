@@ -44,14 +44,15 @@ impl DiceTumble for FakeTumbler {
 /// Where a launched die comes to rest: on the felt below its launch, on the face its launch turn
 /// points most nearly down.
 fn rest_of(launch: &Launch) -> Pose {
-    let solid = Solid::of(launch.kind);
+    let solid = Solid::cached(launch.kind);
     let down = [0.0, -1.0, 0.0];
-    let resting = (0..solid.normals.len())
-        .max_by(|a, b| {
-            let lower = |face: usize| dot(rotate(launch.rotation, solid.normals[face]), down);
-            lower(*a).total_cmp(&lower(*b))
-        })
-        .unwrap_or(0);
+    let resting = solid
+        .normals
+        .iter()
+        .enumerate()
+        .map(|(face, normal)| (face, dot(rotate(launch.rotation, *normal), down)))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map_or(0, |(face, _)| face);
     let rotation = arc(solid.normals[resting], down);
     let radius_m = DIE_RADIUS_MM / 1000.0;
     let lowest = solid

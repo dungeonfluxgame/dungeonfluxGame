@@ -6,6 +6,8 @@
 //! the number of its top face. Opposite faces of a die always add up to the same number
 //! ([`Solid::opposite_sum`]), as on real dice.
 
+use std::sync::OnceLock;
+
 use crate::wire::DieKind;
 
 /// The golden ratio, for the d12's and d20's corners.
@@ -34,6 +36,26 @@ pub struct Solid {
 impl Solid {
     /// The shape of `kind`.
     pub fn of(kind: DieKind) -> Self {
+        Self::cached(kind).clone()
+    }
+
+    /// Borrowed cached shape of `kind`, built once per process to avoid recomputing convex hulls.
+    pub(crate) fn cached(kind: DieKind) -> &'static Self {
+        static SOLIDS: OnceLock<[Solid; 7]> = OnceLock::new();
+        let all = SOLIDS.get_or_init(|| DieKind::ALL.map(Self::build));
+        let index = match kind {
+            DieKind::D4 => 0,
+            DieKind::D6 => 1,
+            DieKind::D8 => 2,
+            DieKind::D10 => 3,
+            DieKind::D12 => 4,
+            DieKind::D20 => 5,
+            DieKind::Percentile => 6,
+        };
+        &all[index]
+    }
+
+    fn build(kind: DieKind) -> Self {
         let corners = match kind {
             DieKind::D4 => tetrahedron(),
             DieKind::D6 => cube(),
@@ -98,19 +120,25 @@ impl Solid {
     /// The face (the corner, for a d4) whose number reads when the die rests turned by
     /// `rotation` (a unit quaternion `[x, y, z, w]`).
     pub fn reading_index(&self, rotation: [f32; 4]) -> usize {
-        let up_of = |normal: [f32; 3]| rotate(rotation, normal)[1];
         if self.kind == DieKind::D4 {
             // The corner on no side of the face it rests on.
-            let resting = (0..self.normals.len())
-                .min_by(|a, b| up_of(self.normals[*a]).total_cmp(&up_of(self.normals[*b])))
-                .unwrap_or(0);
+            let resting = self
+                .normals
+                .iter()
+                .enumerate()
+                .map(|(index, normal)| (index, rotate(rotation, *normal)[1]))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map_or(0, |(index, _)| index);
             return (0..self.corners.len())
                 .find(|corner| !self.faces[resting].contains(corner))
                 .unwrap_or(0);
         }
-        (0..self.normals.len())
-            .max_by(|a, b| up_of(self.normals[*a]).total_cmp(&up_of(self.normals[*b])))
-            .unwrap_or(0)
+        self.normals
+            .iter()
+            .enumerate()
+            .map(|(index, normal)| (index, rotate(rotation, *normal)[1]))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map_or(0, |(index, _)| index)
     }
 
     /// How flat the die rests turned by `rotation`: the cosine of the angle between its reading

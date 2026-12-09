@@ -303,7 +303,7 @@ impl Owner {
                 code: DeclineCode::TableBusy,
             });
             self.audit_served(&turn, OutcomeKind::Declined);
-            let mut report = turn_report(&turn, &disposition, self.revision(), None);
+            let mut report = turn_report(turn, &disposition, self.revision(), None);
             report.outcome = OutcomeKind::Declined;
             report.decline = Some(DeclineCode::TableBusy);
             report.readout = match disposition {
@@ -315,6 +315,7 @@ impl Owner {
             report.state_after = report.state_before.clone();
             report.effects = 0;
             report.pending = None;
+            report.view = None;
             reports.push(report);
         }
         self.remember_turns(&reports);
@@ -344,8 +345,9 @@ impl Owner {
     /// Keeps the report for `queue show`, without its view: the list is bounded by count, not by
     /// size, and a view is only what the answer to the sender carries.
     pub(super) fn remember_turns(&mut self, reports: &[TurnReport]) {
+        let skip = reports.len().saturating_sub(MAXIMUM_RECENT_TURNS);
         self.recent_turns
-            .extend(reports.iter().map(|report| TurnReport {
+            .extend(reports.iter().skip(skip).map(|report| TurnReport {
                 view: None,
                 ..report.clone()
             }));
@@ -382,14 +384,20 @@ fn action_of(served: &ServedInput, result: &TurnResult) -> Option<String> {
 }
 
 pub(super) fn turn_report(
-    turn: &PendingTurn,
+    turn: PendingTurn,
     disposition: &CommitDisposition,
     revision: u64,
     narration: Option<LengthClass>,
 ) -> TurnReport {
-    let (served, result) = (&turn.served, &turn.result);
-    let (machine_before, state_before) = turn.machine_before.clone();
-    let (machine_after, state_after) = turn.machine_after.clone();
+    let PendingTurn {
+        served,
+        result,
+        machine_before: (machine_before, state_before),
+        machine_after: (machine_after, state_after),
+        view,
+        ..
+    } = turn;
+    let action = action_of(&served, &result);
     TurnReport {
         turn_seq: served.turn_seq.get(),
         operation: served.envelope.operation_id().to_string(),
@@ -400,7 +408,7 @@ pub(super) fn turn_report(
         outcome: result.record.outcome,
         decline: result.record.declined,
         readout: result.readout.as_str().to_owned(),
-        action: action_of(served, result),
+        action,
         replayed: result.record.replayed,
         pending: result.pending.map(|pending| pending.get()),
         machine_before,
@@ -411,6 +419,6 @@ pub(super) fn turn_report(
         commit: disposition.clone(),
         revision: Some(revision),
         narration,
-        view: None,
+        view,
     }
 }

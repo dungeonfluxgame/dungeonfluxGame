@@ -62,10 +62,7 @@ macro_rules! identity {
                 }
                 let mut bytes = [0; 16];
                 for (out, pair) in bytes.iter_mut().zip(text.as_bytes().chunks_exact(2)) {
-                    let value =
-                        std::str::from_utf8(pair).map_err(|_| TelemetryError::InvalidIdentity)?;
-                    *out = u8::from_str_radix(value, 16)
-                        .map_err(|_| TelemetryError::InvalidIdentity)?;
+                    *out = (hex_nibble(pair[0]) << 4) | hex_nibble(pair[1]);
                 }
                 Self::new(bytes)
             }
@@ -75,13 +72,20 @@ macro_rules! identity {
 identity!(ProducerId);
 identity!(RecordId);
 
+fn hex_nibble(byte: u8) -> u8 {
+    match byte {
+        b'0'..=b'9' => byte - b'0',
+        _ => byte - b'a' + 10,
+    }
+}
+
 /// Lower-case hexadecimal text of `bytes`, the one spelling every diagnostic identity uses.
 pub(crate) fn lower_hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut text = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        // Writing into a `String` cannot fail.
-        let _infallible = write!(text, "{byte:02x}");
+    for &byte in bytes {
+        text.push(HEX[(byte >> 4) as usize] as char);
+        text.push(HEX[(byte & 0x0f) as usize] as char);
     }
     text
 }

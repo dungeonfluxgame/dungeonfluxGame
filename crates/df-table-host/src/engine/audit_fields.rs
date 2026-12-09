@@ -76,7 +76,7 @@ impl EngineAudit {
             } => {
                 let parts = Parts::new("engine.input", "input")
                     .operation(operation.to_string())
-                    .field("sender", text(&sender_label(*sender)))
+                    .field("sender", AttributeValue::Text(sender_label(*sender)))
                     .field("input_kind", text(kind))
                     .field("result", text(result.key()));
                 match lane_depth {
@@ -124,12 +124,15 @@ impl EngineAudit {
                 revision,
                 bytes,
             } => Parts::new("engine.wire_view", "wire_view")
-                .field("audience", text(&audience_label(*audience)))
+                .field("audience", AttributeValue::Text(audience_label(*audience)))
                 .field("revision", whole(*revision))
                 .field("bytes", whole(*bytes)),
             Self::Inspect { report, audience } => Parts::new("engine.inspect", "inspect")
                 .field("report", text(report.key()))
-                .field("audience", text(&inspect_audience_word(*audience))),
+                .field(
+                    "audience",
+                    AttributeValue::Text(inspect_audience_word(*audience)),
+                ),
             Self::ChaosShow { in_force } => Parts::new("engine.chaos", "chaos")
                 .field("verb", text("show"))
                 .field("in_force", whole(*in_force)),
@@ -143,14 +146,14 @@ impl EngineAudit {
             } => Parts::new("engine.dump", "dump")
                 .field("revision", whole(*revision))
                 .field("commit", whole(*commit))
-                .field("of", text(&of.label())),
+                .field("of", AttributeValue::Text(of.label())),
             Self::Force {
                 machine,
                 state,
                 revision,
             } => Parts::new("engine.force", "force")
-                .field("machine", text(&machine.to_string()))
-                .field("state", text(&state.to_string()))
+                .field("machine", AttributeValue::Text(machine.to_string()))
+                .field("state", AttributeValue::Text(state.to_string()))
                 .field("revision", whole(*revision))
                 .driven(),
             Self::ForceRefused { machine, cause } => {
@@ -158,8 +161,8 @@ impl EngineAudit {
                     .severity(RecordSeverity::Warn)
                     .field(
                         "machine",
-                        text(
-                            &machine
+                        AttributeValue::Text(
+                            machine
                                 .as_ref()
                                 .map_or_else(|| "invalid_name".to_owned(), ToString::to_string),
                         ),
@@ -168,7 +171,7 @@ impl EngineAudit {
             }
             Self::Projection { audience, revision } => {
                 Parts::new("engine.projection", "projection")
-                    .field("audience", text(&audience_label(*audience)))
+                    .field("audience", AttributeValue::Text(audience_label(*audience)))
                     .field("revision", whole(*revision))
             }
             Self::Queue { verb, served } => Parts::new("engine.queue", "queue")
@@ -205,7 +208,9 @@ impl EngineAudit {
             Self::Broker { verb, purpose } => {
                 let parts = Parts::new("engine.broker", "broker").field("verb", text(verb));
                 match purpose {
-                    Some(purpose) => parts.field("purpose", text(&purpose.to_string())),
+                    Some(purpose) => {
+                        parts.field("purpose", AttributeValue::Text(purpose.to_string()))
+                    }
                     None => parts,
                 }
             }

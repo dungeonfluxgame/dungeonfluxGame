@@ -14,8 +14,8 @@ use df_battlefield::wire::{
 };
 
 use crate::feed::{
-    ATTACK_EVENT, CAST_ENDS, HIDDEN_EVENTS, actor_of, area_of, cue_of, describe, path_of, shots_of,
-    target_of,
+    ATTACK_EVENT, CAST_ENDS, HIDDEN_EVENTS, actor_of, actor_str, area_of, cue_of, describe,
+    path_of, shots_of, target_of, target_str,
 };
 use crate::floor::FloorGrid;
 use crate::limits::{EYE_SHARE, FEED_LINES};
@@ -43,7 +43,7 @@ pub struct ViewContext<'a> {
 /// The view of `snapshot`.
 pub fn battle_view(snapshot: &BattleSnapshot, context: ViewContext<'_>) -> BattleView {
     let mut unreadable = context.scene_problems;
-    let mut combatants = Vec::new();
+    let mut combatants = Vec::with_capacity(snapshot.combatants.len());
     for combatant in &snapshot.combatants {
         match combatant_view(combatant) {
             Ok(view) => combatants.push(view),
@@ -51,25 +51,28 @@ pub fn battle_view(snapshot: &BattleSnapshot, context: ViewContext<'_>) -> Battl
         }
     }
     number_shared_names(&mut combatants);
-    let names: BTreeMap<String, String> = combatants
-        .iter()
-        .map(|combatant| (combatant.id.clone(), combatant.name.clone()))
-        .collect();
-    let name_of = |id: &str| names.get(id).cloned().unwrap_or_else(|| id.to_owned());
     // A spell attack's own attack roll draws its line; the cast draws only the targets no roll of
     // its caster follows up before its next cast or turn. Every line has the rules' cover (an
     // event recorded before the rules gave one counts as clear).
     let shots = |name: &str, payload: &Value, later: &[&FeedEvent]| -> Vec<ShotView> {
-        let actor = actor_of(payload);
-        let rolled: Vec<String> = later
-            .iter()
-            .take_while(|event| !CAST_ENDS.contains(&event.name.as_str()))
-            .filter(|event| event.name == ATTACK_EVENT && actor_of(&event.payload) == actor)
-            .filter_map(|event| target_of(&event.payload))
-            .collect();
-        shots_of(name, payload)
+        let raw_shots = shots_of(name, payload);
+        if raw_shots.is_empty() {
+            return Vec::new();
+        }
+        let rolled: Vec<&str> = if name == ATTACK_EVENT {
+            Vec::new()
+        } else {
+            let actor = actor_str(payload);
+            later
+                .iter()
+                .take_while(|event| !CAST_ENDS.contains(&event.name.as_str()))
+                .filter(|event| event.name == ATTACK_EVENT && actor_str(&event.payload) == actor)
+                .filter_map(|event| target_str(&event.payload))
+                .collect()
+        };
+        raw_shots
             .into_iter()
-            .filter(|shot| name == ATTACK_EVENT || !rolled.contains(&shot.target))
+            .filter(|shot| name == ATTACK_EVENT || !rolled.contains(&shot.target.as_str()))
             .map(|shot| ShotView {
                 target: shot.target,
                 cover: shot.cover.unwrap_or(CoverView::None),
@@ -92,21 +95,32 @@ pub fn battle_view(snapshot: &BattleSnapshot, context: ViewContext<'_>) -> Battl
         .filter(|event| !HIDDEN_EVENTS.contains(&event.name.as_str()))
         .collect();
     let first = shown.len().saturating_sub(FEED_LINES);
-    let feed: Vec<FeedLine> = shown[first..]
-        .iter()
-        .enumerate()
-        .map(|(index, event)| FeedLine {
-            seq: event.seq,
-            kind: event.name.clone(),
-            text: describe(&event.name, &event.payload, &name_of),
-            actor: actor_of(&event.payload),
-            target: target_of(&event.payload),
-            path: path_of(&event.payload),
-            shots: shots(&event.name, &event.payload, &shown[first + index + 1..]),
-            area: area_of(&event.payload),
-            cue: cue_of(&event.name, &event.payload, &shown[first + index + 1..]),
-        })
-        .collect();
+    let feed: Vec<FeedLine> = {
+        let names: BTreeMap<&str, &str> = combatants
+            .iter()
+            .map(|combatant| (combatant.id.as_str(), combatant.name.as_str()))
+            .collect();
+        let name_of = |id: &str| {
+            names
+                .get(id)
+                .map_or_else(|| id.to_owned(), |name| (*name).to_owned())
+        };
+        shown[first..]
+            .iter()
+            .enumerate()
+            .map(|(index, event)| FeedLine {
+                seq: event.seq,
+                kind: event.name.clone(),
+                text: describe(&event.name, &event.payload, &name_of),
+                actor: actor_of(&event.payload),
+                target: target_of(&event.payload),
+                path: path_of(&event.payload),
+                shots: shots(&event.name, &event.payload, &shown[first + index + 1..]),
+                area: area_of(&event.payload),
+                cue: cue_of(&event.name, &event.payload, &shown[first + index + 1..]),
+            })
+            .collect()
+    };
     BattleView {
         level: context.level.to_owned(),
         grid: context.grid,
@@ -261,13 +275,13 @@ pub(crate) fn combatant_view(combatant: &CombatantSnapshot) -> Result<CombatantV
     let info = component("Combatant")?;
     let position = component("Position")?;
     let health = component("Health")?;
-    let text = |value: &Value, key: &str| {
+    fn str_field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
         value
             .get(key)
             .and_then(Value::as_str)
-            .map(str::to_owned)
             .ok_or_else(|| format!("no {key}"))
-    };
+    }
+    let text = |value: &Value, key: &str| str_field(value, key).map(str::to_owned);
     let number = |value: &Value, key: &str| {
         value
             .get(key)
@@ -277,11 +291,11 @@ pub(crate) fn combatant_view(combatant: &CombatantSnapshot) -> Result<CombatantV
     let square = |key: &str| {
         number(position, key).and_then(|n| u16::try_from(n).map_err(|_| format!("bad {key}")))
     };
-    let side_key = text(info, "side")?;
-    let side = Side::from_key(&side_key).ok_or_else(|| format!("unknown side {side_key}"))?;
-    let size_key = text(info, "size")?;
+    let side_key = str_field(info, "side")?;
+    let side = Side::from_key(side_key).ok_or_else(|| format!("unknown side {side_key}"))?;
+    let size_key = str_field(info, "size")?;
     let size =
-        CreatureSize::from_key(&size_key).ok_or_else(|| format!("unknown size {size_key}"))?;
+        CreatureSize::from_key(size_key).ok_or_else(|| format!("unknown size {size_key}"))?;
     let mut conditions: Vec<String> = combatant
         .components
         .get("Conditions")
@@ -334,14 +348,20 @@ pub(crate) fn derived<'a>(combatant: &'a CombatantSnapshot, key: &str) -> Option
 
 /// Numbers names that several combatants share (`Goblin 1`, `Goblin 2`) in snapshot order.
 pub(crate) fn number_shared_names(combatants: &mut [CombatantView]) {
-    let mut totals: BTreeMap<String, usize> = BTreeMap::new();
+    let mut totals: BTreeMap<&str, usize> = BTreeMap::new();
     for combatant in combatants.iter() {
-        *totals.entry(combatant.name.clone()).or_default() += 1;
+        *totals.entry(combatant.name.as_str()).or_default() += 1;
     }
-    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    let mut seen: BTreeMap<String, usize> = totals
+        .into_iter()
+        .filter(|(_, total)| *total > 1)
+        .map(|(name, _)| (name.to_owned(), 0))
+        .collect();
+    if seen.is_empty() {
+        return;
+    }
     for combatant in combatants.iter_mut() {
-        if totals[&combatant.name] > 1 {
-            let count = seen.entry(combatant.name.clone()).or_default();
+        if let Some(count) = seen.get_mut(&combatant.name) {
             *count += 1;
             combatant.name = format!("{} {count}", combatant.name);
         }

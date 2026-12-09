@@ -40,30 +40,31 @@ impl TextObserver for TextTelemetry {
     fn observe(&self, event: &TextEvent) {
         let now = SystemTime::now();
         let elapsed_ns = i64::try_from(event.elapsed.as_nanos()).unwrap_or(i64::MAX);
-        let mut attributes = vec![
-            ("schema".into(), text(SCHEMA)),
+        let mut attributes = Vec::with_capacity(14);
+        attributes.extend([
+            ("schema".into(), text_static(SCHEMA)),
             ("event_version".into(), AnyValue::Int(EVENT_VERSION)),
-            ("operation_class".into(), text("text")),
-            ("purpose".into(), text(event.purpose.key())),
+            ("operation_class".into(), text_static("text")),
+            ("purpose".into(), text_static(event.purpose.key())),
             ("profile".into(), text(event.profile.as_str())),
             ("output".into(), text(&event.output_name)),
-            ("outcome".into(), text(event.kind.key())),
+            ("outcome".into(), text_static(event.kind.key())),
             ("duration_ns".into(), AnyValue::Int(elapsed_ns)),
-            ("clock_domain".into(), text("process_monotonic")),
-            ("measurement_state".into(), text("measured")),
-        ];
+            ("clock_domain".into(), text_static("process_monotonic")),
+            ("measurement_state".into(), text_static("measured")),
+        ]);
         match (&event.scope, &event.operation) {
             (Some(scope), Some(operation)) => {
                 attributes.push(("scope_ref".into(), text(scope)));
                 attributes.push(("operation_id".into(), text(operation)));
             }
-            _ => attributes.push(("operation_id".into(), text("not_applicable"))),
+            _ => attributes.push(("operation_id".into(), text_static("not_applicable"))),
         }
         if let Some(reason) = event.kind.reason() {
-            attributes.push(("reason".into(), text(reason)));
+            attributes.push(("reason".into(), text_static(reason)));
         }
         if let Some(state) = send_state(event.kind) {
-            attributes.push(("send_state".into(), text(state)));
+            attributes.push(("send_state".into(), text_static(state)));
         }
         let record = DiagnosticRecord {
             event_name: event_name(event.kind),
@@ -71,7 +72,7 @@ impl TextObserver for TextTelemetry {
                 timestamp: now,
                 observed_timestamp: now,
                 severity: severity(event.kind),
-                body: text(event.kind.key()),
+                body: text_static(event.kind.key()),
                 attributes,
                 trace: None,
             },
@@ -162,6 +163,10 @@ fn send_state(kind: TextEventKind) -> Option<&'static str> {
 
 fn text(value: &str) -> AnyValue {
     AnyValue::String(value.to_owned().into())
+}
+
+fn text_static(value: &'static str) -> AnyValue {
+    AnyValue::String(value.into())
 }
 
 #[cfg(test)]

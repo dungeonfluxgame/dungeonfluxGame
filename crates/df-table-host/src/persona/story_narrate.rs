@@ -837,18 +837,18 @@ pub(super) fn known_and_hidden(story: &Story, request: &NarrateRequest) -> (Valu
     );
     let danger_at = on_the_way.map_or(request.place.as_str(), |(way, _, _)| way.to.as_str());
     let findings = &story.findings;
-    let name_of = |id: &str| {
+    let name_of = |id: &str| -> Option<&str> {
         story
             .items
             .iter()
             .find(|item| item.evidence.as_deref() == Some(id))
-            .map(|item| item.name.clone())
+            .map(|item| item.name.as_str())
             .or_else(|| {
                 story
                     .evidence
                     .iter()
                     .find(|piece| piece.id == id)
-                    .map(|piece| piece.what.clone())
+                    .map(|piece| piece.what.as_str())
             })
     };
     let found_piece = |piece: &super::story::StoryEvidence| {
@@ -874,17 +874,21 @@ pub(super) fn known_and_hidden(story: &Story, request: &NarrateRequest) -> (Valu
             .map(found_piece)
             .collect()
     });
-    let on_show: Vec<&str> = story
-        .beats
-        .iter()
-        .filter(|beat| beat.scene == request.place && on_the_way.is_none())
-        .flat_map(|beat| beat.exhibits.iter().map(String::as_str))
-        .collect();
-    let unseen: Vec<&super::story::StoryEvidence> = story
-        .evidence
-        .iter()
-        .filter(|piece| on_show.contains(&piece.id.as_str()) && !findings.is_seen(&piece.id))
-        .collect();
+    let unseen: Vec<&super::story::StoryEvidence> = if on_the_way.is_none() {
+        let on_show: Vec<&str> = story
+            .beats
+            .iter()
+            .filter(|beat| beat.scene == request.place)
+            .flat_map(|beat| beat.exhibits.iter().map(String::as_str))
+            .collect();
+        story
+            .evidence
+            .iter()
+            .filter(|piece| on_show.contains(&piece.id.as_str()) && !findings.is_seen(&piece.id))
+            .collect()
+    } else {
+        Vec::new()
+    };
     // The hook is told once: a story started from the seats opens with it read aloud (the Start
     // narration), and any other tells it at its first place. An arrival anywhere else, and at a
     // seated story's first place, sets the scene of that place only (live run 4: every arrival
@@ -983,12 +987,12 @@ pub(super) fn known_and_hidden(story: &Story, request: &NarrateRequest) -> (Valu
             .iter()
             .filter(|piece| !piece.needs.is_empty() && !findings.is_worked_out(&piece.id))
             .map(|piece| {
-                let with: Vec<Option<String>> = piece.needs.iter().map(|id| name_of(id)).collect();
+                let with: Vec<Option<&str>> = piece.needs.iter().map(|id| name_of(id)).collect();
                 json!({"piece": name_of(&piece.id), "worked_out_with": with})
             })
             .collect::<Vec<_>>(),
     });
-    let unseen_here: Vec<Option<String>> = unseen.iter().map(|piece| name_of(&piece.id)).collect();
+    let unseen_here: Vec<Option<&str>> = unseen.iter().map(|piece| name_of(&piece.id)).collect();
     let shown = json!({"known": known, "unseen_here": unseen_here});
     (shown, hidden)
 }
@@ -1149,7 +1153,7 @@ async fn narrate(
     }
     let started = Instant::now();
     let route = judge_route(&routes.text, request.model.as_deref())?;
-    let (shown, hidden) = known_and_hidden(&story, request);
+    let (mut shown, hidden) = known_and_hidden(&story, request);
     let question = Question {
         operation: "story_narrate",
         instruction: match request.moment {
@@ -1171,14 +1175,22 @@ async fn narrate(
             })
         },
     };
+    let mut known = shown
+        .as_object_mut()
+        .and_then(|map| map.remove("known"))
+        .unwrap_or(Value::Null);
+    let unseen_here = shown
+        .as_object_mut()
+        .and_then(|map| map.remove("unseen_here"))
+        .unwrap_or(Value::Null);
     let mut facts = json!({
         "moment": request.moment.key(),
         "place": {"place": scene.place, "in_sight": scene.dressing},
-        "known": shown["known"], "unseen_here": shown["unseen_here"],
+        "known": known.clone(),
+        "unseen_here": unseen_here,
     });
     // What the hidden judge weighs the line against: at a stand the danger is in the open and
     // the deed just done against it is known, whatever the pace judge has kept of the strike.
-    let mut known = shown["known"].clone();
     if always_told {
         // Who is at the place the story ends at: the shown picture's people and whoever is with
         // the party beyond it, so a judge who is there rules in the closing.

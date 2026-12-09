@@ -37,34 +37,31 @@ pub struct MediaRequestKey([u8; 32]);
 
 impl MediaRequestKey {
     pub fn derive(request: &MediaRequest<'_>) -> Self {
-        let mut encoded = Vec::with_capacity(256 + request.prompt.len());
-        field(&mut encoded, MEDIA_REQUEST_SCHEMA.as_bytes());
-        field(&mut encoded, request.kind.as_bytes());
-        field(&mut encoded, request.model.as_bytes());
-        field(&mut encoded, request.quality.as_bytes());
-        field(&mut encoded, request.rating.as_bytes());
-        field(&mut encoded, &request.width_px.to_be_bytes());
-        field(&mut encoded, &request.height_px.to_be_bytes());
-        field(&mut encoded, &[u8::from(request.is_transparent)]);
-        field(
-            &mut encoded,
-            &length(request.references.len()).to_be_bytes(),
-        );
+        let mut hasher = Sha256::new();
+        hash_field(&mut hasher, MEDIA_REQUEST_SCHEMA.as_bytes());
+        hash_field(&mut hasher, request.kind.as_bytes());
+        hash_field(&mut hasher, request.model.as_bytes());
+        hash_field(&mut hasher, request.quality.as_bytes());
+        hash_field(&mut hasher, request.rating.as_bytes());
+        hash_field(&mut hasher, &request.width_px.to_be_bytes());
+        hash_field(&mut hasher, &request.height_px.to_be_bytes());
+        hash_field(&mut hasher, &[u8::from(request.is_transparent)]);
+        hash_field(&mut hasher, &length(request.references.len()).to_be_bytes());
         for reference in request.references {
-            field(&mut encoded, reference.as_bytes());
+            hash_field(&mut hasher, reference.as_bytes());
         }
-        field(&mut encoded, request.prompt.as_bytes());
+        hash_field(&mut hasher, request.prompt.as_bytes());
         match request.scene_evidence {
             Some(evidence) => {
-                field(&mut encoded, &[1]);
-                field(&mut encoded, evidence.as_bytes());
+                hash_field(&mut hasher, &[1]);
+                hash_field(&mut hasher, evidence.as_bytes());
             }
-            None => field(&mut encoded, &[0]),
+            None => hash_field(&mut hasher, &[0]),
         }
         let mut audience = Vec::with_capacity(64);
         request.audience.encode_into(&mut audience);
-        field(&mut encoded, &audience);
-        Self(Sha256::digest(&encoded).into())
+        hash_field(&mut hasher, &audience);
+        Self(hasher.finalize().into())
     }
 
     /// SHA-256 over `df-imagery/3` and the recipe fields in declaration order, each a
@@ -251,9 +248,9 @@ fn length(len: usize) -> u32 {
     u32::try_from(len).unwrap_or(u32::MAX)
 }
 
-fn field(out: &mut Vec<u8>, bytes: &[u8]) {
-    out.extend_from_slice(&length(bytes.len()).to_be_bytes());
-    out.extend_from_slice(bytes);
+fn hash_field(hasher: &mut Sha256, bytes: &[u8]) {
+    hasher.update(length(bytes.len()).to_be_bytes());
+    hasher.update(bytes);
 }
 
 /// A length that does not fit the `u32` prefix fails with the offending field named.

@@ -152,7 +152,7 @@ pub fn throw_dice(
     if dice.is_empty() || dice.len() > MAXIMUM_DICE {
         return Err(ThrowError::InvalidCount(dice.len()));
     }
-    let solids: Vec<Solid> = dice.iter().map(|die| Solid::of(die.kind)).collect();
+    let solids: Vec<&'static Solid> = dice.iter().map(|die| Solid::cached(die.kind)).collect();
     for (die, solid) in dice.iter().zip(&solids) {
         let lowest = solid.lowest_label();
         let highest = lowest + u8::try_from(die.kind.sides()).unwrap_or(u8::MAX) - 1;
@@ -181,7 +181,7 @@ fn throw_once(
     tumbler: &dyn DiceTumble,
     seed: u64,
     dice: &[DieRoll],
-    solids: &[Solid],
+    solids: &[&Solid],
 ) -> Result<DiceThrowView, ThrowError> {
     let launches = launches(seed, dice);
     let tumble = tumbler.tumble(&launches).map_err(ThrowError::Tumble)?;

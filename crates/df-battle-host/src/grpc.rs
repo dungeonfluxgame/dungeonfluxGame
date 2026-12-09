@@ -21,7 +21,7 @@ use df_rpc_bridge::{
 };
 
 use crate::mcp::LogSink;
-use crate::routes::{BattleHost, BattleHostError};
+use crate::routes::{BattleHost, BattleHostError, WatchJsonError};
 
 /// WebSocket upgrade route carrying native HTTP/2 gRPC frames for `BattleService`.
 pub const GRPC_PATH: &str = "/battle/grpc";
@@ -82,7 +82,7 @@ impl Drop for StreamDisconnectGuard {
         if let Some(hero) = &self.hero {
             fields.insert("hero".to_owned(), serde_json::json!(hero));
         }
-        self.log_sink.record(
+        self.log_sink.record_event(
             "grpc",
             "info",
             self.event,
@@ -162,7 +162,7 @@ impl BattleService for BattleGrpcService {
                         "bytes".to_owned(),
                         serde_json::json!(event.battle_view_json.len()),
                     );
-                    guard.log_sink.record(
+                    guard.log_sink.record_event(
                         "grpc",
                         "debug",
                         "watch_battle_push",
@@ -176,32 +176,32 @@ impl BattleService for BattleGrpcService {
                 }
                 let version = *rx.borrow_and_update();
                 let host = weak_host.upgrade()?;
-                let item = match host.build_battle_view(&level).await {
-                    Ok(view) => serde_json::to_vec(&view)
-                        .map(|battle_view_json| {
-                            let mut fields = serde_json::Map::new();
-                            fields.insert("level".to_owned(), serde_json::json!(level));
-                            fields.insert("version".to_owned(), serde_json::json!(version));
-                            fields.insert(
-                                "bytes".to_owned(),
-                                serde_json::json!(battle_view_json.len()),
-                            );
-                            guard.log_sink.record(
-                                "grpc",
-                                "debug",
-                                "watch_battle_push",
-                                format!("WatchBattle push v{version} on {level}"),
-                                fields,
-                            );
-                            BattleSnapshotEvent {
-                                version,
-                                battle_view_json,
-                            }
+                let item = match host.watch_battle_json(&level, version).await {
+                    Ok(shared_json) => {
+                        let battle_view_json = shared_json.as_ref().clone();
+                        let mut fields = serde_json::Map::new();
+                        fields.insert("level".to_owned(), serde_json::json!(level));
+                        fields.insert("version".to_owned(), serde_json::json!(version));
+                        fields.insert(
+                            "bytes".to_owned(),
+                            serde_json::json!(battle_view_json.len()),
+                        );
+                        guard.log_sink.record_event(
+                            "grpc",
+                            "debug",
+                            "watch_battle_push",
+                            format!("WatchBattle push v{version} on {level}"),
+                            fields,
+                        );
+                        Ok(BattleSnapshotEvent {
+                            version,
+                            battle_view_json,
                         })
-                        .map_err(|error| {
-                            Status::internal(format!("serialize battle view: {error}"))
-                        }),
-                    Err(error) => Err(host_error_status(error)),
+                    }
+                    Err(WatchJsonError::Host(error)) => Err(host_error_status(error)),
+                    Err(WatchJsonError::Serialize(error)) => {
+                        Err(Status::internal(format!("serialize battle view: {error}")))
+                    }
                 };
                 Some((item, (None, rx, weak_host, level, guard)))
             },
@@ -274,16 +274,18 @@ impl BattleService for BattleGrpcService {
             hero: hero.clone(),
         };
         let weak_host = Arc::downgrade(&host);
+        let initial_capacity = initial_bytes.max(1024);
         let stream = futures::stream::unfold(
             (
                 Some(initial_event),
+                initial_capacity,
                 rx,
                 weak_host,
                 level,
                 hero,
                 disconnect_guard,
             ),
-            |(initial, mut rx, weak_host, level, hero, guard)| async move {
+            |(initial, mut last_bytes, mut rx, weak_host, level, hero, guard)| async move {
                 if let Some(event) = initial {
                     let mut fields = serde_json::Map::new();
                     fields.insert("level".to_owned(), serde_json::json!(level));
@@ -293,14 +295,17 @@ impl BattleService for BattleGrpcService {
                         "bytes".to_owned(),
                         serde_json::json!(event.hand_view_json.len()),
                     );
-                    guard.log_sink.record(
+                    guard.log_sink.record_event(
                         "grpc",
                         "debug",
                         "watch_hand_push",
                         format!("WatchHand push v{} on {level}", event.version),
                         fields,
                     );
-                    return Some((Ok(event), (None, rx, weak_host, level, hero, guard)));
+                    return Some((
+                        Ok(event),
+                        (None, last_bytes, rx, weak_host, level, hero, guard),
+                    ));
                 }
                 if rx.changed().await.is_err() {
                     return None;
@@ -308,32 +313,39 @@ impl BattleService for BattleGrpcService {
                 let version = *rx.borrow_and_update();
                 let host = weak_host.upgrade()?;
                 let item = match host.build_hand_view(&level, hero.clone()).await {
-                    Ok(view) => serde_json::to_vec(&view)
-                        .map(|hand_view_json| {
-                            let mut fields = serde_json::Map::new();
-                            fields.insert("level".to_owned(), serde_json::json!(level));
-                            fields.insert("hero".to_owned(), serde_json::json!(hero));
-                            fields.insert("version".to_owned(), serde_json::json!(version));
-                            fields.insert(
-                                "bytes".to_owned(),
-                                serde_json::json!(hand_view_json.len()),
-                            );
-                            guard.log_sink.record(
-                                "grpc",
-                                "debug",
-                                "watch_hand_push",
-                                format!("WatchHand push v{version} on {level}"),
-                                fields,
-                            );
-                            HandSnapshotEvent {
-                                version,
-                                hand_view_json,
+                    Ok(view) => {
+                        let mut hand_view_json = Vec::with_capacity(last_bytes);
+                        match serde_json::to_writer(&mut hand_view_json, &view) {
+                            Ok(()) => {
+                                last_bytes = hand_view_json.len().max(1024);
+                                let mut fields = serde_json::Map::new();
+                                fields.insert("level".to_owned(), serde_json::json!(level));
+                                fields.insert("hero".to_owned(), serde_json::json!(hero));
+                                fields.insert("version".to_owned(), serde_json::json!(version));
+                                fields.insert(
+                                    "bytes".to_owned(),
+                                    serde_json::json!(hand_view_json.len()),
+                                );
+                                guard.log_sink.record_event(
+                                    "grpc",
+                                    "debug",
+                                    "watch_hand_push",
+                                    format!("WatchHand push v{version} on {level}"),
+                                    fields,
+                                );
+                                Ok(HandSnapshotEvent {
+                                    version,
+                                    hand_view_json,
+                                })
                             }
-                        })
-                        .map_err(|error| Status::internal(format!("serialize hand view: {error}"))),
+                            Err(error) => {
+                                Err(Status::internal(format!("serialize hand view: {error}")))
+                            }
+                        }
+                    }
                     Err(error) => Err(host_error_status(error)),
                 };
-                Some((item, (None, rx, weak_host, level, hero, guard)))
+                Some((item, (None, last_bytes, rx, weak_host, level, hero, guard)))
             },
         );
         Ok(RpcResponse::new(Box::pin(stream)))

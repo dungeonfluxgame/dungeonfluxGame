@@ -38,12 +38,23 @@ fn guest_name(seat: SeatId) -> String {
 
 /// A name in words, with a capital: `join` is "Join".
 fn words(name: &str) -> String {
-    let spaced = name.replace(['_', '-'], " ");
-    let mut letters = spaced.chars();
-    match letters.next() {
-        Some(first) => format!("{}{}", first.to_uppercase(), letters.as_str()),
-        None => spaced,
+    let mut letters = name.chars();
+    let Some(first) = letters.next() else {
+        return String::new();
+    };
+    let mut out = String::with_capacity(name.len());
+    let first = if first == '_' || first == '-' {
+        ' '
+    } else {
+        first
+    };
+    for ch in first.to_uppercase() {
+        out.push(ch);
     }
+    for ch in letters {
+        out.push(if ch == '_' || ch == '-' { ' ' } else { ch });
+    }
+    out
 }
 
 /// What a machine says to an unseated seat in front of what it says to everyone, or `None` when

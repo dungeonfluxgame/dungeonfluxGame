@@ -657,7 +657,7 @@ async fn pages(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respon
             }
         };
         let shown = backdrop(&state);
-        let places = places_of(
+        let mut places = places_of(
             &kept,
             in_region.as_deref(),
             shown
@@ -666,6 +666,21 @@ async fn pages(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respon
                 .map(|image| image.media.as_str()),
             ask.as_ref(),
         );
+        if places.is_empty()
+            && let Some(current) = place.as_ref()
+            && let Some(backdrop) = shown
+                .as_ref()
+                .filter(|image| image.plate != PlateKind::CloseUp)
+        {
+            places.push(MapPlace {
+                id: "current".to_owned(),
+                name: current.clone(),
+                plate: Some(backdrop.media.clone()),
+                here: true,
+                refused: None,
+                card: None,
+            });
+        }
         let things = offered
             .into_iter()
             .map(|item| Thing {

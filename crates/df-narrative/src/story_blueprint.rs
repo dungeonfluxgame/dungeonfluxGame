@@ -56,7 +56,17 @@ impl StoryGenre {
 
     /// Parses a genre from its closed schema key.
     pub fn from_key(key: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|genre| genre.key() == key)
+        match key {
+            "mystery" => Some(Self::Mystery),
+            "romance" => Some(Self::Romance),
+            "heist" => Some(Self::Heist),
+            "quest" => Some(Self::Quest),
+            "intrigue" => Some(Self::Intrigue),
+            "survival" => Some(Self::Survival),
+            "comedy" => Some(Self::Comedy),
+            "drama" => Some(Self::Drama),
+            _ => None,
+        }
     }
 
     /// Default closing questions used when a story does not specify custom `closing_questions`.
@@ -195,7 +205,16 @@ impl EncounterKind {
 
     /// Parses an encounter kind from its closed schema key.
     pub fn from_key(key: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|kind| kind.key() == key)
+        match key {
+            "social" => Some(Self::Social),
+            "hazard" => Some(Self::Hazard),
+            "rival" => Some(Self::Rival),
+            "ambush" => Some(Self::Ambush),
+            "bargain" => Some(Self::Bargain),
+            "discovery" => Some(Self::Discovery),
+            "complication" => Some(Self::Complication),
+            _ => None,
+        }
     }
 }
 
@@ -272,7 +291,17 @@ impl SurpriseKind {
 
     /// Parses a surprise kind from its closed schema key.
     pub fn from_key(key: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|kind| kind.key() == key)
+        match key {
+            "twist" => Some(Self::Twist),
+            "betrayal" => Some(Self::Betrayal),
+            "hidden_ally" => Some(Self::HiddenAlly),
+            "secret_identity" => Some(Self::SecretIdentity),
+            "unexpected_arrival" => Some(Self::UnexpectedArrival),
+            "false_lead" => Some(Self::FalseLead),
+            "lucky_break" => Some(Self::LuckyBreak),
+            "reversal" => Some(Self::Reversal),
+            _ => None,
+        }
     }
 }
 
@@ -568,11 +597,16 @@ pub fn validate_story_coherence(view: &StoryBlueprintView<'_>) -> Result<(), Vec
         .enumerate()
         .map(|(index, id)| (*id, index))
         .collect();
-    let mut locations: BTreeSet<&str> = view.scene_ids.iter().copied().collect();
-    locations.extend(view.way_stage_ids.iter().copied());
+    let way_stages: BTreeSet<&str> = view.way_stage_ids.iter().copied().collect();
 
     validate_bonds(view.bonds, &characters, &mut issues);
-    validate_encounters(view.encounters, &characters, &locations, &mut issues);
+    validate_encounters(
+        view.encounters,
+        &characters,
+        &scene_index,
+        &way_stages,
+        &mut issues,
+    );
     validate_surprises(view.surprises, &characters, &scene_index, &mut issues);
     validate_evidence_graph(view.evidence, &scene_index, &mut issues);
 
@@ -589,7 +623,6 @@ fn validate_bonds(
     issues: &mut Vec<CoherenceIssue>,
 ) {
     for (index, bond) in bonds.iter().enumerate() {
-        let context = format!("bond #{index}");
         if bond.from == bond.to {
             issues.push(CoherenceIssue::SelfBond {
                 id: bond.from.clone(),
@@ -597,25 +630,25 @@ fn validate_bonds(
         }
         if !characters.contains(bond.from.as_str()) {
             issues.push(CoherenceIssue::UnknownCharacter {
-                context: context.clone(),
+                context: format!("bond #{index}"),
                 id: bond.from.clone(),
             });
         }
         if !characters.contains(bond.to.as_str()) {
             issues.push(CoherenceIssue::UnknownCharacter {
-                context: context.clone(),
+                context: format!("bond #{index}"),
                 id: bond.to.clone(),
             });
         }
         if bond.kind.trim().is_empty() {
             issues.push(CoherenceIssue::EmptyField {
-                context: context.clone(),
+                context: format!("bond #{index}"),
                 field: "kind",
             });
         }
         if bond.history.trim().is_empty() {
             issues.push(CoherenceIssue::EmptyField {
-                context,
+                context: format!("bond #{index}"),
                 field: "history",
             });
         }
@@ -625,12 +658,12 @@ fn validate_bonds(
 fn validate_encounters(
     encounters: &[StoryEncounter],
     characters: &BTreeSet<&str>,
-    locations: &BTreeSet<&str>,
+    scene_index: &BTreeMap<&str, usize>,
+    way_stages: &BTreeSet<&str>,
     issues: &mut Vec<CoherenceIssue>,
 ) {
     let mut seen_ids = BTreeSet::new();
     for encounter in encounters {
-        let context = format!("encounter '{}'", encounter.id);
         if encounter.id.trim().is_empty() {
             issues.push(CoherenceIssue::EmptyField {
                 context: "encounter".to_owned(),
@@ -642,9 +675,10 @@ fn validate_encounters(
                 id: encounter.id.clone(),
             });
         }
-        if !locations.contains(encounter.where_id.as_str()) {
+        let where_id = encounter.where_id.as_str();
+        if !scene_index.contains_key(where_id) && !way_stages.contains(where_id) {
             issues.push(CoherenceIssue::UnknownLocation {
-                context: context.clone(),
+                context: format!("encounter '{}'", encounter.id),
                 id: encounter.where_id.clone(),
             });
         }
@@ -656,7 +690,7 @@ fn validate_encounters(
         ] {
             if value.trim().is_empty() {
                 issues.push(CoherenceIssue::EmptyField {
-                    context: context.clone(),
+                    context: format!("encounter '{}'", encounter.id),
                     field,
                 });
             }
@@ -673,7 +707,7 @@ fn validate_encounters(
         for participant in &encounter.participants {
             if !characters.contains(participant.as_str()) {
                 issues.push(CoherenceIssue::UnknownCharacter {
-                    context: context.clone(),
+                    context: format!("encounter '{}'", encounter.id),
                     id: participant.clone(),
                 });
             }
@@ -689,7 +723,6 @@ fn validate_surprises(
 ) {
     let mut seen_ids = BTreeSet::new();
     for surprise in surprises {
-        let context = format!("surprise '{}'", surprise.id);
         if surprise.id.trim().is_empty() {
             issues.push(CoherenceIssue::EmptyField {
                 context: "surprise".to_owned(),
@@ -705,13 +738,13 @@ fn validate_surprises(
         let reveal_at = scene_index.get(surprise.reveal_scene.as_str()).copied();
         if setup_at.is_none() {
             issues.push(CoherenceIssue::UnknownLocation {
-                context: format!("{context} setup_scene"),
+                context: format!("surprise '{}' setup_scene", surprise.id),
                 id: surprise.setup_scene.clone(),
             });
         }
         if reveal_at.is_none() {
             issues.push(CoherenceIssue::UnknownLocation {
-                context: format!("{context} reveal_scene"),
+                context: format!("surprise '{}' reveal_scene", surprise.id),
                 id: surprise.reveal_scene.clone(),
             });
         }
@@ -731,7 +764,7 @@ fn validate_surprises(
         ] {
             if value.trim().is_empty() {
                 issues.push(CoherenceIssue::EmptyField {
-                    context: context.clone(),
+                    context: format!("surprise '{}'", surprise.id),
                     field,
                 });
             }
@@ -739,7 +772,7 @@ fn validate_surprises(
         for character in &surprise.affected_characters {
             if !characters.contains(character.as_str()) {
                 issues.push(CoherenceIssue::UnknownCharacter {
-                    context: context.clone(),
+                    context: format!("surprise '{}'", surprise.id),
                     id: character.clone(),
                 });
             }
@@ -752,14 +785,22 @@ fn validate_evidence_graph(
     scene_index: &BTreeMap<&str, usize>,
     issues: &mut Vec<CoherenceIssue>,
 ) {
-    let by_id: BTreeMap<&str, &EvidenceOrderEntry<'_>> =
-        evidence.iter().map(|entry| (entry.id, entry)).collect();
+    if evidence.is_empty() {
+        return;
+    }
+    let by_id: BTreeMap<&str, usize> = evidence
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| (entry.id, index))
+        .collect();
 
     // Detect cycles via 3-color DFS (0 = unvisited, 1 = visiting, 2 = done).
-    let mut state: BTreeMap<&str, u8> = BTreeMap::new();
+    let mut state = vec![0u8; evidence.len()];
     for entry in evidence {
-        if state.get(entry.id).copied().unwrap_or(0) == 0 {
-            dfs_evidence(entry.id, &by_id, &mut state, issues);
+        if let Some(&canonical) = by_id.get(entry.id)
+            && state[canonical] == 0
+        {
+            dfs_evidence(canonical, evidence, &by_id, &mut state, issues);
         }
     }
 
@@ -773,10 +814,10 @@ fn validate_evidence_graph(
             continue;
         };
         for needed_id in entry.needs {
-            let Some(needed) = by_id.get(needed_id.as_str()) else {
+            let Some(&needed_index) = by_id.get(needed_id.as_str()) else {
                 continue;
             };
-            let Some(needed_scene) = needed
+            let Some(needed_scene) = evidence[needed_index]
                 .first_scene
                 .and_then(|scene| scene_index.get(scene).copied())
             else {
@@ -792,29 +833,28 @@ fn validate_evidence_graph(
     }
 }
 
-fn dfs_evidence<'a>(
-    id: &'a str,
-    by_id: &BTreeMap<&'a str, &EvidenceOrderEntry<'a>>,
-    state: &mut BTreeMap<&'a str, u8>,
+fn dfs_evidence(
+    index: usize,
+    evidence: &[EvidenceOrderEntry<'_>],
+    by_id: &BTreeMap<&str, usize>,
+    state: &mut [u8],
     issues: &mut Vec<CoherenceIssue>,
 ) {
-    state.insert(id, 1);
-    if let Some(entry) = by_id.get(id) {
-        for needed in entry.needs {
-            match state.get(needed.as_str()).copied().unwrap_or(0) {
-                1 => issues.push(CoherenceIssue::CyclicEvidence {
-                    evidence_id: id.to_owned(),
-                }),
-                0 => {
-                    if let Some((key, _)) = by_id.get_key_value(needed.as_str()) {
-                        dfs_evidence(key, by_id, state, issues);
-                    }
-                }
-                _ => {}
-            }
+    state[index] = 1;
+    let entry = &evidence[index];
+    for needed in entry.needs {
+        let Some(&needed_index) = by_id.get(needed.as_str()) else {
+            continue;
+        };
+        match state[needed_index] {
+            1 => issues.push(CoherenceIssue::CyclicEvidence {
+                evidence_id: entry.id.to_owned(),
+            }),
+            0 => dfs_evidence(needed_index, evidence, by_id, state, issues),
+            _ => {}
         }
     }
-    state.insert(id, 2);
+    state[index] = 2;
 }
 
 #[cfg(test)]

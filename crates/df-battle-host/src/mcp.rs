@@ -1,6 +1,7 @@
 //! Structured battle log ring buffer ([`LogSink`]), live toggle registry ([`ToggleRegistry`]),
 //! and JSON-RPC 2.0 MCP server (`POST /mcp`) for `df-battle-host`.
 use std::collections::{BTreeMap, VecDeque};
+use std::fmt::Write as _;
 use std::sync::{Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -103,6 +104,43 @@ impl LogSink {
         entry
     }
 
+    /// Records a structured battle event without cloning the stored entry for the caller.
+    pub(crate) fn record_event(
+        &self,
+        subsystem: &str,
+        level: &str,
+        event: &str,
+        message: impl Into<String>,
+        fields: Map<String, Value>,
+    ) {
+        let message = message.into();
+        let timestamp_ms = now_unix_ms();
+        let audit_line = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let seq = state.next_seq;
+            state.next_seq = state.next_seq.saturating_add(1);
+            let entry = BattleLogEntry {
+                seq,
+                timestamp_ms,
+                subsystem: subsystem.to_owned(),
+                level: level.to_owned(),
+                event: event.to_owned(),
+                message,
+                fields,
+            };
+            let line = format_audit_line(&entry);
+            if state.entries.len() >= MAX_LOG_ENTRIES {
+                state.entries.pop_front();
+            }
+            state.entries.push_back(entry);
+            line
+        };
+        df_observe::record_audit_line("BATTLE", audit_line);
+    }
+
     /// Queries retained log entries filtered by optional `subsystem` and `level`, returning up to
     /// `limit` most recent entries in chronological order.
     pub fn query(
@@ -144,18 +182,24 @@ fn now_unix_ms() -> u64 {
 }
 
 fn format_audit_line(entry: &BattleLogEntry) -> String {
-    let mut line = format!(
+    let mut line = String::with_capacity(96 + entry.message.len());
+    let _ = write!(
+        line,
         "BATTLE subsystem={} level={} event={} seq={}",
         entry.subsystem, entry.level, entry.event, entry.seq
     );
     for (key, value) in &entry.fields {
         match value {
-            Value::String(text) => line.push_str(&format!(" {key}={text:?}")),
-            other => line.push_str(&format!(" {key}={other}")),
+            Value::String(text) => {
+                let _ = write!(line, " {key}={text:?}");
+            }
+            other => {
+                let _ = write!(line, " {key}={other}");
+            }
         }
     }
     if !entry.message.is_empty() {
-        line.push_str(&format!(" message={:?}", entry.message));
+        let _ = write!(line, " message={:?}", entry.message);
     }
     line
 }

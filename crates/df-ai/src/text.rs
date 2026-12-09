@@ -178,7 +178,7 @@ impl std::error::Error for LabelError {}
 /// A label is non-empty, at most [`MAXIMUM_LABEL_BYTES`] and free of control characters. The
 /// PostgreSQL attempt table bounds its label columns at 128 *characters*; a label within 128
 /// bytes always fits, so the byte bound here is the stricter one. Keep the two in step.
-pub(crate) fn checked_label(value: &str) -> Result<String, LabelError> {
+pub(crate) fn validate_label(value: &str) -> Result<(), LabelError> {
     if value.is_empty() {
         return Err(LabelError::Empty);
     }
@@ -188,7 +188,11 @@ pub(crate) fn checked_label(value: &str) -> Result<String, LabelError> {
     if value.chars().any(char::is_control) {
         return Err(LabelError::ControlCharacter);
     }
-    Ok(value.to_owned())
+    Ok(())
+}
+
+pub(crate) fn checked_label(value: &str) -> Result<String, LabelError> {
+    validate_label(value).map(|()| value.to_owned())
 }
 
 /// The operator-defined name of the backend, model and mode a request runs under. Reusing an
@@ -605,7 +609,7 @@ impl<B: TextBackend, O: TextObserver> TextService<B, O> {
             request.output_schema.get("type").and_then(Value::as_str) == Some("object");
         // The output name is stored with the attempt, so it follows the label rules here instead
         // of failing later as a store rejection after admission.
-        if checked_label(&request.output_name).is_err() || !object_schema {
+        if validate_label(&request.output_name).is_err() || !object_schema {
             return Err(TextRequestError::InvalidSchema);
         }
         if !images_are_valid(&request.images) {

@@ -8,12 +8,12 @@ use df_model::checkpoint::{
 };
 use df_types::{MemberId, RevisionLabel};
 
-type NarrativeBudgetPolicy = ContentBudgetPolicy<ContentReference>;
-type NarrativeBudgetRule = ContentBudgetRule<ContentReference>;
-
 use crate::{
     BeatSelectionError, BeatSelectionLimits, CheckpointBeatRequest, stage_checkpoint_beat_selection,
 };
+
+type NarrativeBudgetPolicy = ContentBudgetPolicy<ContentReference>;
+type NarrativeBudgetRule = ContentBudgetRule<ContentReference>;
 
 /// A canonical committed event receipt, not a proposed new fact or an arbitrary unit delta.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -588,6 +588,7 @@ pub fn stage_checkpoint_convergence(
     }
     let mut relevant = Vec::new();
     let mut causes = Vec::new();
+    let mut selected_alternative = None;
     for alternative in request.beat.alternatives {
         if relevant.contains(alternative.selection)
             || alternative.causes.len() > limits.beats.records
@@ -628,6 +629,7 @@ pub fn stage_checkpoint_convergence(
         .map_err(ConvergenceError::Beat)?;
         relevant.push(alternative.selection.clone());
         if alternative.selection == request.beat.selection {
+            selected_alternative = Some(alternative);
             bytes = bytes
                 .checked_add(alternative.selection.package.retained_heap_bytes())
                 .and_then(|count| {
@@ -654,12 +656,7 @@ pub fn stage_checkpoint_convergence(
         let id = request
             .strong_receipt
             .ok_or(ConvergenceError::MissingInterventionReceipt)?;
-        let selected = request
-            .beat
-            .alternatives
-            .iter()
-            .find(|alternative| alternative.selection == request.beat.selection)
-            .ok_or(ConvergenceError::MissingInterventionReceipt)?;
+        let selected = selected_alternative.ok_or(ConvergenceError::MissingInterventionReceipt)?;
         if !selected
             .causes
             .iter()
@@ -693,10 +690,9 @@ pub fn stage_checkpoint_convergence(
         None
     };
     // All relevant references passed the canonical validator before their bytes were cloned.
-    let chosen = relevant
-        .iter()
-        .find(|reference| request.beat.selection == *reference)
+    let chosen = selected_alternative
         .ok_or(ConvergenceError::Capacity)?
+        .selection
         .clone();
     let checkpoint = stage_checkpoint_beat_selection(
         budget_candidate.as_ref().unwrap_or(current),

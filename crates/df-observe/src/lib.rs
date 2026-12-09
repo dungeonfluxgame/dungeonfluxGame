@@ -77,35 +77,61 @@ pub fn undelivered_audit_lines() -> u64 {
 
 /// Add explicit missing-context markers rather than silently attaching stale identities.
 pub fn audit_line(mut line: String) -> String {
+    use std::fmt::Write;
+
+    enum AuditValue<'a> {
+        Str(&'a str),
+        Num(u64),
+    }
+
+    impl std::fmt::Display for AuditValue<'_> {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Str(value) => formatter.write_str(value),
+                Self::Num(value) => write!(formatter, "{value}"),
+            }
+        }
+    }
+
     AUDIT_CONTEXT.with_borrow(|context| {
         let numeric_alias = |key: &str| {
-            line.split_ascii_whitespace()
-                .find_map(|field| {
-                    field
-                        .strip_prefix(key)
-                        .and_then(|value| value.parse::<u64>().ok())
-                })
-                .map(|value| value.to_string())
+            line.split_ascii_whitespace().find_map(|field| {
+                field
+                    .strip_prefix(key)
+                    .and_then(|value| value.parse::<u64>().ok())
+            })
         };
         let operation = numeric_alias("operation_hash=")
-            .or_else(|| context.operation.map(|value| value.to_string()));
-        let seat =
-            numeric_alias("seat_hash=").or_else(|| context.seat.map(|value| value.to_string()));
+            .or(context.operation)
+            .map_or(AuditValue::Str("none"), AuditValue::Num);
+        let seat = numeric_alias("seat_hash=")
+            .or(context.seat)
+            .map_or(AuditValue::Str("none"), AuditValue::Num);
+        let room = context
+            .room
+            .map_or(AuditValue::Str("none"), AuditValue::Num);
+        let revision = context
+            .revision
+            .as_deref()
+            .map_or(AuditValue::Str("none"), AuditValue::Str);
         let elapsed = numeric_alias("elapsed_ms=")
             .or_else(|| numeric_alias("duration_ms="))
-            .or_else(|| numeric_alias("commit_ms="));
+            .or_else(|| numeric_alias("commit_ms="))
+            .map_or(AuditValue::Str("unmeasured"), AuditValue::Num);
         for (key, value) in [
             ("op", operation),
             ("seat", seat),
-            ("room", context.room.map(|value| value.to_string())),
-            ("rev", context.revision.clone()),
-            ("ms", elapsed.or_else(|| Some("unmeasured".to_owned()))),
+            ("room", room),
+            ("rev", revision),
+            ("ms", elapsed),
         ] {
-            if !line
-                .split_ascii_whitespace()
-                .any(|field| field.starts_with(&format!("{key}=")))
-            {
-                line.push_str(&format!(" {key}={}", value.as_deref().unwrap_or("none")));
+            if !line.split_ascii_whitespace().any(|field| {
+                field
+                    .strip_prefix(key)
+                    .is_some_and(|rest| rest.starts_with('='))
+            }) {
+                // Writing into a `String` cannot fail.
+                let _infallible = write!(line, " {key}={value}");
             }
         }
     });
@@ -269,19 +295,21 @@ impl OperationSpan {
         // "recorded", must remain visible even with no SDK or an unsampled trace.
         if emit_audit && !AUDIT_FORWARDING.with(std::cell::Cell::get) {
             #[cfg(not(target_arch = "wasm32"))]
-            let elapsed = self.started.elapsed().as_millis().to_string();
+            let elapsed = self.started.elapsed().as_millis();
             #[cfg(target_arch = "wasm32")]
             let elapsed = "unmeasured";
             let _scope = audit_scope(self.audit.clone());
-            record_audit_line(
-                self.method,
-                format!(
-                    "OUTCOME operation={} outcome={status} ms={} bytes={}",
+            let line = match bytes {
+                Some(bytes) => format!(
+                    "OUTCOME operation={} outcome={status} ms={elapsed} bytes={bytes}",
                     self.method,
-                    elapsed,
-                    bytes.map_or_else(|| "unmeasured".to_owned(), |bytes| bytes.to_string()),
                 ),
-            );
+                None => format!(
+                    "OUTCOME operation={} outcome={status} ms={elapsed} bytes=unmeasured",
+                    self.method,
+                ),
+            };
+            record_audit_line(self.method, line);
         }
     }
 }

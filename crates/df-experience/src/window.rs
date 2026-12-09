@@ -153,25 +153,28 @@ impl<ParticipantId: Copy + Eq, EventId: Copy + Eq> ActivityWindow<ParticipantId,
         if expired(event.at, cutoff) {
             return Err(WindowError::ExpiredActivity);
         }
-        let duplicate = match self
-            .events
-            .iter()
-            .find(|stored| !expired(stored.at, cutoff) && stored.event == event.event)
-        {
-            Some(stored) if *stored == event => true,
-            Some(_) => return Err(WindowError::EventIdConflict),
-            None => false,
-        };
-        let retained = self
-            .events
-            .iter()
-            .filter(|stored| !expired(stored.at, cutoff))
-            .count();
+        let mut duplicate = false;
+        let mut retained = 0usize;
+        for stored in &self.events {
+            if expired(stored.at, cutoff) {
+                continue;
+            }
+            retained += 1;
+            if !duplicate && stored.event == event.event {
+                if *stored == event {
+                    duplicate = true;
+                } else {
+                    return Err(WindowError::EventIdConflict);
+                }
+            }
+        }
         if !duplicate && retained >= self.limits.max_events {
             return Err(WindowError::Capacity);
         }
         let removed_expired = self.events.len() - retained;
-        self.events.retain(|stored| !expired(stored.at, cutoff));
+        if removed_expired > 0 {
+            self.events.retain(|stored| !expired(stored.at, cutoff));
+        }
         self.now = now;
         self.basis = Some(basis);
         if duplicate {

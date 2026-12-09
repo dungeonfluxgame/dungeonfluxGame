@@ -64,18 +64,21 @@ impl PresentationPolicy {
     }
 }
 
-/// Half-life advancement in constant space; the clock is supplied, and the borrowed state is
-/// unchanged on refusal. A single fatigue counter attenuates repeated musical impulses, while
-/// negative release impulses always retain their strength. It selects no assets or mechanics.
-/// `previous_target` applies to the elapsed interval; a new target starts at `now_millis`.
-pub fn advance_presentation(
+struct PresentationStep {
+    intensity: i64,
+    inertia: i64,
+    fatigue_permille: u64,
+    phase: TempoPhase,
+}
+
+fn compute_presentation_step(
     current: &TempoState,
     previous_phase: TempoPhase,
     previous_target: u16,
     now_millis: u64,
     input: PresentationInput,
     policy: PresentationPolicy,
-) -> Result<TempoFrame, PresentationError> {
+) -> Result<PresentationStep, PresentationError> {
     policy.validate()?;
     if input.target_permille > 1000
         || previous_target > 1000
@@ -93,30 +96,42 @@ pub fn advance_presentation(
     let elapsed_ms = now_millis
         .checked_sub(current.presentation_ticks)
         .ok_or(PresentationError::BackwardsTime)?;
-    let mut state = current.clone();
-    let retained_share =
-        |half_life_ms: u32| 2_f64.powf(-(elapsed_ms as f64) / f64::from(half_life_ms));
-    let inertia_retained_share = retained_share(policy.inertia_half_life_millis);
-    // Integrate the decaying impulse with the exponential approach to the base. This avoids
-    // changing the curve when extra same-phase views sample between committed events.
-    let decay_rate_per_ms = std::f64::consts::LN_2 / f64::from(policy.decay_half_life_millis);
-    let inertia_rate_per_ms = std::f64::consts::LN_2 / f64::from(policy.inertia_half_life_millis);
-    let decay_retained_share = retained_share(policy.decay_half_life_millis);
-    let impulse_curve = if policy.decay_half_life_millis == policy.inertia_half_life_millis {
-        decay_rate_per_ms * elapsed_ms as f64 * decay_retained_share
+    let (mut intensity, mut inertia, fatigue_permille) = if elapsed_ms == 0 {
+        (current.intensity, current.inertia, current.fatigue[0].1)
     } else {
-        decay_rate_per_ms * (inertia_retained_share - decay_retained_share)
-            / (decay_rate_per_ms - inertia_rate_per_ms)
+        let elapsed_f64 = elapsed_ms as f64;
+        let retained_share = |half_life_ms: u32| 2_f64.powf(-elapsed_f64 / f64::from(half_life_ms));
+        let inertia_retained_share = retained_share(policy.inertia_half_life_millis);
+        // Integrate the decaying impulse with the exponential approach to the base. This avoids
+        // changing the curve when extra same-phase views sample between committed events.
+        let decay_rate_per_ms = std::f64::consts::LN_2 / f64::from(policy.decay_half_life_millis);
+        let (decay_retained_share, impulse_curve) =
+            if policy.decay_half_life_millis == policy.inertia_half_life_millis {
+                (
+                    inertia_retained_share,
+                    decay_rate_per_ms * elapsed_f64 * inertia_retained_share,
+                )
+            } else {
+                let decay_retained_share = retained_share(policy.decay_half_life_millis);
+                let inertia_rate_per_ms =
+                    std::f64::consts::LN_2 / f64::from(policy.inertia_half_life_millis);
+                (
+                    decay_retained_share,
+                    decay_rate_per_ms * (inertia_retained_share - decay_retained_share)
+                        / (decay_rate_per_ms - inertia_rate_per_ms),
+                )
+            };
+        let intensity = (f64::from(previous_target)
+            + (current.intensity as f64 - f64::from(previous_target)) * decay_retained_share
+            + current.inertia as f64 * impulse_curve)
+            .round()
+            .clamp(0.0, 1000.0) as i64;
+        let inertia = (current.inertia as f64 * inertia_retained_share).round() as i64;
+        let fatigue_permille = (current.fatigue[0].1 as f64
+            * retained_share(policy.fatigue_half_life_millis))
+        .round() as u64;
+        (intensity, inertia, fatigue_permille)
     };
-    state.intensity = (f64::from(previous_target)
-        + (current.intensity as f64 - f64::from(previous_target)) * decay_retained_share
-        + current.inertia as f64 * impulse_curve)
-        .round()
-        .clamp(0.0, 1000.0) as i64;
-    state.inertia = (current.inertia as f64 * inertia_retained_share).round() as i64;
-    let fatigue_permille = (current.fatigue[0].1 as f64
-        * retained_share(policy.fatigue_half_life_millis))
-    .round() as u64;
     let impulse_attenuation_permille =
         1000 - fatigue_permille * u64::from(policy.fatigue_attenuation_permille) / 1000;
     let impulse_permille = if input.impulse_permille > 0 {
@@ -125,7 +140,7 @@ pub fn advance_presentation(
         i64::from(input.impulse_permille)
     };
     if input.release {
-        state.inertia = state.inertia.min(0);
+        inertia = inertia.min(0);
     }
     // Release cannot undershoot the newly selected calm/rest base and build back upward.
     let minimum_intensity_permille = if input.release {
@@ -133,23 +148,78 @@ pub fn advance_presentation(
     } else {
         0
     };
-    state.intensity = (state.intensity + impulse_permille).clamp(minimum_intensity_permille, 1000);
-    state.inertia = (state.inertia + impulse_permille).clamp(-1000, 1000);
-    state.fatigue[0].1 = if impulse_permille > 0 {
+    intensity = (intensity + impulse_permille).clamp(minimum_intensity_permille, 1000);
+    inertia = (inertia + impulse_permille).clamp(-1000, 1000);
+    let next_fatigue_permille = if impulse_permille > 0 {
         fatigue_permille
             .saturating_add(u64::from(policy.fatigue_charge_permille))
             .min(1000)
     } else {
         fatigue_permille
     };
-    state.presentation_ticks = now_millis;
-    let phase = classify_phase(
-        state.intensity as u16,
+    let phase = classify_phase(intensity as u16, previous_phase, input.release, policy);
+    Ok(PresentationStep {
+        intensity,
+        inertia,
+        fatigue_permille: next_fatigue_permille,
+        phase,
+    })
+}
+
+/// Half-life advancement in constant space; the clock is supplied, and the borrowed state is
+/// unchanged on refusal. A single fatigue counter attenuates repeated musical impulses, while
+/// negative release impulses always retain their strength. It selects no assets or mechanics.
+/// `previous_target` applies to the elapsed interval; a new target starts at `now_millis`.
+pub fn advance_presentation(
+    current: &TempoState,
+    previous_phase: TempoPhase,
+    previous_target: u16,
+    now_millis: u64,
+    input: PresentationInput,
+    policy: PresentationPolicy,
+) -> Result<TempoFrame, PresentationError> {
+    let step = compute_presentation_step(
+        current,
         previous_phase,
-        input.release,
+        previous_target,
+        now_millis,
+        input,
         policy,
-    );
-    Ok(TempoFrame { state, phase })
+    )?;
+    let mut state = current.clone();
+    state.intensity = step.intensity;
+    state.inertia = step.inertia;
+    state.fatigue[0].1 = step.fatigue_permille;
+    state.presentation_ticks = now_millis;
+    Ok(TempoFrame {
+        state,
+        phase: step.phase,
+    })
+}
+
+/// Advances a mutable [`TempoState`] in place without cloning its policy or fatigue references.
+/// On error, `state` is left unchanged.
+pub(crate) fn advance_presentation_in_place(
+    state: &mut TempoState,
+    previous_phase: TempoPhase,
+    previous_target: u16,
+    now_millis: u64,
+    input: PresentationInput,
+    policy: PresentationPolicy,
+) -> Result<TempoPhase, PresentationError> {
+    let step = compute_presentation_step(
+        state,
+        previous_phase,
+        previous_target,
+        now_millis,
+        input,
+        policy,
+    )?;
+    state.intensity = step.intensity;
+    state.inertia = step.inertia;
+    state.fatigue[0].1 = step.fatigue_permille;
+    state.presentation_ticks = now_millis;
+    Ok(step.phase)
 }
 
 fn classify_phase(

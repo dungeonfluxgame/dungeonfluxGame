@@ -101,8 +101,6 @@ pub struct CombatEventDigest {
     primed_conditions: BTreeMap<String, BTreeSet<String>>,
     /// Distinct attackers who damaged each target in the current round.
     round_attackers: BTreeMap<String, BTreeSet<String>>,
-    /// Actors who have used a setup feature (e.g. `quickened_spell`, `reckless_attack`).
-    round_setups: BTreeMap<String, BTreeSet<String>>,
     /// Targets currently downed (`hp == 0`), so a heal on them counts as a clutch rescue.
     downed_units: BTreeSet<String>,
     /// Whether the wave's mid-fight surprise has already fired.
@@ -132,7 +130,6 @@ impl CombatEventDigest {
         if event.round > self.current_round {
             self.current_round = event.round;
             self.round_attackers.clear();
-            self.round_setups.clear();
         }
 
         // Check mid-fight foreshadowed surprise trigger once we reach its round.
@@ -181,8 +178,13 @@ impl CombatEventDigest {
                 entry.remove(cond);
             }
         } else if let (Some(tgt), Some(cond)) = (target, event.condition.as_deref()) {
-            let entry = self.primed_conditions.entry(tgt.to_owned()).or_default();
-            entry.insert(cond.to_owned());
+            let entry = match self.primed_conditions.get_mut(tgt) {
+                Some(entry) => entry,
+                None => self.primed_conditions.entry(tgt.to_owned()).or_default(),
+            };
+            if !entry.contains(cond) {
+                entry.insert(cond.to_owned());
+            }
             if matches!(cond, "stunned" | "paralyzed" | "grappled" | "prone") {
                 steering.bump_tension(5);
             }
@@ -230,24 +232,16 @@ impl CombatEventDigest {
             });
         }
 
-        // Setup tracking for Quickened Spell / Action Surge / Sculpt Spells.
-        if let (Some(act), Some(ab)) = (actor, ability)
-            && matches!(
-                ab,
-                "quickened_spell" | "action_surge" | "stunning_strike" | "sculpt_spells"
-            )
-        {
-            self.round_setups
-                .entry(act.to_owned())
-                .or_default()
-                .insert(ab.to_owned());
-        }
-
         // Combo & Critical Hit detection on damage/attack/spell/feature hits.
         if event.damage > 0 {
             if let (Some(act), Some(tgt)) = (actor, target) {
-                let attackers = self.round_attackers.entry(tgt.to_owned()).or_default();
-                attackers.insert(act.to_owned());
+                let attackers = match self.round_attackers.get_mut(tgt) {
+                    Some(attackers) => attackers,
+                    None => self.round_attackers.entry(tgt.to_owned()).or_default(),
+                };
+                if !attackers.contains(act) {
+                    attackers.insert(act.to_owned());
+                }
 
                 let primed = self.primed_conditions.get(tgt);
                 let stunned_or_paralyzed =
@@ -351,7 +345,9 @@ impl CombatEventDigest {
         // Down / Kill / Rescue tracking.
         if event.kind == "down" || event.kind == "unconscious" {
             if let Some(tgt) = target.or(actor) {
-                self.downed_units.insert(tgt.to_owned());
+                if !self.downed_units.contains(tgt) {
+                    self.downed_units.insert(tgt.to_owned());
+                }
                 steering.bump_tension(15);
                 beats.push(CombatNarrativeBeat {
                     wave_index: self.wave_index,
@@ -489,7 +485,11 @@ impl GauntletSummary {
         for beat in beats {
             if let Some(combo) = &beat.combo_name {
                 self.total_combos += 1;
-                *self.combo_counts.entry(combo.clone()).or_insert(0) += 1;
+                if let Some(count) = self.combo_counts.get_mut(combo.as_str()) {
+                    *count += 1;
+                } else {
+                    self.combo_counts.insert(combo.clone(), 1);
+                }
             }
             match beat.kind {
                 CombatMomentKind::CriticalHit => self.critical_hits += 1,
@@ -528,17 +528,18 @@ fn is_boss_signature(ability: &str) -> bool {
 }
 
 fn humanize_id(id: &str) -> String {
-    id.split('_')
-        .filter(|part| !part.is_empty())
-        .map(|part| {
-            let mut chars = part.chars();
-            match chars.next() {
-                Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
-                None => String::new(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+    let mut out = String::with_capacity(id.len());
+    for part in id.split('_').filter(|part| !part.is_empty()) {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        let mut chars = part.chars();
+        if let Some(first) = chars.next() {
+            out.push(first.to_ascii_uppercase());
+            out.push_str(chars.as_str());
+        }
+    }
+    out
 }
 
 #[cfg(test)]

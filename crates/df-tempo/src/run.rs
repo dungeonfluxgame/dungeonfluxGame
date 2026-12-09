@@ -1,5 +1,5 @@
-//! One live tempo: a `TempoState` that [`advance_presentation`] moves at the times it is told,
-//! with the memory of recent impulses a cue's `recent` condition reads.
+//! One live tempo: a `TempoState` that [`crate::presentation::advance_presentation`] moves at the
+//! times it is told, with the memory of recent impulses a cue's `recent` condition reads.
 //!
 //! The run keeps no clock. Every call carries `now_ms`, so a test drives it with a number and a
 //! host with its monotonic clock. The battle host runs its music on it; the table host's journey
@@ -12,7 +12,8 @@ use df_model::checkpoint::{ContentReference, TempoState};
 
 use crate::cue::{CueMoment, Momentum, RecentImpulse};
 use crate::presentation::{
-    PresentationError, PresentationInput, PresentationPolicy, TempoPhase, advance_presentation,
+    PresentationError, PresentationInput, PresentationPolicy, TempoPhase,
+    advance_presentation_in_place,
 };
 
 /// Most recent impulses a run remembers; the oldest goes first.
@@ -93,27 +94,34 @@ impl TempoRun {
                 release,
             },
         )?;
-        if self.recent.len() == MAXIMUM_RECENT_IMPULSES {
-            self.recent.pop_front();
-        }
-        self.recent.push_back(RecentImpulse {
-            kind: kind.to_owned(),
-            at_ms: now_ms,
-        });
+        let entry = if self.recent.len() == MAXIMUM_RECENT_IMPULSES {
+            self.recent.pop_front().map(|mut recycled| {
+                recycled.kind.clear();
+                recycled.kind.push_str(kind);
+                recycled.at_ms = now_ms;
+                recycled
+            })
+        } else {
+            None
+        };
+        self.recent
+            .push_back(entry.unwrap_or_else(|| RecentImpulse {
+                kind: kind.to_owned(),
+                at_ms: now_ms,
+            }));
         Ok(())
     }
 
     fn step(&mut self, now_ms: u64, input: PresentationInput) -> Result<(), PresentationError> {
-        let frame = advance_presentation(
-            &self.state,
+        let phase = advance_presentation_in_place(
+            &mut self.state,
             self.phase,
             self.target,
             now_ms,
             input,
             self.policy,
         )?;
-        self.state = frame.state;
-        self.phase = frame.phase;
+        self.phase = phase;
         self.target = input.target_permille;
         Ok(())
     }

@@ -91,7 +91,9 @@ impl DiceTumble for JoltTumbler {
         for launch in launches {
             dice.push(tray.add_die(launch)?);
         }
-        let mut paths: Vec<Vec<Pose>> = vec![Vec::new(); dice.len()];
+        let mut paths: Vec<Vec<Pose>> = (0..dice.len())
+            .map(|_| Vec::with_capacity(MAXIMUM_TRACK_FRAMES))
+            .collect();
         let mut resting_frames = vec![0_usize; dice.len()];
         for _ in 0..MAXIMUM_TRACK_FRAMES {
             for (path, die) in paths.iter_mut().zip(&dice) {
@@ -170,7 +172,7 @@ impl Tray {
                 broad_layers,
                 object_broad_filter,
                 object_filter,
-                added: Vec::new(),
+                added: Vec::with_capacity(18),
             };
             tray.add_enclosure();
             tray
@@ -256,7 +258,7 @@ impl Tray {
 
     fn add_die(&mut self, launch: &Launch) -> Result<JPC_BodyID, TumbleError> {
         let radius_m = DIE_RADIUS_MM / 1000.0;
-        let points: Vec<JPC_Vec3> = Solid::of(launch.kind)
+        let points: Vec<JPC_Vec3> = Solid::cached(launch.kind)
             .corners
             .iter()
             .map(|corner| vector(corner.map(|axis| axis * radius_m)))
@@ -345,17 +347,21 @@ impl Tray {
     }
 
     fn is_resting(&self, die: JPC_BodyID) -> bool {
+        const RESTING_SPEED_SQ: f32 = RESTING_SPEED_M_PER_S * RESTING_SPEED_M_PER_S;
+        const RESTING_SPIN_SQ: f32 = RESTING_SPIN_RAD_PER_S * RESTING_SPIN_RAD_PER_S;
+        let length_sq =
+            |vector: JPC_Vec3| vector.x * vector.x + vector.y * vector.y + vector.z * vector.z;
         // SAFETY: as in `pose`.
         unsafe {
             if !JPC_BodyInterface_IsActive(self.bodies, die) {
                 return true;
             }
             let speed = JPC_BodyInterface_GetLinearVelocity(self.bodies, die);
+            if length_sq(speed) >= RESTING_SPEED_SQ {
+                return false;
+            }
             let spin = JPC_BodyInterface_GetAngularVelocity(self.bodies, die);
-            let length = |vector: JPC_Vec3| {
-                (vector.x * vector.x + vector.y * vector.y + vector.z * vector.z).sqrt()
-            };
-            length(speed) < RESTING_SPEED_M_PER_S && length(spin) < RESTING_SPIN_RAD_PER_S
+            length_sq(spin) < RESTING_SPIN_SQ
         }
     }
 }

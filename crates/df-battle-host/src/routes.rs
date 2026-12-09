@@ -87,6 +87,9 @@ pub struct BattleHost {
     gauntlets: tokio::sync::Mutex<GauntletBook>,
     /// Monotonic state-version notifier bumped on every battle, hand, or gauntlet mutation.
     state_version: Arc<tokio::sync::watch::Sender<u64>>,
+    /// Per-level cached serialized `BattleView` JSON for the latest gRPC `WatchBattle` version,
+    /// avoiding redundant snapshot builds and JSON encoding across concurrent subscribers.
+    battle_view_cache: tokio::sync::Mutex<BTreeMap<String, (u64, Arc<Vec<u8>>)>>,
     /// Admission handle for WebSocket upgrades to the gRPC BattleService tunnel.
     grpc_admission: df_rpc_bridge::NativeAdmission,
     /// Pending incoming tunnel stream handed once to the Tonic BattleService server task.
@@ -218,6 +221,7 @@ rows={rows}",
             finisher: None,
             gauntlets: tokio::sync::Mutex::new(GauntletBook::default()),
             state_version: Arc::new(tokio::sync::watch::channel(1).0),
+            battle_view_cache: tokio::sync::Mutex::new(BTreeMap::new()),
             grpc_admission,
             grpc_incoming: std::sync::Mutex::new(Some(grpc_incoming)),
             log_sink: Arc::new(LogSink::new()),
@@ -245,7 +249,7 @@ rows={rows}",
         fields: serde_json::Map<String, serde_json::Value>,
     ) {
         self.log_sink
-            .record(subsystem, level, event, message, fields);
+            .record_event(subsystem, level, event, message, fields);
     }
 
     /// Applies a live toggle mutation to running arenas when applicable, returning how many
@@ -861,6 +865,12 @@ fn refused(level: &str, refusal: BattleHostError) -> Response {
     }
 }
 
+/// Why serializing a shared `WatchBattle` snapshot failed.
+pub(crate) enum WatchJsonError {
+    Host(BattleHostError),
+    Serialize(serde_json::Error),
+}
+
 impl BattleHost {
     /// Builds the full `BattleView` for `level` (reused by both HTTP `GET /battle/state/{level}`
     /// and gRPC `BattleService.WatchBattle`).
@@ -869,7 +879,10 @@ impl BattleHost {
         level: &str,
     ) -> Result<df_battlefield::wire::BattleView, BattleHostError> {
         let arena = self.arena(level).await?;
-        let snapshot = arena.snapshot().await.map_err(BattleHostError::Battle)?;
+        let (snapshot, waiting_on) = arena
+            .snapshot_and_waiting()
+            .await
+            .map_err(BattleHostError::Battle)?;
         let Some(floor) = self.floors.get(level) else {
             return Err(BattleHostError::UnknownLevel);
         };
@@ -892,8 +905,8 @@ impl BattleHost {
         } else {
             None
         };
-        view.waiting_on = arena.waiting_on().await;
-        view.dice_rolls = arena.dice_rolls(&snapshot, &view).await;
+        view.waiting_on = waiting_on;
+        view.dice_rolls = arena.dice_rolls_shared(Arc::clone(&snapshot), &view).await;
         view.opening = arena.opening(&view.dice_rolls);
         view.narration = arena.narration();
         {
@@ -923,6 +936,32 @@ impl BattleHost {
             );
         }
         Ok(view)
+    }
+
+    /// Returns the serialized `BattleView` JSON for `(level, version)`, coalescing concurrent
+    /// `WatchBattle` fan-out subscribers on the same version into one build and serialization.
+    pub(crate) async fn watch_battle_json(
+        &self,
+        level: &str,
+        version: u64,
+    ) -> Result<Arc<Vec<u8>>, WatchJsonError> {
+        let mut cache = self.battle_view_cache.lock().await;
+        let previous_capacity = match cache.get(level) {
+            Some((cached_version, bytes)) if *cached_version == version => {
+                return Ok(Arc::clone(bytes));
+            }
+            Some((_, bytes)) => bytes.len(),
+            None => 4096,
+        };
+        let view = self
+            .build_battle_view(level)
+            .await
+            .map_err(WatchJsonError::Host)?;
+        let mut encoded = Vec::with_capacity(previous_capacity);
+        serde_json::to_writer(&mut encoded, &view).map_err(WatchJsonError::Serialize)?;
+        let shared = Arc::new(encoded);
+        cache.insert(level.to_owned(), (version, Arc::clone(&shared)));
+        Ok(shared)
     }
 
     /// Builds the `HandView` for `level` and optional `hero` (reused by both HTTP

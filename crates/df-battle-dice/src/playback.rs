@@ -17,7 +17,6 @@ pub fn pose_at(track: &DieTrackView, elapsed_ms: f32) -> Option<Pose> {
     let at = (elapsed_ms.max(0.0) / TRACK_FRAME_MS).min(last as f32);
     let index = at.floor() as usize;
     let next = (index + 1).min(last);
-    let share = at - index as f32;
     let pose = |frame: &[i16; 7]| Pose {
         position_m: [
             f32::from(frame[0]) / 1000.0,
@@ -31,28 +30,64 @@ pub fn pose_at(track: &DieTrackView, elapsed_ms: f32) -> Option<Pose> {
             f32::from(frame[6]) / QUATERNION_SCALE,
         ],
     };
-    let (from, to) = (pose(&track.frames[index]), pose(&track.frames[next]));
+    let from = pose(&track.frames[index]);
+    if index == next {
+        return Some(Pose {
+            position_m: from.position_m,
+            rotation: normalize_quaternion(from.rotation),
+        });
+    }
+    let share = at - index as f32;
+    let to = pose(&track.frames[next]);
     Some(Pose {
-        position_m: std::array::from_fn(|axis| {
-            from.position_m[axis] + (to.position_m[axis] - from.position_m[axis]) * share
-        }),
+        position_m: [
+            from.position_m[0] + (to.position_m[0] - from.position_m[0]) * share,
+            from.position_m[1] + (to.position_m[1] - from.position_m[1]) * share,
+            from.position_m[2] + (to.position_m[2] - from.position_m[2]) * share,
+        ],
         rotation: nlerp(from.rotation, to.rotation, share),
     })
 }
 
+fn normalize_quaternion(rotation: [f32; 4]) -> [f32; 4] {
+    let length = (rotation[0] * rotation[0]
+        + rotation[1] * rotation[1]
+        + rotation[2] * rotation[2]
+        + rotation[3] * rotation[3])
+        .sqrt();
+    if length <= f32::EPSILON {
+        return rotation;
+    }
+    [
+        rotation[0] / length,
+        rotation[1] / length,
+        rotation[2] / length,
+        rotation[3] / length,
+    ]
+}
+
 /// The turn `share` of the way from `from` to `to`, by the shorter way, normalized.
 fn nlerp(from: [f32; 4], to: [f32; 4], share: f32) -> [f32; 4] {
-    let aligned = from.iter().zip(&to).map(|(a, b)| a * b).sum::<f32>() >= 0.0;
-    let sign = if aligned { 1.0 } else { -1.0 };
-    let blended: [f32; 4] =
-        std::array::from_fn(|axis| from[axis] + (to[axis] * sign - from[axis]) * share);
-    let length = blended
-        .iter()
-        .map(|value| value * value)
-        .sum::<f32>()
+    let dot = from[0] * to[0] + from[1] * to[1] + from[2] * to[2] + from[3] * to[3];
+    let sign = if dot >= 0.0 { 1.0 } else { -1.0 };
+    let blended = [
+        from[0] + (to[0] * sign - from[0]) * share,
+        from[1] + (to[1] * sign - from[1]) * share,
+        from[2] + (to[2] * sign - from[2]) * share,
+        from[3] + (to[3] * sign - from[3]) * share,
+    ];
+    let length = (blended[0] * blended[0]
+        + blended[1] * blended[1]
+        + blended[2] * blended[2]
+        + blended[3] * blended[3])
         .sqrt();
     if length <= f32::EPSILON {
         return from;
     }
-    blended.map(|value| value / length)
+    [
+        blended[0] / length,
+        blended[1] / length,
+        blended[2] / length,
+        blended[3] / length,
+    ]
 }

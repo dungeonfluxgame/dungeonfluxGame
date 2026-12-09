@@ -384,6 +384,22 @@ impl Arena {
             .map_err(ArenaError::Runtime)
     }
 
+    /// Reads the current snapshot and waiting hero in a single blocking hop on the runtime.
+    pub(crate) async fn snapshot_and_waiting(
+        &self,
+    ) -> Result<(Arc<BattleSnapshot>, Option<String>), ArenaError> {
+        let runtime = Arc::clone(&self.runtime);
+        tokio::task::spawn_blocking(move || {
+            let snapshot = runtime.snapshot().map_err(ArenaError::Runtime)?;
+            let waiting = HandState::read(&runtime)
+                .ok()
+                .and_then(|state| state.waiting().map(|waiting| waiting.id.to_owned()));
+            Ok((Arc::new(snapshot), waiting))
+        })
+        .await
+        .map_err(|_| ArenaError::Interrupted)?
+    }
+
     /// Plays one whole turn now: live, recorded; while reviewing, to the next recorded turn.
     pub async fn step(&self) -> Result<(), ArenaError> {
         self.end_opening(HoldEnd::Step);
@@ -644,11 +660,8 @@ impl Arena {
             .clear();
     }
 
-    /// Holds the paced ticks for the dice moments of the rolls the tick just played.
-    async fn hold_for_dice(&self) {
-        let Ok(snapshot) = self.snapshot().await else {
-            return;
-        };
+    /// Holds the paced ticks for the dice moments of the rolls in `snapshot`.
+    async fn hold_for_dice_with(&self, snapshot: Arc<BattleSnapshot>) {
         let dice = Arc::clone(&self.dice);
         let Ok(rolls) = tokio::task::spawn_blocking(move || {
             dice.rolls(&snapshot.feed, &|id: &str| id.to_owned(), &|_: &str| None)
@@ -692,7 +705,7 @@ impl Arena {
 
     /// Holds the paced ticks for the walks and actions of the modelled figures in the events the
     /// tick just played (`crate::models::MoveHold`).
-    async fn hold_for_moves(&self) {
+    fn hold_for_moves_with(&self, snapshot: &BattleSnapshot) {
         let Some(timing) = self
             .model_timing
             .lock()
@@ -701,12 +714,7 @@ impl Arena {
         else {
             return;
         };
-        let Ok(snapshot) = self.snapshot().await else {
-            return;
-        };
-        let held = self
-            .move_hold_now()
-            .note(&timing, &snapshot, Instant::now());
+        let held = self.move_hold_now().note(&timing, snapshot, Instant::now());
         if let Some(acting) = held {
             record(format!(
                 "BATTLE move hold level={} who={} squares={} ms={}",
@@ -776,27 +784,15 @@ impl Arena {
     /// Asks for the DM's line about the events the tick just played, when they hold a key moment
     /// and the battle plays live: the ticks wait while it is written and voiced in its own task,
     /// at most the narration's deadline, then for the line itself (`crate::narration`).
-    async fn narrate(&self) {
-        if !self.toggles.is_enabled("narration_enabled") {
+    fn narrate_with(&self, snapshot: &BattleSnapshot, live: bool) {
+        if !live || !self.toggles.is_enabled("narration_enabled") {
             return;
         }
         let Some(narrator) = narration::installed() else {
             return;
         };
-        let Ok(live) = self
-            .with_timeline(|_, timeline| Ok(timeline.is_live()))
-            .await
-        else {
-            return;
-        };
-        if !live {
-            return;
-        }
-        let Ok(snapshot) = self.snapshot().await else {
-            return;
-        };
         let asked = self.narration_now().ask(
-            &snapshot,
+            snapshot,
             narrator.most_lines(),
             narrator.deadline(),
             Instant::now(),
@@ -812,7 +808,7 @@ impl Arena {
                     "most_lines".to_owned(),
                     serde_json::json!(narrator.most_lines()),
                 );
-                self.log_sink.record(
+                self.log_sink.record_event(
                     "narration",
                     "warn",
                     "narration_skipped",
@@ -829,7 +825,7 @@ impl Arena {
         fields.insert("moment".to_owned(), serde_json::json!(ask.moment.key()));
         fields.insert("text_id".to_owned(), serde_json::json!(ask.text_id()));
         fields.insert("seq".to_owned(), serde_json::json!(ask.seq));
-        self.log_sink.record(
+        self.log_sink.record_event(
             "narration",
             "info",
             "narration_asked",
@@ -899,6 +895,31 @@ impl Arena {
         })
     }
 
+    /// Same as [`Self::dice_rolls`], sharing an `Arc<BattleSnapshot>` to avoid cloning `feed`.
+    pub(crate) async fn dice_rolls_shared(
+        &self,
+        snapshot: Arc<BattleSnapshot>,
+        view: &BattleView,
+    ) -> Vec<RollView> {
+        let names: BTreeMap<String, String> = view
+            .combatants
+            .iter()
+            .map(|combatant| (combatant.id.clone(), combatant.name.clone()))
+            .collect();
+        let maxima = dice_maxima(&view.combatants);
+        let dice = Arc::clone(&self.dice);
+        tokio::task::spawn_blocking(move || {
+            let name_of = |id: &str| names.get(id).cloned().unwrap_or_else(|| id.to_owned());
+            let maximum_of = |id: &str| maxima.get(id).copied();
+            dice.rolls(&snapshot.feed, &name_of, &maximum_of)
+        })
+        .await
+        .unwrap_or_else(|_| {
+            record(format!("BATTLE dice task_stopped level={}", self.level));
+            Vec::new()
+        })
+    }
+
     /// The hero waiting for its phone's move, when one is; a hand that cannot be read names none.
     pub async fn waiting_on(&self) -> Option<String> {
         let runtime = Arc::clone(&self.runtime);
@@ -946,42 +967,58 @@ impl Arena {
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .holds(&level, Instant::now());
                 if held {
-                    return Ok(Advance::default());
+                    return Ok((Advance::default(), timeline.is_live()));
                 }
-                timeline.advance(runtime)
+                let advance = timeline.advance(runtime)?;
+                Ok((advance, timeline.is_live()))
             })
             .await;
-        let outcome = match outcome {
-            Ok(Advance { diverged: true, .. }) => {
+        let (outcome, is_live) = match outcome {
+            Ok((Advance { diverged: true, .. }, live)) => {
                 self.set_paused(Some(true));
-                Ok(())
+                (Ok(()), live)
             }
-            Ok(Advance {
-                error: Some(message),
-                ..
-            }) => Err(ArenaError::Runtime(BattleError::Script { message })),
-            Ok(Advance { error: None, .. }) => Ok(()),
-            Err(error) => Err(error),
+            Ok((
+                Advance {
+                    error: Some(message),
+                    ..
+                },
+                live,
+            )) => (
+                Err(ArenaError::Runtime(BattleError::Script { message })),
+                live,
+            ),
+            Ok((Advance { error: None, .. }, live)) => (Ok(()), live),
+            Err(error) => (Err(error), false),
         };
         self.note_tick(outcome);
         let runtime = Arc::clone(&self.runtime);
-        let read = tokio::task::spawn_blocking(move || HandState::read(&runtime)).await;
-        // A hand that cannot be read now is read again after the next tick; its offer is logged
-        // then.
-        if let Ok(Ok(state)) = read {
-            self.hand_offers.note(&self.level, &state);
-        }
-        self.hold_for_dice().await;
-        self.hold_for_moves().await;
-        self.narrate().await;
-        // The music hears every tick, whether or not a page is watching.
-        let has_music = self
-            .music
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .is_some();
-        if has_music && let Ok(snapshot) = self.snapshot().await {
-            self.music(&snapshot);
+        let post_tick = tokio::task::spawn_blocking(move || {
+            let hand = HandState::read(&runtime);
+            let snapshot = runtime.snapshot().map(Arc::new);
+            (hand, snapshot)
+        })
+        .await;
+        if let Ok((hand, snapshot)) = post_tick {
+            // A hand that cannot be read now is read again after the next tick; its offer is
+            // logged then.
+            if let Ok(state) = hand {
+                self.hand_offers.note(&self.level, &state);
+            }
+            if let Ok(snapshot) = snapshot {
+                self.hold_for_dice_with(Arc::clone(&snapshot)).await;
+                self.hold_for_moves_with(&snapshot);
+                self.narrate_with(&snapshot, is_live);
+                // The music hears every tick, whether or not a page is watching.
+                let has_music = self
+                    .music
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .is_some();
+                if has_music {
+                    self.music(&snapshot);
+                }
+            }
         }
         self.notify();
     }

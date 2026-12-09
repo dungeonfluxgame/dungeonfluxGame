@@ -4,7 +4,7 @@ use std::{
 };
 
 use opentelemetry::{
-    Context, InstrumentationScope, KeyValue,
+    Context, InstrumentationScope, KeyValue, StringValue,
     logs::{LogRecord, Logger, LoggerProvider},
     trace::{Span, Tracer, TracerProvider},
 };
@@ -19,8 +19,8 @@ use opentelemetry_proto::{
 use opentelemetry_sdk::{
     Resource,
     error::{OTelSdkError, OTelSdkResult},
-    logs::{LogBatch, LogExporter, SdkLoggerProvider},
-    trace::{Sampler, SdkTracerProvider, SpanData, SpanExporter},
+    logs::{LogBatch, LogExporter, SdkLogger, SdkLoggerProvider},
+    trace::{Sampler, SdkTracer, SdkTracerProvider, SpanData, SpanExporter},
 };
 use prost::Message;
 
@@ -167,11 +167,13 @@ impl SpanExporter for NativeExporter {
 /// encoding/queue admission only; the independent ingress worker owns all disk work.
 pub struct NativeProducer {
     source: ProducerId,
+    producer_id: StringValue,
     next: Option<i64>,
     logs: SdkLoggerProvider,
     traces: SdkTracerProvider,
+    logger: SdkLogger,
+    tracer: SdkTracer,
     result: Submission,
-    scope: InstrumentationScope,
     limits: TelemetryLimits,
     completed_spans: NativeExporter,
 }
@@ -282,13 +284,17 @@ impl NativeProducer {
             .with_schema_url(SCOPE_SCHEMA_URL)
             .with_attributes([KeyValue::new("fixture.synthetic", service.is_none())])
             .build();
+        let logger = logs.logger_with_scope(scope.clone());
+        let tracer = traces.tracer_with_scope(scope);
         Ok(Self {
             source,
+            producer_id: source.hex().into(),
             next: Some(first_sequence.get()),
             logs,
             traces,
+            logger,
+            tracer,
             result,
-            scope,
             limits,
             completed_spans,
         })
@@ -348,8 +354,7 @@ impl NativeProducer {
         }
         validate_time(input.timestamp)?;
         validate_time(input.observed_timestamp)?;
-        let logger = self.logs.logger_with_scope(self.scope.clone());
-        let mut record = logger.create_log_record();
+        let mut record = self.logger.create_log_record();
         record.set_timestamp(input.timestamp);
         record.set_observed_timestamp(input.observed_timestamp);
         record.set_severity_number(input.severity);
@@ -357,13 +362,13 @@ impl NativeProducer {
         record.set_event_name(event_name);
         record.set_body(input.body);
         record.add_attributes(input.attributes);
-        record.add_attribute(PRODUCER_ID_ATTRIBUTE, key.producer.hex());
+        record.add_attribute(PRODUCER_ID_ATTRIBUTE, self.producer_id.clone());
         record.add_attribute(RECORD_ID_ATTRIBUTE, key.record.hex());
         record.add_attribute(SOURCE_SEQUENCE_ATTRIBUTE, key.sequence.get());
         if let Some(trace) = input.trace {
             record.set_trace_context(trace.trace_id(), trace.span_id(), Some(trace.trace_flags()));
         }
-        logger.emit(record);
+        self.logger.emit(record);
         self.take_submission()
     }
     pub fn emit_span(
@@ -427,7 +432,8 @@ impl NativeProducer {
                 budget.span_value(&attribute.value)?;
             }
         }
-        span.attributes.extend(capture_identity_attributes(key));
+        span.attributes
+            .extend(capture_identity_attributes(&self.producer_id, key));
         let resource_spans = vec![ResourceSpans::new(span, &self.completed_spans.resource)];
         // The exact admission result, including refusal, is retained in the shared capture slot
         // and returned by `take_submission`; this SDK-shaped copy carries nothing more.
@@ -490,9 +496,11 @@ impl NativeProducer {
         if input.end < input.start {
             return Err(TelemetryError::Malformed);
         }
-        input.attributes.extend(capture_identity_attributes(key));
-        let tracer = self.traces.tracer_with_scope(self.scope.clone());
-        let mut builder = tracer
+        input
+            .attributes
+            .extend(capture_identity_attributes(&self.producer_id, key));
+        let mut builder = self
+            .tracer
             .span_builder(input.name)
             .with_start_time(input.start)
             .with_attributes(input.attributes)
@@ -501,7 +509,7 @@ impl NativeProducer {
             builder.span_id = Some(span.span_id());
             builder.trace_id = Some(span.trace_id());
         }
-        let mut span = tracer.build_with_context(builder, &input.parent);
+        let mut span = self.tracer.build_with_context(builder, &input.parent);
         span.end_with_timestamp(input.end);
         self.take_submission()
     }
@@ -516,9 +524,9 @@ impl NativeProducer {
     }
 }
 /// The capture identity attributes the shared path appends to every span.
-fn capture_identity_attributes(key: CaptureKey) -> [KeyValue; 3] {
+fn capture_identity_attributes(producer_id: &StringValue, key: CaptureKey) -> [KeyValue; 3] {
     [
-        KeyValue::new(PRODUCER_ID_ATTRIBUTE, key.producer.hex()),
+        KeyValue::new(PRODUCER_ID_ATTRIBUTE, producer_id.clone()),
         KeyValue::new(RECORD_ID_ATTRIBUTE, key.record.hex()),
         KeyValue::new(SOURCE_SEQUENCE_ATTRIBUTE, key.sequence.get()),
     ]

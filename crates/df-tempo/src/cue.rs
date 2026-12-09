@@ -160,13 +160,14 @@ pub fn decide(
         };
         return CueDecision { wanted, choice };
     };
-    let holds = conditions
-        .get(playing.index)
-        .is_some_and(|condition| applies(condition, moment, rules.hold_margin_permille));
     let dwell_end = playing.since_ms.saturating_add(rules.min_dwell_ms);
     let choice = if playing.index == wanted {
         CueChoice::Keep(CueReason::Wanted)
-    } else if playing.index < wanted && holds {
+    } else if playing.index < wanted
+        && conditions
+            .get(playing.index)
+            .is_some_and(|condition| applies(condition, moment, rules.hold_margin_permille))
+    {
         CueChoice::Keep(CueReason::Margin)
     } else if moment.now_ms < dwell_end && !interrupts {
         CueChoice::Hold {
@@ -197,9 +198,9 @@ fn applies(condition: &CueCondition, moment: &CueMoment<'_>, margin: u16) -> boo
             .momentum
             .is_none_or(|momentum| momentum == moment.momentum)
         && condition.recent.as_ref().is_none_or(|recent| {
-            moment.recent.iter().any(|impulse| {
-                recent.kinds.contains(&impulse.kind)
-                    && moment.now_ms.saturating_sub(impulse.at_ms) <= recent.within_ms
+            moment.recent.iter().rev().any(|impulse| {
+                moment.now_ms.saturating_sub(impulse.at_ms) <= recent.within_ms
+                    && recent.kinds.contains(&impulse.kind)
             })
         })
 }

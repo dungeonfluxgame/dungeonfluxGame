@@ -82,9 +82,7 @@ impl Owner {
             self.audit_served(&turn, turn.result.record.outcome);
             self.take_unconsumed_result(&turn.served);
             let narration = self.narrate(&turn);
-            let mut report = turn_report(&turn, disposition, self.revision(), narration);
-            report.view = turn.view;
-            reports.push(report);
+            reports.push(turn_report(turn, disposition, self.revision(), narration));
         }
         self.remember_turns(&reports);
         reports
