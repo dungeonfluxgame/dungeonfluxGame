@@ -1,10 +1,11 @@
+use std::time::Duration;
+
 use df_model::checkpoint::*;
 use df_tempo::elapsed::*;
 use df_types::{
     BuildIdentity, MemberId, OperationId, RecoveryEpoch, RevisionLabel, RunId, SessionId,
     SessionRevision,
 };
-use std::time::Duration;
 
 pub(crate) fn label(value: &str) -> RevisionLabel {
     RevisionLabel::new(Some(value)).unwrap()

@@ -19,7 +19,6 @@ docs
 deploy
 infra
 dungeonflux.old
-crates/df-launcher
 **/*.sqlite3
 **/*.sqlite3-wal
 **/*.sqlite3-shm

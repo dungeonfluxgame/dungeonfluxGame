@@ -489,10 +489,10 @@ class CargoReachabilityTests(unittest.TestCase):
         self.assertEqual([n for n in result["stale"] if "baseline" in n], [])
 
     def test_new_reqwest_crate_fails_even_when_named_owner_is_not_in_baseline(self):
-        _, found = cargo({"df-launcher": manifest("df-launcher", REQWEST),
+        _, found = cargo({"df-tools": manifest("df-tools", REQWEST),
                           "df-session": manifest("df-session", REQWEST)})
-        self.assertEqual(found, [("cargo", "df-launcher -> reqwest"), ("cargo", "df-session -> reqwest")])
-        result, _ = cargo({"df-launcher": manifest("df-launcher", REQWEST)})
+        self.assertEqual(found, [("cargo", "df-session -> reqwest"), ("cargo", "df-tools -> reqwest")])
+        result, _ = cargo({"df-tools": manifest("df-tools", REQWEST)})
         self.assertIn("baseline", result["violations"][0]["why"])
 
     def test_dev_dependency_reqwest_in_new_crate_fails(self):

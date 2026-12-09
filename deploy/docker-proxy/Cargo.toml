@@ -7,7 +7,7 @@ rust-version = "1.98"
 license = "MIT"
 publish = false
 
-# Not a member of the repository workspace (its own Cargo.lock), like df-launcher: it is a deployment tool that is built
+# Not a member of the repository workspace (its own Cargo.lock): it is a deployment tool that is built
 # by deploy/images/Dockerfile (target docker-proxy), not part of the game.
 [workspace]
 

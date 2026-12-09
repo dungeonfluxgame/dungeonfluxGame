@@ -10,7 +10,7 @@
 //! `Unverified` means a check or screen exists but this task did not run it.
 
 /// How far one coverage column is met; see the module doc for each level.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
     Yes,
     Partial,
@@ -32,7 +32,7 @@ impl Level {
 pub type Evidence = (&'static str, &'static str);
 
 /// One mechanic family of the matrix with its level in every column.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Row {
     /// The planning/rules-coverage.md family this row answers (R01..R17), or `-` for a split.
     pub planning: &'static str,
@@ -53,8 +53,6 @@ const RESOLVE: &str = "crates/df-rules/src/tactical/resolve.rs";
 const STATE: &str = "crates/df-rules/src/tactical/state.rs";
 const WEAPONS: &str = "crates/df-rules/src/tactical/weapons.rs";
 const MAP: &str = "crates/df-rules/src/tactical/map.rs";
-const INVARIANTS: &str = "crates/df-combat/tests/rules_invariants.rs";
-const AUDIT: &str = "crates/df-combat/tests/support/rules_audit.rs";
 const CHECK: &str = "crates/df-rules/src/ability_check.rs";
 const ROLL: &str = "crates/df-rules/src/roll.rs";
 const ROLL_D20: &str = "crates/df-rules/src/roll/d20.rs";
@@ -128,7 +126,7 @@ pub const ROWS: &[Row] = &[
         display: Partial,
         note: "attack rolls: any source of each cancels, never stacks; the reasons are carried on \
             every attack outcome and on each legal target. Ability checks and saves have none",
-        evidence: &[(RESOLVE, "roll_mode"), (AUDIT, "A-ROLL-MODE")],
+        evidence: &[(RESOLVE, "roll_mode")],
         browser_scripts: &["play-t03-fight.mjs"],
     },
     Row {
@@ -171,10 +169,7 @@ pub const ROWS: &[Row] = &[
             to stabilise with no check) exist; Hide, Magic, Ready, Search and Study do not. The \
             owner's order-of-combat checks (initiative, turns, one action) hold over generated \
             fights",
-        evidence: &[
-            (RESOLVE, "Action::Dash"),
-            (INVARIANTS, "generated_fights_with_planner_enemies"),
-        ],
+        evidence: &[(RESOLVE, "Action::Dash")],
         browser_scripts: &["play-t03-fight.mjs"],
     },
     Row {
@@ -205,7 +200,7 @@ pub const ROWS: &[Row] = &[
         note: "one d20 + Dexterity per participant, Champion Initiative Advantage from level 3, \
             one shared roll per identical monster group, fixed order, ties by the table's agreed \
             order; no surprise, Delay or Ready",
-        evidence: &[(STATE, "begin_faces"), (AUDIT, "I-INIT-ORDER")],
+        evidence: &[(STATE, "begin_faces")],
         browser_scripts: &["stage-fight.mjs"],
     },
     Row {
@@ -221,11 +216,7 @@ pub const ROWS: &[Row] = &[
             Attacks; Large/Huge source monsters use full 2x2/3x3 spaces, swept occupancy and \
             footprint reach; Huge wire projection awaits its enum; flying, climbing and swimming \
             are not supported",
-        evidence: &[
-            (STATE, "fn step_cost"),
-            (MAP, "fn step_clear"),
-            (AUDIT, "M-COST"),
-        ],
+        evidence: &[(STATE, "fn step_cost"), (MAP, "fn step_clear")],
         browser_scripts: &["play-t03-fight.mjs"],
     },
     Row {
@@ -238,7 +229,7 @@ pub const ROWS: &[Row] = &[
         display: Unverified,
         note: "Half, Three-Quarters and Total from the grid with the disclosed centre-line \
             convention (the one custom rule); no light or obscurement",
-        evidence: &[(MAP, "pub fn cover_between"), (AUDIT, "A-COVER")],
+        evidence: &[(MAP, "pub fn cover_between")],
         browser_scripts: &["stage-tactical.mjs"],
     },
     Row {
@@ -252,7 +243,7 @@ pub const ROWS: &[Row] = &[
         note: "melee within reach, ranged within range with long-range Disadvantage and the \
             close-enemy Disadvantage, thrown weapons, ammunition, natural 1 and 20, cover; no \
             grappling, shoving or area attacks",
-        evidence: &[(RESOLVE, "fn admit_attack"), (AUDIT, "A-ACCEPTED-ILLEGAL")],
+        evidence: &[(RESOLVE, "fn admit_attack")],
         browser_scripts: &["stage-probe-attack.mjs"],
     },
     Row {
@@ -279,7 +270,7 @@ pub const ROWS: &[Row] = &[
         display: Unverified,
         note: "natural 20 and any hit on an Unconscious creature within 5 ft double the dice, \
             never the modifier",
-        evidence: &[(RESOLVE, "let critical"), (AUDIT, "A-CRITICAL")],
+        evidence: &[(RESOLVE, "let critical")],
         browser_scripts: &["stage-fight.mjs"],
     },
     Row {
@@ -295,7 +286,7 @@ pub const ROWS: &[Row] = &[
             CombatView.death_saves; the timed post-fight rounds and the Stable hero's 1d4-hour \
             recovery are accepted by the server; the Help action to stabilise (DC 10 Wisdom \
             (Medicine), SRD p18) is not offered yet; the display of the saves is PLAY-V14's",
-        evidence: &[(RESOLVE, "fn death_save"), (AUDIT, "T-DEATH-SAVE-SKIPPED")],
+        evidence: &[(RESOLVE, "fn death_save")],
         browser_scripts: &[],
     },
     Row {
@@ -382,7 +373,7 @@ pub const ROWS: &[Row] = &[
         note: "Soldier with Savage Attacker (once per turn); Human Versatile offers the four SRD \
             Origin feats (Alert, Magic Initiate, Savage Attacker, Skilled). The hero build \
             (`hero`) offers the four SRD backgrounds and marks what is not in play yet.",
-        evidence: &[(STATE, "savage_attacker"), (AUDIT, "F-SAVAGE-ATTACKER")],
+        evidence: &[(STATE, "savage_attacker")],
         browser_scripts: &["play-t03-create.mjs"],
     },
     Row {

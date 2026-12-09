@@ -1,14 +1,14 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-use df_observe::OperationContext;
-use df_session::inbox::{ActorInput, AdmissionRefusal, AdmissionSequence, Reducer, bounded_inbox};
-use df_session::submission::*;
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Barrier, Mutex};
 use std::time::Duration;
 
 use df_model::checkpoint::*;
+use df_observe::OperationContext;
+use df_session::inbox::{ActorInput, AdmissionRefusal, AdmissionSequence, Reducer, bounded_inbox};
+use df_session::submission::*;
 use df_types::{
     BuildIdentity, MemberId, OperationId, RecoveryEpoch, RevisionLabel, RunId, SessionId,
     SessionRevision,
@@ -469,7 +469,7 @@ fn receipt(checkpoint: &Checkpoint, operation: OperationId) -> DecisionReceipt {
     .unwrap()
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Failure {
     None,
     BeforeCommit,

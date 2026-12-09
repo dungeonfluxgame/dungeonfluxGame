@@ -1,6 +1,10 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 //! Independent source-contract probes. Scripted repository observations are NOT PostgreSQL proof.
+use std::collections::HashMap;
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::{Arc, Mutex};
+
 use df_model::checkpoint::*;
 use df_observe::OperationContext;
 use df_session::inbox::{ActorInput, bounded_inbox};
@@ -9,9 +13,6 @@ use df_types::{
     BuildIdentity, MemberId, OperationId, RecoveryEpoch, RevisionLabel, RunId, SessionId,
     SessionRevision,
 };
-use std::collections::HashMap;
-use std::sync::mpsc::{Receiver, TryRecvError};
-use std::sync::{Arc, Mutex};
 
 const RECEIPT_LIMIT: usize = 65536;
 
@@ -196,7 +197,7 @@ fn context() -> OperationContext {
 }
 
 // Full identity is a fixture label for existing authenticated scope, not an authority issuer.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Key {
     principal: u8,
     namespace: u8,
@@ -216,7 +217,7 @@ impl ActorInput for Scope {
 }
 // Fixed tenant/fingerprint bytes are explicit fixture data. Refreshed proof and
 // request run/basis are deliberately absent from the retained operation identity.
-#[derive(Eq, PartialEq)]
+#[derive(PartialEq, Eq)]
 struct RetainedOperationKey {
     tenant: [u8; 16],
     session: SessionId,
@@ -787,7 +788,8 @@ fn assert_scoped_collision_stays_fenced(dimension: &str) {
     let outcome = submit(&mut owner, scope(21));
     let observed_events = events(&shared);
     println!(
-        "scope_collision dimension={dimension}; unresolved_A_still_pending=true; C={outcome:?}; events={observed_events:?}"
+        "scope_collision dimension={dimension}; unresolved_A_still_pending=true; \
+         C={outcome:?}; events={observed_events:?}"
     );
     assert_eq!(
         outcome,

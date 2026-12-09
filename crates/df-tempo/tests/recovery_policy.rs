@@ -2,11 +2,13 @@
 mod recovery_policy;
 mod tempo_fixture;
 
+use std::time::Duration;
+
 use df_model::checkpoint::{Checkpoint, CheckpointError, ContentReference, ExecutionMode};
 use df_tempo::elapsed::*;
 use df_tempo::fatigue::*;
+
 use recovery_policy::*;
-use std::time::Duration;
 use tempo_fixture::*;
 
 fn effect(entry: &str) -> ContentReference {

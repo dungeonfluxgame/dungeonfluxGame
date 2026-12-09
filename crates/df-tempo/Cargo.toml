@@ -11,7 +11,6 @@ df-model = { path = "../df-model" }
 
 [dev-dependencies]
 df-types = { path = "../df-types" }
-df-engine = { path = "../df-engine" }
 df-world = { path = "../df-world" }
 
 [[test]]
@@ -19,16 +18,8 @@ name = "elapsed"
 path = "tests/elapsed.rs"
 
 [[test]]
-name = "engine_elapsed"
-path = "tests/engine_elapsed.rs"
-
-[[test]]
 name = "fatigue"
 path = "tests/fatigue.rs"
-
-[[test]]
-name = "clock_separation_contract"
-path = "tests/clock_separation_contract.rs"
 
 [[test]]
 name = "impulse"

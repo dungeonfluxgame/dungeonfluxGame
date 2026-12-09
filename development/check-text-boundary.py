@@ -80,7 +80,7 @@ BANNED_DEPS = frozenset({"reqwest", "hyper", "hyper-util", "ureq", "isahc", "sur
 # Crates listing reqwest in any dependency table as of 2026-11-01. Growth fails.
 REQWEST_BASELINE = frozenset({"df-campaign", "df-google", "df-hosted", "df-providers", "df-workos"})
 # Crates that may be added to the baseline by a reviewed edit; every other crate may not.
-REQWEST_OWNERS = REQWEST_BASELINE | frozenset({"df-tools", "df-launcher", "df-imagery"})
+REQWEST_OWNERS = REQWEST_BASELINE | frozenset({"df-tools", "df-imagery"})
 SKIP_SEGMENTS = frozenset({"target", "artifacts", "planning", "ADR", "docs", "archive"})
 SHELL_TOOLS = re.compile(r"(?<![\w.-])(curl|wget|Invoke-RestMethod|Invoke-WebRequest|irm|iwr)(?![\w.-])", re.I)
 PY_EGRESS = frozenset({"requests.post", "requests.put", "requests.get", "requests.request",

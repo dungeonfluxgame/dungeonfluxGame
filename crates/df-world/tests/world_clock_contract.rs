@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use df_model::checkpoint::*;
 use df_types::{
     BuildIdentity, MemberId, RecoveryEpoch, RevisionLabel, RunId, SessionId, SessionRevision,
@@ -7,7 +9,6 @@ use df_world::{
     DueSelectionRequest, ScheduleAdvancementError, ScheduleAdvancementLimits,
     ScheduledLocationChange, select_due_events, stage_schedule_advancement,
 };
-use std::time::Duration;
 
 fn fixture_revision_label(value: &str) -> RevisionLabel {
     RevisionLabel::new(Some(value)).unwrap()

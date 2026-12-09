@@ -1,5 +1,5 @@
-# Continuous integration for the repository gates: formatting, native and wasm32 checks, clippy, the
-# df-launcher build and tests, and unit tests of crates that need no database, provider or network.
+# Continuous integration for the repository gates: formatting, native and wasm32 checks, clippy,
+# and unit tests of crates that need no database, provider or network.
 # The toolchain comes from rust-toolchain.toml (rustup 1.28 reads it with `rustup toolchain install`).
 # No secrets are used, no provider is called, and nothing is deployed.
 # Caches are written only from main, so pull request runs restore main's cache and never overwrite it.
@@ -24,7 +24,7 @@ env:
   RUST_BACKTRACE: "1"
 
 jobs:
-  # rustfmt for the workspace and for the standalone df-launcher manifest (rustfmt.toml applies to both).
+  # rustfmt for the workspace (rustfmt.toml applies).
   # The workspace check is red until the coding-style sweep has formatted every file; that is expected.
   format:
     name: rustfmt
@@ -37,9 +37,6 @@ jobs:
       - name: Check formatting of the workspace
         shell: bash
         run: cargo fmt --all -- --check
-      - name: Check formatting of df-launcher
-        shell: bash
-        run: cargo fmt --manifest-path crates/df-launcher/Cargo.toml -- --check
 
   # Text and image generation reach a provider only through their services. Both guards read the
   # sources and call nothing; the text guard's own adversarial tests run alongside it.
@@ -59,8 +56,7 @@ jobs:
         run: python3 -m unittest discover -s development/tests -p "test_check_text_boundary.py"
 
   # cargo check of every workspace member, native, including test and bench targets.
-  # Windows: df-tools and df-launcher embed the Windows icon through rc.exe in build.rs,
-  # and df-launcher is a Windows desktop program (WebView2, Win32), so the native check runs there.
+  # Windows: df-tools embeds the Windows icon through rc.exe in build.rs, so the native check runs there.
   check:
     name: cargo check (workspace, native)
     runs-on: windows-latest
@@ -134,31 +130,7 @@ jobs:
         shell: bash
         run: cargo clippy -p df-tools --target wasm32-unknown-unknown --locked -- -D warnings
 
-  # df-launcher is not a workspace member (its own Cargo.lock), so it is built and tested through its manifest.
-  launcher:
-    name: df-launcher (build and tests)
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - name: Install toolchain from rust-toolchain.toml
-        shell: bash
-        run: rustup toolchain install
-      - name: Restore and save cargo cache
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: crates/df-launcher -> target
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Build df-launcher
-        shell: bash
-        run: cargo build --manifest-path crates/df-launcher/Cargo.toml --locked
-      - name: Test df-launcher
-        shell: bash
-        env:
-          TMPDIR: ${{ runner.temp }}
-        run: cargo test --manifest-path crates/df-launcher/Cargo.toml --locked
-
   # Unit and integration tests of the crates that need no database, provider, network or live model call.
-  # df-combat runs its --lib tests only: tests/rules_invariants.rs takes about ten minutes and has a failing case.
   unit:
     name: unit tests (crates without database or providers)
     runs-on: windows-latest
@@ -185,20 +157,14 @@ jobs:
             -p df-rules \
             -p df-tempo \
             -p df-knowledge \
-            -p df-intent \
             -p df-interaction \
             -p df-encounter \
             -p df-experience \
             -p df-content \
             -p df-model \
-            -p df-media \
-            -p df-presentation \
             -p df-world \
-            -p df-ui \
-            -p df-audio \
             -p df-assets \
             -p df-narrative
-          cargo test --locked --lib -p df-combat
 
   # Skips. Owners are the COORDINATION.md areas that most likely own each module; the coordinator confirms them.
   # libtest applies --exact to every --skip at once, and the adventure suite is 185 tests, so the skips are

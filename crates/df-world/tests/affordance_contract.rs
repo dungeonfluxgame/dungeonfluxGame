@@ -1,9 +1,10 @@
-#[path = "../../df-intent/tests/support/candidate_fixture.rs"]
+#[path = "support/candidate_fixture.rs"]
 mod fixture;
 
 use df_model::affordance::{Affordance, AffordanceSet};
 use df_model::checkpoint::*;
 use df_world::affordance::*;
+
 use fixture::*;
 
 fn bounds() -> AffordanceLookupLimits {

@@ -9,6 +9,7 @@ use df_model::checkpoint::*;
 use df_tempo::elapsed::{ElapsedDisposition, TempoAdvanceError};
 use df_tempo::impulse::*;
 use df_types::MemberId;
+
 use tempo_fixture::*;
 
 const SOURCE_DECISION: &str = include_str!("support/audience_safe_profile_contract.json");

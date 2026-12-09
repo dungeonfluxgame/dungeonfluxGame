@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use df_model::checkpoint::*;
 use df_types::{
     BuildIdentity, MemberId, RecoveryEpoch, RevisionLabel, RunId, SessionId, SessionRevision,
@@ -5,7 +7,6 @@ use df_types::{
 use df_world::{
     DueSelection, DueSelectionError, DueSelectionLimits, DueSelectionRequest, select_due_events,
 };
-use std::time::Duration;
 
 fn label(value: &str) -> RevisionLabel {
     RevisionLabel::new(Some(value)).unwrap()

@@ -4,12 +4,11 @@ mod tempo_fixture;
 
 use std::time::Duration;
 
-use df_engine::director_staging::*;
 use df_model::checkpoint::*;
 use df_tempo::elapsed::*;
 use df_tempo::impulse::*;
 use df_types::MemberId;
-use df_world::{DueSelectionLimits, DueSelectionRequest};
+
 use tempo_fixture::*;
 
 fn impulse_policy(current: &Checkpoint) -> ImpulsePolicy {
@@ -183,44 +182,6 @@ fn controlled_elapsed_slew_decay_and_deadband_are_exact_and_bounded() {
     assert_eq!(unchanged.state, current.state().tempo);
     assert_eq!(unchanged.curve, None);
     assert_eq!(unchanged.disposition, ElapsedDisposition::Unchanged);
-
-    // The new public consumer follows the actual existing engine director staging boundary.
-    let directors = compose_director_candidates(
-        &current,
-        current.pins(),
-        DueSelectionRequest {
-            expected_basis: current.basis(),
-            target_time: current.state().logical_time,
-            paused: false,
-            deadline_remaining: Duration::from_secs(1),
-            policy: &content(),
-        },
-        DirectorCandidates {
-            interaction: None,
-            narrative: None,
-        },
-        DirectorLimits {
-            maximum_checkpoint_bytes: 1024 * 1024,
-            maximum_pass_bytes: 5 * 1024 * 1024,
-            maximum_relationships: 10,
-            world: DueSelectionLimits {
-                queue_events: 10,
-                selected_events: 10,
-                output_bytes: 1024 * 1024,
-            },
-        },
-    )
-    .unwrap();
-    let DirectorStaging::Staged(directors) = directors else {
-        panic!("empty world reaches tempo")
-    };
-    let selected = directors.candidate();
-    let proposal = advance(selected, 31, true, 10);
-    let mut candidate = selected.state().clone();
-    candidate.tempo = proposal.state;
-    assert_ne!(candidate.tempo, selected.state().tempo);
-    candidate.tempo = selected.state().tempo.clone();
-    assert_eq!(candidate, *selected.state());
 }
 
 #[test]

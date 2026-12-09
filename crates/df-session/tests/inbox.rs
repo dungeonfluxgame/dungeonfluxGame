@@ -1,6 +1,7 @@
-use df_session::inbox::{ActorInput, AdmissionSequence, InboxHandle, Reducer, bounded_inbox};
 use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
+
+use df_session::inbox::{ActorInput, AdmissionSequence, InboxHandle, Reducer, bounded_inbox};
 
 struct Input(u8);
 impl ActorInput for Input {

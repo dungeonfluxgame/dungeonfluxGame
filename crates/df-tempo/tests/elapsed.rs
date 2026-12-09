@@ -1,9 +1,11 @@
 mod tempo_fixture;
 
+use std::time::Duration;
+
 use df_model::checkpoint::{CheckpointError, ExecutionMode};
 use df_tempo::elapsed::*;
 use df_types::{BuildIdentity, RunId, SessionId};
-use std::time::Duration;
+
 use tempo_fixture::*;
 
 #[test]

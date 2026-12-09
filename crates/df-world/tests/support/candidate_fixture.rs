@@ -1,5 +1,13 @@
 // Canonical model test fixture reused from crates/df-model/tests/commands.rs.
-use df_model::checkpoint::*;
+use df_model::checkpoint::{
+    AudienceScope, Basis, CHECKPOINT_SCHEMA, CharacterState, Checkpoint, CheckpointError,
+    CheckpointLimits, CheckpointPins, ContentDigest, ContentPins, ContentReference,
+    ContinuityState, EntityId, ExecutionMode, FactId, FactValue, GameFact, GameState, LogicalTime,
+    MembershipLink, NarrativeState, OfferedResponse, PendingInput, PendingResolution, Position,
+    RecoveryState, ReferenceInventory, ResolutionId, ResolutionWindow, ResourceConstraint,
+    ResourceSpend, ResourceState, RuleReference, RulesMode, RulesPins, TempoState, TriggerPhase,
+    WindowId, WorldEntity,
+};
 use df_types::{
     BuildIdentity, MemberId, OperationId, RecoveryEpoch, RevisionLabel, RunId, SessionId,
     SessionRevision,

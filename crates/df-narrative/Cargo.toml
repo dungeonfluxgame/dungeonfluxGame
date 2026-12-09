@@ -11,9 +11,9 @@ df-content = { path = "../df-content" }
 df-model = { path = "../df-model" }
 df-types = { path = "../df-types" }
 df-knowledge = { path = "../df-knowledge" }
+serde = { version = "=1.0.229", features = ["derive"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-df-engine = { path = "../df-engine" }
 df-rules = { path = "../df-rules" }
 df-session = { path = "../df-session" }
 df-world = { path = "../df-world" }

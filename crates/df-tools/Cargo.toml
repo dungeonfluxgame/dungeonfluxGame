@@ -36,7 +36,6 @@ tokio.workspace = true
 df-imagery = { path = "../df-imagery" }
 df-telemetry = { path = "../df-telemetry" }
 getrandom = "=0.2.17"
-df-intent = { path = "../df-intent" }
 axum = { version = "0.8", features = ["ws"] }
 tonic = { workspace = true, features = ["transport", "router"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "time", "signal", "process"] }
@@ -46,12 +45,10 @@ df-api = { path = "../df-api" }
 df-ai = { path = "../df-ai" }
 df-auth = { path = "../df-auth" }
 df-campaign = { path = "../df-campaign", features = ["routes"] }
-df-combat = { path = "../df-combat" }
 # The supplier tariff (price table and bill reader) the cost book shares with the money core.
 df-commerce = { path = "../df-commerce" }
 df-content = { path = "../df-content" }
 df-encounter = { path = "../df-encounter" }
-df-engine = { path = "../df-engine" }
 df-interaction = { path = "../df-interaction" }
 df-model = { path = "../df-model" }
 df-knowledge = { path = "../df-knowledge" }
@@ -62,7 +59,6 @@ df-provider-api = { path = "../df-provider-api" }
 df-providers = { path = "../df-providers" }
 df-session = { path = "../df-session" }
 df-tempo = { path = "../df-tempo" }
-df-render = { path = "../df-render" }
 serde_path_to_error = "=0.1.20"
 tokio-postgres = "=0.7.15"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
@@ -73,8 +69,6 @@ winapi-util = "=0.1.11"
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Threading", "Win32_UI_Shell"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-df-ui = { path = "../df-ui" }
-df-render = { path = "../df-render" }
 js-sys = "=0.3.106"
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true

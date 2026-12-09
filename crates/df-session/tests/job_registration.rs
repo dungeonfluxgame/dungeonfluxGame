@@ -6,6 +6,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use tokio::runtime::Builder;
+use tokio::time::Instant;
+
 use df_model::checkpoint::{
     Basis, ContentReference, DurableIntent, DurableStatus, EffectId, EffectKind, JobId,
 };
@@ -13,53 +16,116 @@ use df_observe::OperationContext;
 use df_session::inbox::ActorInput;
 use df_session::jobs::*;
 use df_types::{OperationId, RecoveryEpoch, RevisionLabel, RunId, SessionId, SessionRevision};
-use tokio::runtime::Builder;
-use tokio::time::Instant;
 
-const CONTRACT_LITERAL: &str = r##"{
-  "alternatives": [
-    {
-      "decision": "rejected",
-      "option": "Spawn first and register its handle afterwards",
-      "reason": "Immediate completion or panic can escape ownership."
-    },
-    {
-      "decision": "rejected",
-      "option": "Use RPC cancellation for already accepted effects",
-      "reason": "Durable session/run work survives cancelled or lost receipt waits."
-    },
-    {
-      "decision": "rejected",
-      "option": "Release registration when cancellation is requested",
-      "reason": "A queued or completed child must still be joined, and cancellation cannot undo completed work."
-    },
-    {
-      "decision": "rejected",
-      "option": "Advertise all effect kinds as ready using no-op executors",
-      "reason": "An actual compiled binding and native ownership are required; missing executors remain explicit."
-    }
-  ],
-  "attempt_id": "B-F23-D02-a1",
-  "decision": {
-    "authority": "Supplied intent/status/context are data only. Actual durable acknowledgement, current owner fence, auth, spend/journal and paid-egress readiness remain the native caller's responsibilities. Missing or ambiguous compiled factories refuse.",
-    "bounds": "Caller-selected nonzero item and retained-capacity bounds; no unbounded executor scan. Retained capacities cover registration/context/future payload, excluding opaque Tokio allocator overhead. Owned future implementations preserve ActorInput capacity accounting and bounded nonblocking behavior.",
-    "clock": "Explicit monotonic owner wakes and independently scheduled deadlines never advance canonical game logical time.",
-    "lifecycle": "Only actual joined completion, failure, panic, cancellation or deadline releases registration. Cancelled RPC receipt waits do not appear in the job lifetime. Full identity mismatches are inert.",
-    "owner": "The native JobRegistry owns the exact effect/basis/run/operation/job/generation registration before the compiled preparation function is invoked and before Tokio JoinSet may poll work."
-  },
-  "objective": "Specify job registration lifecycle; expected: effects owned before spawn.",
-  "original_acceptance": [
-    "effects owned before spawn",
-    "The named outcome has actual source/build-bound evidence; unsupported, pending, failed and unperformed checks remain explicit."
-  ],
-  "task_id": "B-F23-D02",
-  "unresolved": [
-    "F23-I03/W01 own production DurableOwner/actor/supervisor wiring and whole-game observation.",
-    "Current df-server source has no Cargo package and its MissingEffectExecutor catalogue is unchanged.",
-    "No PostgreSQL commit, paid egress, restart/takeover, physical-device, browser/audio or full-game readiness qualification is delivered by this Source contract.",
-    "Compiler/native/Git/integration qualifications remain UNPERFORMED until Root-issued release and independent review."
-  ]
-}"##;
+const CONTRACT_LITERAL: &str = concat!(
+    r##"{"##,
+    "\n",
+    r##"  "alternatives": ["##,
+    "\n",
+    r##"    {"##,
+    "\n",
+    r##"      "decision": "rejected","##,
+    "\n",
+    r##"      "option": "Spawn first and register its handle afterwards","##,
+    "\n",
+    r##"      "reason": "Immediate completion or panic can escape ownership.""##,
+    "\n",
+    r##"    },"##,
+    "\n",
+    r##"    {"##,
+    "\n",
+    r##"      "decision": "rejected","##,
+    "\n",
+    r##"      "option": "Use RPC cancellation for already accepted effects","##,
+    "\n",
+    r##"      "reason": "Durable session/run work survives cancelled or lost receipt waits.""##,
+    "\n",
+    r##"    },"##,
+    "\n",
+    r##"    {"##,
+    "\n",
+    r##"      "decision": "rejected","##,
+    "\n",
+    r##"      "option": "Release registration when cancellation is requested","##,
+    "\n",
+    r##"      "reason": "A queued or completed child must still be joined, and cancellation "##,
+    r##"cannot undo completed work.""##,
+    "\n",
+    r##"    },"##,
+    "\n",
+    r##"    {"##,
+    "\n",
+    r##"      "decision": "rejected","##,
+    "\n",
+    r##"      "option": "Advertise all effect kinds as ready using no-op executors","##,
+    "\n",
+    r##"      "reason": "An actual compiled binding and native ownership are required; "##,
+    r##"missing executors remain explicit.""##,
+    "\n",
+    r##"    }"##,
+    "\n",
+    r##"  ],"##,
+    "\n",
+    r##"  "attempt_id": "B-F23-D02-a1","##,
+    "\n",
+    r##"  "decision": {"##,
+    "\n",
+    r##"    "authority": "Supplied intent/status/context are data only. Actual durable "##,
+    r##"acknowledgement, current owner fence, auth, spend/journal and paid-egress readiness "##,
+    r##"remain the native caller's responsibilities. Missing or ambiguous compiled "##,
+    r##"factories refuse.","##,
+    "\n",
+    r##"    "bounds": "Caller-selected nonzero item and retained-capacity bounds; no "##,
+    r##"unbounded executor scan. Retained capacities cover registration/context/future "##,
+    r##"payload, excluding opaque Tokio allocator overhead. Owned future implementations "##,
+    r##"preserve ActorInput capacity accounting and bounded nonblocking behavior.","##,
+    "\n",
+    r##"    "clock": "Explicit monotonic owner wakes and independently scheduled deadlines "##,
+    r##"never advance canonical game logical time.","##,
+    "\n",
+    r##"    "lifecycle": "Only actual joined completion, failure, panic, cancellation or "##,
+    r##"deadline releases registration. Cancelled RPC receipt waits do not appear in the "##,
+    r##"job lifetime. Full identity mismatches are inert.","##,
+    "\n",
+    r##"    "owner": "The native JobRegistry owns the exact "##,
+    r##"effect/basis/run/operation/job/generation registration before the compiled "##,
+    r##"preparation function is invoked and before Tokio JoinSet may poll work.""##,
+    "\n",
+    r##"  },"##,
+    "\n",
+    r##"  "objective": "Specify job registration lifecycle; expected: effects owned before "##,
+    r##"spawn.","##,
+    "\n",
+    r##"  "original_acceptance": ["##,
+    "\n",
+    r##"    "effects owned before spawn","##,
+    "\n",
+    r##"    "The named outcome has actual source/build-bound evidence; unsupported, "##,
+    r##"pending, failed and unperformed checks remain explicit.""##,
+    "\n",
+    r##"  ],"##,
+    "\n",
+    r##"  "task_id": "B-F23-D02","##,
+    "\n",
+    r##"  "unresolved": ["##,
+    "\n",
+    r##"    "F23-I03/W01 own production DurableOwner/actor/supervisor wiring and whole-game "##,
+    r##"observation.","##,
+    "\n",
+    r##"    "Current df-server source has no Cargo package and its MissingEffectExecutor "##,
+    r##"catalogue is unchanged.","##,
+    "\n",
+    r##"    "No PostgreSQL commit, paid egress, restart/takeover, physical-device, "##,
+    r##"browser/audio or full-game readiness qualification is delivered by this Source "##,
+    r##"contract.","##,
+    "\n",
+    r##"    "Compiler/native/Git/integration qualifications remain UNPERFORMED until "##,
+    r##"Root-issued release and independent review.""##,
+    "\n",
+    r##"  ]"##,
+    "\n",
+    r##"}"##,
+);
 
 static POLLS: [AtomicUsize; 16] = [const { AtomicUsize::new(0) }; 16];
 struct Probe(JobDispatch);
