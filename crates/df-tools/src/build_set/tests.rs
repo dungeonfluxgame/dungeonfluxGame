@@ -84,11 +84,13 @@ fn candidate(base: &Path, generation: usize) -> (PathBuf, Manifest) {
 
 impl Fixture {
     fn new() -> Self {
-        let base = std::env::temp_dir().join(format!(
-            "build-set-boundary-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let base = fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!(
+                "build-set-boundary-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
         directory(&base);
         let (input, manifest) = candidate(&base, 1);
         let root = base.join("published");
