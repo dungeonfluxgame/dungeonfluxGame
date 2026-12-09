@@ -3997,31 +3997,40 @@
 .kit-roll-mode-inspiration {
   animation: roll-fade var(--roll-faces) ease calc(var(--roll-faces-at) - var(--roll-age)) 1 both;
 }
-/* The tray: leather with a worn crosshatch grain, a gold inlaid rim and a stitched line inside
-   it, a pool of warm light where the dice land and a vignette, so the dice stand on something. */
+/* The tray: recessed obsidian-velvet well with a soft overhead spotlight and hairline gold rim,
+   hosting the 3D Jolt Physics dice canvas (or 2D fallback dice in static fixtures). */
 .kit-roll-tray {
   position: relative;
-  height: var(--tray-h, 11.5cqw);
+  height: var(--tray-h, 13cqw);
   contain: layout;
-  border-radius: 1.4cqw;
+  overflow: hidden;
+  border-radius: 1.1cqw;
   background:
-    radial-gradient(ellipse 55% 75% at 50% 55%, #d9904a30 0, #d9904a00 72%),
-    repeating-linear-gradient(45deg, #ffffff06 0 .1cqw, #0000 .1cqw .45cqw),
-    repeating-linear-gradient(-45deg, #0000001c 0 .1cqw, #0000 .1cqw .45cqw),
-    radial-gradient(ellipse 75% 95% at 28% 18%, #6a4126 0, #3f2616 48%, var(--roll-leather) 100%);
+    radial-gradient(ellipse 68% 76% at 50% 46%, #28365978 0, #141a2b88 55%, #090c14 100%),
+    linear-gradient(180deg, #0b0f19 0, #121828 100%);
   box-shadow:
-    inset 0 .35cqw 1cqw #ffffff1c,
-    inset 0 0 2.4cqw #000e,
-    inset 0 0 0 .5cqw #1a0e07,
-    inset 0 0 0 .66cqw #c6a36bcc,
-    inset 0 0 0 .78cqw #1a0e07;
+    inset 0 .4cqw 1.6cqw #000c,
+    inset 0 0 2.6cqw #000d,
+    inset 0 0 0 .12cqw #e6c88a44;
 }
 .kit-roll-tray::after {
   content: "";
   position: absolute;
-  inset: 1.05cqw;
-  border: .12cqw dashed #c6a36b66;
-  border-radius: 1cqw;
+  inset: .55cqw;
+  border: .08cqw solid #e6c88a24;
+  border-radius: .75cqw;
+  pointer-events: none;
+}
+.kit-roll-tray-3d .kit-roll-dice {
+  display: none;
+}
+.kit-roll-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  z-index: 2;
   pointer-events: none;
 }
 .kit-roll-dice {
@@ -4298,10 +4307,10 @@
   flex-direction: column;
   align-items: center;
   gap: .2cqw;
-  padding: .7cqw 1.5cqw .8cqw;
-  border-radius: 1.2cqw;
-  border: .16cqw solid #c6a36b99;
-  background: #0b0a12cc;
+  padding: .65cqw 1.4cqw .75cqw;
+  border-radius: .9cqw;
+  border: .1cqw solid #e6c88a48;
+  background: #0a0d1699;
   text-align: center;
   text-wrap: balance;
   overflow-wrap: break-word;
@@ -4309,17 +4318,17 @@
   color: var(--kit-text);
 }
 .kit-roll-against-vs {
-  font: 700 1.7cqw/1 var(--kit-body);
-  letter-spacing: .18em;
+  font: 700 1.6cqw/1 var(--kit-body);
+  letter-spacing: .2em;
   text-transform: uppercase;
   color: var(--kit-gold-hi);
+  opacity: .85;
 }
 .kit-roll-total-number,
 .kit-roll-against {
   animation: roll-fade var(--roll-sum) ease calc(var(--roll-sum-at) - var(--roll-age)) 1 both;
 }
-/* The verdict tints the total's box and the panel as it is stamped, in its tone's colour: the ring
-   of the box, the box's own glow and a wash from the foot of the panel. */
+/* The verdict tints the total's box and the panel as it is stamped, in its tone's colour. */
 .kit-roll-aura,
 .kit-roll-wash {
   inset: 0;
@@ -4333,25 +4342,25 @@
   z-index: 0;
 }
 .kit-roll-tone-positive .kit-roll-aura {
-  background: radial-gradient(ellipse 70% 90% at 35% 50%, #c2e06c4a, #c2e06c00 78%);
-  box-shadow: inset 0 0 0 .22cqw #c2e06ccc, inset 0 0 1.6cqw #c2e06c66;
+  background: radial-gradient(ellipse 75% 95% at 30% 50%, #5eead426, #5eead400 78%);
+  box-shadow: inset 0 0 0 .14cqw #6ee7b788, inset 0 0 1.2cqw #34d3992e;
 }
 .kit-roll-tone-negative .kit-roll-aura {
-  background: radial-gradient(ellipse 70% 90% at 35% 50%, #ff5a2e4a, #ff5a2e00 78%);
-  box-shadow: inset 0 0 0 .22cqw #ff7a52cc, inset 0 0 1.6cqw #ff5a2e66;
+  background: radial-gradient(ellipse 75% 95% at 30% 50%, #fb718526, #fb718500 78%);
+  box-shadow: inset 0 0 0 .14cqw #fb718588, inset 0 0 1.2cqw #f43f5e2e;
 }
 .kit-roll-tone-neutral .kit-roll-aura {
-  background: radial-gradient(ellipse 70% 90% at 35% 50%, #bcd3f23c, #bcd3f200 78%);
-  box-shadow: inset 0 0 0 .22cqw #bcd3f2cc, inset 0 0 1.6cqw #bcd3f255;
+  background: radial-gradient(ellipse 75% 95% at 30% 50%, #bcd3f224, #bcd3f200 78%);
+  box-shadow: inset 0 0 0 .14cqw #bcd3f277, inset 0 0 1.2cqw #bcd3f226;
 }
 .kit-roll-tone-positive .kit-roll-wash {
-  background: radial-gradient(ellipse 95% 55% at 50% 100%, #c2e06c30, #c2e06c00 75%);
+  background: radial-gradient(ellipse 95% 55% at 50% 100%, #34d39922, #34d39900 75%);
 }
 .kit-roll-tone-negative .kit-roll-wash {
-  background: radial-gradient(ellipse 95% 55% at 50% 100%, #ff5a2e30, #ff5a2e00 75%);
+  background: radial-gradient(ellipse 95% 55% at 50% 100%, #f43f5e24, #f43f5e00 75%);
 }
 .kit-roll-tone-neutral .kit-roll-wash {
-  background: radial-gradient(ellipse 95% 55% at 50% 100%, #bcd3f226, #bcd3f200 75%);
+  background: radial-gradient(ellipse 95% 55% at 50% 100%, #bcd3f21c, #bcd3f200 75%);
 }
 /* While the dice roll the total's place shows the target, or a dash, at full strength (it is read
    for over four seconds); it gives way to the total. */
@@ -4411,26 +4420,21 @@
   text-transform: uppercase;
   color: var(--kit-gold);
 }
-/* The verdict is a seal pressed on the panel's foot, half over its edge: the word large on dark
-   glass in a double ring of the verdict's colour, set down once (it grows from 1.25 to 1 and a
-   flash crosses it) and tilted a little. It belongs to the glass itself, not to its pane, whose
-   mask would cut it at the edge. */
+/* The verdict badge anchored cleanly at the panel's foot: level, crisp single-rim obsidian pill
+   with a subtle tone glow. */
 .kit-roll-verdict {
   position: absolute;
   z-index: 3;
   left: 50%;
-  bottom: -3cqw;
+  bottom: -2.4cqw;
   translate: -50% 0;
-  padding: .7cqw 3cqw .9cqw;
+  padding: .65cqw 2.8cqw .75cqw;
   border-radius: 99cqw;
-  border: .3cqw solid currentColor;
-  background: #0b0a12;
+  border: .18cqw solid currentColor;
+  background: linear-gradient(180deg, #131826 0, #0b0e17 100%);
   box-shadow:
-    0 0 0 .35cqw #0b0a12,
-    0 0 0 .6cqw currentColor,
-    0 .7cqw 1.6cqw #000c,
-    0 0 2.4cqw -.2cqw currentColor;
-  rotate: -2.5deg;
+    0 .6cqw 1.6cqw #000d,
+    0 0 1.6cqw -.4cqw currentColor;
   animation: roll-seal 250ms cubic-bezier(.2, .8, .3, 1) calc(var(--roll-verdict-at) - var(--roll-age)) 1 both;
 }
 .kit-roll-verdict::before {
@@ -4438,27 +4442,27 @@
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  background: radial-gradient(ellipse 80% 120% at 50% 40%, #ffffffc0, #ffffff00 70%);
+  background: radial-gradient(ellipse 80% 120% at 50% 40%, #ffffff90, #ffffff00 70%);
   pointer-events: none;
   opacity: 0;
   animation: roll-flash 500ms ease-out calc(var(--roll-verdict-at) - var(--roll-age)) 1 forwards;
 }
 .kit-roll-verdict-word {
-  font: 800 3.7cqw/1 var(--kit-display);
+  font: 800 3.3cqw/1 var(--kit-display);
   white-space: nowrap;
-  letter-spacing: .1em;
+  letter-spacing: .14em;
   text-transform: uppercase;
-  text-shadow: 0 0 1cqw currentColor;
+  text-shadow: 0 0 .8cqw currentColor;
 }
 .kit-roll-verdict-long .kit-roll-verdict-word {
-  font-size: 2.6cqw;
-  letter-spacing: .06em;
+  font-size: 2.5cqw;
+  letter-spacing: .08em;
 }
 .kit-roll-verdict-positive {
-  color: var(--roll-positive);
+  color: #6ee7b7;
 }
 .kit-roll-verdict-negative {
-  color: #ff9e82;
+  color: #fda4af;
 }
 .kit-roll-verdict-neutral {
   color: var(--roll-neutral);

@@ -6,6 +6,7 @@ pub mod brand;
 pub mod bubble_layout;
 pub mod clues;
 pub mod composer;
+pub mod dice_canvas;
 pub mod home;
 pub mod icons;
 pub mod inventory;

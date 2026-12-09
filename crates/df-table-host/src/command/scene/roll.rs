@@ -124,6 +124,7 @@ fn roll(words: &[String]) -> Result<Command, CommandError> {
         outcome: None,
         natural: NaturalMark::Unmarked,
         inspiration_reroll: None,
+        physics: None,
     };
     let (mut total, mut min_hold_ms) = (None, 0_u64);
     for (key, value) in keyed(pairs, ROLL_KEYS_TEXT, &ROLL_KEYS)? {

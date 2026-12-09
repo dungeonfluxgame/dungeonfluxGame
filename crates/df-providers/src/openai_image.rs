@@ -20,7 +20,7 @@ use crate::native_http::{
 /// The backend selector key for `DF_IMAGERY_BACKEND=openai`.
 pub const OPENAI_IMAGE_BACKEND: &str = "openai";
 /// Default ChatGPT/OpenAI image generation model.
-pub const OPENAI_IMAGE_DEFAULT_MODEL: &str = "gpt-image-1";
+pub const OPENAI_IMAGE_DEFAULT_MODEL: &str = "gpt-image-2.6-flare";
 /// Default OpenAI API base URL (overridable for local fakes or proxies).
 pub const OPENAI_IMAGE_DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 /// Multipart boundary prefix (ASCII, safe against random PNG bytes).

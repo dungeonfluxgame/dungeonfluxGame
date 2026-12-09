@@ -976,6 +976,69 @@ impl LookStudio {
         Ok(items)
     }
 
+    /// Ensures `hero` has its portrait, three-view reference sheet (`ref-<id>.png`), and
+    /// headshot (`head-<id>.png`) generated and present on disk before a game starts. Missing or
+    /// previously failed items are generated in order (`Portrait` -> `Sheet` -> `Headshot`).
+    pub(crate) async fn ensure_reference_pack(
+        self: &Arc<Self>,
+        app: &Arc<AppState>,
+        hero: u64,
+    ) -> Result<(), LookError> {
+        let record = {
+            let mut open = app.seats().open().await?;
+            open.books()
+                .hero(hero)
+                .cloned()
+                .ok_or(SeatError::UnknownHero { hero })?
+        };
+        let media = media_directory(app.playground().files());
+        let portrait_name = record.portrait.clone();
+        let sheet_name = record.pack.sheet.picture().map(str::to_owned);
+        let headshot_name = record.pack.headshot.picture().map(str::to_owned);
+        let (has_portrait, has_sheet, has_headshot) = run_blocking(
+            move || {
+                Ok((
+                    portrait_name
+                        .as_deref()
+                        .is_some_and(|name| media.join(name).is_file()),
+                    sheet_name
+                        .as_deref()
+                        .is_some_and(|name| media.join(name).is_file()),
+                    headshot_name
+                        .as_deref()
+                        .is_some_and(|name| media.join(name).is_file()),
+                ))
+            },
+            LookError::Stopped,
+        )
+        .await?;
+        if !has_portrait {
+            if record.portrait.is_some() {
+                self.attach(app, hero, None).await?;
+            }
+            self.set_item(app, hero, PackItem::Portrait, PackStatus::Pending)
+                .await;
+            if self
+                .make_item(app, hero, PackItem::Portrait)
+                .await
+                .is_none()
+            {
+                return Ok(());
+            }
+        }
+        if !has_sheet {
+            self.set_item(app, hero, PackItem::Sheet, PackStatus::Pending)
+                .await;
+            let _ = self.make_item(app, hero, PackItem::Sheet).await;
+        }
+        if !has_headshot {
+            self.set_item(app, hero, PackItem::Headshot, PackStatus::Pending)
+                .await;
+            let _ = self.make_item(app, hero, PackItem::Headshot).await;
+        }
+        Ok(())
+    }
+
     async fn pack_of(&self, app: &AppState, hero: u64) -> Result<HeroPack, LookError> {
         let mut open = app.seats().open().await?;
         let found = open
@@ -1154,46 +1217,51 @@ impl LookStudio {
             .map_err(|_| PictureFailure::Backend)
     }
 
-    /// A portrait of a hero locked in without one, painted anew on the frame's base pose from the
-    /// look it was locked in with, after Jev's judgement of it (REF-039).
+    /// A portrait of a hero locked in without one, painted anew from its locked look (or its
+    /// name, species, and class when locked without a look draft), after Jev's judgement.
     async fn fresh_portrait(
         &self,
         app: &AppState,
         studio: &Studio,
         record: &HeroRecord,
     ) -> Result<ImageRequest, PictureFailure> {
-        let look = record.look.as_ref().ok_or(PictureFailure::NoPortrait)?;
-        let public = PublicHero::of(record);
-        let description = studio
-            .description(&public, look)
-            .map_err(|_| PictureFailure::NoPrompt)?;
+        let description = match record.look.as_ref() {
+            Some(look) => {
+                let public = PublicHero::of(record);
+                studio
+                    .description(&public, look)
+                    .map_err(|_| PictureFailure::NoPrompt)?
+            }
+            None => format!("{}, a {} {}", record.name, record.species, record.class),
+        };
         let category = judge_look(&self.text, &description)
             .await
             .map_err(|_| PictureFailure::Backend)?;
         if held(category).is_some() {
             return Err(PictureFailure::Held);
         }
-        let frame = studio
-            .frame_of(&record.species)
-            .map_err(|_| PictureFailure::NoTemplate)?;
-        let base = Self::poses_now(app)
-            .await
-            .ok()
-            .and_then(|poses| {
+        let base = match studio.frame_of(&record.species) {
+            Ok(frame) => Self::poses_now(app).await.ok().and_then(|poses| {
                 poses
                     .frames
                     .get(&frame)
                     .and_then(|poses| poses.base.clone())
-            })
-            .ok_or(PictureFailure::NoTemplate)?;
-        ImageRequest::new(
+            }),
+            Err(_) => None,
+        };
+        let mut request = ImageRequest::new(
             &studio.first_prompt(&description),
             &item_name(PackItem::Portrait, record.id),
             Some(Purpose::Figure),
             Some(studio.prompts.pose_aspect),
         )
-        .and_then(|request| request.editing(&base))
-        .map_err(|_| PictureFailure::Backend)
+        .map_err(|_| PictureFailure::Backend)?;
+        if let Some(base) = base {
+            request = request
+                .editing(&base)
+                .map_err(|_| PictureFailure::Backend)?;
+        }
+        Ok(request)
     }
 
     /// The picture of `item` for `hero`, made and stored.

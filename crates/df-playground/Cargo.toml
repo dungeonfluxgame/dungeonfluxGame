@@ -19,10 +19,11 @@ serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.151"
 df-scene-layout = { path = "../df-scene-layout" }
 df-campaign-wire = { path = "../df-campaign-wire" }
+df-battle-dice = { path = "../df-battle-dice" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
 js-sys = "=0.3.106"
 gloo-timers = { version = "0.3", features = ["futures"] }
-web-sys = { workspace = true, features = ["Window", "Location", "Document", "Element", "HtmlElement", "CssStyleDeclaration","HtmlSelectElement", "Node", "NodeList", "HtmlCollection", "HtmlAudioElement", "HtmlMediaElement", "HtmlImageElement", "Navigator", "UserActivation", "Event", "EventTarget", "Response", "RequestInit", "Headers", "Performance", "MediaQueryList", "DomRect", "console", "MediaDevices", "MediaStream", "MediaStreamConstraints", "MediaStreamTrack", "MediaStreamAudioSourceNode", "AudioContext", "BaseAudioContext", "AudioNode", "AudioDestinationNode", "ScriptProcessorNode", "AudioProcessingEvent", "AudioBuffer", "HtmlInputElement", "KeyboardEvent", "DomException", "Storage", "Crypto", "AbortController", "AbortSignal"] }
+web-sys = { workspace = true, features = ["Window", "Location", "Document", "Element", "HtmlElement", "HtmlCanvasElement", "CanvasRenderingContext2d", "CssStyleDeclaration","HtmlSelectElement", "Node", "NodeList", "HtmlCollection", "HtmlAudioElement", "HtmlMediaElement", "HtmlImageElement", "Navigator", "UserActivation", "Event", "EventTarget", "Response", "RequestInit", "Headers", "Performance", "MediaQueryList", "DomRect", "console", "MediaDevices", "MediaStream", "MediaStreamConstraints", "MediaStreamTrack", "MediaStreamAudioSourceNode", "AudioContext", "BaseAudioContext", "AudioNode", "AudioDestinationNode", "ScriptProcessorNode", "AudioProcessingEvent", "AudioBuffer", "HtmlInputElement", "KeyboardEvent", "DomException", "Storage", "Crypto", "AbortController", "AbortSignal"] }

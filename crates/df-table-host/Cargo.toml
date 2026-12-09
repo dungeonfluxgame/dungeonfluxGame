@@ -33,6 +33,7 @@ df-ai = { path = "../df-ai" }
 df-providers = { path = "../df-providers" }
 df-provider-api = { path = "../df-provider-api" }
 df-model = { path = "../df-model" }
+df-battle-dice = { path = "../df-battle-dice" }
 df-battle-script = { path = "../df-battle-script" }
 df-narrative = { path = "../df-narrative" }
 df-world = { path = "../df-world" }

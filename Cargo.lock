@@ -1092,6 +1092,7 @@ dependencies = [
 name = "df-playground"
 version = "0.1.0"
 dependencies = [
+ "df-battle-dice",
  "df-campaign-wire",
  "df-scene-layout",
  "gloo-timers",
@@ -1297,6 +1298,7 @@ dependencies = [
  "base64 0.22.1",
  "df-ai",
  "df-api",
+ "df-battle-dice",
  "df-battle-script",
  "df-campaign",
  "df-content",

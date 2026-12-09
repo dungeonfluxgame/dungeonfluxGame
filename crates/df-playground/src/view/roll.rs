@@ -104,7 +104,14 @@ impl Driver {
         self.left = None;
         self.gone = None;
         let plan = TumblePlan::new(fresh_seed(), roll.view.dice.len() * 2 + 1);
-        let schedule = RollSchedule::new(plan.tumble_ms, roll.min_hold_ms);
+        let tumble_ms = roll
+            .view
+            .physics
+            .as_ref()
+            .map_or(plan.tumble_ms, |physics| {
+                u64::from(physics.settle_ms).clamp(1_000, 4_500)
+            });
+        let schedule = RollSchedule::new(tumble_ms, roll.min_hold_ms);
         self.shown = Some((roll.serial, now));
         self.plan = Some(plan);
         self.schedule = Some(schedule);
@@ -176,7 +183,21 @@ pub fn card(document: &Document, scene: &TvScene) -> Result<Option<Element>, JsV
     set_style(&layer, &staging_vars(schedule, age_ms))?;
     layer.set_attribute("data-roll", &roll.view.id)?;
     layer.set_attribute("data-serial", &roll.serial.to_string())?;
-    append(&layer, &draw(document, &RollCard::from(&roll.view), &plan)?)?;
+    let card_el = draw(document, &RollCard::from(&roll.view), &plan)?;
+    if let Some(physics) = &roll.view.physics
+        && let Ok(Some(tray)) = card_el.query_selector(".kit-roll-tray")
+    {
+        let existing = tray.get_attribute("class").unwrap_or_default();
+        tray.set_attribute("class", &format!("{existing} kit-roll-tray-3d"))?;
+        let canvas = super::dice_canvas::mount(
+            document,
+            physics.clone(),
+            schedule.tumble_start_ms(),
+            age_ms,
+        )?;
+        append(&tray, &canvas)?;
+    }
+    append(&layer, &card_el)?;
     Ok(Some(layer))
 }
 

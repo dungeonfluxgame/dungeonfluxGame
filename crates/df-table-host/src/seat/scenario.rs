@@ -477,7 +477,8 @@ pub(crate) async fn not_started(app: &Arc<AppState>, party: &[(u64, Option<Strin
 /// words.
 fn cause_words(cause: &str) -> &'static str {
     match cause {
-        "no_reference" => "a hero's reference sheet is not made yet",
+        "no_portrait" => "a hero's portrait must be made before starting",
+        "no_reference" => "a hero's reference sheet must be made before starting",
         "no_look" => "a hero's look is not locked in",
         "no_hero" => "a seat has no hero to play",
         "no_party" => "nobody at the table is ready to play",
@@ -624,19 +625,43 @@ pub(super) fn look_key(sheet: &str, look: &str) -> String {
 
 /// What the runner is told of the hero's looks: the reference sheet the pictures of `persona`
 /// follow (the look studio's one reference lookup, which answers the hero's pack sheet for the
-/// seat bound to it) and the locked design in words. A hero with no picture (pictures off, or a
-/// look that failed) plays on text: its sheet is empty and its look is its name, species and class
-/// in words (the owner's rule: play on text when images fail). `Err` with the cause key only when
-/// a lookup itself fails.
+/// seat bound to it) and the locked design in words. Every hero MUST have both a portrait and a
+/// reference sheet on disk before a game starts (`no_portrait` / `no_reference` otherwise).
 async fn hero_looks(
     app: &AppState,
     persona: &str,
     hero: &HeroRecord,
 ) -> Result<(String, String), &'static str> {
+    let media = crate::media_library::media_directory(app.playground().files());
+    let portrait = hero
+        .portrait
+        .as_deref()
+        .or_else(|| hero.pack.headshot.picture())
+        .or_else(|| hero.pack.portrait.picture())
+        .map(str::to_owned);
+    let Some(portrait) = portrait else {
+        return Err("no_portrait");
+    };
     let sheet = LookStudio::reference_of(app, persona)
         .await
         .map_err(|error| error.key())?
-        .unwrap_or_default();
+        .or_else(|| hero.pack.sheet.picture().map(str::to_owned))
+        .ok_or("no_reference")?;
+    let (portrait_ok, sheet_ok) = {
+        let portrait_path = media.join(&portrait);
+        let sheet_path = media.join(&sheet);
+        crate::blocking::run_blocking(
+            move || Ok((portrait_path.is_file(), sheet_path.is_file())),
+            "no_reference",
+        )
+        .await?
+    };
+    if !portrait_ok {
+        return Err("no_portrait");
+    }
+    if !sheet_ok {
+        return Err("no_reference");
+    }
     let look = LookStudio::locked_look(app, hero)
         .await
         .map_err(|error| error.key())?
@@ -731,8 +756,21 @@ pub(crate) async fn launch(
     scenario.set_ended(None);
     let party = party_of(&launches);
     let mut prepared = Vec::with_capacity(launches.len());
-    for launch in launches {
+    for mut launch in launches {
         let persona = persona_of(launch.hero.id);
+        if let Some(look) = app.look() {
+            if let Err(error) = look.ensure_reference_pack(app, launch.hero.id).await {
+                app.record_line_and_echo(format!(
+                    "SCENARIO hero_reference_failed hero={} cause={}",
+                    launch.hero.id,
+                    error.key()
+                ));
+            } else if let Ok(mut open) = app.seats().open().await
+                && let Some(updated) = open.books().hero(launch.hero.id).cloned()
+            {
+                launch.hero = updated;
+            }
+        }
         match hero_looks(app, &persona, &launch.hero).await {
             Ok((sheet, look)) => prepared.push(Prepared {
                 launch,
@@ -1027,15 +1065,15 @@ pub(crate) async fn launch(
 }
 
 #[cfg(all(test, feature = "dev-surfaces"))]
-mod text_only_tests {
+mod hero_reference_tests {
     use super::hero_looks;
     use crate::seat::book::{HeroOwner, HeroRecord};
     use crate::test_support::{STARTER_FILES, start};
 
     #[tokio::test]
-    async fn a_hero_with_no_picture_plays_on_text_instead_of_stopping_the_day() {
+    async fn a_hero_without_portrait_and_reference_is_refused_before_start() {
         let running = start(&STARTER_FILES).await;
-        let hero = HeroRecord {
+        let mut hero = HeroRecord {
             id: 9,
             owner: HeroOwner::Friend { profile: 1 },
             name: "Pip".to_owned(),
@@ -1054,11 +1092,15 @@ mod text_only_tests {
             base_picks: Default::default(),
             revision: 0,
         };
-        // No portrait and no reference sheet (pictures off): the day's look is the hero in words.
-        let (sheet, look) = hero_looks(&running.state, "hero-9", &hero)
+        let err = hero_looks(&running.state, "hero-9", &hero)
             .await
-            .expect("a text-only hero is accepted");
-        assert_eq!(sheet, "");
-        assert_eq!(look, "Pip, a elf wizard");
+            .expect_err("a hero without a portrait cannot start");
+        assert_eq!(err, "no_portrait");
+
+        hero.portrait = Some("portrait-9.png".to_owned());
+        let err = hero_looks(&running.state, "hero-9", &hero)
+            .await
+            .expect_err("a hero without a reference sheet cannot start");
+        assert_eq!(err, "no_reference");
     }
 }

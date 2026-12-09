@@ -1012,21 +1012,25 @@ mod tests {
         assert_eq!(preset, "bell_before_dusk_gate");
 
         let wave = GauntletWave {
-            index: 1,
-            title: "The Dusk Tide at the River Gate".to_owned(),
+            wave_index: 0,
             scene_id: "gate".to_owned(),
-            encounter_id: enc.id.clone(),
-            preset_id: preset,
-            surprise_id: Some("surp_dusk_surge".to_owned()),
-            foreshadowing: "The river turns early as the moon-bell stays silent.".to_owned(),
-            climax_note: "Clear the drowned husks and ring the double beat before dusk.".to_owned(),
+            preset_id: preset.clone(),
+            title: "The Dusk Tide at the River Gate".to_owned(),
+            opening_beat: "The river turns early as the moon-bell stays silent.".to_owned(),
+            boss_name: "River-Tide Warden".to_owned(),
+            boss_taunt: "The dusk tide claims the river gate!".to_owned(),
+            mid_fight_twist_round: Some(2),
+            mid_fight_surprise_id: Some("surp_dusk_surge".to_owned()),
+            victory_beat: "The river gate holds and the moon-bell answers.".to_owned(),
+            defeat_beat: "The dusk tide breaches the river gate.".to_owned(),
+            short_rest_after: false,
         };
-        let result = run_gauntlet_wave(&battle_assets_root(), &mut story, &wave, 20261208)
+        let result = run_gauntlet_wave(&battle_assets_root(), 20261208, &wave, &mut story)
             .expect("bell_before_dusk_gate battle runs cleanly");
         assert!(result.rounds >= 1, "battle should last at least 1 round");
         assert!(
-            story.steering.triggered_encounters.contains(&enc.id),
-            "battle must mark enc_gate_dusk_tide triggered in Story::steering"
+            story.steering.triggered_encounters.contains(&preset),
+            "battle must mark bell_before_dusk_gate triggered in Story::steering"
         );
     }
 }

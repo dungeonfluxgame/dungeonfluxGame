@@ -194,12 +194,14 @@ pub(super) fn roll_view(
         }),
         _ => None,
     };
+    let dice = view_dice(&result.dice)?;
+    let physics = simulate_jolt_throw(&dice);
     Ok(RollView {
         id,
         title: title_of(result.subject, contested),
         kind: kind_of(result.subject, contested),
         mode: mode_of(result.mode),
-        dice: view_dice(&result.dice)?,
+        dice,
         modifiers: result
             .modifiers
             .iter()
@@ -216,5 +218,33 @@ pub(super) fn roll_view(
         outcome: outcome_of(result.outcome, contested),
         natural: natural_of(result.natural),
         inspiration_reroll,
+        physics,
     })
+}
+
+/// Runs a real Jolt Physics throw for the dice in a tabletop roll with a fresh random seed.
+pub(crate) fn simulate_jolt_throw(dice: &[RollDie]) -> Option<df_battle_dice::wire::DiceThrowView> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+
+    let mut rolls = Vec::new();
+    for die in dice {
+        let Some(physical) = df_battle_dice::dice_for(u32::from(die.sides), u32::from(die.face))
+        else {
+            return None;
+        };
+        rolls.extend(physical);
+    }
+    if rolls.is_empty() || rolls.len() > df_battle_dice::MAXIMUM_DICE {
+        return None;
+    }
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos() as u64);
+    let seq = COUNTER.fetch_add(0x9e37_79b9_7f4a_7c15, Ordering::Relaxed);
+    let seed = nanos ^ seq;
+    let tumbler = df_battle_dice::JoltTumbler::new();
+    df_battle_dice::throw_dice(&tumbler, seed, &rolls).ok()
 }

@@ -55,6 +55,7 @@ fn a_skill_check_reads_its_dice_modifiers_target_and_verdict_as_given() {
             outcome: Some(RollOutcome::Success),
             natural: NaturalMark::Unmarked,
             inspiration_reroll: None,
+            physics: None,
         }
     );
     assert_eq!(view.check(), Ok(()));
