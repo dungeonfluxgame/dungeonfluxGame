@@ -243,4 +243,146 @@ fn grpc_websocket_origin_guard_blocks_cswsh_and_allows_same_origin() {
     null_origin.insert(header::HOST, HeaderValue::from_static("127.0.0.1:7892"));
     null_origin.insert(header::ORIGIN, HeaderValue::from_static("null"));
     assert!(!crate::grpc::ws_origin_allowed(&null_origin));
+
+    // Scheme downgrade: http Origin with X-Forwarded-Proto: https is refused.
+    let mut scheme_downgrade = HeaderMap::new();
+    scheme_downgrade.insert(header::HOST, HeaderValue::from_static("dungeonflux.com"));
+    scheme_downgrade.insert(
+        header::ORIGIN,
+        HeaderValue::from_static("http://dungeonflux.com"),
+    );
+    scheme_downgrade.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+    assert!(!crate::grpc::ws_origin_allowed(&scheme_downgrade));
+
+    // Matching https Origin with X-Forwarded-Proto: https is allowed.
+    let mut scheme_match = HeaderMap::new();
+    scheme_match.insert(header::HOST, HeaderValue::from_static("dungeonflux.com"));
+    scheme_match.insert(
+        header::ORIGIN,
+        HeaderValue::from_static("https://dungeonflux.com"),
+    );
+    scheme_match.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+    assert!(crate::grpc::ws_origin_allowed(&scheme_match));
+
+    // Explicit port mismatch against Origin default port is refused.
+    let mut port_mismatch = HeaderMap::new();
+    port_mismatch.insert(header::HOST, HeaderValue::from_static("dungeonflux.com:80"));
+    port_mismatch.insert(
+        header::ORIGIN,
+        HeaderValue::from_static("https://dungeonflux.com"),
+    );
+    assert!(!crate::grpc::ws_origin_allowed(&port_mismatch));
+
+    // Cross-site Sec-Fetch-Site is refused even without Origin.
+    let mut cross_site = HeaderMap::new();
+    cross_site.insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
+    assert!(!crate::grpc::ws_origin_allowed(&cross_site));
+}
+
+#[tokio::test]
+async fn watch_hand_enforces_signed_seat_grants_and_blocks_cross_hero_or_empty() {
+    use crate::hand::seats::{BATTLE_SEAT_GRANT_HEADER, SignedBattleSeats, sign_battle_seat_grant};
+    use axum::http::HeaderValue;
+
+    const SECRET: &str = "0123456789abcdef-watch-hand-secret";
+    let levels = catalog_directory();
+    let package = tempfile::tempdir().expect("temporary folder");
+    let assets = tempfile::tempdir().expect("temporary folder");
+    write_file(assets.path(), "scripts/encounter.lua", ENCOUNTER);
+    write_file(assets.path(), "scripts/turns.lua", TURNS);
+    let catalog = LevelCatalog::load(levels.path()).expect("a catalog");
+    let settings = BattleSettings {
+        assets_directory: assets.path().to_owned(),
+        seed: 1,
+        tick: Duration::from_secs(60),
+        preset: None,
+        party: None,
+        replays_directory: package.path().join("replays"),
+    };
+    let host = Arc::new(BattleHost::new(
+        catalog,
+        settings,
+        package.path().to_owned(),
+        Vec::new(),
+        Arc::new(SignedBattleSeats::new(Some(SECRET))),
+    ));
+    host.start(LEVEL, Vec::new()).await.expect("start battle");
+
+    // Unauthenticated WatchHand (both named hero and empty actor_id) is denied.
+    let unauthed = BattleGrpcService::new(Arc::downgrade(&host));
+    let err = unauthed
+        .watch_hand(Request::new(WatchHandRequest {
+            level: LEVEL.to_owned(),
+            actor_id: "hero".to_owned(),
+        }))
+        .await
+        .err()
+        .expect("unauthenticated named watch_hand must fail");
+    assert_eq!(err.code(), tonic::Code::PermissionDenied);
+
+    let err = unauthed
+        .watch_hand(Request::new(WatchHandRequest {
+            level: LEVEL.to_owned(),
+            actor_id: String::new(),
+        }))
+        .await
+        .err()
+        .expect("unauthenticated empty actor_id watch_hand must fail");
+    assert_eq!(err.code(), tonic::Code::PermissionDenied);
+
+    // Upgrade-bound grant for "hero" allows "hero", rejects "goblin" and empty actor_id.
+    let grant = sign_battle_seat_grant(SECRET, 1, "hero", u64::MAX).expect("grant");
+    let bound = BattleGrpcService::with_upgrade_seat_grant(
+        Arc::downgrade(&host),
+        Some(HeaderValue::from_str(&grant).expect("header")),
+    );
+    assert!(
+        bound
+            .watch_hand(Request::new(WatchHandRequest {
+                level: LEVEL.to_owned(),
+                actor_id: "hero".to_owned(),
+            }))
+            .await
+            .is_ok()
+    );
+    let cross = bound
+        .watch_hand(Request::new(WatchHandRequest {
+            level: LEVEL.to_owned(),
+            actor_id: "goblin".to_owned(),
+        }))
+        .await
+        .err()
+        .expect("cross-hero watch_hand must fail");
+    assert_eq!(cross.code(), tonic::Code::PermissionDenied);
+
+    // Metadata-carried grant also works when no upgrade header was attached.
+    let mut meta_req = Request::new(WatchHandRequest {
+        level: LEVEL.to_owned(),
+        actor_id: "hero".to_owned(),
+    });
+    meta_req
+        .metadata_mut()
+        .insert(BATTLE_SEAT_GRANT_HEADER, grant.parse().expect("meta"));
+    assert!(unauthed.watch_hand(meta_req).await.is_ok());
+}
+
+#[tokio::test]
+async fn grpc_active_tunnel_semaphore_enforces_limit_and_releases_on_drop() {
+    let (host, _folders) = test_host();
+    let mut permits = Vec::new();
+    for _ in 0..crate::grpc::MAX_ACTIVE_GRPC_TUNNELS {
+        permits.push(
+            host.try_acquire_grpc_tunnel()
+                .expect("permit available within limit"),
+        );
+    }
+    assert!(
+        host.try_acquire_grpc_tunnel().is_none(),
+        "must reject tunnels past MAX_ACTIVE_GRPC_TUNNELS"
+    );
+    permits.pop();
+    assert!(
+        host.try_acquire_grpc_tunnel().is_some(),
+        "dropping a tunnel must release its slot"
+    );
 }

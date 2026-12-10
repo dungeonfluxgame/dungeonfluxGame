@@ -108,7 +108,6 @@ HTML
   tar -C "$app_dir" -czf "$temporary_dir/app.tar.gz" .
 fi
 
-run_token="$(date -u +%Y%m%d%H%M%S)-$$"
 remote_upload_dir="$(ssh -i "$ssh_key" "$host" bash -s <<'PREPARE'
 set -Eeuo pipefail
 umask 077
@@ -133,23 +132,22 @@ if [[ "$mode" == deploy ]]; then
 fi
 
 printf 'Deploying to %s.\n' "$host"
-ssh -i "$ssh_key" "$host" bash -s -- "$mode" "$digest" "$run_token" "$remote_upload_dir" "${compose_sha256:-}" "${renderer_sha256:-}" "${site_sha256:-}" "${app_sha256:-}" "${render_config_sha256:-}" <<'REMOTE'
+ssh -i "$ssh_key" "$host" bash -s -- "$mode" "$digest" "$remote_upload_dir" "${compose_sha256:-}" "${renderer_sha256:-}" "${site_sha256:-}" "${app_sha256:-}" "${render_config_sha256:-}" <<'REMOTE'
 set -Eeuo pipefail
 mode=$1
 requested_digest=$2
-run_token=$3
-incoming_dir=$4
-compose_sha256=$5
-renderer_sha256=$6
-site_sha256=$7
-app_sha256=$8
-render_config_sha256=$9
+incoming_dir=$3
+compose_sha256=$4
+renderer_sha256=$5
+site_sha256=$6
+app_sha256=$7
+render_config_sha256=$8
 image='ghcr.io/dungeonfluxgame/dungeonflux-demo'
 directory='/opt/dungeonflux/demo'
 current_file="$directory/current"
 previous_file="$directory/previous"
 compose_file="$directory/compose.yml"
-staging="/tmp/df-demo-deploy-$run_token"
+staging=
 incoming_compose="$incoming_dir/compose.yml"
 incoming_site="$incoming_dir/site.tar.gz"
 incoming_app="$incoming_dir/app.tar.gz"
@@ -184,6 +182,9 @@ verify_upload_file() {
 
 verify_upload_directory
 cleanup_upload_dir() {
+  if [[ -n "${staging:-}" ]]; then
+    rm -rf -- "$staging"
+  fi
   rm -rf -- "$incoming_dir"
 }
 trap cleanup_upload_dir EXIT
@@ -240,8 +241,10 @@ render_public_site() {
   chmod -R a+rX "$staging/site.next" "$staging/app.next"
 }
 
-install -d -m 0755 "$directory" /opt/dungeonflux
-mkdir -m 0700 "$staging"
+install -d -m 0750 "$directory"
+install -d -m 0755 /opt/dungeonflux
+staging=$(mktemp -d "$directory/.demo-deploy.XXXXXX")
+chmod 0700 "$staging"
 if [[ "$mode" == rollback ]]; then
   [[ -s "$previous_file" ]] || { echo 'No previous image digest is recorded.' >&2; exit 1; }
   [[ -s "$directory/compose.previous.yml" ]] || { echo 'Previous deployment configuration is incomplete.' >&2; exit 1; }

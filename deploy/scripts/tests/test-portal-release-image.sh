@@ -37,4 +37,15 @@ assert_contains 'USER 10001:10001' "$dockerfile"
   exit 1
 }
 
+# Every non-scratch FROM line in both live Dockerfiles stays pinned to a SHA-256 digest.
+for df in "$root/deploy/demo/Dockerfile" "$dockerfile"; do
+  while IFS= read -r from_line; do
+    [[ $from_line =~ ^FROM[[:space:]]+scratch([[:space:]]|$) ]] && continue
+    [[ $from_line =~ @sha256:[a-f0-9]{64}([[:space:]]|$) ]] || {
+      printf 'unpinned FROM line in %s: %s\n' "$df" "$from_line" >&2
+      exit 1
+    }
+  done < <(grep -E '^FROM[[:space:]]+' "$df")
+done
+
 printf '%s\n' 'portal release image checks passed'

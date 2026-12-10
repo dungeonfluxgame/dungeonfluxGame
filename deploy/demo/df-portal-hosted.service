@@ -10,6 +10,8 @@ Group=dungeonflux
 WorkingDirectory=/opt/dungeonflux
 Environment=DF_PORTAL_CONFIG=/opt/dungeonflux/app/content/portal.json
 Environment=DF_ADVENTURE_CATALOG=/opt/dungeonflux/app/content/adventures.json
+# Load only runtime env files (never /etc/dungeonflux/portal-migrator.env, which is root-only 0600
+# and used exclusively by deploy-portal.sh during its bounded one-shot migration step).
 EnvironmentFile=/etc/dungeonflux/demo.env
 EnvironmentFile=/etc/dungeonflux/portal.env
 ExecStart=/usr/bin/env DF_ACCOUNTS_OPEN=false DF_PROFILE=demo DF_PORTAL_LISTEN=127.0.0.1:8099 DF_PORTAL_BUNDLE_DIR=/opt/dungeonflux/app DF_OPERATOR_TUNNEL=false /opt/dungeonflux/bin/df-portal-hosted

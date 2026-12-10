@@ -13,7 +13,9 @@ use serde_json::{Value, json};
 
 use df_customer::{
     AccountStore, CustomerService, EmailSender,
-    integration::{IntegrationPrincipal, Peppers, PersonalTokenStore, Scope, TokenId},
+    integration::{
+        IntegrationPrincipal, Peppers, PersonalToken, PersonalTokenStore, Scope, TokenId,
+    },
 };
 
 use limits::Limits;
@@ -180,18 +182,50 @@ impl std::ops::Deref for Authorization {
     }
 }
 
+fn parse_bearer_header(headers: &HeaderMap) -> Option<&str> {
+    let mut values = headers.get_all(header::AUTHORIZATION).iter();
+    match (values.next(), values.next()) {
+        (Some(value), None) => value
+            .to_str()
+            .ok()
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .filter(|token| PersonalToken::parse(token).is_ok()),
+        _ => None,
+    }
+}
+
 async fn authorize<S: AccountStore + PersonalTokenStore, M: EmailSender, R>(
     state: &ApiState<S, M, R>,
     headers: &HeaderMap,
+    ip: Option<std::net::IpAddr>,
     scope: Scope,
     request: &str,
 ) -> Result<Authorization, Failure> {
     let now = state.service.now_ms();
+    let Some(bearer) = parse_bearer_header(headers) else {
+        let admitted = state
+            .limits
+            .lock()
+            .map_err(|_| Failure::unavailable(request))?
+            .count_unauth(ip, now);
+        if !admitted {
+            return Err(Failure::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                request,
+            ));
+        }
+        return Err(Failure::new(
+            StatusCode::UNAUTHORIZED,
+            "invalid_token",
+            request,
+        ));
+    };
     if !state
         .limits
         .lock()
         .map_err(|_| Failure::unavailable(request))?
-        .global(now)
+        .unauth_allowed(ip, now)
     {
         return Err(Failure::new(
             StatusCode::TOO_MANY_REQUESTS,
@@ -199,18 +233,30 @@ async fn authorize<S: AccountStore + PersonalTokenStore, M: EmailSender, R>(
             request,
         ));
     }
-    let mut values = headers.get_all(header::AUTHORIZATION).iter();
-    let bearer = match (values.next(), values.next()) {
-        (Some(value), None) => value.to_str().ok().and_then(|v| v.strip_prefix("Bearer ")),
-        _ => None,
-    }
-    .ok_or_else(|| Failure::new(StatusCode::UNAUTHORIZED, "invalid_token", request))?;
-    let principal = state
+    let Some(principal) = state
         .service
         .integration_principal(bearer, &state.peppers)
         .await
         .map_err(|_| Failure::unavailable(request))?
-        .ok_or_else(|| Failure::new(StatusCode::UNAUTHORIZED, "invalid_token", request))?;
+    else {
+        let admitted = state
+            .limits
+            .lock()
+            .map_err(|_| Failure::unavailable(request))?
+            .count_unauth(ip, now);
+        if !admitted {
+            return Err(Failure::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                request,
+            ));
+        }
+        return Err(Failure::new(
+            StatusCode::UNAUTHORIZED,
+            "invalid_token",
+            request,
+        ));
+    };
     let permit = state
         .limits
         .lock()
@@ -323,9 +369,10 @@ impl Paging {
 async fn account<S: AccountStore + PersonalTokenStore, M: EmailSender, R: IntegrationReads>(
     State(state): State<ApiState<S, M, R>>,
     h: HeaderMap,
+    crate::security::ClientInfo(client): crate::security::ClientInfo,
 ) -> Result<Response, Failure> {
     let request = request_id();
-    let principal = authorize(&state, &h, Scope::Account, &request).await?;
+    let principal = authorize(&state, &h, client.ip, Scope::Account, &request).await?;
     let account = &principal.account;
     let mut data = json!({
         "account_id": TokenId(*account.id.as_bytes()).text(),
@@ -347,10 +394,11 @@ async fn auth_sessions<
 >(
     State(state): State<ApiState<S, M, R>>,
     h: HeaderMap,
+    crate::security::ClientInfo(client): crate::security::ClientInfo,
     query: Result<Query<Paging>, axum::extract::rejection::QueryRejection>,
 ) -> Result<Response, Failure> {
     let request = request_id();
-    let principal = authorize(&state, &h, Scope::AuthSessions, &request).await?;
+    let principal = authorize(&state, &h, client.ip, Scope::AuthSessions, &request).await?;
     let Query(paging) = query.map_err(|_| Failure::invalid(&request))?;
     let now = state.service.now_ms();
     let (limit, after) = paging.checked(

@@ -874,13 +874,31 @@ fn trial_outcome_label(outcome: &TrialOutcome) -> &'static str {
 }
 
 fn finance_error(error: df_finance::service::FinanceError) -> PortError {
-    df_observe::record_audit_line(
-        "hosted.finance_unavailable",
-        "HOSTED finance_unavailable".to_owned(),
-    );
+    use df_commerce::funding_flows::FundingRefusal;
     match error {
-        df_finance::service::FinanceError::Funding(_) => PortError::Forbidden,
-        _ => PortError::UnknownOutcome,
+        df_finance::service::FinanceError::Funding(
+            FundingRefusal::BalanceCapExceeded | FundingRefusal::SessionPoolCapExceeded,
+        ) => {
+            df_observe::record_audit_line(
+                "hosted.finance_balance_cap_exceeded",
+                "SPEND finance_balance_cap_exceeded".to_owned(),
+            );
+            PortError::Refused(df_account_app::wire::Refusal::AmountOutOfRange)
+        }
+        df_finance::service::FinanceError::Funding(_) => {
+            df_observe::record_audit_line(
+                "hosted.finance_unavailable",
+                "HOSTED finance_unavailable".to_owned(),
+            );
+            PortError::Forbidden
+        }
+        _ => {
+            df_observe::record_audit_line(
+                "hosted.finance_unavailable",
+                "HOSTED finance_unavailable".to_owned(),
+            );
+            PortError::UnknownOutcome
+        }
     }
 }
 

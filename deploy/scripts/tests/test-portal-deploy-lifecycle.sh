@@ -36,7 +36,18 @@ cat > "$temporary_dir/bin/systemctl" <<'FAKE'
 #!/usr/bin/env bash
 set -eu
 printf 'systemctl %s\n' "$*" >> "$CASE_ROOT/events"
+if [[ $1 == is-failed ]]; then
+  exit 1
+fi
 if [[ $1 == restart && $FAILURE == restart ]] && grep -q NEXT "$CASE_ROOT/opt/dungeonflux/bin/df-portal-hosted"; then
+  exit 1
+fi
+FAKE
+cat > "$temporary_dir/bin/systemd-run" <<'FAKE'
+#!/usr/bin/env bash
+set -eu
+printf 'systemd-run %s\n' "$*" >> "$CASE_ROOT/events"
+if [[ $FAILURE == migrate_start ]]; then
   exit 1
 fi
 FAKE
@@ -44,6 +55,11 @@ cat > "$temporary_dir/bin/curl" <<'FAKE'
 #!/usr/bin/env bash
 set -eu
 printf 'curl %s\n' "$*" >> "$CASE_ROOT/events"
+if [[ $* == *127.0.0.1:18099/app/healthz* ]]; then
+  if [[ $FAILURE == migrate_health ]]; then exit 22; fi
+  printf 'ok\n'
+  exit 0
+fi
 if [[ $FAILURE == rollback_health ]]; then exit 22; fi
 if [[ $FAILURE == health || $FAILURE == first_health || $FAILURE == fence_stays_stopped ]] && grep -q NEXT "$CASE_ROOT/opt/dungeonflux/bin/df-portal-hosted"; then
   exit 22
@@ -58,7 +74,12 @@ cat > "$temporary_dir/bin/stat" <<'FAKE'
 #!/usr/bin/env bash
 case $2 in
   '%u:%a') printf '0:700\n' ;;
-  '%u %a') printf '0 644\n' ;;
+  '%u %a')
+    if [[ ${*: -1} == *portal-migrator.env ]]; then
+      printf '0 600\n'
+    else
+      printf '0 644\n'
+    fi ;;
   *) exit 99 ;;
 esac
 FAKE
@@ -112,10 +133,15 @@ run_case() {
   printf '%s\n' "$previous_digest" > "$CASE_ROOT/opt/dungeonflux/demo/portal-previous"
   printf 'NEW UNIT' > "$CASE_ROOT/tmp/df-portal-upload.fixture/df-portal-hosted.service"
   printf '%s\n' DF_ACCOUNTS_OPEN=false DF_PORTAL_DATABASE_URL=fixture \
-    DF_PORTAL_MIGRATOR_DATABASE_URL=fixture > "$CASE_ROOT/etc/dungeonflux/portal.env"
+    > "$CASE_ROOT/etc/dungeonflux/portal.env"
+  printf '%s\n' DF_PORTAL_MIGRATOR_DATABASE_URL=fixture \
+    > "$CASE_ROOT/etc/dungeonflux/portal-migrator.env"
   : > "$CASE_ROOT/etc/dungeonflux/demo.env"
   if [[ $name == operator ]]; then
     printf 'DF_OPERATOR_TUNNEL=true\n' >> "$CASE_ROOT/etc/dungeonflux/portal.env"
+  fi
+  if [[ $name == migrator_in_portal_env ]]; then
+    printf 'DF_PORTAL_MIGRATOR_DATABASE_URL=fixture\n' >> "$CASE_ROOT/etc/dungeonflux/portal.env"
   fi
   if [[ $name == fence_refused ]]; then : > "$CASE_ROOT/opt/dungeonflux/demo/fence-required"; fi
   if [[ $name == first_health ]]; then
@@ -166,7 +192,7 @@ run_case() {
       [[ $(grep -c 'systemctl restart' "$CASE_ROOT/events") == 1 ]]
       grep -Fxq OLD "$CASE_ROOT/opt/dungeonflux/bin/df-portal-hosted"
       # Nor at the next boot, and no later deploy or rollback brings an unfenced release back.
-      [[ $(grep '^systemctl ' "$CASE_ROOT/events" | tail -n 1) == 'systemctl disable df-portal-hosted.service' ]]
+      grep -Fq 'systemctl disable df-portal-hosted.service' "$CASE_ROOT/events"
       [[ -e "$CASE_ROOT/opt/dungeonflux/demo/fence-required" ]]
     elif [[ $name == first_health ]]; then
       [[ ! -e "$CASE_ROOT/opt/dungeonflux/bin/df-portal-hosted" ]]
@@ -203,10 +229,10 @@ run_case success success
 run_case same_digest success
 run_case rollback success rollback
 for failure in pull bundle restart health health_body operator concurrent first_health rollback_health \
-  fence_refused fence_stays_stopped; do
+  fence_refused fence_stays_stopped migrator_in_portal_env migrate_health; do
   run_case "$failure" failure
 done
 # A fenced release that starts records that no unfenced one may run again.
 run_case fence_started success
 [[ -e "$temporary_dir/fence_started/opt/dungeonflux/demo/fence-required" ]]
-printf 'portal lifecycle: 14 cases passed (all host commands faked)\n'
+printf 'portal lifecycle: 16 cases passed (all host commands faked)\n'

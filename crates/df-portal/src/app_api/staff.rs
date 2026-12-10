@@ -51,6 +51,7 @@ pub(super) async fn reveal<S: AccountStore, M: EmailSender, P: Ports>(
     SessionPost(caller): SessionPost,
     ApiBody(body): ApiBody<StaffEnrolmentRequest>,
 ) -> ApiResult<StaffEnrolmentView> {
+    parse_token(&body.token)?;
     reply(
         state
             .ports
@@ -65,6 +66,7 @@ pub(super) async fn confirm<S: AccountStore, M: EmailSender, P: Ports>(
     SessionPost(caller): SessionPost,
     ApiBody(body): ApiBody<StaffConfirmRequest>,
 ) -> ApiResult<Accepted> {
+    parse_token(&body.token)?;
     state
         .ports
         .operators()

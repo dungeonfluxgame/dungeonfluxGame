@@ -10,11 +10,24 @@ use std::{
     collections::HashSet,
     rc::Rc,
     str::FromStr,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 const SYSTEMS: &str = "countersplat.lua.systems";
 const HANDLERS: &str = "countersplat.lua.handlers";
 const HOOK_INTERVAL: u32 = 1_000;
+const MAX_PATTERN_SUBJECT_BYTES: usize = 65_536;
+const MAX_PATTERN_BYTES: usize = 256;
+const MAX_PATTERN_QUANTIFIERS: usize = 4;
+const MAX_PATTERN_UNBOUNDED_QUANTIFIERS: usize = 3;
+const MAX_THREE_UNBOUNDED_SUBJECT_BYTES: usize = 1_024;
+const MAX_PATTERN_CAPTURES: usize = 16;
+const MAX_REGISTERED_SYSTEMS: usize = 2_048;
+const MAX_EVENT_HANDLER_CHANNELS: usize = 1_024;
+const MAX_EVENT_HANDLERS_PER_CHANNEL: usize = 1_024;
 type Bridge = Rc<RefCell<Box<dyn WorldBridge>>>;
 // Readers hold an immutable snapshot; registration copies only while a pass is active.
 type SystemOrder = Rc<RefCell<Rc<Vec<String>>>>;
@@ -51,7 +64,7 @@ impl Default for ScriptOptions {
 pub struct LuaRuntime {
     lua: Lua,
     system_order: SystemOrder,
-    budget: Option<(Rc<Cell<u64>>, u64)>,
+    budget: Option<(Rc<Cell<u64>>, Arc<AtomicBool>, u64)>,
 }
 
 impl LuaRuntime {
@@ -111,30 +124,44 @@ impl LuaRuntime {
         )?;
         lua.set_named_registry_value(SYSTEMS, lua.create_table()?)?;
         lua.set_named_registry_value(HANDLERS, lua.create_table()?)?;
+        let budget_exhausted = options
+            .instruction_limit
+            .map(|_| Arc::new(AtomicBool::new(false)));
+        if let Some(ref exhausted) = budget_exhausted {
+            wrap_pcall_budget_guard(&lua, &globals, exhausted)?;
+        }
+        harden_string_patterns(&lua, &globals)?;
         let order = Rc::new(RefCell::new(Rc::new(Vec::new())));
         let bridge: Bridge = Rc::new(RefCell::new(Box::new(bridge)));
         install_ecs_api(&lua, &bridge, &order)?;
         lua.load(include_str!("engine_api.lua"))
             .set_name("engine_api")
             .exec()?;
-        let budget = if let Some(limit) = options.instruction_limit {
-            let remaining = Rc::new(Cell::new(limit));
-            let hook_remaining = Rc::clone(&remaining);
-            lua.set_hook(
-                HookTriggers::new().every_nth_instruction(HOOK_INTERVAL),
-                move |_, _| {
-                    let left = hook_remaining.get();
-                    if left <= HOOK_INTERVAL as u64 {
-                        return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
-                    }
-                    hook_remaining.set(left - HOOK_INTERVAL as u64);
-                    Ok(VmState::Continue)
-                },
-            )?;
-            Some((remaining, limit))
-        } else {
-            None
-        };
+        let budget =
+            if let (Some(limit), Some(exhausted)) = (options.instruction_limit, budget_exhausted) {
+                let remaining = Rc::new(Cell::new(limit));
+                let hook_remaining = Rc::clone(&remaining);
+                let hook_exhausted = Arc::clone(&exhausted);
+                lua.set_hook(
+                    HookTriggers::new().every_nth_instruction(HOOK_INTERVAL),
+                    move |_, _| {
+                        if hook_exhausted.load(Ordering::Acquire) {
+                            return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
+                        }
+                        let left = hook_remaining.get();
+                        if left <= HOOK_INTERVAL as u64 {
+                            hook_remaining.set(0);
+                            hook_exhausted.store(true, Ordering::Release);
+                            return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
+                        }
+                        hook_remaining.set(left - HOOK_INTERVAL as u64);
+                        Ok(VmState::Continue)
+                    },
+                )?;
+                Some((remaining, exhausted, limit))
+            } else {
+                None
+            };
         Ok(Self {
             lua,
             system_order: order,
@@ -143,8 +170,9 @@ impl LuaRuntime {
     }
 
     fn reset_budget(&self) {
-        if let Some((remaining, limit)) = &self.budget {
+        if let Some((remaining, exhausted, limit)) = &self.budget {
             remaining.set(*limit);
+            exhausted.store(false, Ordering::Release);
         }
     }
 
@@ -236,6 +264,276 @@ fn validate_dt(dt: f64) -> mlua::Result<()> {
             "delta time must be finite and nonnegative",
         ))
     }
+}
+
+/// Wraps global `pcall` and `xpcall` so Lua code cannot catch or suppress instruction budget
+/// exhaustion errors raised by the instruction hook.
+fn wrap_pcall_budget_guard(
+    lua: &Lua,
+    globals: &Table,
+    exhausted: &Arc<AtomicBool>,
+) -> mlua::Result<()> {
+    for name in ["pcall", "xpcall"] {
+        let raw: Function = globals.get(name)?;
+        let flag = Arc::clone(exhausted);
+        globals.set(
+            name,
+            lua.create_function(move |_, args: mlua::MultiValue| {
+                if flag.load(Ordering::Acquire) {
+                    return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
+                }
+                let result = raw.call::<mlua::MultiValue>(args)?;
+                if flag.load(Ordering::Acquire) {
+                    return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
+                }
+                Ok(result)
+            })?,
+        )?;
+    }
+    Ok(())
+}
+
+fn lua_str_len(value: &Value) -> Option<usize> {
+    match value {
+        Value::String(text) => Some(text.as_bytes().len()),
+        Value::Integer(_) | Value::Number(_) => Some(32),
+        _ => None,
+    }
+}
+
+fn lua_str_bytes(value: &Value) -> Option<Vec<u8>> {
+    match value {
+        Value::String(text) => Some(text.as_bytes().to_vec()),
+        Value::Integer(number) => Some(number.to_string().into_bytes()),
+        Value::Number(number) => Some(number.to_string().into_bytes()),
+        _ => None,
+    }
+}
+
+/// Rejects oversized subjects/patterns and pathological backtracking patterns before calling
+/// Lua's C-level `lstrlib` pattern matcher (which runs outside the Lua instruction hook).
+fn validate_lua_pattern(subject_len: usize, pattern: &[u8], plain: bool) -> mlua::Result<()> {
+    if subject_len > MAX_PATTERN_SUBJECT_BYTES {
+        return Err(mlua::Error::runtime(
+            "Lua string pattern subject exceeds maximum byte length",
+        ));
+    }
+    if plain {
+        if pattern.len() > MAX_PATTERN_SUBJECT_BYTES {
+            return Err(mlua::Error::runtime(
+                "Lua plain search pattern exceeds maximum byte length",
+            ));
+        }
+        return Ok(());
+    }
+    if pattern.len() > MAX_PATTERN_BYTES {
+        return Err(mlua::Error::runtime(
+            "Lua string pattern exceeds maximum byte length",
+        ));
+    }
+    let mut i = 0;
+    let mut total_quantifiers = 0usize;
+    let mut unbounded_quantifiers = 0usize;
+    let mut wildcard_unbounded = 0usize;
+    let mut total_captures = 0usize;
+    let mut last_quantified_atom: Option<&[u8]> = None;
+
+    while i < pattern.len() {
+        let byte = pattern[i];
+        if byte == b'^' && i == 0 {
+            i += 1;
+            continue;
+        }
+        if byte == b'$' && i + 1 == pattern.len() {
+            i += 1;
+            continue;
+        }
+        if byte == b'(' {
+            total_captures += 1;
+            if total_captures > MAX_PATTERN_CAPTURES {
+                return Err(mlua::Error::runtime(
+                    "Lua string pattern exceeds maximum capture count",
+                ));
+            }
+            i += 1;
+            continue;
+        }
+        if byte == b')' {
+            i += 1;
+            if i < pattern.len() && matches!(pattern[i], b'*' | b'+' | b'-' | b'?') {
+                return Err(mlua::Error::runtime(
+                    "Lua string pattern quantifier after capture is disallowed",
+                ));
+            }
+            continue;
+        }
+        let start = i;
+        let atom: &[u8] = match byte {
+            b'%' => {
+                if i + 1 >= pattern.len() {
+                    break;
+                }
+                match pattern[i + 1] {
+                    b'b' => {
+                        i = (i + 4).min(pattern.len());
+                        last_quantified_atom = None;
+                        continue;
+                    }
+                    b'f' => {
+                        i += 2;
+                        if i < pattern.len() && pattern[i] == b'[' {
+                            i += 1;
+                            if i < pattern.len() && pattern[i] == b'^' {
+                                i += 1;
+                            }
+                            if i < pattern.len() && pattern[i] == b']' {
+                                i += 1;
+                            }
+                            while i < pattern.len() && pattern[i] != b']' {
+                                if pattern[i] == b'%' && i + 1 < pattern.len() {
+                                    i += 2;
+                                } else {
+                                    i += 1;
+                                }
+                            }
+                            if i < pattern.len() {
+                                i += 1;
+                            }
+                        }
+                        last_quantified_atom = None;
+                        continue;
+                    }
+                    b'1'..=b'9' => {
+                        i += 2;
+                        last_quantified_atom = None;
+                        continue;
+                    }
+                    _ => {
+                        i += 2;
+                        &pattern[start..i]
+                    }
+                }
+            }
+            b'[' => {
+                i += 1;
+                if i < pattern.len() && pattern[i] == b'^' {
+                    i += 1;
+                }
+                if i < pattern.len() && pattern[i] == b']' {
+                    i += 1;
+                }
+                while i < pattern.len() && pattern[i] != b']' {
+                    if pattern[i] == b'%' && i + 1 < pattern.len() {
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+                if i < pattern.len() {
+                    i += 1;
+                }
+                &pattern[start..i]
+            }
+            _ => {
+                i += 1;
+                &pattern[start..i]
+            }
+        };
+
+        if i < pattern.len() && matches!(pattern[i], b'*' | b'+' | b'-' | b'?') {
+            let quantifier = pattern[i];
+            i += 1;
+            if i < pattern.len() && matches!(pattern[i], b'*' | b'+' | b'-' | b'?') {
+                return Err(mlua::Error::runtime(
+                    "Lua string pattern has chained quantifiers",
+                ));
+            }
+            total_quantifiers += 1;
+            if total_quantifiers > MAX_PATTERN_QUANTIFIERS {
+                return Err(mlua::Error::runtime(
+                    "Lua string pattern exceeds maximum quantifier count",
+                ));
+            }
+            if quantifier != b'?' {
+                unbounded_quantifiers += 1;
+                if unbounded_quantifiers > MAX_PATTERN_UNBOUNDED_QUANTIFIERS {
+                    return Err(mlua::Error::runtime(
+                        "Lua string pattern exceeds maximum unbounded quantifier count",
+                    ));
+                }
+                if atom == b"." {
+                    wildcard_unbounded += 1;
+                    if wildcard_unbounded > 1 {
+                        return Err(mlua::Error::runtime(
+                            "Lua string pattern allows at most one unbounded wildcard",
+                        ));
+                    }
+                }
+            }
+            if last_quantified_atom == Some(atom) {
+                return Err(mlua::Error::runtime(
+                    "Lua string pattern has adjacent repeated quantifiers",
+                ));
+            }
+            last_quantified_atom = Some(atom);
+        } else {
+            last_quantified_atom = None;
+        }
+    }
+
+    if unbounded_quantifiers >= 3 && subject_len > MAX_THREE_UNBOUNDED_SUBJECT_BYTES {
+        return Err(mlua::Error::runtime(
+            "Lua string pattern subject too large for multi-quantifier pattern",
+        ));
+    }
+    Ok(())
+}
+
+/// Hardens `string.find`, `string.match`, `string.gsub`, `string.gmatch` (and string metatable
+/// `__index` methods) against C-level exponential backtracking ReDoS.
+fn harden_string_patterns(lua: &Lua, globals: &Table) -> mlua::Result<()> {
+    let string_table: Table = globals.get("string")?;
+    let mut targets = vec![string_table.clone()];
+    let sample = lua.create_string("")?;
+    let getmetatable: Function = globals.get("getmetatable")?;
+    if let Ok(Some(mt)) = getmetatable.call::<Option<Table>>(sample) {
+        if let Ok(Some(index_table)) = mt.get::<Option<Table>>("__index") {
+            if index_table.to_pointer() != string_table.to_pointer() {
+                targets.push(index_table);
+            }
+        }
+    }
+
+    for (name, has_plain_arg) in [
+        ("find", true),
+        ("match", false),
+        ("gsub", false),
+        ("gmatch", false),
+    ] {
+        let raw: Function = string_table.get(name)?;
+        let wrapped = lua.create_function(move |_, args: mlua::MultiValue| {
+            let mut iter = args.iter();
+            let subject = iter.next();
+            let pattern = iter.next();
+            let _third = iter.next();
+            let fourth = iter.next();
+            let plain = has_plain_arg
+                && matches!(
+                    fourth,
+                    Some(value) if !matches!(value, Value::Nil | Value::Boolean(false))
+                );
+            if let (Some(subj), Some(pat)) = (subject, pattern) {
+                if let (Some(subj_len), Some(pat_bytes)) = (lua_str_len(subj), lua_str_bytes(pat)) {
+                    validate_lua_pattern(subj_len, &pat_bytes, plain)?;
+                }
+            }
+            raw.call::<mlua::MultiValue>(args)
+        })?;
+        for table in &targets {
+            table.set(name, wrapped.clone())?;
+        }
+    }
+    Ok(())
 }
 
 fn bind<A, R, F>(lua: &Lua, api: &Table, bridge: &Bridge, name: &str, f: F) -> mlua::Result<()>
@@ -819,10 +1117,15 @@ fn install_ecs_api(lua: &Lua, bridge: &Bridge, order: &SystemOrder) -> mlua::Res
                 .try_borrow_mut()
                 .map_err(|_| mlua::Error::runtime("system registry is in use"))?;
             let systems: Table = lua.named_registry_value(SYSTEMS)?;
-            systems.set(name.as_str(), callback)?;
             if !order.contains(&name) {
-                Rc::make_mut(&mut order).push(name);
+                if order.len() >= MAX_REGISTERED_SYSTEMS {
+                    return Err(mlua::Error::runtime(format!(
+                        "system limit reached ({MAX_REGISTERED_SYSTEMS})"
+                    )));
+                }
+                Rc::make_mut(&mut order).push(name.clone());
             }
+            systems.set(name.as_str(), callback)?;
             Ok(())
         })?,
     )?;
@@ -852,12 +1155,24 @@ fn install_ecs_api(lua: &Lua, bridge: &Bridge, order: &SystemOrder) -> mlua::Res
             let list = match handlers.get::<Option<Table>>(name.as_str())? {
                 Some(list) => list,
                 None => {
+                    let channels = handlers.clone().pairs::<Value, Value>().count();
+                    if channels >= MAX_EVENT_HANDLER_CHANNELS {
+                        return Err(mlua::Error::runtime(format!(
+                            "event handler channel limit reached ({MAX_EVENT_HANDLER_CHANNELS})"
+                        )));
+                    }
                     let list = lua.create_table()?;
                     handlers.set(name, list.clone())?;
                     list
                 }
             };
-            list.raw_set(list.raw_len() + 1, callback)?;
+            let current = list.raw_len();
+            if current >= MAX_EVENT_HANDLERS_PER_CHANNEL {
+                return Err(mlua::Error::runtime(format!(
+                    "event handler limit reached ({MAX_EVENT_HANDLERS_PER_CHANNEL})"
+                )));
+            }
+            list.raw_set(current + 1, callback)?;
             Ok(())
         })?,
     )?;
@@ -1214,5 +1529,107 @@ mod system_schedule_tests {
                 "#,
             )
             .unwrap();
+    }
+
+    #[test]
+    fn pcall_and_xpcall_cannot_suppress_instruction_budget_exhaustion() {
+        let runtime = LuaRuntime::new(
+            Sink,
+            ScriptOptions {
+                instruction_limit: Some(5_000),
+                ..ScriptOptions::default()
+            },
+        )
+        .unwrap();
+
+        let err = runtime
+            .execute("while true do pcall(function() while true do end end) end")
+            .expect_err("pcall loop must terminate with budget error");
+        assert!(
+            err.to_string().contains("instruction budget exceeded"),
+            "unexpected error: {err}"
+        );
+
+        let err = runtime
+            .execute(
+                "while true do xpcall(function() while true do end end, \
+                 function(e) return e end) end",
+            )
+            .expect_err("xpcall loop must terminate with budget error");
+        assert!(
+            err.to_string().contains("instruction budget exceeded"),
+            "unexpected error: {err}"
+        );
+
+        // Normal pcall catching an ordinary Lua error still works after a budget reset.
+        runtime
+            .execute(
+                r#"
+                local ok, msg = pcall(function() error("ordinary") end)
+                assert(not ok and string.find(msg, "ordinary", 1, true) ~= nil)
+                "#,
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn string_pattern_guard_blocks_redos_and_preserves_legitimate_patterns() {
+        let runtime = LuaRuntime::new(Sink, ScriptOptions::default()).unwrap();
+
+        // Legitimate battle-script patterns continue to work via both module and method syntax.
+        runtime
+            .execute(
+                r#"
+                local c, s, r = ("2d6+3"):match("^(%d+)d(%d+)(.*)$")
+                assert(c == "2" and s == "6" and r == "+3")
+                assert(("fire-bolt"):gsub("-", "_") == "fire_bolt")
+                local count = 0
+                for sign, n, sides in ("1d8+2d6"):gmatch("([+-]?)%s*(%d*)d(%d+)") do
+                    count = count + 1
+                end
+                assert(count == 2)
+                assert(string.find("hello [world]", "[", 1, true) == 7)
+                "#,
+            )
+            .unwrap();
+
+        // Exponential optional-quantifier backtracking is rejected immediately.
+        let err = runtime
+            .execute(
+                r#"return string.find(string.rep("a", 40),
+                    "a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?b")"#,
+            )
+            .expect_err("exponential a? pattern must be rejected");
+        assert!(
+            err.to_string().contains("pattern"),
+            "unexpected error: {err}"
+        );
+
+        // Multi-star backtracking via string method syntax is rejected immediately.
+        let err = runtime
+            .execute(r#"return ("a"):rep(30):find("a*a*a*a*a*b")"#)
+            .expect_err("multi-star pattern must be rejected");
+        assert!(
+            err.to_string().contains("pattern"),
+            "unexpected error: {err}"
+        );
+
+        // Double wildcard backtracking is rejected.
+        let err = runtime
+            .execute(r#"return ("a"):rep(30):match(".*.*b")"#)
+            .expect_err("double wildcard must be rejected");
+        assert!(
+            err.to_string().contains("pattern"),
+            "unexpected error: {err}"
+        );
+
+        // Quantifier after capture group is rejected.
+        let err = runtime
+            .execute(r#"return ("a"):rep(30):gsub("(%a+)+b", "")"#)
+            .expect_err("capture quantifier must be rejected");
+        assert!(
+            err.to_string().contains("pattern"),
+            "unexpected error: {err}"
+        );
     }
 }

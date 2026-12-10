@@ -805,24 +805,33 @@ pub fn parse_allocate_snapshot(value: &Value) -> Wire<AllocateSnapshot> {
             })
         })
         .collect::<Wire<Vec<_>>>()?;
-    let other_allocations = field(value, "session_allocations")?
+    let mut session_pool_balance_micro_dollars = 0_u64;
+    let mut other_allocations = Vec::new();
+    for row in field(value, "session_allocations")?
         .as_array()
         .ok_or_else(|| WireError("session allocations".into()))?
-        .iter()
-        .map(|row| {
-            Ok(OtherAllocation {
-                allocation: id_field(row, "allocation_id", AllocationId::from_slice)?,
-                authorized_micro_dollars: uint_field(row, "authorized_micro_dollars")?,
-                active: text_field(row, "status")? == "active",
-            })
-        })
-        .collect::<Wire<Vec<_>>>()?;
+    {
+        let drawn = uint_field(row, "drawn_micro_dollars")?;
+        let returned = uint_field(row, "returned_micro_dollars")?;
+        let charged = uint_field(row, "charged_micro_dollars")?;
+        let remaining = drawn.saturating_sub(returned.saturating_add(charged));
+        session_pool_balance_micro_dollars = session_pool_balance_micro_dollars
+            .checked_add(remaining)
+            .ok_or_else(|| WireError("session pool balance overflow".into()))?;
+        other_allocations.push(OtherAllocation {
+            allocation: id_field(row, "allocation_id", AllocationId::from_slice)?,
+            authorized_micro_dollars: uint_field(row, "authorized_micro_dollars")?,
+            active: text_field(row, "status")? == "active",
+        });
+    }
     Ok(AllocateSnapshot {
         payer_active: payer_row.get("standing").and_then(Value::as_str) == Some("active"),
         session,
         existing,
         payer_lots,
         other_allocations,
+        session_pool_balance_micro_dollars,
+        session_pool_cap_micro_dollars: df_commerce::margin::DEFAULT_PILOT_BALANCE_CAP_MICRO_USD,
     })
 }
 

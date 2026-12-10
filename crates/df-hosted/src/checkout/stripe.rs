@@ -71,30 +71,25 @@ impl Stripe {
         amount_cents: u32,
         request: OperationId,
         limit: &CreationLimit,
-        current_balance_micro_usd: u64,
     ) -> PortResult<CheckoutCreated> {
-        self.create_receipt(
-            account,
-            amount_cents,
-            request,
-            limit,
-            current_balance_micro_usd,
-        )
-        .await
-        .map_err(|error| {
-            error.audit();
-            match error {
-                Error::Mismatch => PortError::Forbidden,
-                Error::Ended => PortError::Refused(df_account_app::wire::Refusal::CheckoutEnded),
-                Error::BalanceCapExceeded => {
-                    PortError::Refused(df_account_app::wire::Refusal::AmountOutOfRange)
+        self.create_receipt(account, amount_cents, request, limit)
+            .await
+            .map_err(|error| {
+                error.audit();
+                match error {
+                    Error::Mismatch => PortError::Forbidden,
+                    Error::Ended => {
+                        PortError::Refused(df_account_app::wire::Refusal::CheckoutEnded)
+                    }
+                    Error::BalanceCapExceeded => {
+                        PortError::Refused(df_account_app::wire::Refusal::AmountOutOfRange)
+                    }
+                    Error::InProgress => PortError::Busy,
+                    Error::AtCapacity => PortError::Throttled,
+                    Error::PricesNotApproved => PortError::Forbidden,
+                    _ => PortError::UnknownOutcome,
                 }
-                Error::InProgress => PortError::Busy,
-                Error::AtCapacity => PortError::Throttled,
-                Error::PricesNotApproved => PortError::Forbidden,
-                _ => PortError::UnknownOutcome,
-            }
-        })
+            })
     }
 
     async fn create_receipt(
@@ -103,7 +98,6 @@ impl Stripe {
         amount_cents: u32,
         request: OperationId,
         limit: &CreationLimit,
-        current_balance_micro_usd: u64,
     ) -> Result<CheckoutCreated, Error> {
         let token = df_customer::SecretToken::generate().map_err(|_| Error::Configuration)?;
         let id = df_commerce::finance_ids::unhex(&token.text()).ok_or(Error::Configuration)?;
@@ -142,7 +136,6 @@ impl Stripe {
                     super::processor::require_within_balance_cap(
                         &transaction,
                         account,
-                        current_balance_micro_usd,
                         amount_cents,
                     )
                     .await?;
@@ -1110,16 +1103,8 @@ impl super::processor::CheckoutProcessor for Stripe {
         amount_cents: u32,
         request: OperationId,
         limit: &'a CreationLimit,
-        current_balance_micro_usd: u64,
     ) -> super::processor::Boxed<'a, PortResult<CheckoutCreated>> {
-        Box::pin(Stripe::create(
-            self,
-            account,
-            amount_cents,
-            request,
-            limit,
-            current_balance_micro_usd,
-        ))
+        Box::pin(Stripe::create(self, account, amount_cents, request, limit))
     }
 
     fn sweep<'a>(

@@ -97,6 +97,7 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
         facts: &PaymentFacts<'_>,
     ) -> Result<Settled, FinanceError> {
         let now_ms = self.clock.now_ms();
+        let balance_cap = self.config.account_balance_cap_micro_dollars;
         let mut ids: Vec<[u8; 16]> = (0..8 * (facts.disputes.len() + facts.refunds.len() + 4))
             .map(|_| self.ids.next_id())
             .collect();
@@ -126,9 +127,14 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
             )
             .await?;
             let present = |key: &str| snapshot.get(key).is_some_and(|value| !value.is_null());
+            let current_balance_micro_dollars =
+                crate::service::query_payer_liability_micro_dollars(&transaction, command.payer)
+                    .await?;
             let state = PurchaseSnapshot {
                 payer_exists: present("payer"),
                 payment_state_exists: present("payment_state"),
+                current_balance_micro_dollars,
+                balance_cap_micro_dollars: balance_cap,
             };
             match plan_purchase(state, &request) {
                 Ok(plan) => {

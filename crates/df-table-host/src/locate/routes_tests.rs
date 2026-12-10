@@ -550,3 +550,57 @@ async fn a_search_for_a_named_thing_refuses_empty_words_and_never_stores_a_layou
         "the player's words stay out of the log: {lines:?}"
     );
 }
+
+#[tokio::test]
+async fn paid_fal_segmentation_refuses_when_spend_pool_is_enforced_at_zero() {
+    let running = start(&STARTER_FILES).await;
+    std::fs::create_dir_all(running.playground_path("assets/media")).unwrap();
+    std::fs::write(
+        running.playground_path("assets/media/plate.png"),
+        png_picture(),
+    )
+    .unwrap();
+    running.state.spend().set_enforced(true);
+    assert_eq!(running.state.spend().pool_balance_micro_usd(), 0);
+
+    // Neither scan nor find may call the fal endpoint when the enforced pool is at $0.
+    let scan_supplier = super::scan::ScanSupplier::Fal {
+        endpoint: "http://127.0.0.1:1".to_owned(),
+        credential: Some("fixture-key".to_owned().into()),
+    };
+    let scan_response =
+        super::routes::scan_answer(&running.state, br#"{"picture":"plate.png"}"#, scan_supplier)
+            .await;
+    assert_eq!(scan_response.status(), StatusCode::PAYMENT_REQUIRED);
+    let scan_body = axum::body::to_bytes(scan_response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let scan_reply: LocateReply<super::request::LocatedLayout> =
+        serde_json::from_slice(&scan_body).unwrap();
+    assert!(matches!(
+        rejected(scan_reply),
+        LocateError::InsufficientPool { .. }
+    ));
+
+    let find_supplier = super::scan::ScanSupplier::Fal {
+        endpoint: "http://127.0.0.1:1".to_owned(),
+        credential: Some("fixture-key".to_owned().into()),
+    };
+    let find_response = super::routes::find_answer(
+        &running.state,
+        br#"{"picture":"plate.png","noun":"signboard"}"#,
+        find_supplier,
+    )
+    .await;
+    assert_eq!(find_response.status(), StatusCode::PAYMENT_REQUIRED);
+    let find_body = axum::body::to_bytes(find_response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let find_reply: LocateReply<super::request::FoundRegions> =
+        serde_json::from_slice(&find_body).unwrap();
+    assert!(matches!(
+        rejected(find_reply),
+        LocateError::InsufficientPool { .. }
+    ));
+    assert_eq!(running.state.spend().reserved_micro_usd(), 0);
+}

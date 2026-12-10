@@ -897,3 +897,42 @@ fn a_dotted_model_name_makes_a_valid_profile_label_without_loosening_the_label_r
     assert_eq!(route.profile().as_str(), "responses:gpt-6.1-sol");
     assert!(df_ai::text::TextProfile::new("responses:gpt-6.1-sol").is_ok());
 }
+
+#[test]
+fn pre_call_text_reservation_accounts_for_vision_images_and_output_headroom() {
+    let mut text_only = request();
+    text_only.images.clear();
+    text_only.purpose = TextPurpose::SemanticJudgment;
+    let base = super::estimate_text_supplier_micro_usd(&text_only);
+    // Floor of 1_024 output tokens on gpt-6-luna ($0.50/1M) alone is >= 512 micro-USD.
+    assert!(base >= 512, "expected >= 512 micro-USD floor, got {base}");
+
+    // Attaching vision images increases the pre-call reservation estimate.
+    let mut with_images = text_only.clone();
+    with_images.images = vec![
+        TextImage {
+            label: "Frame 1".to_owned(),
+            media_type: TextImageType::Jpeg,
+            bytes: vec![1, 2, 3],
+        },
+        TextImage {
+            label: "Frame 2".to_owned(),
+            media_type: TextImageType::Png,
+            bytes: vec![4, 5, 6],
+        },
+    ];
+    let vision = super::estimate_text_supplier_micro_usd(&with_images);
+    assert!(
+        vision > base,
+        "vision estimate ({vision}) must exceed text-only ({base})"
+    );
+
+    // Long-form storyteller calls reserve more output headroom than short judgments.
+    let mut storyteller = text_only;
+    storyteller.purpose = TextPurpose::Storyteller;
+    let story_est = super::estimate_text_supplier_micro_usd(&storyteller);
+    assert!(
+        story_est > base,
+        "storyteller estimate ({story_est}) must exceed short judgment ({base})"
+    );
+}

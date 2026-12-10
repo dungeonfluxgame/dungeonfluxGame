@@ -27,6 +27,33 @@ pub const SESSION_POOL_FILE_NAME: &str = "session-pool.json";
 /// Optional env var overriding the initial profit margin in basis points (`0..=10_000`).
 pub const PROFIT_MARGIN_BPS_VARIABLE: &str = "DF_PROFIT_MARGIN_BPS";
 
+/// Optional env var overriding whether session pool enforcement is active (`true|1` or `false|0`).
+///
+/// In production builds (`--no-default-features`, without `dev-surfaces`), enforcement is always
+/// active and cannot be disabled by environment variable or persisted state.
+pub const SPEND_ENFORCED_VARIABLE: &str = "DF_SPEND_ENFORCED";
+
+/// Whether session pool balance enforcement defaults to enabled for this build.
+pub const fn default_enforced() -> bool {
+    cfg!(not(feature = "dev-surfaces"))
+}
+
+fn resolve_enforced(persisted: bool, env_value: Option<&str>, is_prod: bool) -> bool {
+    if is_prod {
+        return true;
+    }
+    if let Some(raw) = env_value {
+        let trimmed = raw.trim();
+        if trimmed.eq_ignore_ascii_case("true") || trimmed == "1" {
+            return true;
+        }
+        if trimmed.eq_ignore_ascii_case("false") || trimmed == "0" {
+            return false;
+        }
+    }
+    persisted
+}
+
 /// Maximum itemized spend entries retained in the persisted ledger (FIFO eviction).
 pub const MAX_SPEND_ENTRIES: usize = 500;
 
@@ -165,7 +192,7 @@ impl Default for SessionPoolSnapshot {
             total_supplier_micro_usd: 0,
             total_margin_micro_usd: 0,
             total_billed_micro_usd: 0,
-            enforced: false,
+            enforced: default_enforced(),
             contributions: BTreeMap::new(),
             account_balances: BTreeMap::new(),
             entries: Vec::new(),
@@ -200,6 +227,22 @@ impl PoolReservation<'_> {
         self.release_inner();
     }
 
+    /// Atomically releases this reservation hold and records the actual completed model call
+    /// inside a single ledger lock acquisition, eliminating any TOCTOU window between releasing
+    /// reserved capacity and debiting the session pool.
+    pub fn commit(mut self, charge: SpendCharge) -> (SpendEntry, u64) {
+        let mut guard = self
+            .ledger
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if self.held_micro_usd > 0 {
+            guard.reserved_micro_usd = guard.reserved_micro_usd.saturating_sub(self.held_micro_usd);
+            self.held_micro_usd = 0;
+        }
+        self.ledger.record_call_locked(&mut guard, charge)
+    }
+
     fn release_inner(&mut self) {
         if self.held_micro_usd > 0 {
             let mut guard = self
@@ -228,7 +271,8 @@ pub struct SessionSpendLedger {
 
 impl SessionSpendLedger {
     /// Opens (or creates) the ledger at `<players_dir>/session-pool.json`, applying
-    /// `DF_PROFIT_MARGIN_BPS` when explicitly configured in the environment.
+    /// `DF_PROFIT_MARGIN_BPS` and `DF_SPEND_ENFORCED` when explicitly configured in the
+    /// environment. In production builds (without `dev-surfaces`), enforcement is always enabled.
     pub fn from_environment(players_dir: &Path) -> Self {
         let path = players_dir.join(SESSION_POOL_FILE_NAME);
         let mut persisted = load_pool(&path);
@@ -238,6 +282,12 @@ impl SessionSpendLedger {
         {
             persisted.profit_margin_bps = parsed;
         }
+        let env_enforced = crate::environment::text(SPEND_ENFORCED_VARIABLE);
+        persisted.enforced = resolve_enforced(
+            persisted.enforced,
+            env_enforced.as_deref(),
+            cfg!(not(feature = "dev-surfaces")),
+        );
         Self {
             path,
             state: Mutex::new(LedgerState {
@@ -304,9 +354,12 @@ impl SessionSpendLedger {
     }
 
     /// Enables or disables strict session pool balance enforcement and persists.
+    ///
+    /// In production builds (without `dev-surfaces`), enforcement cannot be disabled.
     pub fn set_enforced(&self, enforced: bool) {
+        let effective = enforced || cfg!(not(feature = "dev-surfaces"));
         let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.snapshot.enforced = enforced;
+        guard.snapshot.enforced = effective;
         self.persist_pool(&guard.snapshot);
     }
 
@@ -383,6 +436,7 @@ impl SessionSpendLedger {
                 max_micro_usd: MAX_SESSION_POOL_MICRO_USD,
             });
         }
+        let require_backed_account = guard.snapshot.enforced || cfg!(not(feature = "dev-surfaces"));
         if let Some(available) = guard.snapshot.account_balances.get(payer_id).copied() {
             if available < amount_micro_usd {
                 return Err(PoolContributeError::InsufficientAccountBalance {
@@ -394,7 +448,7 @@ impl SessionSpendLedger {
                 .snapshot
                 .account_balances
                 .insert(payer_id.to_owned(), available - amount_micro_usd);
-        } else if guard.snapshot.enforced {
+        } else if require_backed_account {
             return Err(PoolContributeError::InsufficientAccountBalance {
                 available_micro_usd: 0,
                 requested_micro_usd: amount_micro_usd,
@@ -485,6 +539,14 @@ impl SessionSpendLedger {
     /// Returns the recorded [`SpendEntry`] and the updated `pool_balance_micro_usd`.
     pub fn record_call(&self, charge: SpendCharge) -> (SpendEntry, u64) {
         let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        self.record_call_locked(&mut guard, charge)
+    }
+
+    fn record_call_locked(
+        &self,
+        guard: &mut LedgerState,
+        charge: SpendCharge,
+    ) -> (SpendEntry, u64) {
         let billed =
             apply_profit_margin(charge.supplier_micro_usd, guard.snapshot.profit_margin_bps)
                 .unwrap_or(BilledCost {
@@ -617,6 +679,9 @@ fn load_pool(path: &Path) -> SessionPoolSnapshot {
             if validate_margin_bps(snapshot.profit_margin_bps).is_err() {
                 snapshot.profit_margin_bps = DEFAULT_PROFIT_MARGIN_BPS;
             }
+            if cfg!(not(feature = "dev-surfaces")) {
+                snapshot.enforced = true;
+            }
             snapshot
         }
         Err(_error) => {
@@ -649,7 +714,7 @@ mod tests {
         let path = dir.path().join(SESSION_POOL_FILE_NAME);
         let ledger = SessionSpendLedger::open(path.clone());
         assert_eq!(ledger.profit_margin_bps(), 2_000);
-        assert!(!ledger.enforced());
+        assert_eq!(ledger.enforced(), default_enforced());
 
         // Dynamic update to 35% (3500 bps) immediately affects next call.
         assert_eq!(ledger.set_profit_margin_bps(3_500), Ok(2_000));
@@ -775,6 +840,7 @@ mod tests {
     fn bills_all_model_kinds_and_formats_spend_audit_line() {
         let dir = TempDir::new().unwrap();
         let ledger = SessionSpendLedger::open(dir.path().join(SESSION_POOL_FILE_NAME));
+        ledger.set_account_balance("seat-1", 10_000_000);
         ledger.contribute("seat-1", 1_000).unwrap(); // $10.00 = 10_000_000 micro-USD
 
         let cases = [
@@ -834,6 +900,7 @@ mod tests {
         let ledger = Arc::new(SessionSpendLedger::open(
             dir.path().join(SESSION_POOL_FILE_NAME),
         ));
+        ledger.set_account_balance("seat-1", 1_000_000);
         ledger.contribute("seat-1", 100).unwrap(); // $1.00 = 1_000_000 micro-USD
 
         let receipt = |input: u64, output: u64| TextReceipt {
@@ -1032,5 +1099,71 @@ mod tests {
             .count();
         assert_eq!(winners, 1);
         assert_eq!(ledger.reserved_micro_usd(), 0);
+    }
+
+    #[test]
+    fn production_enforcement_cannot_be_disabled_and_unbacked_guests_cannot_mint_credits() {
+        // Production builds always resolve enforced=true regardless of persisted or env flags.
+        assert!(resolve_enforced(false, None, true));
+        assert!(resolve_enforced(false, Some("false"), true));
+        assert!(resolve_enforced(false, Some("0"), true));
+        assert!(resolve_enforced(true, Some("false"), true));
+
+        // Dev-surfaces builds respect DF_SPEND_ENFORCED and persisted state.
+        assert!(!resolve_enforced(false, None, false));
+        assert!(resolve_enforced(false, Some("true"), false));
+        assert!(resolve_enforced(false, Some("1"), false));
+        assert!(!resolve_enforced(true, Some("false"), false));
+        assert!(!resolve_enforced(true, Some("0"), false));
+        assert!(resolve_enforced(true, None, false));
+
+        // Enforced ledger refuses unbacked guest credit fabrication.
+        let dir = TempDir::new().unwrap();
+        let ledger = SessionSpendLedger::open(dir.path().join(SESSION_POOL_FILE_NAME));
+        ledger.set_enforced(true);
+        assert_eq!(
+            ledger.contribute("seat-guest-99", 500),
+            Err(PoolContributeError::InsufficientAccountBalance {
+                available_micro_usd: 0,
+                requested_micro_usd: 5_000_000,
+            })
+        );
+        assert_eq!(ledger.pool_balance_micro_usd(), 0);
+    }
+
+    #[test]
+    fn reservation_commit_atomically_debits_pool_and_releases_hold_without_toctou_gap() {
+        let dir = TempDir::new().unwrap();
+        let ledger = SessionSpendLedger::open(dir.path().join(SESSION_POOL_FILE_NAME));
+        ledger.set_enforced(true);
+        // Fund exactly $0.06 (60_000 micro-USD). One 40_000 supplier call @ 20% = 48_000 billed.
+        ledger.set_account_balance("seat-1", 60_000);
+        ledger.contribute("seat-1", 6).unwrap();
+
+        let reservation = ledger.reserve_pool(40_000).expect("reservation admitted");
+        assert_eq!(ledger.reserved_micro_usd(), 48_000);
+        assert_eq!(ledger.pool_balance_micro_usd(), 60_000);
+
+        // Commit atomically releases the 48_000 hold and debits 48_000 billed from the pool.
+        let (entry, balance) = reservation.commit(SpendCharge {
+            kind: ModelKind::Text,
+            provider: "responses".to_owned(),
+            model: "gpt-6-luna".to_owned(),
+            supplier_micro_usd: 40_000,
+            seat: None,
+        });
+        assert_eq!(entry.billed_micro_usd, 48_000);
+        assert_eq!(balance, 12_000);
+        assert_eq!(ledger.reserved_micro_usd(), 0);
+        assert_eq!(ledger.pool_balance_micro_usd(), 12_000);
+
+        // Next call for 40_000 supplier (48_000 billed) is immediately refused (12_000 < 48_000).
+        assert_eq!(
+            ledger.reserve_pool(40_000).err(),
+            Some(SpendRefusal::InsufficientPool {
+                balance_micro_usd: 12_000,
+                required_micro_usd: 48_000,
+            })
+        );
     }
 }

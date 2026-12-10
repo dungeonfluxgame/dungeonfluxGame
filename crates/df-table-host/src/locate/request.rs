@@ -504,6 +504,10 @@ pub enum LocateError {
     },
     /// The text-service operation key built from the question is not valid.
     InvalidOperationKey,
+    /// The session spend pool does not have enough balance for a paid segmentation call.
+    InsufficientPool {
+        detail: String,
+    },
     /// The blocking task stopped without an answer (it panicked or the runtime is stopping).
     Stopped,
 }
@@ -537,6 +541,7 @@ impl LocateError {
             Self::TextServiceMissing { .. } => "text_service_missing",
             Self::TextService { .. } => "text_service",
             Self::InvalidOperationKey => "invalid_operation_key",
+            Self::InsufficientPool { .. } => "insufficient_pool",
             Self::Stopped => "stopped",
         }
     }
@@ -681,6 +686,9 @@ impl fmt::Display for LocateError {
                 detail: Some(detail),
             } => write!(formatter, "the text service {cause} ({detail})"),
             Self::InvalidOperationKey => formatter.write_str("the operation key is not valid"),
+            Self::InsufficientPool { detail } => {
+                write!(formatter, "session pool cannot cover scan: {detail}")
+            }
             Self::Stopped => formatter.write_str("the locate task stopped without an answer"),
         }
     }
@@ -713,6 +721,7 @@ impl RouteError for LocateError {
             | Self::ForgeNotConfigured { .. }
             | Self::UnknownScanBackend
             | Self::TextServiceMissing { .. } => StatusCode::SERVICE_UNAVAILABLE,
+            Self::InsufficientPool { .. } => StatusCode::PAYMENT_REQUIRED,
             Self::ScanFailed { .. } | Self::TextService { .. } => StatusCode::BAD_GATEWAY,
             Self::PictureUnreadable { .. }
             | Self::LayoutUnreadable { .. }

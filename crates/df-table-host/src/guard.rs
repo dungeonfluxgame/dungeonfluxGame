@@ -188,11 +188,27 @@ fn port_of(authority: &str) -> Option<u16> {
     port.map_or(Some(HTTP_PORT), |port| port.parse().ok())
 }
 
-/// The authority of an `Origin` header such as `http://127.0.0.1:7878`. `null` and anything that
-/// is not a URL give `None`.
-fn origin_authority(origin: &str) -> Option<&str> {
-    let (_scheme, rest) = origin.split_once("://")?;
-    rest.split('/').next()
+/// The scheme and authority of an `Origin` header such as `https://127.0.0.1:7878`. Only `http`
+/// and `https` schemes with a non-empty authority are accepted; `null` and anything else give
+/// `None`.
+fn origin_parts(origin: &str) -> Option<(&str, &str)> {
+    let (scheme, rest) = origin.trim().split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let authority = rest.split('/').next()?;
+    if authority.is_empty() {
+        return None;
+    }
+    Some((scheme, authority))
+}
+
+fn forwarded_proto_is_https(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-forwarded-proto")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(',').next())
+        .is_some_and(|proto| proto.trim().eq_ignore_ascii_case("https"))
 }
 
 /// Who a listener answers: the host names a request may give and an origin may have.
@@ -206,17 +222,21 @@ pub enum Audience {
     /// A placed host's player listener, behind the edge: only requests for the table's own
     /// origin, whatever address they arrive on. `authorities` holds the origin's authority as
     /// the edge may write it (with and without the scheme's default port).
-    Table { authorities: Vec<String> },
+    Table {
+        authorities: Vec<String>,
+        https: bool,
+    },
 }
 
 impl Audience {
     /// The audience of the table at `public_origin` (`https://<host>[:port]`, as the descriptor
-    /// carries it): the `Host` header and an `Origin` must name that host.
+    /// carries it): the `Host` header and an `Origin` must name that host and matching scheme.
     pub fn table(public_origin: &str) -> Self {
         let (scheme, authority) = public_origin
             .split_once("://")
             .unwrap_or(("https", public_origin));
-        let default_port = if scheme == "http" { 80 } else { 443 };
+        let https = !scheme.eq_ignore_ascii_case("http");
+        let default_port = if https { 443 } else { 80 };
         let mut authorities = vec![authority.to_ascii_lowercase()];
         match authority.rsplit_once(':') {
             Some((name, port)) if port.parse() == Ok(default_port) => {
@@ -225,7 +245,7 @@ impl Audience {
             Some(_) => {}
             None => authorities.push(format!("{}:{default_port}", authority.to_ascii_lowercase())),
         }
-        Self::Table { authorities }
+        Self::Table { authorities, https }
     }
 
     /// Whether a request for `authority` (a `Host` header, or an origin's authority) is for this
@@ -241,9 +261,29 @@ impl Audience {
                         .is_ok_and(|address| addresses.contains(&address));
                 ours && port_of(authority) == Some(*port)
             }
-            Self::Table { authorities } => authorities
+            Self::Table { authorities, .. } => authorities
                 .iter()
                 .any(|ours| ours.eq_ignore_ascii_case(authority)),
+        }
+    }
+
+    /// Whether `scheme` from an `Origin` header is valid for `authority` under this audience and
+    /// request headers (rejecting `http://` downgrade on HTTPS / public tables).
+    fn accepts_origin_scheme(&self, scheme: &str, authority: &str, headers: &HeaderMap) -> bool {
+        let origin_https = scheme.eq_ignore_ascii_case("https");
+        if forwarded_proto_is_https(headers) && !origin_https {
+            return false;
+        }
+        match self {
+            Self::Table { https: true, .. } => origin_https,
+            Self::Table { https: false, .. } => {
+                if is_loopback_name(host_name(authority)) {
+                    true
+                } else {
+                    !origin_https
+                }
+            }
+            Self::Developer | Self::Players { .. } => true,
         }
     }
 }
@@ -290,7 +330,10 @@ pub fn check_for(
         return Err(body.refusal());
     }
     if let Some(origin) = header_text(headers, header::ORIGIN)
-        && !origin_authority(origin).is_some_and(|authority| audience.accepts(authority))
+        && !origin_parts(origin).is_some_and(|(scheme, authority)| {
+            audience.accepts(authority)
+                && audience.accepts_origin_scheme(scheme, authority, headers)
+        })
     {
         return Err(GuardError::ForeignOrigin);
     }

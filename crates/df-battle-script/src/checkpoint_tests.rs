@@ -167,3 +167,22 @@ fn a_resource_written_between_ticks_is_read_by_the_scripts_and_read_back() {
     assert!(waiting == "hero_fighter" || waiting == "hero_archer");
     assert_eq!(runtime.resource("battle.unknown").expect("read"), None);
 }
+
+#[test]
+fn checkpoint_with_extreme_entity_slot_is_rejected_without_allocating() {
+    let runtime = runtime();
+    let mut saved =
+        serde_json::to_value(runtime.checkpoint().expect("a checkpoint")).expect("json");
+    let entities = saved["entities"].as_array_mut().expect("entities");
+    entities[0]["slot"] = serde_json::json!(u32::MAX);
+    let crafted: BattleCheckpoint = serde_json::from_value(saved).expect("read back");
+    let before = runtime.snapshot().expect("a snapshot");
+    let error = runtime
+        .restore(&crafted)
+        .expect_err("extreme slot must be rejected");
+    assert!(
+        error.to_string().contains("exceeds maximum"),
+        "unexpected error: {error}"
+    );
+    assert_eq!(runtime.snapshot().expect("a snapshot"), before);
+}

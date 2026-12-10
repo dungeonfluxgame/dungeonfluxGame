@@ -60,6 +60,9 @@ async fn purchase_with_a_billing_region(world: &World) {
                 PurchaseSnapshot {
                     payer_exists: false,
                     payment_state_exists: false,
+                    current_balance_micro_dollars: 0,
+                    balance_cap_micro_dollars:
+                        df_commerce::margin::DEFAULT_PILOT_BALANCE_CAP_MICRO_USD,
                 },
                 &request,
             )

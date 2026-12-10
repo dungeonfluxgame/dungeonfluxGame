@@ -17,7 +17,7 @@ use serde_json::Value;
 use df_battlefield::audio::{AudioManifest, Bus, split_file};
 use df_battlefield::wire::{AUDIO_MANIFEST_FILE, AudioLogEntry, AudioLogReport, AudioMix};
 
-use crate::routes::{BattleHost, send_file};
+use crate::routes::{BattleHost, sanitize_log_token, send_file};
 use crate::scene::scene_file_for;
 use crate::vfx::MOST_LOG_ENTRIES;
 
@@ -54,19 +54,6 @@ pub fn file_path(
     Some(library.join(manifest.sources.get(source)?).join(path))
 }
 
-/// `text` the page sent, fit for a log line: anything but letters, digits and `_:/.-` becomes `_`.
-fn token(text: &str) -> String {
-    text.chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || "_:/.-".contains(character) {
-                character
-            } else {
-                '_'
-            }
-        })
-        .collect()
-}
-
 /// The `BATTLE audio` line of one sound on `level`. `offset_ms` is when it is heard less when
 /// its visual starts (positive: the sound is late).
 pub fn log_line(level: &str, entry: &AudioLogEntry) -> String {
@@ -87,11 +74,12 @@ pub fn log_line(level: &str, entry: &AudioLogEntry) -> String {
         .gain_db
         .map_or_else(|| "none".to_owned(), |gain_db| format!("{gain_db:.1}"));
     format!(
-        "BATTLE audio {} level={level} sound={} seq={seq} cause={} at_ms={:.0} visual_ms={visual} \
+        "BATTLE audio {} level={} sound={} seq={seq} cause={} at_ms={:.0} visual_ms={visual} \
          offset_ms={offset} duration_ms={:.0} pan={:.2} bus={bus} gain_db={gain}",
         entry.verb.key(),
-        token(&entry.sound),
-        token(&entry.cause),
+        sanitize_log_token(level),
+        sanitize_log_token(&entry.sound),
+        sanitize_log_token(&entry.cause),
         entry.at_ms,
         entry.duration_ms,
         entry.pan,
@@ -116,13 +104,16 @@ pub async fn file(State(host): State<Arc<BattleHost>>, Path(file): Path<String>)
     let (manifest, path) = match found {
         Ok(Ok(found)) => found,
         Ok(Err(error)) => {
-            record(format!("BATTLE audio manifest_unreadable error={error}"));
+            record(format!("BATTLE audio manifest_unreadable error={error:?}"));
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
     let Some(path) = path else {
-        record(format!("BATTLE audio file_refused file={}", token(&file)));
+        record(format!(
+            "BATTLE audio file_refused file={}",
+            sanitize_log_token(&file)
+        ));
         return StatusCode::NOT_FOUND.into_response();
     };
     if file == AUDIO_MANIFEST_FILE {
@@ -148,7 +139,9 @@ pub async fn log(
         Ok(report) => report,
         Err(error) => {
             record(format!(
-                "BATTLE audio log_refused level={level} error={error}"
+                "BATTLE audio log_refused level={} error={:?}",
+                sanitize_log_token(&level),
+                error.to_string(),
             ));
             return StatusCode::BAD_REQUEST.into_response();
         }
@@ -159,7 +152,8 @@ pub async fn log(
     let dropped = report.entries.len().saturating_sub(MOST_LOG_ENTRIES);
     if dropped > 0 {
         record(format!(
-            "BATTLE audio log_dropped level={level} entries={dropped}"
+            "BATTLE audio log_dropped level={} entries={dropped}",
+            sanitize_log_token(&level),
         ));
     }
     StatusCode::NO_CONTENT.into_response()
@@ -302,16 +296,16 @@ pub async fn save_mix(
             record(format!(
                 "BATTLE audio mix_saved level={} scene={} master={master:.1} music={music:.1} \
                  ambience={ambience:.1} sfx={sfx:.1} voice={voice:.1} ui={ui:.1}",
-                token(&level),
-                token(&file),
+                sanitize_log_token(&level),
+                sanitize_log_token(&file),
             ));
             StatusCode::NO_CONTENT.into_response()
         }
         Ok(Err(error)) => {
             record(format!(
                 "BATTLE audio mix_refused level={} error={}",
-                token(&level),
-                token(&error.to_string()),
+                sanitize_log_token(&level),
+                sanitize_log_token(&error.to_string()),
             ));
             let status = match error {
                 MixSaveError::Invalid => StatusCode::BAD_REQUEST,

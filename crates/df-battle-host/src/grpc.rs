@@ -1,11 +1,12 @@
 //! gRPC-over-WebSocket streaming for live battle views (`BattleService.WatchBattle`) and phone
 //! hand views (`BattleService.WatchHand`) served over `df-rpc-bridge`.
 use std::future::Future;
+use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::{Arc, Weak};
 
 use axum::extract::{State, WebSocketUpgrade};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures::Stream;
 use tonic::{Request, Response as RpcResponse, Status};
@@ -20,11 +21,15 @@ use df_rpc_bridge::{
     RECEIVE_BYTES,
 };
 
+use crate::hand::seats::BATTLE_SEAT_GRANT_HEADER;
 use crate::mcp::LogSink;
 use crate::routes::{BattleHost, BattleHostError, WatchJsonError};
 
 /// WebSocket upgrade route carrying native HTTP/2 gRPC frames for `BattleService`.
 pub const GRPC_PATH: &str = "/battle/grpc";
+
+/// Maximum concurrent live gRPC-over-WebSocket tunnels per [`BattleHost`].
+pub const MAX_ACTIVE_GRPC_TUNNELS: usize = 64;
 
 /// Maximum gRPC message size for battle/hand JSON snapshots (4 MiB; HTTP/2 chunks into
 /// `FRAME_BYTES` frames over the WebSocket tunnel).
@@ -38,11 +43,25 @@ type HandStream = Pin<Box<dyn Stream<Item = Result<HandSnapshotEvent, Status>> +
 #[derive(Clone)]
 pub struct BattleGrpcService {
     host: Weak<BattleHost>,
+    upgrade_seat_grant: Option<HeaderValue>,
 }
 
 impl BattleGrpcService {
     pub fn new(host: Weak<BattleHost>) -> Self {
-        Self { host }
+        Self {
+            host,
+            upgrade_seat_grant: None,
+        }
+    }
+
+    pub fn with_upgrade_seat_grant(
+        host: Weak<BattleHost>,
+        upgrade_seat_grant: Option<HeaderValue>,
+    ) -> Self {
+        Self {
+            host,
+            upgrade_seat_grant,
+        }
     }
 
     fn upgrade(&self) -> Result<Arc<BattleHost>, Status> {
@@ -213,7 +232,13 @@ impl BattleService for BattleGrpcService {
         &self,
         request: Request<WatchHandRequest>,
     ) -> Result<RpcResponse<Self::WatchHandStream>, Status> {
-        let headers = request.metadata().clone().into_headers();
+        let mut headers = request.metadata().clone().into_headers();
+        if let Some(grant) = &self.upgrade_seat_grant {
+            headers.insert(
+                HeaderName::from_static(BATTLE_SEAT_GRANT_HEADER),
+                grant.clone(),
+            );
+        }
         let inner = request.into_inner();
         let level = inner.level;
         if level.is_empty() {
@@ -236,12 +261,10 @@ impl BattleService for BattleGrpcService {
                 "gRPC streaming is disabled via toggle",
             ));
         }
-        if let Some(hero_id) = hero.as_deref() {
-            host.seats()
-                .check(&headers, &level, hero_id)
-                .await
-                .map_err(hand_error_status)?;
-        }
+        host.seats()
+            .check(&headers, &level, hero.as_deref().unwrap_or(""))
+            .await
+            .map_err(hand_error_status)?;
         let initial_view = host
             .build_hand_view(&level, hero.clone())
             .await
@@ -371,11 +394,40 @@ pub fn serve_grpc(
         .serve_with_incoming(incoming)
 }
 
-/// Validates that a browser WebSocket upgrade's `Origin` header matches the request `Host`
-/// (same-origin CSWSH protection). Non-browser clients omitting `Origin` are allowed.
-pub(crate) fn ws_origin_allowed(headers: &HeaderMap) -> bool {
+/// Validates `Sec-Fetch-Site` when present: allows `"same-origin"` (returning `Ok(true)`) and
+/// `"none"` (returning `Ok(false)`), refusing `"cross-site"` / `"same-site"` / invalid values.
+pub(crate) fn sec_fetch_site_allowed(headers: &HeaderMap) -> Result<bool, &'static str> {
+    let Some(raw) = headers.get("sec-fetch-site") else {
+        return Ok(false);
+    };
+    let Ok(site) = raw.to_str() else {
+        return Err("invalid Sec-Fetch-Site header");
+    };
+    let site = site.trim();
+    if site.eq_ignore_ascii_case("same-origin") {
+        Ok(true)
+    } else if site.eq_ignore_ascii_case("none") {
+        Ok(false)
+    } else {
+        Err("cross-site request refused")
+    }
+}
+
+/// Returns whether `host` is a syntactically valid HTTP `Host` authority.
+pub(crate) fn is_valid_host_authority(host: &str) -> bool {
+    let trimmed = host.trim();
+    !trimmed.is_empty()
+        && !trimmed
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+        && split_authority(trimmed, 80).is_some()
+}
+
+/// Validates that a present `Origin` header matches the request `Host` authority and scheme
+/// (enforcing scheme parity with `X-Forwarded-Proto` when present).
+pub(crate) fn origin_matches_host(headers: &HeaderMap) -> bool {
     let Some(origin_header) = headers.get(header::ORIGIN) else {
-        return true;
+        return false;
     };
     let Ok(origin) = origin_header.to_str() else {
         return false;
@@ -383,28 +435,89 @@ pub(crate) fn ws_origin_allowed(headers: &HeaderMap) -> bool {
     let Some((scheme, rest)) = origin.trim().split_once("://") else {
         return false;
     };
-    let default_port = if scheme.eq_ignore_ascii_case("https") {
-        443_u16
+    let (origin_is_https, origin_default_port) = if scheme.eq_ignore_ascii_case("https") {
+        (true, 443_u16)
     } else if scheme.eq_ignore_ascii_case("http") {
-        80_u16
+        (false, 80_u16)
     } else {
         return false;
     };
-    let origin_authority = rest.split('/').next().unwrap_or("");
-    if origin_authority.is_empty() {
+    let (origin_authority, trailing) = match rest.split_once('/') {
+        Some((authority, tail)) => (authority, tail),
+        None => (rest, ""),
+    };
+    if origin_authority.is_empty()
+        || !trailing.is_empty()
+        || origin_authority
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
         return false;
     }
+    let request_is_https = match headers.get("x-forwarded-proto") {
+        None => None,
+        Some(raw) => {
+            let Ok(text) = raw.to_str() else {
+                return false;
+            };
+            let proto = text.split(',').next().unwrap_or("").trim();
+            if proto.eq_ignore_ascii_case("https") {
+                Some(true)
+            } else if proto.eq_ignore_ascii_case("http") {
+                Some(false)
+            } else {
+                return false;
+            }
+        }
+    };
+    if let Some(expected_https) = request_is_https
+        && expected_https != origin_is_https
+    {
+        return false;
+    }
+    let host_default_port = match request_is_https {
+        Some(true) => 443_u16,
+        Some(false) => 80_u16,
+        None => origin_default_port,
+    };
     let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
         return false;
     };
-    same_authority(origin_authority, host.trim(), default_port)
+    let host = host.trim();
+    if host.is_empty() || host.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+        return false;
+    }
+    same_authority_with_ports(
+        origin_authority,
+        origin_default_port,
+        host,
+        host_default_port,
+    )
 }
 
-fn same_authority(origin: &str, host: &str, default_port: u16) -> bool {
-    let Some((o_host, o_port)) = split_authority(origin, default_port) else {
+/// Validates that a browser WebSocket upgrade's `Sec-Fetch-Site` and `Origin` headers match the
+/// request `Host` and scheme (same-origin CSWSH protection). Non-browser clients omitting
+/// `Origin` and `Sec-Fetch-Site` are allowed.
+pub(crate) fn ws_origin_allowed(headers: &HeaderMap) -> bool {
+    if sec_fetch_site_allowed(headers).is_err() {
+        return false;
+    }
+    if !headers.contains_key(header::ORIGIN) {
+        return true;
+    }
+    origin_matches_host(headers)
+}
+
+fn same_authority_with_ports(
+    origin: &str,
+    origin_default_port: u16,
+    host: &str,
+    host_default_port: u16,
+) -> bool {
+    let Some((o_host, o_port)) = split_authority(origin, origin_default_port) else {
         return false;
     };
-    let Some((h_host, h_port)) = split_authority(host, default_port) else {
+    let Some((h_host, h_port)) = split_authority(host, host_default_port) else {
         return false;
     };
     o_host.eq_ignore_ascii_case(h_host) && o_port == h_port
@@ -448,18 +561,14 @@ pub async fn ws_upgrade(
         )
             .into_response();
     }
-    if let Some(incoming) = host.take_grpc_incoming() {
-        let service = BattleGrpcService::new(Arc::downgrade(&host));
-        tokio::spawn(async move {
-            let _ = serve_grpc(incoming, service).await;
-        });
-    }
-    let permit = match host.grpc_admission().try_reserve() {
-        Ok(permit) => permit,
-        Err(error) => {
-            return (StatusCode::SERVICE_UNAVAILABLE, error.to_string()).into_response();
-        }
+    let Some(tunnel_permit) = host.try_acquire_grpc_tunnel() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "active gRPC tunnel limit reached",
+        )
+            .into_response();
     };
+    let upgrade_seat_grant = headers.get(BATTLE_SEAT_GRANT_HEADER).cloned();
     upgrade
         .read_buffer_size(FRAME_BYTES)
         .write_buffer_size(FRAME_BYTES)
@@ -467,8 +576,27 @@ pub async fn ws_upgrade(
         .max_message_size(MESSAGE_BYTES)
         .max_frame_size(MESSAGE_BYTES)
         .on_upgrade(move |socket| async move {
-            let _ = permit
+            let _tunnel_permit = tunnel_permit;
+            let Ok((admission, incoming)) =
+                NativeIncoming::bounded(NonZeroUsize::new(1).expect("non-zero capacity"))
+            else {
+                return;
+            };
+            let Ok(conn_permit) = admission.try_reserve() else {
+                return;
+            };
+            drop(admission);
+            let service = BattleGrpcService::with_upgrade_seat_grant(
+                Arc::downgrade(&host),
+                upgrade_seat_grant,
+            );
+            let server_task = tokio::spawn(async move {
+                let _ = serve_grpc(incoming, service).await;
+            });
+            let _ = conn_permit
                 .accept_websocket_measured(socket, Arc::new(ConnectionMetrics::new(false)))
                 .await;
+            server_task.abort();
+            let _ = server_task.await;
         })
 }

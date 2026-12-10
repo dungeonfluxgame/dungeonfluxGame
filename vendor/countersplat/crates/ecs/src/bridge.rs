@@ -216,7 +216,7 @@ impl World {
         use WorldOperation as Op;
         use WorldOutcome as Out;
         match operation {
-            Op::Spawn => Ok(Out::Spawned(self.spawn())),
+            Op::Spawn => self.try_spawn().map(Out::Spawned),
             Op::Despawn { entity, recursive } => {
                 let count = if recursive {
                     self.despawn_recursive(entity)
@@ -317,7 +317,7 @@ impl World {
                     .cloned(),
             )),
             Op::WriteResource { name, value } => {
-                self.set_dynamic_resource(&name, value);
+                self.try_set_dynamic_resource(&name, value)?;
                 Ok(Out::Applied)
             }
             Op::RemoveResource { name } => Ok(Out::Value(self.remove_dynamic_resource(&name))),
@@ -326,7 +326,7 @@ impl World {
                 Ok(Out::Applied)
             }
             Op::EmitEvent { name, value } => {
-                self.emit_event(&name, value);
+                self.try_emit_event(&name, value)?;
                 Ok(Out::Applied)
             }
             Op::DrainEvents { name } => Ok(Out::Events(self.drain_events(&name))),

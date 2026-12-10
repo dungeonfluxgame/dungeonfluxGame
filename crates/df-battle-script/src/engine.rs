@@ -8,7 +8,7 @@ use std::{
     sync::Arc,
 };
 
-use mlua::{DeserializeOptions, Function, IntoLuaMulti, LuaSerdeExt, Table};
+use mlua::{Function, IntoLuaMulti, LuaSerdeExt, Table};
 
 use countersplat_ecs::{Value, World, WorldOperation, WorldOutcome};
 use countersplat_scripting_lua::{LuaRuntime, ScriptOptions, WorldBridge};
@@ -17,7 +17,10 @@ use crate::{
     checkpoint::{self, BattleCheckpoint},
     dice::SeededDice,
     grid::BattleGrid,
-    host_api::{Draws, HostState, SightLines, install_host_api},
+    host_api::{
+        Draws, HostState, MAX_JSON_BYTES, MAX_JSON_DEPTH, MAX_JSON_NODES, SightLines,
+        install_host_api, lua_value_to_json_bounded,
+    },
     limits::{INSTRUCTION_BUDGET, MEMORY_LIMIT_BYTES},
     modules::{MODULE_PATHS, find_module},
     snapshot::Feed,
@@ -216,11 +219,15 @@ impl Engine {
         let lua = self.runtime.lua();
         let args = lua.to_value(args).map_err(|error| script_message(&error))?;
         let answer: mlua::Value = self.call_internal_returning("query", (name, args))?;
-        let options = DeserializeOptions::new()
-            .deny_unsupported_types(false)
-            .deny_recursive_tables(false);
-        lua.from_value_with::<Value>(answer, options)
-            .map_err(|error| script_message(&error))
+        lua_value_to_json_bounded(
+            lua,
+            answer,
+            MAX_JSON_DEPTH,
+            MAX_JSON_NODES,
+            MAX_JSON_BYTES,
+            true,
+        )
+        .map_err(|error| script_message(&error))
     }
 
     /// Runs a Lua file's top level as a chunk named after the file, returning what it returns.
@@ -310,14 +317,17 @@ fn decision_note(runtime: &LuaRuntime, state: &Rc<HostState>) -> mlua::Result<Fu
                 return Ok(());
             }
             let combatant = combatant.to_string_lossy();
-            let options = DeserializeOptions::new()
-                .deny_unsupported_types(false)
-                .deny_recursive_tables(false);
-            let action = lua
-                .from_value_with::<Value>(action, options)
-                .unwrap_or_else(|error| {
-                    Value::String(format!("unreadable action: {}", script_message(&error)))
-                });
+            let action = lua_value_to_json_bounded(
+                lua,
+                action,
+                MAX_JSON_DEPTH,
+                MAX_JSON_NODES,
+                MAX_JSON_BYTES,
+                true,
+            )
+            .unwrap_or_else(|error| {
+                Value::String(format!("unreadable action: {}", script_message(&error)))
+            });
             state.tape.borrow_mut().note_decision(combatant, action);
             Ok(())
         },

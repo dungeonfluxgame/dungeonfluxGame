@@ -54,6 +54,35 @@ pub struct StaffCaller {
     pub credential_generation: u64,
 }
 
+/// Prune dead weak lock entries once the map grows past this many accounts.
+const STAFF_LOCK_PRUNE_THRESHOLD: usize = 64;
+
+/// Holds an account's staff code-check mutex and removes its weak map entry once idle.
+pub(crate) struct StaffAccountLock<'a> {
+    locks: &'a std::sync::Mutex<
+        std::collections::HashMap<AccountId, std::sync::Weak<tokio::sync::Mutex<()>>>,
+    >,
+    account: AccountId,
+    guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+impl Drop for StaffAccountLock<'_> {
+    fn drop(&mut self) {
+        // Release the owned mutex guard first so `strong_count` reflects remaining waiters only.
+        drop(self.guard.take());
+        let mut locks = self
+            .locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if locks
+            .get(&self.account)
+            .is_some_and(|weak| weak.strong_count() == 0)
+        {
+            locks.remove(&self.account);
+        }
+    }
+}
+
 fn fingerprint(
     action: OperatorAuditAction,
     account: AccountId,
@@ -114,18 +143,29 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
 
     /// Refuses with `Locked` or `Throttled` when the account's refused codes say so.
     /// Holds the account's staff check lock until the guard drops.
-    pub(crate) async fn account_lock(
-        &self,
-        account: AccountId,
-    ) -> tokio::sync::OwnedMutexGuard<()> {
+    pub(crate) async fn account_lock(&self, account: AccountId) -> StaffAccountLock<'_> {
         let lock = {
             let mut locks = self
                 .staff_locks
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            std::sync::Arc::clone(locks.entry(account).or_default())
+            if let Some(existing) = locks.get(&account).and_then(std::sync::Weak::upgrade) {
+                existing
+            } else {
+                if locks.len() >= STAFF_LOCK_PRUNE_THRESHOLD {
+                    locks.retain(|_, weak| weak.strong_count() > 0);
+                }
+                let created = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+                locks.insert(account, std::sync::Arc::downgrade(&created));
+                created
+            }
         };
-        lock.lock_owned().await
+        let guard = lock.lock_owned().await;
+        StaffAccountLock {
+            locks: &self.staff_locks,
+            account,
+            guard: Some(guard),
+        }
     }
 
     /// Where refusals start counting: the account's latest enrolment, so a reset and a new
@@ -326,6 +366,10 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
         caller: StaffCaller,
         label: &str,
     ) -> Result<StaffEnrolmentSecret, OperatorError> {
+        // Reject non-staff accounts before creating a per-account mutex entry.
+        if self.store.staff_mfa(caller.account).await?.is_none() {
+            return Err(OperatorError::NotFound);
+        }
         let _check = self.account_lock(caller.account).await;
         let floor = self.refusal_floor(caller.account).await?;
         self.check_refusals(caller.account, floor).await?;
@@ -357,6 +401,10 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
         caller: StaffCaller,
         code: &str,
     ) -> Result<(), OperatorError> {
+        // Reject non-staff accounts before creating a per-account mutex entry.
+        if self.store.staff_mfa(caller.account).await?.is_none() {
+            return Err(OperatorError::NotFound);
+        }
         let _check = self.account_lock(caller.account).await;
         let floor = self.refusal_floor(caller.account).await?;
         self.check_refusals(caller.account, floor).await?;
@@ -402,7 +450,6 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
         caller: StaffCaller,
         code: &str,
     ) -> Result<OperatorSessionBasis, OperatorError> {
-        let _check = self.account_lock(caller.account).await;
         if self
             .accounts
             .account(caller.account)
@@ -412,6 +459,11 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
         {
             return Err(OperatorError::AccountNotVerified);
         }
+        // Reject non-staff accounts before creating a per-account mutex entry.
+        if self.store.staff_mfa(caller.account).await?.is_none() {
+            return Err(OperatorError::ConfirmedMfaRequired);
+        }
+        let _check = self.account_lock(caller.account).await;
         let floor = self.refusal_floor(caller.account).await?;
         self.check_refusals(caller.account, floor).await?;
         let sealer = self.sealer()?;

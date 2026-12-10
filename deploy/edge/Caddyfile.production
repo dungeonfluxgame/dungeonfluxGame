@@ -35,13 +35,16 @@
 # stream_close_delay keeps upgraded WebSocket connections open for a bounded time across a reload. A deploy
 # still drains through the readiness flip and the application's reconnect logic (plan 12.2, 12.6; no session
 # survives a deployment by promise). Heartbeats and backpressure belong to the application protocol.
-# Behind the optional DigitalOcean load balancer, set DF_TRUSTED_PROXIES to the VPC range.
+# Behind the optional DigitalOcean load balancer, set DF_TRUSTED_PROXIES to the exact dedicated LB IP/CIDR
+# (never private_ranges: Docker bridge NAT and VPC peers would allow X-Forwarded-For spoofing). When unset,
+# trusted_proxies fails closed to loopback only (127.0.0.1/32), so X-Forwarded-For from external or bridge peers is ignored.
 {
 	admin unix//run/caddy/admin.sock|0600
 	order rate_limit before reverse_proxy
 	email {$DF_ACME_EMAIL}
 	servers {
-		trusted_proxies static {$DF_TRUSTED_PROXIES:private_ranges}
+		trusted_proxies static {$DF_TRUSTED_PROXIES:127.0.0.1/32}
+		trusted_proxies_strict
 		timeouts {
 			read_header 10s
 			idle 120s

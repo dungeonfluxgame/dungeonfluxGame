@@ -17,7 +17,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
-use tokio::sync::{Notify, watch};
+use axum::http::{HeaderMap, header};
+use tokio::sync::{Notify, Semaphore, watch};
 
 use df_playground::controls::ControlsReply;
 use df_playground::frame::{FrameCanvas, player_controls};
@@ -41,6 +42,73 @@ use crate::seat::{PLAYERS_DIRECTORY, SeatDesk};
 use crate::server::request::{ClockStatus, HostStatus, LogStatus};
 use crate::sink::LineEcho;
 use crate::view::{ViewError, frame_canvas};
+
+/// Optional environment variable configuring the shared TV display bearer token (`>= 16` bytes).
+pub const DISPLAY_TOKEN_ENV: &str = "DF_DISPLAY_TOKEN";
+/// HTTP / gRPC metadata header carrying the shared TV display token.
+pub const DISPLAY_TOKEN_HEADER: &str = "x-dungeonflux-display-token";
+/// Cookie carrying the shared TV display token on browser requests.
+pub const DISPLAY_TOKEN_COOKIE: &str = "df_display_token";
+/// Alternative HTTP / gRPC metadata header carrying a phone's seat key.
+pub const SEAT_KEY_ALT_HEADER: &str = "x-dungeonflux-seat-key";
+/// Cookie carrying a phone's seat key on browser WebSocket/HTTP requests.
+pub const SEAT_KEY_COOKIE: &str = "df_seat_key";
+const MIN_DISPLAY_TOKEN_BYTES: usize = 16;
+
+/// Constant-time byte-slice equality check for bearer tokens and MAC signatures.
+pub(crate) fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    left.iter()
+        .zip(right.iter())
+        .fold(0_u8, |acc, (a, b)| acc | (a ^ b))
+        == 0
+}
+
+/// Extracts the trimmed value of cookie `name` from any `Cookie` header in `headers`.
+pub(crate) fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    for raw in headers.get_all(header::COOKIE) {
+        let Ok(text) = raw.to_str() else {
+            continue;
+        };
+        for pair in text.split(';') {
+            if let Some((cookie_name, value)) = pair.split_once('=')
+                && cookie_name.trim() == name
+            {
+                let trimmed = value.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Extracts a seat key from `x-df-seat-key`, `x-dungeonflux-seat-key`, or `df_seat_key` cookie.
+pub(crate) fn seat_key_from_headers(headers: &HeaderMap) -> Option<&str> {
+    for name in [df_playground::path::SEAT_KEY_HEADER, SEAT_KEY_ALT_HEADER] {
+        if let Some(value) = headers.get(name).and_then(|v| v.to_str().ok()) {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed);
+            }
+        }
+    }
+    cookie_value(headers, SEAT_KEY_COOKIE)
+}
+
+fn resolve_display_token() -> String {
+    if let Some(configured) = crate::environment::text(DISPLAY_TOKEN_ENV)
+        && configured.len() >= MIN_DISPLAY_TOKEN_BYTES
+    {
+        return configured;
+    }
+    df_campaign::secrets::random_bytes::<32>()
+        .map(|bytes| df_campaign::secrets::hex(&bytes))
+        .unwrap_or_default()
+}
 
 /// A frame as the pieces of its JSON: the canvas half is built once for a change count and shared
 /// by every reader of it; the head (the count) and the tail (what the playground shows, with each
@@ -265,10 +333,18 @@ pub struct AppState {
     toggles: Arc<crate::mcp::ToggleRegistry>,
     /// Active 3D tactical battle bridge state (TV + phone overlays and watcher).
     battle_session: crate::battle_session::BattleSession,
-    /// Bounded admission handle for incoming gRPC-over-WebSocket tunnels (`/playground/grpc`).
+    /// Per-host CSPRNG (or `DF_DISPLAY_TOKEN`) bearer token authorizing shared TV frames.
+    display_token: String,
+    /// Bounded live concurrency semaphore for `/playground/grpc` WebSocket tunnels.
+    grpc_live_permits: Arc<Semaphore>,
+    /// Bounded admission handle for player-only gRPC-over-WebSocket tunnels (`/playground/grpc`).
     grpc_admission: df_rpc_bridge::NativeAdmission,
-    /// One-shot Tonic incoming tunnel stream handed to `grpc::serve_grpc` on first WS upgrade.
+    /// One-shot Tonic incoming stream for player-only WS upgrades.
     grpc_incoming: Mutex<Option<df_rpc_bridge::NativeIncoming>>,
+    /// Bounded admission handle for shared-authorized gRPC-over-WebSocket tunnels.
+    grpc_authorized_admission: df_rpc_bridge::NativeAdmission,
+    /// One-shot Tonic incoming stream for shared-authorized WS upgrades (dev or TV/host).
+    grpc_authorized_incoming: Mutex<Option<df_rpc_bridge::NativeIncoming>>,
     /// The seat actions' work, on tasks of their own that shutdown waits for.
     owned: crate::blocking::OwnedWork,
 }
@@ -300,10 +376,15 @@ impl AppState {
             &playground.snapshot().controls,
             sink.level() == crate::observe::EventLevel::Verbose,
         ));
-        let (grpc_admission, grpc_incoming) = df_rpc_bridge::NativeIncoming::bounded(
-            std::num::NonZeroUsize::new(64).expect("non-zero gRPC tunnel capacity"),
-        )
-        .expect("64 is within Tokio semaphore capacity");
+        let grpc_cap = std::num::NonZeroUsize::new(crate::grpc::MAX_PLAYGROUND_GRPC_TUNNELS)
+            .expect("non-zero gRPC tunnel capacity");
+        let (grpc_admission, grpc_incoming) = df_rpc_bridge::NativeIncoming::bounded(grpc_cap)
+            .expect("gRPC tunnel capacity is within Tokio semaphore limit");
+        let (grpc_authorized_admission, grpc_authorized_incoming) =
+            df_rpc_bridge::NativeIncoming::bounded(grpc_cap)
+                .expect("gRPC tunnel capacity is within Tokio semaphore limit");
+        let grpc_live_permits = Arc::new(Semaphore::new(crate::grpc::MAX_PLAYGROUND_GRPC_TUNNELS));
+        let display_token = resolve_display_token();
         Self {
             canvas: Mutex::new(canvas),
             sink: Arc::new(sink),
@@ -348,8 +429,12 @@ impl AppState {
             runtime_logs,
             toggles,
             battle_session: crate::battle_session::BattleSession::default(),
+            display_token,
+            grpc_live_permits,
             grpc_admission,
             grpc_incoming: Mutex::new(Some(grpc_incoming)),
+            grpc_authorized_admission,
+            grpc_authorized_incoming: Mutex::new(Some(grpc_authorized_incoming)),
             owned: crate::blocking::OwnedWork::default(),
         }
     }
@@ -492,12 +577,77 @@ impl AppState {
         &self.battle_session
     }
 
+    /// Per-host bearer token authorizing shared TV frames on the player listener.
+    pub fn display_token(&self) -> &str {
+        &self.display_token
+    }
+
+    /// Constant-time verification of a candidate display token against this host's token.
+    pub(crate) fn matches_display_token(&self, candidate: &str) -> bool {
+        if self.display_token.is_empty() {
+            return false;
+        }
+        constant_time_eq(candidate.trim().as_bytes(), self.display_token.as_bytes())
+    }
+
+    /// Whether `headers` carry a valid display token via `X-DungeonFlux-Display-Token`,
+    /// `x-df-display`, or `df_display_token` cookie.
+    pub(crate) fn has_valid_display_token(&self, headers: &HeaderMap) -> bool {
+        for name in [DISPLAY_TOKEN_HEADER, df_playground::path::DISPLAY_HEADER] {
+            if let Some(value) = headers.get(name).and_then(|v| v.to_str().ok())
+                && self.matches_display_token(value)
+            {
+                return true;
+            }
+        }
+        cookie_value(headers, DISPLAY_TOKEN_COOKIE)
+            .is_some_and(|token| self.matches_display_token(token))
+    }
+
+    /// Resolves the seated seat number authenticated by `headers` (header or cookie), if any.
+    pub(crate) async fn seat_of_headers(&self, headers: &HeaderMap) -> Option<u64> {
+        let raw_key = seat_key_from_headers(headers)?;
+        if !df_playground::seat::wire::is_seat_key(raw_key) {
+            return None;
+        }
+        let hash = crate::seat::key::KeyHash::of(raw_key);
+        let mut open = self.seats().open().await.ok()?;
+        open.books().seat_of(&hash).map(|record| record.seat)
+    }
+
+    /// Whether `headers` authorize reading the shared TV frame stream (`FrameAudience::Shared`)
+    /// on the player listener: either a valid display token or the seated host's seat key.
+    pub(crate) async fn is_shared_display_authorized(&self, headers: &HeaderMap) -> bool {
+        if self.has_valid_display_token(headers) {
+            return true;
+        }
+        let Some(host_seat) = self.seats().host_seat() else {
+            return false;
+        };
+        self.seat_of_headers(headers).await == Some(host_seat)
+    }
+
+    pub(crate) fn grpc_live_permits(&self) -> &Arc<Semaphore> {
+        &self.grpc_live_permits
+    }
+
     pub(crate) fn grpc_admission(&self) -> &df_rpc_bridge::NativeAdmission {
         &self.grpc_admission
     }
 
     pub(crate) fn take_grpc_incoming(&self) -> Option<df_rpc_bridge::NativeIncoming> {
         self.grpc_incoming
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+
+    pub(crate) fn grpc_authorized_admission(&self) -> &df_rpc_bridge::NativeAdmission {
+        &self.grpc_authorized_admission
+    }
+
+    pub(crate) fn take_grpc_authorized_incoming(&self) -> Option<df_rpc_bridge::NativeIncoming> {
+        self.grpc_authorized_incoming
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take()
@@ -812,7 +962,10 @@ impl AppState {
             elements: Vec::new(),
         };
         let canvas = serde_json::to_vec(&canvas).map_err(FrameError::Json)?;
-        let controls = player_controls(self.party_with_sheets(self.playground.snapshot()).await);
+        let mut controls =
+            player_controls(self.party_with_sheets(self.playground.snapshot()).await);
+        // Defense-in-depth: never expose room join code or join link on player frames.
+        controls.scene.lobby = Edit::Keep;
         self.assemble_frame(count, canvas.into(), &controls).await
     }
 

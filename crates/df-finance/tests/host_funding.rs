@@ -1442,3 +1442,54 @@ fn fundingwire_opening_records_the_pace_and_a_later_campaign_change_does_not_rel
         fixture.finish().await;
     });
 }
+
+#[test]
+fn fundinghook_refuses_host_consent_cap_above_session_pool_ceiling() {
+    use df_commerce::margin::{
+        DEFAULT_PILOT_BALANCE_CAP_MICRO_USD, FINCEN_CLOSED_LOOP_MAX_MICRO_USD,
+    };
+
+    support::run(async {
+        let mut fixture = Fixture::new(2 * HOUR).await;
+        let quote = fixture.funding.quote(SESSION, HOST, now()).await.unwrap();
+
+        // Cap $1 above the $500 pilot session-pool ceiling is refused.
+        let over_pilot = ConsentCommand {
+            session: SESSION,
+            account: HOST,
+            operation: OperationKey::from_array([0x61; 16]),
+            price_version: quote.price_version,
+            hourly_micro_dollars: quote.hourly_micro_dollars,
+            cap_micro_dollars: DEFAULT_PILOT_BALANCE_CAP_MICRO_USD + 1,
+            terms_version: funding::CONSENT_TERMS_VERSION,
+        };
+        assert!(matches!(
+            fixture.funding.record_consent(over_pilot, now()).await,
+            Err(Error::InvalidConsent)
+        ));
+
+        // Cap above the $1,999 federal FinCEN ceiling is also refused.
+        let over_fincen = ConsentCommand {
+            operation: OperationKey::from_array([0x62; 16]),
+            cap_micro_dollars: FINCEN_CLOSED_LOOP_MAX_MICRO_USD + 1,
+            ..over_pilot
+        };
+        assert!(matches!(
+            fixture.funding.record_consent(over_fincen, now()).await,
+            Err(Error::InvalidConsent)
+        ));
+
+        // Exact $500 pilot cap is accepted.
+        let at_pilot = ConsentCommand {
+            operation: OperationKey::from_array([0x63; 16]),
+            cap_micro_dollars: DEFAULT_PILOT_BALANCE_CAP_MICRO_USD,
+            ..over_pilot
+        };
+        fixture
+            .funding
+            .record_consent(at_pilot, now())
+            .await
+            .expect("consent at exact pilot ceiling succeeds");
+        fixture.finish().await;
+    });
+}

@@ -15,7 +15,12 @@ assert_contains() {
   printf '%s\n' 'deployment still uploads to a predictable shared /tmp path' >&2
   exit 1
 }
+! grep -Fq '/tmp/df-demo-deploy-' "$deploy_script" || {
+  printf '%s\n' 'deployment still stages inside a predictable /tmp path' >&2
+  exit 1
+}
 assert_contains 'mktemp -d /tmp/df-demo-upload.XXXXXX'
+assert_contains 'mktemp -d "$directory/.demo-deploy.XXXXXX"'
 assert_contains "stat -c '%u:%a' -- \"\$incoming_dir\""
 assert_contains "stat -c '%u %a' -- \"\$path\""
 assert_contains '(( (8#$mode & 0022) == 0 ))'

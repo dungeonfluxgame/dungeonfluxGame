@@ -590,7 +590,11 @@ impl Finance {
             Err(reads::AllocateError::SessionNotOpen) => Err(PortError::NOT_FUNDED),
             Err(reads::AllocateError::RequestConflict) => Err(PortError::OPERATION_REUSED),
             Err(reads::AllocateError::Refused(
-                FundingRefusal::Draw(_) | FundingRefusal::NothingToAllocate,
+                FundingRefusal::Draw(_)
+                | FundingRefusal::NothingToAllocate
+                | FundingRefusal::SessionPoolCapExceeded
+                | FundingRefusal::BalanceCapExceeded
+                | FundingRefusal::AmountOverflow,
             )) => Err(PortError::Refused(Refusal::AmountOutOfRange)),
             Err(reads::AllocateError::Refused(_)) => Err(PortError::Forbidden),
             Err(reads::AllocateError::Unavailable { sqlstate }) => {

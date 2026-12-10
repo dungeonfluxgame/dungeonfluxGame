@@ -30,6 +30,12 @@ pub enum FundingRefusal {
     PayerRestricted,
     SessionNotOpen,
     NothingToAllocate,
+    /// Crediting this purchase would push the payer's total credit liability balance above the
+    /// closed-loop balance ceiling (FinCEN / Florida Ch. 560).
+    BalanceCapExceeded,
+    /// Allocating this amount would push the session pool above the closed-loop session-pool
+    /// balance ceiling (FinCEN / Florida Ch. 560).
+    SessionPoolCapExceeded,
     Draw(DrawRefusal),
     Entry(EntryRefusal),
     Plan(PlanRefusal),
@@ -299,6 +305,12 @@ fn register_payer(payer: PayerId, now_ms: i64) -> RowChange {
 pub struct PurchaseSnapshot {
     pub payer_exists: bool,
     pub payment_state_exists: bool,
+    /// Payer's authoritative total credit liability across all lot-scoped liability buckets
+    /// (`2110`, `2120`, `2130`, `2140`, `2150`, `2160`, `2210`, `2220`, `2230`, `2500`).
+    pub current_balance_micro_dollars: u64,
+    /// Configured per-account balance cap in micro-dollars, hard-clamped to
+    /// [`crate::margin::FINCEN_CLOSED_LOOP_MAX_MICRO_USD`].
+    pub balance_cap_micro_dollars: u64,
 }
 
 /// A confirmed payment, as B hands it over after re-reading the processor object (7.3).
@@ -317,13 +329,24 @@ pub struct PurchaseRequest {
 }
 
 /// 16.2: a purchase confirmed by an authoritative processor state. A repeat of the same payment
-/// reference changes nothing (PAY-02).
+/// reference changes nothing (PAY-02). Refuses any new credit that would push the payer's total
+/// liability balance over the closed-loop cap (always clamped below `$2,000.00`).
 pub fn plan_purchase(
     snapshot: PurchaseSnapshot,
     request: &PurchaseRequest,
 ) -> Result<FinancePlan, FundingRefusal> {
     if snapshot.payment_state_exists {
         return Err(FundingRefusal::AlreadyApplied);
+    }
+    ensure_fits(request.amount_micro_dollars)?;
+    let effective_cap =
+        crate::margin::clamped_balance_cap_micro_usd(snapshot.balance_cap_micro_dollars);
+    let projected = snapshot
+        .current_balance_micro_dollars
+        .checked_add(request.amount_micro_dollars)
+        .ok_or(FundingRefusal::BalanceCapExceeded)?;
+    if projected > effective_cap {
+        return Err(FundingRefusal::BalanceCapExceeded);
     }
     let keys = Keys::new(request.currency);
     let amount = request.amount_micro_dollars;
@@ -423,6 +446,12 @@ pub struct AllocateSnapshot {
     pub existing: Option<ExistingAllocation>,
     pub payer_lots: Vec<PayerLot>,
     pub other_allocations: Vec<OtherAllocation>,
+    /// Live unspent balance currently held across all allocations in the session pool
+    /// (`2120`, `2130`, `2220`, `2230`), in micro-dollars.
+    pub session_pool_balance_micro_dollars: u64,
+    /// Configured session-pool balance ceiling in micro-dollars, hard-clamped to
+    /// [`crate::margin::FINCEN_CLOSED_LOOP_MAX_MICRO_USD`].
+    pub session_pool_cap_micro_dollars: u64,
 }
 
 /// The payer's consent to the session's price and policy (5.3).
@@ -775,6 +804,15 @@ pub fn plan_allocation(
         return Err(FundingRefusal::NothingToAllocate);
     }
     ensure_fits(request.amount_micro_dollars)?;
+    let effective_pool_cap =
+        crate::margin::clamped_balance_cap_micro_usd(snapshot.session_pool_cap_micro_dollars);
+    let projected_pool = snapshot
+        .session_pool_balance_micro_dollars
+        .checked_add(request.amount_micro_dollars)
+        .ok_or(FundingRefusal::SessionPoolCapExceeded)?;
+    if projected_pool > effective_pool_cap {
+        return Err(FundingRefusal::SessionPoolCapExceeded);
+    }
     let drawable: Vec<DrawableLot> = snapshot
         .payer_lots
         .iter()
@@ -818,4 +856,209 @@ pub fn plan_allocation(
     );
     plan.check().map_err(FundingRefusal::Plan)?;
     Ok(plan)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::margin::{
+        DEFAULT_PILOT_BALANCE_CAP_MICRO_USD, FINCEN_CLOSED_LOOP_MAX_MICRO_USD, MICRO_USD_PER_DOLLAR,
+    };
+
+    fn purchase_request(amount_micro_dollars: u64) -> PurchaseRequest {
+        PurchaseRequest {
+            event_id: EventId::from_array([1; 16]),
+            lot: LotId::from_array([2; 16]),
+            entry_id: EntryId::from_array([3; 16]),
+            payer: PayerId::from_array([4; 16]),
+            processor: "stripe".into(),
+            payment_ref: "pay-cap-check".into(),
+            charge_ref: None,
+            currency: CurrencyTag::USD,
+            amount_micro_dollars,
+            now_ms: 1_700_000_000_000,
+        }
+    }
+
+    fn allocate_snapshot(
+        payer_available: u64,
+        session_pool_balance: u64,
+        session_pool_cap: u64,
+    ) -> AllocateSnapshot {
+        AllocateSnapshot {
+            payer_active: true,
+            session: SessionState {
+                session: SessionKey::from_array([10; 16]),
+                tenant: TenantKey::from_array([11; 16]),
+                campaign: CampaignKey::from_array([12; 16]),
+                price_version: PriceVersionId::from_array([13; 16]),
+                currency: CurrencyTag::USD,
+                open: true,
+                current_epoch: 1,
+                charged_total_micro_dollars: 0,
+                hourly_ceiling_micro_dollars: 3 * MICRO_USD_PER_DOLLAR,
+                session_ceiling_micro_dollars: Some(DEFAULT_PILOT_BALANCE_CAP_MICRO_USD),
+                per_request_threshold_micro_dollars: DEFAULT_PILOT_BALANCE_CAP_MICRO_USD,
+                revision: 1,
+            },
+            existing: None,
+            payer_lots: vec![PayerLot {
+                lot: LotId::from_array([20; 16]),
+                class: LotClass::Purchased,
+                state: LotState::Active,
+                created_at_ms: 1_700_000_000_000,
+                available_micro_dollars: payer_available,
+            }],
+            other_allocations: Vec::new(),
+            session_pool_balance_micro_dollars: session_pool_balance,
+            session_pool_cap_micro_dollars: session_pool_cap,
+        }
+    }
+
+    fn allocate_request(tag: u8, amount_micro_dollars: u64) -> AllocateRequest {
+        AllocateRequest {
+            event_id: EventId::from_array([tag; 16]),
+            entry_id: EntryId::from_array([tag.wrapping_add(1); 16]),
+            new_allocation: AllocationId::from_array([tag.wrapping_add(2); 16]),
+            operation: OperationKey::from_array([tag.wrapping_add(3); 16]),
+            payer: PayerId::from_array([tag.wrapping_add(4); 16]),
+            amount_micro_dollars,
+            consent: Consent {
+                approved_hourly_ceiling_micro_dollars: 3 * MICRO_USD_PER_DOLLAR,
+                approved_session_ceiling_micro_dollars: Some(DEFAULT_PILOT_BALANCE_CAP_MICRO_USD),
+                approval_threshold_micro_dollars: DEFAULT_PILOT_BALANCE_CAP_MICRO_USD,
+                terms_version: 1,
+            },
+            now_ms: 1_700_000_000_000,
+        }
+    }
+
+    #[test]
+    fn plan_purchase_enforces_pilot_and_hard_fincen_balance_ceilings() {
+        // Exact $500 pilot cap succeeds.
+        let at_pilot_cap = PurchaseSnapshot {
+            payer_exists: true,
+            payment_state_exists: false,
+            current_balance_micro_dollars: 490 * MICRO_USD_PER_DOLLAR,
+            balance_cap_micro_dollars: DEFAULT_PILOT_BALANCE_CAP_MICRO_USD,
+        };
+        assert!(plan_purchase(at_pilot_cap, &purchase_request(10 * MICRO_USD_PER_DOLLAR)).is_ok());
+
+        // $0.000001 above $500 pilot cap is refused.
+        assert_eq!(
+            plan_purchase(
+                at_pilot_cap,
+                &purchase_request(10 * MICRO_USD_PER_DOLLAR + 1),
+            ),
+            Err(FundingRefusal::BalanceCapExceeded)
+        );
+
+        // Even if configured above $1,999, the hard FinCEN ceiling (< $2,000) still blocks it.
+        let over_configured = PurchaseSnapshot {
+            payer_exists: true,
+            payment_state_exists: false,
+            current_balance_micro_dollars: 1_500 * MICRO_USD_PER_DOLLAR,
+            balance_cap_micro_dollars: 5_000 * MICRO_USD_PER_DOLLAR,
+        };
+        assert!(
+            plan_purchase(
+                over_configured,
+                &purchase_request(499 * MICRO_USD_PER_DOLLAR),
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            plan_purchase(
+                over_configured,
+                &purchase_request(500 * MICRO_USD_PER_DOLLAR),
+            ),
+            Err(FundingRefusal::BalanceCapExceeded)
+        );
+
+        // Arithmetic overflow fails closed.
+        let overflow_snapshot = PurchaseSnapshot {
+            payer_exists: true,
+            payment_state_exists: false,
+            current_balance_micro_dollars: u64::MAX - 10,
+            balance_cap_micro_dollars: FINCEN_CLOSED_LOOP_MAX_MICRO_USD,
+        };
+        assert_eq!(
+            plan_purchase(overflow_snapshot, &purchase_request(100)),
+            Err(FundingRefusal::BalanceCapExceeded)
+        );
+
+        // Idempotent replay of an already-applied payment at cap returns AlreadyApplied.
+        let replay = PurchaseSnapshot {
+            payer_exists: true,
+            payment_state_exists: true,
+            current_balance_micro_dollars: DEFAULT_PILOT_BALANCE_CAP_MICRO_USD,
+            balance_cap_micro_dollars: DEFAULT_PILOT_BALANCE_CAP_MICRO_USD,
+        };
+        assert_eq!(
+            plan_purchase(replay, &purchase_request(10 * MICRO_USD_PER_DOLLAR)),
+            Err(FundingRefusal::AlreadyApplied)
+        );
+    }
+
+    #[test]
+    fn plan_allocation_prevents_five_members_pooling_over_pilot_or_fincen_cap() {
+        let member_contribution = 500 * MICRO_USD_PER_DOLLAR;
+
+        // Under the $500 pilot cap: member 1 fills the $500 pool; members 2..=5 are refused.
+        let mut pool = 0_u64;
+        for member in 1_u8..=5 {
+            let snapshot = allocate_snapshot(
+                member_contribution,
+                pool,
+                DEFAULT_PILOT_BALANCE_CAP_MICRO_USD,
+            );
+            let result = plan_allocation(&snapshot, &allocate_request(member, member_contribution));
+            if member == 1 {
+                assert!(result.is_ok());
+                pool += member_contribution;
+            } else {
+                assert_eq!(result, Err(FundingRefusal::SessionPoolCapExceeded));
+            }
+        }
+        assert_eq!(pool, DEFAULT_PILOT_BALANCE_CAP_MICRO_USD);
+
+        // Even with a misconfigured $5,000 pool cap, hard-clamping at $1,999 stops 5 members
+        // from pooling $2,500 ($500 * 3 = $1,500 succeeds; 4th member's $500 -> $2,000 refused).
+        let mut hard_pool = 0_u64;
+        for member in 1_u8..=5 {
+            let snapshot =
+                allocate_snapshot(member_contribution, hard_pool, 5_000 * MICRO_USD_PER_DOLLAR);
+            let result = plan_allocation(&snapshot, &allocate_request(member, member_contribution));
+            if member <= 3 {
+                assert!(result.is_ok());
+                hard_pool += member_contribution;
+            } else {
+                assert_eq!(result, Err(FundingRefusal::SessionPoolCapExceeded));
+            }
+        }
+        assert_eq!(hard_pool, 1_500 * MICRO_USD_PER_DOLLAR);
+
+        // Exact remaining $499 reaches $1,999 ceiling; $1 more is refused.
+        let at_hard_cap = allocate_snapshot(
+            500 * MICRO_USD_PER_DOLLAR,
+            hard_pool,
+            5_000 * MICRO_USD_PER_DOLLAR,
+        );
+        assert!(
+            plan_allocation(
+                &at_hard_cap,
+                &allocate_request(6, 499 * MICRO_USD_PER_DOLLAR),
+            )
+            .is_ok()
+        );
+        let full_hard_cap = allocate_snapshot(
+            500 * MICRO_USD_PER_DOLLAR,
+            FINCEN_CLOSED_LOOP_MAX_MICRO_USD,
+            5_000 * MICRO_USD_PER_DOLLAR,
+        );
+        assert_eq!(
+            plan_allocation(&full_hard_cap, &allocate_request(7, MICRO_USD_PER_DOLLAR)),
+            Err(FundingRefusal::SessionPoolCapExceeded)
+        );
+    }
 }

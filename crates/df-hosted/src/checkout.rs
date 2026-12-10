@@ -13,7 +13,7 @@ use std::sync::Arc;
 use df_account_app::wire::CheckoutStatus;
 use df_account_app::wire::{CheckoutCreated, CheckoutView, CreditOffers};
 use df_auth::throttle::ThrottlePolicy;
-use df_portal::app_api::ports::{CheckoutPort, FinancePort, PortError, PortResult};
+use df_portal::app_api::ports::{CheckoutPort, PortError, PortResult};
 use df_types::{AccountId, CheckoutId, OperationId};
 
 use crate::{config::Profile, database::Connection, finance::Finance};
@@ -329,49 +329,54 @@ impl Checkout {
     /// Enforces the FinCEN closed-loop per-account balance cap (`$500.00` pilot cap, strictly
     /// below the `$2,000.00` federal threshold) before creating a new checkout session.
     ///
-    /// Counts the account's current deferred/available balance plus any currently pending checkouts
-    /// across all known processors.
+    /// Reads the authoritative credit liability balance across all lot-scoped liability buckets
+    /// (`2110`, `2120`, `2130`, `2140`, `2150`, `2160`, `2210`, `2220`, `2230`, `2500`) plus all
+    /// still-capturable (`replayable`) receipts across all known processors in a single MVCC
+    /// snapshot. The authoritative check is then repeated inside the per-account locked receipt
+    /// transaction (`processor::require_within_balance_cap`).
     async fn enforce_balance_cap(
         &self,
         connection: &Connection,
         account: AccountId,
         amount_cents: u32,
-    ) -> PortResult<u64> {
-        const _: () = assert!(
-            df_commerce::margin::DEFAULT_PILOT_BALANCE_CAP_MICRO_USD
-                <= df_commerce::margin::FINCEN_CLOSED_LOOP_MAX_MICRO_USD
+    ) -> PortResult<()> {
+        let cap_micro_usd = df_commerce::margin::clamped_balance_cap_micro_usd(
+            df_commerce::margin::DEFAULT_PILOT_BALANCE_CAP_MICRO_USD,
         );
         let addition_micro_usd = u64::from(amount_cents)
             .checked_mul(df_commerce::margin::MICRO_USD_PER_CENT)
             .ok_or(PortError::Refused(
                 df_account_app::wire::Refusal::AmountOutOfRange,
             ))?;
-        let overview = self.finance.overview(account, false).await?;
-        let balance = overview.balance;
-        let current_micro_usd = balance
-            .purchased_available_micro_dollars
-            .saturating_add(balance.promotional_available_micro_dollars)
-            .saturating_add(balance.allocated_micro_dollars)
-            .saturating_add(balance.reserved_micro_dollars);
-        let pending_micro_usd = pending_checkout_micro_usd(connection, account).await?;
+        let (current_micro_usd, pending_micro_usd) =
+            processor::account_exposure_micro_usd(&connection.client, account)
+                .await
+                .map_err(|error| match error {
+                    provider::Error::BalanceCapExceeded => {
+                        PortError::Refused(df_account_app::wire::Refusal::AmountOutOfRange)
+                    }
+                    _ => PortError::Unavailable,
+                })?;
         let projected_micro_usd = current_micro_usd
-            .saturating_add(pending_micro_usd)
-            .saturating_add(addition_micro_usd);
-        if projected_micro_usd > df_commerce::margin::DEFAULT_PILOT_BALANCE_CAP_MICRO_USD {
+            .checked_add(pending_micro_usd)
+            .and_then(|total| total.checked_add(addition_micro_usd))
+            .ok_or(PortError::Refused(
+                df_account_app::wire::Refusal::AmountOutOfRange,
+            ))?;
+        if projected_micro_usd > cap_micro_usd {
             df_observe::record_audit_line(
                 "hosted.checkout_balance_cap_exceeded",
                 format!(
                     "SPEND checkout_balance_cap_exceeded current_micro_usd={current_micro_usd} \
                      pending_micro_usd={pending_micro_usd} addition_micro_usd={addition_micro_usd} \
-                     cap_micro_usd={}",
-                    df_commerce::margin::DEFAULT_PILOT_BALANCE_CAP_MICRO_USD,
+                     cap_micro_usd={cap_micro_usd}",
                 ),
             );
             return Err(PortError::Refused(
                 df_account_app::wire::Refusal::AmountOutOfRange,
             ));
         }
-        Ok(current_micro_usd)
+        Ok(())
     }
 
     /// The processor the customer chose among those configured. With one configured, no choice is
@@ -469,12 +474,10 @@ impl CheckoutPort for Checkout {
                 );
                 return Err(PortError::Forbidden);
             }
-            let current_balance_micro_usd = if is_new {
+            if is_new {
                 self.enforce_balance_cap(&connection, account, amount_cents)
-                    .await?
-            } else {
-                0
-            };
+                    .await?;
+            }
             // The customer chooses among the configured processors. A request stays with the
             // processor that first claimed it, in one cross-processor row, even after a
             // configuration change or across instances. A new receipt is admitted against the
@@ -496,13 +499,7 @@ impl CheckoutPort for Checkout {
                 return Err(PortError::Unavailable);
             };
             return adapter
-                .create(
-                    account,
-                    amount_cents,
-                    operation,
-                    &self.creation_limit,
-                    current_balance_micro_usd,
-                )
+                .create(account, amount_cents, operation, &self.creation_limit)
                 .await;
         }
         let Some(connection) = &self.development else {
@@ -516,13 +513,10 @@ impl CheckoutPort for Checkout {
             return Err(PortError::Forbidden);
         }
         let mut connection = connection.lock().await;
-        let current_balance_micro_usd =
-            if !processor::receipt_exists(&connection, account, operation).await? {
-                self.enforce_balance_cap(&connection, account, amount_cents)
-                    .await?
-            } else {
-                0
-            };
+        if !processor::receipt_exists(&connection, account, operation).await? {
+            self.enforce_balance_cap(&connection, account, amount_cents)
+                .await?;
+        }
         let token = df_customer::SecretToken::generate().map_err(|_| PortError::Unavailable)?;
         let digest =
             df_commerce::finance_ids::unhex(&token.text()).ok_or(PortError::Unavailable)?;
@@ -556,14 +550,9 @@ impl CheckoutPort for Checkout {
                 processor::admit(&transaction, account, operation, &self.creation_limit)
                     .await
                     .map_err(admission_error)?;
-                processor::require_within_balance_cap(
-                    &transaction,
-                    account,
-                    current_balance_micro_usd,
-                    amount_cents,
-                )
-                .await
-                .map_err(admission_error)?;
+                processor::require_within_balance_cap(&transaction, account, amount_cents)
+                    .await
+                    .map_err(admission_error)?;
                 let redirect = format!("/app/dev/checkouts/{}", df_commerce::finance_ids::hex(id));
                 transaction
                     .query_one(
@@ -609,33 +598,6 @@ impl CheckoutPort for Checkout {
             .await;
         processor::stored_status(&connection, account, checkout).await
     }
-}
-
-/// Total micro-USD of currently pending checkouts for `account` across all known processors.
-async fn pending_checkout_micro_usd(
-    connection: &Connection,
-    account: AccountId,
-) -> PortResult<u64> {
-    let union_sql = Processor::KNOWN
-        .iter()
-        .map(|processor| {
-            format!(
-                "SELECT amount_cents::bigint AS amount_cents FROM hosted.{} \
-                 WHERE account_id = $1 AND status = 'pending'",
-                processor.table
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(" UNION ALL ");
-    let query = format!("SELECT coalesce(sum(amount_cents), 0)::bigint FROM ({union_sql}) p");
-    let row = connection
-        .client
-        .query_one(&query, &[&&account.as_bytes()[..]])
-        .await
-        .map_err(|_| PortError::Unavailable)?;
-    let pending_cents: i64 = row.try_get(0).map_err(|_| PortError::Unavailable)?;
-    let pending_cents = u64::try_from(pending_cents).unwrap_or(0);
-    Ok(pending_cents.saturating_mul(df_commerce::margin::MICRO_USD_PER_CENT))
 }
 
 /// What a refused admission of a development checkout means to the caller, as for a processor's.

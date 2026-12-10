@@ -18,6 +18,17 @@ use std::{
 
 static NEXT_WORLD: AtomicU64 = AtomicU64::new(1);
 
+/// Maximum living or allocated entity slots allowed through script/bridge spawns.
+pub const MAX_WORLD_ENTITIES: usize = 65_536;
+/// Maximum distinct dynamic component stores in one world.
+pub const MAX_DYNAMIC_COMPONENTS: usize = 4_096;
+/// Maximum distinct dynamic resources allowed through script/bridge writes.
+pub const MAX_DYNAMIC_RESOURCES: usize = 4_096;
+/// Maximum distinct event channels allowed through script/bridge emissions.
+pub const MAX_EVENT_CHANNELS: usize = 1_024;
+/// Maximum queued events per channel allowed through script/bridge emissions.
+pub const MAX_EVENTS_PER_CHANNEL: usize = 4_096;
+
 /// Optional lifecycle notifications. Tracking is disabled until explicitly enabled on a world.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LifecycleEvent {
@@ -418,6 +429,16 @@ impl World {
         self.structure_revision = self.structure_revision.wrapping_add(1);
     }
 
+    /// Spawns an entity while enforcing [`MAX_WORLD_ENTITIES`].
+    pub fn try_spawn(&mut self) -> Result<Entity, String> {
+        if self.live_count >= MAX_WORLD_ENTITIES
+            || (self.free.is_empty() && self.generations.len() >= MAX_WORLD_ENTITIES)
+        {
+            return Err(format!("world entity limit reached ({MAX_WORLD_ENTITIES})"));
+        }
+        Ok(self.spawn())
+    }
+
     /// Spawns an entity. A reused slot receives its next generation.
     pub fn spawn(&mut self) -> Entity {
         let index = if let Some(index) = self.free.pop() {
@@ -729,6 +750,13 @@ impl World {
         validate_name(name)?;
         if self.adapters.contains_key(name) {
             return Err(format!("component `{name}` is registered; use its adapter"));
+        }
+        if !self.dynamic_components.contains_key(name)
+            && self.dynamic_components.len() >= MAX_DYNAMIC_COMPONENTS
+        {
+            return Err(format!(
+                "dynamic component store limit reached ({MAX_DYNAMIC_COMPONENTS})"
+            ));
         }
         let revision = next_dynamic_revision(&mut self.dynamic_revision);
         let inserted = if let Some(store) = self.dynamic_components.get_mut(name) {
@@ -1234,6 +1262,18 @@ impl World {
             self.dynamic_resources.insert(name.to_owned(), value);
         }
     }
+    /// Sets a dynamic resource while enforcing [`MAX_DYNAMIC_RESOURCES`].
+    pub fn try_set_dynamic_resource(&mut self, name: &str, value: Value) -> Result<(), String> {
+        if !self.dynamic_resources.contains_key(name)
+            && self.dynamic_resources.len() >= MAX_DYNAMIC_RESOURCES
+        {
+            return Err(format!(
+                "dynamic resource limit reached ({MAX_DYNAMIC_RESOURCES})"
+            ));
+        }
+        self.set_dynamic_resource(name, value);
+        Ok(())
+    }
     /// Borrows a script-visible dynamic resource.
     pub fn get_dynamic_resource(&self, name: &str) -> Option<&Value> {
         self.dynamic_resources.get(name)
@@ -1256,6 +1296,22 @@ impl World {
             events.push_back(value);
             self.events.insert(name.to_owned(), events);
         }
+    }
+    /// Queues an event while enforcing [`MAX_EVENT_CHANNELS`] and [`MAX_EVENTS_PER_CHANNEL`].
+    pub fn try_emit_event(&mut self, name: &str, value: Value) -> Result<(), String> {
+        if let Some(events) = self.events.get(name) {
+            if events.len() >= MAX_EVENTS_PER_CHANNEL {
+                return Err(format!(
+                    "event queue limit reached ({MAX_EVENTS_PER_CHANNEL})"
+                ));
+            }
+        } else if self.events.len() >= MAX_EVENT_CHANNELS {
+            return Err(format!(
+                "event channel limit reached ({MAX_EVENT_CHANNELS})"
+            ));
+        }
+        self.emit_event(name, value);
+        Ok(())
     }
     /// Removes and returns every queued event for a channel in emission order.
     pub fn drain_events(&mut self, name: &str) -> Vec<Value> {
@@ -1724,5 +1780,39 @@ mod event_poll_tests {
                 samples[0][4], samples[1][4]
             );
         }
+    }
+
+    #[test]
+    fn world_ceilings_reject_excess_entities_resources_and_events() {
+        let mut world = World::new();
+        for _ in 0..MAX_WORLD_ENTITIES {
+            assert!(world.try_spawn().is_ok());
+        }
+        assert!(world.try_spawn().is_err());
+
+        let mut world = World::new();
+        for i in 0..MAX_DYNAMIC_RESOURCES {
+            assert!(
+                world
+                    .try_set_dynamic_resource(&format!("r{i}"), Value::Null)
+                    .is_ok()
+            );
+        }
+        assert!(
+            world
+                .try_set_dynamic_resource("overflow", Value::Null)
+                .is_err()
+        );
+        // Updating an existing resource still succeeds at the cap.
+        assert!(
+            world
+                .try_set_dynamic_resource("r0", Value::Bool(true))
+                .is_ok()
+        );
+
+        for _ in 0..MAX_EVENTS_PER_CHANNEL {
+            assert!(world.try_emit_event("ch", Value::Null).is_ok());
+        }
+        assert!(world.try_emit_event("ch", Value::Null).is_err());
     }
 }

@@ -74,3 +74,55 @@ fn integration_limits_hold_ten_concurrent_requests_and_six_hundred_per_account()
     }
     assert!(limits.token([6; 16], [1; 16], 0).is_none());
 }
+
+#[test]
+fn unauthenticated_and_single_token_floods_cannot_exhaust_global_budget() {
+    let valid_token = PersonalToken::generate().unwrap().reveal();
+    let mut headers = HeaderMap::new();
+    assert_eq!(parse_bearer_header(&headers), None);
+    headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Basic abc"));
+    assert_eq!(parse_bearer_header(&headers), None);
+    headers.insert(
+        header::AUTHORIZATION,
+        HeaderValue::from_static("Bearer not-a-pat"),
+    );
+    assert_eq!(parse_bearer_header(&headers), None);
+    headers.insert(
+        header::AUTHORIZATION,
+        HeaderValue::from_str(&format!("Bearer {valid_token}")).unwrap(),
+    );
+    assert_eq!(parse_bearer_header(&headers), Some(valid_token.as_str()));
+    headers.append(
+        header::AUTHORIZATION,
+        HeaderValue::from_str(&format!("Bearer {valid_token}")).unwrap(),
+    );
+    assert_eq!(parse_bearer_header(&headers), None);
+
+    let mut limits = Limits::default();
+    let flood_ip: std::net::IpAddr = "192.0.2.1".parse().unwrap();
+    for index in 0..2_000 {
+        assert_eq!(limits.count_unauth(Some(flood_ip), 0), index < 120);
+        assert_eq!(limits.count_unauth(None, 0), index < 120);
+    }
+    assert!(!limits.unauth_allowed(Some(flood_ip), 0));
+    assert!(!limits.unauth_allowed(None, 0));
+
+    // Unauthenticated floods must not burn any of the global PAT budget.
+    for index in 0..2_000 {
+        assert_eq!(limits.token([1; 16], [1; 16], 0).is_some(), index < 120);
+    }
+    // Single-token rejections above token_per_minute must not burn the global PAT budget either.
+    for _ in 0..120 {
+        assert!(limits.token([2; 16], [2; 16], 0).is_some());
+    }
+    // Global ceiling (1,200/min) is still enforced across distinct legitimate accounts/tokens.
+    for account in 3..=10_u8 {
+        for _ in 0..120 {
+            assert!(limits.token([account; 16], [account; 16], 0).is_some());
+        }
+    }
+    assert!(limits.token([11; 16], [11; 16], 0).is_none());
+    // After the minute rolls over, both unauth and global windows recover.
+    assert!(limits.unauth_allowed(Some(flood_ip), 60_000));
+    assert!(limits.token([11; 16], [11; 16], 60_000).is_some());
+}

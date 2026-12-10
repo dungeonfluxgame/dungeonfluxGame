@@ -75,10 +75,11 @@ pub(super) async fn campaigns<
 >(
     State(state): State<ApiState<S, M, R>>,
     h: HeaderMap,
+    crate::security::ClientInfo(client): crate::security::ClientInfo,
     query: Result<Query<Paging>, axum::extract::rejection::QueryRejection>,
 ) -> Result<Response, Failure> {
     let request = request_id();
-    let principal = authorize(&state, &h, Scope::PlaySessions, &request).await?;
+    let principal = authorize(&state, &h, client.ip, Scope::PlaySessions, &request).await?;
     let Query(paging) = query.map_err(|_| Failure::invalid(&request))?;
     let now = state.service.now_ms();
     let (limit, after) = paging.checked(
@@ -107,10 +108,11 @@ pub(super) async fn sessions<
 >(
     State(state): State<ApiState<S, M, R>>,
     h: HeaderMap,
+    crate::security::ClientInfo(client): crate::security::ClientInfo,
     query: Result<Query<Paging>, axum::extract::rejection::QueryRejection>,
 ) -> Result<Response, Failure> {
     let request = request_id();
-    let principal = authorize(&state, &h, Scope::PlaySessions, &request).await?;
+    let principal = authorize(&state, &h, client.ip, Scope::PlaySessions, &request).await?;
     let Query(paging) = query.map_err(|_| Failure::invalid(&request))?;
     let now = state.service.now_ms();
     let (limit, after) = paging.checked(
@@ -139,9 +141,10 @@ pub(super) async fn funding<
 >(
     State(state): State<ApiState<S, M, R>>,
     h: HeaderMap,
+    crate::security::ClientInfo(client): crate::security::ClientInfo,
 ) -> Result<Response, Failure> {
     let request = request_id();
-    let principal = authorize(&state, &h, Scope::Funding, &request).await?;
+    let principal = authorize(&state, &h, client.ip, Scope::Funding, &request).await?;
     let data = state
         .reads
         .funding(principal.account.id)

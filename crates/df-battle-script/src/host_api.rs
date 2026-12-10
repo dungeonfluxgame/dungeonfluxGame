@@ -8,9 +8,141 @@ use std::{
     sync::Arc,
 };
 
-use mlua::{Lua, LuaSerdeExt, Table, Value};
+use mlua::{DeserializeOptions, Lua, LuaSerdeExt, Table, Value};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
+
+/// Maximum nesting depth allowed when converting a Lua value to JSON.
+pub(crate) const MAX_JSON_DEPTH: usize = 32;
+/// Maximum total visited nodes (across shared DAG references) when converting Lua to JSON.
+pub(crate) const MAX_JSON_NODES: usize = 4_096;
+/// Maximum total string key/value bytes when converting Lua to JSON.
+pub(crate) const MAX_JSON_BYTES: usize = 262_144;
+
+/// Bounds enforced when validating a Lua value prior to JSON conversion.
+#[derive(Clone, Copy)]
+struct JsonBounds {
+    max_depth: usize,
+    max_nodes: usize,
+    max_bytes: usize,
+    allow_unsupported: bool,
+}
+
+/// Converts a Lua value to JSON while enforcing depth, total DAG-expanded node count, string byte
+/// count, cycle rejection, and finite number checks.
+pub(crate) fn lua_value_to_json_bounded(
+    lua: &Lua,
+    value: Value,
+    max_depth: usize,
+    max_nodes: usize,
+    max_bytes: usize,
+    allow_unsupported: bool,
+) -> mlua::Result<JsonValue> {
+    let bounds = JsonBounds {
+        max_depth,
+        max_nodes,
+        max_bytes,
+        allow_unsupported,
+    };
+    let mut active = Vec::with_capacity(max_depth.min(32) + 1);
+    let mut nodes = 0usize;
+    let mut bytes = 0usize;
+    validate_lua_json_value(&value, &mut active, 0, &mut nodes, &mut bytes, bounds)?;
+    let options = DeserializeOptions::new()
+        .deny_unsupported_types(!allow_unsupported)
+        .deny_recursive_tables(true);
+    lua.from_value_with::<JsonValue>(value, options)
+}
+
+fn validate_lua_json_value(
+    value: &Value,
+    active: &mut Vec<usize>,
+    depth: usize,
+    nodes: &mut usize,
+    bytes: &mut usize,
+    bounds: JsonBounds,
+) -> mlua::Result<()> {
+    *nodes = nodes.saturating_add(1);
+    if *nodes > bounds.max_nodes {
+        return Err(mlua::Error::runtime(format!(
+            "Lua value exceeds maximum JSON node limit ({})",
+            bounds.max_nodes
+        )));
+    }
+    if depth > bounds.max_depth {
+        return Err(mlua::Error::runtime(format!(
+            "Lua value exceeds maximum JSON nesting depth ({})",
+            bounds.max_depth
+        )));
+    }
+    match value {
+        Value::Nil | Value::Boolean(_) | Value::Integer(_) => Ok(()),
+        Value::LightUserData(pointer) if pointer.0.is_null() => Ok(()),
+        Value::Number(number) => {
+            if !number.is_finite() {
+                return Err(mlua::Error::runtime("JSON values must use finite numbers"));
+            }
+            Ok(())
+        }
+        Value::String(text) => {
+            *bytes = bytes.saturating_add(text.as_bytes().len());
+            if *bytes > bounds.max_bytes {
+                return Err(mlua::Error::runtime(format!(
+                    "Lua value exceeds maximum JSON byte limit ({})",
+                    bounds.max_bytes
+                )));
+            }
+            Ok(())
+        }
+        Value::Table(table) => {
+            let pointer = table.to_pointer() as usize;
+            if active.contains(&pointer) {
+                return Err(mlua::Error::runtime(
+                    "Lua value contains a cyclic table reference",
+                ));
+            }
+            active.push(pointer);
+            for entry in table.clone().pairs::<Value, Value>() {
+                let (key, item) = match entry {
+                    Ok(pair) => pair,
+                    Err(error) => {
+                        active.pop();
+                        return Err(error);
+                    }
+                };
+                if let Value::String(ref key_str) = key {
+                    *bytes = bytes.saturating_add(key_str.as_bytes().len());
+                    if *bytes > bounds.max_bytes {
+                        active.pop();
+                        return Err(mlua::Error::runtime(format!(
+                            "Lua value exceeds maximum JSON byte limit ({})",
+                            bounds.max_bytes
+                        )));
+                    }
+                } else if !matches!(key, Value::Integer(_) | Value::Number(_))
+                    && !bounds.allow_unsupported
+                {
+                    active.pop();
+                    return Err(mlua::Error::runtime(
+                        "JSON table keys must be strings or numbers",
+                    ));
+                }
+                if let Err(error) =
+                    validate_lua_json_value(&item, active, depth + 1, nodes, bytes, bounds)
+                {
+                    active.pop();
+                    return Err(error);
+                }
+            }
+            active.pop();
+            Ok(())
+        }
+        _ if bounds.allow_unsupported => Ok(()),
+        _ => Err(mlua::Error::runtime(
+            "unsupported Lua value cannot be serialized to JSON",
+        )),
+    }
+}
 
 use countersplat_ecs::World;
 
@@ -154,7 +286,14 @@ pub(crate) fn install_host_api(lua: &Lua, state: &Rc<HostState>) -> mlua::Result
         "log",
         lua.create_function(move |lua, (kind, fields): (String, Option<Table>)| {
             let fields = match fields {
-                Some(table) => lua.from_value::<JsonValue>(Value::Table(table))?,
+                Some(table) => lua_value_to_json_bounded(
+                    lua,
+                    Value::Table(table),
+                    MAX_JSON_DEPTH,
+                    MAX_JSON_NODES,
+                    MAX_JSON_BYTES,
+                    false,
+                )?,
                 None => JsonValue::Null,
             };
             record_line(&log_state, &kind, &fields)
@@ -387,7 +526,14 @@ fn add_event(lua: &Lua, state: &HostState, name: String, payload: Value) -> mlua
     }
     let payload = match payload {
         Value::Nil => JsonValue::Object(serde_json::Map::new()),
-        value => lua.from_value::<JsonValue>(value)?,
+        value => lua_value_to_json_bounded(
+            lua,
+            value,
+            MAX_JSON_DEPTH,
+            MAX_JSON_NODES,
+            MAX_JSON_BYTES,
+            false,
+        )?,
     };
     let mut feed = state.feed.borrow_mut();
     feed.push(name, payload, FEED_EVENTS);
@@ -455,5 +601,153 @@ fn write_field_text(out: &mut String, value: &JsonValue) {
             // Writing to a String is infallible.
             let _ = write!(out, "{other}");
         }
+    }
+}
+
+#[cfg(test)]
+mod bounded_json_tests {
+    use super::*;
+    use crate::grid::FlatGrid;
+
+    fn test_state() -> Rc<HostState> {
+        Rc::new(HostState {
+            world: RefCell::new(World::new()),
+            dice: RefCell::new(SeededDice::new(1)),
+            draws: RefCell::new(Draws::default()),
+            feed: RefCell::new(Feed::default()),
+            tape: RefCell::new(Tape::default()),
+            grid: RefCell::new(Arc::new(FlatGrid::new(10, 10))),
+            sight_lines: RefCell::new(SightLines::default()),
+            held: RefCell::new(None),
+        })
+    }
+
+    #[test]
+    fn host_log_event_and_converter_reject_dag_bomb_cycles_and_deep_tables() {
+        let lua = Lua::new();
+        let state = test_state();
+        install_host_api(&lua, &state).expect("install host api");
+
+        // 30-level binary DAG expands to 2^30 nodes in JSON and must be rejected immediately.
+        let dag_script = r#"
+            local t = { leaf = "x" }
+            for i = 1, 30 do
+                t = { a = t, b = t }
+            end
+            return t
+        "#;
+        let dag: Value = lua.load(dag_script).eval().expect("build dag");
+        let err = lua_value_to_json_bounded(
+            &lua,
+            dag,
+            MAX_JSON_DEPTH,
+            MAX_JSON_NODES,
+            MAX_JSON_BYTES,
+            false,
+        )
+        .expect_err("30-level shared DAG must be rejected");
+        assert!(err.to_string().contains("node limit"), "got: {err}");
+
+        // Passing the same 30-level DAG into host.log and host.event must fail cleanly without OOM.
+        let log_err = lua
+            .load(
+                r#"
+                local t = { leaf = "x" }
+                for i = 1, 30 do t = { a = t, b = t } end
+                host.log("dag_test", t)
+                "#,
+            )
+            .exec()
+            .expect_err("host.log must reject DAG bomb");
+        assert!(log_err.to_string().contains("node limit"), "got: {log_err}");
+
+        let event_err = lua
+            .load(
+                r#"
+                local t = { leaf = "x" }
+                for i = 1, 30 do t = { a = t, b = t } end
+                host.event("dag_test", t)
+                "#,
+            )
+            .exec()
+            .expect_err("host.event must reject DAG bomb");
+        assert!(
+            event_err.to_string().contains("node limit"),
+            "got: {event_err}"
+        );
+
+        // Nesting beyond MAX_JSON_DEPTH (32) is rejected.
+        let deep: Value = lua
+            .load("local t = {}; for i = 1, 40 do t = { child = t } end; return t")
+            .eval()
+            .expect("build deep");
+        let deep_err = lua_value_to_json_bounded(
+            &lua,
+            deep,
+            MAX_JSON_DEPTH,
+            MAX_JSON_NODES,
+            MAX_JSON_BYTES,
+            true,
+        )
+        .expect_err("deep table must be rejected");
+        assert!(
+            deep_err.to_string().contains("nesting depth"),
+            "got: {deep_err}"
+        );
+
+        // Cycles, NaN, and oversized string payloads are rejected.
+        let cycle: Value = lua
+            .load("local t = {}; t.self = t; return t")
+            .eval()
+            .expect("cycle");
+        assert!(
+            lua_value_to_json_bounded(
+                &lua,
+                cycle,
+                MAX_JSON_DEPTH,
+                MAX_JSON_NODES,
+                MAX_JSON_BYTES,
+                true,
+            )
+            .is_err()
+        );
+
+        let nan: Value = lua.load("return { v = 0/0 }").eval().expect("nan");
+        assert!(
+            lua_value_to_json_bounded(
+                &lua,
+                nan,
+                MAX_JSON_DEPTH,
+                MAX_JSON_NODES,
+                MAX_JSON_BYTES,
+                true,
+            )
+            .is_err()
+        );
+
+        let big_str: Value = lua
+            .load(
+                r#"
+                local s = string.rep("x", 10000)
+                local t = {}
+                for i = 1, 40 do t[i] = s end
+                return t
+                "#,
+            )
+            .eval()
+            .expect("big string table");
+        let byte_err = lua_value_to_json_bounded(
+            &lua,
+            big_str,
+            MAX_JSON_DEPTH,
+            MAX_JSON_NODES,
+            MAX_JSON_BYTES,
+            false,
+        )
+        .expect_err("oversized byte expansion must be rejected");
+        assert!(
+            byte_err.to_string().contains("byte limit"),
+            "got: {byte_err}"
+        );
     }
 }

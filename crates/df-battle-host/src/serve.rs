@@ -4,17 +4,114 @@
 use std::fmt;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
+
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::catalog::{CatalogError, LevelCatalog};
 use crate::finisher::{self, settings::FinisherSetup};
-use crate::hand::seats::OpenSeats;
+use crate::hand::seats::{BATTLE_SEAT_SECRET_ENV, HeroSeats, OpenSeats, SignedBattleSeats};
 use crate::narration::{self, DEFAULT_CACHE_DIRECTORY, Narration};
 use crate::options::ServeOptions;
 use crate::party::{PartyError, hero_names, read_party};
 use crate::routes::{BattleHost, BattleSettings, dev_router, play_router};
 use crate::tempo::compose::{self, DEFAULT_COMPOSED_DIRECTORY, MusicComposer};
+
+/// Maximum concurrent open HTTP/WebSocket TCP connections accepted by `df-battle serve`.
+pub const MAX_CONCURRENT_CONNECTIONS: usize = 256;
+
+/// Selects the seat-authorization policy: production mode or any configured
+/// [`BATTLE_SEAT_SECRET_ENV`] enforces [`SignedBattleSeats`] (failing closed if invalid/missing);
+/// local development without a secret retains [`OpenSeats`].
+pub(crate) fn select_seats(production: bool, secret_env: Option<&str>) -> Arc<dyn HeroSeats> {
+    let has_env = secret_env.is_some_and(|value| !value.trim().is_empty());
+    if production || has_env {
+        Arc::new(SignedBattleSeats::new(secret_env))
+    } else {
+        Arc::new(OpenSeats)
+    }
+}
+
+/// TCP stream holding an owned concurrency permit released automatically on drop.
+pub(crate) struct PermittedStream {
+    inner: TcpStream,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl AsyncRead for PermittedStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for PermittedStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// `TcpListener` wrapper capping the number of live concurrent TCP connections.
+pub(crate) struct BoundedTcpListener {
+    inner: TcpListener,
+    permits: Arc<Semaphore>,
+}
+
+impl BoundedTcpListener {
+    pub(crate) fn new(inner: TcpListener, max_connections: usize) -> Self {
+        Self {
+            inner,
+            permits: Arc::new(Semaphore::new(max_connections.max(1))),
+        }
+    }
+}
+
+impl axum::serve::Listener for BoundedTcpListener {
+    type Io = PermittedStream;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        let permit = self
+            .permits
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("connection semaphore is never closed");
+        let (stream, addr) = axum::serve::Listener::accept(&mut self.inner).await;
+        let _ = stream.set_nodelay(true);
+        (
+            PermittedStream {
+                inner: stream,
+                _permit: permit,
+            },
+            addr,
+        )
+    }
+
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        self.inner.local_addr()
+    }
+}
 
 /// Why the host could not serve.
 #[derive(Debug)]
@@ -133,16 +230,14 @@ pub async fn run_serve(options: ServeOptions) -> Result<(), ServeError> {
         &settings.assets_directory,
     )
     .await;
+    let seat_secret = std::env::var(BATTLE_SEAT_SECRET_ENV).ok();
+    let seats = select_seats(production, seat_secret.as_deref());
     let host = tokio::task::spawn_blocking(move || {
         let catalog = LevelCatalog::load(&levels_directory).map_err(ServeError::Catalog)?;
-        Ok(BattleHost::new(
-            catalog,
-            settings,
-            package_directory,
-            heroes,
-            Arc::new(OpenSeats),
+        Ok(
+            BattleHost::new(catalog, settings, package_directory, heroes, seats)
+                .with_finisher(finisher),
         )
-        .with_finisher(finisher))
     })
     .await
     .map_err(|_| ServeError::Loading)??;
@@ -150,6 +245,7 @@ pub async fn run_serve(options: ServeOptions) -> Result<(), ServeError> {
     let listener = tokio::net::TcpListener::bind(address)
         .await
         .map_err(ServeError::Listen)?;
+    let listener = BoundedTcpListener::new(listener, MAX_CONCURRENT_CONNECTIONS);
     df_observe::record_audit_line(
         "BATTLE",
         format!(
@@ -170,4 +266,44 @@ pub async fn run_serve(options: ServeOptions) -> Result<(), ServeError> {
         .map_err(ServeError::Listen)?;
     df_observe::record_audit_line("BATTLE", "BATTLE stopped".to_owned());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::http::{HeaderMap, HeaderValue};
+    use df_battle_hand::wire::HandError;
+
+    use super::*;
+    use crate::hand::seats::{BATTLE_SEAT_GRANT_HEADER, sign_battle_seat_grant};
+
+    #[tokio::test]
+    async fn select_seats_enforces_signed_fail_closed_in_prod_and_when_secret_set() {
+        let headers = HeaderMap::new();
+
+        // Production without secret fails closed.
+        let prod_no_secret = select_seats(true, None);
+        assert_eq!(
+            prod_no_secret.check(&headers, "lvl", "hero").await,
+            Err(HandError::NotYourHero)
+        );
+
+        // Dev without secret keeps OpenSeats.
+        let dev_open = select_seats(false, None);
+        assert_eq!(dev_open.check(&headers, "lvl", "hero").await, Ok(()));
+
+        // Dev with secret configured enforces SignedBattleSeats.
+        let secret = "0123456789abcdef-seat-secret";
+        let dev_signed = select_seats(false, Some(secret));
+        assert_eq!(
+            dev_signed.check(&headers, "lvl", "hero").await,
+            Err(HandError::NotYourHero)
+        );
+        let grant = sign_battle_seat_grant(secret, 1, "hero", u64::MAX).expect("grant");
+        let mut authed = HeaderMap::new();
+        authed.insert(
+            BATTLE_SEAT_GRANT_HEADER,
+            HeaderValue::from_str(&grant).expect("header"),
+        );
+        assert_eq!(dev_signed.check(&authed, "lvl", "hero").await, Ok(()));
+    }
 }

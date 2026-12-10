@@ -2,7 +2,10 @@ use std::collections::BTreeMap;
 
 use df_playground::controls::Controls;
 
-use crate::mcp::{DeleteAction, RuntimeLogBuffer, ToggleError, ToggleRegistry};
+use crate::mcp::{
+    DeleteAction, MAX_CUSTOM_TOGGLES, MAX_TOGGLE_CATEGORY_LEN, MAX_TOGGLE_DESC_LEN,
+    MAX_TOGGLE_KEY_LEN, RuntimeLogBuffer, ToggleError, ToggleRegistry,
+};
 
 #[test]
 fn runtime_log_buffer_enforces_bound_and_filters() {
@@ -91,6 +94,88 @@ fn toggle_registry_unit_crud_and_errors() {
     assert_eq!(reset.action, DeleteAction::ResetToDefault);
     assert!(reset.built_in);
     assert_eq!(reset.toggle.as_ref().map(|t| t.enabled), Some(false));
+}
+
+#[test]
+fn toggle_registry_enforces_field_length_and_custom_capacity_limits() {
+    let registry = ToggleRegistry::with_builtin_defaults(&Controls::default(), true);
+
+    assert_eq!(
+        registry.create(
+            "k".repeat(MAX_TOGGLE_KEY_LEN + 1),
+            true,
+            "custom".to_owned(),
+            "desc".to_owned(),
+        ),
+        Err(ToggleError::KeyTooLong {
+            max_len: MAX_TOGGLE_KEY_LEN,
+        })
+    );
+    assert_eq!(
+        registry.create(
+            "custom.valid_key".to_owned(),
+            true,
+            "c".repeat(MAX_TOGGLE_CATEGORY_LEN + 1),
+            "desc".to_owned(),
+        ),
+        Err(ToggleError::CategoryTooLong {
+            max_len: MAX_TOGGLE_CATEGORY_LEN,
+        })
+    );
+    assert_eq!(
+        registry.create(
+            "custom.valid_key".to_owned(),
+            true,
+            "custom".to_owned(),
+            "d".repeat(MAX_TOGGLE_DESC_LEN + 1),
+        ),
+        Err(ToggleError::DescriptionTooLong {
+            max_len: MAX_TOGGLE_DESC_LEN,
+        })
+    );
+
+    // Fill to MAX_CUSTOM_TOGGLES, verify the next create is rejected, and deleting frees a slot.
+    for idx in 0..MAX_CUSTOM_TOGGLES {
+        registry
+            .create(
+                format!("custom.toggle_{idx}"),
+                false,
+                "custom".to_owned(),
+                "bounded".to_owned(),
+            )
+            .expect("within custom toggle cap");
+    }
+    assert_eq!(
+        registry.create(
+            "custom.overflow".to_owned(),
+            false,
+            "custom".to_owned(),
+            "overflow".to_owned(),
+        ),
+        Err(ToggleError::TooManyCustomToggles {
+            max: MAX_CUSTOM_TOGGLES,
+        })
+    );
+    assert_eq!(
+        registry.update(
+            "custom.toggle_0",
+            None,
+            Some("d".repeat(MAX_TOGGLE_DESC_LEN + 1)),
+        ),
+        Err(ToggleError::DescriptionTooLong {
+            max_len: MAX_TOGGLE_DESC_LEN,
+        })
+    );
+
+    registry.delete("custom.toggle_0").expect("deletes toggle");
+    registry
+        .create(
+            "custom.replacement".to_owned(),
+            true,
+            "custom".to_owned(),
+            "fits again".to_owned(),
+        )
+        .expect("slot freed after delete");
 }
 
 #[cfg(feature = "dev-surfaces")]

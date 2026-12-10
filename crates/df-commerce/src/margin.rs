@@ -28,6 +28,20 @@ pub const FINCEN_CLOSED_LOOP_MAX_MICRO_USD: u64 = 1_999 * MICRO_USD_PER_DOLLAR;
 /// Default commercial pilot per-account and session-pool closed-loop balance cap (`$500.00`).
 pub const DEFAULT_PILOT_BALANCE_CAP_MICRO_USD: u64 = 500 * MICRO_USD_PER_DOLLAR;
 
+const _: () = assert!(DEFAULT_PILOT_BALANCE_CAP_MICRO_USD <= FINCEN_CLOSED_LOOP_MAX_MICRO_USD);
+const _: () = assert!(FINCEN_CLOSED_LOOP_MAX_MICRO_USD < 2_000 * MICRO_USD_PER_DOLLAR);
+
+/// Returns the effective closed-loop balance ceiling in micro-dollars, clamping any configured
+/// cap to the hard federal FinCEN ceiling ([`FINCEN_CLOSED_LOOP_MAX_MICRO_USD`], strictly below
+/// `$2,000.00`).
+pub const fn clamped_balance_cap_micro_usd(configured_cap_micro_usd: u64) -> u64 {
+    if configured_cap_micro_usd < FINCEN_CLOSED_LOOP_MAX_MICRO_USD {
+        configured_cap_micro_usd
+    } else {
+        FINCEN_CLOSED_LOOP_MAX_MICRO_USD
+    }
+}
+
 /// Default TTS supplier rate: `$0.15` per 1,000 characters (`150` micro-USD/character).
 pub const DEFAULT_TTS_MICRO_USD_PER_CHAR: u64 = 150;
 
@@ -413,6 +427,26 @@ mod tests {
         assert_eq!(
             video_supplier_micro_usd(5, DEFAULT_VIDEO_MICRO_USD_PER_SECOND),
             500_000
+        );
+    }
+
+    #[test]
+    fn balance_cap_never_exceeds_fincen_closed_loop_ceiling() {
+        assert_eq!(
+            clamped_balance_cap_micro_usd(DEFAULT_PILOT_BALANCE_CAP_MICRO_USD),
+            DEFAULT_PILOT_BALANCE_CAP_MICRO_USD
+        );
+        assert_eq!(
+            clamped_balance_cap_micro_usd(FINCEN_CLOSED_LOOP_MAX_MICRO_USD),
+            FINCEN_CLOSED_LOOP_MAX_MICRO_USD
+        );
+        assert_eq!(
+            clamped_balance_cap_micro_usd(2_000 * MICRO_USD_PER_DOLLAR),
+            FINCEN_CLOSED_LOOP_MAX_MICRO_USD
+        );
+        assert_eq!(
+            clamped_balance_cap_micro_usd(u64::MAX),
+            FINCEN_CLOSED_LOOP_MAX_MICRO_USD
         );
     }
 }

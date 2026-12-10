@@ -180,8 +180,12 @@ async fn record_consent(
     {
         return Err(Error::StalePriceVersion);
     }
+    let max_pool_cap = df_commerce::margin::clamped_balance_cap_micro_usd(
+        df_commerce::margin::DEFAULT_PILOT_BALANCE_CAP_MICRO_USD,
+    );
     if command.terms_version != CONSENT_TERMS_VERSION
         || command.cap_micro_dollars < state.quote.hourly_micro_dollars
+        || command.cap_micro_dollars > max_pool_cap
     {
         return Err(Error::InvalidConsent);
     }
@@ -332,6 +336,12 @@ async fn open(
     if !quote.is_fundable {
         return Err(Error::InsufficientCredit);
     }
+    let max_pool_cap = df_commerce::margin::clamped_balance_cap_micro_usd(
+        df_commerce::margin::DEFAULT_PILOT_BALANCE_CAP_MICRO_USD,
+    );
+    if quote.cap_micro_dollars > max_pool_cap {
+        return Err(Error::InvalidConsent);
+    }
     post(
         &tx,
         &plan_open_session(OpenSession {
@@ -378,9 +388,14 @@ async fn open(
             entry["available"] = json!(0);
         }
     }
-    let allocation = parse_allocate_snapshot(&raw)
+    let mut allocation = parse_allocate_snapshot(&raw)
         .map_err(FinanceError::from)
         .map_err(Error::Finance)?;
+    allocation.session_pool_balance_micro_dollars =
+        crate::service::query_session_pool_balance_micro_dollars(&tx, session)
+            .await
+            .map_err(Error::Finance)?;
+    allocation.session_pool_cap_micro_dollars = max_pool_cap;
     let plan = plan_allocation(
         &allocation,
         &AllocateRequest {

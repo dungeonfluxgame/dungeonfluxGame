@@ -99,6 +99,11 @@ check_file() {
     else
       fail "$name: missing the DF_ALLOWED_CIDRS access gate (client_ip, default 127.0.0.1/32, respond 403, before the other handles)"
     fi
+    if grep -Eq '^[[:space:]]*trusted_proxies[[:space:]]+.*private_ranges' "$file"; then
+      fail "$name: trusted_proxies must not use private_ranges (enables X-Forwarded-For spoofing)"
+    else
+      pass "$name: trusted_proxies does not trust private_ranges"
+    fi
   fi
 
   # Evaluate the pattern that is actually in the file.

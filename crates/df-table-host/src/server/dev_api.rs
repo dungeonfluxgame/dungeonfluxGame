@@ -338,7 +338,7 @@ pub fn router_with_playground(state: Arc<AppState>, dev_playground: bool) -> Rou
             df_playground::path::DISPLAY_FRAME,
             get(super::display_frame_json),
         )
-        .route(crate::grpc::GRPC_PATH, get(crate::grpc::ws_upgrade))
+        .route(crate::grpc::GRPC_PATH, get(crate::grpc::dev_ws_upgrade))
         .route(route::EFFECT, post(apply_effect))
         .route(route::RELOAD, post(reload))
         .route(path::HOST_STATUS, get(host_status))

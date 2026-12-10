@@ -833,3 +833,74 @@ mod actions {
         );
     }
 }
+
+#[tokio::test]
+async fn staff_locks_reclaims_idle_entries_and_skips_non_staff_accounts() {
+    let fixture = Fixture::new();
+    let unknown_token = SecretToken::generate().expect("token");
+
+    // Non-staff customers hitting enrolment or second-step endpoints must not populate staff_locks.
+    for byte in 10..90_u8 {
+        let customer = fixture.account(byte).await;
+        let caller = fixture.caller(customer, 1).await;
+        assert_eq!(
+            fixture
+                .service
+                .reveal_enrolment(&unknown_token, caller, "label")
+                .await
+                .err(),
+            Some(OperatorError::NotFound)
+        );
+        assert_eq!(
+            fixture
+                .service
+                .confirm_enrolment(&unknown_token, caller, "000000")
+                .await
+                .err(),
+            Some(OperatorError::NotFound)
+        );
+        assert_eq!(
+            fixture.service.prove_session(caller, "000000").await.err(),
+            Some(OperatorError::ConfirmedMfaRequired)
+        );
+    }
+    assert!(
+        fixture.service.staff_locks.lock().unwrap().is_empty(),
+        "non-staff callers must not leave entries in staff_locks"
+    );
+
+    // Real staff calls serialize while active and leave no pinned entries once complete.
+    let staff = fixture.account(1).await;
+    let secret = fixture.enrol(staff).await;
+    fixture
+        .service
+        .grant_capabilities(staff, role("support"), 30, reason("hire"))
+        .await
+        .expect("granted");
+    let caller = fixture.caller(staff, 1).await;
+    fixture
+        .service
+        .prove_session(caller, &secret.code_at(fixture.clock_now()))
+        .await
+        .expect("proved");
+    assert!(
+        fixture.service.staff_locks.lock().unwrap().is_empty(),
+        "staff_locks entry must be reclaimed after prove_session finishes"
+    );
+
+    // Dead weak entries above the prune threshold are swept on the next lock acquisition.
+    {
+        let mut locks = fixture.service.staff_locks.lock().unwrap();
+        for byte in 100..170_u8 {
+            let id = AccountId::from_bytes(&[byte; 16]).expect("id");
+            locks.insert(id, std::sync::Weak::new());
+        }
+        assert_eq!(locks.len(), 70);
+    }
+    {
+        let _guard = fixture.service.account_lock(staff).await;
+        let locks = fixture.service.staff_locks.lock().unwrap();
+        assert_eq!(locks.len(), 1);
+    }
+    assert!(fixture.service.staff_locks.lock().unwrap().is_empty());
+}

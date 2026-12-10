@@ -330,3 +330,78 @@ async fn the_table_starts_reads_and_stops_a_battle() {
     assert_eq!(host.outcome(LEVEL).await.expect("no battle"), None);
     assert!(host.events(LEVEL, 0).await.expect("no battle").is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mutating_endpoints_reject_cross_origin_and_simple_form_csrf_requests() {
+    let (address, _folders) = serve(Duration::from_secs(3600)).await;
+
+    // Cross-origin POST to play_router gauntlet advance must be rejected with 403 Forbidden.
+    let mut stream = TcpStream::connect(address).await.expect("connected");
+    let raw = "POST /battle/gauntlet/aaaaaaaa/next HTTP/1.1\r\n\
+               Host: localhost\r\n\
+               Origin: https://evil.example\r\n\
+               Content-Length: 0\r\n\
+               Connection: close\r\n\r\n";
+    stream.write_all(raw.as_bytes()).await.expect("sent");
+    let mut resp = Vec::new();
+    stream.read_to_end(&mut resp).await.expect("read");
+    let status: u16 = String::from_utf8_lossy(&resp[9..12])
+        .parse()
+        .expect("status");
+    assert_eq!(status, 403, "cross-origin POST must return 403");
+
+    // Cross-origin form POST without Origin/Sec-Fetch-Site must be rejected with 403 Forbidden.
+    let mut stream = TcpStream::connect(address).await.expect("connected");
+    let raw = "POST /battle/gauntlet/aaaaaaaa/next HTTP/1.1\r\n\
+               Host: localhost\r\n\
+               Content-Type: application/x-www-form-urlencoded\r\n\
+               Content-Length: 3\r\n\
+               Connection: close\r\n\r\na=1";
+    stream.write_all(raw.as_bytes()).await.expect("sent");
+    let mut resp = Vec::new();
+    stream.read_to_end(&mut resp).await.expect("read");
+    let status: u16 = String::from_utf8_lossy(&resp[9..12])
+        .parse()
+        .expect("status");
+    assert_eq!(status, 403, "unverified form POST must return 403");
+
+    // Same-origin POST with matching Origin and Host passes the CSRF guard (reaches route: 404
+    // since no gauntlet is running, not 403).
+    let mut stream = TcpStream::connect(address).await.expect("connected");
+    let raw = "POST /battle/gauntlet/aaaaaaaa/next HTTP/1.1\r\n\
+               Host: localhost:7890\r\n\
+               Origin: http://localhost:7890\r\n\
+               Sec-Fetch-Site: same-origin\r\n\
+               Content-Length: 0\r\n\
+               Connection: close\r\n\r\n";
+    stream.write_all(raw.as_bytes()).await.expect("sent");
+    let mut resp = Vec::new();
+    stream.read_to_end(&mut resp).await.expect("read");
+    let status: u16 = String::from_utf8_lossy(&resp[9..12])
+        .parse()
+        .expect("status");
+    assert_ne!(status, 403, "same-origin POST must pass CSRF guard");
+}
+
+#[test]
+fn battle_csp_omits_unsafe_inline_in_script_src_and_sanitizes_log_tokens() {
+    let script_src = crate::routes::BATTLE_CSP
+        .split(';')
+        .map(str::trim)
+        .find(|directive| directive.starts_with("script-src"))
+        .expect("script-src directive present");
+    assert!(
+        !script_src.contains("'unsafe-inline'"),
+        "script-src must not allow 'unsafe-inline': {script_src}"
+    );
+    assert!(script_src.contains("'self'"));
+    assert!(script_src.contains("'wasm-unsafe-eval'"));
+
+    let injected = "lvl\r\nFAKE op=999 seat=1 ms=0";
+    let safe = crate::routes::sanitize_log_token(injected);
+    assert!(!safe.contains('\r'));
+    assert!(!safe.contains('\n'));
+    assert!(!safe.contains(' '));
+    assert!(!safe.contains('='));
+    assert_eq!(safe, "lvl__FAKE_op_999_seat_1_ms_0");
+}

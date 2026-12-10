@@ -17,9 +17,10 @@ pub struct OperatorService<A, S> {
     /// (`DF_PORTAL_OPERATOR_SEAL_KEYS` absent).
     pub(crate) sealer: Option<Arc<dyn crate::seal::SecretSealer>>,
     /// One staff code check at a time per account, from counting its refusals to recording the
-    /// result, so parallel guesses cannot pass the wait together.
+    /// result, so parallel guesses cannot pass the wait together. Entries are held weakly and
+    /// removed once idle so non-staff or inactive accounts cannot pin memory.
     pub(crate) staff_locks: std::sync::Mutex<
-        std::collections::HashMap<df_types::AccountId, Arc<tokio::sync::Mutex<()>>>,
+        std::collections::HashMap<df_types::AccountId, std::sync::Weak<tokio::sync::Mutex<()>>>,
     >,
 }
 

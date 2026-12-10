@@ -21,11 +21,17 @@ assert_contains 'rollback_on_error' "$deploy_script"
 assert_contains 'systemctl restart df-portal-hosted.service' "$deploy_script"
 assert_contains '^DF_ACCOUNTS_OPEN=false$' "$deploy_script"
 assert_contains 'DF_PORTAL_MIGRATOR_DATABASE_URL' "$deploy_script"
+assert_contains '/etc/dungeonflux/portal-migrator.env' "$deploy_script"
+assert_contains 'run_portal_migration' "$deploy_script"
 assert_contains 'apply_admin_tunnel_hook' "$deploy_script"
 assert_contains 'ADMINFLOW_HOOK' "$deploy_script"
 assert_contains 'mktemp -d /tmp/df-portal-upload.XXXXXX' "$deploy_script"
 assert_contains 'verify_upload_file "$incoming_unit"' "$deploy_script"
 ! grep -Fq '63309' "$deploy_script" || { printf '%s\n' 'portal deploy touches the gameplay port' >&2; exit 1; }
+! grep -Eq '^EnvironmentFile=.*portal-migrator\.env' "$service_unit" || {
+  printf '%s\n' 'long-running portal service loads portal-migrator.env' >&2
+  exit 1
+}
 
 # Systemd memory caps for the 512 MB droplet live on the unit.
 assert_contains 'MemoryMax=128M' "$service_unit"

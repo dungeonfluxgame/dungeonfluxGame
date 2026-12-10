@@ -2790,6 +2790,18 @@ async fn seat_pool_contribute(
             .account_id
             .clone()
             .unwrap_or_else(|| format!("seat-{}", record.seat));
+        let require_backed = state.spend().enforced() || cfg!(not(feature = "dev-surfaces"));
+        if require_backed
+            && record.account_id.is_none()
+            && state.spend().account_balance(&payer_id).is_none()
+        {
+            state.record_line(format!(
+                "SEAT pool_contribute_refused seat={} payer={payer_id} \
+                 amount_cents={amount_cents} reason=unbacked_guest",
+                record.seat
+            ));
+            return Err(SeatError::NotApplied);
+        }
         let snapshot = match state.spend().contribute(&payer_id, amount_cents) {
             Ok(snapshot) => snapshot,
             Err(error) => {
@@ -2996,5 +3008,52 @@ mod rate_limit_tests {
             VerifiedAccountId::resolve(Some("acct_bob"), &token, Some(SECRET), 5_000),
             Err(SeatError::NotApplied)
         );
+    }
+
+    #[tokio::test]
+    async fn guest_cannot_fabricate_pool_credits_when_enforced() {
+        use std::sync::Arc;
+
+        use axum::body::Bytes;
+        use axum::extract::State;
+        use axum::http::{HeaderMap, HeaderValue, StatusCode};
+
+        let dir = tempfile::tempdir().unwrap();
+        let files = crate::playground::PlaygroundFiles::new(
+            dir.path().join("assets"),
+            dir.path().join("pkg"),
+        );
+        let log = Arc::new(crate::event_log::EventLog::default());
+        let state = Arc::new(crate::state::AppState::new(
+            df_table::canvas::Canvas::new(df_table::kind::KindRegistry::default()),
+            crate::observe::HostEventSink::new(log, Arc::new(crate::observe::WallClock)),
+            None,
+            dir.path().to_path_buf(),
+            files,
+        ));
+        state.spend().set_enforced(true);
+
+        let raw_key = "1111111111111111111111111111111111111111111111111111111111111111";
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            df_playground::path::SEAT_KEY_HEADER,
+            HeaderValue::from_static(raw_key),
+        );
+        let key_hash = crate::seat::key::KeyHash::from_headers(&headers).unwrap();
+        {
+            let mut open = state.seats().open().await.unwrap();
+            open.books()
+                .seat(&key_hash, 1, crate::seat::book::Holder::Guest, "Guest", 1);
+            open.save(crate::seat::book::Book::Seats).await.unwrap();
+        }
+
+        let response = super::seat_pool_contribute(
+            State(Arc::clone(&state)),
+            headers,
+            Ok(Bytes::from_static(br#"{"amount_cents":500}"#)),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(state.spend().pool_balance_micro_usd(), 0);
     }
 }

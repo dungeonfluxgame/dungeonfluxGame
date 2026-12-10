@@ -234,11 +234,24 @@ pub struct ToggleDeleteResult {
     pub toggle: Option<ToggleRecord>,
 }
 
+/// Maximum number of custom toggles permitted in [`ToggleRegistry`].
+pub const MAX_CUSTOM_TOGGLES: usize = 128;
+/// Maximum byte length of a toggle key.
+pub const MAX_TOGGLE_KEY_LEN: usize = 64;
+/// Maximum byte length of a toggle category.
+pub const MAX_TOGGLE_CATEGORY_LEN: usize = 64;
+/// Maximum byte length of a toggle description.
+pub const MAX_TOGGLE_DESC_LEN: usize = 256;
+
 /// Typed errors for toggle CRUD operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToggleError {
     EmptyKey,
     EmptyCategory,
+    KeyTooLong { max_len: usize },
+    CategoryTooLong { max_len: usize },
+    DescriptionTooLong { max_len: usize },
+    TooManyCustomToggles { max: usize },
     DuplicateKey { key: String },
     NotFound { key: String },
     NoFieldsToUpdate { key: String },
@@ -249,6 +262,10 @@ impl ToggleError {
         match self {
             Self::EmptyKey => "invalid_toggle_key",
             Self::EmptyCategory => "invalid_toggle_category",
+            Self::KeyTooLong { .. } => "toggle_key_too_long",
+            Self::CategoryTooLong { .. } => "toggle_category_too_long",
+            Self::DescriptionTooLong { .. } => "toggle_description_too_long",
+            Self::TooManyCustomToggles { .. } => "too_many_custom_toggles",
             Self::DuplicateKey { .. } => "duplicate_toggle",
             Self::NotFound { .. } => "toggle_not_found",
             Self::NoFieldsToUpdate { .. } => "no_fields_to_update",
@@ -261,6 +278,30 @@ impl fmt::Display for ToggleError {
         match self {
             Self::EmptyKey => formatter.write_str("toggle key must not be empty"),
             Self::EmptyCategory => formatter.write_str("toggle category must not be empty"),
+            Self::KeyTooLong { max_len } => {
+                write!(
+                    formatter,
+                    "toggle key exceeds maximum length of {max_len} bytes"
+                )
+            }
+            Self::CategoryTooLong { max_len } => {
+                write!(
+                    formatter,
+                    "toggle category exceeds maximum length of {max_len} bytes"
+                )
+            }
+            Self::DescriptionTooLong { max_len } => {
+                write!(
+                    formatter,
+                    "toggle description exceeds maximum length of {max_len} bytes"
+                )
+            }
+            Self::TooManyCustomToggles { max } => {
+                write!(
+                    formatter,
+                    "custom toggle limit reached (maximum {max} custom toggles)"
+                )
+            }
             Self::DuplicateKey { key } => write!(formatter, "toggle '{key}' already exists"),
             Self::NotFound { key } => write!(formatter, "toggle '{key}' was not found"),
             Self::NoFieldsToUpdate { key } => {
@@ -447,7 +488,8 @@ impl ToggleRegistry {
             })
     }
 
-    /// Creates a new custom toggle. Rejects empty keys/categories and duplicates.
+    /// Creates a new custom toggle. Rejects empty or oversized fields, duplicates, and growth
+    /// beyond [`MAX_CUSTOM_TOGGLES`].
     pub fn create(
         &self,
         key: String,
@@ -459,9 +501,24 @@ impl ToggleRegistry {
         if key.is_empty() {
             return Err(ToggleError::EmptyKey);
         }
+        if key.len() > MAX_TOGGLE_KEY_LEN {
+            return Err(ToggleError::KeyTooLong {
+                max_len: MAX_TOGGLE_KEY_LEN,
+            });
+        }
         let category = category.trim().to_owned();
         if category.is_empty() {
             return Err(ToggleError::EmptyCategory);
+        }
+        if category.len() > MAX_TOGGLE_CATEGORY_LEN {
+            return Err(ToggleError::CategoryTooLong {
+                max_len: MAX_TOGGLE_CATEGORY_LEN,
+            });
+        }
+        if description.len() > MAX_TOGGLE_DESC_LEN {
+            return Err(ToggleError::DescriptionTooLong {
+                max_len: MAX_TOGGLE_DESC_LEN,
+            });
         }
         let mut guard = self
             .toggles
@@ -469,6 +526,12 @@ impl ToggleRegistry {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if guard.contains_key(&key) {
             return Err(ToggleError::DuplicateKey { key });
+        }
+        let custom_count = guard.values().filter(|record| !record.built_in).count();
+        if custom_count >= MAX_CUSTOM_TOGGLES {
+            return Err(ToggleError::TooManyCustomToggles {
+                max: MAX_CUSTOM_TOGGLES,
+            });
         }
         let record = ToggleRecord {
             name: key.clone(),
@@ -493,6 +556,13 @@ impl ToggleRegistry {
         if enabled.is_none() && description.is_none() {
             return Err(ToggleError::NoFieldsToUpdate {
                 key: key.to_owned(),
+            });
+        }
+        if let Some(ref next_desc) = description
+            && next_desc.len() > MAX_TOGGLE_DESC_LEN
+        {
+            return Err(ToggleError::DescriptionTooLong {
+                max_len: MAX_TOGGLE_DESC_LEN,
             });
         }
         let mut guard = self

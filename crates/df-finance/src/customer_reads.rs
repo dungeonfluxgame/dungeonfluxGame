@@ -866,6 +866,7 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
         let entry_id = EntryId::from_array(self.id());
         let new_allocation = df_commerce::finance_ids::AllocationId::from_array(self.id());
         let now_ms = self.now_ms();
+        let pool_cap = self.config.session_pool_cap_micro_dollars;
         let transaction = self.begin().await.map_err(not_committed)?;
         let snapshot = Self::lock(
             &transaction,
@@ -934,12 +935,15 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
             },
             now_ms,
         };
-        let plan = parse_allocate_snapshot(&snapshot)
-            .map_err(|_| AllocateError::Unavailable { sqlstate: None })
-            .and_then(|parsed| {
-                plan_allocation(&parsed, &request)
-                    .map_err(|refusal| not_committed(FinanceError::Funding(refusal)))
-            })?;
+        let mut parsed = parse_allocate_snapshot(&snapshot)
+            .map_err(|_| AllocateError::Unavailable { sqlstate: None })?;
+        parsed.session_pool_balance_micro_dollars =
+            crate::service::query_session_pool_balance_micro_dollars(&transaction, session)
+                .await
+                .map_err(not_committed)?;
+        parsed.session_pool_cap_micro_dollars = pool_cap;
+        let plan = plan_allocation(&parsed, &request)
+            .map_err(|refusal| not_committed(FinanceError::Funding(refusal)))?;
         Self::commit_plan(&transaction, &plan)
             .await
             .map_err(not_committed)?;

@@ -6,10 +6,12 @@
 //! set; a value the host does not know refuses the scan before anything is sent.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use zeroize::Zeroizing;
 
 use df_campaign::table_link::descriptor::ProviderCapability;
+use df_commerce::margin::ModelKind;
 use df_imagery::oneshot_segment::{
     self, AnalysisMaskSet, SegmentConfig, SegmentError, SegmentPhases, SegmentRequest,
 };
@@ -25,7 +27,9 @@ use super::request::{
 };
 use super::storage::{LAYOUT_WRITES, read_layout, read_picture, write_layout};
 use super::validate::{check_label, check_masks, check_picture_name};
+use crate::event_log::EventLog;
 use crate::forge::{FORGE_BACKEND, ForgeSetupError, client_from_environment};
+use crate::spend::{SessionSpendLedger, SpendCharge, format_spend_audit_line};
 
 /// The environment variables the supplier key is read from, in order.
 pub const FAL_KEY_VARIABLES: [&str; 2] = ["DF_FAL_KEY", "FAL_KEY"];
@@ -36,6 +40,9 @@ pub const FAL_BACKEND: &str = "fal";
 /// How much a new region must overlap an old one (intersection over union, in thousandths) to
 /// keep its name.
 pub const KEEP_LABEL_OVERLAP_PERMILLE: u16 = 500;
+/// Conservative supplier cost in micro-dollars for one paid fal.ai SAM segmentation call
+/// (`$0.05` = `50_000` micro-USD).
+pub(crate) const SAM_SEGMENT_SUPPLIER_MICRO_USD: u64 = 50_000;
 /// The share of the picture's height whose topmost rows are averaged for a head point.
 const HEAD_ROWS_DIVISOR: u32 = 100;
 
@@ -245,9 +252,16 @@ pub async fn scan_picture(
     layouts: &Path,
     request: &LocateRequest,
 ) -> Result<Scanned, LocateError> {
-    scan_stages(media, layouts, request, ScanSupplier::from_environment())
-        .await
-        .map_err(|failed| failed.error)
+    scan_stages(
+        media,
+        layouts,
+        request,
+        ScanSupplier::from_environment(),
+        None,
+        None,
+    )
+    .await
+    .map_err(|failed| failed.error)
 }
 
 /// [`scan_picture`] through `supplier`, with the stage each error happened at: reading the
@@ -257,8 +271,10 @@ pub(super) async fn scan_stages(
     layouts: &Path,
     request: &LocateRequest,
     supplier: ScanSupplier,
+    spend: Option<Arc<SessionSpendLedger>>,
+    log: Option<Arc<EventLog>>,
 ) -> Result<Scanned, LocateStageError> {
-    let scanned = scan_masks(media, request, None, supplier)
+    let scanned = scan_masks(media, request, None, supplier, spend, log)
         .await
         .map_err(LocateStageError::at(LocateStage::Scan))?;
     store_scan(layouts, request, scanned)
@@ -282,6 +298,8 @@ pub(super) async fn find_regions(
     media: &Path,
     request: &FindRequest,
     supplier: ScanSupplier,
+    spend: Option<Arc<SessionSpendLedger>>,
+    log: Option<Arc<EventLog>>,
 ) -> Result<FoundRegions, LocateError> {
     let noun = request.noun.trim();
     let scan = LocateRequest {
@@ -289,7 +307,7 @@ pub(super) async fn find_regions(
         prompt: None,
         masks: request.masks,
     };
-    let scanned = scan_masks(media, &scan, Some(noun), supplier).await?;
+    let scanned = scan_masks(media, &scan, Some(noun), supplier, spend, log).await?;
     Ok(FoundRegions {
         picture: request.picture.clone(),
         duration_ms: scanned.duration_ms,
@@ -304,6 +322,8 @@ async fn scan_masks(
     request: &LocateRequest,
     noun: Option<&str>,
     supplier: ScanSupplier,
+    spend: Option<Arc<SessionSpendLedger>>,
+    log: Option<Arc<EventLog>>,
 ) -> Result<ScannedMasks, LocateError> {
     check_picture_name(&request.picture)?;
     let prompt = request.prompt.unwrap_or_default();
@@ -334,16 +354,51 @@ async fn scan_masks(
             endpoint,
             credential,
         } => {
+            let credential = credential
+                .ok_or(LocateError::FalKeyMissing)?
+                .as_str()
+                .to_owned();
+            let model = oneshot_segment::DEFAULT_MODEL.to_owned();
+            let reservation = if let Some(ledger) = spend.as_deref() {
+                match ledger.reserve_pool(SAM_SEGMENT_SUPPLIER_MICRO_USD) {
+                    Ok(reservation) => Some(reservation),
+                    Err(refusal) => {
+                        if let Some(event_log) = log.as_deref() {
+                            event_log.push(format!(
+                                "SPEND refused kind=image provider=fal model={model} \
+                                 reason={refusal:?}"
+                            ));
+                        }
+                        return Err(LocateError::InsufficientPool {
+                            detail: refusal.to_string(),
+                        });
+                    }
+                }
+            } else {
+                None
+            };
             let config = SegmentConfig {
                 endpoint,
-                model: oneshot_segment::DEFAULT_MODEL.to_owned(),
-                credential: credential
-                    .ok_or(LocateError::FalKeyMissing)?
-                    .as_str()
-                    .to_owned(),
+                model: model.clone(),
+                credential,
                 timeout: SCAN_TIMEOUT,
             };
-            oneshot_segment::segment(&config, segment_request).await
+            let outcome = oneshot_segment::segment(&config, segment_request).await;
+            if outcome.is_ok()
+                && let Some(reservation) = reservation
+            {
+                let (entry, balance) = reservation.commit(SpendCharge {
+                    kind: ModelKind::Image,
+                    provider: "fal".to_owned(),
+                    model,
+                    supplier_micro_usd: SAM_SEGMENT_SUPPLIER_MICRO_USD,
+                    seat: None,
+                });
+                if let Some(event_log) = log.as_deref() {
+                    event_log.push(format_spend_audit_line(&entry, balance));
+                }
+            }
+            outcome
         }
         ScanSupplier::Forge(client) => {
             let client =

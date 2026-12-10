@@ -4,11 +4,11 @@
 #
 # The portal runs as a binary under df-portal-hosted.service, not as a
 # container: the GHCR portal image is the digest-pinned transport for the
-# binary and the account-app bundle (Dockerfile.portal). Migrations are not
-# a separate step here: df-portal-hosted opens the account store and runs
-# database::migrate with DF_PORTAL_MIGRATOR_DATABASE_URL at startup
-# (crates/df-hosted/src/runtime.rs open_stores), so the restart below is the
-# migration step and a failed migration fails the health check and rolls back.
+# binary and the account-app bundle (Dockerfile.portal). Migrations run as a
+# bounded one-shot transient systemd unit that loads root-only 0600
+# /etc/dungeonflux/portal-migrator.env (DF_PORTAL_MIGRATOR_DATABASE_URL) on an
+# unexposed loopback port and stops immediately once startup completes, so the
+# long-running df-portal-hosted.service never holds schema-owner credentials.
 set -Eeuo pipefail
 
 readonly host='root@157.230.52.8'
@@ -88,6 +88,9 @@ previous_file="$directory/portal-previous"
 binary='/opt/dungeonflux/bin/df-portal-hosted'
 bundle='/opt/dungeonflux/app'
 unit='/etc/systemd/system/df-portal-hosted.service'
+migrator_env='/etc/dungeonflux/portal-migrator.env'
+migrator_unit="df-portal-migrate-$run_token.service"
+migrator_listen='127.0.0.1:18099'
 staging=
 incoming_unit="$incoming_dir/df-portal-hosted.service"
 container="df-portal-extract-$run_token"
@@ -128,14 +131,27 @@ verify_upload_file() {
 
 verify_upload_directory
 cleanup_upload_dir() {
+  systemctl stop "$migrator_unit" >/dev/null 2>&1 || true
   docker rm -f "$container" >/dev/null 2>&1 || true
   rm -rf -- "$incoming_dir"
 }
 trap cleanup_upload_dir EXIT
 verify_upload_file "$incoming_unit" "$unit_sha256"
 
+verify_migrator_env_file() {
+  local owner mode
+  [[ -f "$migrator_env" && ! -L "$migrator_env" ]] || {
+    echo "Missing $migrator_env; run provision-portal-db.sh first." >&2
+    exit 1
+  }
+  read -r owner mode < <(stat -c '%u %a' -- "$migrator_env")
+  [[ "$owner" == 0 ]] || { echo "$migrator_env must be owned by root." >&2; exit 1; }
+  (( (8#$mode & 0077) == 0 )) || { echo "$migrator_env must not grant group or other access (expected 0600)." >&2; exit 1; }
+}
+
 [[ -r /etc/dungeonflux/portal.env ]] || { echo 'Missing /etc/dungeonflux/portal.env; run provision-portal-db.sh first.' >&2; exit 1; }
 [[ -r /etc/dungeonflux/demo.env ]] || { echo 'Missing owner-managed /etc/dungeonflux/demo.env.' >&2; exit 1; }
+verify_migrator_env_file
 # Accounts stay closed on the demo droplet: it is the pre-launch pilot, so the portal serves the
 # coming-soon page for /app and the public site must render its closed state. deploy.sh refuses a
 # business.env whose DF_ACCOUNTS_OPEN differs from this file's. Refuse any env file that opens
@@ -148,14 +164,22 @@ grep -Eq '^DF_ACCOUNTS_OPEN=false$' /etc/dungeonflux/portal.env || {
   echo 'DF_ACCOUNTS_OPEN=false is required in /etc/dungeonflux/portal.env.' >&2
   exit 1
 }
-grep -Eq '^DF_PORTAL_MIGRATOR_DATABASE_URL=.+' /etc/dungeonflux/portal.env || {
-  echo 'DF_PORTAL_MIGRATOR_DATABASE_URL is required so startup migrations run as the migrator.' >&2
+if grep -Eq '^DF_PORTAL_MIGRATOR_DATABASE_URL=' /etc/dungeonflux/portal.env; then
+  echo 'DF_PORTAL_MIGRATOR_DATABASE_URL must not exist in /etc/dungeonflux/portal.env; keep it only in root-only /etc/dungeonflux/portal-migrator.env.' >&2
+  exit 1
+fi
+grep -Eq '^DF_PORTAL_MIGRATOR_DATABASE_URL=.+' "$migrator_env" || {
+  echo "DF_PORTAL_MIGRATOR_DATABASE_URL is required in $migrator_env so one-shot migrations run as the migrator." >&2
   exit 1
 }
 grep -Eq '^DF_PORTAL_DATABASE_URL=.+' /etc/dungeonflux/portal.env || {
   echo 'DF_PORTAL_DATABASE_URL is required.' >&2
   exit 1
 }
+if grep -Eq 'portal-migrator\.env' "$incoming_unit"; then
+  echo 'df-portal-hosted.service must never load portal-migrator.env.' >&2
+  exit 1
+fi
 if grep -Eq '^DF_PORTAL_(OUTBOX|FAKE_PORTS|FAKE_CHECKOUT)=(on|true|1)' /etc/dungeonflux/portal.env; then
   echo 'Development-only portal settings are refused on the demo droplet.' >&2
   exit 1
@@ -289,11 +313,56 @@ mv -f "$binary.next" "$binary"
 rm -rf "$bundle"
 mv "$staging/app.next" "$bundle"
 install -m 0644 "$incoming_unit" "$unit"
+# Run pending schema migrations once using root-only portal-migrator.env on an unexposed loopback
+# listener, then stop the transient unit immediately before starting df-portal-hosted.service.
+run_portal_migration() {
+  local migrated=false attempt body
+  systemd-run --quiet --unit="$migrator_unit" --collect \
+    -p User=dungeonflux \
+    -p Group=dungeonflux \
+    -p WorkingDirectory=/opt/dungeonflux \
+    -p Environment=DF_PORTAL_CONFIG=/opt/dungeonflux/app/content/portal.json \
+    -p Environment=DF_ADVENTURE_CATALOG=/opt/dungeonflux/app/content/adventures.json \
+    -p Environment=MALLOC_ARENA_MAX=2 \
+    -p EnvironmentFile=/etc/dungeonflux/demo.env \
+    -p EnvironmentFile=/etc/dungeonflux/portal.env \
+    -p "EnvironmentFile=$migrator_env" \
+    -p NoNewPrivileges=true \
+    -p PrivateTmp=true \
+    -p ProtectSystem=strict \
+    -p ProtectHome=true \
+    -p ReadOnlyPaths=/opt/dungeonflux/app \
+    -p StateDirectory=dungeonflux-portal \
+    -p StateDirectoryMode=0700 \
+    -p ReadWritePaths=/var/lib/dungeonflux-portal \
+    -p RuntimeMaxSec=120 \
+    /usr/bin/env DF_ACCOUNTS_OPEN=false DF_PROFILE=demo "DF_PORTAL_LISTEN=$migrator_listen" \
+      DF_PORTAL_BUNDLE_DIR=/opt/dungeonflux/app DF_OPERATOR_TUNNEL=false "$binary"
+  for attempt in $(seq 1 18); do
+    body=$(curl --fail --silent --show-error --connect-timeout 2 --max-time 3 \
+      "http://$migrator_listen/app/healthz" 2>/dev/null || true)
+    if [[ "$body" == ok ]]; then
+      migrated=true
+      break
+    fi
+    if systemctl is-failed --quiet "$migrator_unit" 2>/dev/null; then
+      break
+    fi
+    sleep 5
+  done
+  systemctl stop "$migrator_unit" >/dev/null 2>&1 || true
+  [[ "$migrated" == true ]] || {
+    echo 'One-shot portal migration step did not become ready.' >&2
+    return 1
+  }
+}
+
 # A fenced release may migrate the schema as soon as it starts, so the marker is written before it
 # starts: from then on no unfenced release is deployed, restored or rolled back to, even when this
 # start fails its health check.
 if [[ "$new_fenced" == true ]]; then : > "$fence_required"; fi
-# Portal startup applies pending migrations as the migrator, then serves.
+run_portal_migration
+# Start the long-running service with strictly least-privilege df_portal_runtime credentials.
 systemctl daemon-reload
 systemctl enable df-portal-hosted.service >/dev/null
 systemctl restart df-portal-hosted.service

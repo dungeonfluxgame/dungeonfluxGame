@@ -75,8 +75,27 @@ pub fn undelivered_audit_lines() -> u64 {
     UNDELIVERED_AUDIT_LINES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Replaces ASCII/Unicode control characters (including CR, LF, NUL, and TAB) so untrusted text
+/// can never split an audit record onto a forged second line.
+fn sanitize_audit_text(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.chars().any(char::is_control) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut sanitized = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '\r' => sanitized.push_str("\\r"),
+            '\n' => sanitized.push_str("\\n"),
+            '\t' => sanitized.push_str("\\t"),
+            c if c.is_control() => sanitized.push('_'),
+            c => sanitized.push(c),
+        }
+    }
+    std::borrow::Cow::Owned(sanitized)
+}
+
 /// Add explicit missing-context markers rather than silently attaching stale identities.
-pub fn audit_line(mut line: String) -> String {
+pub fn audit_line(line: String) -> String {
     use std::fmt::Write;
 
     enum AuditValue<'a> {
@@ -93,6 +112,7 @@ pub fn audit_line(mut line: String) -> String {
         }
     }
 
+    let mut line = sanitize_audit_text(&line).into_owned();
     AUDIT_CONTEXT.with_borrow(|context| {
         let numeric_alias = |key: &str| {
             line.split_ascii_whitespace().find_map(|field| {
@@ -110,8 +130,8 @@ pub fn audit_line(mut line: String) -> String {
         let room = context
             .room
             .map_or(AuditValue::Str("none"), AuditValue::Num);
-        let revision = context
-            .revision
+        let sanitized_revision = context.revision.as_deref().map(sanitize_audit_text);
+        let revision = sanitized_revision
             .as_deref()
             .map_or(AuditValue::Str("none"), AuditValue::Str);
         let elapsed = numeric_alias("elapsed_ms=")
@@ -441,6 +461,24 @@ mod audit_tests {
             assert!(audit_line("TEST".to_owned()).contains("op=7"));
         }
         assert_eq!(audit_line("TEST outcome=before".to_owned()), original);
+    }
+
+    #[test]
+    fn audit_line_neutralizes_crlf_and_control_char_injection() {
+        let _owner = audit_scope(AuditContext {
+            operation: Some(42),
+            revision: Some("1:2\r\nFORGED".to_owned()),
+            ..AuditContext::default()
+        });
+        let raw = "BATTLE file_refused level=arena\r\nFAKE event=admin\t\x00".to_owned();
+        let line = audit_line(raw);
+        assert!(!line.contains('\n'), "newline must be stripped: {line:?}");
+        assert!(!line.contains('\r'), "CR must be stripped: {line:?}");
+        assert!(!line.contains('\0'), "NUL must be stripped: {line:?}");
+        assert!(!line.contains('\t'), "TAB must be stripped: {line:?}");
+        assert!(line.contains("\\r\\nFAKE"));
+        assert!(line.contains("rev=1:2\\r\\nFORGED"));
+        assert!(line.contains("op=42"));
     }
 }
 

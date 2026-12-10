@@ -812,7 +812,6 @@ async fn paypal_http_calls_release_the_database_lock_and_account_capacity_is_sha
                 2000,
                 operation(if path == "token" { 10 } else { 11 }),
                 &limit,
-                0,
             );
             let observe = async {
                 tokio::time::timeout(Duration::from_secs(3), fake.calls.entered.notified())
@@ -870,14 +869,14 @@ async fn paypal_http_calls_release_the_database_lock_and_account_capacity_is_sha
                 .unwrap();
         assert!(matches!(
             paypal
-                .create(account(), 2000, operation(13), &unlimited(), 0)
+                .create(account(), 2000, operation(13), &unlimited())
                 .await,
             Err(PortError::Throttled)
         ));
         drop((first, second));
         assert!(
             paypal
-                .create(account(), 2000, operation(13), &unlimited(), 0)
+                .create(account(), 2000, operation(13), &unlimited())
                 .await
                 .is_ok()
         );
@@ -955,7 +954,7 @@ async fn paypal_old_uncertain_creates_are_not_redispatched_and_capture_ids_canno
                 .paypal
                 .as_ref()
                 .unwrap()
-                .create(account(), 2000, operation(17), &unlimited(), 0)
+                .create(account(), 2000, operation(17), &unlimited())
                 .await,
             Err(PortError::Refused(
                 df_account_app::wire::Refusal::CheckoutEnded
@@ -1129,18 +1128,18 @@ async fn paypal_and_stripe_share_account_capacity_and_cannot_change_an_existing_
                 .unwrap();
         assert_eq!(
             stripe
-                .create(account(), 2000, operation(83), &unlimited(), 0)
+                .create(account(), 2000, operation(83), &unlimited())
                 .await,
             Err(PortError::Throttled)
         );
         drop((first, second));
         paypal
-            .create(account(), 2000, operation(84), &unlimited(), 0)
+            .create(account(), 2000, operation(84), &unlimited())
             .await
             .unwrap();
         assert_eq!(
             paypal
-                .create(account(), 1000, operation(84), &unlimited(), 0)
+                .create(account(), 1000, operation(84), &unlimited())
                 .await,
             Err(PortError::Forbidden)
         );
@@ -2196,7 +2195,7 @@ async fn paypal_recovers_an_interrupted_checkout_and_admits_no_receipt_for_a_pro
         assert_eq!(recovered.checkout_id, first.checkout_id);
         // A request with no receipt is refused inside the adapter's transaction.
         let refused = checkout.processors[0]
-            .create(account(), 2000, operation(62), &checkout.creation_limit, 0)
+            .create(account(), 2000, operation(62), &checkout.creation_limit)
             .await;
         assert_eq!(refused, Err(PortError::Forbidden));
         let receipts: i64 = connection
@@ -3034,6 +3033,65 @@ async fn a_paid_return_reads_the_order_and_applies_a_refund_made_since() {
         gateway.add_refund(&order, "RF-SINCE", "4.00");
         assert_eq!(return_for(&app, &id, &order).await, StatusCode::SEE_OTHER);
         assert_eq!(lot_of(fixture, &id).await.0, 4_000_000);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn cancelled_but_capturable_paypal_order_still_counts_against_balance_cap() {
+    with_fixture(async |fixture, fake| {
+        let initial = fixture.checkout(fake).await;
+        let gateway = Arc::new(FakeOrders::default());
+        let checkout = Checkout::configured(
+            Profile::Demo,
+            fixture.connection().await,
+            initial.finance.clone(),
+            None,
+            ORIGIN,
+            policy(),
+        )
+        .await
+        .unwrap()
+        .with_paypal_gateway(fixture.connection().await, gateway.clone());
+        let app = super::router(checkout.clone());
+
+        // Create a $490.00 PayPal checkout (under the $500.00 pilot cap).
+        let first = checkout
+            .create(account(), 49_000, operation(91), None)
+            .await
+            .unwrap();
+        let first_order = gateway.only_order();
+
+        // Hit the cancel link while PayPal still reports the order unapproved (CREATED):
+        // status becomes 'cancelled', but closed=false so the order can still be captured later.
+        assert_eq!(
+            cancel_for(&app, &first.checkout_id).await,
+            StatusCode::SEE_OTHER
+        );
+        assert_eq!(
+            status_of(&checkout, &first.checkout_id).await,
+            super::CheckoutStatus::Cancelled
+        );
+
+        // Creating another $15.00 checkout must STILL be refused ($490 + $15 = $505 > $500).
+        assert_eq!(
+            checkout.create(account(), 1_500, operation(92), None).await,
+            Err(PortError::Refused(
+                df_account_app::wire::Refusal::AmountOutOfRange
+            ))
+        );
+
+        // Once PayPal actually voids the order and cancel closes it (closed=true,
+        // replayable=false), the $490 slot is freed and a new $15.00 checkout is admitted.
+        gateway.void(&first_order);
+        assert_eq!(
+            cancel_for(&app, &first.checkout_id).await,
+            StatusCode::SEE_OTHER
+        );
+        checkout
+            .create(account(), 1_500, operation(93), None)
+            .await
+            .unwrap();
     })
     .await;
 }

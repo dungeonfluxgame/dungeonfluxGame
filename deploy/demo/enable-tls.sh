@@ -117,7 +117,7 @@ if not any(line.strip() == 'server_name 157.230.52.8;' for line in updated):
             '    index index.html;',
             '    add_header X-Content-Type-Options nosniff always;',
             '    add_header Referrer-Policy no-referrer always;',
-            '    add_header Content-Security-Policy "frame-ancestors \'none\'" always;',
+            '    add_header Content-Security-Policy "default-src \'none\'; img-src \'self\' data:; style-src \'self\'; style-src-attr \'unsafe-inline\'; font-src \'self\'; script-src \'none\'; media-src \'self\'; base-uri \'none\'; form-action \'none\'; object-src \'none\'; frame-ancestors \'none\'" always;',
             '    add_header X-Frame-Options DENY always;',
             '    location = /healthz {',
             '        access_log off;',
@@ -134,7 +134,32 @@ if not any(line.strip() == 'server_name 157.230.52.8;' for line in updated):
         ]
     )
 
-config_path.write_text('\n'.join(updated) + '\n', encoding='utf-8')
+if not any(line.strip() == 'ssl_reject_handshake on;' for line in updated):
+    updated.extend(
+        [
+            '',
+            '# Reject unknown TLS SNI handshakes instead of falling back to the primary certificate/virtual host.',
+            'server {',
+            '    listen 443 ssl default_server;',
+            '    listen [::]:443 ssl default_server;',
+            '    server_name _;',
+            '    ssl_reject_handshake on;',
+            '}',
+        ]
+    )
+
+# Nginx allows ipv6only=on on at most one [::]:443 listener.
+seen_ipv6only = False
+deduped = []
+for line in updated:
+    if 'listen [::]:443 ' in line and 'ipv6only=on' in line:
+        if seen_ipv6only:
+            line = line.replace(' ipv6only=on', '')
+        else:
+            seen_ipv6only = True
+    deduped.append(line)
+
+config_path.write_text('\n'.join(deduped) + '\n', encoding='utf-8')
 PY
 
 install -d -m 0755 /etc/nginx/snippets
@@ -145,15 +170,21 @@ from pathlib import Path
 config_path = Path('/etc/nginx/sites-available/dungeonflux')
 text = config_path.read_text(encoding='utf-8')
 if 'quic reuseport' not in text:
-    text = text.replace(
+    for marker in (
         'listen [::]:443 ssl ipv6only=on; # managed by Certbot',
-        'listen [::]:443 ssl ipv6only=on; # managed by Certbot\n'
-        '    listen [::]:443 quic reuseport;\n'
-        '    listen 443 quic reuseport;\n'
-        '    http2 on;\n'
-        '    http3 on;',
-        1,
-    )
+        'listen [::]:443 ssl; # managed by Certbot',
+    ):
+        if marker in text:
+            text = text.replace(
+                marker,
+                marker
+                + '\n    listen [::]:443 quic reuseport;'
+                + '\n    listen 443 quic reuseport;'
+                + '\n    http2 on;'
+                + '\n    http3 on;',
+                1,
+            )
+            break
     config_path.write_text(text, encoding='utf-8')
 PY
   if command -v ufw >/dev/null 2>&1; then

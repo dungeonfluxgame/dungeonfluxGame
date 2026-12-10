@@ -15,7 +15,7 @@ use axum::response::{IntoResponse, Response};
 use df_battlefield::vfx::VfxManifest;
 use df_battlefield::wire::{VFX_MANIFEST_FILE, VfxLogEntry, VfxLogReport};
 
-use crate::routes::{BattleHost, send_file};
+use crate::routes::{BattleHost, sanitize_log_token, send_file};
 
 /// The effect library's folder in the battle assets folder.
 pub const VFX_DIRECTORY: &str = "vfx";
@@ -114,19 +114,6 @@ pub fn feature_events() -> Arc<BTreeSet<String>> {
     Arc::clone(&state.keys)
 }
 
-/// `text` the page sent, fit for a log line: anything but letters, digits and `_:/.-` becomes `_`.
-fn token(text: &str) -> String {
-    text.chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || "_:/.-".contains(character) {
-                character
-            } else {
-                '_'
-            }
-        })
-        .collect()
-}
-
 /// The `BATTLE vfx` line of one played effect part on `level`.
 pub fn log_line(level: &str, entry: &VfxLogEntry) -> String {
     let hit = entry
@@ -137,12 +124,13 @@ pub fn log_line(level: &str, entry: &VfxLogEntry) -> String {
         .play_ms
         .map_or_else(String::new, |play_ms| format!(" play_ms={play_ms:.0}"));
     format!(
-        "BATTLE vfx {} level={level} seq={} recipe={} part={} at_ms={:.0} duration_ms={:.0} \
+        "BATTLE vfx {} level={} seq={} recipe={} part={} at_ms={:.0} duration_ms={:.0} \
          hit={hit}{play}",
         entry.phase.key(),
+        sanitize_log_token(level),
         entry.seq,
-        token(&entry.recipe),
-        token(&entry.part),
+        sanitize_log_token(&entry.recipe),
+        sanitize_log_token(&entry.part),
         entry.at_ms,
         entry.duration_ms,
     )
@@ -165,13 +153,16 @@ pub async fn file(State(host): State<Arc<BattleHost>>, Path(file): Path<String>)
     let (manifest, file, listed) = match listed {
         Ok(Ok(read)) => read,
         Ok(Err(error)) => {
-            record(format!("BATTLE vfx manifest_unreadable error={error}"));
+            record(format!("BATTLE vfx manifest_unreadable error={error:?}"));
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
     if !listed {
-        record(format!("BATTLE vfx file_refused file={file}"));
+        record(format!(
+            "BATTLE vfx file_refused file={}",
+            sanitize_log_token(&file)
+        ));
         return StatusCode::NOT_FOUND.into_response();
     }
     if file == VFX_MANIFEST_FILE {
@@ -202,7 +193,9 @@ pub async fn log(
         Ok(report) => report,
         Err(error) => {
             record(format!(
-                "BATTLE vfx log_refused level={level} error={error}"
+                "BATTLE vfx log_refused level={} error={:?}",
+                sanitize_log_token(&level),
+                error.to_string(),
             ));
             return StatusCode::BAD_REQUEST.into_response();
         }
@@ -215,7 +208,8 @@ pub async fn log(
     let dropped = report.entries.len().saturating_sub(MOST_LOG_ENTRIES);
     if dropped > 0 {
         record(format!(
-            "BATTLE vfx log_dropped level={level} entries={dropped}"
+            "BATTLE vfx log_dropped level={} entries={dropped}",
+            sanitize_log_token(&level),
         ));
     }
     StatusCode::NO_CONTENT.into_response()

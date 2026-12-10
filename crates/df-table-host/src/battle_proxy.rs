@@ -20,7 +20,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::Semaphore;
 
-use crate::battle_session::parse_http_host_port;
+use crate::battle_session::{BATTLE_SEAT_GRANT_HEADER, parse_http_host_port};
 use crate::state::AppState;
 
 const PROXY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -28,6 +28,8 @@ const MAX_REQUEST_BODY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_RESPONSE_BODY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_UPGRADE_HEAD_BYTES: usize = 16 * 1024;
 const MAX_WS_PROXY_CONNECTIONS: usize = 64;
+const HTTP_SEAT_GRANT_TTL_MS: u64 = 5 * 60 * 1_000;
+const WS_SEAT_GRANT_TTL_MS: u64 = 2 * 60 * 60 * 1_000;
 
 static WS_PROXY_PERMITS: LazyLock<Arc<Semaphore>> =
     LazyLock::new(|| Arc::new(Semaphore::new(MAX_WS_PROXY_CONNECTIONS)));
@@ -63,6 +65,31 @@ pub(crate) fn rewrite_target(path: &str, query: Option<&str>, map_root: bool) ->
 }
 
 pub(crate) fn ws_origin_allowed(headers: &HeaderMap) -> bool {
+    // Enforce Sec-Fetch-Site when sent by browsers: only same-origin or direct navigation (none).
+    if let Some(site_header) = headers.get("sec-fetch-site") {
+        let Ok(site) = site_header.to_str() else {
+            return false;
+        };
+        if !matches!(site.trim(), "same-origin" | "none") {
+            return false;
+        }
+    }
+    let forwarded_https = match headers.get("x-forwarded-proto") {
+        None => None,
+        Some(value) => {
+            let Ok(text) = value.to_str() else {
+                return false;
+            };
+            let first = text.split(',').next().unwrap_or("").trim();
+            if first.eq_ignore_ascii_case("https") {
+                Some(true)
+            } else if first.eq_ignore_ascii_case("http") {
+                Some(false)
+            } else {
+                return false;
+            }
+        }
+    };
     let Some(origin_header) = headers.get(header::ORIGIN) else {
         return true;
     };
@@ -72,13 +99,19 @@ pub(crate) fn ws_origin_allowed(headers: &HeaderMap) -> bool {
     let Some((scheme, rest)) = origin.trim().split_once("://") else {
         return false;
     };
-    let default_port = if scheme.eq_ignore_ascii_case("https") {
-        443_u16
+    let origin_https = if scheme.eq_ignore_ascii_case("https") {
+        true
     } else if scheme.eq_ignore_ascii_case("http") {
-        80_u16
+        false
     } else {
         return false;
     };
+    if let Some(request_https) = forwarded_https
+        && origin_https != request_https
+    {
+        return false;
+    }
+    let origin_default_port = if origin_https { 443_u16 } else { 80_u16 };
     let origin_authority = rest.split('/').next().unwrap_or("");
     if origin_authority.is_empty() {
         return false;
@@ -86,28 +119,53 @@ pub(crate) fn ws_origin_allowed(headers: &HeaderMap) -> bool {
     let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
         return false;
     };
-    same_authority(origin_authority, host.trim(), default_port)
+    same_authority(
+        origin_authority,
+        host.trim(),
+        origin_default_port,
+        forwarded_https,
+    )
 }
 
-fn same_authority(origin: &str, host: &str, default_port: u16) -> bool {
-    let Some((o_host, o_port)) = split_authority(origin, default_port) else {
+fn same_authority(
+    origin: &str,
+    host: &str,
+    origin_default_port: u16,
+    forwarded_https: Option<bool>,
+) -> bool {
+    let Some((o_host, o_port_opt)) = split_authority_opt(origin) else {
         return false;
     };
-    let Some((h_host, h_port)) = split_authority(host, default_port) else {
+    let Some((h_host, h_port_opt)) = split_authority_opt(host) else {
         return false;
     };
-    o_host.eq_ignore_ascii_case(h_host) && o_port == h_port
+    if !o_host.eq_ignore_ascii_case(h_host) {
+        return false;
+    }
+    let o_port = o_port_opt.unwrap_or(origin_default_port);
+    match forwarded_https {
+        Some(request_https) => {
+            let h_default = if request_https { 443_u16 } else { 80_u16 };
+            o_port == h_port_opt.unwrap_or(h_default)
+        }
+        None => match h_port_opt {
+            Some(h_port) => o_port == h_port,
+            // When Host omits an explicit port and no X-Forwarded-Proto was supplied, only the
+            // Origin scheme's own default port matches (preventing http://host:443 vs host).
+            None => o_port == origin_default_port,
+        },
+    }
 }
 
-fn split_authority(authority: &str, default_port: u16) -> Option<(&str, u16)> {
+fn split_authority_opt(authority: &str) -> Option<(&str, Option<u16>)> {
     if let Some(rest) = authority.strip_prefix('[') {
         let (addr, after) = rest.split_once(']')?;
         if addr.is_empty() {
             return None;
         }
         let port = match after {
-            "" => default_port,
-            _ => after.strip_prefix(':')?.parse::<u16>().ok()?,
+            "" => None,
+            _ => Some(after.strip_prefix(':')?.parse::<u16>().ok()?),
         };
         return Some((addr, port));
     }
@@ -116,18 +174,125 @@ fn split_authority(authority: &str, default_port: u16) -> Option<(&str, u16)> {
             return None;
         }
         let port = port_str.parse::<u16>().ok()?;
-        Some((host, port))
+        Some((host, Some(port)))
     } else if !authority.is_empty() {
-        Some((authority, default_port))
+        Some((authority, None))
     } else {
         None
     }
+}
+
+fn build_upstream_ws_head(
+    target: &str,
+    addr: &str,
+    headers: &HeaderMap,
+    seat_grant: Option<&str>,
+) -> String {
+    let mut req_head =
+        format!("GET {target} HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\n");
+    for name in [
+        header::CONNECTION,
+        header::UPGRADE,
+        header::SEC_WEBSOCKET_KEY,
+        header::SEC_WEBSOCKET_VERSION,
+        header::SEC_WEBSOCKET_PROTOCOL,
+        header::SEC_WEBSOCKET_EXTENSIONS,
+    ] {
+        if let Some(value) = headers.get(&name)
+            && let Ok(text) = value.to_str()
+        {
+            req_head.push_str(name.as_str());
+            req_head.push_str(": ");
+            req_head.push_str(text);
+            req_head.push_str("\r\n");
+        }
+    }
+    if let Some(seat_key) = headers.get(df_playground::path::SEAT_KEY_HEADER)
+        && let Ok(text) = seat_key.to_str()
+    {
+        req_head.push_str(df_playground::path::SEAT_KEY_HEADER);
+        req_head.push_str(": ");
+        req_head.push_str(text);
+        req_head.push_str("\r\n");
+    }
+    // Never forward any client-supplied battle seat grant; inject only a freshly minted grant.
+    if let Some(grant) = seat_grant {
+        req_head.push_str(BATTLE_SEAT_GRANT_HEADER);
+        req_head.push_str(": ");
+        req_head.push_str(grant);
+        req_head.push_str("\r\n");
+    }
+    req_head.push_str("\r\n");
+    req_head
+}
+
+fn build_upstream_http_head(
+    method: &Method,
+    target: &str,
+    addr: &str,
+    body_len: usize,
+    headers: &HeaderMap,
+    seat_grant: Option<&str>,
+) -> String {
+    let mut head = format!("{method} {target} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
+    if *method == Method::POST {
+        head.push_str(&format!("Content-Length: {body_len}\r\n"));
+    }
+    for name in [
+        header::CONTENT_TYPE,
+        header::ACCEPT,
+        header::RANGE,
+        header::IF_NONE_MATCH,
+    ] {
+        if let Some(value) = headers.get(&name)
+            && let Ok(text) = value.to_str()
+        {
+            head.push_str(name.as_str());
+            head.push_str(": ");
+            head.push_str(text);
+            head.push_str("\r\n");
+        }
+    }
+    if let Some(seat_key) = headers.get(df_playground::path::SEAT_KEY_HEADER)
+        && let Ok(text) = seat_key.to_str()
+    {
+        head.push_str(df_playground::path::SEAT_KEY_HEADER);
+        req_push_value(&mut head, text);
+    }
+    // Never forward any client-supplied battle seat grant; inject only a freshly minted grant.
+    if let Some(grant) = seat_grant {
+        head.push_str(BATTLE_SEAT_GRANT_HEADER);
+        req_push_value(&mut head, grant);
+    }
+    head.push_str("\r\n");
+    head
+}
+
+fn req_push_value(head: &mut String, value: &str) {
+    head.push_str(": ");
+    head.push_str(value);
+    head.push_str("\r\n");
+}
+
+async fn resolve_seated_battle_hero(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Option<(u64, String)> {
+    let seat = state.seat_of_headers(headers).await?;
+    let status = state.battle_session().status();
+    if !status.active {
+        return None;
+    }
+    let hero = status.seat_actors.get(&seat)?.clone();
+    Some((seat, hero))
 }
 
 async fn proxy_grpc_websocket(
     State(state): State<Arc<AppState>>,
     mut request: Request,
 ) -> Response {
+    // Strip any client-supplied battle seat grant header before further processing.
+    request.headers_mut().remove(BATTLE_SEAT_GRANT_HEADER);
     if !ws_origin_allowed(request.headers()) {
         state
             .record_line("BATTLE proxy_refused route=grpc cause=cross_origin_websocket".to_owned());
@@ -152,6 +317,17 @@ async fn proxy_grpc_websocket(
     let addr = format!("{host}:{port}");
     let target = rewrite_target(request.uri().path(), request.uri().query(), false);
 
+    // Mint a 2-hour battle seat grant only if the caller holds a valid seat mapped to a hero;
+    // unauthenticated / TV callers receive no grant so upstream allows WatchBattle but denies
+    // WatchHand.
+    let seat_grant = resolve_seated_battle_hero(&state, request.headers())
+        .await
+        .and_then(|(seat, hero)| {
+            state
+                .battle_session()
+                .mint_seat_grant(seat, &hero, WS_SEAT_GRANT_TTL_MS)
+        });
+
     let mut upstream = match tokio::time::timeout(PROXY_TIMEOUT, TcpStream::connect(&addr)).await {
         Ok(Ok(stream)) => stream,
         Ok(Err(error)) => {
@@ -168,34 +344,7 @@ async fn proxy_grpc_websocket(
         }
     };
 
-    let mut req_head =
-        format!("GET {target} HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\n");
-    for name in [
-        header::CONNECTION,
-        header::UPGRADE,
-        header::SEC_WEBSOCKET_KEY,
-        header::SEC_WEBSOCKET_VERSION,
-        header::SEC_WEBSOCKET_PROTOCOL,
-        header::SEC_WEBSOCKET_EXTENSIONS,
-    ] {
-        if let Some(value) = request.headers().get(&name)
-            && let Ok(text) = value.to_str()
-        {
-            req_head.push_str(name.as_str());
-            req_head.push_str(": ");
-            req_head.push_str(text);
-            req_head.push_str("\r\n");
-        }
-    }
-    if let Some(seat_key) = request.headers().get(df_playground::path::SEAT_KEY_HEADER)
-        && let Ok(text) = seat_key.to_str()
-    {
-        req_head.push_str(df_playground::path::SEAT_KEY_HEADER);
-        req_head.push_str(": ");
-        req_head.push_str(text);
-        req_head.push_str("\r\n");
-    }
-    req_head.push_str("\r\n");
+    let req_head = build_upstream_ws_head(&target, &addr, request.headers(), seat_grant.as_deref());
 
     if let Err(error) = upstream.write_all(req_head.as_bytes()).await {
         state.record_line(format!(
@@ -268,11 +417,15 @@ async fn forward_http(state: &AppState, request: Request, target: String) -> Res
         return StatusCode::BAD_REQUEST.into_response();
     }
 
-    let headers = request.headers().clone();
+    // Strip any client-supplied battle seat grant header before authorization and forwarding.
+    let mut headers = request.headers().clone();
+    headers.remove(BATTLE_SEAT_GRANT_HEADER);
     let body_bytes = match to_bytes(request.into_body(), MAX_REQUEST_BODY_BYTES).await {
         Ok(bytes) => bytes,
         Err(_) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
     };
+
+    let mut authorized_seat_hero: Option<(u64, String)> = None;
 
     // Enforce seat-to-hero ownership on read-only hand views when a specific `?hero=<id>` is
     // requested so another seat or unauthenticated caller cannot read a hero's tactical hand.
@@ -285,55 +438,52 @@ async fn forward_http(state: &AppState, request: Request, target: String) -> Res
                 return (StatusCode::BAD_REQUEST, "invalid hero query parameter").into_response();
             }
         };
-        if let Err(response) =
-            enforce_seat_hero_ownership_for(state, &headers, Some(&requested_hero)).await
-        {
-            return response;
+        match enforce_seat_hero_ownership_for(state, &headers, Some(&requested_hero)).await {
+            Ok(pair) => authorized_seat_hero = Some(pair),
+            Err(response) => return response,
         }
     }
 
-    // Enforce seat authorization on every mutating battle POST except client telemetry logs:
-    // hand actions verify per-seat hero ownership; other mutating POSTs (such as gauntlet wave
-    // advancement) require a seated player (and the host seat when one is assigned).
-    if method == Method::POST && !is_telemetry_log_path(&target) {
-        let check = if is_hand_action_path(&target) {
-            enforce_seat_hero_ownership(state, &headers, &body_bytes).await
-        } else {
-            enforce_seated_battle_post(state, &headers, is_gauntlet_action_path(&target)).await
-        };
-        if let Err(response) = check {
-            return response;
-        }
-    }
-
-    let mut head = format!("{method} {target} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
+    // Enforce authorization on EVERY mutating battle POST:
+    // - hand actions verify per-seat hero ownership;
+    // - battle telemetry logs (`/battle/{vfx,audio,finisher}-log/*`) require either a valid seat
+    //   key or valid display token so unauthenticated callers cannot release intro holds;
+    // - other mutating POSTs (such as gauntlet wave advancement) require a seated player (and
+    //   fail closed to the assigned host seat for gauntlet routes).
     if method == Method::POST {
-        head.push_str(&format!("Content-Length: {}\r\n", body_bytes.len()));
-    }
-    for name in [
-        header::CONTENT_TYPE,
-        header::ACCEPT,
-        header::RANGE,
-        header::IF_NONE_MATCH,
-    ] {
-        if let Some(value) = headers.get(&name)
-            && let Ok(text) = value.to_str()
+        if is_hand_action_path(&target) {
+            match enforce_seat_hero_ownership(state, &headers, &body_bytes).await {
+                Ok(pair) => authorized_seat_hero = Some(pair),
+                Err(response) => return response,
+            }
+        } else if is_telemetry_log_path(&target) {
+            if let Err(response) = enforce_seat_or_display_auth(state, &headers).await {
+                return response;
+            }
+        } else if let Err(response) =
+            enforce_seated_battle_post(state, &headers, is_gauntlet_action_path(&target)).await
         {
-            head.push_str(name.as_str());
-            head.push_str(": ");
-            head.push_str(text);
-            head.push_str("\r\n");
+            return response;
         }
     }
-    if let Some(seat_key) = headers.get(df_playground::path::SEAT_KEY_HEADER)
-        && let Ok(text) = seat_key.to_str()
-    {
-        head.push_str(df_playground::path::SEAT_KEY_HEADER);
-        head.push_str(": ");
-        head.push_str(text);
-        head.push_str("\r\n");
+
+    if authorized_seat_hero.is_none() {
+        authorized_seat_hero = resolve_seated_battle_hero(state, &headers).await;
     }
-    head.push_str("\r\n");
+    let seat_grant = authorized_seat_hero.and_then(|(seat, hero)| {
+        state
+            .battle_session()
+            .mint_seat_grant(seat, &hero, HTTP_SEAT_GRANT_TTL_MS)
+    });
+
+    let head = build_upstream_http_head(
+        &method,
+        &target,
+        &addr,
+        body_bytes.len(),
+        &headers,
+        seat_grant.as_deref(),
+    );
 
     let exchange = async {
         let mut stream = TcpStream::connect(&addr)
@@ -599,45 +749,41 @@ fn is_gauntlet_action_path(target: &str) -> bool {
     path.starts_with("/battle/gauntlet/")
 }
 
+fn battle_reject(code: &str, message: String) -> Response {
+    let payload = serde_json::json!({
+        "outcome": "rejected",
+        "error": code,
+        "message": message,
+    });
+    (StatusCode::FORBIDDEN, axum::Json(payload)).into_response()
+}
+
+async fn enforce_seat_or_display_auth(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(), Response> {
+    if state.has_valid_display_token(headers) || state.seat_of_headers(headers).await.is_some() {
+        return Ok(());
+    }
+    Err(battle_reject(
+        "auth_required",
+        "A valid seat key or display token is required for battle telemetry routes.".to_owned(),
+    ))
+}
+
 async fn enforce_seated_battle_post(
     state: &AppState,
     headers: &HeaderMap,
     require_host: bool,
 ) -> Result<(), Response> {
-    let reject = |code: &str, message: String| -> Response {
-        let payload = serde_json::json!({
-            "outcome": "rejected",
-            "error": code,
-            "message": message,
-        });
-        (StatusCode::FORBIDDEN, axum::Json(payload)).into_response()
-    };
-    let Ok(key) = crate::seat::key::KeyHash::from_headers(headers) else {
-        return Err(reject(
+    let Some(seat) = state.seat_of_headers(headers).await else {
+        return Err(battle_reject(
             "seat_required",
             "Join a seat on your phone before changing battle state.".to_owned(),
         ));
     };
-    let seat = {
-        let Ok(mut open) = state.seats().open().await else {
-            return Err(reject(
-                "seat_check_failed",
-                "Could not verify your seat.".to_owned(),
-            ));
-        };
-        open.books().seat_of(&key).map(|record| record.seat)
-    };
-    let Some(seat) = seat else {
-        return Err(reject(
-            "seat_required",
-            "Your phone does not hold a seat at this table.".to_owned(),
-        ));
-    };
-    if require_host
-        && let Some(host_seat) = state.seats().host_seat()
-        && host_seat != seat
-    {
-        return Err(reject(
+    if require_host && state.seats().host_seat() != Some(seat) {
+        return Err(battle_reject(
             "host_only",
             "Only the host seat can advance the battle gauntlet.".to_owned(),
         ));
@@ -649,7 +795,7 @@ async fn enforce_seat_hero_ownership(
     state: &AppState,
     headers: &HeaderMap,
     body_bytes: &[u8],
-) -> Result<(), Response> {
+) -> Result<(u64, String), Response> {
     let requested_hero = serde_json::from_slice::<serde_json::Value>(body_bytes)
         .ok()
         .and_then(|value| {
@@ -665,57 +811,34 @@ async fn enforce_seat_hero_ownership_for(
     state: &AppState,
     headers: &HeaderMap,
     requested_hero: Option<&str>,
-) -> Result<(), Response> {
-    let reject = |code: &str, message: String| -> Response {
-        let payload = serde_json::json!({
-            "outcome": "rejected",
-            "error": code,
-            "message": message,
-        });
-        (StatusCode::FORBIDDEN, axum::Json(payload)).into_response()
-    };
-    let Ok(key) = crate::seat::key::KeyHash::from_headers(headers) else {
-        return Err(reject(
+) -> Result<(u64, String), Response> {
+    let Some(seat) = state.seat_of_headers(headers).await else {
+        return Err(battle_reject(
             "seat_required",
             "Join a seat on your phone to control a battle hero.".to_owned(),
         ));
     };
-    let seat = {
-        let Ok(mut open) = state.seats().open().await else {
-            return Err(reject(
-                "seat_check_failed",
-                "Could not verify your seat.".to_owned(),
-            ));
-        };
-        open.books().seat_of(&key).map(|record| record.seat)
-    };
-    let Some(seat) = seat else {
-        return Err(reject(
-            "seat_required",
-            "Your phone does not hold a seat at this table.".to_owned(),
-        ));
-    };
     let status = state.battle_session().status();
     if !status.active {
-        return Err(reject(
+        return Err(battle_reject(
             "battle_inactive",
             "No active battle session is running.".to_owned(),
         ));
     }
     let Some(expected_hero) = status.seat_actors.get(&seat) else {
-        return Err(reject(
+        return Err(battle_reject(
             "not_your_hero",
             format!("Seat {seat} does not control a hero in this battle."),
         ));
     };
     if requested_hero != Some(expected_hero.as_str()) {
         let requested = requested_hero.unwrap_or("none");
-        return Err(reject(
+        return Err(battle_reject(
             "not_your_hero",
             format!("Seat {seat} plays {expected_hero}, not {requested}."),
         ));
     }
-    Ok(())
+    Ok((seat, expected_hero.clone()))
 }
 
 fn is_hop_by_hop(name: &HeaderName) -> bool {
@@ -912,5 +1035,218 @@ mod tests {
                 .await
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn upstream_builders_strip_spoofed_seat_grants_and_inject_only_minted_grant() {
+        let mut inbound = HeaderMap::new();
+        inbound.insert(
+            HeaderName::from_static(BATTLE_SEAT_GRANT_HEADER),
+            HeaderValue::from_static("v1.9.forged-hero.9999999999999.deadbeef"),
+        );
+        inbound.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+
+        // Without a server-minted grant, spoofed inbound headers never appear upstream.
+        let http_no_grant = build_upstream_http_head(
+            &Method::POST,
+            "/battle/hand/church/act",
+            "127.0.0.1:7892",
+            2,
+            &inbound,
+            None,
+        );
+        assert!(!http_no_grant.contains(BATTLE_SEAT_GRANT_HEADER));
+        assert!(!http_no_grant.contains("forged-hero"));
+
+        let ws_no_grant = build_upstream_ws_head("/battle/grpc", "127.0.0.1:7892", &inbound, None);
+        assert!(!ws_no_grant.contains(BATTLE_SEAT_GRANT_HEADER));
+        assert!(!ws_no_grant.contains("forged-hero"));
+
+        // With a freshly minted grant, only the minted token is injected.
+        let secret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let minted =
+            crate::battle_session::mint_battle_seat_grant(secret, 1, "hero-1", 9_999_999_999_999)
+                .unwrap();
+        let http_with_grant = build_upstream_http_head(
+            &Method::GET,
+            "/battle/hand/church?hero=hero-1",
+            "127.0.0.1:7892",
+            0,
+            &inbound,
+            Some(&minted),
+        );
+        assert!(http_with_grant.contains(&format!("{BATTLE_SEAT_GRANT_HEADER}: {minted}\r\n")));
+        assert!(!http_with_grant.contains("forged-hero"));
+
+        let ws_with_grant =
+            build_upstream_ws_head("/battle/grpc", "127.0.0.1:7892", &inbound, Some(&minted));
+        assert!(ws_with_grant.contains(&format!("{BATTLE_SEAT_GRANT_HEADER}: {minted}\r\n")));
+        assert!(!ws_with_grant.contains("forged-hero"));
+        assert_eq!(
+            crate::battle_session::verify_battle_seat_grant(secret, &minted, 1),
+            Some((1, "hero-1".to_owned()))
+        );
+    }
+
+    #[tokio::test]
+    async fn telemetry_logs_require_seat_or_display_auth_and_gauntlet_fails_closed_without_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = crate::playground::PlaygroundFiles::new(
+            dir.path().join("assets"),
+            dir.path().join("pkg"),
+        );
+        let log = Arc::new(crate::event_log::EventLog::default());
+        let state = Arc::new(AppState::new(
+            df_table::canvas::Canvas::new(df_table::kind::KindRegistry::default()),
+            crate::observe::HostEventSink::new(log, Arc::new(crate::observe::WallClock)),
+            None,
+            dir.path().to_path_buf(),
+            files,
+        ));
+
+        // Unauthenticated telemetry log POST must be refused with 403.
+        let unauth = enforce_seat_or_display_auth(&state, &HeaderMap::new())
+            .await
+            .unwrap_err();
+        assert_eq!(unauth.status(), StatusCode::FORBIDDEN);
+
+        // Display token header and cookie both authorize telemetry log POSTs.
+        let mut display_header = HeaderMap::new();
+        display_header.insert(
+            HeaderName::from_static(crate::state::DISPLAY_TOKEN_HEADER),
+            HeaderValue::from_str(state.display_token()).unwrap(),
+        );
+        assert!(
+            enforce_seat_or_display_auth(&state, &display_header)
+                .await
+                .is_ok()
+        );
+
+        let mut display_cookie = HeaderMap::new();
+        display_cookie.insert(
+            header::COOKIE,
+            HeaderValue::from_str(&format!(
+                "{}={}",
+                crate::state::DISPLAY_TOKEN_COOKIE,
+                state.display_token()
+            ))
+            .unwrap(),
+        );
+        assert!(
+            enforce_seat_or_display_auth(&state, &display_cookie)
+                .await
+                .is_ok()
+        );
+
+        // Seat 1 joined, but no host seat assigned yet -> gauntlet host check MUST fail closed.
+        let seat1_key = "2222222222222222222222222222222222222222222222222222222222222222";
+        let mut seat1_headers = HeaderMap::new();
+        seat1_headers.insert(
+            df_playground::path::SEAT_KEY_HEADER,
+            HeaderValue::from_static(seat1_key),
+        );
+        {
+            let mut open = state.seats().open().await.unwrap();
+            open.books().seat(
+                &crate::seat::key::KeyHash::of(seat1_key),
+                1,
+                crate::seat::book::Holder::Guest,
+                "Alice",
+                1,
+            );
+            open.save(crate::seat::book::Book::Seats).await.unwrap();
+        }
+        assert!(
+            enforce_seat_or_display_auth(&state, &seat1_headers)
+                .await
+                .is_ok()
+        );
+        assert_eq!(
+            enforce_seated_battle_post(&state, &seat1_headers, true)
+                .await
+                .unwrap_err()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+
+        // Assigning host to seat 2 still refuses seat 1; assigning to seat 1 allows seat 1.
+        let _ = state.seats().take_host(2);
+        assert_eq!(
+            enforce_seated_battle_post(&state, &seat1_headers, true)
+                .await
+                .unwrap_err()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        state.seats().release_host(2);
+        let _ = state.seats().take_host(1);
+        assert!(
+            enforce_seated_battle_post(&state, &seat1_headers, true)
+                .await
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn ws_origin_guard_enforces_scheme_downgrade_port_and_sec_fetch_site() {
+        // X-Forwarded-Proto: https rejects http:// Origin downgrade.
+        let mut downgrade = HeaderMap::new();
+        downgrade.insert(header::HOST, HeaderValue::from_static("table.example"));
+        downgrade.insert(
+            HeaderName::from_static("x-forwarded-proto"),
+            HeaderValue::from_static("https"),
+        );
+        downgrade.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://table.example"),
+        );
+        assert!(!ws_origin_allowed(&downgrade));
+
+        // Matching https:// Origin with X-Forwarded-Proto: https is allowed.
+        let mut https_ok = HeaderMap::new();
+        https_ok.insert(header::HOST, HeaderValue::from_static("table.example"));
+        https_ok.insert(
+            HeaderName::from_static("x-forwarded-proto"),
+            HeaderValue::from_static("https"),
+        );
+        https_ok.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://table.example"),
+        );
+        https_ok.insert(
+            HeaderName::from_static("sec-fetch-site"),
+            HeaderValue::from_static("same-origin"),
+        );
+        assert!(ws_origin_allowed(&https_ok));
+
+        // Explicit Host port mismatch with Origin scheme default port is rejected.
+        let mut port_mismatch = HeaderMap::new();
+        port_mismatch.insert(header::HOST, HeaderValue::from_static("table.example:443"));
+        port_mismatch.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://table.example"),
+        );
+        assert!(!ws_origin_allowed(&port_mismatch));
+
+        // Sec-Fetch-Site: cross-site and same-site are rejected even with matching Origin.
+        for bad_site in ["cross-site", "same-site"] {
+            let mut cross_site = HeaderMap::new();
+            cross_site.insert(header::HOST, HeaderValue::from_static("127.0.0.1:7979"));
+            cross_site.insert(
+                header::ORIGIN,
+                HeaderValue::from_static("http://127.0.0.1:7979"),
+            );
+            cross_site.insert(
+                HeaderName::from_static("sec-fetch-site"),
+                HeaderValue::from_static(bad_site),
+            );
+            assert!(
+                !ws_origin_allowed(&cross_site),
+                "expected Sec-Fetch-Site={bad_site} to be rejected"
+            );
+        }
     }
 }

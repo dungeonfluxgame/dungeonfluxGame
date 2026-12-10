@@ -448,3 +448,59 @@ fn a_table_audience_answers_only_requests_for_its_own_origin() {
         Err(GuardError::ForeignHost)
     );
 }
+
+#[test]
+fn origin_check_enforces_scheme_consistency_and_rejects_https_downgrade() {
+    let table = Audience::table("https://abc123.tables.example");
+    // Public HTTPS table refuses http:// Origin downgrade and non-HTTP schemes.
+    for bad_origin in [
+        "http://abc123.tables.example",
+        "file://abc123.tables.example",
+        "javascript://abc123.tables.example",
+    ] {
+        assert_eq!(
+            check_for(
+                &table,
+                &Method::POST,
+                "/play/hello",
+                &headers(&[
+                    ("host", "abc123.tables.example"),
+                    ("content-type", "application/json"),
+                    ("origin", bad_origin),
+                ]),
+            ),
+            Err(GuardError::ForeignOrigin),
+            "expected ForeignOrigin for {bad_origin}"
+        );
+    }
+
+    // X-Forwarded-Proto: https rejects http:// Origin downgrade even on Players audience.
+    assert_eq!(
+        check_for(
+            &players(),
+            &Method::POST,
+            "/play/hello",
+            &headers(&[
+                ("host", "192.168.1.20:7880"),
+                ("content-type", "application/json"),
+                ("x-forwarded-proto", "https"),
+                ("origin", "http://192.168.1.20:7880"),
+            ]),
+        ),
+        Err(GuardError::ForeignOrigin)
+    );
+    assert_eq!(
+        check_for(
+            &players(),
+            &Method::POST,
+            "/play/hello",
+            &headers(&[
+                ("host", "192.168.1.20:7880"),
+                ("content-type", "application/json"),
+                ("x-forwarded-proto", "https"),
+                ("origin", "https://192.168.1.20:7880"),
+            ]),
+        ),
+        Ok(())
+    );
+}

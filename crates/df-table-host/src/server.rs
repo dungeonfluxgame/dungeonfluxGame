@@ -163,13 +163,33 @@ pub(crate) async fn player_frame_json(
     frame_route(&state, &headers, query, FrameAudience::Player).await
 }
 
-/// `frame_json` for the shared TV screen at `/tv/frame`: the shared display stream
-/// (`FrameAudience::Shared`).
+/// `frame_json` for the shared TV screen at `/tv/frame` on the loopback developer listener: the
+/// shared display stream (`FrameAudience::Shared`).
+#[cfg(feature = "dev-surfaces")]
 pub(crate) async fn display_frame_json(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     query: Result<Query<FrameQuery>, QueryRejection>,
 ) -> Response {
+    frame_route(&state, &headers, query, FrameAudience::Shared).await
+}
+
+/// `frame_json` for the shared TV screen at `/tv/frame` on the public/LAN player listener:
+/// requires a valid display token (`X-DungeonFlux-Display-Token` / `df_display_token` cookie) or
+/// the seated host's seat key so unauthenticated callers cannot scrape room join codes/links.
+pub(crate) async fn player_display_frame_json(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    query: Result<Query<FrameQuery>, QueryRejection>,
+) -> Response {
+    if !state.is_shared_display_authorized(&headers).await {
+        state.record_line("HOST display_frame_refused reason=unauthorized".to_owned());
+        return (
+            StatusCode::FORBIDDEN,
+            "display token or host seat authorization required",
+        )
+            .into_response();
+    }
     frame_route(&state, &headers, query, FrameAudience::Shared).await
 }
 

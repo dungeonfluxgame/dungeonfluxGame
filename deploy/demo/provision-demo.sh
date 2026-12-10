@@ -70,6 +70,7 @@ cat > /etc/docker/daemon.json <<'EOF'
   },
   "live-restore": true,
   "userland-proxy": false,
+  "icc": false,
   "bip": "172.31.255.1/24",
   "default-address-pools": [
     { "base": "172.30.0.0/16", "size": 24 }
@@ -116,7 +117,7 @@ effective_cache_size=192MB
 work_mem=2MB
 maintenance_work_mem=32MB
 max_connections=40
-# Compose uses host networking; the Docker bridge listener is optional.
+# Demo container runs on the docker0 bridge (172.31.255.0/24) and reaches PostgreSQL at 172.31.255.1.
 listen_addresses='localhost,172.31.255.1'
 password_encryption=scram-sha-256
 max_prepared_transactions=0
@@ -131,11 +132,15 @@ EOF
 
 if ! grep -q '^127\.0\.0\.1:5432:\*:postgres:' /root/.pgpass 2>/dev/null; then
   postgres_password=$(openssl rand -hex 32)
+  [[ "$postgres_password" =~ ^[a-f0-9]{64}$ ]] || { printf '%s\n' 'openssl did not return a 64-hex password' >&2; exit 1; }
   install -m 0600 /dev/null /root/.pgpass
   sed -i '/^127\.0\.0\.1:5432:\*:postgres:/d' /root/.pgpass
   printf '127.0.0.1:5432:*:postgres:%s\n' "$postgres_password" >> /root/.pgpass
   chown root:root /root/.pgpass
-  runuser -u postgres -- psql -v ON_ERROR_STOP=1 -c "ALTER ROLE postgres WITH PASSWORD '$postgres_password'"
+  runuser -u postgres -- psql -X -v ON_ERROR_STOP=1 <<SQL
+SET log_statement = 'none';
+ALTER ROLE postgres WITH PASSWORD '${postgres_password}';
+SQL
   unset postgres_password
 fi
 chmod 0600 /root/.pgpass
@@ -168,12 +173,20 @@ chmod 0640 /etc/dungeonflux/server.env
 
 install -d -o root -g root -m 0755 /opt/dungeonflux/site /opt/dungeonflux/app
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-nginx_template="$script_dir/nginx/dungeonflux.conf"
-if [[ ! -f "$nginx_template" ]]; then
-  nginx_template=/tmp/df-demo-dungeonflux.conf
+nginx_template="${DF_NGINX_TEMPLATE:-$script_dir/nginx/dungeonflux.conf}"
+case "$nginx_template" in
+  /tmp/*|/var/tmp/*|/dev/shm/*)
+    printf '%s\n' 'Refusing nginx template inside a shared temporary directory.' >&2
+    exit 1
+    ;;
+esac
+if [[ ! -f "$nginx_template" || -L "$nginx_template" ]]; then
+  printf 'Missing or invalid nginx template: %s (set DF_NGINX_TEMPLATE to a root-owned non-symlink path outside /tmp).\n' "$nginx_template" >&2
+  exit 1
 fi
-if [[ ! -f "$nginx_template" ]]; then
-  printf '%s\n' 'Missing deploy/demo/nginx/dungeonflux.conf; upload it to /tmp/df-demo-dungeonflux.conf when piping this script.' >&2
+read -r template_owner template_mode < <(stat -c '%u %a' -- "$nginx_template")
+if [[ "$template_owner" != 0 ]] || (( (8#$template_mode & 0022) != 0 )); then
+  printf 'Refusing nginx template not exclusively writable by root: %s\n' "$nginx_template" >&2
   exit 1
 fi
 sed 's/__GAME_PORT__/63309/g' "$nginx_template" > /etc/nginx/sites-available/dungeonflux

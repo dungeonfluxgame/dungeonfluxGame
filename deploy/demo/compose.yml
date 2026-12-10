@@ -5,7 +5,14 @@ services:
     restart: unless-stopped
     init: true
     read_only: true
-    network_mode: host
+    network_mode: bridge
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:63309:63309"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     mem_limit: 300m
     memswap_limit: 700m
     cpus: 1.0
@@ -13,9 +20,10 @@ services:
     env_file:
       - /etc/dungeonflux/demo.env
     environment:
-      DF_GAMEPLAY_LISTEN: 127.0.0.1:63309
+      DF_GAMEPLAY_LISTEN: 0.0.0.0:63309
       DF_GAMEPLAY_PUBLIC_URL: https://dungeonfluxdnd.com
       DF_GAMEPLAY_ALLOWED_ORIGINS: https://dungeonfluxdnd.com,https://www.dungeonfluxdnd.com
+      DF_GAMEPLAY_DATABASE_HOST: 172.31.255.1
       DF_GAMEPLAY_DATABASE_PORT: "5432"
       DF_GAMEPLAY_DATABASE_PASSWORD_FILE: /run/secrets/db_password
       DF_GAMEPLAY_LOAD_DOTENV: "off"

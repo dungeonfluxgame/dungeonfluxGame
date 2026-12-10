@@ -31,8 +31,8 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use df_ai::text::{
-    TextBackend, TextEvent, TextEventKind, TextObserver, TextOutcome, TextProfile, TextReceipt,
-    TextRequest, TextService, TextUsage, UnavailableReason,
+    TextBackend, TextEvent, TextEventKind, TextObserver, TextOutcome, TextProfile, TextPurpose,
+    TextReceipt, TextRequest, TextService, TextUsage, UnavailableReason,
 };
 use df_ai::text_attempts::{
     AttemptOwner, AttemptScope, Basis, DurableTextService, OperationKey, TextAuthority,
@@ -162,32 +162,53 @@ impl Drop for InFlight<'_> {
 /// Minimum estimated supplier cost in micro-dollars reserved before sending a text request.
 const MIN_TEXT_RESERVATION_SUPPLIER_MICRO_USD: u64 = 100;
 /// Conservative minimum expected output tokens used for pre-call pool reservation.
-const MIN_TEXT_RESERVATION_OUTPUT_TOKENS: u64 = 256;
+const MIN_TEXT_RESERVATION_OUTPUT_TOKENS: u64 = 1_024;
+/// Higher output/reasoning token reservation floor for long-form prose generation purposes.
+const LONG_FORM_RESERVATION_OUTPUT_TOKENS: u64 = 2_048;
+/// Conservative input token estimate per attached vision image.
+const ESTIMATED_TOKENS_PER_IMAGE: u64 = 1_500;
 
 /// Estimates a conservative minimum supplier cost in micro-dollars for `request` before calling
-/// the model, based on its profile model, instruction length, and serialized facts length.
-fn estimate_text_supplier_micro_usd(request: &TextRequest) -> u64 {
+/// the model, accounting for instructions, serialized facts and output schema, attached images,
+/// and realistic output/reasoning token headroom.
+pub(crate) fn estimate_text_supplier_micro_usd(request: &TextRequest) -> u64 {
     let profile = request.profile.as_str();
     let model = profile
         .rsplit_once(':')
         .map_or(profile, |(_, suffix)| suffix);
+    let image_label_bytes: usize = request.images.iter().map(|img| img.label.len()).sum();
     let input_bytes = request
         .instructions
         .len()
-        .saturating_add(request.facts.to_string().len());
-    let est_input_tokens = u64::try_from(input_bytes.div_ceil(4)).unwrap_or(u64::MAX);
-    text_supplier_micro_usd(
-        model,
-        est_input_tokens,
-        0,
-        MIN_TEXT_RESERVATION_OUTPUT_TOKENS,
-    )
-    .max(MIN_TEXT_RESERVATION_SUPPLIER_MICRO_USD)
+        .saturating_add(request.facts.to_string().len())
+        .saturating_add(request.output_schema.to_string().len())
+        .saturating_add(image_label_bytes);
+    let text_tokens = u64::try_from(input_bytes.div_ceil(4)).unwrap_or(u64::MAX);
+    let image_tokens = u64::try_from(request.images.len())
+        .unwrap_or(u64::MAX)
+        .saturating_mul(ESTIMATED_TOKENS_PER_IMAGE);
+    let est_input_tokens = text_tokens.saturating_add(image_tokens);
+    let est_output_tokens = match request.purpose {
+        TextPurpose::Storyteller | TextPurpose::SupportDraft => LONG_FORM_RESERVATION_OUTPUT_TOKENS,
+        _ => MIN_TEXT_RESERVATION_OUTPUT_TOKENS,
+    };
+    text_supplier_micro_usd(model, est_input_tokens, 0, est_output_tokens)
+        .max(MIN_TEXT_RESERVATION_SUPPLIER_MICRO_USD)
+}
+
+fn text_usage_charge(profile: &str, usage: &TextUsage) -> (String, String, u64) {
+    let (provider, model) = profile.split_once(':').unwrap_or((profile, profile));
+    let input_tokens = usage.input_tokens.unwrap_or(usage.total_tokens);
+    let cached_tokens = usage.cached_input_tokens.unwrap_or(0);
+    let output_tokens = usage.output_tokens.unwrap_or(0);
+    let supplier_micro_usd =
+        text_supplier_micro_usd(model, input_tokens, cached_tokens, output_tokens);
+    (provider.to_owned(), model.to_owned(), supplier_micro_usd)
 }
 
 impl TextBackend for HostTextBackend {
     async fn complete(&self, request: &TextRequest) -> TextReceipt {
-        let _reservation = if let Some(spend) = &self.spend {
+        let reservation = if let Some(spend) = &self.spend {
             let estimated = estimate_text_supplier_micro_usd(request);
             match spend.reserve_pool(estimated) {
                 Ok(reservation) => Some(reservation),
@@ -205,14 +226,33 @@ impl TextBackend for HostTextBackend {
             None
         };
         let _counted = InFlight::enter(&self.in_flight);
-        match &self.adapter {
+        let receipt = match &self.adapter {
             TextAdapter::Responses(backend) => backend.complete(request).await,
             TextAdapter::Codex(backend) => backend.complete(request).await,
             #[cfg(feature = "dev-surfaces")]
             TextAdapter::Fixture(backend) => backend.complete(request).await,
             #[cfg(test)]
             TextAdapter::Scripted(backend) => backend.complete(request).await,
+        };
+        if let Some(reservation) = reservation
+            && matches!(
+                receipt.outcome,
+                TextOutcome::Answered(_) | TextOutcome::Invalid
+            )
+            && let Some(usage) = &receipt.usage
+        {
+            let (provider, model, supplier_micro_usd) =
+                text_usage_charge(request.profile.as_str(), usage);
+            let (entry, balance) = reservation.commit(SpendCharge {
+                kind: ModelKind::Text,
+                provider,
+                model,
+                supplier_micro_usd,
+                seat: None,
+            });
+            (self.record)(format_spend_audit_line(&entry, balance));
         }
+        receipt
     }
 }
 
@@ -420,11 +460,11 @@ impl TextAuthority for ProcessAuthority {
     }
 }
 
-/// Turns each text event into one audit line and bills completed model calls through the
-/// session spend ledger.
+/// Turns each text event into one audit line and emits fallback spend telemetry when no
+/// session spend ledger is attached to the backend.
 pub struct LineObserver {
     record: Arc<dyn Fn(String) + Send + Sync>,
-    spend: Option<Arc<SessionSpendLedger>>,
+    billed_in_backend: bool,
 }
 
 /// A token count as a line writes it: the number, or `-` when the supplier did not report it.
@@ -463,28 +503,13 @@ pub(crate) fn event_line(event: &TextEvent) -> String {
 impl TextObserver for LineObserver {
     fn observe(&self, event: &TextEvent) {
         (self.record)(event_line(event));
-        if matches!(event.kind, TextEventKind::Answered | TextEventKind::Invalid)
+        if !self.billed_in_backend
+            && matches!(event.kind, TextEventKind::Answered | TextEventKind::Invalid)
             && let Some(usage) = &event.usage
         {
-            let profile = event.profile.as_str();
-            let (provider, model) = profile.split_once(':').unwrap_or((profile, profile));
-            let input_tokens = usage.input_tokens.unwrap_or(usage.total_tokens);
-            let cached_tokens = usage.cached_input_tokens.unwrap_or(0);
-            let output_tokens = usage.output_tokens.unwrap_or(0);
-            let supplier_micro_usd =
-                text_supplier_micro_usd(model, input_tokens, cached_tokens, output_tokens);
-            if let Some(spend) = &self.spend {
-                let (entry, balance) = spend.record_call(SpendCharge {
-                    kind: ModelKind::Text,
-                    provider: provider.to_owned(),
-                    model: model.to_owned(),
-                    supplier_micro_usd,
-                    seat: None,
-                });
-                (self.record)(format_spend_audit_line(&entry, balance));
-            } else if let Ok(billed) =
-                apply_profit_margin(supplier_micro_usd, DEFAULT_PROFIT_MARGIN_BPS)
-            {
+            let (provider, model, supplier_micro_usd) =
+                text_usage_charge(event.profile.as_str(), usage);
+            if let Ok(billed) = apply_profit_margin(supplier_micro_usd, DEFAULT_PROFIT_MARGIN_BPS) {
                 (self.record)(format!(
                     "SPEND kind=text provider={provider} model={model} supplier_micro_usd={} \
                      margin_bps={} margin_micro_usd={} billed_micro_usd={}",
@@ -550,7 +575,7 @@ impl RouteParts {
         let service = DurableTextService::new(
             TextService::new(backend).with_observer(LineObserver {
                 record: Arc::clone(&self.record),
-                spend: self.spend.clone(),
+                billed_in_backend: self.spend.is_some(),
             }),
             Arc::clone(&self.store),
             Arc::clone(&self.authority),

@@ -1,5 +1,5 @@
 # BuildKit builds this release for linux/amd64 in demo-release.yml.
-FROM rust:1.98.1-bookworm AS build
+FROM rust:1.98.1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e AS build
 
 WORKDIR /src
 # The repository .cargo/config.toml points target-dir at artifacts/; release paths below expect /src/target.
@@ -57,7 +57,7 @@ FROM scratch AS web-export
 COPY --from=build /opt/dungeonflux/site /site
 COPY --from=build /opt/dungeonflux/app /app
 
-FROM debian:bookworm-slim AS runtime
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
 ENV MALLOC_ARENA_MAX=2 \
     DF_GAMEPLAY_LISTEN=0.0.0.0:63309 \
     DF_GAMEPLAY_PUBLIC_URL=https://dungeonfluxdnd.com \

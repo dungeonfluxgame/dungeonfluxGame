@@ -19,6 +19,14 @@ pub const MCP_PATH: &str = "/mcp";
 
 /// Maximum structured log entries retained in [`LogSink`]'s ring buffer.
 pub const MAX_LOG_ENTRIES: usize = 500;
+/// Maximum number of custom (non-built-in) toggles allowed in [`ToggleRegistry`].
+pub const MAX_CUSTOM_TOGGLES: usize = 128;
+/// Maximum byte length of a toggle key.
+pub const MAX_TOGGLE_KEY_LEN: usize = 64;
+/// Maximum byte length of a toggle category.
+pub const MAX_TOGGLE_CATEGORY_LEN: usize = 64;
+/// Maximum byte length of a toggle description.
+pub const MAX_TOGGLE_DESCRIPTION_LEN: usize = 256;
 
 /// Default number of log entries returned by `logs_query` when `limit` is omitted.
 const DEFAULT_LOGS_LIMIT: usize = 100;
@@ -186,15 +194,19 @@ fn format_audit_line(entry: &BattleLogEntry) -> String {
     let _ = write!(
         line,
         "BATTLE subsystem={} level={} event={} seq={}",
-        entry.subsystem, entry.level, entry.event, entry.seq
+        crate::routes::sanitize_log_token(&entry.subsystem),
+        crate::routes::sanitize_log_token(&entry.level),
+        crate::routes::sanitize_log_token(&entry.event),
+        entry.seq
     );
     for (key, value) in &entry.fields {
+        let safe_key = crate::routes::sanitize_log_token(key);
         match value {
             Value::String(text) => {
-                let _ = write!(line, " {key}={text:?}");
+                let _ = write!(line, " {safe_key}={text:?}");
             }
             other => {
-                let _ = write!(line, " {key}={other}");
+                let _ = write!(line, " {safe_key}={other}");
             }
         }
     }
@@ -218,6 +230,9 @@ pub struct ToggleEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToggleError {
     InvalidKey,
+    TooLong { field: &'static str, max: usize },
+    InvalidField(&'static str),
+    LimitReached(usize),
     AlreadyExists(String),
     NotFound(String),
 }
@@ -225,7 +240,21 @@ pub enum ToggleError {
 impl std::fmt::Display for ToggleError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::InvalidKey => formatter.write_str("toggle key must be non-empty"),
+            Self::InvalidKey => {
+                formatter.write_str("toggle key must be non-empty without whitespace")
+            }
+            Self::TooLong { field, max } => {
+                write!(formatter, "toggle {field} exceeds maximum length of {max}")
+            }
+            Self::InvalidField(field) => {
+                write!(
+                    formatter,
+                    "toggle {field} contains invalid control characters"
+                )
+            }
+            Self::LimitReached(max) => {
+                write!(formatter, "custom toggle limit reached ({max})")
+            }
             Self::AlreadyExists(key) => write!(formatter, "toggle '{key}' already exists"),
             Self::NotFound(key) => write!(formatter, "toggle '{key}' not found"),
         }
@@ -334,7 +363,7 @@ impl ToggleRegistry {
         guard.get(key).is_some_and(|entry| entry.enabled)
     }
 
-    /// Creates a new custom toggle; rejects empty or duplicate keys.
+    /// Creates a new custom toggle; rejects empty, duplicate, oversized, or excessive keys.
     pub fn create(
         &self,
         key: String,
@@ -343,8 +372,33 @@ impl ToggleRegistry {
         description: String,
     ) -> Result<ToggleEntry, ToggleError> {
         let key = key.trim().to_owned();
-        if key.is_empty() {
+        if key.is_empty() || key.chars().any(|ch| ch.is_control() || ch.is_whitespace()) {
             return Err(ToggleError::InvalidKey);
+        }
+        if key.len() > MAX_TOGGLE_KEY_LEN {
+            return Err(ToggleError::TooLong {
+                field: "key",
+                max: MAX_TOGGLE_KEY_LEN,
+            });
+        }
+        let category_trimmed = category.trim();
+        if category_trimmed.len() > MAX_TOGGLE_CATEGORY_LEN {
+            return Err(ToggleError::TooLong {
+                field: "category",
+                max: MAX_TOGGLE_CATEGORY_LEN,
+            });
+        }
+        if category_trimmed.chars().any(char::is_control) {
+            return Err(ToggleError::InvalidField("category"));
+        }
+        if description.len() > MAX_TOGGLE_DESCRIPTION_LEN {
+            return Err(ToggleError::TooLong {
+                field: "description",
+                max: MAX_TOGGLE_DESCRIPTION_LEN,
+            });
+        }
+        if description.chars().any(char::is_control) {
+            return Err(ToggleError::InvalidField("description"));
         }
         let mut guard = self
             .toggles
@@ -353,13 +407,17 @@ impl ToggleRegistry {
         if guard.contains_key(&key) {
             return Err(ToggleError::AlreadyExists(key));
         }
+        let custom_count = guard.values().filter(|entry| !entry.built_in).count();
+        if custom_count >= MAX_CUSTOM_TOGGLES {
+            return Err(ToggleError::LimitReached(MAX_CUSTOM_TOGGLES));
+        }
         let entry = ToggleEntry {
             key: key.clone(),
             enabled,
-            category: if category.trim().is_empty() {
+            category: if category_trimmed.is_empty() {
                 "custom".to_owned()
             } else {
-                category
+                category_trimmed.to_owned()
             },
             description,
             built_in: false,
@@ -377,6 +435,29 @@ impl ToggleRegistry {
         description: Option<String>,
         category: Option<String>,
     ) -> Result<(ToggleEntry, bool), ToggleError> {
+        if let Some(ref desc) = description {
+            if desc.len() > MAX_TOGGLE_DESCRIPTION_LEN {
+                return Err(ToggleError::TooLong {
+                    field: "description",
+                    max: MAX_TOGGLE_DESCRIPTION_LEN,
+                });
+            }
+            if desc.chars().any(char::is_control) {
+                return Err(ToggleError::InvalidField("description"));
+            }
+        }
+        if let Some(ref cat) = category {
+            let trimmed = cat.trim();
+            if trimmed.len() > MAX_TOGGLE_CATEGORY_LEN {
+                return Err(ToggleError::TooLong {
+                    field: "category",
+                    max: MAX_TOGGLE_CATEGORY_LEN,
+                });
+            }
+            if trimmed.chars().any(char::is_control) {
+                return Err(ToggleError::InvalidField("category"));
+            }
+        }
         let mut guard = self
             .toggles
             .write()
@@ -394,7 +475,7 @@ impl ToggleRegistry {
         if let Some(category) = category
             && !category.trim().is_empty()
         {
-            entry.category = category;
+            entry.category = category.trim().to_owned();
         }
         Ok((entry.clone(), previous))
     }

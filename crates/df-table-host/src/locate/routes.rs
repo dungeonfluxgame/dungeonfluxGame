@@ -207,10 +207,13 @@ async fn scan(
         operation: None,
     };
     let (directory, stored_in) = (media(app), layouts(app));
-    let scanned =
-        run_scan_task(async move { scan_stages(&directory, &stored_in, &request, supplier).await })
-            .await
-            .map_err(|failed| failure.record(app, failed))?;
+    let spend = Some(Arc::clone(app.spend()));
+    let log = Some(Arc::clone(app.log()));
+    let scanned = run_scan_task(async move {
+        scan_stages(&directory, &stored_in, &request, supplier, spend, log).await
+    })
+    .await
+    .map_err(|failed| failure.record(app, failed))?;
     app.record_line(stored_line(&picture, &scanned));
     Ok(LocatedLayout {
         layout_file: layout_file_name(&picture),
@@ -409,8 +412,10 @@ pub(super) async fn find_answer(app: &AppState, bytes: &[u8], supplier: ScanSupp
             operation: None,
         };
         let directory = media(app);
+        let spend = Some(Arc::clone(app.spend()));
+        let log = Some(Arc::clone(app.log()));
         let found = run_scan_task(async move {
-            find_regions(&directory, &request, supplier)
+            find_regions(&directory, &request, supplier, spend, log)
                 .await
                 .map_err(LocateStageError::at(LocateStage::Scan))
         })

@@ -76,6 +76,9 @@ fn every_error() -> Vec<LocateError> {
             detail: None,
         },
         LocateError::InvalidOperationKey,
+        LocateError::InsufficientPool {
+            detail: "insufficient session pool balance".to_owned(),
+        },
         LocateError::Stopped,
     ]
 }

@@ -47,7 +47,6 @@ pub(super) trait CheckoutProcessor: Send + Sync {
         amount_cents: u32,
         request: OperationId,
         limit: &'a CreationLimit,
-        current_balance_micro_usd: u64,
     ) -> Boxed<'a, PortResult<CheckoutCreated>>;
 
     /// Retries payments the processor approved but the receipt never settled, up to `batch`;
@@ -307,53 +306,75 @@ pub(super) async fn require_approved_prices(
     Ok(())
 }
 
-/// Enforces the closed-loop per-account balance cap (`$500.00` pilot cap, strictly below the
-/// `$2,000.00` FinCEN ceiling) inside the per-account receipt transaction, after [`lookup`] has
-/// serialized concurrent checkout attempts for `account`.
-pub(super) async fn require_within_balance_cap(
-    transaction: &tokio_postgres::Transaction<'_>,
+/// Authoritative `(current_liability_micro_usd, open_checkouts_micro_usd)` for `account`, read in
+/// one SQL statement (one consistent MVCC snapshot) across all lot-scoped credit liability buckets
+/// (`2110`, `2120`, `2130`, `2140`, `2150`, `2160`, `2210`, `2220`, `2230`, `2500`) and all
+/// still-capturable (`replayable`) receipts across every known processor (including
+/// cancelled-but-unclosed PayPal orders that PayPal can still capture).
+pub(super) async fn account_exposure_micro_usd(
+    client: &impl tokio_postgres::GenericClient,
     account: AccountId,
-    current_balance_micro_usd: u64,
-    amount_cents: u32,
-) -> Result<(), Error> {
-    const _: () = assert!(
-        df_commerce::margin::DEFAULT_PILOT_BALANCE_CAP_MICRO_USD
-            <= df_commerce::margin::FINCEN_CLOSED_LOOP_MAX_MICRO_USD
-    );
-    let addition_micro_usd = u64::from(amount_cents)
-        .checked_mul(df_commerce::margin::MICRO_USD_PER_CENT)
-        .ok_or(Error::BalanceCapExceeded)?;
+) -> Result<(u64, u64), Error> {
     let union_sql = Processor::KNOWN
         .iter()
         .map(|processor| {
             format!(
                 "SELECT amount_cents::bigint AS amount_cents FROM hosted.{} \
-                 WHERE account_id = $1 AND status = 'pending'",
+                 WHERE account_id = $1 AND replayable",
                 processor.table
             )
         })
         .collect::<Vec<_>>()
         .join(" UNION ALL ");
-    let query = format!("SELECT coalesce(sum(amount_cents), 0)::bigint FROM ({union_sql}) p");
-    let row = transaction
+    let query = format!(
+        "SELECT ({}) AS current_micro_usd, \
+         (SELECT coalesce(sum(amount_cents), 0)::bigint FROM ({union_sql}) p) AS pending_cents",
+        df_finance::service::PAYER_TOTAL_LIABILITY_SQL
+    );
+    let row = client
         .query_one(&query, &[&&account.as_bytes()[..]])
         .await
         .map_err(Error::Database)?;
-    let pending_cents: i64 = row.try_get(0).map_err(Error::Database)?;
-    let pending_micro_usd = u64::try_from(pending_cents)
-        .unwrap_or(0)
-        .saturating_mul(df_commerce::margin::MICRO_USD_PER_CENT);
+    let current_raw: i64 = row.try_get(0).map_err(Error::Database)?;
+    let pending_cents_raw: i64 = row.try_get(1).map_err(Error::Database)?;
+    let current_micro_usd = u64::try_from(current_raw).map_err(|_| Error::BalanceCapExceeded)?;
+    let pending_cents = u64::try_from(pending_cents_raw).map_err(|_| Error::BalanceCapExceeded)?;
+    let pending_micro_usd = pending_cents
+        .checked_mul(df_commerce::margin::MICRO_USD_PER_CENT)
+        .ok_or(Error::BalanceCapExceeded)?;
+    Ok((current_micro_usd, pending_micro_usd))
+}
+
+/// Enforces the closed-loop per-account balance cap (`$500.00` pilot cap, strictly below the
+/// `$2,000.00` FinCEN ceiling) inside the per-account receipt transaction, after [`lookup`] has
+/// serialized concurrent checkout attempts for `account`.
+///
+/// Queries the authoritative credit liability balance and all unclosed (`replayable`) receipts
+/// inside this same transaction in a single MVCC snapshot, eliminating pre-lock TOCTOU races.
+pub(super) async fn require_within_balance_cap(
+    transaction: &tokio_postgres::Transaction<'_>,
+    account: AccountId,
+    amount_cents: u32,
+) -> Result<(), Error> {
+    let cap_micro_usd = df_commerce::margin::clamped_balance_cap_micro_usd(
+        df_commerce::margin::DEFAULT_PILOT_BALANCE_CAP_MICRO_USD,
+    );
+    let addition_micro_usd = u64::from(amount_cents)
+        .checked_mul(df_commerce::margin::MICRO_USD_PER_CENT)
+        .ok_or(Error::BalanceCapExceeded)?;
+    let (current_balance_micro_usd, pending_micro_usd) =
+        account_exposure_micro_usd(transaction, account).await?;
     let projected = current_balance_micro_usd
-        .saturating_add(pending_micro_usd)
-        .saturating_add(addition_micro_usd);
-    if projected > df_commerce::margin::DEFAULT_PILOT_BALANCE_CAP_MICRO_USD {
+        .checked_add(pending_micro_usd)
+        .and_then(|total| total.checked_add(addition_micro_usd))
+        .ok_or(Error::BalanceCapExceeded)?;
+    if projected > cap_micro_usd {
         df_observe::record_audit_line(
             "hosted.checkout_balance_cap_exceeded",
             format!(
                 "SPEND checkout_balance_cap_exceeded current_micro_usd={current_balance_micro_usd} \
                  pending_micro_usd={pending_micro_usd} addition_micro_usd={addition_micro_usd} \
-                 cap_micro_usd={}",
-                df_commerce::margin::DEFAULT_PILOT_BALANCE_CAP_MICRO_USD,
+                 cap_micro_usd={cap_micro_usd}",
             ),
         );
         return Err(Error::BalanceCapExceeded);

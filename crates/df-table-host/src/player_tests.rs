@@ -346,3 +346,116 @@ async fn a_phone_is_sent_the_frame_as_a_phone_draws_it_and_the_shared_screen_all
     assert_eq!(phone.asset_revision, shared.asset_revision);
     server.abort();
 }
+
+#[tokio::test]
+async fn player_listener_display_frame_requires_display_token_or_host_seat_and_strips_player_lobby()
+{
+    let running = start(&STARTER_FILES).await;
+    let (port, server) = serve_players(Arc::clone(&running.state)).await;
+    let host = lan_host(port);
+
+    // Unauthenticated GET /tv/frame on the player listener must fail closed with 403.
+    let unauth = raw_exchange(
+        port,
+        &get_request(df_playground::path::DISPLAY_FRAME, &host),
+    )
+    .await;
+    assert_eq!(status(&unauth), "403", "{unauth}");
+
+    // Wrong display token header is also refused with 403.
+    let wrong_req = format!(
+        "GET {} HTTP/1.1\r\nHost: {host}\r\n{}: wrong-token\r\nConnection: close\r\n\r\n",
+        df_playground::path::DISPLAY_FRAME,
+        crate::state::DISPLAY_TOKEN_HEADER
+    );
+    let wrong = raw_exchange(port, &wrong_req).await;
+    assert_eq!(status(&wrong), "403", "{wrong}");
+
+    // Valid X-DungeonFlux-Display-Token header succeeds.
+    let token = running.state.display_token().to_owned();
+    let header_req = format!(
+        "GET {} HTTP/1.1\r\nHost: {host}\r\n{}: {token}\r\nConnection: close\r\n\r\n",
+        df_playground::path::DISPLAY_FRAME,
+        crate::state::DISPLAY_TOKEN_HEADER
+    );
+    let ok_header = raw_exchange(port, &header_req).await;
+    assert_eq!(status(&ok_header), "200", "{ok_header}");
+
+    // Valid df_display_token cookie also succeeds.
+    let cookie_req = format!(
+        "GET {} HTTP/1.1\r\nHost: {host}\r\nCookie: {}={token}\r\nConnection: close\r\n\r\n",
+        df_playground::path::DISPLAY_FRAME,
+        crate::state::DISPLAY_TOKEN_COOKIE
+    );
+    let ok_cookie = raw_exchange(port, &cookie_req).await;
+    assert_eq!(status(&ok_cookie), "200", "{ok_cookie}");
+
+    // Host seat key succeeds while a non-host seat key is refused with 403.
+    let host_key = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+    let guest_key = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+    {
+        let mut open = running.state.seats().open().await.unwrap();
+        open.books().seat(
+            &crate::seat::key::KeyHash::of(host_key),
+            1,
+            crate::seat::book::Holder::Guest,
+            "Host",
+            1,
+        );
+        open.books().seat(
+            &crate::seat::key::KeyHash::of(guest_key),
+            2,
+            crate::seat::book::Holder::Guest,
+            "Guest",
+            2,
+        );
+        open.save(crate::seat::book::Book::Seats).await.unwrap();
+    }
+    let _ = running.state.seats().take_host(1);
+
+    let guest_req = format!(
+        "GET {} HTTP/1.1\r\nHost: {host}\r\n{}: {guest_key}\r\nConnection: close\r\n\r\n",
+        df_playground::path::DISPLAY_FRAME,
+        crate::state::SEAT_KEY_ALT_HEADER
+    );
+    assert_eq!(status(&raw_exchange(port, &guest_req).await), "403");
+
+    let host_req = format!(
+        "GET {} HTTP/1.1\r\nHost: {host}\r\n{}: {host_key}\r\nConnection: close\r\n\r\n",
+        df_playground::path::DISPLAY_FRAME,
+        crate::state::SEAT_KEY_ALT_HEADER
+    );
+    assert_eq!(status(&raw_exchange(port, &host_req).await), "200");
+
+    // Loopback developer listener still serves /tv/frame for local operator/dev TV.
+    let dev_tv = raw_exchange(
+        running.port,
+        &get_request(df_playground::path::DISPLAY_FRAME, "127.0.0.1"),
+    )
+    .await;
+    assert_eq!(status(&dev_tv), "200", "{dev_tv}");
+
+    // Player frame never leaks lobby join code / link even when lobby is open.
+    let phone_frame = raw_exchange(port, &get_request("/playground/frame", &host)).await;
+    assert_eq!(status(&phone_frame), "200");
+    assert!(
+        !phone_frame.contains(&running.state.seats().room_code()),
+        "player frame must not leak room code: {phone_frame}"
+    );
+    server.abort();
+}
+
+#[test]
+fn gameplay_csp_forbids_unsafe_inline_in_script_src() {
+    let script_directive = player::GAMEPLAY_CSP
+        .split(';')
+        .map(str::trim)
+        .find(|directive| directive.starts_with("script-src "))
+        .expect("GAMEPLAY_CSP must declare script-src");
+    assert!(
+        !script_directive.contains("'unsafe-inline'"),
+        "script-src must not allow 'unsafe-inline': {script_directive}"
+    );
+    assert!(script_directive.contains("'self'"));
+    assert!(script_directive.contains("'wasm-unsafe-eval'"));
+}

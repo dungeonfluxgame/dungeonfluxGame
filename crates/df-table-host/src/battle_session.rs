@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::task::AbortHandle;
+use zeroize::Zeroizing;
 
 use df_playground::overlay::ActiveBattle;
 use df_playground::scene::SceneChange;
@@ -28,6 +29,13 @@ use crate::state::AppState;
 
 /// Default base URL for the local `df-battle` server when `DF_BATTLE_URL` is unset.
 pub const DEFAULT_BATTLE_URL: &str = "http://127.0.0.1:7892";
+/// Shared HMAC secret env var used to sign per-seat battle grants between `df-table-host` and
+/// `df-battle-host` (64-char hex of 32 CSPRNG bytes if unset).
+pub const BATTLE_SEAT_SECRET_ENV: &str = "DF_BATTLE_SEAT_SECRET";
+/// Header carrying a server-minted HMAC-SHA256 battle seat grant to upstream `df-battle-host`.
+pub const BATTLE_SEAT_GRANT_HEADER: &str = "x-dungeonflux-battle-seat-grant";
+const BATTLE_SEAT_GRANT_TAG: &str = "DFBATTLEG1";
+const MIN_BATTLE_SEAT_SECRET_LEN: usize = 16;
 /// Route to launch a 3D tactical battle from the tabletop.
 pub const BATTLE_LAUNCH_PATH: &str = "/dev/battle/launch";
 /// Route to inspect the active or most recently completed battle.
@@ -128,9 +136,84 @@ struct Inner {
 }
 
 /// Shared battle-bridge state owned by [`AppState`]. Aborts any running watcher on drop.
-#[derive(Default)]
 pub struct BattleSession {
     inner: Mutex<Inner>,
+    seat_secret: Zeroizing<String>,
+}
+
+impl Default for BattleSession {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn resolve_battle_seat_secret() -> Zeroizing<String> {
+    if let Some(configured) = crate::environment::text(BATTLE_SEAT_SECRET_ENV)
+        && configured.len() >= MIN_BATTLE_SEAT_SECRET_LEN
+    {
+        return Zeroizing::new(configured);
+    }
+    let generated = df_campaign::secrets::random_bytes::<32>()
+        .map(|bytes| df_campaign::secrets::hex(&bytes))
+        .unwrap_or_default();
+    Zeroizing::new(generated)
+}
+
+fn is_valid_battle_hero(hero: &str) -> bool {
+    !hero.is_empty()
+        && !hero
+            .chars()
+            .any(|ch| ch == '.' || ch == '\0' || ch.is_whitespace() || ch.is_control())
+}
+
+/// Mints a signed battle seat grant token (`v1.<seat>.<hero>.<exp_ms>.<hex_hmac_sha256>`) using
+/// HMAC-SHA256 over `DFBATTLEG1\0{seat}\0{hero}\0{exp_ms}` keyed with `secret.trim().as_bytes()`.
+pub fn mint_battle_seat_grant(secret: &str, seat: u64, hero: &str, exp_ms: u64) -> Option<String> {
+    let key = secret.trim();
+    if key.len() < MIN_BATTLE_SEAT_SECRET_LEN || seat == 0 || !is_valid_battle_hero(hero) {
+        return None;
+    }
+    let payload = format!("{seat}\0{hero}\0{exp_ms}");
+    let mac = df_campaign::secrets::keyed_digest(
+        key.as_bytes(),
+        BATTLE_SEAT_GRANT_TAG,
+        payload.as_bytes(),
+    );
+    let sig_hex = df_campaign::secrets::hex(&mac);
+    Some(format!("v1.{seat}.{hero}.{exp_ms}.{sig_hex}"))
+}
+
+/// Verifies a battle seat grant token against `secret` and `now_ms`.
+pub fn verify_battle_seat_grant(secret: &str, token: &str, now_ms: u64) -> Option<(u64, String)> {
+    let key = secret.trim();
+    if key.len() < MIN_BATTLE_SEAT_SECRET_LEN {
+        return None;
+    }
+    let mut parts = token.trim().split('.');
+    let version = parts.next()?;
+    let seat_str = parts.next()?;
+    let hero = parts.next()?;
+    let exp_str = parts.next()?;
+    let sig_hex = parts.next()?;
+    if parts.next().is_some() || version != "v1" || !is_valid_battle_hero(hero) {
+        return None;
+    }
+    let seat = seat_str.parse::<u64>().ok().filter(|&s| s > 0)?;
+    let exp_ms = exp_str.parse::<u64>().ok()?;
+    let payload = format!("{seat}\0{hero}\0{exp_ms}");
+    let expected = df_campaign::secrets::keyed_digest(
+        key.as_bytes(),
+        BATTLE_SEAT_GRANT_TAG,
+        payload.as_bytes(),
+    );
+    let expected_hex = df_campaign::secrets::hex(&expected);
+    if !crate::state::constant_time_eq(expected_hex.as_bytes(), sig_hex.as_bytes()) {
+        return None;
+    }
+    if exp_ms < now_ms {
+        return None;
+    }
+    Some((seat, hero.to_owned()))
 }
 
 impl Drop for BattleSession {
@@ -144,6 +227,25 @@ impl Drop for BattleSession {
 }
 
 impl BattleSession {
+    /// Creates a new battle session with its HMAC seat-grant secret from `DF_BATTLE_SEAT_SECRET`
+    /// (when `>= 16` chars) or 32 fresh CSPRNG bytes hex-encoded.
+    pub fn new() -> Self {
+        Self {
+            inner: Mutex::new(Inner::default()),
+            seat_secret: resolve_battle_seat_secret(),
+        }
+    }
+
+    /// Returns the active HMAC seat-grant secret shared with `df-battle-host`.
+    pub fn seat_secret(&self) -> &str {
+        self.seat_secret.as_str()
+    }
+
+    /// Mints a signed `x-dungeonflux-battle-seat-grant` token valid for `ttl_ms` milliseconds.
+    pub fn mint_seat_grant(&self, seat: u64, hero: &str, ttl_ms: u64) -> Option<String> {
+        let exp_ms = now_epoch_ms().saturating_add(ttl_ms);
+        mint_battle_seat_grant(self.seat_secret.as_str(), seat, hero, exp_ms)
+    }
     /// Returns the active battle tailored for `seat` (with its assigned hero `actor_id`), if any.
     pub fn battle_for_seat(&self, seat: u64) -> Option<ActiveBattle> {
         let guard = self.inner.lock().ok()?;
@@ -941,5 +1043,40 @@ mod tests {
             parse_http_response(chunked).unwrap(),
             (200, "{}".to_owned())
         );
+    }
+
+    #[test]
+    fn battle_seat_grant_mints_and_verifies_hmac_and_rejects_tamper_or_expiry() {
+        let session = BattleSession::new();
+        assert!(
+            session.seat_secret().len() >= MIN_BATTLE_SEAT_SECRET_LEN,
+            "generated or configured secret must be >= 16 bytes"
+        );
+
+        let secret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let token = mint_battle_seat_grant(secret, 2, "hero-brannoch", 50_000).unwrap();
+        assert!(token.starts_with("v1.2.hero-brannoch.50000."));
+
+        // Valid before and at expiration.
+        assert_eq!(
+            verify_battle_seat_grant(secret, &token, 49_999),
+            Some((2, "hero-brannoch".to_owned()))
+        );
+        assert_eq!(
+            verify_battle_seat_grant(secret, &token, 50_000),
+            Some((2, "hero-brannoch".to_owned()))
+        );
+        // Expired after exp_ms.
+        assert_eq!(verify_battle_seat_grant(secret, &token, 50_001), None);
+        // Wrong secret rejected.
+        assert_eq!(
+            verify_battle_seat_grant("ffffffffffffffffffffffffffffffff", &token, 40_000),
+            None
+        );
+        // Tampered hero rejected.
+        let tampered = token.replace("hero-brannoch", "hero-mira");
+        assert_eq!(verify_battle_seat_grant(secret, &tampered, 40_000), None);
+        // Invalid hero with dot rejected at mint.
+        assert_eq!(mint_battle_seat_grant(secret, 1, "bad.hero", 50_000), None);
     }
 }

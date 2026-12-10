@@ -7,6 +7,7 @@
 //! never logs or leaks credentials.
 
 use std::fmt;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -14,8 +15,9 @@ use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 use serde_json::Value;
 
 use crate::native_http::{
-    CODEX_MODE_VARIABLE, DISABLE_OPENAI_API_VARIABLE, MAXIMUM_BODY_BYTES, MAXIMUM_EXCHANGE_TIME,
-    ProviderLimits, hardened_client_builder, is_valid_credential,
+    CODEX_MODE_VARIABLE, DISABLE_OPENAI_API_VARIABLE, MAXIMUM_BODY_BYTES, MAXIMUM_CHUNKS,
+    MAXIMUM_EXCHANGE_TIME, NativeHttpCause, ProviderLimits, hardened_client_builder,
+    is_valid_credential, read_bounded_body,
 };
 
 /// The backend selector key for `DF_IMAGERY_BACKEND=openai`.
@@ -24,6 +26,8 @@ pub const OPENAI_IMAGE_BACKEND: &str = "openai";
 pub const OPENAI_IMAGE_DEFAULT_MODEL: &str = "gpt-image-2.6-flare";
 /// Default OpenAI API base URL (overridable for local fakes or proxies).
 pub const OPENAI_IMAGE_DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
+/// The sole remote host allowed to receive the OpenAI API credential.
+const OPENAI_PRODUCTION_HOST: &str = "api.openai.com";
 /// Multipart boundary prefix (ASCII, safe against random PNG bytes).
 const MULTIPART_BOUNDARY: &str = "----DungeonFluxOpenAiImageBoundary7f3a9c2e";
 
@@ -47,8 +51,8 @@ impl fmt::Debug for OpenAiImageConfig {
 }
 
 impl OpenAiImageConfig {
-    /// Builds and validates a configuration. `base_url` must be `https://...` or loopback
-    /// `http://`.
+    /// Builds and validates a configuration. `base_url` must be `https://api.openai.com/...`
+    /// (default port 443) or a loopback URL for local tests, with no userinfo, query or fragment.
     pub fn new(
         api_key: impl Into<String>,
         model: impl Into<String>,
@@ -68,17 +72,8 @@ impl OpenAiImageConfig {
                 "OpenAI image model name must not be empty",
             ));
         }
-        let base_url = base_url.into().trim().trim_end_matches('/').to_owned();
-        let allowed_scheme = base_url.starts_with("https://")
-            || base_url.starts_with("http://127.0.0.1:")
-            || base_url.starts_with("http://localhost:")
-            || base_url.starts_with("http://[::1]:");
-        if !allowed_scheme {
-            return Err(OpenAiImageError::new(
-                OpenAiImageCause::InvalidConfig,
-                "OpenAI image base URL must use https:// (or loopback http:// for local tests)",
-            ));
-        }
+        let raw_base_url = base_url.into();
+        let base_url = validate_base_url(&raw_base_url)?;
         Ok(Self {
             api_key,
             model,
@@ -177,6 +172,7 @@ impl std::error::Error for OpenAiImageError {}
 pub struct OpenAiImageClient {
     config: OpenAiImageConfig,
     client: Result<reqwest::Client, String>,
+    max_response_bytes: usize,
 }
 
 impl OpenAiImageClient {
@@ -191,7 +187,17 @@ impl OpenAiImageClient {
         let client = hardened_client_builder(&limits, https_only)
             .build()
             .map_err(|error| error.to_string());
-        Self { config, client }
+        Self {
+            config,
+            client,
+            max_response_bytes: MAXIMUM_BODY_BYTES,
+        }
+    }
+
+    #[cfg(test)]
+    fn with_max_response_bytes(mut self, max_response_bytes: usize) -> Self {
+        self.max_response_bytes = max_response_bytes;
+        self
     }
 
     pub fn config(&self) -> &OpenAiImageConfig {
@@ -274,7 +280,7 @@ impl OpenAiImageClient {
                 OpenAiImageError::new(OpenAiImageCause::InvalidRequest, "invalid content type")
             })?,
         );
-        let response = client
+        let mut response = client
             .post(&url)
             .timeout(deadline)
             .headers(headers)
@@ -292,16 +298,7 @@ impl OpenAiImageClient {
                 }
             })?;
         let status = response.status();
-        let bytes = response.bytes().await.map_err(|error| {
-            if error.is_timeout() {
-                OpenAiImageError::new(OpenAiImageCause::Timeout, "reading response timed out")
-            } else {
-                OpenAiImageError::new(
-                    OpenAiImageCause::Transport,
-                    format!("reading OpenAI response failed: {error}"),
-                )
-            }
-        })?;
+        let bytes = read_bounded_response(&mut response, self.max_response_bytes).await?;
         if !status.is_success() {
             let message = extract_api_error(&bytes).unwrap_or_else(|| status.to_string());
             return Err(OpenAiImageError::new(
@@ -313,27 +310,148 @@ impl OpenAiImageClient {
     }
 }
 
+async fn read_bounded_response(
+    response: &mut reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, OpenAiImageError> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > max_bytes as u64)
+    {
+        return Err(OpenAiImageError::new(
+            OpenAiImageCause::Malformed,
+            format!("OpenAI image response exceeded maximum size ({max_bytes} bytes)"),
+        ));
+    }
+    read_bounded_body(response, max_bytes, MAXIMUM_CHUNKS)
+        .await
+        .map_err(|cause| match cause {
+            NativeHttpCause::Deadline => {
+                OpenAiImageError::new(OpenAiImageCause::Timeout, "reading response timed out")
+            }
+            NativeHttpCause::ResponseTooLarge | NativeHttpCause::TooManyChunks => {
+                OpenAiImageError::new(
+                    OpenAiImageCause::Malformed,
+                    format!("OpenAI image response exceeded maximum size ({max_bytes} bytes)"),
+                )
+            }
+            other => OpenAiImageError::new(
+                OpenAiImageCause::Transport,
+                format!("reading OpenAI response failed: {other}"),
+            ),
+        })
+}
+
+fn has_raw_userinfo(raw_url: &str) -> bool {
+    let Some((_, rest)) = raw_url.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    authority.contains('@')
+}
+
+fn validate_base_url(raw_base_url: &str) -> Result<String, OpenAiImageError> {
+    let trimmed = raw_base_url.trim().trim_end_matches('/');
+    if trimmed.is_empty() || has_raw_userinfo(trimmed) {
+        return Err(OpenAiImageError::new(
+            OpenAiImageCause::InvalidConfig,
+            "OpenAI image base URL is invalid or contains userinfo",
+        ));
+    }
+    let parsed = reqwest::Url::parse(trimmed).map_err(|_| {
+        OpenAiImageError::new(
+            OpenAiImageCause::InvalidConfig,
+            "OpenAI image base URL is not a valid URL",
+        )
+    })?;
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || parsed.cannot_be_a_base()
+    {
+        return Err(OpenAiImageError::new(
+            OpenAiImageCause::InvalidConfig,
+            "OpenAI image base URL must not contain userinfo, query parameters, or fragments",
+        ));
+    }
+    if is_loopback_url(&parsed) {
+        return Ok(parsed.as_str().trim_end_matches('/').to_owned());
+    }
+    let allowed_remote = parsed.scheme() == "https"
+        && parsed
+            .host_str()
+            .is_some_and(|host| host.eq_ignore_ascii_case(OPENAI_PRODUCTION_HOST))
+        && parsed.port_or_known_default() == Some(443)
+        && parsed.port().is_none_or(|port| port == 443);
+    if !allowed_remote {
+        return Err(OpenAiImageError::new(
+            OpenAiImageCause::InvalidConfig,
+            "OpenAI image base URL must use https://api.openai.com (or loopback for local tests)",
+        ));
+    }
+    Ok(parsed.as_str().trim_end_matches('/').to_owned())
+}
+
+fn is_loopback_url(url: &reqwest::Url) -> bool {
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.cannot_be_a_base()
+    {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    if let Some(ipv6) = host
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+    {
+        return ipv6.parse::<Ipv6Addr>().is_ok_and(|ip| ip.is_loopback());
+    }
+    host.parse::<Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
+}
+
 fn is_loopback_base_url(base_url: &str) -> bool {
-    base_url.starts_with("http://127.0.0.1:")
-        || base_url.starts_with("http://localhost:")
-        || base_url.starts_with("http://[::1]:")
+    let trimmed = base_url.trim();
+    if has_raw_userinfo(trimmed) {
+        return false;
+    }
+    reqwest::Url::parse(trimmed)
+        .ok()
+        .is_some_and(|url| is_loopback_url(&url))
 }
 
 /// Checks the crate's OpenAI kill switches for non-loopback endpoints.
 fn check_openai_policy(base_url: &str) -> Result<(), OpenAiImageError> {
+    let disabled_by = [DISABLE_OPENAI_API_VARIABLE, CODEX_MODE_VARIABLE]
+        .into_iter()
+        .find(|variable| {
+            std::env::var(variable)
+                .ok()
+                .is_some_and(|value| value.eq_ignore_ascii_case("on") || value == "1")
+        });
+    check_openai_policy_with(base_url, disabled_by)
+}
+
+fn check_openai_policy_with(
+    base_url: &str,
+    disabled_by: Option<&'static str>,
+) -> Result<(), OpenAiImageError> {
     if is_loopback_base_url(base_url) {
         return Ok(());
     }
-    for variable in [DISABLE_OPENAI_API_VARIABLE, CODEX_MODE_VARIABLE] {
-        if std::env::var(variable)
-            .ok()
-            .is_some_and(|value| value.eq_ignore_ascii_case("on") || value == "1")
-        {
-            return Err(OpenAiImageError::new(
-                OpenAiImageCause::BlockedByPolicy,
-                format!("OpenAI image calls are disabled by {variable}"),
-            ));
-        }
+    if let Some(variable) = disabled_by {
+        return Err(OpenAiImageError::new(
+            OpenAiImageCause::BlockedByPolicy,
+            format!("OpenAI image calls are disabled by {variable}"),
+        ));
     }
     Ok(())
 }
@@ -488,6 +606,131 @@ mod tests {
         assert!(
             OpenAiImageConfig::new("sk-test", "gpt-image-1", "http://127.0.0.1:9999/v1").is_ok()
         );
+    }
+
+    #[test]
+    fn config_and_policy_enforce_strict_origin_allowlist_and_block_userinfo_spoofs() {
+        for accepted in [
+            "https://api.openai.com/v1",
+            "https://API.OPENAI.COM/v1/",
+            "https://api.openai.com:443/v1",
+            "http://127.0.0.1:8080/v1",
+            "http://localhost:8080/v1",
+            "http://[::1]:8080/v1",
+            "https://127.0.0.1:8443/v1",
+        ] {
+            assert!(
+                OpenAiImageConfig::new("sk-test", "gpt-image-1", accepted).is_ok(),
+                "expected accepted URL: {accepted}"
+            );
+        }
+
+        for rejected in [
+            "http://127.0.0.1:80@evil.example/v1",
+            "http://localhost:80@evil.example/v1",
+            "https://user:pass@api.openai.com/v1",
+            "https://@api.openai.com/v1",
+            "http://@127.0.0.1:8080/v1",
+            "https://evil.example/v1",
+            "https://169.254.169.254/latest/meta-data",
+            "https://api.openai.com.evil.example/v1",
+            "https://api.openai.com:8443/v1",
+            "http://api.openai.com/v1",
+            "https://api.openai.com/v1?x=1",
+            "https://api.openai.com/v1#frag",
+            "http://127.0.0.1:8080/v1?x=1",
+            "http://127.0.0.1:8080/v1#frag",
+            "http://localhost.evil.example:8080/v1",
+        ] {
+            let err = match OpenAiImageConfig::new("sk-test", "gpt-image-1", rejected) {
+                Err(err) => err,
+                Ok(_) => panic!("expected rejected URL: {rejected}"),
+            };
+            assert_eq!(err.cause, OpenAiImageCause::InvalidConfig, "{rejected}");
+        }
+
+        assert!(!is_loopback_base_url("http://127.0.0.1:80@evil.example/v1"));
+        assert!(!is_loopback_base_url("https://api.openai.com/v1"));
+        assert!(is_loopback_base_url("http://127.0.0.1:8080/v1"));
+        assert!(is_loopback_base_url("http://localhost:8080/v1"));
+        assert!(is_loopback_base_url("http://[::1]:8080/v1"));
+
+        let spoof_blocked = check_openai_policy_with(
+            "http://127.0.0.1:80@evil.example/v1",
+            Some(DISABLE_OPENAI_API_VARIABLE),
+        )
+        .expect_err("userinfo spoof must not bypass kill switch");
+        assert_eq!(spoof_blocked.cause, OpenAiImageCause::BlockedByPolicy);
+
+        let remote_blocked =
+            check_openai_policy_with("https://api.openai.com/v1", Some(CODEX_MODE_VARIABLE))
+                .expect_err("codex mode must block remote OpenAI");
+        assert_eq!(remote_blocked.cause, OpenAiImageCause::BlockedByPolicy);
+
+        assert!(
+            check_openai_policy_with(
+                "http://127.0.0.1:8080/v1",
+                Some(DISABLE_OPENAI_API_VARIABLE),
+            )
+            .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn generate_rejects_oversized_content_length_and_streamed_responses() {
+        // 1. Declared Content-Length exceeding MAXIMUM_BODY_BYTES is rejected immediately.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let oversized_len = MAXIMUM_BODY_BYTES + 1;
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                 Content-Length: {oversized_len}\r\nConnection: close\r\n\r\n"
+            );
+            let _ = socket.write_all(reply.as_bytes()).await;
+        });
+        let client = OpenAiImageClient::new(
+            OpenAiImageConfig::new("sk-test-key", "gpt-image-1", format!("http://{addr}/v1"))
+                .unwrap(),
+        );
+        let request = OpenAiImageRequest {
+            prompt: "A silver shield".to_owned(),
+            size: "1024x1024".to_owned(),
+            images: Vec::new(),
+        };
+        let err = client
+            .generate(&request, Duration::from_secs(5))
+            .await
+            .expect_err("oversized Content-Length must fail");
+        assert_eq!(err.cause, OpenAiImageCause::Malformed);
+        let _ = server.await;
+
+        // 2. Streamed body without Content-Length exceeding max_response_bytes is rejected cleanly.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let header = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                          Connection: close\r\n\r\n";
+            let _ = socket.write_all(header.as_bytes()).await;
+            let _ = socket.write_all(&vec![b'a'; 512]).await;
+        });
+        let client = OpenAiImageClient::new(
+            OpenAiImageConfig::new("sk-test-key", "gpt-image-1", format!("http://{addr}/v1"))
+                .unwrap(),
+        )
+        .with_max_response_bytes(128);
+        let err = client
+            .generate(&request, Duration::from_secs(5))
+            .await
+            .expect_err("oversized streamed body must fail");
+        assert_eq!(err.cause, OpenAiImageCause::Malformed);
+        let _ = server.await;
     }
 
     #[tokio::test]

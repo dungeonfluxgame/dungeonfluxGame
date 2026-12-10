@@ -8,7 +8,7 @@
 //! write is a definer function by construction.
 
 use serde_json::{Value, json};
-use tokio_postgres::{Client, IsolationLevel, Transaction};
+use tokio_postgres::{Client, GenericClient, IsolationLevel, Transaction};
 
 use df_commerce::admission::AdmissionRefusal;
 use df_commerce::finance_ids::{
@@ -35,6 +35,52 @@ use crate::wire::{
 /// The SQLSTATE the database raises when the account store refuses a trial claim in the posting
 /// transaction (migration 108 of the hosted ledger).
 pub const TRIAL_CLAIM_REFUSED: &str = "FN007";
+
+/// Authoritative sum of every customer-owned credit liability bucket for payer `$1` (`bytea`, 16
+/// bytes), in micro-dollars: `2110` purchased available, `2120` purchased allocated, `2130`
+/// purchased reserved, `2140` purchased frozen (disputed), `2150` account-reserved (draft images),
+/// `2160` held-back, `2210`/`2220`/`2230` promotional counterparts, and `2500` pending refund
+/// payable.
+pub const PAYER_TOTAL_LIABILITY_SQL: &str = "\
+    SELECT coalesce(sum(b.natural_micro_dollars), 0)::bigint \
+    FROM finance.funding_lot l \
+    JOIN finance.account_key k ON k.lot_id = l.lot_id \
+    JOIN finance.account_balance b ON b.key_id = k.key_id \
+    WHERE l.payer_account_id = $1 \
+      AND k.code IN (2110, 2120, 2130, 2140, 2150, 2160, 2210, 2220, 2230, 2500)";
+
+/// Authoritative sum of live unspent credit currently held in session `$1` (`bytea`, 16 bytes)
+/// across all allocations (`2120` purchased allocated, `2130` purchased reserved, `2220`
+/// promotional allocated, `2230` promotional reserved), in micro-dollars.
+pub const SESSION_POOL_BALANCE_SQL: &str = "\
+    SELECT coalesce(sum(b.natural_micro_dollars), 0)::bigint \
+    FROM finance.allocation a \
+    JOIN finance.account_key k ON k.allocation_id = a.allocation_id \
+    JOIN finance.account_balance b ON b.key_id = k.key_id \
+    WHERE a.session_id = $1 \
+      AND k.code IN (2120, 2130, 2220, 2230)";
+
+pub(crate) async fn query_payer_liability_micro_dollars(
+    client: &impl GenericClient,
+    payer: PayerId,
+) -> Result<u64, FinanceError> {
+    let total: i64 = client
+        .query_one(PAYER_TOTAL_LIABILITY_SQL, &[&&payer.as_bytes()[..]])
+        .await?
+        .try_get(0)?;
+    u64::try_from(total).map_err(|_| bad_sql("negative payer liability balance"))
+}
+
+pub(crate) async fn query_session_pool_balance_micro_dollars(
+    client: &impl GenericClient,
+    session: SessionKey,
+) -> Result<u64, FinanceError> {
+    let total: i64 = client
+        .query_one(SESSION_POOL_BALANCE_SQL, &[&&session.as_bytes()[..]])
+        .await?
+        .try_get(0)?;
+    u64::try_from(total).map_err(|_| bad_sql("negative session pool balance"))
+}
 
 /// A payer's trial credit lot.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -184,6 +230,12 @@ pub struct FinanceConfig {
     /// How long a cross-owner call (fence, media, membership) may take before the flow gives up and
     /// rolls back (19.1).
     pub port_deadline_ms: u64,
+    /// Configured per-account closed-loop credit balance ceiling in micro-dollars (default pilot
+    /// cap `$500.00`; always hard-clamped to `FINCEN_CLOSED_LOOP_MAX_MICRO_USD` = `$1,999.00`).
+    pub account_balance_cap_micro_dollars: u64,
+    /// Configured shared session-pool closed-loop balance ceiling in micro-dollars (default pilot
+    /// cap `$500.00`; always hard-clamped to `FINCEN_CLOSED_LOOP_MAX_MICRO_USD` = `$1,999.00`).
+    pub session_pool_cap_micro_dollars: u64,
 }
 
 impl Default for FinanceConfig {
@@ -192,6 +244,10 @@ impl Default for FinanceConfig {
             trial: TrialPolicy::default(),
             reserved_expiry_ms: 300_000,
             port_deadline_ms: 1_500,
+            account_balance_cap_micro_dollars:
+                df_commerce::margin::DEFAULT_PILOT_BALANCE_CAP_MICRO_USD,
+            session_pool_cap_micro_dollars:
+                df_commerce::margin::DEFAULT_PILOT_BALANCE_CAP_MICRO_USD,
         }
     }
 }
@@ -538,7 +594,9 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
     }
 
     /// 7.3: a purchase confirmed by an authoritative processor state. `Ok(None)` for a payment
-    /// already applied (PAY-02).
+    /// already applied (PAY-02). Refuses any new credit that would push the payer's authoritative
+    /// total liability balance over the configured closed-loop cap (always clamped below
+    /// `$2,000.00`).
     pub async fn apply_purchase(
         &mut self,
         command: PurchaseCommand<'_>,
@@ -555,27 +613,38 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
             amount_micro_dollars: command.amount_micro_dollars,
             now_ms: self.clock.now_ms(),
         };
+        let balance_cap = self.config.account_balance_cap_micro_dollars;
         let args = json!({
             "payer": command.payer.hex(),
             "processor": command.processor,
             "payment_ref": command.payment_ref,
         });
-        self.run_flow("purchase", args, |snapshot| {
-            let present = |key: &str| snapshot.get(key).is_some_and(|value| !value.is_null());
-            let state = PurchaseSnapshot {
-                payer_exists: present("payer"),
-                payment_state_exists: present("payment_state"),
-            };
-            match plan_purchase(state, &request) {
-                Ok(plan) => Ok(Some(plan)),
-                Err(FundingRefusal::AlreadyApplied) => Ok(None),
-                Err(refusal) => Err(FinanceError::Funding(refusal)),
+        let transaction = self.begin().await?;
+        let snapshot = Self::lock(&transaction, "purchase", args).await?;
+        let present = |key: &str| snapshot.get(key).is_some_and(|value| !value.is_null());
+        let current_balance_micro_dollars =
+            query_payer_liability_micro_dollars(&transaction, command.payer).await?;
+        let state = PurchaseSnapshot {
+            payer_exists: present("payer"),
+            payment_state_exists: present("payment_state"),
+            current_balance_micro_dollars,
+            balance_cap_micro_dollars: balance_cap,
+        };
+        let plan = match plan_purchase(state, &request) {
+            Ok(plan) => plan,
+            Err(FundingRefusal::AlreadyApplied) => {
+                transaction.rollback().await?;
+                return Ok(None);
             }
-        })
-        .await
+            Err(refusal) => return Err(FinanceError::Funding(refusal)),
+        };
+        let committed = Self::commit_plan(&transaction, &plan).await?;
+        transaction.commit().await?;
+        Ok(Some(committed))
     }
 
-    /// 8.2: moves credit into the session allocation.
+    /// 8.2: moves credit into the session allocation, enforcing the closed-loop session-pool
+    /// balance ceiling under the session-serialized lock.
     pub async fn allocate(
         &mut self,
         payer: PayerId,
@@ -594,15 +663,18 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
             consent,
             now_ms: self.clock.now_ms(),
         };
+        let pool_cap = self.config.session_pool_cap_micro_dollars;
         let args = json!({"payer": payer.hex(), "session": session.hex()});
-        let committed = self
-            .run_flow("allocate", args, |snapshot| {
-                plan_allocation(&parse_allocate_snapshot(snapshot)?, &request)
-                    .map(Some)
-                    .map_err(FinanceError::Funding)
-            })
-            .await?;
-        committed.ok_or(FinanceError::Stale)
+        let transaction = self.begin().await?;
+        let snapshot = Self::lock(&transaction, "allocate", args).await?;
+        let mut parsed = parse_allocate_snapshot(&snapshot)?;
+        parsed.session_pool_balance_micro_dollars =
+            query_session_pool_balance_micro_dollars(&transaction, session).await?;
+        parsed.session_pool_cap_micro_dollars = pool_cap;
+        let plan = plan_allocation(&parsed, &request).map_err(FinanceError::Funding)?;
+        let committed = Self::commit_plan(&transaction, &plan).await?;
+        transaction.commit().await?;
+        Ok(committed)
     }
 
     /// 5.5: release the payer's unreserved allocation; admitted holds remain in their reservation.

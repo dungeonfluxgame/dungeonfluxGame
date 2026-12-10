@@ -444,3 +444,126 @@ fn log_sink_ring_buffer_is_bounded_at_max_entries() {
     assert_eq!(all.first().expect("first").seq, 26);
     assert_eq!(all.last().expect("last").seq, (MAX_LOG_ENTRIES + 25) as u64);
 }
+
+#[test]
+fn toggle_registry_enforces_custom_count_and_field_length_limits() {
+    use crate::mcp::{
+        MAX_CUSTOM_TOGGLES, MAX_TOGGLE_CATEGORY_LEN, MAX_TOGGLE_DESCRIPTION_LEN,
+        MAX_TOGGLE_KEY_LEN, ToggleError, ToggleRegistry,
+    };
+
+    let registry = ToggleRegistry::new();
+
+    // Oversized key, category, and description are rejected.
+    assert_eq!(
+        registry.create(
+            "k".repeat(MAX_TOGGLE_KEY_LEN + 1),
+            true,
+            "custom".to_owned(),
+            "ok".to_owned(),
+        ),
+        Err(ToggleError::TooLong {
+            field: "key",
+            max: MAX_TOGGLE_KEY_LEN,
+        })
+    );
+    assert_eq!(
+        registry.create(
+            "good_key".to_owned(),
+            true,
+            "c".repeat(MAX_TOGGLE_CATEGORY_LEN + 1),
+            "ok".to_owned(),
+        ),
+        Err(ToggleError::TooLong {
+            field: "category",
+            max: MAX_TOGGLE_CATEGORY_LEN,
+        })
+    );
+    assert_eq!(
+        registry.create(
+            "good_key".to_owned(),
+            true,
+            "custom".to_owned(),
+            "d".repeat(MAX_TOGGLE_DESCRIPTION_LEN + 1),
+        ),
+        Err(ToggleError::TooLong {
+            field: "description",
+            max: MAX_TOGGLE_DESCRIPTION_LEN,
+        })
+    );
+
+    // Custom toggles are capped at MAX_CUSTOM_TOGGLES.
+    for index in 0..MAX_CUSTOM_TOGGLES {
+        assert!(
+            registry
+                .create(
+                    format!("custom_{index}"),
+                    false,
+                    "custom".to_owned(),
+                    "desc".to_owned(),
+                )
+                .is_ok()
+        );
+    }
+    assert_eq!(
+        registry.create(
+            "custom_overflow".to_owned(),
+            false,
+            "custom".to_owned(),
+            "desc".to_owned(),
+        ),
+        Err(ToggleError::LimitReached(MAX_CUSTOM_TOGGLES))
+    );
+
+    // Updating an existing toggle also rejects oversized description/category.
+    assert_eq!(
+        registry.update(
+            "custom_0",
+            Some(true),
+            Some("x".repeat(MAX_TOGGLE_DESCRIPTION_LEN + 1)),
+            None,
+        ),
+        Err(ToggleError::TooLong {
+            field: "description",
+            max: MAX_TOGGLE_DESCRIPTION_LEN,
+        })
+    );
+}
+
+#[tokio::test]
+async fn mcp_rejects_cross_origin_and_cross_site_post_requests() {
+    let (_host, address, _dirs) = start_mcp_server().await;
+    let payload = br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+
+    // Cross-origin Origin header must be rejected with 403 Forbidden.
+    let mut stream = TcpStream::connect(address).await.expect("connect");
+    let req = format!(
+        "POST {MCP_PATH} HTTP/1.1\r\nHost: localhost\r\nOrigin: https://evil.example\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        payload.len()
+    );
+    stream.write_all(req.as_bytes()).await.expect("write");
+    stream.write_all(payload).await.expect("write body");
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.expect("read");
+    let status: u16 = String::from_utf8_lossy(&response[9..12])
+        .parse()
+        .expect("status");
+    assert_eq!(status, 403, "cross-origin POST /mcp must be rejected");
+
+    // Cross-site Sec-Fetch-Site header must be rejected with 403 Forbidden.
+    let mut stream = TcpStream::connect(address).await.expect("connect");
+    let req = format!(
+        "POST {MCP_PATH} HTTP/1.1\r\nHost: localhost\r\nSec-Fetch-Site: cross-site\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        payload.len()
+    );
+    stream.write_all(req.as_bytes()).await.expect("write");
+    stream.write_all(payload).await.expect("write body");
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.expect("read");
+    let status: u16 = String::from_utf8_lossy(&response[9..12])
+        .parse()
+        .expect("status");
+    assert_eq!(status, 403, "cross-site POST /mcp must be rejected");
+}

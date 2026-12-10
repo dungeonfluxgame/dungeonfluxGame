@@ -1658,7 +1658,7 @@ async fn a_proposed_version_taking_effect_mid_request_admits_no_receipt() {
         // Straight to the adapter, past the checkout's own read: the receipt transaction refuses.
         let request = OperationId::from_bytes(&[52; 16]).unwrap();
         let refused = checkout.processors[0]
-            .create(account(), 2000, request, &checkout.creation_limit, 0)
+            .create(account(), 2000, request, &checkout.creation_limit)
             .await;
         assert_eq!(refused, Err(PortError::Forbidden));
         let connection = fixture.connection().await;
@@ -4656,6 +4656,93 @@ async fn checkout_creation_refuses_when_balance_and_pending_exceed_fincen_cap() 
             checkout.create(account(), 49_000, op1, None).await.unwrap(),
             created
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn checkout_balance_cap_counts_frozen_account_reserved_and_held_back_liabilities() {
+    with_fixture(async |fixture, fake| {
+        let checkout = fixture.checkout(fake).await;
+        // Post a $490.00 purchase and then move its lot into 2140 (disputed/frozen).
+        let op_seed = OperationId::from_bytes(&[109; 16]).unwrap();
+        let seed_ref = df_commerce::finance_ids::hex(op_seed.as_bytes());
+        checkout
+            .finance
+            .purchase(account(), 49_000, &seed_ref)
+            .await
+            .unwrap();
+        checkout
+            .finance
+            .open_dispute_for_test("development", &seed_ref, "dp_cap_2140", 490_000_000)
+            .await;
+
+        // Even though 2110 available is $0, the $490 in 2140 counts toward the $500 pilot cap.
+        let op_over = OperationId::from_bytes(&[110; 16]).unwrap();
+        assert_eq!(
+            checkout.create(account(), 1_500, op_over, None).await,
+            Err(PortError::Refused(
+                df_account_app::wire::Refusal::AmountOutOfRange
+            ))
+        );
+
+        // Exact remaining $10.00 ($490 + $10 = $500.00) is admitted.
+        let op_exact = OperationId::from_bytes(&[111; 16]).unwrap();
+        checkout
+            .create(account(), 1_000, op_exact, None)
+            .await
+            .unwrap();
+
+        // Also verify 2150 (account-reserved) and 2160 (held-back) are included in the
+        // authoritative liability query and cap check inside a transaction (rolled back before
+        // deferred draft-reservation/lot-conservation triggers run at commit).
+        let mut connection = fixture.connection().await;
+        let tx = connection.client.transaction().await.unwrap();
+        let lot_id: Vec<u8> = tx
+            .query_one(
+                "SELECT lot_id FROM finance.funding_lot WHERE payment_ref = $1",
+                &[&seed_ref],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        tx.execute(
+            "UPDATE finance.account_balance b SET natural_micro_dollars = 0 \
+             FROM finance.account_key k \
+             WHERE b.key_id = k.key_id AND k.lot_id = $1 AND k.code = 2140",
+            &[&lot_id],
+        )
+        .await
+        .unwrap();
+        for code in [2150_i16, 2160_i16] {
+            let key_id: i64 = tx
+                .query_one(
+                    "INSERT INTO finance.account_key (code, currency, payer_account_id, lot_id) \
+                     VALUES ($1, 'USD', $2, $3) RETURNING key_id",
+                    &[&code, &&account().as_bytes()[..], &lot_id],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            tx.execute(
+                "UPDATE finance.account_balance SET natural_micro_dollars = 245000000 \
+                 WHERE key_id = $1",
+                &[&key_id],
+            )
+            .await
+            .unwrap();
+        }
+        let (liability, pending) = processor::account_exposure_micro_usd(&tx, account())
+            .await
+            .unwrap();
+        // $0 (2110) + $0 (2140) + $245 (2150) + $245 (2160) = $490 liability, plus $10 pending.
+        assert_eq!(liability, 490_000_000);
+        assert_eq!(pending, 10_000_000);
+        assert!(matches!(
+            processor::require_within_balance_cap(&tx, account(), 500).await,
+            Err(provider::Error::BalanceCapExceeded)
+        ));
+        tx.rollback().await.unwrap();
     })
     .await;
 }

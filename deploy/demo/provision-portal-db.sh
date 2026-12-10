@@ -4,15 +4,17 @@
 # passwords already in the env file, re-applies role limits and grants, and
 # grants the runtime role on objects migrations created since the last run.
 #
-# Roles (crates/df-hosted/src/config.rs takes exactly two database URLs that
-# must name the same host, port and database):
+# Roles (crates/df-hosted/src/config.rs takes optional migrator URL + runtime URL
+# naming the same host, port and database):
 #   df_portal_owner    NOLOGIN, owns the database; never connects.
-#   df_portal_migrator LOGIN, member of the owner, used only through
-#                      DF_PORTAL_MIGRATOR_DATABASE_URL. df-portal-hosted opens
-#                      the account store and database::migrate with it at
-#                      startup (runtime.rs open_stores), so a service restart
-#                      is the migration step. Owns migrated objects.
-#   df_portal_runtime  LOGIN, used through DF_PORTAL_DATABASE_URL for every
+#   df_portal_migrator LOGIN, member of the owner, stored ONLY in the root-only
+#                      0600 file /etc/dungeonflux/portal-migrator.env as
+#                      DF_PORTAL_MIGRATOR_DATABASE_URL. Loaded ONLY by
+#                      deploy-portal.sh during its bounded one-shot migration
+#                      step, never by the long-running df-portal-hosted.service.
+#                      Owns migrated objects.
+#   df_portal_runtime  LOGIN, stored in /etc/dungeonflux/portal.env (0640
+#                      root:dungeonflux) as DF_PORTAL_DATABASE_URL for every
 #                      pooled/single runtime connection. No DDL: the account
 #                      store skips its DDL once its ledger rows exist
 #                      (account_store/pool.rs is_migrated), and default
@@ -26,6 +28,7 @@ portal_db_name=${PORTAL_DB_NAME:-df_portal_demo}
 portal_db_host=${PORTAL_DB_HOST:-127.0.0.1}
 portal_db_port=${PORTAL_DB_PORT:-5432}
 portal_env_file=${PORTAL_ENV_FILE:-/etc/dungeonflux/portal.env}
+portal_migrator_env_file=${PORTAL_MIGRATOR_ENV_FILE:-$(dirname -- "$portal_env_file")/portal-migrator.env}
 portal_owner_role=df_portal_owner
 portal_migrator_role=df_portal_migrator
 portal_runtime_role=df_portal_runtime
@@ -51,12 +54,24 @@ db_psql() {
     -U postgres -X -v ON_ERROR_STOP=1 -d "$portal_db_name" "$@"
 }
 
-env_value() {
-  local key=$1 line
-  [[ -f $portal_env_file ]] || return 0
-  line=$(grep -E "^${key}=" "$portal_env_file" | tail -n 1 || true)
+env_value_in() {
+  local file=$1 key=$2 line
+  [[ -f $file ]] || return 0
+  line=$(grep -E "^${key}=" "$file" | tail -n 1 || true)
   [[ -n $line ]] && printf '%s' "${line#*=}"
   return 0
+}
+
+env_value() {
+  local key=$1 value
+  if [[ $key == DF_PORTAL_MIGRATOR_DATABASE_URL ]]; then
+    value=$(env_value_in "$portal_migrator_env_file" "$key")
+    if [[ -n $value ]]; then
+      printf '%s' "$value"
+      return 0
+    fi
+  fi
+  env_value_in "$portal_env_file" "$key"
 }
 
 # Passwords already deployed keep working across a re-run; only a missing
@@ -175,16 +190,28 @@ portal_database_url() {
   printf 'postgres://%s:%s@%s:%s/%s' "$role" "$password" "$portal_db_host" "$portal_db_port" "$portal_db_name"
 }
 
-# Rewrites the two database URLs, adds missing non-secret demo defaults, and
-# refuses to open accounts. Other lines (provider keys) pass through untouched.
+# Writes the root-only 0600 migrator env file holding ONLY DF_PORTAL_MIGRATOR_DATABASE_URL.
+write_portal_migrator_env() {
+  local migrator_password=$1 temporary
+  temporary=$(mktemp "$(dirname -- "$portal_migrator_env_file")/.portal-migrator.env.XXXXXX")
+  chmod 0600 "$temporary"
+  printf 'DF_PORTAL_MIGRATOR_DATABASE_URL=%s\n' "$(portal_database_url "$portal_migrator_role" "$migrator_password")" > "$temporary"
+  if [[ ${EUID} -eq 0 ]]; then
+    chown root:root "$temporary"
+  fi
+  mv "$temporary" "$portal_migrator_env_file"
+}
+
+# Rewrites the runtime database URL into portal.env (stripping any legacy migrator URL),
+# writes the migrator URL into root-only portal-migrator.env when supplied, adds missing
+# non-secret demo defaults, and refuses to open accounts. Other lines (provider keys) pass through untouched.
 write_portal_env() {
-  local runtime_password=$1 migrator_password=$2 temporary key value
+  local runtime_password=$1 migrator_password=${2:-} temporary key value
   temporary=$(mktemp "$(dirname -- "$portal_env_file")/.portal.env.XXXXXX")
   if [[ -f $portal_env_file ]]; then
     grep -vE '^(DF_PORTAL_DATABASE_URL|DF_PORTAL_MIGRATOR_DATABASE_URL)=' "$portal_env_file" > "$temporary" || true
   fi
   printf 'DF_PORTAL_DATABASE_URL=%s\n' "$(portal_database_url "$portal_runtime_role" "$runtime_password")" >> "$temporary"
-  printf 'DF_PORTAL_MIGRATOR_DATABASE_URL=%s\n' "$(portal_database_url "$portal_migrator_role" "$migrator_password")" >> "$temporary"
   while IFS='=' read -r key value; do
     if [[ -z $(env_value_in "$temporary" "$key") ]]; then
       printf '%s=%s\n' "$key" "$value" >> "$temporary"
@@ -207,13 +234,9 @@ DEFAULTS
     chown root:dungeonflux "$temporary"
   fi
   mv "$temporary" "$portal_env_file"
-}
-
-env_value_in() {
-  local file=$1 key=$2 line
-  line=$(grep -E "^${key}=" "$file" | tail -n 1 || true)
-  [[ -n $line ]] && printf '%s' "${line#*=}"
-  return 0
+  if [[ -n $migrator_password ]]; then
+    write_portal_migrator_env "$migrator_password"
+  fi
 }
 
 assert_accounts_closed() {
@@ -241,8 +264,10 @@ main() {
   if getent group dungeonflux >/dev/null 2>&1; then
     chown root:dungeonflux "$portal_env_file"
   fi
-  printf 'provision-portal-db: database %s ready; runtime limit %s, migrator limit %s; env %s\n' \
-    "$portal_db_name" "$portal_runtime_connection_limit" "$portal_migrator_connection_limit" "$portal_env_file"
+  chmod 0600 "$portal_migrator_env_file"
+  chown root:root "$portal_migrator_env_file"
+  printf 'provision-portal-db: database %s ready; runtime limit %s, migrator limit %s; env %s (migrator %s)\n' \
+    "$portal_db_name" "$portal_runtime_connection_limit" "$portal_migrator_connection_limit" "$portal_env_file" "$portal_migrator_env_file"
 }
 
 if [[ ${PORTAL_PROVISION_SOURCE_ONLY:-} != 1 ]]; then

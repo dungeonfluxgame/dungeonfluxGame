@@ -243,10 +243,10 @@ pub(crate) fn routes(
             route::PLAYGROUND_FRAME,
             get(crate::server::player_frame_json),
         )
-        // The TV display reads the shared screen's frame stream.
+        // The TV display reads the shared screen's frame stream (display token or host seat).
         .route(
             df_playground::path::DISPLAY_FRAME,
-            get(crate::server::display_frame_json),
+            get(crate::server::player_display_frame_json),
         )
         // A phone is served only the media its answers gave it signed links to.
         .route(
@@ -296,8 +296,8 @@ pub(crate) fn routes(
         .layer(middleware::from_fn(security_headers))
 }
 
-const GAMEPLAY_CSP: &str = "default-src 'self'; \
-    script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline'; \
+pub(crate) const GAMEPLAY_CSP: &str = "default-src 'self'; \
+    script-src 'self' 'wasm-unsafe-eval'; \
     style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; \
     font-src 'self' https://fonts.gstatic.com data:; \
     img-src 'self' data: blob:; \

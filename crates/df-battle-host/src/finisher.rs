@@ -491,12 +491,14 @@ impl FinisherDirector {
 
     /// Records the page's report of what it did with `level`'s clips.
     pub fn record_page(&self, level: &str, report: &FinisherLogReport) {
+        let safe_level = crate::routes::sanitize_log_token(level);
         for entry in report.entries.iter().take(MAXIMUM_LOG_ENTRIES) {
             let reason = entry
                 .reason
                 .map_or_else(String::new, |reason| format!(" reason={}", reason.key()));
             record(format!(
-                "BATTLE finisher {} id={} level={level}{reason} waited_ms={:.0} duration_ms={:.0}",
+                "BATTLE finisher {} id={} level={safe_level}{reason} waited_ms={:.0} \
+                 duration_ms={:.0}",
                 entry.phase.key(),
                 entry.id,
                 entry.waited_ms,
@@ -506,7 +508,7 @@ impl FinisherDirector {
         let dropped = report.entries.len().saturating_sub(MAXIMUM_LOG_ENTRIES);
         if dropped > 0 {
             record(format!(
-                "BATTLE finisher log_dropped level={level} entries={dropped}"
+                "BATTLE finisher log_dropped level={safe_level} entries={dropped}"
             ));
         }
     }

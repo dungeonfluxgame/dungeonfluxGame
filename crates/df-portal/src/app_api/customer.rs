@@ -193,7 +193,10 @@ pub(super) async fn allocate<S: AccountStore, M: EmailSender, P: Ports>(
     if !body.consents_to_host_spending {
         return Err(refused(Refusal::ConsentRequired));
     }
-    if body.amount_cents == 0 {
+    let max_allocation_cents = df_commerce::margin::clamped_balance_cap_micro_usd(
+        df_commerce::margin::DEFAULT_PILOT_BALANCE_CAP_MICRO_USD,
+    ) / df_commerce::margin::MICRO_USD_PER_CENT;
+    if body.amount_cents == 0 || u64::from(body.amount_cents) > max_allocation_cents {
         return Err(refused(Refusal::AmountOutOfRange));
     }
     // Whether the account may add to this table is decided for the table itself, never from the

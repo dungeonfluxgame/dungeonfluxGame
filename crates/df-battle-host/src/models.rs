@@ -23,7 +23,7 @@ use df_rig::{Conventions, RigProfile, RiggedModel, StandardClip};
 use crate::dice::{DicePoll, HoldClock};
 use crate::feed::{HIDDEN_EVENTS, actor_of, cue_of, path_of, target_of};
 use crate::limits::SQUARE_M;
-use crate::routes::{BattleHost, send_file};
+use crate::routes::{BattleHost, sanitize_log_token, send_file};
 use crate::view::combatant_view;
 
 /// The models' folder in the battle assets folder.
@@ -73,7 +73,10 @@ pub async fn file(State(host): State<Arc<BattleHost>>, Path(file): Path<String>)
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
     if !listed {
-        record(format!("BATTLE models file_refused file={file}"));
+        record(format!(
+            "BATTLE models file_refused file={}",
+            sanitize_log_token(&file)
+        ));
         return StatusCode::NOT_FOUND.into_response();
     }
     if file == MODELS_MANIFEST_FILE {

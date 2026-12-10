@@ -1574,3 +1574,235 @@ fn finance_only_schema_keeps_ordinary_attempt_protocol_and_record_event_cas() {
         world.finish().await;
     });
 }
+
+#[test]
+fn apply_purchase_enforces_account_cap_including_frozen_reserved_and_held_back_liabilities() {
+    use df_commerce::funding_flows::FundingRefusal;
+    use df_commerce::margin::{
+        DEFAULT_PILOT_BALANCE_CAP_MICRO_USD, FINCEN_CLOSED_LOOP_MAX_MICRO_USD, MICRO_USD_PER_DOLLAR,
+    };
+    use df_finance::service::FinanceConfig;
+
+    support::run(async {
+        let Some(world) = World::open().await else {
+            return;
+        };
+        let mut service = world.service().await;
+
+        // Fill payer 1 to $490, then freeze $490 into 2140 (disputed/frozen).
+        service
+            .apply_purchase(purchase(payer(1), "pay_cap_1", 490 * MICRO_USD_PER_DOLLAR))
+            .await
+            .expect("initial $490 purchase");
+        let lot_bytes: Vec<u8> = world
+            .admin
+            .query_one(
+                "SELECT lot_id FROM finance.funding_lot WHERE payment_ref = 'pay_cap_1'",
+                &[],
+            )
+            .await
+            .expect("lot row")
+            .get(0);
+        let lot = LotId::from_slice(&lot_bytes).expect("lot id");
+        service
+            .open_dispute(lot, "fake", "dp_cap_1", 490 * MICRO_USD_PER_DOLLAR, 0)
+            .await
+            .expect("freeze lot into 2140");
+        assert_eq!(
+            world.natural(2140, None, Some(lot), None).await,
+            i64::try_from(490 * MICRO_USD_PER_DOLLAR).unwrap()
+        );
+
+        // Even with $0 in 2110 available, the $490 in 2140 counts against the $500 pilot cap:
+        // $15 pushes total liability to $505 > $500 -> refused; $10 brings it to $500 -> admitted.
+        assert!(matches!(
+            service
+                .apply_purchase(purchase(
+                    payer(1),
+                    "pay_cap_over",
+                    15 * MICRO_USD_PER_DOLLAR
+                ))
+                .await,
+            Err(FinanceError::Funding(FundingRefusal::BalanceCapExceeded))
+        ));
+        service
+            .apply_purchase(purchase(
+                payer(1),
+                "pay_cap_exact",
+                10 * MICRO_USD_PER_DOLLAR,
+            ))
+            .await
+            .expect("exact $500 cap succeeds");
+        assert!(matches!(
+            service
+                .apply_purchase(purchase(payer(1), "pay_cap_plus1", 1))
+                .await,
+            Err(FinanceError::Funding(FundingRefusal::BalanceCapExceeded))
+        ));
+
+        // Even when configured above $1,999, the hard FinCEN ceiling (< $2,000) is enforced.
+        let mut raised = world
+            .service_with_config(FinanceConfig {
+                account_balance_cap_micro_dollars: 5_000 * MICRO_USD_PER_DOLLAR,
+                ..FinanceConfig::default()
+            })
+            .await;
+        raised
+            .apply_purchase(purchase(
+                payer(2),
+                "pay_hard_1",
+                FINCEN_CLOSED_LOOP_MAX_MICRO_USD,
+            ))
+            .await
+            .expect("exact $1,999 FinCEN ceiling succeeds");
+        assert!(matches!(
+            raised
+                .apply_purchase(purchase(payer(2), "pay_hard_over", MICRO_USD_PER_DOLLAR))
+                .await,
+            Err(FinanceError::Funding(FundingRefusal::BalanceCapExceeded))
+        ));
+        assert_eq!(
+            DEFAULT_PILOT_BALANCE_CAP_MICRO_USD,
+            500 * MICRO_USD_PER_DOLLAR
+        );
+        world.finish().await;
+    });
+}
+
+#[test]
+fn five_members_cannot_pool_above_pilot_or_fincen_session_pool_ceiling() {
+    use df_commerce::finance_ids::SessionKey;
+    use df_commerce::funding_flows::{FundingRefusal, SessionPolicy};
+    use df_commerce::margin::{
+        DEFAULT_PILOT_BALANCE_CAP_MICRO_USD, FINCEN_CLOSED_LOOP_MAX_MICRO_USD, MICRO_USD_PER_DOLLAR,
+    };
+    use df_finance::service::FinanceConfig;
+
+    support::run(async {
+        let Some(world) = World::open().await else {
+            return;
+        };
+        let mut service = world.service().await;
+
+        // Give each of 5 members $500 (at their individual pilot cap).
+        for tag in 1_u8..=5 {
+            service
+                .apply_purchase(purchase(
+                    payer(tag),
+                    &format!("pool_pay_{tag}"),
+                    DEFAULT_PILOT_BALANCE_CAP_MICRO_USD,
+                ))
+                .await
+                .expect("member $500 purchase");
+        }
+
+        // Under default $500 pilot session-pool cap: member 1 pools $500, members 2..=5 refused.
+        service
+            .allocate(
+                payer(1),
+                world.session,
+                operation(101),
+                DEFAULT_PILOT_BALANCE_CAP_MICRO_USD,
+                world.consent(),
+            )
+            .await
+            .expect("first member fills $500 pilot session pool");
+        for tag in 2_u8..=5 {
+            let err = service
+                .allocate(
+                    payer(tag),
+                    world.session,
+                    operation(100 + tag),
+                    DEFAULT_PILOT_BALANCE_CAP_MICRO_USD,
+                    world.consent(),
+                )
+                .await
+                .expect_err("second member cannot exceed $500 session pool cap");
+            assert!(matches!(
+                err,
+                FinanceError::Funding(FundingRefusal::SessionPoolCapExceeded)
+            ));
+        }
+
+        // Even with a misconfigured $5,000 pool cap on a second session, the hard $1,999 FinCEN
+        // ceiling blocks 5 members from pooling $2,500 ($500 * 3 = $1,500 succeeds; 4th member's
+        // $500 -> $2,000 is refused; $499 fills to $1,999; $1 more is refused).
+        let second_session = SessionKey::from_array([0x99; 16]);
+        let mut raised = world
+            .service_with_config(FinanceConfig {
+                session_pool_cap_micro_dollars: 5_000 * MICRO_USD_PER_DOLLAR,
+                ..FinanceConfig::default()
+            })
+            .await;
+        world
+            .open_session(
+                &mut raised,
+                second_session,
+                SessionPolicy {
+                    hourly_ceiling_micro_dollars: 20_000_000,
+                    session_ceiling_micro_dollars: None,
+                    per_request_threshold_micro_dollars: 5_000_000,
+                },
+            )
+            .await;
+        // Members 2, 3, 4 each put $500 -> $1,500 total in second_session.
+        for tag in 2_u8..=4 {
+            raised
+                .allocate(
+                    payer(tag),
+                    second_session,
+                    operation(120 + tag),
+                    500 * MICRO_USD_PER_DOLLAR,
+                    world.consent(),
+                )
+                .await
+                .expect("pool up to $1,500 succeeds");
+        }
+        // Member 5 trying $500 ($2,000 total) is refused at the hard $1,999 FinCEN ceiling.
+        let over_hard = raised
+            .allocate(
+                payer(5),
+                second_session,
+                operation(125),
+                500 * MICRO_USD_PER_DOLLAR,
+                world.consent(),
+            )
+            .await
+            .expect_err("$2,000 session pool must be refused");
+        assert!(matches!(
+            over_hard,
+            FinanceError::Funding(FundingRefusal::SessionPoolCapExceeded)
+        ));
+        // Member 5 putting $499 reaches the exact $1,999 ceiling; $1 more is refused.
+        raised
+            .allocate(
+                payer(5),
+                second_session,
+                operation(126),
+                499 * MICRO_USD_PER_DOLLAR,
+                world.consent(),
+            )
+            .await
+            .expect("exact $1,999 hard ceiling succeeds");
+        assert_eq!(
+            world.natural(2120, None, None, None).await,
+            i64::try_from(DEFAULT_PILOT_BALANCE_CAP_MICRO_USD + FINCEN_CLOSED_LOOP_MAX_MICRO_USD)
+                .unwrap()
+        );
+        let over_by_one = raised
+            .allocate(
+                payer(5),
+                second_session,
+                operation(127),
+                MICRO_USD_PER_DOLLAR,
+                world.consent(),
+            )
+            .await
+            .expect_err("exceeding $1,999 by $1 must be refused");
+        assert!(matches!(
+            over_by_one,
+            FinanceError::Funding(FundingRefusal::SessionPoolCapExceeded)
+        ));
+        world.finish().await;
+    });
+}

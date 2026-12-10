@@ -56,7 +56,8 @@ pub async fn log(
         }
         Err(error) => {
             record(format!(
-                "BATTLE finisher log_refused level={level} error={:?}",
+                "BATTLE finisher log_refused level={} error={:?}",
+                crate::routes::sanitize_log_token(&level),
                 error.to_string()
             ));
             StatusCode::BAD_REQUEST.into_response()
@@ -116,7 +117,9 @@ pub async fn ask(State(host): State<Arc<BattleHost>>, Query(query): Query<AskQue
     let scene = host.scene(&query.level).await.0;
     record(format!(
         "BATTLE finisher asked level={} attacker={} target={}",
-        query.level, kill.attacker.id, kill.target.id
+        crate::routes::sanitize_log_token(&query.level),
+        crate::routes::sanitize_log_token(&kill.attacker.id),
+        crate::routes::sanitize_log_token(&kill.target.id),
     ));
     Json(finisher.ask_now(&query.level, kill, &place, scene)).into_response()
 }

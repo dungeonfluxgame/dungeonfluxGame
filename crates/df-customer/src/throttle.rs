@@ -16,7 +16,8 @@ use df_types::{AccountId, saturating_millis};
 
 use crate::tokens::{RandomUnavailable, keyed_digest, keyed_digest_parts, random_bytes};
 
-/// Keys tracked at once; at the bound, expired windows go first, then the oldest.
+/// Keys tracked per scope at once; at the bound, only expired windows are pruned and a full live
+/// table fails closed.
 pub const MAXIMUM_TRACKED_KEYS: usize = 65_536;
 
 /// What a counter limits. Each has its own policy in the tunables.
@@ -39,6 +40,26 @@ pub enum ThrottleScope {
 }
 
 impl ThrottleScope {
+    const COUNT: usize = 13;
+
+    const fn index(self) -> usize {
+        match self {
+            Self::LoginFailuresPerEmail => 0,
+            Self::LoginPerIp => 1,
+            Self::SignupPerIp => 2,
+            Self::SignupPerEmail => 3,
+            Self::ResetPerEmail => 4,
+            Self::ResetPerIp => 5,
+            Self::VerificationResendPerAccount => 6,
+            Self::TokenPagePerIp => 7,
+            Self::PasswordChangePerAccount => 8,
+            Self::EmailChangePerAccount => 9,
+            Self::ProfilePerAccount => 10,
+            Self::DataPerAccount => 11,
+            Self::CheckoutPerAccount => 12,
+        }
+    }
+
     pub const fn label(self) -> &'static str {
         match self {
             Self::LoginFailuresPerEmail => "login_failures_per_email",
@@ -80,9 +101,16 @@ pub struct AttemptToken {
     window_started_at_ms: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TrackedWindow {
+    window: Window,
+    expires_at_ms: u64,
+}
+
 pub struct Throttles {
     key: [u8; 32],
-    windows: Mutex<HashMap<Key, Window>>,
+    capacity: usize,
+    windows: Mutex<[HashMap<[u8; 16], TrackedWindow>; ThrottleScope::COUNT]>,
     in_flight: Mutex<HashMap<[u8; 16], u32>>,
 }
 
@@ -111,9 +139,14 @@ impl Drop for InFlight<'_> {
 
 impl Throttles {
     pub fn new() -> Result<Self, RandomUnavailable> {
+        Self::with_capacity(MAXIMUM_TRACKED_KEYS)
+    }
+
+    fn with_capacity(capacity: usize) -> Result<Self, RandomUnavailable> {
         Ok(Self {
             key: random_bytes::<32>()?,
-            windows: Mutex::new(HashMap::new()),
+            capacity,
+            windows: Mutex::new(std::array::from_fn(|_| HashMap::new())),
             in_flight: Mutex::new(HashMap::new()),
         })
     }
@@ -166,7 +199,9 @@ impl Throttles {
         }
     }
 
-    fn windows(&self) -> std::sync::MutexGuard<'_, HashMap<Key, Window>> {
+    fn windows(
+        &self,
+    ) -> std::sync::MutexGuard<'_, [HashMap<[u8; 16], TrackedWindow>; ThrottleScope::COUNT]> {
         // A poisoned map still holds valid windows; counting continues.
         self.windows
             .lock()
@@ -183,7 +218,10 @@ impl Throttles {
         now_ms: u64,
     ) -> ThrottleDecision {
         let key = self.key(scope, subject);
-        decide(policy, self.windows().get(&key).copied(), now_ms)
+        let current = self.windows()[key.scope.index()]
+            .get(&key.digest)
+            .map(|entry| entry.window);
+        decide(policy, current, now_ms)
     }
 
     #[cfg(test)]
@@ -196,12 +234,26 @@ impl Throttles {
         now_ms: u64,
     ) {
         let key = self.key(scope, subject);
-        let mut windows = self.windows();
-        let next = counted(policy, windows.get(&key).copied(), now_ms);
-        if !windows.contains_key(&key) && windows.len() >= MAXIMUM_TRACKED_KEYS {
-            evict(&mut windows, policy, now_ms);
+        let mut all_windows = self.windows();
+        let scope_windows = &mut all_windows[key.scope.index()];
+        let current = scope_windows.get(&key.digest).map(|entry| entry.window);
+        let next = counted(policy, current, now_ms);
+        let expires_at_ms = next
+            .started_at_ms
+            .saturating_add(saturating_millis(policy.window));
+        if current.is_none() && scope_windows.len() >= self.capacity {
+            prune_expired(scope_windows, now_ms);
+            if scope_windows.len() >= self.capacity {
+                return;
+            }
         }
-        windows.insert(key, next);
+        scope_windows.insert(
+            key.digest,
+            TrackedWindow {
+                window: next,
+                expires_at_ms,
+            },
+        );
     }
 
     /// Checks and, when allowed, counts in one step (for limits on every attempt). The check and
@@ -230,17 +282,36 @@ impl Throttles {
         now_ms: u64,
     ) -> Result<AttemptToken, ThrottleDecision> {
         let key = self.key(scope, subject);
-        let mut windows = self.windows();
-        let current = windows.get(&key).copied();
+        let mut all_windows = self.windows();
+        let scope_windows = &mut all_windows[key.scope.index()];
+        let current = scope_windows.get(&key.digest).map(|entry| entry.window);
         let decision = decide(policy, current, now_ms);
         if decision != ThrottleDecision::Allowed {
             return Err(decision);
         }
         let next = counted(policy, current, now_ms);
-        if current.is_none() && windows.len() >= MAXIMUM_TRACKED_KEYS {
-            evict(&mut windows, policy, now_ms);
+        let expires_at_ms = next
+            .started_at_ms
+            .saturating_add(saturating_millis(policy.window));
+        if current.is_none() && scope_windows.len() >= self.capacity {
+            prune_expired(scope_windows, now_ms);
+            if scope_windows.len() >= self.capacity {
+                let retry_after_ms = scope_windows
+                    .values()
+                    .map(|entry| entry.expires_at_ms.saturating_sub(now_ms))
+                    .min()
+                    .unwrap_or_else(|| saturating_millis(policy.window))
+                    .max(1);
+                return Err(ThrottleDecision::Throttled { retry_after_ms });
+            }
         }
-        windows.insert(key, next);
+        scope_windows.insert(
+            key.digest,
+            TrackedWindow {
+                window: next,
+                expires_at_ms,
+            },
+        );
         Ok(AttemptToken {
             key,
             window_started_at_ms: next.started_at_ms,
@@ -251,30 +322,21 @@ impl Throttles {
     /// the window the attempt was counted in: when that window has ended and a newer one has begun
     /// (or the key was evicted), nothing is subtracted from the newer window.
     pub fn refund(&self, token: AttemptToken) {
-        if let Some(window) = self.windows().get_mut(&token.key)
-            && window.started_at_ms == token.window_started_at_ms
+        if let Some(entry) = self.windows()[token.key.scope.index()].get_mut(&token.key.digest)
+            && entry.window.started_at_ms == token.window_started_at_ms
         {
-            window.count = window.count.saturating_sub(1);
+            entry.window.count = entry.window.count.saturating_sub(1);
         }
     }
 
     #[cfg(test)]
     fn tracked(&self) -> usize {
-        self.windows().len()
+        self.windows().iter().map(HashMap::len).sum()
     }
 }
 
-fn evict(windows: &mut HashMap<Key, Window>, policy: ThrottlePolicy, now_ms: u64) {
-    let window_ms = saturating_millis(policy.window);
-    windows.retain(|_, window| now_ms.saturating_sub(window.started_at_ms) < window_ms);
-    if windows.len() >= MAXIMUM_TRACKED_KEYS
-        && let Some(oldest) = windows
-            .iter()
-            .min_by_key(|(_, window)| window.started_at_ms)
-            .map(|(key, _)| *key)
-    {
-        windows.remove(&oldest);
-    }
+fn prune_expired(windows: &mut HashMap<[u8; 16], TrackedWindow>, now_ms: u64) {
+    windows.retain(|_, entry| now_ms < entry.expires_at_ms);
 }
 
 #[cfg(test)]
@@ -409,5 +471,151 @@ mod tests {
             throttles.count(ThrottleScope::LoginPerIp, Subject::Ip(Some(ip)), POLICY, 0);
         }
         assert_eq!(throttles.tracked(), MAXIMUM_TRACKED_KEYS);
+    }
+
+    #[test]
+    fn short_window_eviction_never_wipes_active_long_window_lockouts() {
+        let throttles = Throttles::with_capacity(16).unwrap();
+        let login_email_policy =
+            crate::tunables::default_policy(ThrottleScope::LoginFailuresPerEmail);
+        let login_ip_policy = crate::tunables::default_policy(ThrottleScope::LoginPerIp);
+        let token_page_policy = crate::tunables::default_policy(ThrottleScope::TokenPagePerIp);
+        let reset_ip_policy = crate::tunables::default_policy(ThrottleScope::ResetPerIp);
+
+        let victim_email = Subject::Email("victim@example.test");
+        let attacker_ip = Subject::Ip(Some(IpAddr::from([192, 0, 2, 10])));
+        for _ in 0..login_email_policy.limit {
+            assert_eq!(
+                throttles.admit(
+                    ThrottleScope::LoginFailuresPerEmail,
+                    victim_email,
+                    login_email_policy,
+                    0,
+                ),
+                ThrottleDecision::Allowed
+            );
+        }
+        for _ in 0..login_ip_policy.limit {
+            assert_eq!(
+                throttles.admit(ThrottleScope::LoginPerIp, attacker_ip, login_ip_policy, 0),
+                ThrottleDecision::Allowed
+            );
+        }
+
+        // Past the 1-minute window of TokenPagePerIp / ResetPerIp, still well inside 15 minutes.
+        let later_ms = 61_000;
+        for index in 0..32_u8 {
+            let ip = Subject::Ip(Some(IpAddr::from([198, 51, 100, index])));
+            let _ = throttles.admit(
+                ThrottleScope::TokenPagePerIp,
+                ip,
+                token_page_policy,
+                later_ms,
+            );
+            let _ = throttles.admit(ThrottleScope::ResetPerIp, ip, reset_ip_policy, later_ms);
+        }
+
+        assert!(matches!(
+            throttles.check(
+                ThrottleScope::LoginFailuresPerEmail,
+                victim_email,
+                login_email_policy,
+                later_ms,
+            ),
+            ThrottleDecision::Throttled { .. }
+        ));
+        assert!(matches!(
+            throttles.check(
+                ThrottleScope::LoginPerIp,
+                attacker_ip,
+                login_ip_policy,
+                later_ms,
+            ),
+            ThrottleDecision::Throttled { .. }
+        ));
+
+        // Even within a single scope, pruning uses each entry's own expiry, never the caller's.
+        let same_scope = Throttles::with_capacity(4).unwrap();
+        let long_policy = ThrottlePolicy {
+            limit: 1,
+            window: Duration::from_secs(900),
+        };
+        let short_policy = ThrottlePolicy {
+            limit: 1,
+            window: Duration::from_secs(60),
+        };
+        assert_eq!(
+            same_scope.admit(ThrottleScope::LoginPerIp, attacker_ip, long_policy, 0),
+            ThrottleDecision::Allowed
+        );
+        for index in 1..4_u8 {
+            let ip = Subject::Ip(Some(IpAddr::from([203, 0, 113, index])));
+            assert_eq!(
+                same_scope.admit(ThrottleScope::LoginPerIp, ip, short_policy, 0),
+                ThrottleDecision::Allowed
+            );
+        }
+        // Trigger pruning at 61s with the short policy: expired short entries clear, long survives.
+        let newcomer = Subject::Ip(Some(IpAddr::from([203, 0, 113, 99])));
+        assert_eq!(
+            same_scope.admit(ThrottleScope::LoginPerIp, newcomer, short_policy, later_ms),
+            ThrottleDecision::Allowed
+        );
+        assert!(matches!(
+            same_scope.check(
+                ThrottleScope::LoginPerIp,
+                attacker_ip,
+                long_policy,
+                later_ms
+            ),
+            ThrottleDecision::Throttled { .. }
+        ));
+    }
+
+    #[test]
+    fn saturated_live_table_fails_closed_without_evicting_active_lockouts() {
+        let capacity = 8;
+        let throttles = Throttles::with_capacity(capacity).unwrap();
+        let locked_ip = Subject::Ip(Some(IpAddr::from([192, 0, 2, 1])));
+        for _ in 0..POLICY.limit {
+            assert_eq!(
+                throttles.admit(ThrottleScope::LoginPerIp, locked_ip, POLICY, 0),
+                ThrottleDecision::Allowed
+            );
+        }
+        assert!(matches!(
+            throttles.check(ThrottleScope::LoginPerIp, locked_ip, POLICY, 1_000),
+            ThrottleDecision::Throttled { .. }
+        ));
+        for index in 1..capacity {
+            let ip = Subject::Ip(Some(IpAddr::from([192, 0, 2, (index + 1) as u8])));
+            assert_eq!(
+                throttles.admit(ThrottleScope::LoginPerIp, ip, POLICY, 1_000),
+                ThrottleDecision::Allowed
+            );
+        }
+        assert_eq!(throttles.tracked(), capacity);
+
+        // Table is full of live entries: a new key must fail closed rather than evict locked_ip.
+        let newcomer = Subject::Ip(Some(IpAddr::from([198, 51, 100, 1])));
+        assert!(matches!(
+            throttles.admit(ThrottleScope::LoginPerIp, newcomer, POLICY, 2_000),
+            ThrottleDecision::Throttled { retry_after_ms } if retry_after_ms > 0
+        ));
+        assert!(matches!(
+            throttles.reserve(ThrottleScope::LoginPerIp, newcomer, POLICY, 2_000),
+            Err(ThrottleDecision::Throttled { retry_after_ms }) if retry_after_ms > 0
+        ));
+        assert!(matches!(
+            throttles.check(ThrottleScope::LoginPerIp, locked_ip, POLICY, 2_000),
+            ThrottleDecision::Throttled { .. }
+        ));
+        assert_eq!(throttles.tracked(), capacity);
+
+        // Once the window expires, expired entries are pruned and new keys are admitted again.
+        assert_eq!(
+            throttles.admit(ThrottleScope::LoginPerIp, newcomer, POLICY, 62_000),
+            ThrottleDecision::Allowed
+        );
     }
 }

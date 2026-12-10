@@ -94,11 +94,29 @@ pub(crate) fn restore(state: &HostState, checkpoint: &BattleCheckpoint) -> Resul
     Ok(())
 }
 
+/// Maximum living entities allowed in a restored battle checkpoint.
+pub const MAX_CHECKPOINT_ENTITIES: usize = 65_536;
+/// Maximum entity slot index allowed in a restored battle checkpoint (bounds `0..=highest`).
+pub const MAX_CHECKPOINT_ENTITY_SLOT: u32 = 65_535;
+
 fn rebuild_world(checkpoint: &BattleCheckpoint) -> Result<World, String> {
+    if checkpoint.entities.len() > MAX_CHECKPOINT_ENTITIES {
+        return Err(format!(
+            "the checkpoint exceeds the maximum entity count ({MAX_CHECKPOINT_ENTITIES})"
+        ));
+    }
     let mut world = World::new();
-    let living: BTreeSet<u32> = checkpoint.entities.iter().map(|saved| saved.slot).collect();
-    if living.len() != checkpoint.entities.len() {
-        return Err("the checkpoint holds one entity slot twice".to_owned());
+    let mut living = BTreeSet::new();
+    for saved in &checkpoint.entities {
+        if saved.slot > MAX_CHECKPOINT_ENTITY_SLOT {
+            return Err(format!(
+                "entity slot {} exceeds maximum ({MAX_CHECKPOINT_ENTITY_SLOT})",
+                saved.slot
+            ));
+        }
+        if !living.insert(saved.slot) {
+            return Err("the checkpoint holds one entity slot twice".to_owned());
+        }
     }
     let slots: Vec<Entity> = match living.last() {
         Some(&highest) => (0..=highest).map(|_| world.spawn()).collect(),

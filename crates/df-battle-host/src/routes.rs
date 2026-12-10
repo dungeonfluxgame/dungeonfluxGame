@@ -4,7 +4,6 @@
 //! pause, seek, resume and loading a replay). [`BattleHost`] is also what the table calls to
 //! start, read and stop a battle (planning/battle-integration.md).
 use std::collections::BTreeMap;
-use std::num::NonZeroUsize;
 use std::path::{Path as FilePath, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,7 +11,7 @@ use std::time::Duration;
 use axum::Json;
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -91,14 +90,31 @@ pub struct BattleHost {
     /// Per-level cached serialized `BattleView` JSON for the latest gRPC `WatchBattle` version,
     /// avoiding redundant snapshot builds and JSON encoding across concurrent subscribers.
     battle_view_cache: tokio::sync::Mutex<BTreeMap<String, (u64, Arc<Vec<u8>>)>>,
-    /// Admission handle for WebSocket upgrades to the gRPC BattleService tunnel.
-    grpc_admission: df_rpc_bridge::NativeAdmission,
-    /// Pending incoming tunnel stream handed once to the Tonic BattleService server task.
-    grpc_incoming: std::sync::Mutex<Option<df_rpc_bridge::NativeIncoming>>,
+    /// Active-tunnel permit semaphore capping concurrent live `/battle/grpc` WebSocket sessions.
+    grpc_tunnel_slots: Arc<tokio::sync::Semaphore>,
     /// Bounded structured log ring buffer forwarding to `df-observe` and queryable via MCP.
     log_sink: Arc<LogSink>,
     /// Live battle and dynamic custom toggles managed via MCP.
     toggles: Arc<ToggleRegistry>,
+}
+
+/// Maximum character length of one untrusted token interpolated into a `BATTLE` audit line.
+const MAX_LOG_TOKEN_CHARS: usize = 96;
+
+/// Sanitizes an untrusted token for single-line key=value `BATTLE` audit logs: replaces
+/// whitespace, `=`, quotes, and control characters with `_` and caps length so callers cannot
+/// inject newlines or spoof correlation fields (`op=`, `seat=`, `ms=`).
+pub(crate) fn sanitize_log_token(text: &str) -> String {
+    text.chars()
+        .take(MAX_LOG_TOKEN_CHARS)
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || "_:/.-".contains(ch) {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 fn record(line: String) {
@@ -206,10 +222,6 @@ rows={rows}",
         }
         let default_level =
             default_level(&settings.assets_directory).filter(|level| floors.contains_key(level));
-        let (grpc_admission, grpc_incoming) = df_rpc_bridge::NativeIncoming::bounded(
-            NonZeroUsize::new(64).expect("non-zero gRPC tunnel capacity"),
-        )
-        .expect("64 is within Tokio semaphore capacity");
         Self {
             catalog,
             floors,
@@ -223,8 +235,9 @@ rows={rows}",
             gauntlets: tokio::sync::Mutex::new(GauntletBook::default()),
             state_version: Arc::new(tokio::sync::watch::channel(1).0),
             battle_view_cache: tokio::sync::Mutex::new(BTreeMap::new()),
-            grpc_admission,
-            grpc_incoming: std::sync::Mutex::new(Some(grpc_incoming)),
+            grpc_tunnel_slots: Arc::new(tokio::sync::Semaphore::new(
+                crate::grpc::MAX_ACTIVE_GRPC_TUNNELS,
+            )),
             log_sink: Arc::new(LogSink::new()),
             toggles: Arc::new(ToggleRegistry::new()),
         }
@@ -278,17 +291,9 @@ rows={rows}",
         self.state_version.subscribe()
     }
 
-    /// Listener-side admission handle for `/battle/grpc` WebSocket upgrades.
-    pub(crate) fn grpc_admission(&self) -> &df_rpc_bridge::NativeAdmission {
-        &self.grpc_admission
-    }
-
-    /// Takes the one-time `NativeIncoming` stream to start the Tonic `BattleService` server.
-    pub(crate) fn take_grpc_incoming(&self) -> Option<df_rpc_bridge::NativeIncoming> {
-        self.grpc_incoming
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take()
+    /// Reserves one active `/battle/grpc` WebSocket tunnel slot, released when the permit drops.
+    pub(crate) fn try_acquire_grpc_tunnel(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        Arc::clone(&self.grpc_tunnel_slots).try_acquire_owned().ok()
     }
 
     /// The host with `finisher` making clips of its battles' finishing moves.
@@ -485,7 +490,8 @@ rows={rows}",
                     BattleHostError::Battle(error) => format!("{:?}", error.to_string()),
                 };
                 record(format!(
-                    "BATTLE hand refused level={level} request=arena error={reason}"
+                    "BATTLE hand refused level={} request=arena error={reason}",
+                    sanitize_log_token(level)
                 ));
                 None
             }
@@ -691,8 +697,10 @@ async fn retire(arena: Arc<Arena>) {
 /// Maximum request body size accepted by battle host HTTP routes.
 const BATTLE_ROUTE_BODY_LIMIT_BYTES: usize = 64 * 1024;
 
-const BATTLE_CSP: &str = "default-src 'self'; \
-    script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline'; \
+pub(crate) const BATTLE_CSP: &str = "default-src 'self'; \
+    script-src 'self' 'wasm-unsafe-eval' \
+        'sha256-D0S5OrSeg91xqnAji9DP6ztOGFPRryFnosR4LQ1G1gY=' \
+        'sha256-a3dxUD/ty+3+4xCV42frOCC1pZVHObX0OT/WbZXZFDc='; \
     style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; \
     font-src 'self' https://fonts.gstatic.com data:; \
     img-src 'self' data: blob:; \
@@ -702,6 +710,49 @@ const BATTLE_CSP: &str = "default-src 'self'; \
     frame-ancestors 'self'; \
     object-src 'none'; \
     base-uri 'self'";
+
+fn validate_mutating_request_headers(headers: &HeaderMap) -> Result<(), &'static str> {
+    if let Some(raw_host) = headers.get(header::HOST) {
+        let Ok(host) = raw_host.to_str() else {
+            return Err("invalid Host header");
+        };
+        if !crate::grpc::is_valid_host_authority(host) {
+            return Err("invalid Host header");
+        }
+    }
+    let sec_fetch_same_origin = crate::grpc::sec_fetch_site_allowed(headers)?;
+    let origin_verified = if headers.contains_key(header::ORIGIN) {
+        if !crate::grpc::origin_matches_host(headers) {
+            return Err("cross-origin request refused");
+        }
+        true
+    } else {
+        false
+    };
+    if let Some(raw_ct) = headers.get(header::CONTENT_TYPE)
+        && let Ok(ct) = raw_ct.to_str()
+    {
+        let media_type = ct.split(';').next().unwrap_or("").trim();
+        let simple_form = media_type.eq_ignore_ascii_case("application/x-www-form-urlencoded")
+            || media_type.eq_ignore_ascii_case("multipart/form-data")
+            || media_type.eq_ignore_ascii_case("text/plain");
+        if simple_form && !sec_fetch_same_origin && !origin_verified {
+            return Err("cross-origin form content-type refused");
+        }
+    }
+    Ok(())
+}
+
+async fn csrf_guard(request: Request, next: Next) -> Response {
+    if !matches!(
+        *request.method(),
+        Method::GET | Method::HEAD | Method::OPTIONS
+    ) && let Err(reason) = validate_mutating_request_headers(request.headers())
+    {
+        return (StatusCode::FORBIDDEN, reason).into_response();
+    }
+    next.run(request).await
+}
 
 async fn security_headers(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
@@ -767,6 +818,7 @@ pub fn play_router(host: Arc<BattleHost>) -> Router {
             }),
         )
         .layer(DefaultBodyLimit::max(BATTLE_ROUTE_BODY_LIMIT_BYTES))
+        .layer(middleware::from_fn(csrf_guard))
         .layer(middleware::from_fn(security_headers))
         .with_state(host)
 }
@@ -791,6 +843,7 @@ pub fn dev_router(host: Arc<BattleHost>) -> Router {
             get(finisher::routes::dev_view).post(finisher::routes::ask),
         )
         .layer(DefaultBodyLimit::max(BATTLE_ROUTE_BODY_LIMIT_BYTES))
+        .layer(middleware::from_fn(csrf_guard))
         .with_state(host)
 }
 
@@ -888,7 +941,10 @@ async fn level_file(
                 FileError::UnknownLevel => "unknown_level",
                 FileError::InvalidPath => "invalid_path",
             };
-            record(format!("BATTLE file_refused level={level} reason={reason}"));
+            record(format!(
+                "BATTLE file_refused level={} reason={reason}",
+                sanitize_log_token(&level)
+            ));
             match error {
                 FileError::UnknownLevel => StatusCode::NOT_FOUND.into_response(),
                 FileError::InvalidPath => StatusCode::BAD_REQUEST.into_response(),
@@ -898,16 +954,17 @@ async fn level_file(
 }
 
 fn refused(level: &str, refusal: BattleHostError) -> Response {
+    let safe_level = sanitize_log_token(level);
     match refusal {
         BattleHostError::UnknownLevel => {
             record(format!(
-                "BATTLE state_refused level={level} reason=no_level"
+                "BATTLE state_refused level={safe_level} reason=no_level"
             ));
             StatusCode::NOT_FOUND.into_response()
         }
         BattleHostError::Battle(error) => {
             record(format!(
-                "BATTLE state_refused level={level} reason=battle error={:?}",
+                "BATTLE state_refused level={safe_level} reason=battle error={:?}",
                 error.to_string()
             ));
             (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response()
@@ -1037,8 +1094,9 @@ async fn battle_state(State(host): State<Arc<BattleHost>>, Path(level): Path<Str
         Err(refusal) => return refused(&level, refusal),
     };
     record(format!(
-        "BATTLE state served level={level} phase={} round={} active={} combatants={} feed={} \
+        "BATTLE state served level={} phase={} round={} active={} combatants={} feed={} \
 script_error={} reload_error={}",
+        sanitize_log_token(&level),
         view.phase,
         view.round,
         view.active.as_deref().unwrap_or("none"),
@@ -1075,7 +1133,8 @@ async fn inspect(
     };
     let view = inspect_view(&snapshot, floor, query.col, query.row);
     record(format!(
-        "BATTLE inspect level={level} col={} row={} height_m={} from={} cover={} distance_ft={}",
+        "BATTLE inspect level={} col={} row={} height_m={} from={} cover={} distance_ft={}",
+        sanitize_log_token(&level),
         view.col,
         view.row,
         view.height_m
@@ -1171,7 +1230,8 @@ async fn dev_reset(
             reply.errors.push(format!("{level}: {error}"));
         }
         record(format!(
-            "BATTLE dev action=reset level={level} ok={} dynamic_party=true paused={}",
+            "BATTLE dev action=reset level={} ok={} dynamic_party=true paused={}",
+            sanitize_log_token(level),
             reply.errors.is_empty(),
             reply.paused
         ));
@@ -1249,7 +1309,8 @@ fn replay_refused(action: &str, level: &str, refusal: BattleHostError) -> Respon
         BattleHostError::Battle(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     };
     record(format!(
-        "BATTLE replay refused action={action} level={level} status={} reason={reason:?}",
+        "BATTLE replay refused action={action} level={} status={} reason={reason:?}",
+        sanitize_log_token(level),
         status.as_u16()
     ));
     (status, reason).into_response()
@@ -1301,7 +1362,7 @@ async fn timeline_seek(
     let Some(target) = query.target() else {
         record(format!(
             "BATTLE replay refused action=seek level={} status=400 reason=\"one target needed\"",
-            query.level
+            sanitize_log_token(&query.level)
         ));
         return (
             StatusCode::BAD_REQUEST,
