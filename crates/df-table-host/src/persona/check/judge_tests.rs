@@ -11,7 +11,8 @@ use super::judge::{
 };
 use super::request::{
     AnswerField, AttackMode, CheckCall, CheckError, CheckKind, CheckReason, CheckRouteError,
-    CheckTest, CheckVerdict, DcBand, Initiator, ModeGround, Tone, mode_from_key, mode_key,
+    CheckTest, CheckVerdict, DcBand, Feasibility, Initiator, LiveCheckContext, ModeGround, Tone,
+    mode_from_key, mode_key,
 };
 
 fn player() -> super::request::CheckJudgeRequest {
@@ -42,6 +43,7 @@ fn an_athletics_check_stands_with_its_ability_skill_band_and_reason() {
     assert_eq!(
         verdict,
         CheckVerdict {
+            feasibility: Feasibility::Uncertain,
             initiator: Initiator::Player,
             reason: CheckReason::UncertainWithConsequence,
             call: Some(CheckCall {
@@ -51,6 +53,7 @@ fn an_athletics_check_stands_with_its_ability_skill_band_and_reason() {
                 dc_band: Some(DcBand::Medium),
                 mode: RollMode::Normal,
                 grounds: ModeGround::None,
+                feature_id: None,
                 uses: None,
                 attack_mode: None,
                 target_ac: None,
@@ -73,8 +76,17 @@ fn a_narrator_moment_stands_with_a_narrator_reason() {
 
 #[test]
 fn an_action_that_is_trivial_impossible_or_without_stakes_is_not_rolled() {
-    for reason in ["trivial_no_check", "impossible_no_check", "no_stakes"] {
-        let answer = with(trivial_answer(), json!({"reason": reason}));
+    for (reason, feasibility) in [
+        ("trivial_no_check", "trivial"),
+        ("impossible_no_check", "physically_impossible"),
+        ("physically_impossible", "physically_impossible"),
+        ("socially_unwilling", "socially_unwilling"),
+        ("no_stakes", "trivial"),
+    ] {
+        let answer = with(
+            trivial_answer(),
+            json!({"reason": reason, "feasibility": feasibility}),
+        );
         let verdict = parse_verdict(&answer, &player()).expect("stands");
         assert_eq!(verdict.call, None, "{reason}");
         assert!(!verdict.reason.calls_for_check());
@@ -362,9 +374,55 @@ fn a_contest_is_one_of_the_two_the_rules_have() {
 fn a_mode_needs_a_ground_that_gives_it_and_the_sheet_holds_what_the_ground_needs() {
     let advantaged = with(
         athletics_answer(),
-        json!({"mode": "advantage", "grounds": "character_feature"}),
+        json!({
+            "mode": "advantage",
+            "grounds": "character_feature",
+            "feature_id": "champion_remarkable_athlete"
+        }),
     );
-    assert_eq!(called(&advantaged).mode, RollMode::Advantage);
+    let call = called(&advantaged);
+    assert_eq!(call.mode, RollMode::Advantage);
+    assert_eq!(
+        call.feature_id.as_deref(),
+        Some("champion_remarkable_athlete")
+    );
+    // CharacterFeature without an explicit feature_id is refused.
+    let missing_feature = with(
+        athletics_answer(),
+        json!({"mode": "advantage", "grounds": "character_feature", "feature_id": null}),
+    );
+    assert_eq!(
+        refused(&missing_feature),
+        CheckError::MissingField {
+            field: AnswerField::FeatureId
+        }
+    );
+    // CharacterFeature citing a non-existent feature is refused.
+    let bogus_feature = with(
+        athletics_answer(),
+        json!({
+            "mode": "advantage",
+            "grounds": "character_feature",
+            "feature_id": "invented_feat"
+        }),
+    );
+    assert_eq!(
+        refused(&bogus_feature),
+        CheckError::UnknownFeature {
+            id: "invented_feat".to_owned()
+        }
+    );
+    // Supplying a feature_id when grounds is not character_feature is refused.
+    let stray_feature = with(
+        athletics_answer(),
+        json!({"feature_id": "champion_remarkable_athlete"}),
+    );
+    assert_eq!(
+        refused(&stray_feature),
+        CheckError::UnexpectedField {
+            field: AnswerField::FeatureId
+        }
+    );
     let hunch = with(athletics_answer(), json!({"mode": "advantage"}));
     assert_eq!(
         refused(&hunch),
@@ -560,7 +618,9 @@ fn the_schema_lists_exactly_the_closed_sets() {
         listed("target_creature").len(),
         df_rules::SRD_521_CREATURES.len() + 2
     );
-    assert_eq!(schema["required"].as_array().map(Vec::len), Some(12));
+    assert_eq!(listed("feasibility").len(), Feasibility::ALL.len());
+    assert_eq!(listed("feature_id").len(), request.sheet.features.len() + 1);
+    assert_eq!(schema["required"].as_array().map(Vec::len), Some(14));
 }
 
 #[test]
@@ -1201,6 +1261,152 @@ fn an_attack_on_someone_takes_their_armor_class_from_their_stat_block() {
         )),
         CheckError::UnexpectedField {
             field: AnswerField::TargetCreature
+        }
+    );
+}
+
+#[test]
+fn physical_bounds_and_live_state_are_injected_into_judge_facts() {
+    let mut request = player();
+    request.action = Some("I leap across the 500-foot chasm.".to_owned());
+    request.live_context = Some(LiveCheckContext {
+        strength_score: Some(16),
+        base_speed_ft: Some(30),
+        fly_speed_ft: 0,
+        exhaustion: 2,
+        inventory: vec!["longsword".to_owned(), "hemp-rope".to_owned()],
+        spells: vec!["shield".to_owned()],
+        spell_slots: vec![(1, 2)],
+        social_target_id: None,
+        social_target_attitude: None,
+        social_target_int: None,
+        social_topic: None,
+    });
+    let facts = judge_facts(&request);
+    assert_eq!(facts["character"]["physical_bounds"]["long_jump_ft"], 16);
+    assert_eq!(facts["character"]["physical_bounds"]["high_jump_ft"], 6);
+    assert_eq!(facts["character"]["physical_bounds"]["carry_lb"], 240);
+    assert_eq!(facts["character"]["physical_bounds"]["lift_lb"], 480);
+    assert_eq!(facts["character"]["physical_bounds"]["fly_speed_ft"], 0);
+    assert_eq!(facts["character"]["physical_bounds"]["walk_speed_ft"], 20);
+    assert_eq!(
+        facts["character"]["physical_bounds"]["exhaustion_d20_penalty"],
+        -4
+    );
+    assert_eq!(facts["character"]["live_state"]["exhaustion"], 2);
+    assert_eq!(
+        facts["character"]["live_state"]["inventory"][0],
+        "longsword"
+    );
+    assert_eq!(facts["character"]["live_state"]["spells"][0], "shield");
+
+    // 500-foot jump classified as physically_impossible returns no check, and attempting to call a
+    // roll with physically_impossible feasibility is rejected.
+    let impossible = with(
+        trivial_answer(),
+        json!({
+            "feasibility": "physically_impossible",
+            "reason": "physically_impossible"
+        }),
+    );
+    let verdict = parse_verdict(&impossible, &request).expect("impossible stands");
+    assert_eq!(verdict.feasibility, Feasibility::PhysicallyImpossible);
+    assert_eq!(verdict.call, None);
+
+    let bogus_roll = with(
+        athletics_answer(),
+        json!({"feasibility": "physically_impossible"}),
+    );
+    assert_eq!(
+        parse_verdict(&bogus_roll, &request),
+        Err(CheckError::FeasibilityMismatch {
+            feasibility: Feasibility::PhysicallyImpossible,
+            reason: CheckReason::UncertainWithConsequence,
+        })
+    );
+}
+
+#[test]
+fn target_creature_is_locked_to_scene_creatures_when_provided() {
+    let mut request = player();
+    request.scene_creatures = vec!["bandit".to_owned()];
+    let schema = judge_schema(&request);
+    assert_eq!(
+        schema["properties"]["target_creature"]["enum"],
+        json!(["bandit", null])
+    );
+
+    let present_attack = with(
+        athletics_answer(),
+        json!({
+            "kind": "attack_roll",
+            "skill": null,
+            "ability": null,
+            "uses": "longsword",
+            "attack_mode": "melee",
+            "dc_band": null,
+            "target_creature": "bandit"
+        }),
+    );
+    assert_eq!(
+        parse_verdict(&present_attack, &request)
+            .expect("present creature stands")
+            .call
+            .unwrap()
+            .target_ac,
+        Some(12)
+    );
+
+    let absent_attack = with(present_attack, json!({"target_creature": "guard"}));
+    assert_eq!(
+        parse_verdict(&absent_attack, &request),
+        Err(CheckError::TargetNotInScene {
+            id: "guard".to_owned()
+        })
+    );
+}
+
+#[test]
+fn socially_hesitant_requires_an_srd_influence_skill_and_unwilling_never_rolls() {
+    let hesitant = with(
+        athletics_answer(),
+        json!({
+            "feasibility": "socially_hesitant",
+            "reason": "socially_hesitant",
+            "ability": "charisma",
+            "skill": "persuasion",
+            "dc_band": 15
+        }),
+    );
+    let verdict = parse_verdict(&hesitant, &player()).expect("hesitant persuasion stands");
+    assert_eq!(verdict.feasibility, Feasibility::SociallyHesitant);
+    assert_eq!(
+        verdict.call.as_ref().unwrap().skill,
+        Some(Skill::Persuasion)
+    );
+
+    // Non-Influence skill under socially_hesitant is refused.
+    let bad_skill = with(
+        hesitant,
+        json!({"ability": "strength", "skill": "athletics"}),
+    );
+    assert_eq!(
+        refused(&bad_skill),
+        CheckError::UnsupportedSkill {
+            skill: Skill::Athletics
+        }
+    );
+
+    // Socially unwilling can never force a roll.
+    let unwilling_roll = with(
+        athletics_answer(),
+        json!({"feasibility": "socially_unwilling"}),
+    );
+    assert_eq!(
+        refused(&unwilling_roll),
+        CheckError::FeasibilityMismatch {
+            feasibility: Feasibility::SociallyUnwilling,
+            reason: CheckReason::UncertainWithConsequence,
         }
     );
 }

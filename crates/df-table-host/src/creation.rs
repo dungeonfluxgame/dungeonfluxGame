@@ -45,7 +45,7 @@ pub use self::cli::{CREATION_USAGE, CreationCliError, CreationCommand, parse, ru
 pub(crate) use self::cli::{CREATION_USAGE, CreationCliError, CreationCommand, parse, run};
 #[cfg(feature = "dev-surfaces")]
 pub(crate) use self::desk::seed_starter_build;
-pub use self::desk::{HeroSheetSummary, hero_summary};
+pub use self::desk::{HeroSheetSummary, hero_summaries, hero_summary};
 pub(crate) use self::desk::{
     StartClaim, claim_start, end_launch, hero_sheet, intent_party, mark_committed, party_matches,
     picker, ready_bound, ready_waits, reconcile_lobby, release_seat, release_start,

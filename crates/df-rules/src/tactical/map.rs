@@ -421,25 +421,16 @@ impl BattleMap {
         self.require_cell(from)?;
         self.require_cell(to)?;
         let target_dm = target_height_dm(target_size);
-        let mut cover = barrier_between(&self.step_heights, from, to, target_dm);
-        if cover != Cover::Total {
-            for (&cell, &grade) in &self.cover {
-                if cell != from && intersects(from, to, cell) {
-                    // SRD 5.2.1 p15: a barrier's height determines whether it covers
-                    // half, three-quarters, or the whole target. The authored cover
-                    // label remains a bounded legacy hint, but cannot turn a low
-                    // obstacle into Total Cover.
-                    let height_grade = self
-                        .cover_heights_dm
-                        .get(&cell)
-                        .copied()
-                        .map_or(grade, |height| grade.min(barrier_cover(height, target_dm)));
-                    cover = cover.max(height_grade);
-                    if cover == Cover::Total {
-                        break;
-                    }
-                }
-            }
+        let mut cover = Cover::None;
+        if from != to && (!self.step_heights.is_empty() || !self.cover.is_empty()) {
+            cover = traverse_los_cover(
+                &self.step_heights,
+                &self.cover,
+                &self.cover_heights_dm,
+                from,
+                to,
+                target_dm,
+            );
         }
         for &cell in creatures {
             self.require_cell(cell)?;
@@ -489,88 +480,170 @@ fn barrier_cover(height_dm: u16, target_height_dm: u16) -> Cover {
     }
 }
 
-fn barrier_between(
+fn step_grade(
     steps: &BTreeMap<[Cell; 2], Option<u16>>,
+    a: Cell,
+    b: Cell,
+    target_height_dm: u16,
+) -> Option<Cover> {
+    steps.get(&ordered_step(a, b)).map(|height_dm| {
+        height_dm.map_or(Cover::Total, |height| {
+            barrier_cover(height, target_height_dm)
+        })
+    })
+}
+
+fn cell_cover_grade(
+    cover_map: &BTreeMap<Cell, Cover>,
+    cover_heights_dm: &BTreeMap<Cell, u16>,
+    cell: Cell,
+    target_height_dm: u16,
+) -> Cover {
+    let Some(&grade) = cover_map.get(&cell) else {
+        return Cover::None;
+    };
+    // SRD 5.2.1 p15: a barrier's height determines whether it covers half, three-quarters, or
+    // the whole target. The authored cover label remains a bounded legacy hint, but cannot turn
+    // a low obstacle into Total Cover.
+    cover_heights_dm
+        .get(&cell)
+        .copied()
+        .map_or(grade, |height| {
+            grade.min(barrier_cover(height, target_height_dm))
+        })
+}
+
+/// Exact integer supercover grid traversal (Amanatides & Woo in scaled integer parameter space)
+/// along the centre-to-centre line from `from` to `to`.
+///
+/// Visits every cell strictly after `from` (up to and including `to`) whose open interior is
+/// intersected by the segment, plus every orthogonal edge crossed through its interior and every
+/// 4-edge corner pinch when the ray passes directly through a grid vertex — in O(|dx| + |dy|)
+/// lookups with zero floating-point arithmetic and exact parity with full-map rational clipping.
+fn traverse_los_cover(
+    steps: &BTreeMap<[Cell; 2], Option<u16>>,
+    cover_map: &BTreeMap<Cell, Cover>,
+    cover_heights_dm: &BTreeMap<Cell, u16>,
     from: Cell,
     to: Cell,
     target_height_dm: u16,
 ) -> Cover {
-    if from == to || steps.is_empty() {
-        return Cover::None;
-    }
-    let line_start = [i64::from(from.0) * 2 + 1, i64::from(from.1) * 2 + 1];
-    let line_end = [i64::from(to.0) * 2 + 1, i64::from(to.1) * 2 + 1];
-    let min_x = line_start[0].min(line_end[0]);
-    let max_x = line_start[0].max(line_end[0]);
-    let min_y = line_start[1].min(line_end[1]);
-    let max_y = line_start[1].max(line_end[1]);
-    let signed_area = |origin: [i64; 2], edge_end: [i64; 2], point: [i64; 2]| {
-        (edge_end[0] - origin[0]) * (point[1] - origin[1])
-            - (edge_end[1] - origin[1]) * (point[0] - origin[0])
-    };
-    let within_line_bounds = |point: [i64; 2]| {
-        min_x <= point[0] && point[0] <= max_x && min_y <= point[1] && point[1] <= max_y
-    };
-    // Corners the line touches, with the sides of the line a barrier leaves them on.
+    let dx = i64::from(to.0) - i64::from(from.0);
+    let dy = i64::from(to.1) - i64::from(from.1);
+    let step_x = dx.signum();
+    let step_y = dy.signum();
+    let adx = dx.abs();
+    let ady = dy.abs();
+
+    let mut cx = i64::from(from.0);
+    let mut cy = i64::from(from.1);
+    let end_x = i64::from(to.0);
+    let end_y = i64::from(to.1);
+
     let mut cover = Cover::None;
-    let mut touched: Vec<([i64; 2], Option<Cover>, Option<Cover>)> = Vec::new();
-    for (&[a, b], &height_dm) in steps {
-        let delta = [
-            i64::from(b.0) - i64::from(a.0),
-            i64::from(b.1) - i64::from(a.1),
-        ];
-        if delta[0] != 0 && delta[1] != 0 {
-            continue;
-        }
-        let grade = height_dm.map_or(Cover::Total, |height_dm| {
-            barrier_cover(height_dm, target_height_dm)
-        });
-        let mid = [
-            i64::from(a.0) + i64::from(b.0) + 1,
-            i64::from(a.1) + i64::from(b.1) + 1,
-        ];
-        let side_point_r = [mid[0] - delta[1], mid[1] + delta[0]];
-        let side_point_s = [mid[0] + delta[1], mid[1] - delta[0]];
-        let (side_r, side_s) = (
-            signed_area(line_start, line_end, side_point_r).signum(),
-            signed_area(line_start, line_end, side_point_s).signum(),
-        );
-        if side_r * side_s < 0 {
-            if signed_area(side_point_r, side_point_s, line_start).signum()
-                * signed_area(side_point_r, side_point_s, line_end).signum()
-                < 0
-            {
+
+    if adx == 0 || ady == 0 {
+        while (cx, cy) != (end_x, end_y) {
+            let prev = Cell(cx as u16, cy as u16);
+            cx += step_x;
+            cy += step_y;
+            let next = Cell(cx as u16, cy as u16);
+            if let Some(grade) = step_grade(steps, prev, next, target_height_dm) {
                 cover = cover.max(grade);
                 if cover == Cover::Total {
                     return Cover::Total;
                 }
             }
-            continue;
-        }
-        for (corner, side) in [(side_point_r, side_s), (side_point_s, side_r)] {
-            if signed_area(line_start, line_end, corner) != 0 || !within_line_bounds(corner) {
-                continue;
+            cover = cover.max(cell_cover_grade(
+                cover_map,
+                cover_heights_dm,
+                next,
+                target_height_dm,
+            ));
+            if cover == Cover::Total {
+                return Cover::Total;
             }
-            let index = match touched.iter().position(|(known, _, _)| *known == corner) {
-                Some(index) => index,
-                None => {
-                    touched.push((corner, None, None));
-                    touched.len() - 1
-                }
-            };
-            let slot = if side > 0 {
-                &mut touched[index].1
-            } else if side < 0 {
-                &mut touched[index].2
-            } else {
-                continue;
-            };
-            *slot = Some(slot.map_or(grade, |existing| existing.max(grade)));
         }
+        return cover;
     }
-    for (_, left, right) in touched {
-        if let (Some(left), Some(right)) = (left, right) {
-            cover = cover.max(left).max(right);
+
+    // Multiply ray parameter t in [0, 1] by 2 * adx * ady so all grid crossings are exact i64s:
+    // t_max_x = ady (step 2 * ady), t_max_y = adx (step 2 * adx).
+    let mut t_max_x = ady;
+    let mut t_max_y = adx;
+    let t_delta_x = 2 * ady;
+    let t_delta_y = 2 * adx;
+
+    while (cx, cy) != (end_x, end_y) {
+        if t_max_x < t_max_y {
+            let prev = Cell(cx as u16, cy as u16);
+            cx += step_x;
+            t_max_x += t_delta_x;
+            let next = Cell(cx as u16, cy as u16);
+            if let Some(grade) = step_grade(steps, prev, next, target_height_dm) {
+                cover = cover.max(grade);
+            }
+            cover = cover.max(cell_cover_grade(
+                cover_map,
+                cover_heights_dm,
+                next,
+                target_height_dm,
+            ));
+        } else if t_max_y < t_max_x {
+            let prev = Cell(cx as u16, cy as u16);
+            cy += step_y;
+            t_max_y += t_delta_y;
+            let next = Cell(cx as u16, cy as u16);
+            if let Some(grade) = step_grade(steps, prev, next, target_height_dm) {
+                cover = cover.max(grade);
+            }
+            cover = cover.max(cell_cover_grade(
+                cover_map,
+                cover_heights_dm,
+                next,
+                target_height_dm,
+            ));
+        } else {
+            // Exact grid corner hit: ray passes directly through the vertex shared by c00, c10,
+            // c01, c11. Exact tangency does not enter the open interior of c10 or c01, but a wall
+            // pinching both sides of the corner ({c00-c10, c10-c11} vs {c00-c01, c01-c11}) blocks
+            // line of sight.
+            let c00 = Cell(cx as u16, cy as u16);
+            let c10 = Cell((cx + step_x) as u16, cy as u16);
+            let c01 = Cell(cx as u16, (cy + step_y) as u16);
+            let c11 = Cell((cx + step_x) as u16, (cy + step_y) as u16);
+            if !steps.is_empty() {
+                let side_a = [
+                    step_grade(steps, c00, c10, target_height_dm),
+                    step_grade(steps, c10, c11, target_height_dm),
+                ]
+                .into_iter()
+                .flatten()
+                .max();
+                let side_b = [
+                    step_grade(steps, c00, c01, target_height_dm),
+                    step_grade(steps, c01, c11, target_height_dm),
+                ]
+                .into_iter()
+                .flatten()
+                .max();
+                if let (Some(a), Some(b)) = (side_a, side_b) {
+                    cover = cover.max(a).max(b);
+                }
+            }
+            cx += step_x;
+            cy += step_y;
+            t_max_x += t_delta_x;
+            t_max_y += t_delta_y;
+            cover = cover.max(cell_cover_grade(
+                cover_map,
+                cover_heights_dm,
+                c11,
+                target_height_dm,
+            ));
+        }
+        if cover == Cover::Total {
+            return Cover::Total;
         }
     }
     cover
@@ -617,3 +690,177 @@ fn intersects(from: Cell, to: Cell, cell: Cell) -> bool {
 
 #[cfg(test)]
 mod map_tests;
+
+#[cfg(test)]
+mod supercover_parity_tests {
+    use std::collections::BTreeMap;
+
+    use super::{
+        Cell, Cover, Size, barrier_cover, cell_cover_grade, intersects, ordered_step,
+        target_height_dm, traverse_los_cover,
+    };
+
+    /// Brute-force O(|steps| + |cover|) reference implementation matching the original
+    /// `cover_between_for_size` + `barrier_between` semantics verbatim.
+    fn reference_cover(
+        steps: &BTreeMap<[Cell; 2], Option<u16>>,
+        cover_map: &BTreeMap<Cell, Cover>,
+        cover_heights_dm: &BTreeMap<Cell, u16>,
+        from: Cell,
+        to: Cell,
+        target_height_dm: u16,
+    ) -> Cover {
+        let mut cover = reference_barrier(steps, from, to, target_height_dm);
+        if cover != Cover::Total {
+            for &cell in cover_map.keys() {
+                if cell != from && intersects(from, to, cell) {
+                    cover = cover.max(cell_cover_grade(
+                        cover_map,
+                        cover_heights_dm,
+                        cell,
+                        target_height_dm,
+                    ));
+                    if cover == Cover::Total {
+                        break;
+                    }
+                }
+            }
+        }
+        cover
+    }
+
+    fn reference_barrier(
+        steps: &BTreeMap<[Cell; 2], Option<u16>>,
+        from: Cell,
+        to: Cell,
+        target_height_dm: u16,
+    ) -> Cover {
+        if from == to || steps.is_empty() {
+            return Cover::None;
+        }
+        let line_start = [i64::from(from.0) * 2 + 1, i64::from(from.1) * 2 + 1];
+        let line_end = [i64::from(to.0) * 2 + 1, i64::from(to.1) * 2 + 1];
+        let min_x = line_start[0].min(line_end[0]);
+        let max_x = line_start[0].max(line_end[0]);
+        let min_y = line_start[1].min(line_end[1]);
+        let max_y = line_start[1].max(line_end[1]);
+        let signed_area = |origin: [i64; 2], edge_end: [i64; 2], point: [i64; 2]| {
+            (edge_end[0] - origin[0]) * (point[1] - origin[1])
+                - (edge_end[1] - origin[1]) * (point[0] - origin[0])
+        };
+        let within_line_bounds = |point: [i64; 2]| {
+            min_x <= point[0] && point[0] <= max_x && min_y <= point[1] && point[1] <= max_y
+        };
+        let mut cover = Cover::None;
+        let mut touched: Vec<([i64; 2], Option<Cover>, Option<Cover>)> = Vec::new();
+        for (&[a, b], &height_dm) in steps {
+            let delta = [
+                i64::from(b.0) - i64::from(a.0),
+                i64::from(b.1) - i64::from(a.1),
+            ];
+            if delta[0] != 0 && delta[1] != 0 {
+                continue;
+            }
+            let grade = height_dm.map_or(Cover::Total, |h| barrier_cover(h, target_height_dm));
+            let mid = [
+                i64::from(a.0) + i64::from(b.0) + 1,
+                i64::from(a.1) + i64::from(b.1) + 1,
+            ];
+            let side_point_r = [mid[0] - delta[1], mid[1] + delta[0]];
+            let side_point_s = [mid[0] + delta[1], mid[1] - delta[0]];
+            let (side_r, side_s) = (
+                signed_area(line_start, line_end, side_point_r).signum(),
+                signed_area(line_start, line_end, side_point_s).signum(),
+            );
+            if side_r * side_s < 0 {
+                if signed_area(side_point_r, side_point_s, line_start).signum()
+                    * signed_area(side_point_r, side_point_s, line_end).signum()
+                    < 0
+                {
+                    cover = cover.max(grade);
+                    if cover == Cover::Total {
+                        return Cover::Total;
+                    }
+                }
+                continue;
+            }
+            for (corner, side) in [(side_point_r, side_s), (side_point_s, side_r)] {
+                if signed_area(line_start, line_end, corner) != 0 || !within_line_bounds(corner) {
+                    continue;
+                }
+                let index = match touched.iter().position(|(known, _, _)| *known == corner) {
+                    Some(index) => index,
+                    None => {
+                        touched.push((corner, None, None));
+                        touched.len() - 1
+                    }
+                };
+                let slot = if side > 0 {
+                    &mut touched[index].1
+                } else if side < 0 {
+                    &mut touched[index].2
+                } else {
+                    continue;
+                };
+                *slot = Some(slot.map_or(grade, |existing| existing.max(grade)));
+            }
+        }
+        for (_, left, right) in touched {
+            if let (Some(left), Some(right)) = (left, right) {
+                cover = cover.max(left).max(right);
+            }
+        }
+        cover
+    }
+
+    #[test]
+    fn supercover_traversal_matches_reference_for_all_pairs_and_corner_cases() {
+        let mut steps = BTreeMap::new();
+        // Vertical wall segment, horizontal wall segment, corner pinch, low fence (half),
+        // three-quarters parapet, and a diagonal step (must not block LOS).
+        steps.insert(ordered_step(Cell(2, 1), Cell(3, 1)), None);
+        steps.insert(ordered_step(Cell(2, 2), Cell(3, 2)), Some(14));
+        steps.insert(ordered_step(Cell(3, 2), Cell(3, 3)), Some(10));
+        steps.insert(ordered_step(Cell(4, 4), Cell(5, 4)), Some(6));
+        steps.insert(ordered_step(Cell(1, 4), Cell(1, 5)), None);
+        steps.insert(ordered_step(Cell(1, 1), Cell(2, 2)), None); // diagonal: ignored
+
+        let mut cover_map = BTreeMap::new();
+        let mut cover_heights = BTreeMap::new();
+        cover_map.insert(Cell(2, 3), Cover::Half);
+        cover_map.insert(Cell(4, 2), Cover::ThreeQuarters);
+        cover_heights.insert(Cell(4, 2), 14);
+        cover_map.insert(Cell(5, 5), Cover::Total);
+        cover_heights.insert(Cell(5, 5), 10); // height caps Total -> Half for Medium
+        cover_map.insert(Cell(1, 6), Cover::Total);
+
+        let target_dm = target_height_dm(Size::Medium);
+        for x0 in 0..8 {
+            for y0 in 0..8 {
+                for x1 in 0..8 {
+                    for y1 in 0..8 {
+                        let from = Cell(x0, y0);
+                        let to = Cell(x1, y1);
+                        let got = traverse_los_cover(
+                            &steps,
+                            &cover_map,
+                            &cover_heights,
+                            from,
+                            to,
+                            target_dm,
+                        );
+                        let want = reference_cover(
+                            &steps,
+                            &cover_map,
+                            &cover_heights,
+                            from,
+                            to,
+                            target_dm,
+                        );
+                        assert_eq!(got, want, "supercover mismatch for {from:?} -> {to:?}");
+                    }
+                }
+            }
+        }
+    }
+}

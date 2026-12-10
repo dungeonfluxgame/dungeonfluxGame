@@ -844,8 +844,9 @@ async fn paypal_http_calls_release_the_database_lock_and_account_capacity_is_sha
                     .await
                     .unwrap();
                 let connection =
-                    tokio::time::timeout(Duration::from_secs(1), paypal.connection.lock())
+                    tokio::time::timeout(Duration::from_secs(1), paypal.connection.acquire())
                         .await
+                        .unwrap()
                         .unwrap();
                 connection.client.simple_query("SELECT 1").await.unwrap();
                 drop(connection);
@@ -876,8 +877,9 @@ async fn paypal_http_calls_release_the_database_lock_and_account_capacity_is_sha
                     .await
                     .unwrap();
                 let connection =
-                    tokio::time::timeout(Duration::from_secs(1), paypal.connection.lock())
+                    tokio::time::timeout(Duration::from_secs(1), paypal.connection.acquire())
                         .await
+                        .unwrap()
                         .unwrap();
                 connection.client.simple_query("SELECT 1").await.unwrap();
                 drop(connection);

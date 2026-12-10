@@ -24,15 +24,15 @@ use joltc_sys::{
     JPC_ObjectVsBroadPhaseLayerFilter_new, JPC_ObjectVsBroadPhaseLayerFilterFns, JPC_PhysicsSystem,
     JPC_PhysicsSystem_GetBodyInterface, JPC_PhysicsSystem_Init, JPC_PhysicsSystem_Update,
     JPC_PhysicsSystem_delete, JPC_PhysicsSystem_new, JPC_Quat, JPC_RVec3,
-    JPC_RegisterDefaultAllocator, JPC_RegisterTypes, JPC_Shape, JPC_Shape_Release, JPC_String,
-    JPC_String_c_str, JPC_String_delete, JPC_TempAllocatorImpl, JPC_TempAllocatorImpl_delete,
+    JPC_RegisterDefaultAllocator, JPC_RegisterTypes, JPC_Shape, JPC_String, JPC_String_c_str,
+    JPC_String_delete, JPC_TempAllocatorImpl, JPC_TempAllocatorImpl_delete,
     JPC_TempAllocatorImpl_new, JPC_Vec3,
 };
 
 use crate::playback::Pose;
 use crate::solids::Solid;
 use crate::throw::{DiceTumble, Launch, MAXIMUM_TRACK_FRAMES, Tumble, TumbleError};
-use crate::wire::{DIE_RADIUS_MM, TRAY_HALF_LENGTH_MM, TRAY_HALF_WIDTH_MM};
+use crate::wire::{DIE_RADIUS_MM, DieKind, TRAY_HALF_LENGTH_MM, TRAY_HALF_WIDTH_MM};
 
 const STILL_LAYER: JPC_ObjectLayer = 0;
 const MOVING_LAYER: JPC_ObjectLayer = 1;
@@ -124,6 +124,100 @@ fn initialize_jolt() {
     });
 }
 
+/// The three immutable tray enclosure box shapes (floor/lid, +/-X walls, +/-Z walls), built once
+/// and shared across all throws for the lifetime of the process.
+fn cached_tray_shapes() -> &'static [usize; 3] {
+    static TRAY_SHAPES: OnceLock<[usize; 3]> = OnceLock::new();
+    TRAY_SHAPES.get_or_init(|| {
+        initialize_jolt();
+        let (length, width) = (TRAY_HALF_LENGTH_MM / 1000.0, TRAY_HALF_WIDTH_MM / 1000.0);
+        let (slab, high) = (SLAB_M / 2.0, ENCLOSURE_HEIGHT_M / 2.0);
+        let outer = [length + SLAB_M, width + SLAB_M];
+        let half_extents = [
+            [outer[0], slab, outer[1]],
+            [slab, high, outer[1]],
+            [outer[0], high, slab],
+        ];
+        half_extents.map(|half| {
+            let settings = JPC_BoxShapeSettings {
+                HalfExtent: vector(half),
+                ..Default::default()
+            };
+            let mut shape: *mut JPC_Shape = ptr::null_mut();
+            let mut error: *mut JPC_String = ptr::null_mut();
+            // SAFETY: Jolt is initialized (`initialize_jolt`); `settings` lives through the call.
+            // The returned immutable `JPC_Shape` retains refcount >= 1 for the process lifetime so
+            // any `Tray` body may safely reference it without releasing our static reference.
+            unsafe {
+                if !JPC_BoxShapeSettings_Create(&settings, &mut shape, &mut error) {
+                    release_error(error);
+                    return 0;
+                }
+            }
+            shape as usize
+        })
+    })
+}
+
+fn die_shape_slot(kind: DieKind) -> usize {
+    match kind {
+        DieKind::D4 => 0,
+        DieKind::D6 => 1,
+        DieKind::D8 => 2,
+        DieKind::D10 => 3,
+        DieKind::D12 => 4,
+        DieKind::D20 => 5,
+        DieKind::Percentile => 6,
+    }
+}
+
+/// Immutable convex hull shape for `kind`, built once per [`DieKind`] and shared across all
+/// throws.
+fn cached_die_shape(kind: DieKind) -> Result<*const JPC_Shape, TumbleError> {
+    static DIE_SHAPES: [OnceLock<Result<usize, String>>; 7] = [const { OnceLock::new() }; 7];
+    let entry = DIE_SHAPES[die_shape_slot(kind)].get_or_init(|| {
+        initialize_jolt();
+        let radius_m = DIE_RADIUS_MM / 1000.0;
+        let points: Vec<JPC_Vec3> = Solid::cached(kind)
+            .corners
+            .iter()
+            .map(|corner| vector(corner.map(|axis| axis * radius_m)))
+            .collect();
+        let settings = JPC_ConvexHullShapeSettings {
+            Points: points.as_ptr(),
+            PointsLen: points.len(),
+            MaxConvexRadius: DIE_ROUNDING_M,
+            ..Default::default()
+        };
+        let mut shape: *mut JPC_Shape = ptr::null_mut();
+        let mut error: *mut JPC_String = ptr::null_mut();
+        // SAFETY: Jolt is initialized (`initialize_jolt`); `points` outlives the call; on success
+        // the immutable convex-hull `JPC_Shape` retains its static reference for the process
+        // lifetime; on failure Jolt hands us the error string to free.
+        unsafe {
+            if !JPC_ConvexHullShapeSettings_Create(&settings, &mut shape, &mut error) {
+                let cause = if error.is_null() {
+                    "no reason given".to_owned()
+                } else {
+                    CStr::from_ptr(JPC_String_c_str(error))
+                        .to_string_lossy()
+                        .into_owned()
+                };
+                release_error(error);
+                return Err(cause);
+            }
+        }
+        Ok(shape as usize)
+    });
+    match entry {
+        Ok(addr) => Ok(*addr as *const JPC_Shape),
+        Err(cause) => Err(TumbleError::InvalidShape {
+            kind,
+            cause: cause.clone(),
+        }),
+    }
+}
+
 /// One throw's physics system and everything it needs, freed together.
 struct Tray {
     system: *mut JPC_PhysicsSystem,
@@ -183,59 +277,54 @@ impl Tray {
     fn add_enclosure(&mut self) {
         let (length, width) = (TRAY_HALF_LENGTH_MM / 1000.0, TRAY_HALF_WIDTH_MM / 1000.0);
         let (slab, high) = (SLAB_M / 2.0, ENCLOSURE_HEIGHT_M / 2.0);
-        let outer = [length + SLAB_M, width + SLAB_M];
+        let shapes = cached_tray_shapes();
         let slabs = [
             (
                 [0.0, -slab, 0.0],
-                [outer[0], slab, outer[1]],
+                shapes[0],
                 FELT_FRICTION,
                 FELT_RESTITUTION,
             ),
             (
                 [0.0, ENCLOSURE_HEIGHT_M + slab, 0.0],
-                [outer[0], slab, outer[1]],
+                shapes[0],
                 WALL_FRICTION,
                 WALL_RESTITUTION,
             ),
             (
                 [length + slab, high, 0.0],
-                [slab, high, outer[1]],
+                shapes[1],
                 WALL_FRICTION,
                 WALL_RESTITUTION,
             ),
             (
                 [-length - slab, high, 0.0],
-                [slab, high, outer[1]],
+                shapes[1],
                 WALL_FRICTION,
                 WALL_RESTITUTION,
             ),
             (
                 [0.0, high, width + slab],
-                [outer[0], high, slab],
+                shapes[2],
                 WALL_FRICTION,
                 WALL_RESTITUTION,
             ),
             (
                 [0.0, high, -width - slab],
-                [outer[0], high, slab],
+                shapes[2],
                 WALL_FRICTION,
                 WALL_RESTITUTION,
             ),
         ];
-        for (middle, half, friction, restitution) in slabs {
-            let settings = JPC_BoxShapeSettings {
-                HalfExtent: vector(half),
-                ..Default::default()
-            };
-            let mut shape: *mut JPC_Shape = ptr::null_mut();
-            let mut error: *mut JPC_String = ptr::null_mut();
-            // SAFETY: the settings live through the call; a box of positive size always builds,
-            // and the body below takes its own reference to the shape before ours is released.
+        for (middle, shape_addr, friction, restitution) in slabs {
+            if shape_addr == 0 {
+                continue;
+            }
+            let shape = shape_addr as *const JPC_Shape;
+            // SAFETY: `shape` is a process-static immutable `JPC_Shape` from `cached_tray_shapes`;
+            // `JPC_BodyInterface_CreateAndAddBody` adds its own refcount (released on `Drop`),
+            // leaving our cached static reference intact.
             unsafe {
-                if !JPC_BoxShapeSettings_Create(&settings, &mut shape, &mut error) {
-                    release_error(error);
-                    continue;
-                }
                 let body = JPC_BodyCreationSettings {
                     Position: real_vector(middle),
                     MotionType: JPC_MOTION_TYPE_STATIC,
@@ -250,44 +339,17 @@ impl Tray {
                     &body,
                     JPC_ACTIVATION_DONT_ACTIVATE,
                 );
-                JPC_Shape_Release(shape);
                 self.added.push(id);
             }
         }
     }
 
     fn add_die(&mut self, launch: &Launch) -> Result<JPC_BodyID, TumbleError> {
-        let radius_m = DIE_RADIUS_MM / 1000.0;
-        let points: Vec<JPC_Vec3> = Solid::cached(launch.kind)
-            .corners
-            .iter()
-            .map(|corner| vector(corner.map(|axis| axis * radius_m)))
-            .collect();
-        let settings = JPC_ConvexHullShapeSettings {
-            Points: points.as_ptr(),
-            PointsLen: points.len(),
-            MaxConvexRadius: DIE_ROUNDING_M,
-            ..Default::default()
-        };
-        let mut shape: *mut JPC_Shape = ptr::null_mut();
-        let mut error: *mut JPC_String = ptr::null_mut();
-        // SAFETY: `points` outlives the call; on success the body takes its own reference to the
-        // shape before ours is released; on failure Jolt hands us the error string to free.
+        let shape = cached_die_shape(launch.kind)?;
+        // SAFETY: `shape` is a process-static immutable convex-hull `JPC_Shape` from
+        // `cached_die_shape`; `JPC_BodyInterface_CreateAndAddBody` takes its own refcount and
+        // releases it when `Tray::drop` destroys the body, leaving the cached shape alive.
         unsafe {
-            if !JPC_ConvexHullShapeSettings_Create(&settings, &mut shape, &mut error) {
-                let cause = if error.is_null() {
-                    "no reason given".to_owned()
-                } else {
-                    CStr::from_ptr(JPC_String_c_str(error))
-                        .to_string_lossy()
-                        .into_owned()
-                };
-                release_error(error);
-                return Err(TumbleError::InvalidShape {
-                    kind: launch.kind,
-                    cause,
-                });
-            }
             let [x, y, z, w] = launch.rotation;
             let body = JPC_BodyCreationSettings {
                 Position: real_vector(launch.position_m),
@@ -308,7 +370,6 @@ impl Tray {
             };
             let id =
                 JPC_BodyInterface_CreateAndAddBody(self.bodies, &body, JPC_ACTIVATION_ACTIVATE);
-            JPC_Shape_Release(shape);
             self.added.push(id);
             Ok(id)
         }
@@ -449,3 +510,45 @@ unsafe extern "C" fn objects_meet(
 const OBJECT_PAIR_FNS: JPC_ObjectLayerPairFilterFns = JPC_ObjectLayerPairFilterFns {
     ShouldCollide: Some(objects_meet),
 };
+
+#[cfg(test)]
+mod cache_tests {
+    use super::{JoltTumbler, cached_die_shape, cached_tray_shapes};
+    use crate::throw::{DiceTumble, Launch};
+    use crate::wire::DieKind;
+
+    #[test]
+    fn tray_and_die_shapes_are_cached_by_once_lock_and_safe_across_repeated_throws() {
+        let tray_a = cached_tray_shapes();
+        let tray_b = cached_tray_shapes();
+        assert_eq!(tray_a, tray_b);
+        assert!(tray_a.iter().all(|&addr| addr != 0));
+
+        for kind in DieKind::ALL {
+            let p1 = cached_die_shape(kind).expect("die shape builds");
+            let p2 = cached_die_shape(kind).expect("die shape cached");
+            assert_eq!(p1, p2, "shape pointer must be reused for {kind:?}");
+            assert!(!p1.is_null());
+        }
+
+        let tumbler = JoltTumbler::new();
+        let launches: Vec<Launch> = DieKind::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(idx, kind)| Launch {
+                kind,
+                position_m: [-0.8 + idx as f32 * 0.25, 0.9, 0.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                velocity_m_per_s: [0.4, -0.2, 0.3],
+                spin_rad_per_s: [3.0, 2.0, 1.0],
+            })
+            .collect();
+        let first = tumbler.tumble(&launches).expect("first tumble");
+        let second = tumbler.tumble(&launches).expect("second tumble");
+        assert_eq!(first.paths.len(), DieKind::ALL.len());
+        assert_eq!(
+            first.paths, second.paths,
+            "cached shapes stay deterministic"
+        );
+    }
+}

@@ -613,13 +613,28 @@ pub(crate) async fn table_players(
     records: &[SeatRecord],
     own: Option<&KeyHash>,
 ) -> Result<Vec<TablePlayer>, SeatError> {
-    let engine = state.engine()?;
     let heroes = table_heroes(state, records).await?;
+    table_players_with_heroes(state, records, heroes, own).await
+}
+
+async fn table_players_with_heroes(
+    state: &AppState,
+    records: &[SeatRecord],
+    heroes: Vec<Option<TableHero>>,
+    own: Option<&KeyHash>,
+) -> Result<Vec<TablePlayer>, SeatError> {
+    let engine = state.engine()?;
+    // Batch per-seat authoritative engine queries concurrently instead of awaiting sequentially.
+    let views = futures_util::future::try_join_all(
+        records
+            .iter()
+            .map(|record| table::authoritative(engine, record.seat)),
+    )
+    .await?;
     let mut players = Vec::with_capacity(records.len());
-    for (record, hero) in records.iter().zip(heroes) {
+    for ((record, hero), view) in records.iter().zip(heroes).zip(views) {
         // The roster is the table's own state: a seat that is held or revoked is still at the
         // table and ready or not, and only its own delivery is withheld.
-        let view = table::authoritative(engine, record.seat).await?;
         players.push(TablePlayer {
             seat: record.seat,
             name: record.name.clone(),
@@ -632,14 +647,8 @@ pub(crate) async fn table_players(
     Ok(players)
 }
 
-/// The hero each of `records` plays, from the hero library, with its pack.
-async fn table_heroes(
-    state: &AppState,
-    records: &[SeatRecord],
-) -> Result<Vec<Option<TableHero>>, SeatError> {
-    let mut open = state.seats().open().await?;
-    let books = open.books();
-    Ok(records
+fn heroes_from_books(books: &Books, records: &[SeatRecord]) -> Vec<Option<TableHero>> {
+    records
         .iter()
         .map(|record| {
             let hero = books.hero(record.hero?)?;
@@ -652,7 +661,16 @@ async fn table_heroes(
                 pack: hero.pack.clone(),
             })
         })
-        .collect())
+        .collect()
+}
+
+/// The hero each of `records` plays, from the hero library, with its pack.
+async fn table_heroes(
+    state: &AppState,
+    records: &[SeatRecord],
+) -> Result<Vec<Option<TableHero>>, SeatError> {
+    let mut open = state.seats().open().await?;
+    Ok(heroes_from_books(open.books(), records))
 }
 
 /// `GET PLAY_SEAT_VIEW`: the seat's view (one `ENGINE wire_view` line) as typed data, and who is
@@ -674,12 +692,41 @@ pub(crate) async fn build_seat_view(
         super::presence::sweep(state, now_ms()).await?;
         // The TV lobby follows the table while it gathers.
         super::lobby::show(state).await;
-        let records = state.seats().open().await?.books().records().to_vec();
-        let view = state
-            .engine()?
-            .machine_view(AudienceSpec::Seat { seat })
-            .await?;
-        let players = table_players(state, &records, Some(&key)).await?;
+        // Read talk state before locking `SeatDesk::books` so all book reads batch into one lock.
+        let ask = state.seats().talk().ask_of(seat).cloned();
+        let asked_seat = state.seats().talk().single_asked_seat();
+        let answered = state.seats().talk().answered_of(seat).cloned();
+        let (records, heroes, active_hero, answered_by) = {
+            let mut open = state.seats().open().await?;
+            let books = open.books();
+            let records = books.records().to_vec();
+            let heroes = heroes_from_books(books, &records);
+            let active_hero = if ask.is_none() {
+                match asked_seat {
+                    Some(other) if other != seat => Some(seat_hero_name(books, other)),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let answered_by = answered.map(|answered| AnsweredBy {
+                ask: answered.ask,
+                seat: answered.seat,
+                hero: seat_hero_name(books, answered.seat),
+                said: answered.said,
+            });
+            (records, heroes, active_hero, answered_by)
+        };
+        let engine = state.engine()?;
+        let (view, players) = tokio::try_join!(
+            async {
+                engine
+                    .machine_view(AudienceSpec::Seat { seat })
+                    .await
+                    .map_err(SeatError::from)
+            },
+            table_players_with_heroes(state, &records, heroes, Some(&key)),
+        )?;
         let host = state.seats().host_seat();
         let is_host = host == Some(seat);
         let host_name = host.and_then(|host| {
@@ -695,28 +742,15 @@ pub(crate) async fn build_seat_view(
             None => persona,
         };
         let story = match playing.filter(|_| !table::is_gathering(&view)) {
-            Some(persona) => Some(Box::new(story_of(&state, &persona).await)),
+            Some(persona) => Some(Box::new(story_of(state, &persona).await)),
             None => None,
-        };
-        let ask = state.seats().talk().ask_of(seat).cloned();
-        let asked_seat = state.seats().talk().single_asked_seat();
-        let active_hero = if ask.is_none() {
-            match asked_seat {
-                Some(other) if other != seat => {
-                    let mut open = state.seats().open().await?;
-                    Some(seat_hero_name(open.books(), other))
-                }
-                _ => None,
-            }
-        } else {
-            None
         };
         // Each read of the seat's talk is its own statement: the talk is locked while one runs.
         let talk_waiting = state.seats().talk().talk_waiting(seat);
         let notice = state.seats().talk().notice_of(seat);
         // The roll called for this seat's hero, and the card the shared screen showed for it:
         // the phone shows both as the screen does.
-        let pending_roll = crate::persona::check::pending_roll(&state, seat);
+        let pending_roll = crate::persona::check::pending_roll(state, seat);
         if let Some(pending) = &pending_roll {
             state.seats().talk().roll_called(seat, &pending.roll_id);
         }
@@ -729,22 +763,9 @@ pub(crate) async fn build_seat_view(
             .talk()
             .last_roll(seat, shown_roll.as_ref())
             .map(Box::new);
-        let stt = stt_of(&state, seat);
-        let answered = state.seats().talk().answered_of(seat).cloned();
-        let answered_by = match answered {
-            Some(answered) => {
-                let mut open = state.seats().open().await?;
-                Some(AnsweredBy {
-                    ask: answered.ask,
-                    seat: answered.seat,
-                    hero: seat_hero_name(open.books(), answered.seat),
-                    said: answered.said,
-                })
-            }
-            None => None,
-        };
+        let stt = stt_of(state, seat);
         let (host_step, story_offers, story_state, story_draft) =
-            super::adventure::view_of(&state, is_host);
+            super::adventure::view_of(state, is_host);
         Ok::<_, SeatError>(SeatView {
             revision: view
                 .revision
@@ -760,8 +781,8 @@ pub(crate) async fn build_seat_view(
             can_toggle_ready: table::offers(&view, LobbyAction::Ready) || table::is_ready(&view),
             can_start: is_host
                 && table::offers(&view, LobbyAction::Start)
-                && !super::adventure::plotting(&state)
-                && super::adventure::story_stands(&state),
+                && !super::adventure::plotting(state)
+                && super::adventure::story_stands(state),
             players,
             ask,
             active_hero,
@@ -783,13 +804,13 @@ pub(crate) async fn build_seat_view(
             room_private: state.seats().room_private(),
             is_host,
             host_name,
-            tv_screen: super::lobby::tv_screen_of(&state, table::is_gathering(&view)),
+            tv_screen: super::lobby::tv_screen_of(state, table::is_gathering(&view)),
             host_step,
             story_offers,
             story_state,
             story_draft,
             saved_adventures: if is_host {
-                let dir = super::saves::saves_directory(&state);
+                let dir = super::saves::saves_directory(state);
                 crate::blocking::run_blocking(
                     move || Ok::<_, ()>(super::saves::list_summaries(&dir)),
                     (),
@@ -806,13 +827,13 @@ pub(crate) async fn build_seat_view(
                 .and_then(|scenario| scenario.pending_chronicle(seat))
                 .map(Box::new),
             session_pool: Some({
-                let snap = state.spend().snapshot();
+                let summary = state.spend().summary();
                 SessionPoolSummary {
-                    balance_micro_usd: snap.pool_balance_micro_usd,
-                    total_contributed_micro_usd: snap.total_contributed_micro_usd,
-                    total_billed_micro_usd: snap.total_billed_micro_usd,
-                    profit_margin_bps: snap.profit_margin_bps,
-                    enforced: snap.enforced,
+                    balance_micro_usd: summary.pool_balance_micro_usd,
+                    total_contributed_micro_usd: summary.total_contributed_micro_usd,
+                    total_billed_micro_usd: summary.total_billed_micro_usd,
+                    profit_margin_bps: summary.profit_margin_bps,
+                    enforced: summary.enforced,
                 }
             }),
         })

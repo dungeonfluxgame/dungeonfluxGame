@@ -53,10 +53,14 @@ pub(super) fn body(links: &[String]) -> String {
                     <p>Scan with the phone's camera, on the same Wi-Fi as this PC.</p>"
         .to_owned();
     for link in links {
-        let code = qr_svg(link)
-            .unwrap_or_else(|error| format!("<p>No QR code for this address: {error}.</p>"));
+        let code = qr_svg(link).unwrap_or_else(|error| {
+            format!(
+                "<p>No QR code for this address: {}.</p>",
+                escape(&error.to_string())
+            )
+        });
         // Writing to a `String` cannot fail.
-        let _ = write!(body, "<p class=\"link\">{link}</p>{code}");
+        let _ = write!(body, "<p class=\"link\">{}</p>{code}", escape(link));
     }
     body
 }
@@ -64,12 +68,17 @@ pub(super) fn body(links: &[String]) -> String {
 /// The host link and its QR code, first on the page: the phone that opens it becomes the host. It
 /// is on this loopback page only, never on the TV.
 pub(super) fn host_body(host_link: &str) -> String {
-    let code = qr_svg(host_link)
-        .unwrap_or_else(|error| format!("<p>No QR code for this address: {error}.</p>"));
+    let code = qr_svg(host_link).unwrap_or_else(|error| {
+        format!(
+            "<p>No QR code for this address: {}.</p>",
+            escape(&error.to_string())
+        )
+    });
     format!(
         "<h1>Host: open this on your phone</h1>\
          <p>This link makes the phone the host. Keep it off the TV and do not share it.</p>\
-         <p class=\"link\">{host_link}</p>{code}"
+         <p class=\"link\">{}</p>{code}",
+        escape(host_link)
     )
 }
 

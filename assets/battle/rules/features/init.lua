@@ -47,9 +47,10 @@ local status_defs = {} -- status_defs[id] = true when a status of that name carr
 local loaded = false
 
 -- The file of the function that called `define` (the battle runtime has no debug library: an
--- error raised two levels up carries that file's chunk name and line).
+-- error raised up the call stack carries that file's chunk name and line; level 5 accounts for
+-- the sandboxed `pcall` wrapper around `error`).
 local function caller_file()
-    local _, where = pcall(error, "", 4)
+    local _, where = pcall(error, "", 5)
     return (tostring(where):match("^(.-):%d+:")) or "?"
 end
 

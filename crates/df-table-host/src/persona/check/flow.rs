@@ -22,6 +22,7 @@
 //! hit `CHECK damage at_ms=.. dice=.. total=.. crit=yes|no` and, when no roll is called, `CHECK
 //! skipped character=.. reason=..`.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -32,7 +33,14 @@ use serde_json::{Value, json};
 use df_playground::fixture::RollView;
 use df_playground::limits::MINIMUM_ROLL_HOLD_MS;
 use df_playground::scene::SceneChange;
-use df_rules::roll::{RollMode, RollOutcome, RollRequest, RollResult, RollStyle, Skill};
+use df_rules::influence::{
+    Attitude, InfluenceInput, InfluenceOutcome, InfluenceResult, InfluenceSkill, ModeSource,
+    RETRY_WAIT_HOURS, Willingness, WordQuality, WordTilt, resolve as resolve_influence,
+};
+use df_rules::roll::{
+    Ability, RollMode, RollOutcome, RollRequest, RollResult, RollStyle, Skill,
+    apply_exhaustion_penalty,
+};
 
 use super::judge::judge_check;
 use super::limits::{
@@ -44,8 +52,8 @@ use super::numbers::{spoken_call, spoken_result, test_name};
 use super::pending::{RollWait, pending_of};
 use super::request::{
     CheckCall, CheckError, CheckJudged, CheckKind, CheckReason, CheckRouteError, CheckRun,
-    CheckRunRequest, CheckTimes, CheckVerdict, Initiator, LineVoice, ModeGround, RolledCheck,
-    RolledDamage, mode_key,
+    CheckRunRequest, CheckSheet, CheckTimes, CheckVerdict, Feasibility, Initiator, LineVoice,
+    ModeGround, RolledCheck, RolledDamage, mode_key,
 };
 use super::rolling::{hit_damage, roll_request};
 use super::routes::CheckRoutes;
@@ -270,7 +278,17 @@ fn draw<P: Pacer>(
     let report = rolled.map_err(failed)?;
     #[cfg(feature = "dev-surfaces")]
     crate::fixture_host::note_roll(&report.draws);
-    let result = report.result;
+    let mut result = report.result;
+    if call.kind.is_d20()
+        && let Some(exhaustion) = request
+            .judge
+            .live_context
+            .as_ref()
+            .map(|ctx| ctx.exhaustion)
+            .filter(|level| *level > 0)
+    {
+        apply_exhaustion_penalty(&mut result, exhaustion);
+    }
     let damage = damage_of_hit(routes, call, &request.judge.sheet, &result)?;
     let drawn_ms = pacer.elapsed_ms();
     let mut view =
@@ -367,9 +385,18 @@ pub(super) async fn rolling_seat(app: &AppState, character: &str) -> Option<(u64
 /// what the sheet's own rules give (`judge::sheet_modes`). An ability check, a saving throw, or a
 /// tool check with the tool the scenario names (`request.tool`, a catalog tool: its proficiency
 /// and a skill used with it count as on any tool check). A weapon's test is never made up. None
-/// when the judge called a roll, or nothing was authored.
+/// when the judge called a roll, nothing was authored, or the judge determined the action is
+/// impossible (`ImpossibleNoCheck`, `PhysicallyImpossible`, or `SociallyUnwilling`).
 pub(super) fn dm_called(judged: &CheckJudged, request: &CheckRunRequest) -> Option<CheckJudged> {
     if judged.verdict.call.is_some() {
+        return None;
+    }
+    if judged.verdict.reason.is_impossible()
+        || matches!(
+            judged.verdict.feasibility,
+            Feasibility::PhysicallyImpossible | Feasibility::SociallyUnwilling
+        )
+    {
         return None;
     }
     let (intent, dc_band) = (request.judge.intent.as_ref()?, request.dc?);
@@ -392,6 +419,7 @@ pub(super) fn dm_called(judged: &CheckJudged, request: &CheckRunRequest) -> Opti
     let (mode, grounds) = super::judge::combined_mode(RollMode::Normal, ModeGround::None, rules);
     Some(CheckJudged {
         verdict: CheckVerdict {
+            feasibility: Feasibility::Uncertain,
             initiator: Initiator::Narrator,
             reason: CheckReason::NarratorObstacle,
             call: Some(CheckCall {
@@ -401,6 +429,7 @@ pub(super) fn dm_called(judged: &CheckJudged, request: &CheckRunRequest) -> Opti
                 dc_band: Some(dc_band),
                 mode,
                 grounds,
+                feature_id: None,
                 uses,
                 attack_mode: None,
                 target_ac: None,
@@ -410,6 +439,153 @@ pub(super) fn dm_called(judged: &CheckJudged, request: &CheckRunRequest) -> Opti
         duration_ms: judged.duration_ms,
         designed: judged.designed.clone(),
     })
+}
+
+/// 24 in-game hours between repeated Influence attempts on the same target and request
+/// (SRD 5.2.1 p. 184).
+#[allow(dead_code, reason = "Layer 3 Influence API")]
+pub(super) const INFLUENCE_LOCKOUT_SECS: u64 = (RETRY_WAIT_HOURS as u64) * 3_600;
+
+/// Per-`(character, target, topic)` Influence retry lockout table enforcing the SRD 5.2.1 p. 184
+/// 24-hour wait after a failed social Influence check.
+#[derive(Debug, Clone, Default)]
+#[allow(dead_code, reason = "Layer 3 Influence API")]
+pub(super) struct InfluenceLockouts {
+    failed_at: BTreeMap<(String, String, String), u64>,
+}
+
+#[allow(dead_code, reason = "Layer 3 Influence API")]
+impl InfluenceLockouts {
+    pub(super) fn remaining_secs(
+        &self,
+        character: &str,
+        target: &str,
+        topic: &str,
+        now_game_secs: u64,
+    ) -> Option<u64> {
+        let key = (character.to_owned(), target.to_owned(), topic.to_owned());
+        let last = self.failed_at.get(&key).copied()?;
+        let elapsed = now_game_secs.saturating_sub(last);
+        if elapsed < INFLUENCE_LOCKOUT_SECS {
+            Some(INFLUENCE_LOCKOUT_SECS - elapsed)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn record_failure(
+        &mut self,
+        character: &str,
+        target: &str,
+        topic: &str,
+        now_game_secs: u64,
+    ) {
+        self.failed_at.insert(
+            (character.to_owned(), target.to_owned(), topic.to_owned()),
+            now_game_secs,
+        );
+    }
+}
+
+/// Context needed to resolve a `SociallyUnwilling` or `SociallyHesitant` verdict through
+/// `df_rules::influence::resolve` (SRD 5.2.1 p. 184).
+#[allow(dead_code, reason = "Layer 3 Influence API")]
+pub(super) struct SocialInfluenceContext<'a> {
+    pub(super) character: &'a str,
+    pub(super) target_id: &'a str,
+    pub(super) topic: &'a str,
+    pub(super) attitude: Attitude,
+    pub(super) target_intelligence: u8,
+    pub(super) now_game_secs: u64,
+    pub(super) extra_sources: &'a [ModeSource],
+}
+
+/// Resolves a Layer 3 social check verdict (`SociallyUnwilling` or `SociallyHesitant`) directly
+/// through `df_rules::influence::resolve`:
+/// - `SociallyUnwilling` auto-fails with `NoRoll(NoRollCause::Unwilling)` regardless of any roll.
+/// - `SociallyHesitant` enforces `DC = max(15, target_intelligence)`, attitude Adv/Disadv, and the
+///   24-hour retry lockout per `(character, target_id, topic)`.
+#[allow(dead_code, reason = "Layer 3 Influence API")]
+pub(super) fn resolve_social_influence(
+    verdict: &CheckVerdict,
+    sheet: &CheckSheet,
+    context: &SocialInfluenceContext<'_>,
+    lockouts: &mut InfluenceLockouts,
+    faces: &[u8],
+) -> Result<InfluenceResult, CheckError> {
+    if let Some(remaining_secs) = lockouts.remaining_secs(
+        context.character,
+        context.target_id,
+        context.topic,
+        context.now_game_secs,
+    ) {
+        return Err(CheckError::InfluenceLockedOut {
+            target: context.target_id.to_owned(),
+            remaining_secs,
+        });
+    }
+    let willingness = match verdict.feasibility {
+        Feasibility::SociallyUnwilling => Willingness::Unwilling,
+        Feasibility::SociallyHesitant => Willingness::Hesitant,
+        other => {
+            return Err(CheckError::FeasibilityMismatch {
+                feasibility: other,
+                reason: verdict.reason,
+            });
+        }
+    };
+    let (skill, ability, proficiency_bonus) = if willingness == Willingness::Unwilling {
+        (InfluenceSkill::Persuasion, Ability::Charisma, 0)
+    } else {
+        let call = verdict.call.as_ref().ok_or(CheckError::MissingField {
+            field: super::request::AnswerField::Skill,
+        })?;
+        let raw_skill = call.skill.ok_or(CheckError::MissingField {
+            field: super::request::AnswerField::Skill,
+        })?;
+        let skill = match raw_skill {
+            Skill::Persuasion => InfluenceSkill::Persuasion,
+            Skill::Deception => InfluenceSkill::Deception,
+            Skill::Intimidation => InfluenceSkill::Intimidation,
+            Skill::Performance => InfluenceSkill::Performance,
+            Skill::AnimalHandling => InfluenceSkill::AnimalHandling,
+            other => return Err(CheckError::UnsupportedSkill { skill: other }),
+        };
+        let proficient = sheet.skill_proficiencies.contains(&raw_skill);
+        let bonus = if proficient {
+            sheet.proficiency_bonus
+        } else {
+            0
+        };
+        (skill, raw_skill.ability(), bonus)
+    };
+    let ability_modifier = sheet.modifier(ability)?;
+    let resolved = resolve_influence(InfluenceInput {
+        ability_modifier,
+        proficiency_bonus,
+        skill,
+        attitude: context.attitude,
+        monster_intelligence: context.target_intelligence,
+        willingness,
+        words: WordQuality {
+            tilt: WordTilt::Neutral,
+            reason: "standard tabletop influence",
+        },
+        extra_sources: context.extra_sources,
+        faces,
+    })
+    .map_err(|error| CheckError::MalformedAnswer {
+        reason: format!("influence resolution failed: {error:?}"),
+    })?;
+    if resolved.outcome == InfluenceOutcome::Failure {
+        lockouts.record_failure(
+            context.character,
+            context.target_id,
+            context.topic,
+            context.now_game_secs,
+        );
+    }
+    Ok(resolved)
 }
 
 /// Runs the check `request` asks for: judged, called, rolled, shown, read and cleared. When a seat

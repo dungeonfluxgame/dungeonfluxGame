@@ -18,6 +18,7 @@ use crate::{
     host_api::{HAND_RESOURCE, HeldTick, PendingDraw, write_line},
     limits::MAXIMUM_TICKS_PER_STEP,
     snapshot::{self, BattleSnapshot, GridSnapshot, ReloadStatus, STATE_RESOURCE, TURN_RESOURCE},
+    sync::{HeroBattleState, apply_hero_states_to_world},
     trace::{DiceRoll, TickTrace},
     watch::SourceWatch,
 };
@@ -321,6 +322,16 @@ impl Battle {
             .world
             .borrow_mut()
             .set_dynamic_resource(name, value);
+    }
+
+    pub(crate) fn sync_hero_states(
+        &mut self,
+        states: &[HeroBattleState],
+    ) -> Result<usize, BattleError> {
+        self.ensure_started()?;
+        let mut world = self.engine.state().world.borrow_mut();
+        apply_hero_states_to_world(&mut world, states)
+            .map_err(|message| BattleError::Script { message })
     }
 
     fn ensure_started(&mut self) -> Result<(), BattleError> {

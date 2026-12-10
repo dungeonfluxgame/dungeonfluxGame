@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::inventory::cli::{InventoryCommand, parse as parse_inventory};
 use super::inventory::request::{
-    Changed, History, InventoryError, InventoryReply, InventoryView, OwnerList,
+    Changed, History, InventoryError, InventoryReply, InventoryView, OwnerList, Priced,
 };
 use super::inventory::routes::path;
 use super::inventory::{
@@ -3846,4 +3846,203 @@ async fn a_set_needs_an_operation_and_a_repeat_never_overwrites_what_changed_sin
         refusal(unkeyed(&host, path::INVENTORY_SET, unnamed).await),
         InventoryError::OperationRequired
     );
+}
+
+#[test]
+fn crafted_output_exceeding_twice_material_value_is_refused() {
+    // 1 torch (1 cp) cannot be crafted into a longsword (1,500 cp = 15 GP): SRD 5.2.1 p. 97 caps
+    // crafted output value at 2x consumed raw material value.
+    let bag = inventory(
+        "danny",
+        OwnerKind::Character,
+        &[("torch", 2), ("dagger", 1)],
+    );
+    let things: [String; 0] = [];
+    let ctx = GainContext {
+        things: &things,
+        lying: &[],
+        searched: &[],
+        known: &[],
+        present: &[],
+    };
+    let exploit = [
+        spent("torch", 1),
+        InventoryDelta {
+            source: Some(GainSource::Made),
+            made_from: vec![ItemCount {
+                item: "torch".to_owned(),
+                count: 1,
+            }],
+            name: Some("longsword".to_owned()),
+            look: Some("a forged steel blade".to_owned()),
+            ..delta("longsword", 1, InventoryReason::Gained)
+        },
+    ];
+    let refused = judge_deltas(&bag, &exploit, &ctx);
+    assert!(refused.changes.is_empty(), "{:?}", refused.changes);
+    assert!(
+        refused.refused.iter().any(|err| matches!(
+            err,
+            InventoryError::CraftValueExceeded {
+                item,
+                output_cp: 1_500,
+                max_cp: 2,
+            } if item == "longsword"
+        )),
+        "{:?}",
+        refused.refused
+    );
+
+    // Legitimate craft: 1 dagger (200 cp) -> 2 clubs (10 cp each = 20 cp <= 400 cp) succeeds.
+    let valid = [
+        spent("dagger", 1),
+        InventoryDelta {
+            source: Some(GainSource::Made),
+            made_from: vec![ItemCount {
+                item: "dagger".to_owned(),
+                count: 1,
+            }],
+            name: Some("club".to_owned()),
+            look: Some("a sturdy wooden club".to_owned()),
+            ..delta("club", 2, InventoryReason::Gained)
+        },
+    ];
+    let ok = judge_deltas(&bag, &valid, &ctx);
+    assert!(ok.refused.is_empty(), "{:?}", ok.refused);
+    assert_eq!(ok.changes.len(), 2);
+}
+
+#[tokio::test]
+async fn uncatalogued_gathered_items_are_capped_at_ten_and_marked_non_sellable() {
+    let bag = inventory("danny", OwnerKind::Character, &[("dry-sticks", 8)]);
+    let things: [String; 0] = [];
+    let ctx = GainContext {
+        things: &things,
+        lying: &[],
+        searched: &[],
+        known: &[],
+        present: &[],
+    };
+
+    // Gathering 5 more would push total to 13 > 10: refused with GatheredLimitExceeded.
+    let too_many = [InventoryDelta {
+        name: Some("dry sticks".to_owned()),
+        ..gain("dry-sticks", 5, Some(GainSource::Gathered))
+    }];
+    let refused = judge_deltas(&bag, &too_many, &ctx);
+    assert!(refused.changes.is_empty());
+    assert_eq!(
+        refused.refused,
+        [InventoryError::GatheredLimitExceeded {
+            item: "dry-sticks".to_owned(),
+            count: 13,
+            limit: super::inventory::GATHERED_UNCATALOGUED_MAX,
+        }]
+    );
+
+    // Gathering through the host tags the uncatalogued item non_sellable so pricing it fails.
+    let host = host().await;
+    seed(&host, "danny", "character", &[("ochre", 1)]).await;
+    let gathered = [InventoryDelta {
+        name: Some("dry sticks".to_owned()),
+        ..gain("dry-sticks", 3, Some(GainSource::Gathered))
+    }];
+    let applied = take_judged_changes(&host.state, "danny", &gathered, &[]);
+    assert_eq!(applied.len(), 1);
+    let price_reply: InventoryReply<Priced> = post(
+        &host,
+        path::INVENTORY_PRICE,
+        json!({"owner": "danny", "item": "dry-sticks", "price_cp": 50}),
+    )
+    .await;
+    assert_eq!(
+        refusal(price_reply),
+        InventoryError::NotSellable {
+            item: "dry-sticks".to_owned(),
+        }
+    );
+}
+
+#[tokio::test]
+async fn transfer_and_attunement_enforce_srd_weight_and_three_item_limits() {
+    use df_rules::srd_equipment_prices::Weight;
+
+    use super::inventory::MAX_ATTUNEMENT_SLOTS;
+
+    // Carrying capacity check on change_own_with_capacity: plate armor weighs 65 lb (65,000 mp).
+    // A STR 4 hero can only carry 60 lb (60,000 mp).
+    let host = host().await;
+    seed(&host, "weak_hero", "character", &[("ochre", 1)]).await;
+    let over = super::inventory::change_own_with_capacity(
+        &host.state,
+        "weak_hero",
+        InventoryChange::Add {
+            item: "plate-armor".to_owned(),
+            count: 1,
+            name: Some("Plate Armor".to_owned()),
+            look: Some("steel plate".to_owned()),
+            usage: Some(ItemUse::Kept),
+            price_cp: None,
+            why: "found armor".to_owned(),
+        },
+        Some(Weight::from_milli_pounds(60_000)),
+        (None, None),
+    );
+    assert!(
+        matches!(over, Err(InventoryError::OverCapacity { .. })),
+        "{over:?}"
+    );
+    let fits = super::inventory::change_own_with_capacity(
+        &host.state,
+        "weak_hero",
+        InventoryChange::Add {
+            item: "plate-armor".to_owned(),
+            count: 1,
+            name: Some("Plate Armor".to_owned()),
+            look: Some("steel plate".to_owned()),
+            usage: Some(ItemUse::Kept),
+            price_cp: None,
+            why: "found armor".to_owned(),
+        },
+        Some(Weight::from_milli_pounds(150_000)),
+        (None, None),
+    );
+    assert!(fits.is_ok(), "{fits:?}");
+
+    // Attunement 3-item cap + auto-unattune when item count drops to 0 (SRD 5.2.1 p. 221).
+    let bag = inventory(
+        "wizard",
+        OwnerKind::Character,
+        &[
+            ("ring_1", 1),
+            ("ring_2", 1),
+            ("cloak_3", 1),
+            ("amulet_4", 1),
+        ],
+    );
+    let bag = bag.attune("ring_1").unwrap();
+    let bag = bag.attune("ring_2").unwrap();
+    let bag = bag.attune("cloak_3").unwrap();
+    assert_eq!(bag.attuned.len(), MAX_ATTUNEMENT_SLOTS);
+    assert_eq!(
+        bag.attune("amulet_4"),
+        Err(InventoryError::AttunementLimit {
+            owner: "wizard".to_owned(),
+            limit: MAX_ATTUNEMENT_SLOTS,
+        })
+    );
+    assert_eq!(
+        bag.attune("ring_1"),
+        Err(InventoryError::AlreadyAttuned {
+            owner: "wizard".to_owned(),
+            item: "ring_1".to_owned(),
+        })
+    );
+
+    // Losing an attuned item automatically breaks its attunement, freeing a slot.
+    let (after_loss, _) = apply_changes(&bag, &[consume("ring_1", 1)]).unwrap();
+    assert!(!after_loss.attuned.iter().any(|id| id == "ring_1"));
+    assert_eq!(after_loss.attuned.len(), 2);
+    let after_reattune = after_loss.attune("amulet_4").unwrap();
+    assert_eq!(after_reattune.attuned.len(), 3);
 }

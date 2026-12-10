@@ -170,18 +170,21 @@ impl BattleService for BattleGrpcService {
             .check_host_for_level(&headers, &level)
             .await
             .is_ok();
-        let initial_view = host
-            .build_battle_view(&level, allow_spawn)
-            .await
-            .map_err(host_error_status)?;
-        let initial_json = serde_json::to_vec(&initial_view)
-            .map_err(|error| Status::internal(format!("serialize battle view: {error}")))?;
         let mut rx = host.subscribe_state_version();
         let initial_version = *rx.borrow_and_update();
-        let initial_bytes = initial_json.len();
+        let initial_shared = host
+            .watch_battle_json(&level, initial_version, allow_spawn)
+            .await
+            .map_err(|error| match error {
+                WatchJsonError::Host(host_err) => host_error_status(host_err),
+                WatchJsonError::Serialize(ser_err) => {
+                    Status::internal(format!("serialize battle view: {ser_err}"))
+                }
+            })?;
+        let initial_bytes = initial_shared.len();
         let initial_event = BattleSnapshotEvent {
             version: initial_version,
-            battle_view_json: initial_json,
+            battle_view_json: initial_shared.as_ref().clone(),
         };
         let mut connect_fields = serde_json::Map::new();
         connect_fields.insert("level".to_owned(), serde_json::json!(level));

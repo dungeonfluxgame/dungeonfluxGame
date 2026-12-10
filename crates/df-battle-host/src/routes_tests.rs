@@ -1257,3 +1257,36 @@ fn battle_csp_defaults_to_wss_only_and_forbids_cleartext_ws_in_https_or_producti
         crate::routes::BATTLE_CSP
     );
 }
+
+#[tokio::test]
+async fn battle_view_cache_reuses_arc_at_same_revision_and_invalidates_on_step() {
+    let (host, _folders) = host(Duration::from_secs(3600), TURNS);
+    let host = Arc::new(host);
+
+    let first = host
+        .watch_battle_json("aaaaaaaa", 1, true)
+        .await
+        .expect("initial battle view JSON");
+    let second = host
+        .watch_battle_json("aaaaaaaa", 2, true)
+        .await
+        .expect("cached battle view JSON");
+    assert!(
+        Arc::ptr_eq(&first, &second),
+        "concurrent/repeated watchers at the same battle revision must share one Arc<Vec<u8>>"
+    );
+
+    // Pausing bumps the arena revision and invalidates the cached BattleView.
+    let arena = host.running("aaaaaaaa").await.expect("arena running");
+    arena.set_paused(Some(true));
+    let third = host
+        .watch_battle_json("aaaaaaaa", 3, true)
+        .await
+        .expect("post-pause battle view JSON");
+    assert!(
+        !Arc::ptr_eq(&first, &third),
+        "arena revision bump must rebuild and replace cached BattleView"
+    );
+    let parsed: serde_json::Value = serde_json::from_slice(&third).expect("valid json");
+    assert_eq!(parsed["paused"], serde_json::json!(true));
+}

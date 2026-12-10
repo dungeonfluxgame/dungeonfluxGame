@@ -163,8 +163,7 @@ impl Finance {
     /// Whether the effective published price version (the one quotes use now) is approved, that
     /// is, not a proposed pilot. A new checkout is created only while this holds.
     pub(crate) async fn new_purchases_allowed(&self) -> PortResult<bool> {
-        self.ensure_connected().await?;
-        let service = self.inner.service.lock().await;
+        let service = self.acquire().await?;
         Ok(service
             .published_presets()
             .await
@@ -189,15 +188,12 @@ impl Finance {
         if sessions.is_empty() {
             return Ok(Vec::new());
         }
-        self.ensure_connected().await?;
         let keys: Vec<SessionKey> = sessions
             .iter()
             .map(|session| SessionKey::from_array(*session.as_bytes()))
             .collect();
-        self.inner
-            .service
-            .lock()
-            .await
+        self.acquire()
+            .await?
             .session_spends(payer(account), &keys)
             .await
             .map_err(read_failed)?
@@ -226,12 +222,9 @@ impl Finance {
             StatementFilter::TopUps => reads::StatementFilter::TopUps,
             StatementFilter::Spend => reads::StatementFilter::Spend,
         };
-        self.ensure_connected().await?;
         let page = self
-            .inner
-            .service
-            .lock()
-            .await
+            .acquire()
+            .await?
             .statement_page(
                 payer(account),
                 filter,
@@ -296,12 +289,9 @@ impl Finance {
 
     /// The money parts of the dashboard stats: this month's spend and the lifetime spend.
     pub(super) async fn money_stats(&self, account: AccountId) -> PortResult<AccountStats> {
-        self.ensure_connected().await?;
         let spent = self
-            .inner
-            .service
-            .lock()
-            .await
+            .acquire()
+            .await?
             .spend_summary(payer(account))
             .await
             .map_err(read_failed)?;
@@ -321,8 +311,7 @@ impl Finance {
         &self,
         account: AccountId,
     ) -> PortResult<Vec<ClosureBlocker>> {
-        self.ensure_connected().await?;
-        let mut service = self.inner.service.lock().await;
+        let mut service = self.acquire().await?;
         let summary = service
             .closure_money_summary_with_pending_checkouts(
                 payer(account),
@@ -379,9 +368,8 @@ impl Finance {
             .filter_map(|target| target.live_session)
             .map(|session| SessionKey::from_array(*session.as_bytes()))
             .collect();
-        self.ensure_connected().await?;
         let (presets, pots) = {
-            let service = self.inner.service.lock().await;
+            let service = self.acquire().await?;
             let presets = service
                 .published_presets()
                 .await
@@ -524,13 +512,10 @@ impl Finance {
         operation: OperationId,
         amount_cents: u32,
     ) -> PortResult<AllocationReplay> {
-        self.ensure_connected().await?;
         Ok(
             match self
-                .inner
-                .service
-                .lock()
-                .await
+                .acquire()
+                .await?
                 .applied_allocation(
                     payer(account),
                     SessionKey::from_array(*session.as_bytes()),
@@ -558,12 +543,9 @@ impl Finance {
         operation: OperationId,
     ) -> PortResult<()> {
         use df_commerce::funding_flows::FundingRefusal;
-        self.ensure_connected().await?;
         let outcome = self
-            .inner
-            .service
-            .lock()
-            .await
+            .acquire()
+            .await?
             .allocate_at_session_policy(
                 payer(account),
                 SessionKey::from_array(*session.as_bytes()),

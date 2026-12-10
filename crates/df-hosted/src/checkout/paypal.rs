@@ -16,15 +16,22 @@ use super::{
     stripe::{CreationState, claim_creation, claim_settlement},
 };
 use crate::{
-    database::Connection,
+    database::{DatabaseError, Pool},
     finance::{DisputeStage, Finance},
 };
 
 pub(super) struct Paypal {
-    pub(super) connection: tokio::sync::Mutex<Connection>,
+    pub(super) connection: Pool,
     /// The PayPal Orders v2 calls, behind the owned settlement port.
     pub(super) provider: Arc<dyn OrderGateway>,
     pub(super) creations: Arc<Mutex<CreationState>>,
+}
+
+fn pool_error(error: DatabaseError) -> Error {
+    match error {
+        DatabaseError::Query(cause) => Error::Database(cause),
+        DatabaseError::Connect | DatabaseError::Migration { .. } => Error::Unavailable,
+    }
 }
 
 /// Closes unissued PayPal checkout receipts older than PayPal's 5-hour idempotency window so
@@ -142,7 +149,7 @@ impl Paypal {
         let id = bytes.get(..16).ok_or(Error::Configuration)?;
         let amount_cents = i32::try_from(cents).map_err(|_| Error::Mismatch)?;
         let (operation, redirect_url, within_window) = {
-            let mut connection = self.connection.lock().await;
+            let mut connection = self.connection.acquire().await.map_err(pool_error)?;
             let transaction = connection
                 .client
                 .transaction()
@@ -230,7 +237,7 @@ impl Paypal {
         }
         let _claim = claim_creation(&self.creations, *account.as_bytes(), operation)?;
         let (order, url) = self.provider.create(&operation_hex, cents).await?;
-        let connection = self.connection.lock().await;
+        let connection = self.connection.acquire().await.map_err(pool_error)?;
         // Stored only while the receipt is still open; one closed meanwhile ends the attempt.
         let row = connection
             .client
@@ -294,7 +301,7 @@ impl Paypal {
         from_return: bool,
     ) -> Result<Completion, Error> {
         let (account, already_paid, closed, capture_marker) = {
-            let connection = self.connection.lock().await;
+            let connection = self.connection.acquire().await.map_err(pool_error)?;
             let row = connection
                 .client
                 .query_opt(
@@ -397,7 +404,7 @@ impl Paypal {
     /// Stamps `capture_started_at` and clears any non-closed cancellation only after PayPal
     /// confirms the order is `APPROVED` or `COMPLETED`.
     async fn mark_capture_started(&self, operation: CheckoutId) -> Result<(), Error> {
-        let connection = self.connection.lock().await;
+        let connection = self.connection.acquire().await.map_err(pool_error)?;
         connection
             .client
             .execute(
@@ -415,7 +422,7 @@ impl Paypal {
     /// Ends an attempt whose approval page was never stored, in one conditional statement: `None`
     /// when it is now closed, or the page when one was stored first.
     async fn end_unissued(&self, operation: &[u8; 16]) -> Result<Option<String>, Error> {
-        let connection = self.connection.lock().await;
+        let connection = self.connection.acquire().await.map_err(pool_error)?;
         let closed = connection
             .client
             .execute(
@@ -445,7 +452,7 @@ impl Paypal {
 
     /// PayPal says the order can no longer be paid: the receipt is final and leaves the sweep.
     async fn close(&self, operation: CheckoutId) -> Result<(), Error> {
-        let connection = self.connection.lock().await;
+        let connection = self.connection.acquire().await.map_err(pool_error)?;
         connection
             .client
             .execute(
@@ -461,7 +468,7 @@ impl Paypal {
     /// Closes an expired unapproved order only while no approval has been seen, so an approval
     /// racing the sweep is never hidden.
     async fn close_unapproved(&self, operation: CheckoutId) -> Result<(), Error> {
-        let connection = self.connection.lock().await;
+        let connection = self.connection.acquire().await.map_err(pool_error)?;
         connection
             .client
             .execute(
@@ -488,19 +495,20 @@ impl Paypal {
             return 0;
         }
         let limit = i64::try_from(batch).unwrap_or(i64::MAX);
-        let closed_unissued = {
-            let connection = self.connection.lock().await;
-            connection
+        let closed_unissued = match self.connection.acquire().await {
+            Ok(connection) => connection
                 .client
                 .execute(
                     CLOSE_EXPIRED_UNISSUED_SQL,
                     &[&self.provider.is_test_mode(), &limit],
                 )
                 .await
+                .ok(),
+            Err(_) => None,
         };
         let closed_unissued = match closed_unissued {
-            Ok(count) => usize::try_from(count).unwrap_or(usize::MAX),
-            Err(_) => {
+            Some(count) => usize::try_from(count).unwrap_or(usize::MAX),
+            None => {
                 df_observe::record_audit_line(
                     "hosted.paypal_sweep_failed",
                     "SPEND paypal_sweep_failed error=close_unissued".to_owned(),
@@ -508,22 +516,20 @@ impl Paypal {
                 0
             }
         };
-        let rows = {
-            let connection = self.connection.lock().await;
-            connection
+        let rows = match self.connection.acquire().await {
+            Ok(connection) => connection
                 .client
                 .query(SWEEP_ISSUED_SQL, &[&self.provider.is_test_mode(), &limit])
                 .await
+                .ok(),
+            Err(_) => None,
         };
-        let rows = match rows {
-            Ok(rows) => rows,
-            Err(_) => {
-                df_observe::record_audit_line(
-                    "hosted.paypal_sweep_failed",
-                    "SPEND paypal_sweep_failed error=query".to_owned(),
-                );
-                return closed_unissued;
-            }
+        let Some(rows) = rows else {
+            df_observe::record_audit_line(
+                "hosted.paypal_sweep_failed",
+                "SPEND paypal_sweep_failed error=query".to_owned(),
+            );
+            return closed_unissued;
         };
         let mut attempted = closed_unissued;
         for row in rows {
@@ -541,9 +547,8 @@ impl Paypal {
             };
             attempted += 1;
             // Stamp before trying so a stuck receipt goes to the back of the queue either way.
-            let stamped = {
-                let connection = self.connection.lock().await;
-                connection
+            let stamped = match self.connection.acquire().await {
+                Ok(connection) => connection
                     .client
                     .execute(
                         "UPDATE hosted.paypal_checkout SET last_swept_at=clock_timestamp() \
@@ -551,8 +556,10 @@ impl Paypal {
                         &[&&operation.as_bytes()[..]],
                     )
                     .await
+                    .is_ok(),
+                Err(_) => false,
             };
-            if stamped.is_err() {
+            if !stamped {
                 continue;
             }
             let outcome = if paid {
@@ -635,7 +642,7 @@ impl Paypal {
         if !valid_id(order_id) {
             return Err(Error::Mismatch);
         }
-        let connection = self.connection.lock().await;
+        let connection = self.connection.acquire().await.map_err(pool_error)?;
         let row = connection
             .client
             .query_opt(
@@ -658,7 +665,7 @@ impl Paypal {
     /// mark never blocks a later capture; a paid receipt stays paid.
     pub(super) async fn cancel(&self, operation: CheckoutId) -> Result<(), Error> {
         let (order, paid, closed, capture_started): (Option<String>, bool, bool, bool) = {
-            let connection = self.connection.lock().await;
+            let connection = self.connection.acquire().await.map_err(pool_error)?;
             let row = connection
                 .client
                 .query_opt(
@@ -706,7 +713,7 @@ impl Paypal {
         operation: CheckoutId,
         order_id: &str,
     ) -> Result<bool, Error> {
-        let mut connection = self.connection.lock().await;
+        let mut connection = self.connection.acquire().await.map_err(pool_error)?;
         let transaction = connection
             .client
             .transaction()
@@ -736,7 +743,7 @@ impl Paypal {
     /// Marks an already-claimed webhook event row in `hosted.paypal_event` as completed so
     /// subsequent replays are deduplicated without outbound PayPal calls.
     pub(super) async fn mark_event_credited(&self, event: &str) -> Result<(), Error> {
-        let connection = self.connection.lock().await;
+        let connection = self.connection.acquire().await.map_err(pool_error)?;
         connection
             .client
             .execute(
@@ -758,7 +765,7 @@ impl Paypal {
         operation: CheckoutId,
         capture_id: &str,
     ) -> Result<bool, Error> {
-        let connection = self.connection.lock().await;
+        let connection = self.connection.acquire().await.map_err(pool_error)?;
         let row = connection
             .client
             .query_opt(
@@ -796,7 +803,7 @@ impl Paypal {
                 Ok(true)
             }
             "CREATED" | "PAYER_ACTION_REQUIRED" | "SAVED" | "PENDING_APPROVAL" => {
-                let connection = self.connection.lock().await;
+                let connection = self.connection.acquire().await.map_err(pool_error)?;
                 let marked = connection
                     .client
                     .execute(
@@ -835,7 +842,7 @@ impl Paypal {
         // Serializes receipt settlement; cancellation rolls back this acknowledgement, while
         // Finance repairs its separate durable commit via the canonical processor/operation
         // business key.
-        let mut connection = self.connection.lock().await;
+        let mut connection = self.connection.acquire().await.map_err(pool_error)?;
         let transaction = connection
             .client
             .transaction()
@@ -1107,7 +1114,7 @@ impl Paypal {
             return Err(Error::Mismatch);
         }
         {
-            let connection = self.connection.lock().await;
+            let connection = self.connection.acquire().await.map_err(pool_error)?;
             let known = connection
                 .client
                 .query_opt(
@@ -1159,7 +1166,7 @@ impl Paypal {
             );
             return Ok(());
         };
-        let mut connection = self.connection.lock().await;
+        let mut connection = self.connection.acquire().await.map_err(pool_error)?;
         let transaction = connection
             .client
             .transaction()
@@ -1437,7 +1444,7 @@ impl super::processor::CheckoutProcessor for Paypal {
         self.provider.is_test_mode()
     }
 
-    fn connection(&self) -> &tokio::sync::Mutex<Connection> {
+    fn connection(&self) -> &Pool {
         &self.connection
     }
 

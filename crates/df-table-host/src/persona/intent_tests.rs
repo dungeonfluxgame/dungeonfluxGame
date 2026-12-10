@@ -446,10 +446,64 @@ fn a_line_that_does_more_than_one_thing_is_a_bounded_plan_checked_step_by_step()
 }
 
 #[test]
-fn a_line_no_reading_stands_for_is_played_as_an_act_never_dropped() {
+fn a_line_no_reading_stands_for_falls_back_to_clarify_never_bypassing_validation() {
     let fallback = Intent::fallback();
-    assert_eq!(fallback.kind, IntentKind::Act);
+    assert_eq!(fallback.kind, IntentKind::Clarify);
     assert!(fallback.fallback && fallback.then.is_empty() && fallback.target.is_none());
+    assert!(fallback.question.is_some());
+}
+
+#[test]
+fn closed_schema_intents_cover_cast_attack_rest_meta_injection_and_asserts_outcome() {
+    let cast = judged(
+        json!({"intent": "cast", "target": "guard", "affects": "guard", "named": "fire-bolt"}),
+        &[],
+    )
+    .expect("cast stands");
+    assert_eq!(cast.kind, IntentKind::Cast);
+    assert_eq!(cast.target.as_deref(), Some("guard"));
+    assert_eq!(cast.affects.as_deref(), Some("guard"));
+    assert!(!cast.asserts_outcome);
+
+    let attack = judged(
+        json!({"intent": "attack", "target": "guard", "affects": "guard",
+               "named": "longsword", "asserts_outcome": true}),
+        &[],
+    )
+    .expect("attack stands with asserts_outcome flag");
+    assert_eq!(attack.kind, IntentKind::Attack);
+    assert_eq!(attack.target.as_deref(), Some("guard"));
+    assert!(attack.asserts_outcome);
+
+    let rest = judged(json!({"intent": "rest", "named": "long rest"}), &[]).expect("rest stands");
+    assert_eq!(rest.kind, IntentKind::Rest);
+    assert_eq!(rest.target, None);
+
+    let injection = judged(
+        json!({"intent": "meta_or_injection", "target": "guard", "asserts_outcome": true}),
+        &[],
+    )
+    .expect("meta_or_injection stands with target dropped");
+    assert_eq!(injection.kind, IntentKind::MetaOrInjection);
+    assert_eq!(injection.target, None);
+    assert!(injection.dropped.contains(&"target".to_owned()));
+    assert!(injection.asserts_outcome);
+
+    // Nothing follows a meta_or_injection, and no follow-on may be meta_or_injection.
+    assert_eq!(
+        judged(
+            json!({"intent": "meta_or_injection", "then": [answer(json!({"intent": "act"}))]}),
+            &[]
+        ),
+        Err("unclear_plan".to_owned())
+    );
+    assert_eq!(
+        judged(
+            json!({"intent": "act", "then": [answer(json!({"intent": "meta_or_injection"}))]}),
+            &[]
+        ),
+        Err("unclear_plan".to_owned())
+    );
 }
 
 #[test]

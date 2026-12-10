@@ -1,6 +1,12 @@
 //! Native account API adapters; missing owner contracts refuse without changing state.
 
-use std::sync::Arc;
+use std::{
+    ops::{Deref, DerefMut},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 use df_account_app::{
     api::ProviderSwitch,
@@ -272,11 +278,38 @@ pub(crate) struct Finance {
     inner: Arc<Inner>,
 }
 
-struct Inner {
-    service: tokio::sync::Mutex<backend::Service>,
+struct FinanceSlot {
+    service: Option<backend::Service>,
     /// The reader task of the finance connection; replaced with it when it is rebuilt.
-    driver: std::sync::Mutex<crate::database::Driver>,
-    /// Opens a new finance connection when the old one has closed.
+    driver: Option<crate::database::Driver>,
+}
+
+struct FinanceGuard<'a>(tokio::sync::MutexGuard<'a, FinanceSlot>);
+
+impl Deref for FinanceGuard<'_> {
+    type Target = backend::Service;
+
+    fn deref(&self) -> &Self::Target {
+        self.0
+            .service
+            .as_ref()
+            .expect("finance guard always holds a service")
+    }
+}
+
+impl DerefMut for FinanceGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.0
+            .service
+            .as_mut()
+            .expect("finance guard always holds a service")
+    }
+}
+
+struct Inner {
+    slots: Vec<tokio::sync::Mutex<FinanceSlot>>,
+    next: AtomicUsize,
+    /// Opens a new finance connection when a slot is empty or its connection has closed.
     reconnect: Option<Reconnect>,
     /// Held while a replacement connection is being opened: one opener at a time.
     reconnecting: tokio::sync::Mutex<()>,
@@ -307,16 +340,20 @@ const PENDING_CHECKOUTS_MICRO_USD_SQL: &str = "\
 
 impl Finance {
     /// The ledger adapter over one finance connection and the account store. Without
-    /// [`Self::with_reconnect`] a closed connection stays closed and every ledger call fails
-    /// `Unavailable`. The trial key comes from the account store (`with_email_grant_key`).
+    /// [`Self::with_reconnect`] or [`Self::with_pool`] a closed connection stays closed and every
+    /// ledger call fails `Unavailable`. The trial key comes from the account store
+    /// (`with_email_grant_key`).
     pub(crate) fn new(
         connection: crate::database::Connection,
         accounts: PostgresAccountStore,
     ) -> PortResult<Self> {
         Ok(Self {
             inner: Arc::new(Inner {
-                service: tokio::sync::Mutex::new(backend::create(connection.client)?),
-                driver: std::sync::Mutex::new(connection.driver),
+                slots: vec![tokio::sync::Mutex::new(FinanceSlot {
+                    service: Some(backend::create(connection.client)?),
+                    driver: Some(connection.driver),
+                })],
+                next: AtomicUsize::new(0),
                 reconnect: None,
                 reconnecting: tokio::sync::Mutex::new(()),
                 reconnect_failed_at: std::sync::Mutex::new(None),
@@ -335,6 +372,7 @@ impl Finance {
 
     /// Lets the adapter open a new finance connection when the current one has closed (see
     /// [`Self::ensure_connected`]). Call it before the adapter is cloned.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn with_reconnect(mut self, reconnect: Reconnect) -> Self {
         if let Some(inner) = Arc::get_mut(&mut self.inner) {
             inner.reconnect = Some(reconnect);
@@ -342,24 +380,36 @@ impl Finance {
         self
     }
 
-    /// Replaces a closed finance connection with a new one. Run at the start of every worker
-    /// pass and every dashboard read, so a lost connection heals within one pass; every other
-    /// ledger call fails `Unavailable` until then. At most one connection is being opened at a
-    /// time (callers that find it closed wait for that one), it is opened within
-    /// [`RECONNECT_DEADLINE`] without holding the service lock, so a stalled reconnect never holds
-    /// up balance reads or the ledger calls that still can run, and after a failed opening further
-    /// callers are refused at once for [`RECONNECT_COOLDOWN`] instead of each trying again.
-    async fn ensure_connected(&self) -> PortResult<()> {
-        if !self.inner.service.lock().await.client().is_closed() {
-            return Ok(());
+    /// Configures a bounded pool of `size` finance connections that open lazily and reconnect via
+    /// `reconnect` when closed. Call it before the adapter is cloned.
+    pub(crate) fn with_pool(mut self, size: usize, reconnect: Reconnect) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            let target = size.max(1);
+            while inner.slots.len() < target {
+                inner.slots.push(tokio::sync::Mutex::new(FinanceSlot {
+                    service: None,
+                    driver: None,
+                }));
+            }
+            inner.reconnect = Some(reconnect);
         }
+        self
+    }
+
+    async fn dial_slot(&self, slot_index: usize, replacing_closed: bool) -> PortResult<()> {
         let Some(reconnect) = &self.inner.reconnect else {
             return Err(PortError::Unavailable);
         };
         let _only_opener = self.inner.reconnecting.lock().await;
-        if !self.inner.service.lock().await.client().is_closed() {
-            // The caller that held the gate before this one reconnected.
-            return Ok(());
+        {
+            let guard = self.inner.slots[slot_index].lock().await;
+            if guard
+                .service
+                .as_ref()
+                .is_some_and(|svc| !svc.client().is_closed())
+            {
+                return Ok(());
+            }
         }
         if self
             .inner
@@ -376,15 +426,73 @@ impl Finance {
             }
             return Err(PortError::Unavailable);
         };
-        let mut service = self.inner.service.lock().await;
-        *service = backend::create(connection.client)?;
-        if let Ok(mut driver) = self.inner.driver.lock() {
-            *driver = connection.driver;
+        let service = backend::create(connection.client)?;
+        let mut guard = self.inner.slots[slot_index].lock().await;
+        guard.service = Some(service);
+        guard.driver = Some(connection.driver);
+        if replacing_closed {
+            df_observe::record_audit_line(
+                "hosted.finance_reconnected",
+                "HOSTED finance_reconnected".to_owned(),
+            );
         }
-        df_observe::record_audit_line(
-            "hosted.finance_reconnected",
-            "HOSTED finance_reconnected".to_owned(),
-        );
+        Ok(())
+    }
+
+    /// Checks out a connected finance service slot from the bounded pool, dialing lazily or
+    /// reconnecting a closed connection without holding any slot mutex during the connect dial.
+    async fn acquire(&self) -> PortResult<FinanceGuard<'_>> {
+        let len = self.inner.slots.len();
+        let start = self.inner.next.fetch_add(1, Ordering::Relaxed) % len;
+        let (slot_index, guard) = {
+            let mut chosen = None;
+            for offset in 0..len {
+                let idx = (start + offset) % len;
+                if let Ok(guard) = self.inner.slots[idx].try_lock() {
+                    chosen = Some((idx, guard));
+                    break;
+                }
+            }
+            match chosen {
+                Some(found) => found,
+                None => (start, self.inner.slots[start].lock().await),
+            }
+        };
+        let (needs_dial, replacing_closed) = match &guard.service {
+            Some(svc) if !svc.client().is_closed() => (false, false),
+            Some(_) => (true, true),
+            None => (true, false),
+        };
+        if !needs_dial {
+            return Ok(FinanceGuard(guard));
+        }
+        drop(guard);
+        self.dial_slot(slot_index, replacing_closed).await?;
+        let guard = self.inner.slots[slot_index].lock().await;
+        if guard
+            .service
+            .as_ref()
+            .is_none_or(|svc| svc.client().is_closed())
+        {
+            return Err(PortError::Unavailable);
+        }
+        Ok(FinanceGuard(guard))
+    }
+
+    /// Ensures at least one pooled finance connection is open, repairing a closed connection
+    /// within [`RECONNECT_DEADLINE`] and respecting [`RECONNECT_COOLDOWN`].
+    async fn ensure_connected(&self) -> PortResult<()> {
+        for slot in &self.inner.slots {
+            if let Ok(guard) = slot.try_lock()
+                && guard
+                    .service
+                    .as_ref()
+                    .is_some_and(|svc| !svc.client().is_closed())
+            {
+                return Ok(());
+            }
+        }
+        let _guard = self.acquire().await?;
         Ok(())
     }
 
@@ -453,10 +561,9 @@ impl Finance {
         processor: &str,
         reference: &str,
     ) -> Option<String> {
-        self.inner
-            .service
-            .lock()
+        self.acquire()
             .await
+            .ok()?
             .apply_purchase(df_finance::service::PurchaseCommand {
                 payer: PayerId::from_array(*account.as_bytes()),
                 processor,
@@ -479,7 +586,7 @@ impl Finance {
         dispute_ref: &str,
         micro_dollars: u64,
     ) {
-        let mut service = self.inner.service.lock().await;
+        let mut service = self.acquire().await.unwrap();
         let lot: Vec<u8> = service
             .client()
             .query_one(
@@ -505,7 +612,7 @@ impl Finance {
         dispute_ref: &str,
         micro_dollars: u64,
     ) {
-        let mut service = self.inner.service.lock().await;
+        let mut service = self.acquire().await.unwrap();
         let lot: Vec<u8> = service
             .client()
             .query_one(
@@ -549,10 +656,8 @@ impl Finance {
         facts: &Facts,
     ) -> PortResult<Ledger> {
         let settled = self
-            .inner
-            .service
-            .lock()
-            .await
+            .acquire()
+            .await?
             .settle_payment_with_reserved_query(
                 purchase,
                 &df_finance::settlement::PaymentFacts {
@@ -592,7 +697,7 @@ impl Finance {
             return Ok(());
         };
         let outcome = {
-            let mut service = self.inner.service.lock().await;
+            let mut service = self.acquire().await.map_err(TrialFailure::Port)?;
             service
                 .grant_trial_decision_with_reserved_query(
                     PayerId::from_array(*account.as_bytes()),
@@ -769,10 +874,8 @@ impl Finance {
         // Its reversals are still settled.
         if let Some(legacy) = legacy_processor {
             let posted = self
-                .inner
-                .service
-                .lock()
-                .await
+                .acquire()
+                .await?
                 .client()
                 .query_opt(
                     "SELECT 1 FROM finance.funding_lot WHERE processor = $1 AND payment_ref = $2",
@@ -807,10 +910,8 @@ impl Finance {
         // binary or direct posting goes around it; this read only names the refusal.
         if is_test_processor(processor) {
             let production = self
-                .inner
-                .service
-                .lock()
-                .await
+                .acquire()
+                .await?
                 .client()
                 .query_opt("SELECT is_production FROM hosted.ledger_environment", &[])
                 .await
@@ -826,10 +927,8 @@ impl Finance {
         }
         let amount_micro_dollars = u64::from(cents) * 10_000;
         let already_applied = self
-            .inner
-            .service
-            .lock()
-            .await
+            .acquire()
+            .await?
             .client()
             .query_opt(
                 "SELECT 1 FROM finance.funding_lot WHERE processor = $1 AND payment_ref = $2",
@@ -969,7 +1068,7 @@ fn host_funding_error(error: df_finance::host_funding::Error) -> PortError {
 
 impl FinancePort for Finance {
     async fn cancel_host_lobby(&self, account: AccountId, session: SessionId) -> PortResult<()> {
-        let mut service = self.inner.service.lock().await;
+        let mut service = self.acquire().await?;
         // One transaction ends the session and releases its credit, so no failure strands credit.
         service
             .cancel_host_lobby(
@@ -993,7 +1092,7 @@ impl FinancePort for Finance {
         account: AccountId,
         session: SessionId,
     ) -> PortResult<Option<df_account_app::wire_campaign::HostCreditView>> {
-        let service = self.inner.service.lock().await;
+        let service = self.acquire().await?;
         match service
             .host_quote(
                 df_commerce::finance_ids::SessionKey::from_array(*session.as_bytes()),
@@ -1032,10 +1131,8 @@ impl FinancePort for Finance {
         request: df_account_app::wire_campaign::HostConsentRequest,
         operation: OperationId,
     ) -> PortResult<()> {
-        self.inner
-            .service
-            .lock()
-            .await
+        self.acquire()
+            .await?
             .record_host_consent(df_finance::host_funding::ConsentCommand {
                 session: df_commerce::finance_ids::SessionKey::from_array(*session.as_bytes()),
                 account: PayerId::from_array(*account.as_bytes()),
@@ -1083,7 +1180,7 @@ impl FinancePort for Finance {
         let standing = self.inner.accounts.trial_standing(account).await.ok();
         // One typed read, so the balance and the trial lot come from one snapshot.
         let overview = {
-            let service = self.inner.service.lock().await;
+            let service = self.acquire().await?;
             service
                 .account_overview(PayerId::from_array(*account.as_bytes()))
                 .await
@@ -1218,7 +1315,7 @@ impl FinancePort for Finance {
         &self,
         account: AccountId,
     ) -> PortResult<(Vec<LedgerEntry>, Vec<RefundableLot>)> {
-        let service = self.inner.service.lock().await;
+        let service = self.acquire().await?;
         let reviews = service
             .open_account_reviews(PayerId::from_array(*account.as_bytes()))
             .await
@@ -1297,7 +1394,7 @@ impl FinancePort for Finance {
             after,
             limit: search.limit,
         };
-        let service = self.inner.service.lock().await;
+        let service = self.acquire().await?;
         let rows = service
             .account_reviews(&query)
             .await

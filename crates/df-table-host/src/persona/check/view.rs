@@ -231,10 +231,7 @@ pub(crate) fn simulate_jolt_throw(dice: &[RollDie]) -> Option<df_battle_dice::wi
 
     let mut rolls = Vec::new();
     for die in dice {
-        let Some(physical) = df_battle_dice::dice_for(u32::from(die.sides), u32::from(die.face))
-        else {
-            return None;
-        };
+        let physical = df_battle_dice::dice_for(u32::from(die.sides), u32::from(die.face))?;
         rolls.extend(physical);
     }
     if rolls.is_empty() || rolls.len() > df_battle_dice::MAXIMUM_DICE {

@@ -16,15 +16,22 @@ use super::{
     webhook::PaidSession,
 };
 use crate::{
-    database::Connection,
+    database::{DatabaseError, Pool},
     finance::{DisputeStage, Finance},
 };
 
 pub(super) struct Stripe {
-    pub(super) connection: tokio::sync::Mutex<Connection>,
+    pub(super) connection: Pool,
     /// The Checkout Sessions calls and signature check, behind the owned settlement port.
     pub(super) gateway: Arc<dyn SessionGateway>,
     pub(super) creations: Arc<Mutex<CreationState>>,
+}
+
+fn pool_error(error: DatabaseError) -> Error {
+    match error {
+        DatabaseError::Query(cause) => Error::Database(cause),
+        DatabaseError::Connect | DatabaseError::Migration { .. } => Error::Unavailable,
+    }
 }
 
 /// Maximum number of provider calls one account can have in flight.
@@ -115,7 +122,7 @@ impl Stripe {
         let id = id.get(..16).ok_or(Error::Configuration)?;
         let cents = i32::try_from(amount_cents).map_err(|_| Error::Mismatch)?;
         let (operation, account_id, request_id, within_idempotency_window, existing_url) = {
-            let mut connection = self.connection.lock().await;
+            let mut connection = self.connection.acquire().await.map_err(pool_error)?;
             let transaction = connection
                 .client
                 .transaction()
@@ -211,7 +218,7 @@ impl Stripe {
         // Stripe's idempotency key covers duplicate sends from other processes.
         let _claim = claim_creation(&self.creations, account_id, operation)?;
         let session = self.gateway.create(&operation_hex, amount_cents).await?;
-        let connection = self.connection.lock().await;
+        let connection = self.connection.acquire().await.map_err(pool_error)?;
         // Another instance may have stored the same session first (the processor's idempotency key
         // returns one session to both); the stored address is then the answer.
         connection
@@ -272,7 +279,7 @@ impl Stripe {
     /// before receipts carried the intent). `None` for a charge this deployment did not take.
     async fn operation_for_intent(&self, intent: &str) -> Result<Option<CheckoutId>, Error> {
         {
-            let connection = self.connection.lock().await;
+            let connection = self.connection.acquire().await.map_err(pool_error)?;
             let linked = connection
                 .client
                 .query_opt(
@@ -292,7 +299,7 @@ impl Stripe {
             return Ok(None);
         };
         let operation = CheckoutId::from_hex(&found.operation_id).map_err(|_| Error::Mismatch)?;
-        let connection = self.connection.lock().await;
+        let connection = self.connection.acquire().await.map_err(pool_error)?;
         let receipt = connection
             .client
             .query_opt(
@@ -364,7 +371,7 @@ impl Stripe {
         facts: &[StripeFact],
         kind: &str,
     ) -> Result<(), Error> {
-        let mut connection = self.connection.lock().await;
+        let mut connection = self.connection.acquire().await.map_err(pool_error)?;
         let transaction = connection
             .client
             .transaction()
@@ -479,7 +486,7 @@ impl Stripe {
     /// Ends an attempt whose page was never stored, in one conditional statement: `None` when it
     /// is now closed, or the page when one was stored first.
     async fn end_unissued(&self, operation: &[u8; 16]) -> Result<Option<String>, Error> {
-        let connection = self.connection.lock().await;
+        let connection = self.connection.acquire().await.map_err(pool_error)?;
         let closed = connection
             .client
             .execute(
@@ -509,7 +516,7 @@ impl Stripe {
 
     /// Drains an earlier build's queued reversals for `intent` into facts, committed on their own.
     async fn drain_committed(&self, operation: CheckoutId, intent: &str) -> Result<(), Error> {
-        let mut connection = self.connection.lock().await;
+        let mut connection = self.connection.acquire().await.map_err(pool_error)?;
         let transaction = connection
             .client
             .transaction()
@@ -541,7 +548,7 @@ impl Stripe {
     /// Marks a receipt whose checkout session Stripe expired unpaid. A paid receipt is never
     /// marked.
     pub(super) async fn expire(&self, operation: CheckoutId) -> Result<(), Error> {
-        let connection = self.connection.lock().await;
+        let connection = self.connection.acquire().await.map_err(pool_error)?;
         connection
             .client
             .execute(
@@ -564,16 +571,17 @@ impl Stripe {
             return 0;
         }
         let limit = i64::try_from(batch).unwrap_or(i64::MAX);
-        let expired_unissued = {
-            let connection = self.connection.lock().await;
-            connection
+        let expired_unissued = match self.connection.acquire().await {
+            Ok(connection) => connection
                 .client
                 .execute(EXPIRE_UNISSUED_SQL, &[&self.gateway.is_test_mode(), &limit])
                 .await
+                .ok(),
+            Err(_) => None,
         };
         let expired_unissued = match expired_unissued {
-            Ok(count) => usize::try_from(count).unwrap_or(usize::MAX),
-            Err(_) => {
+            Some(count) => usize::try_from(count).unwrap_or(usize::MAX),
+            None => {
                 df_observe::record_audit_line(
                     "hosted.stripe_sweep_failed",
                     "SPEND stripe_sweep_failed error=expire_unissued".to_owned(),
@@ -581,9 +589,8 @@ impl Stripe {
                 0
             }
         };
-        let rows = {
-            let connection = self.connection.lock().await;
-            connection
+        let rows = match self.connection.acquire().await {
+            Ok(connection) => connection
                 .client
                 .query(
                     "SELECT operation_id,stripe_session_id FROM hosted.stripe_checkout \
@@ -595,8 +602,10 @@ impl Stripe {
                     &[&self.gateway.is_test_mode(), &limit],
                 )
                 .await
+                .ok(),
+            Err(_) => None,
         };
-        let Ok(rows) = rows else {
+        let Some(rows) = rows else {
             df_observe::record_audit_line(
                 "hosted.stripe_sweep_failed",
                 "SPEND stripe_sweep_failed error=query".to_owned(),
@@ -614,9 +623,8 @@ impl Stripe {
                 continue;
             };
             attempted += 1;
-            let stamped = {
-                let connection = self.connection.lock().await;
-                connection
+            let stamped = match self.connection.acquire().await {
+                Ok(connection) => connection
                     .client
                     .execute(
                         "UPDATE hosted.stripe_checkout SET last_swept_at=clock_timestamp() \
@@ -624,8 +632,10 @@ impl Stripe {
                         &[&&operation.as_bytes()[..]],
                     )
                     .await
+                    .is_ok(),
+                Err(_) => false,
             };
-            if stamped.is_err() {
+            if !stamped {
                 continue;
             }
             let outcome = match self.gateway.retrieve(&session).await {
@@ -666,9 +676,8 @@ impl Stripe {
             return 0;
         }
         let limit = i64::try_from(batch).unwrap_or(i64::MAX);
-        let rows = {
-            let connection = self.connection.lock().await;
-            connection
+        let rows = match self.connection.acquire().await {
+            Ok(connection) => connection
                 .client
                 .query(
                     "SELECT operation_id,payment_intent FROM hosted.stripe_checkout \
@@ -680,8 +689,10 @@ impl Stripe {
                     &[&self.gateway.is_test_mode(), &limit],
                 )
                 .await
+                .ok(),
+            Err(_) => None,
         };
-        let Ok(rows) = rows else {
+        let Some(rows) = rows else {
             return 0;
         };
         let mut attempted = 0;
@@ -695,9 +706,8 @@ impl Stripe {
                 continue;
             };
             attempted += 1;
-            {
-                let connection = self.connection.lock().await;
-                if connection
+            let stamped = match self.connection.acquire().await {
+                Ok(connection) => connection
                     .client
                     .execute(
                         "UPDATE hosted.stripe_checkout SET last_swept_at=clock_timestamp() \
@@ -705,10 +715,11 @@ impl Stripe {
                         &[&&operation.as_bytes()[..]],
                     )
                     .await
-                    .is_err()
-                {
-                    continue;
-                }
+                    .is_ok(),
+                Err(_) => false,
+            };
+            if !stamped {
+                continue;
             }
             let outcome = self.refresh(finance, operation, &intent).await;
             if let Err(error) = outcome {
@@ -804,7 +815,7 @@ impl Stripe {
             // Finance acts, so a failed commit afterwards cannot lose a fact the ledger used.
             self.drain_committed(operation, intent).await?;
         }
-        let mut connection = self.connection.lock().await;
+        let mut connection = self.connection.acquire().await.map_err(pool_error)?;
         let transaction = connection
             .client
             .transaction()
@@ -1211,7 +1222,7 @@ impl super::processor::CheckoutProcessor for Stripe {
         self.gateway.is_test_mode()
     }
 
-    fn connection(&self) -> &tokio::sync::Mutex<Connection> {
+    fn connection(&self) -> &Pool {
         &self.connection
     }
 

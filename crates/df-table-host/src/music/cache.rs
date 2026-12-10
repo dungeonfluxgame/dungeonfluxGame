@@ -6,7 +6,7 @@
 //!
 //! Cache directory: `DF_MUSIC_CACHE_DIR` when set, otherwise `<playground-assets>/music-cache`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
@@ -63,15 +63,15 @@ pub(crate) fn has_cached(app: &AppState, prompt: &str, length_seconds: u32) -> b
     cache_directory(app).join(cache_file_name(&key)).is_file()
 }
 
-/// Reads cached MP3 bytes for `(prompt, length_seconds)` if present, returning
-/// `(cache_key, bytes)`.
-pub(crate) fn lookup(
-    app: &AppState,
+/// Reads cached MP3 bytes for `(prompt, length_seconds)` from `directory` if present, returning
+/// `(cache_key, bytes)`. Safe to run inside `spawn_blocking`.
+pub(crate) fn lookup_in_dir(
+    directory: &Path,
     prompt: &str,
     length_seconds: u32,
 ) -> Option<(String, Vec<u8>)> {
     let key = cache_key(prompt, length_seconds);
-    let path = cache_directory(app).join(cache_file_name(&key));
+    let path = directory.join(cache_file_name(&key));
     let bytes = std::fs::read(&path).ok()?;
     if bytes.is_empty() {
         return None;
@@ -79,16 +79,15 @@ pub(crate) fn lookup(
     Some((key, bytes))
 }
 
-/// Atomically stores composed MP3 `audio` bytes under the stable key for
-/// `(prompt, length_seconds)`.
-pub(crate) fn store(
-    app: &AppState,
+/// Atomically stores composed MP3 `audio` bytes in `directory` under the stable key for
+/// `(prompt, length_seconds)`. Safe to run inside `spawn_blocking`.
+pub(crate) fn store_in_dir(
+    directory: &Path,
     prompt: &str,
     length_seconds: u32,
     audio: &[u8],
 ) -> std::io::Result<String> {
     let key = cache_key(prompt, length_seconds);
-    let directory = cache_directory(app);
-    write_atomically(&directory, &cache_file_name(&key), audio)?;
+    write_atomically(directory, &cache_file_name(&key), audio)?;
     Ok(key)
 }

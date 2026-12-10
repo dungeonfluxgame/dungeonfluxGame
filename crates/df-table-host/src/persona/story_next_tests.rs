@@ -1194,7 +1194,7 @@ async fn at_a_seated_table_a_middle_places_danger_is_put_to_a_player_once_with_t
     // Once: the next move is the clerk's, as at any served place, and a player still sets off.
     let clerks = move_after(&host, &player, &said, &player).await;
     assert_eq!((clerks.speaker.as_str(), clerks.danger), ("clerk", false));
-    assert_eq!(clerks.served, true);
+    assert!(clerks.served);
     assert_eq!(
         phase_after(&host, &player, true).await,
         Some(PlayPhase::Place {

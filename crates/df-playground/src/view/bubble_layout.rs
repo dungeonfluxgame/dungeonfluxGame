@@ -120,18 +120,12 @@ impl BubbleLayout {
             )
         };
         let faces = all_faces(stage, framing, (width, height));
-        settle_clue_board(stage, &to_stage, &faces)?;
-        settle_story_mark(stage, &to_stage, &faces)?;
-        settle_inventory(stage, &to_stage, &faces)?;
         let bubbles = self.measure_bubbles(stage, framing, (width, height))?;
-        self.settle_repeats(&bubbles);
-        self.settle_outlines(stage)?;
         if bubbles.is_empty() {
             self.chosen.clear();
-            settle_clue_board(stage, &to_stage, &faces)?;
-            settle_story_mark(stage, &to_stage, &faces)?;
-            settle_inventory(stage, &to_stage, &faces)?;
-            return settle_party(stage, &to_stage, width);
+            self.settle_repeats(&bubbles);
+            self.settle_outlines(stage)?;
+            return settle_overlays(stage, &to_stage, &faces, width);
         }
         let mut keep_out = Vec::new();
         let chrome = stage.query_selector_all(KEEP_OUT)?;
@@ -158,6 +152,8 @@ impl BubbleLayout {
             .collect();
         let stage_rect = Rect::new(0.0, 0.0, width, height);
         let placements = place_bubbles(&stage_rect, &requests, &keep_out, &faces, clearance);
+        self.settle_repeats(&bubbles);
+        self.settle_outlines(stage)?;
         let mut used = vec![false; bubbles.len()];
         let mut present = HashMap::new();
         for placement in placements {
@@ -174,10 +170,7 @@ impl BubbleLayout {
             present.insert(placement.id.clone(), placement.choice());
         }
         self.chosen = present;
-        settle_clue_board(stage, &to_stage, &faces)?;
-        settle_story_mark(stage, &to_stage, &faces)?;
-        settle_inventory(stage, &to_stage, &faces)?;
-        settle_party(stage, &to_stage, width)
+        settle_overlays(stage, &to_stage, &faces, width)
     }
 
     /// Marks the bubbles that show what their character's bubble already showed as settled, so
@@ -263,6 +256,8 @@ impl BubbleLayout {
             let Some(drawn) = element.dyn_ref::<HtmlElement>() else {
                 continue;
             };
+            let drawn_width = drawn.offset_width();
+            let drawn_height = drawn.offset_height() as f32;
             let thought = crate::dom::class_attribute(&element).contains("rp-tone-thought");
             // The kit bubble inside the frame is as wide as its words (at most the frame): that
             // width is measured, so the box is the bubble's and its tail stays on the head. A
@@ -275,7 +270,7 @@ impl BubbleLayout {
                 .and_then(|cue| cue.dyn_into::<HtmlElement>().ok())
                 .map(|cue| {
                     let measured = cue.offset_width();
-                    let room = if thought || measured >= drawn.offset_width() {
+                    let room = if thought || measured >= drawn_width {
                         0
                     } else {
                         BUBBLE_ROOM_PX
@@ -295,8 +290,8 @@ impl BubbleLayout {
                 id: character.clone(),
                 anchor_x,
                 anchor_y,
-                width: cue_width.unwrap_or(drawn.offset_width() as f32),
-                height: drawn.offset_height() as f32,
+                width: cue_width.unwrap_or(drawn_width as f32),
+                height: drawn_height,
                 preferred_tip: lean,
                 previous: self.chosen.get(&character).copied(),
                 face,
@@ -312,7 +307,7 @@ impl BubbleLayout {
                     drop_px: 0.0,
                     root_inset_percent: f32::from(TAIL_INSET_PERCENT),
                     face_permille,
-                    height_px: drawn.offset_height() as f32,
+                    height_px: drawn_height,
                 },
                 element,
                 character,
@@ -402,166 +397,210 @@ fn follow_side(frame: &Element, side: BubbleSide) -> Result<(), JsValue> {
     shape.set_attribute("class", &next)
 }
 
-/// Keeps the clue board off the people and the lower third. The board, open or folded, fades out
-/// (`clue-hidden`) while it covers a face, the narration or the caption bar (a folded strip also a
-/// bubble), and back in once it is clear. The board never moves.
-fn settle_clue_board(
-    stage: &Element,
-    to_stage: &dyn Fn(&web_sys::DomRect) -> Rect,
-    faces: &[Rect],
-) -> Result<(), JsValue> {
-    let Some(layer) = stage.query_selector(".tv-clues")? else {
-        return Ok(());
-    };
-    let Some(board) = layer.query_selector(".kit-clues")? else {
-        return Ok(());
-    };
-    let classes = crate::dom::class_attribute(&layer);
-    let has = |wanted: &str| classes.split_whitespace().any(|class| class == wanted);
-    let folded = has("clue-shut") || stage.query_selector(".kit-tc")?.is_some();
-    let mut boxes = rects_of(stage, LOWER_THIRD, to_stage)?;
-    if folded {
-        boxes.extend(rects_of(stage, BUBBLES, to_stage)?);
-    }
-    let covers = board_covers(&to_stage(&board.get_bounding_client_rect()), faces, &boxes);
-    set_class(&layer, "clue-hidden", covers)
-}
-
-/// Keeps the story's chip and progress line off the people and the lower third. The mark fades
-/// out (`story-hidden`) while either of them covers a face, a bubble, the narration, the caption
-/// bar or the clue board, and back in once clear. The mark never moves.
-fn settle_story_mark(
-    stage: &Element,
-    to_stage: &dyn Fn(&web_sys::DomRect) -> Rect,
-    faces: &[Rect],
-) -> Result<(), JsValue> {
-    let Some(layer) = stage.query_selector(".tv-story")? else {
-        return Ok(());
-    };
-    let mut boxes = rects_of(stage, LOWER_THIRD, to_stage)?;
-    boxes.extend(rects_of(stage, BUBBLES, to_stage)?);
-    boxes.extend(rects_of(stage, ".tv-clues .kit-clues", to_stage)?);
-    let covers = rects_of(&layer, ".kit-chip, .kit-progress", to_stage)?
-        .iter()
-        .any(|mark| board_covers(mark, faces, &boxes));
-    set_class(&layer, "story-hidden", covers)
-}
-
-/// Keeps the inventory panel off the people and the other panels. The panel fades out
-/// (`inventory-hidden`) while it covers a face, a bubble, the narration, the caption bar, the clue
-/// board or the story's chip and line, and back in once clear. The panel never moves, and the
-/// bubbles do not move for it: it gives way.
-fn settle_inventory(
-    stage: &Element,
-    to_stage: &dyn Fn(&web_sys::DomRect) -> Rect,
-    faces: &[Rect],
-) -> Result<(), JsValue> {
-    let Some(layer) = stage.query_selector(".tv-inventory")? else {
-        return Ok(());
-    };
-    let mut boxes = rects_of(stage, LOWER_THIRD, to_stage)?;
-    boxes.extend(rects_of(stage, BUBBLES, to_stage)?);
-    boxes.extend(rects_of(stage, ".tv-clues .kit-clues", to_stage)?);
-    boxes.extend(rects_of(
-        stage,
-        ".tv-story .kit-chip, .tv-story .kit-progress",
-        to_stage,
-    )?);
-    let covers = rects_of(&layer, ".kit-ledger", to_stage)?
-        .iter()
-        .any(|panel| board_covers(panel, faces, &boxes));
-    set_class(&layer, "inventory-hidden", covers)
-}
-
 /// Horizontal shift applied when `.tv-party` dodges a colliding speech bubble (28cqw in CSS).
 const PARTY_DODGE_FRACTION: f32 = 0.28;
 
-/// Elements the party strip must not overlap: anchored speech bubbles and off-picture speaker or
-/// thinking panels.
-const PARTY_AVOID: &str = ".tv-anchors .rp-bubble[data-character], .kit-speaker";
-
-/// Slides the party strip sideways (`party-dodge-left` / `party-dodge-right`) when a speech
-/// bubble or speaker panel overlaps it, tucks it away (`party-dodge-hide`) when a wide multi-hero
-/// strip cannot shift sideways without clipping off-screen, and restores it to centre once clear.
-fn settle_party(
+/// Settles all four overlays (clue board, story mark, inventory panel, and party strip) in a
+/// single read-then-write pass: every DOM query and `getBoundingClientRect` runs once before any
+/// class mutation so the browser never suffers interleaved forced reflows.
+fn settle_overlays(
     stage: &Element,
     to_stage: &dyn Fn(&web_sys::DomRect) -> Rect,
+    faces: &[Rect],
     stage_width: f32,
 ) -> Result<(), JsValue> {
-    let Some(party) = stage.query_selector(".tv-party")? else {
-        return Ok(());
+    // Phase 1: batch all DOM queries and layout reads.
+    let clue_layer = stage.query_selector(".tv-clues")?;
+    let clue_board = match &clue_layer {
+        Some(layer) => layer.query_selector(".kit-clues")?,
+        None => None,
     };
-    let bubbles = rects_of(stage, PARTY_AVOID, to_stage)?;
-    if bubbles.is_empty() {
-        set_class(&party, "party-dodge-left", false)?;
-        set_class(&party, "party-dodge-right", false)?;
-        return set_class(&party, "party-dodge-hide", false);
-    }
-    let classes = crate::dom::class_attribute(&party);
-    let shift = stage_width * PARTY_DODGE_FRACTION;
-    let current_shift = if classes.split_whitespace().any(|c| c == "party-dodge-left") {
-        -shift
-    } else if classes.split_whitespace().any(|c| c == "party-dodge-right") {
-        shift
+    let story_layer = stage.query_selector(".tv-story")?;
+    let inventory_layer = stage.query_selector(".tv-inventory")?;
+    let party = stage.query_selector(".tv-party")?;
+
+    let needs_lower_third =
+        clue_board.is_some() || story_layer.is_some() || inventory_layer.is_some();
+    let lower_third = if needs_lower_third {
+        rects_of(stage, LOWER_THIRD, to_stage)?
     } else {
-        0.0
+        Vec::new()
     };
-    let raw = to_stage(&party.get_bounding_client_rect());
-    if raw.width <= 0.5 || raw.height <= 0.5 {
-        return Ok(());
-    }
-    let home = Rect::new(raw.left - current_shift, raw.top, raw.width, raw.height);
-    let overlap_area = |candidate: &Rect| -> f32 {
-        let cand_right = candidate.left + candidate.width;
-        let cand_bottom = candidate.top + candidate.height;
-        bubbles
-            .iter()
-            .map(|bubble| {
-                let x = (cand_right.min(bubble.left + bubble.width)
-                    - candidate.left.max(bubble.left))
-                .max(0.0);
-                let y = (cand_bottom.min(bubble.top + bubble.height)
-                    - candidate.top.max(bubble.top))
-                .max(0.0);
-                x * y
-            })
-            .sum()
+
+    let clue_folded = if let Some(layer) = &clue_layer {
+        if clue_board.is_some() {
+            let classes = crate::dom::class_attribute(layer);
+            classes.split_whitespace().any(|c| c == "clue-shut")
+                || stage.query_selector(".kit-tc")?.is_some()
+        } else {
+            false
+        }
+    } else {
+        false
     };
-    let center_overlap = overlap_area(&home);
-    if center_overlap <= 1.0 {
-        set_class(&party, "party-dodge-left", false)?;
-        set_class(&party, "party-dodge-right", false)?;
-        return set_class(&party, "party-dodge-hide", false);
+
+    let needs_bubbles =
+        clue_folded || story_layer.is_some() || inventory_layer.is_some() || party.is_some();
+    let bubbles = if needs_bubbles {
+        rects_of(stage, BUBBLES, to_stage)?
+    } else {
+        Vec::new()
+    };
+
+    let clue_board_rect = clue_board
+        .as_ref()
+        .map(|board| to_stage(&board.get_bounding_client_rect()));
+    let clue_rects = if story_layer.is_some() || inventory_layer.is_some() {
+        rects_of(stage, ".tv-clues .kit-clues", to_stage)?
+    } else {
+        Vec::new()
+    };
+
+    let story_marks = match &story_layer {
+        Some(layer) => rects_of(layer, ".kit-chip, .kit-progress", to_stage)?,
+        None => Vec::new(),
+    };
+    let inventory_story_marks = if inventory_layer.is_some() && story_layer.is_none() {
+        rects_of(
+            stage,
+            ".tv-story .kit-chip, .tv-story .kit-progress",
+            to_stage,
+        )?
+    } else {
+        Vec::new()
+    };
+    let inventory_panels = match &inventory_layer {
+        Some(layer) => rects_of(layer, ".kit-ledger", to_stage)?,
+        None => Vec::new(),
+    };
+
+    let party_avoid_speakers = if party.is_some() {
+        rects_of(stage, ".kit-speaker", to_stage)?
+    } else {
+        Vec::new()
+    };
+    let party_state = if let Some(party_el) = &party {
+        let classes = crate::dom::class_attribute(party_el);
+        let shift = stage_width * PARTY_DODGE_FRACTION;
+        let current_shift = if classes.split_whitespace().any(|c| c == "party-dodge-left") {
+            -shift
+        } else if classes.split_whitespace().any(|c| c == "party-dodge-right") {
+            shift
+        } else {
+            0.0
+        };
+        let raw = to_stage(&party_el.get_bounding_client_rect());
+        Some((raw, shift, current_shift))
+    } else {
+        None
+    };
+
+    // Phase 2: pure geometric decisions in memory.
+    let clue_hidden = clue_board_rect.as_ref().map(|board_rect| {
+        let mut boxes = lower_third.clone();
+        if clue_folded {
+            boxes.extend_from_slice(&bubbles);
+        }
+        board_covers(board_rect, faces, &boxes)
+    });
+
+    let story_hidden = if story_layer.is_some() {
+        let mut boxes = Vec::with_capacity(lower_third.len() + bubbles.len() + clue_rects.len());
+        boxes.extend_from_slice(&lower_third);
+        boxes.extend_from_slice(&bubbles);
+        boxes.extend_from_slice(&clue_rects);
+        Some(
+            story_marks
+                .iter()
+                .any(|mark| board_covers(mark, faces, &boxes)),
+        )
+    } else {
+        None
+    };
+
+    let inventory_hidden = if inventory_layer.is_some() {
+        let story_obstacles = if story_layer.is_some() {
+            &story_marks
+        } else {
+            &inventory_story_marks
+        };
+        let mut boxes = Vec::with_capacity(
+            lower_third.len() + bubbles.len() + clue_rects.len() + story_obstacles.len(),
+        );
+        boxes.extend_from_slice(&lower_third);
+        boxes.extend_from_slice(&bubbles);
+        boxes.extend_from_slice(&clue_rects);
+        boxes.extend_from_slice(story_obstacles);
+        Some(
+            inventory_panels
+                .iter()
+                .any(|panel| board_covers(panel, faces, &boxes)),
+        )
+    } else {
+        None
+    };
+
+    let party_classes = party_state.and_then(|(raw, shift, current_shift)| {
+        if bubbles.is_empty() && party_avoid_speakers.is_empty() {
+            return Some((false, false, false));
+        }
+        if raw.width <= 0.5 || raw.height <= 0.5 {
+            return None;
+        }
+        let home = Rect::new(raw.left - current_shift, raw.top, raw.width, raw.height);
+        let overlap_area = |candidate: &Rect| -> f32 {
+            let cand_right = candidate.left + candidate.width;
+            let cand_bottom = candidate.top + candidate.height;
+            bubbles
+                .iter()
+                .chain(party_avoid_speakers.iter())
+                .map(|bubble| {
+                    let x = (cand_right.min(bubble.left + bubble.width)
+                        - candidate.left.max(bubble.left))
+                    .max(0.0);
+                    let y = (cand_bottom.min(bubble.top + bubble.height)
+                        - candidate.top.max(bubble.top))
+                    .max(0.0);
+                    x * y
+                })
+                .sum()
+        };
+        if overlap_area(&home) <= 1.0 {
+            return Some((false, false, false));
+        }
+        let left_rect = Rect::new(home.left - shift, home.top, home.width, home.height);
+        let right_rect = Rect::new(home.left + shift, home.top, home.width, home.height);
+        let left_overlap = overlap_area(&left_rect);
+        let right_overlap = overlap_area(&right_rect);
+        let left_fits = left_rect.left >= 0.0;
+        let right_fits = right_rect.left + right_rect.width <= stage_width;
+        Some(match (left_fits, right_fits) {
+            (true, true) => {
+                let dodge_left = left_overlap <= right_overlap;
+                (dodge_left, !dodge_left, false)
+            }
+            (true, false) => (true, false, false),
+            (false, true) => (false, true, false),
+            (false, false) => (false, false, true),
+        })
+    });
+
+    // Phase 3: batch all DOM class writes.
+    if let (Some(layer), Some(covers)) = (&clue_layer, clue_hidden) {
+        set_class(layer, "clue-hidden", covers)?;
     }
-    let left_rect = Rect::new(home.left - shift, home.top, home.width, home.height);
-    let right_rect = Rect::new(home.left + shift, home.top, home.width, home.height);
-    let left_overlap = overlap_area(&left_rect);
-    let right_overlap = overlap_area(&right_rect);
-    let left_fits = left_rect.left >= 0.0;
-    let right_fits = right_rect.left + right_rect.width <= stage_width;
-    match (left_fits, right_fits) {
-        (true, true) => {
-            let dodge_left = left_overlap <= right_overlap;
-            set_class(&party, "party-dodge-hide", false)?;
-            set_class(&party, "party-dodge-left", dodge_left)?;
-            set_class(&party, "party-dodge-right", !dodge_left)
-        }
-        (true, false) => {
-            set_class(&party, "party-dodge-hide", false)?;
-            set_class(&party, "party-dodge-left", true)?;
-            set_class(&party, "party-dodge-right", false)
-        }
-        (false, true) => {
-            set_class(&party, "party-dodge-hide", false)?;
-            set_class(&party, "party-dodge-left", false)?;
-            set_class(&party, "party-dodge-right", true)
-        }
-        (false, false) => {
-            set_class(&party, "party-dodge-left", false)?;
-            set_class(&party, "party-dodge-right", false)?;
-            set_class(&party, "party-dodge-hide", true)
-        }
+    if let (Some(layer), Some(covers)) = (&story_layer, story_hidden) {
+        set_class(layer, "story-hidden", covers)?;
     }
+    if let (Some(layer), Some(covers)) = (&inventory_layer, inventory_hidden) {
+        set_class(layer, "inventory-hidden", covers)?;
+    }
+    if let (Some(party_el), Some((left, right, hide))) = (&party, party_classes) {
+        set_class(party_el, "party-dodge-left", left)?;
+        set_class(party_el, "party-dodge-right", right)?;
+        set_class(party_el, "party-dodge-hide", hide)?;
+    }
+    Ok(())
 }
 
 /// The boxes of the elements of `stage` that match `selector`, on the stage.

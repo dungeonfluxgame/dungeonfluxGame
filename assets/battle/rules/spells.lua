@@ -237,6 +237,294 @@ local function apply_effects(ctx, caster, target, spell_id, spell, effects, plan
     end
 end
 
+---------------------------------------------------------------- spellcasting eligibility (SRD 5.2.1 pp. 92, 103)
+
+-- SRD 5.2.1 spells with costly Material (M) components (gp cost and whether the cast consumes them).
+local COSTLY_MATERIALS = {
+    arcane_lock = { id = "gold_dust", gp = 25, consumed = true },
+    astral_projection = { id = "jacinth", gp = 1000, consumed = true },
+    awaken = { id = "agate", gp = 1000, consumed = true },
+    chromatic_orb = { id = "diamond", gp = 50, consumed = false },
+    circle_of_death = { id = "black_pearl", gp = 500, consumed = false },
+    clairvoyance = { id = "focus", gp = 100, consumed = false },
+    clone = { id = "diamond", gp = 1000, consumed = true },
+    contingency = { id = "ivory_statuette", gp = 1500, consumed = false },
+    continual_flame = { id = "ruby_dust", gp = 50, consumed = true },
+    create_undead = { id = "black_onyx", gp = 150, consumed = false },
+    divination = { id = "incense", gp = 25, consumed = true },
+    find_familiar = { id = "incense_and_herbs", gp = 10, consumed = true },
+    forbiddance = { id = "ruby_dust", gp = 1000, consumed = false },
+    forcecage = { id = "ruby_dust", gp = 1500, consumed = true },
+    gate = { id = "diamond", gp = 5000, consumed = false },
+    glyph_of_warding = { id = "diamond_dust", gp = 200, consumed = true },
+    greater_restoration = { id = "diamond_dust", gp = 100, consumed = true },
+    heroes_feast = { id = "gem_encrusted_bowl", gp = 1000, consumed = true },
+    holy_aura = { id = "reliquary", gp = 1000, consumed = false },
+    identify = { id = "pearl", gp = 100, consumed = false },
+    imprisonment = { id = "vellum_depiction", gp = 500, consumed = false },
+    instant_summons = { id = "sapphire", gp = 1000, consumed = false },
+    legend_lore = { id = "incense_and_ivory", gp = 250, consumed = true },
+    magic_circle = { id = "holy_water_or_silver", gp = 100, consumed = true },
+    magic_jar = { id = "container", gp = 500, consumed = false },
+    magic_mouth = { id = "jade_dust", gp = 10, consumed = true },
+    nondetection = { id = "diamond_dust", gp = 25, consumed = true },
+    planar_binding = { id = "jewel", gp = 1000, consumed = true },
+    plane_shift = { id = "tuning_fork", gp = 250, consumed = false },
+    raise_dead = { id = "diamond", gp = 500, consumed = true },
+    reincarnate = { id = "rare_oils", gp = 1000, consumed = true },
+    resurrection = { id = "diamond", gp = 1000, consumed = true },
+    revivify = { id = "diamonds", gp = 300, consumed = true },
+    scrying = { id = "focus", gp = 1000, consumed = false },
+    sequester = { id = "gem_dust", gp = 5000, consumed = true },
+    shapechange = { id = "jade_circlet", gp = 1500, consumed = false },
+    simulacrum = { id = "powdered_ruby", gp = 1500, consumed = true },
+    stoneskin = { id = "diamond_dust", gp = 100, consumed = true },
+    summon_dragon = { id = "gilded_object", gp = 500, consumed = false },
+    symbol = { id = "diamond_and_opal_dust", gp = 1000, consumed = true },
+    teleportation_circle = { id = "rare_chalks", gp = 50, consumed = true },
+    true_resurrection = { id = "diamonds", gp = 25000, consumed = true },
+    true_seeing = { id = "ointment", gp = 25, consumed = true },
+    warding_bond = { id = "platinum_rings", gp = 50, consumed = false },
+}
+
+-- SRD 5.2.1 Core Traits armor training per class (p. 35-84).
+local CLASS_ARMOR_TRAINING = {
+    barbarian = { light = true, medium = true, shield = true },
+    bard = { light = true },
+    cleric = { light = true, medium = true, shield = true },
+    druid = { light = true, shield = true },
+    fighter = { light = true, medium = true, heavy = true, shield = true },
+    monk = {},
+    paladin = { light = true, medium = true, heavy = true, shield = true },
+    ranger = { light = true, medium = true, shield = true },
+    rogue = { light = true },
+    sorcerer = {},
+    warlock = { light = true },
+    wizard = {},
+}
+
+local ARMOR_TRAINING_TOKEN = {
+    light = "light",
+    ["light armor"] = "light",
+    medium = "medium",
+    ["medium armor"] = "medium",
+    heavy = "heavy",
+    ["heavy armor"] = "heavy",
+    shield = "shield",
+    shields = "shield",
+}
+
+local function has_component(spell, code)
+    if not spell or not spell.components then return false end
+    for _, comp in ipairs(spell.components) do
+        if comp == code then return true end
+    end
+    return false
+end
+
+local function has_focus(caster)
+    if caster.res.focus == true or caster.stats.focus == true then return true end
+    local casting = caster.stats.spellcasting
+    if casting and casting.focus == true then return true end
+    for _, hands in ipairs({ caster.res.hands, caster.stats.hands }) do
+        if type(hands) == "table" then
+            if hands.focus == true or hands.main == "focus" or hands.off == "focus" then return true end
+        end
+    end
+    return false
+end
+
+-- Returns the caster's free-hand count when tracked, or nil when unspecified (legacy fixtures).
+local function free_hands_of(caster)
+    if caster.res.free_hands ~= nil then return caster.res.free_hands end
+    if caster.stats.free_hands ~= nil then return caster.stats.free_hands end
+    if caster.res.hands_full == true or caster.stats.hands_full == true then return 0 end
+    local hands = caster.res.hands or caster.stats.hands
+    if type(hands) == "table" then
+        if hands.free ~= nil then return hands.free end
+        if hands.main ~= nil or hands.off ~= nil then
+            local free = 0
+            if not hands.main or hands.main == "free" or hands.main == "empty" then free = free + 1 end
+            if not hands.off or hands.off == "free" or hands.off == "empty" then free = free + 1 end
+            return free
+        end
+    end
+    return nil
+end
+
+-- Somatic (S) free-hand check (SRD 5.2.1 p. 103): a Somatic component needs at least one free hand
+-- unless Subtle Spell removes it, the caster has War Caster, or the spell also has a Material (M)
+-- component and the caster holds a Spellcasting Focus in one of its hands.
+local function somatic_blocked(caster, spell, mods)
+    if not has_component(spell, "s") then return false end
+    if mods and mods.subtle then return false end
+    if features.has(caster, "war_caster") then return false end
+    local free = free_hands_of(caster)
+    if free == nil or free >= 1 then return false end
+    if has_component(spell, "m") and has_focus(caster) then return false end
+    return true
+end
+
+local function material_requirement(spell_id, spell)
+    if not has_component(spell, "m") then return nil end
+    if type(spell.material_cost) == "table" then return spell.material_cost end
+    if type(spell.material_cost) == "number" then
+        return { id = spell_id, gp = spell.material_cost, consumed = spell.material_consumed == true }
+    end
+    return COSTLY_MATERIALS[spell_id]
+end
+
+local function material_store(caster)
+    if caster.res.material_components ~= nil then return caster.res.material_components, true end
+    if caster.stats.material_components ~= nil then return caster.stats.material_components, false end
+    return nil, false
+end
+
+local function material_keys_for(spell_id, req)
+    local keys = { spell_id }
+    if req.id and req.id ~= spell_id then keys[#keys + 1] = req.id end
+    if req.id == "diamonds" then keys[#keys + 1] = "diamond"
+    elseif req.id == "diamond" then keys[#keys + 1] = "diamonds" end
+    return keys
+end
+
+local function entry_satisfies_material(entry, req)
+    if entry == nil or entry == false then return false end
+    if entry == true then return true end
+    local need_gp = req.gp or 0
+    if type(entry) == "number" then
+        if need_gp > 0 then return entry >= need_gp end
+        return entry >= 1
+    end
+    if type(entry) == "table" then
+        local count = entry.count
+        if count == nil then count = 1 end
+        if count < 1 then return false end
+        if need_gp > 0 and entry.gp ~= nil then return entry.gp >= need_gp end
+        return true
+    end
+    return false
+end
+
+local function find_material_entry(bag, spell_id, req)
+    for _, key in ipairs(material_keys_for(spell_id, req)) do
+        local entry = bag[key]
+        if entry_satisfies_material(entry, req) then return key, entry end
+    end
+    return nil, nil
+end
+
+-- Costly Material (M) component ownership check (SRD 5.2.1 p. 103): a focus cannot substitute for a
+-- component that states a cost or is consumed. Enforced whenever the caster carries a tracked
+-- `material_components` bag, `enforce_material_components` is set, or the spell defines an explicit
+-- `material_cost`.
+local function material_blocked(caster, spell_id, spell)
+    local req = material_requirement(spell_id, spell)
+    if not req then return false end
+    local bag = material_store(caster)
+    local enforce = bag ~= nil or spell.material_cost ~= nil or caster.stats.enforce_material_components == true
+    if not enforce then return false end
+    if type(bag) ~= "table" then return true end
+    local key = find_material_entry(bag, spell_id, req)
+    return key == nil
+end
+
+local function consume_material_component(caster, spell_id, spell)
+    local req = material_requirement(spell_id, spell)
+    if not req or not req.consumed then return end
+    local bag, in_res = material_store(caster)
+    if type(bag) ~= "table" then return end
+    local key, entry = find_material_entry(bag, spell_id, req)
+    if not key then return end
+    if entry == true then
+        bag[key] = nil
+    elseif type(entry) == "number" then
+        local cost = (req.gp and req.gp > 0) and req.gp or 1
+        local left = entry - cost
+        bag[key] = left > 0 and left or nil
+    elseif type(entry) == "table" then
+        local count = (entry.count or 1) - 1
+        if count <= 0 then
+            bag[key] = nil
+        else
+            entry.count = count
+        end
+    end
+    if in_res then state.put(caster, "res") end
+end
+
+local function parse_armor_training(list)
+    local out = {}
+    if type(list) ~= "table" then return out end
+    for _, kind in ipairs({ "light", "medium", "heavy", "shield" }) do
+        if list[kind] == true then out[kind] = true end
+    end
+    for _, raw in ipairs(list) do
+        if type(raw) == "string" then
+            local norm = ARMOR_TRAINING_TOKEN[string.lower(raw)]
+            if norm then out[norm] = true end
+        end
+    end
+    return out
+end
+
+local function armor_training_of(caster)
+    if caster.stats.armor_training ~= nil then
+        return parse_armor_training(caster.stats.armor_training)
+    end
+    local sources = ecs and ecs.get_resource and ecs.get_resource("battle.stat_sources")
+    local source = sources and sources[caster.id]
+    local sheet = source and source.entry and source.entry.sheet
+    if sheet and sheet.armor_training ~= nil then
+        return parse_armor_training(sheet.armor_training)
+    end
+    if type(caster.stats.class) == "string" then
+        local base = CLASS_ARMOR_TRAINING[string.lower(caster.stats.class)]
+        if base then
+            local out = {}
+            for k, v in pairs(base) do out[k] = v end
+            local feats = caster.stats.features or {}
+            if features.has(caster, "divine_order_protector") or feats.divine_order == "protector" then
+                out.heavy = true
+            end
+            if features.has(caster, "primal_order_warden") or feats.primal_order == "warden" then
+                out.medium = true
+            end
+            if features.has(caster, "lightly_armored") then out.light = true; out.shield = true end
+            if features.has(caster, "moderately_armored") then out.medium = true end
+            if features.has(caster, "heavily_armored") then out.heavy = true end
+            return out
+        end
+    end
+    return nil
+end
+
+-- Non-proficient armor lockout (SRD 5.2.1 p. 92): wearing armor or using a Shield without training
+-- prevents casting spells. Monsters are proficient with their stat-block armor unless overridden.
+local function armor_cast_blocked(caster)
+    if caster.stats.source == "monster" and caster.stats.armor_training == nil then return false end
+    local armor = caster.stats.armor
+    local has_armor = type(armor) == "string" and armor ~= "" and armor ~= "none"
+    local has_shield = caster.stats.shield == true
+    if not has_armor and not has_shield then return false end
+    local training = armor_training_of(caster)
+    if not training then return false end
+    if has_armor and not training[armor] then return true end
+    if has_shield and not training.shield then return true end
+    return false
+end
+
+--- Returns the first casting-requirement refusal reason (`"non_proficient_armor"`, `"no_free_hand"`,
+--- or `"missing_material_component"`), or nil when `caster` satisfies all requirements for `spell_id`.
+function M.cast_requirement_error(caster, spell_id, mods)
+    local spell = data[spell_id]
+    if not spell then return "unknown_spell" end
+    if armor_cast_blocked(caster) then return "non_proficient_armor" end
+    if somatic_blocked(caster, spell, mods) then return "no_free_hand" end
+    if material_blocked(caster, spell_id, spell) then return "missing_material_component" end
+    return nil
+end
+
 ---------------------------------------------------------------- reactions and lasting spells
 
 -- Shield (p. 161): +5 AC until the start of the caster's next turn, cast as a Reaction when hit by
@@ -245,6 +533,7 @@ function M.react_shield(ctx, view)
     if not M.known(view, "shield") or (view.res.reaction or 0) <= 0 or conditions.incapacitated(view) then
         return false
     end
+    if armor_cast_blocked(view) or somatic_blocked(view, data.shield, nil) then return false end
     if view.conditions.shielded or slot_spent_this_turn(view) then return false end
     local slot = M.lowest_slot(view, data.shield.level)
     if not slot then return false end
@@ -1052,6 +1341,7 @@ local function cast_inner(ctx, caster, action, how)
     local blocked = require("rules.zones").cast_blocked(ctx, caster, spell)
     if blocked then return false, blocked end
     if action.move then return M.move_zone(ctx, caster, action, spell) end
+    if armor_cast_blocked(caster) then return false, "non_proficient_armor" end
     -- The slot the cast would use. A slot problem is reported after the action cost (a cast option
     -- may change the cost: Quickened Spell), so `slot_error` waits.
     local slot, pool, slot_error = 0, nil, nil
@@ -1086,6 +1376,8 @@ local function cast_inner(ctx, caster, action, how)
     end
     local mods = cast_mods(ctx, caster, spell_id, spell, slot, action, how)
     if mods.refuse then return false, mods.refuse end
+    if somatic_blocked(caster, spell, mods) then return false, "no_free_hand" end
+    if material_blocked(caster, spell_id, spell) then return false, "missing_material_component" end
     if not COSTS[mods.cost] then error("cast option cost " .. tostring(mods.cost) .. " is not a cost") end
     ctx.cast_mods = mods
     local cost = mods.cost
@@ -1143,6 +1435,7 @@ local function cast_inner(ctx, caster, action, how)
     else
         state.put(caster, "res")
     end
+    consume_material_component(caster, spell_id, spell)
     for _, commit in ipairs(mods.commit) do commit() end
     -- Each target's cover against the caster (rules/grid.lua), for the page's lines of fire.
     local ids, covers, everyone = {}, {}, state.all(ctx)
@@ -1727,7 +2020,7 @@ end
 function M.options(ctx, caster)
     local out = {}
     local casting = caster.stats.spellcasting
-    if not casting or conditions.incapacitated(caster) then return out end
+    if not casting or conditions.incapacitated(caster) or armor_cast_blocked(caster) then return out end
     local known = {}
     for _, id in ipairs(casting.cantrips or {}) do known[#known + 1] = id end
     for _, id in ipairs(casting.prepared or {}) do known[#known + 1] = id end
@@ -1736,14 +2029,16 @@ function M.options(ctx, caster)
     local casts = {}
     for _, spell_id in ipairs(known) do
         local spell = data[spell_id]
-        if spell.level == 0 then
-            casts[#casts + 1] = { id = spell_id, slot = 0 }
-        else
-            if not slot_spent_this_turn(caster) then
-                local slot = M.lowest_slot(caster, spell.level)
-                if slot then casts[#casts + 1] = { id = spell_id, slot = slot } end
+        if not somatic_blocked(caster, spell, nil) and not material_blocked(caster, spell_id, spell) then
+            if spell.level == 0 then
+                casts[#casts + 1] = { id = spell_id, slot = 0 }
+            else
+                if not slot_spent_this_turn(caster) then
+                    local slot = M.lowest_slot(caster, spell.level)
+                    if slot then casts[#casts + 1] = { id = spell_id, slot = slot } end
+                end
+                if free_pool(caster, spell_id) then casts[#casts + 1] = { id = spell_id, slot = spell.level, free = true } end
             end
-            if free_pool(caster, spell_id) then casts[#casts + 1] = { id = spell_id, slot = spell.level, free = true } end
         end
     end
     for _, cast in ipairs(casts) do

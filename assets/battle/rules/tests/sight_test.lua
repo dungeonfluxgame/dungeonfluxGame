@@ -75,3 +75,39 @@ H.test("Blindsight perceives within its range through darkness, invisibility and
     H.patch("hero", "stats", { senses = { tremorsense = 60 } })
     t.eq(sight.can_see(H.ctx(), H.view("hero"), H.view("foe")), false, "Tremorsense is not sight")
 end)
+
+H.test("through-zone heavy obscurement blocks sight through Fog Cloud between observer and target", function()
+    fight()
+    t.eq(sight.can_see(H.ctx(), H.view("hero"), H.view("foe")), true)
+    -- Circular Fog Cloud centred at (4, 1) with radius 5 ft (cols 3..5, rows 0..2): neither creature stands inside.
+    H.give("hero", "fog_cloud", { source = "hero", spell = "fog_cloud", col = 4, row = 1, radius = 5,
+        heavily_obscured = true })
+    t.eq(sight.obscured(H.ctx(), H.view("hero")), false, "observer is outside Fog Cloud")
+    t.eq(sight.obscured(H.ctx(), H.view("foe")), false, "target is outside Fog Cloud")
+    t.eq(sight.obscured_between(H.ctx(), H.view("hero"), H.view("foe")), true, "line passes through Fog Cloud")
+    t.eq(sight.can_see(H.ctx(), H.view("hero"), H.view("foe")), false, "sight blocked through Fog Cloud")
+    -- Truesight does NOT see through physical heavy obscurement like Fog Cloud.
+    H.patch("hero", "stats", { senses = { truesight = 60 } })
+    t.eq(sight.can_see(H.ctx(), H.view("hero"), H.view("foe")), false, "Truesight blocked by Fog Cloud")
+    -- Blindsight within range perceives without sight through Fog Cloud.
+    H.patch("hero", "stats", { senses = { blindsight = 60 } })
+    t.eq(sight.can_see(H.ctx(), H.view("hero"), H.view("foe")), true, "Blindsight sees through Fog Cloud")
+    -- Moving target so the line passes completely clear of the cloud restores normal sight.
+    H.patch("hero", "stats", { senses = {} })
+    H.place("foe", 1, 5)
+    t.eq(sight.obscured_between(H.ctx(), H.view("hero"), H.view("foe")), false)
+    t.eq(sight.can_see(H.ctx(), H.view("hero"), H.view("foe")), true, "line clear of Fog Cloud")
+end)
+
+H.test("through-zone Darkness blocks normal vision and Darkvision, but Truesight sees through it", function()
+    fight()
+    H.give("hero", "zone_darkness", { source = "hero", spell = "darkness", heavily_obscured = true,
+        squares = { { col = 4, row = 1 }, { col = 5, row = 1 } } })
+    t.eq(sight.obscured(H.ctx(), H.view("hero")), false)
+    t.eq(sight.obscured(H.ctx(), H.view("foe")), false)
+    t.eq(sight.can_see(H.ctx(), H.view("hero"), H.view("foe")), false, "normal vision blocked by Darkness")
+    H.patch("hero", "stats", { senses = { darkvision = 60 } })
+    t.eq(sight.can_see(H.ctx(), H.view("hero"), H.view("foe")), false, "Darkvision cannot pierce magical Darkness")
+    H.patch("hero", "stats", { senses = { truesight = 60 } })
+    t.eq(sight.can_see(H.ctx(), H.view("hero"), H.view("foe")), true, "Truesight sees through magical Darkness")
+end)

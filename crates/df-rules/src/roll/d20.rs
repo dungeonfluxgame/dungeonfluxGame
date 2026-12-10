@@ -433,3 +433,85 @@ pub(super) fn resolve_passive(request: &PassivePerceptionRequest) -> Result<Roll
         inspiration_reroll: None,
     })
 }
+
+/// Applies the SRD 5.2.1 Exhaustion penalty (`-2 * level`, p. 181) to a resolved D20 Test and
+/// recomputes the outcome against its target. Leaves non-D20 rolls (damage, healing, tables) and
+/// Death Saving Throws' natural 1/20 outcomes consistent with SRD rules.
+pub fn apply_exhaustion_penalty(result: &mut RollResult, exhaustion_level: u8) {
+    let clamped = exhaustion_level.min(crate::hero::MAX_EXHAUSTION);
+    if clamped == 0 {
+        return;
+    }
+    if matches!(
+        result.subject,
+        RollSubject::Dice(_) | RollSubject::PassivePerception
+    ) {
+        return;
+    }
+    let penalty = -2_i16 * i16::from(clamped);
+    result.modifiers.push(Modifier {
+        label: ModifierLabel::Flat,
+        value: penalty,
+    });
+    result.total += penalty;
+    let kept_face = result
+        .dice
+        .iter()
+        .find(|die| die.kept)
+        .map_or(0, |die| die.face);
+    match result.subject {
+        RollSubject::AbilityCheck(_) | RollSubject::SkillCheck(_) | RollSubject::SavingThrow(_) => {
+            if let Some(target) = result.target {
+                result.outcome = if result.total >= target.value {
+                    RollOutcome::Success
+                } else {
+                    RollOutcome::Failure
+                };
+            }
+        }
+        RollSubject::Attack(_) => {
+            if let Some(target) = result.target
+                && result.outcome != RollOutcome::CriticalHit
+                && kept_face != u16::from(NATURAL_ONE)
+            {
+                result.outcome = if result.total >= target.value {
+                    RollOutcome::Hit
+                } else {
+                    RollOutcome::Miss
+                };
+            }
+        }
+        RollSubject::DeathSave => {
+            result.outcome = judge_death_save(kept_face, result.total).outcome;
+        }
+        RollSubject::Initiative | RollSubject::PassivePerception | RollSubject::Dice(_) => {}
+    }
+}
+
+#[cfg(test)]
+mod exhaustion_tests {
+    use super::*;
+    use crate::roll::RollRequest;
+
+    #[test]
+    fn exhaustion_subtracts_twice_level_and_can_turn_a_pass_into_a_fail() {
+        let request = RollRequest::D20(D20Request {
+            test: D20Test::SkillCheck(Skill::Athletics),
+            mode: RollMode::Normal,
+            ability_modifier: 3,
+            proficiency: Proficiency::Proficient { bonus: 2 },
+            target: Some(Target {
+                label: TargetLabel::DifficultyClass,
+                value: 15,
+            }),
+            heroic_inspiration: None,
+        });
+        let mut result = request.resolve(&[11]).expect("resolves");
+        assert_eq!(result.total, 16);
+        assert_eq!(result.outcome, RollOutcome::Success);
+
+        apply_exhaustion_penalty(&mut result, 2);
+        assert_eq!(result.total, 12);
+        assert_eq!(result.outcome, RollOutcome::Failure);
+    }
+}

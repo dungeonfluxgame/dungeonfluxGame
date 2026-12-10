@@ -105,6 +105,7 @@ mod tests {
             dc_band: None,
             mode: RollMode::Normal,
             grounds: ModeGround::None,
+            feature_id: None,
             uses: uses.map(str::to_owned),
             attack_mode: None,
             target_ac: None,

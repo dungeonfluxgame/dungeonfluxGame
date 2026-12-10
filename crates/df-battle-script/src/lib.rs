@@ -13,6 +13,7 @@ mod limits;
 mod modules;
 mod runtime;
 mod snapshot;
+mod sync;
 mod trace;
 mod watch;
 
@@ -27,4 +28,5 @@ pub use checkpoint::BattleCheckpoint;
 pub use grid::{BattleGrid, Cover, FlatGrid, GridSquare};
 pub use runtime::{BattleConfig, BattleError, BattleRuntime};
 pub use snapshot::{BattleSnapshot, CombatantSnapshot, FeedEvent, GridSnapshot, ReloadStatus};
+pub use sync::{HeroBattleState, MAX_EXHAUSTION_LEVEL, extract_hero_states};
 pub use trace::{Decision, DiceRoll, TickTrace};

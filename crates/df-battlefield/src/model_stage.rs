@@ -172,6 +172,7 @@ struct Layer {
     depth: wgpu::TextureView,
     resolved: wgpu::TextureView,
     composite_group: wgpu::BindGroup,
+    scene_depth_group: wgpu::BindGroup,
 }
 
 pub struct ModelStage {
@@ -1030,19 +1031,11 @@ impl ModelStage {
         let extent = targets.depth.texture().size();
         let size = [extent.width, extent.height];
         if self.layer.as_ref().is_none_or(|layer| layer.size != size) {
-            self.layer = Some(self.new_layer(size));
+            self.layer = Some(self.new_layer(size, targets.depth));
         }
         let Some(layer) = &self.layer else {
             return;
         };
-        let scene_depth = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("battlefield models scene depth"),
-            layout: &self.aa.scene_depth_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(targets.depth),
-            }],
-        });
         {
             let [red, green, blue, alpha] = LAYER_CLEAR.map(f64::from);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1074,7 +1067,7 @@ impl ModelStage {
                 multiview_mask: None,
             });
             pass.set_pipeline(&self.aa.layer);
-            pass.set_bind_group(3, &scene_depth, &[]);
+            pass.set_bind_group(3, &layer.scene_depth_group, &[]);
             self.draw_figures(&mut pass);
         }
         let mut pass = begin_scene_pass(encoder, "battlefield models motion", targets);
@@ -1115,7 +1108,7 @@ impl ModelStage {
     }
 
     /// The figures' layer `size` pixels.
-    fn new_layer(&self, size: [u32; 2]) -> Layer {
+    fn new_layer(&self, size: [u32; 2], scene_depth: &wgpu::TextureView) -> Layer {
         let resolved = layer_view(&self.device, size, &LAYER_RESOLVED);
         let composite_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("battlefield models layer composite"),
@@ -1125,12 +1118,21 @@ impl ModelStage {
                 resource: wgpu::BindingResource::TextureView(&resolved),
             }],
         });
+        let scene_depth_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("battlefield models scene depth"),
+            layout: &self.aa.scene_depth_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(scene_depth),
+            }],
+        });
         Layer {
             size,
             colour: layer_view(&self.device, size, &LAYER_COLOUR),
             depth: layer_view(&self.device, size, &LAYER_DEPTH),
             resolved,
             composite_group,
+            scene_depth_group,
         }
     }
 }

@@ -152,8 +152,8 @@ fn allow_look_generation(app_id: usize, seat: u64) -> Result<(), u64> {
     use std::sync::{LazyLock, Mutex};
     use std::time::Instant;
 
-    static BUCKETS: LazyLock<Mutex<HashMap<(usize, u64), VecDeque<Instant>>>> =
-        LazyLock::new(|| Mutex::new(HashMap::new()));
+    type BucketMap = HashMap<(usize, u64), VecDeque<Instant>>;
+    static BUCKETS: LazyLock<Mutex<BucketMap>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
     let now = Instant::now();
     let mut guard = BUCKETS.lock().unwrap_or_else(|poison| poison.into_inner());
@@ -218,14 +218,14 @@ where
         if let Ok(engine) = state.engine() {
             crate::seat::table::withheld_gate(engine, seat, false).await?;
         }
-        if matches!(route, "refine" | "details" | "pack" | "lock") {
-            if let Err(retry_after_s) = allow_look_generation(Arc::as_ptr(&state) as usize, seat) {
-                state.record_line(format!(
-                    "LOOK rate_limited route={route} seat={seat} retry_after_s={retry_after_s}"
-                ));
-                rate_limited = Some(retry_after_s);
-                return Err(LookError::Stopped);
-            }
+        if matches!(route, "refine" | "details" | "pack" | "lock")
+            && let Err(retry_after_s) = allow_look_generation(Arc::as_ptr(&state) as usize, seat)
+        {
+            state.record_line(format!(
+                "LOOK rate_limited route={route} seat={seat} retry_after_s={retry_after_s}"
+            ));
+            rate_limited = Some(retry_after_s);
+            return Err(LookError::Stopped);
         }
         // Only the developer's command line waits for a picture (`DEV_WAIT_HEADER`, refused on
         // the player listener and compiled out of production builds); a phone never does.

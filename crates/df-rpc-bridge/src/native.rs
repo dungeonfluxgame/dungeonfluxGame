@@ -368,11 +368,9 @@ where
                         bytes: bytes.len(),
                     };
                     metrics.observe(true, &bytes)?;
-                    for chunk in bytes.chunks(FRAME_BYTES) {
-                        writer.write_all(chunk).await?;
-                        metrics.yield_decode()?;
-                        tokio::task::yield_now().await;
-                    }
+                    writer.write_all(&bytes).await?;
+                    metrics.yield_decode()?;
+                    tokio::task::yield_now().await;
                 }
                 Message::Close(_) => return metrics.receive_eof(),
                 Message::Ping(_) | Message::Pong(_) => {}
@@ -383,12 +381,11 @@ where
                     ));
                 }
             }
-            metrics.yield_decode()?;
-            tokio::task::yield_now().await;
         }
         metrics.receive_eof()
     };
     let send = async {
+        const MAX_BATCH_FRAMES: usize = 4;
         let mut buffer = BytesMut::with_capacity(FRAME_BYTES);
         let mut ticker = tokio::time::interval(keep_alive.interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -407,10 +404,11 @@ where
                     }
                     let frame = buffer.split().freeze();
                     metrics.observe(false, &frame)?;
-                    metrics.backlog(count)?;
+                    let mut in_flight = count;
+                    metrics.backlog(in_flight)?;
                     tokio::time::timeout(
                         keep_alive.write_timeout,
-                        outgoing.send(Message::Binary(frame)),
+                        outgoing.feed(Message::Binary(frame)),
                     )
                     .await
                     .map_err(|_| {
@@ -420,7 +418,54 @@ where
                         )
                     })?
                     .map_err(io::Error::other)?;
+                    // Opportunistically batch immediately ready frames without delaying single
+                    // frames, keeping each WebSocket binary message <= FRAME_BYTES.
+                    let mut eof = false;
+                    for _ in 1..MAX_BATCH_FRAMES {
+                        if buffer.capacity() < FRAME_BYTES {
+                            buffer.reserve(FRAME_BYTES);
+                        }
+                        let mut more_limited = (&mut buffer).limit(FRAME_BYTES);
+                        let Some(next_read) =
+                            futures::FutureExt::now_or_never(reader.read_buf(&mut more_limited))
+                        else {
+                            break;
+                        };
+                        let more = next_read?;
+                        if more == 0 {
+                            eof = true;
+                            break;
+                        }
+                        let next_frame = buffer.split().freeze();
+                        metrics.observe(false, &next_frame)?;
+                        in_flight = in_flight.saturating_add(more);
+                        metrics.backlog(in_flight)?;
+                        tokio::time::timeout(
+                            keep_alive.write_timeout,
+                            outgoing.feed(Message::Binary(next_frame)),
+                        )
+                        .await
+                        .map_err(|_| {
+                            io::Error::new(
+                                io::ErrorKind::TimedOut,
+                                "websocket tunnel write stalled",
+                            )
+                        })?
+                        .map_err(io::Error::other)?;
+                    }
+                    tokio::time::timeout(keep_alive.write_timeout, outgoing.flush())
+                        .await
+                        .map_err(|_| {
+                            io::Error::new(
+                                io::ErrorKind::TimedOut,
+                                "websocket tunnel write stalled",
+                            )
+                        })?
+                        .map_err(io::Error::other)?;
                     metrics.backlog(0)?;
+                    if eof {
+                        return Ok(());
+                    }
                 }
                 _ = ticker.tick() => {
                     let silent = opened.elapsed().saturating_sub(Duration::from_millis(

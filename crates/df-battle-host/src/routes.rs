@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path as FilePath, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use axum::Json;
@@ -36,7 +37,7 @@ use crate::mcp::{LogSink, ToggleEntry, ToggleRegistry};
 use crate::models;
 use crate::party::read_party;
 use crate::replay::{ReplayError, ReplaySource, list_replays, read_replay};
-use crate::scene::{default_level, grid_fit_for, scene_for};
+use crate::scene::{default_level, grid_fit_for, manifests_fingerprint, scene_for};
 use crate::serve::log_party;
 use crate::vfx;
 use crate::view::{ViewContext, battle_view, inspect_view};
@@ -65,10 +66,40 @@ pub struct BattleSettings {
     pub replays_directory: PathBuf,
 }
 
+/// Cache key for one level's serialized [`BattleView`]: tied to the running arena's unique id,
+/// its per-arena revision, host-level config/gauntlet revision, audio toggle, and scene manifest
+/// stat fingerprint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BattleViewCacheKey {
+    arena_id: u64,
+    arena_revision: u64,
+    host_revision: u64,
+    audio_enabled: bool,
+    scene_fingerprint: u64,
+}
+
+/// Summary fields logged by `GET /battle/state/{level}` without re-parsing the cached JSON.
+#[derive(Debug, Clone)]
+pub(crate) struct BattleViewLogSummary {
+    pub(crate) phase: String,
+    pub(crate) round: u32,
+    pub(crate) active: Option<String>,
+    pub(crate) combatants: usize,
+    pub(crate) feed_seq: u64,
+    pub(crate) script_error: bool,
+    pub(crate) reload_error: bool,
+}
+
+struct CachedBattleView {
+    key: BattleViewCacheKey,
+    json: Arc<Vec<u8>>,
+    summary: BattleViewLogSummary,
+}
+
+type LevelViewCacheSlot = Arc<tokio::sync::Mutex<Option<CachedBattleView>>>;
+
 /// What the routes serve: the catalog, each level's floor grid, the battles started on them and
 /// the page's package.
-type CachedBattleView = (u64, Arc<Vec<u8>>);
-
 pub struct BattleHost {
     catalog: LevelCatalog,
     floors: BTreeMap<String, Arc<FloorGrid>>,
@@ -89,9 +120,13 @@ pub struct BattleHost {
     gauntlets: tokio::sync::Mutex<GauntletBook>,
     /// Monotonic state-version notifier bumped on every battle, hand, or gauntlet mutation.
     state_version: Arc<tokio::sync::watch::Sender<u64>>,
-    /// Per-level cached serialized `BattleView` JSON for the latest gRPC `WatchBattle` version,
-    /// avoiding redundant snapshot builds and JSON encoding across concurrent subscribers.
-    battle_view_cache: tokio::sync::Mutex<BTreeMap<String, CachedBattleView>>,
+    /// Host-level revision bumped on gauntlet or host-wide state mutations so ticking one level
+    /// never invalidates another level's cached `BattleView`.
+    host_revision: AtomicU64,
+    /// Per-level cached serialized `BattleView` JSON keyed by [`BattleViewCacheKey`]. Each level
+    /// owns its own async mutex so concurrent watchers on one level coalesce without blocking
+    /// other levels.
+    battle_view_cache: std::sync::Mutex<BTreeMap<String, LevelViewCacheSlot>>,
     /// Active-tunnel permit semaphore capping concurrent live `/battle/grpc` WebSocket sessions.
     grpc_tunnel_slots: Arc<tokio::sync::Semaphore>,
     /// Per-key (peer IP or seat grant bucket) live `/battle/grpc` tunnel counters.
@@ -264,7 +299,8 @@ rows={rows}",
             finisher: None,
             gauntlets: tokio::sync::Mutex::new(GauntletBook::default()),
             state_version: Arc::new(tokio::sync::watch::channel(1).0),
-            battle_view_cache: tokio::sync::Mutex::new(BTreeMap::new()),
+            host_revision: AtomicU64::new(1),
+            battle_view_cache: std::sync::Mutex::new(BTreeMap::new()),
             grpc_tunnel_slots: Arc::new(tokio::sync::Semaphore::new(
                 crate::grpc::MAX_ACTIVE_GRPC_TUNNELS,
             )),
@@ -312,6 +348,7 @@ rows={rows}",
 
     /// Bumps the monotonic state version, waking all active gRPC stream watchers.
     pub(crate) fn notify_state_changed(&self) {
+        self.host_revision.fetch_add(1, Ordering::Release);
         self.state_version.send_modify(|version| {
             *version = version.wrapping_add(1);
         });
@@ -1190,20 +1227,97 @@ fn refused(level: &str, refusal: BattleHostError) -> Response {
 }
 
 /// Why serializing a shared `WatchBattle` snapshot failed.
+#[derive(Debug)]
 pub(crate) enum WatchJsonError {
     Host(BattleHostError),
     Serialize(serde_json::Error),
 }
 
 impl BattleHost {
-    /// Builds the full `BattleView` for `level` (reused by both HTTP `GET /battle/state/{level}`
-    /// and gRPC `BattleService.WatchBattle`).
-    pub(crate) async fn build_battle_view(
+    /// Returns the per-level cache slot for `level` without holding the outer map lock across
+    /// any `.await`.
+    fn level_view_cache_slot(&self, level: &str) -> LevelViewCacheSlot {
+        let mut map = self
+            .battle_view_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Arc::clone(
+            map.entry(level.to_owned())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(None))),
+        )
+    }
+
+    /// Returns the cached serialized `BattleView` JSON and log summary for `level`, coalescing
+    /// concurrent HTTP and gRPC `WatchBattle` readers on the same battle revision into one
+    /// snapshot build and JSON serialization without blocking other levels.
+    pub(crate) async fn cached_battle_json(
         &self,
         level: &str,
         allow_spawn: bool,
+    ) -> Result<(Arc<Vec<u8>>, BattleViewLogSummary), WatchJsonError> {
+        let arena = self
+            .arena_for_read(level, allow_spawn)
+            .await
+            .map_err(WatchJsonError::Host)?;
+        let key = BattleViewCacheKey {
+            arena_id: arena.id(),
+            arena_revision: arena.revision(),
+            host_revision: self.host_revision.load(Ordering::Acquire),
+            audio_enabled: self.toggles.is_enabled("audio_enabled"),
+            scene_fingerprint: manifests_fingerprint(&self.settings.assets_directory),
+        };
+        let slot = self.level_view_cache_slot(level);
+        let mut cached = slot.lock().await;
+        let previous_capacity = match cached.as_ref() {
+            Some(entry) if entry.key == key => {
+                return Ok((Arc::clone(&entry.json), entry.summary.clone()));
+            }
+            Some(entry) => entry.json.len(),
+            None => 4096,
+        };
+        let view = self
+            .build_battle_view_for_arena(level, &arena)
+            .await
+            .map_err(WatchJsonError::Host)?;
+        let summary = BattleViewLogSummary {
+            phase: view.phase.clone(),
+            round: view.round,
+            active: view.active.clone(),
+            combatants: view.combatants.len(),
+            feed_seq: view.feed.last().map_or(0, |line| line.seq),
+            script_error: view.script_error.is_some(),
+            reload_error: view.reload.error.is_some(),
+        };
+        let mut encoded = Vec::with_capacity(previous_capacity);
+        serde_json::to_writer(&mut encoded, &view).map_err(WatchJsonError::Serialize)?;
+        let shared = Arc::new(encoded);
+        *cached = Some(CachedBattleView {
+            key,
+            json: Arc::clone(&shared),
+            summary: summary.clone(),
+        });
+        Ok((shared, summary))
+    }
+
+    /// Returns the serialized `BattleView` JSON for `(level, _version)`, coalescing concurrent
+    /// `WatchBattle` fan-out subscribers on the same battle revision into one build and
+    /// serialization.
+    pub(crate) async fn watch_battle_json(
+        &self,
+        level: &str,
+        _version: u64,
+        allow_spawn: bool,
+    ) -> Result<Arc<Vec<u8>>, WatchJsonError> {
+        self.cached_battle_json(level, allow_spawn)
+            .await
+            .map(|(json, _)| json)
+    }
+
+    async fn build_battle_view_for_arena(
+        &self,
+        level: &str,
+        arena: &Arc<Arena>,
     ) -> Result<df_battlefield::wire::BattleView, BattleHostError> {
-        let arena = self.arena_for_read(level, allow_spawn).await?;
         let (snapshot, waiting_on) = arena
             .snapshot_and_waiting()
             .await
@@ -1263,41 +1377,6 @@ impl BattleHost {
         Ok(view)
     }
 
-    /// Returns the serialized `BattleView` JSON for `(level, version)`, coalescing concurrent
-    /// `WatchBattle` fan-out subscribers on the same version into one build and serialization.
-    pub(crate) async fn watch_battle_json(
-        &self,
-        level: &str,
-        version: u64,
-        allow_spawn: bool,
-    ) -> Result<Arc<Vec<u8>>, WatchJsonError> {
-        if !allow_spawn && self.running(level).await.is_none() {
-            let err = if self.floors.contains_key(level) {
-                BattleHostError::NotStarted
-            } else {
-                BattleHostError::UnknownLevel
-            };
-            return Err(WatchJsonError::Host(err));
-        }
-        let mut cache = self.battle_view_cache.lock().await;
-        let previous_capacity = match cache.get(level) {
-            Some((cached_version, bytes)) if *cached_version == version => {
-                return Ok(Arc::clone(bytes));
-            }
-            Some((_, bytes)) => bytes.len(),
-            None => 4096,
-        };
-        let view = self
-            .build_battle_view(level, allow_spawn)
-            .await
-            .map_err(WatchJsonError::Host)?;
-        let mut encoded = Vec::with_capacity(previous_capacity);
-        serde_json::to_writer(&mut encoded, &view).map_err(WatchJsonError::Serialize)?;
-        let shared = Arc::new(encoded);
-        cache.insert(level.to_owned(), (version, Arc::clone(&shared)));
-        Ok(shared)
-    }
-
     /// Builds the `HandView` for `level` and optional `hero` (reused by both HTTP
     /// `GET /battle/hand/{level}` and gRPC `BattleService.WatchHand`).
     pub(crate) async fn build_hand_view(
@@ -1338,23 +1417,35 @@ async fn battle_state(
         .check_host_for_level(&headers, &level)
         .await
         .is_ok();
-    let view = match host.build_battle_view(&level, allow_spawn).await {
-        Ok(view) => view,
-        Err(refusal) => return refused(&level, refusal),
+    let (json, summary) = match host.cached_battle_json(&level, allow_spawn).await {
+        Ok(cached) => cached,
+        Err(WatchJsonError::Host(refusal)) => return refused(&level, refusal),
+        Err(WatchJsonError::Serialize(error)) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("serialize battle view: {error}"),
+            )
+                .into_response();
+        }
     };
     record(format!(
         "BATTLE state served level={} phase={} round={} active={} combatants={} feed={} \
 script_error={} reload_error={}",
         sanitize_log_token(&level),
-        view.phase,
-        view.round,
-        view.active.as_deref().unwrap_or("none"),
-        view.combatants.len(),
-        view.feed.last().map_or(0, |line| line.seq),
-        view.script_error.is_some(),
-        view.reload.error.is_some(),
+        summary.phase,
+        summary.round,
+        summary.active.as_deref().unwrap_or("none"),
+        summary.combatants,
+        summary.feed_seq,
+        summary.script_error,
+        summary.reload_error,
     ));
-    Json(view).into_response()
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json")],
+        json.as_ref().clone(),
+    )
+        .into_response()
 }
 
 /// The square an inspect request asks about.

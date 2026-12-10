@@ -1308,15 +1308,43 @@ pub async fn hero_summary(
     app: &AppState,
     character: &str,
 ) -> Result<Option<HeroSheetSummary>, CreationRouteError> {
-    let table = store::load(app).await?;
-    let Some(mut summary) = table.and_then(|table| summary_of(&table, character)) else {
+    let (table, heroes) = store::load_both(app).await?;
+    let Some(table) = table else {
         return Ok(None);
     };
-    if let Some(live) = vitals::hero_vitals(app, summary.hero_id).await? {
+    let Some(mut summary) = summary_of(&table, character) else {
+        return Ok(None);
+    };
+    if let Some(live) = vitals::hero_vitals_from(&heroes, Some(&table), summary.hero_id) {
         summary.current_hp = live.current_hp;
         summary.temp_hp = live.temp_hp;
     }
     Ok(Some(summary))
+}
+
+/// Batched read of hero summaries for all `characters`, loading `creation.json` and
+/// `hero-states.json` at most once.
+pub async fn hero_summaries(
+    app: &AppState,
+    characters: &[String],
+) -> Result<std::collections::BTreeMap<String, Option<HeroSheetSummary>>, CreationRouteError> {
+    let mut results = std::collections::BTreeMap::new();
+    if characters.is_empty() {
+        return Ok(results);
+    }
+    let (table, heroes) = store::load_both(app).await?;
+    for character in characters {
+        let summary = table.as_ref().and_then(|table| {
+            let mut summary = summary_of(table, character)?;
+            if let Some(live) = vitals::hero_vitals_from(&heroes, Some(table), summary.hero_id) {
+                summary.current_hp = live.current_hp;
+                summary.temp_hp = live.temp_hp;
+            }
+            Some(summary)
+        });
+        results.insert(character.clone(), summary);
+    }
+    Ok(results)
 }
 
 /// The summary of the hero of `table` whose character id is `character`, whole (its live vitals

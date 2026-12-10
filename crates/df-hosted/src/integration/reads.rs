@@ -1,7 +1,4 @@
 //! Bounded customer-safe directory and finance read models; never grant trial credit on GET.
-use std::sync::Arc;
-
-use tokio::sync::Mutex;
 use tokio_postgres::Row;
 
 use df_customer::integration::TokenId;
@@ -10,13 +7,13 @@ use df_portal::integration_api::{
 };
 use df_types::AccountId;
 
-use crate::database::Connection;
+use crate::database::Pool;
 
 #[derive(Clone)]
-pub(crate) struct Reads(Arc<Mutex<Connection>>);
+pub(crate) struct Reads(Pool);
 impl Reads {
-    pub(crate) fn new(connection: Connection) -> Self {
-        Self(Arc::new(Mutex::new(connection)))
+    pub(crate) fn new(connection: impl Into<Pool>) -> Self {
+        Self(connection.into())
     }
 }
 fn id(row: &Row, index: usize) -> Result<TokenId, ReadFailure> {
@@ -59,7 +56,7 @@ impl IntegrationReads for Reads {
         after: Option<TokenId>,
         limit: u32,
     ) -> Result<Page<CampaignSummary>, ReadFailure> {
-        let connection = self.0.lock().await;
+        let connection = self.0.acquire().await.map_err(|_| ReadFailure)?;
         let rows = connection
             .client
             .query(
@@ -100,7 +97,7 @@ impl IntegrationReads for Reads {
         after: Option<TokenId>,
         limit: u32,
     ) -> Result<Page<SessionSummary>, ReadFailure> {
-        let connection = self.0.lock().await;
+        let connection = self.0.acquire().await.map_err(|_| ReadFailure)?;
         let rows = connection
             .client
             .query(
@@ -150,7 +147,7 @@ impl IntegrationReads for Reads {
         Ok(page(values, limit.min(100)))
     }
     async fn funding(&self, account: AccountId) -> Result<FundingSummary, ReadFailure> {
-        let connection = self.0.lock().await;
+        let connection = self.0.acquire().await.map_err(|_| ReadFailure)?;
         let trial = connection
             .client
             .query_opt(

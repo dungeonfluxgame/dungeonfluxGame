@@ -11,9 +11,8 @@
 //!
 //! [`takeover`]: TablePlacementDirectory::takeover
 
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
-use tokio::sync::Mutex;
 use tokio_postgres::{Config, Row, types::ToSql};
 
 use df_account_app::wire_campaign::{PlacementCause, StartReasonKey};
@@ -21,7 +20,9 @@ use df_campaign::table_link::PlacementId;
 use df_persistence::postgres_tls::PostgresTransport;
 use df_types::{AccountId, CampaignId, MemberId, OperationId, SessionId, TenantId};
 
-use crate::database::{Connection, DatabaseError};
+#[cfg(test)]
+use crate::database::Connection;
+use crate::database::DatabaseError;
 
 /// Where the directory lives: a PostgreSQL connection string (`host=... port=... user=...
 /// dbname=...`). Our own type, so callers never name the database library's.
@@ -713,11 +714,11 @@ fn entry(row: &Row) -> Result<Entry> {
     }
 }
 
-/// The typed client. One connection, one call at a time; every call is one short transaction,
-/// and every function it calls takes the service's shared lock without waiting (`require_service`),
-/// so a halt refuses it with [`DirectoryError::Halting`] and it never straddles a halt.
+/// The typed client over a bounded connection pool; every call is one short transaction, and every
+/// function it calls takes the service's shared lock without waiting (`require_service`), so a
+/// halt refuses it with [`DirectoryError::Halting`] and it never straddles a halt.
 #[derive(Clone)]
-pub struct TablePlacementDirectory(Arc<Mutex<Connection>>);
+pub struct TablePlacementDirectory(crate::database::Pool);
 
 impl TablePlacementDirectory {
     /// Connects to `target`. `role` is the role to act as (`SET ROLE`) when the login is a member
@@ -728,34 +729,32 @@ impl TablePlacementDirectory {
         role: Option<&str>,
     ) -> std::result::Result<Self, DirectoryError> {
         let config: Config = target.0.parse().map_err(|_| DirectoryError::Invalid)?;
-        let config = &config;
-        let connection =
-            Connection::open(config, transport)
-                .await
-                .map_err(|error| match error {
-                    DatabaseError::Query(cause) => failure(&cause),
-                    DatabaseError::Connect | DatabaseError::Migration { .. } => {
-                        DirectoryError::Unavailable
-                    }
-                })?;
-        if let Some(role) = role {
-            if !role
+        if let Some(role) = role
+            && !role
                 .bytes()
                 .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
-            {
-                return Err(DirectoryError::Invalid);
-            }
-            connection
-                .client
-                .batch_execute(&format!("SET ROLE {role}"))
-                .await
-                .map_err(|error| failure(&error))?;
+        {
+            return Err(DirectoryError::Invalid);
         }
-        Ok(Self(Arc::new(Mutex::new(connection))))
+        let pool = crate::database::Pool::open_with_role(
+            config,
+            transport.clone(),
+            crate::database::SECONDARY_POOL_SIZE,
+            role,
+        )
+        .await
+        .map_err(|error| match error {
+            DatabaseError::Query(cause) => failure(&cause),
+            DatabaseError::Connect | DatabaseError::Migration { .. } => DirectoryError::Unavailable,
+        })?;
+        Ok(Self(pool))
     }
 
     async fn rows(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> Result<Vec<Row>> {
-        let mut connection = self.0.lock().await;
+        let mut connection = self.0.acquire().await.map_err(|error| match error {
+            DatabaseError::Query(cause) => failure(&cause),
+            DatabaseError::Connect | DatabaseError::Migration { .. } => DirectoryError::Unavailable,
+        })?;
         let transaction = connection
             .client
             .transaction()

@@ -804,3 +804,80 @@ H.test("exports: rounds_of follows Extended Spell and spend_slot can leave the o
     t.eq(H.view("caster").res.slots[1], before - 1)
     t.eq(H.view("caster").res.slot_turn, nil, "not a cast: no mark on the turn")
 end)
+
+H.test("Somatic (S) free-hand check: full hands block V/S spells unless War Caster or focus with M component", function()
+    -- Fire Bolt is V, S (no M); Fireball is V, S, M; Healing Word is V only.
+    K.start({ spells = { "fire_bolt", "fireball", "healing_word", "shield" },
+        allies = { { id = "ally", col = 2, row = 1 } }, foes = bandits({ "a", 8, 1 }) })
+    H.patch("ally", "health", { hp = 5 })
+    H.patch("caster", "res", { free_hands = 0, focus = true })
+    -- Shield (V, S) reaction is blocked without a free hand (tested before spending any slot this turn).
+    t.eq(require("rules.spells").react_shield(H.ctx(), H.view("caster")), false, "Shield reaction needs free hand")
+    -- V-only spell still succeeds with both hands full.
+    H.rig({ { 2, 2 } })
+    t.ok(K.cast("healing_word", { target = "ally" }), "V-only spell needs no free hand")
+    -- S-only / V+S spell without M is refused even while holding a focus (SRD 5.2.1 p. 103).
+    t.eq(select(2, K.cast("fire_bolt", { target = "a" })), "no_free_hand", "V+S without M needs a free hand")
+    t.eq(H.view("caster").res.action, 1, "refused cast spends no action")
+    -- V+S+M spell succeeds using the same hand that holds the focus (on next turn so one-slot rule is clear).
+    K.next_turn()
+    H.rig({ { 1, 1, 1, 1, 1, 1, 1, 1 }, { 5 } })
+    t.ok(K.cast("fireball", { point = { col = 8, row = 1 } }), "V+S+M allowed with focus in hand")
+    -- Without a focus, even V+S+M is blocked when free_hands == 0.
+    K.next_turn()
+    H.patch("caster", "res", { free_hands = 0, focus = false })
+    t.eq(select(2, K.cast("fireball", { point = { col = 8, row = 1 } })), "no_free_hand",
+        "V+S+M without focus or free hand is blocked")
+    -- War Caster feat allows Somatic components even with both hands occupied.
+    H.patch("caster", "stats", { features = { war_caster = true } })
+    H.rig({ { 18 }, { 3, 3 } })
+    t.ok(K.cast("fire_bolt", { target = "a" }), "War Caster bypasses free-hand requirement")
+end)
+
+H.test("costly Material (M) component ownership is enforced and consumed components are deducted", function()
+    K.start({ spells = { "chromatic_orb", "revivify" }, allies = { { id = "ally", col = 2, row = 1 } },
+        foes = bandits({ "a", 5, 1 }) })
+    H.patch("ally", "health", { hp = 0 })
+    H.give("ally", "dead", { source = "test", died_round = require("rules.state").turn().round })
+    -- Empty tracked material bag refuses both Chromatic Orb (50gp diamond) and Revivify (300gp diamonds).
+    H.patch("caster", "res", { material_components = {} })
+    t.eq(select(2, K.cast("chromatic_orb", { target = "a", damage_type = "fire" })), "missing_material_component")
+    t.eq(select(2, K.cast("revivify", { target = "ally" })), "missing_material_component")
+    t.eq(H.view("caster").res.slots[1], 4, "nothing spent on refusal")
+    t.eq(H.view("caster").res.slots[3], 3, "nothing spent on refusal")
+    -- Insufficient value (25gp diamond for 50gp Chromatic Orb) is still refused.
+    H.patch("caster", "res", { material_components = { diamond = 25 } })
+    t.eq(select(2, K.cast("chromatic_orb", { target = "a", damage_type = "fire" })), "missing_material_component")
+    -- 50gp diamond satisfies Chromatic Orb and is NOT consumed.
+    H.patch("caster", "res", { material_components = { diamond = 50 } })
+    H.rig({ { 18 }, { 3, 3, 3 } })
+    t.ok(K.cast("chromatic_orb", { target = "a", damage_type = "fire" }))
+    t.eq(H.view("caster").res.material_components.diamond, 50, "non-consumed diamond remains")
+    -- 300gp diamonds satisfy Revivify and ARE consumed on cast.
+    K.next_turn()
+    H.patch("caster", "res", { material_components = { diamonds = 300 } })
+    t.ok(K.cast("revivify", { target = "ally" }))
+    t.eq(H.view("caster").res.material_components.diamonds, nil, "consumed 300gp diamonds deducted")
+    -- Second Revivify is now refused because the diamonds were consumed.
+    K.next_turn()
+    H.patch("ally", "health", { hp = 0 })
+    H.give("ally", "dead", { source = "test", died_round = require("rules.state").turn().round })
+    t.eq(select(2, K.cast("revivify", { target = "ally" })), "missing_material_component")
+end)
+
+H.test("non-proficient armor or shield locks out spellcasting, trained armor allows it", function()
+    K.start({ spells = { "fire_bolt", "shield" }, foes = bandits({ "a", 5, 1 }) })
+    -- Wizard has no armor training by default; wearing medium armor blocks casting and legal_actions.
+    H.patch("caster", "stats", { class = "wizard", armor = "medium", shield = false })
+    t.eq(select(2, K.cast("fire_bolt", { target = "a" })), "non_proficient_armor")
+    t.eq(require("rules.spells").react_shield(H.ctx(), H.view("caster")), false, "Shield blocked in untrained armor")
+    t.eq(#require("rules.spells").options(H.ctx(), H.view("caster")), 0, "no spell options in untrained armor")
+    -- Wearing only an untrained shield also blocks casting.
+    H.patch("caster", "stats", { class = "wizard", armor = "none", shield = true })
+    t.eq(select(2, K.cast("fire_bolt", { target = "a" })), "non_proficient_armor")
+    -- Granting explicit armor_training restores casting.
+    H.patch("caster", "stats", { class = "wizard", armor = "medium", shield = true,
+        armor_training = { "Light armor", "Medium armor", "Shields" } })
+    H.rig({ { 18 }, { 3, 3 } })
+    t.ok(K.cast("fire_bolt", { target = "a" }), "trained armor allows casting")
+end)

@@ -6,24 +6,117 @@
 //! provides the playable 5-wave Level 20 brutal combat gauntlet (*The Crucible of the Ashen
 //! Crown*).
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use df_battle_script::{BattleConfig, BattleError, BattleRuntime, FeedEvent, FlatGrid};
+use df_battle_script::{
+    BattleConfig, BattleError, BattleRuntime, FeedEvent, FlatGrid, HeroBattleState,
+    MAX_EXHAUSTION_LEVEL, extract_hero_states,
+};
 use df_content::persona::backfill::{Latitude, NarrativeGuidance};
 use df_narrative::{
     CharacterBackstory, CharacterBond, CombatEventDigest, CombatFeedEvent, CombatMomentKind,
     CombatNarrativeBeat, EncounterKind, GauntletSummary, GauntletWave, PlotSteeringState,
     StoryEncounter, StoryGenre, StorySurprise, SurpriseKind,
 };
+use df_rules::hero::HeroVitals;
 
 pub use crate::persona::story::Story;
 use crate::persona::story::{StoryBeat, StoryCharacter, StoryScene, check_story_coherence};
 
 /// Maximum ticks per wave before guarding against a runaway battle.
 const MAX_TICKS_PER_WAVE: usize = 2_500;
+
+/// Tabletop hero state synchronized into a battle on start and written back on completion
+/// (HP, temporary HP, spell/Pact slots, ammunition, Exhaustion level, active Concentration, and
+/// optional costly Material components).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TabletopHeroSync {
+    pub hero_id: String,
+    pub vitals: HeroVitals,
+    pub ammunition: BTreeMap<String, u32>,
+    pub material_components: Option<BTreeMap<String, u32>>,
+}
+
+/// Result of running one wave with bidirectional tabletop-battle hero state synchronization.
+#[derive(Debug, Clone)]
+pub struct SyncedWaveResult {
+    pub wave: WaveRunResult,
+    pub hero_states_after: Vec<HeroBattleState>,
+    pub party_after: Vec<TabletopHeroSync>,
+}
+
+/// Converts tabletop hero vitals and inventory into the battle ECS [`HeroBattleState`] payload.
+#[must_use]
+pub fn hero_state_from_tabletop(sync: &TabletopHeroSync) -> HeroBattleState {
+    let mut spell_slots = BTreeMap::new();
+    for slot in &sync.vitals.spell_slots {
+        spell_slots.insert(slot.level, slot.left);
+    }
+    let pact_slots_left = if sync.vitals.pact_magic {
+        sync.vitals.spell_slots.first().map(|slot| slot.left)
+    } else {
+        None
+    };
+    HeroBattleState {
+        hero_id: sync.hero_id.clone(),
+        hp: i32::try_from(sync.vitals.current_hp).unwrap_or(i32::MAX),
+        max_hp: i32::try_from(sync.vitals.max_hp).unwrap_or(i32::MAX),
+        temp_hp: i32::try_from(sync.vitals.temp_hp).unwrap_or(i32::MAX),
+        spell_slots,
+        pact_slots_left,
+        ammunition: sync.ammunition.clone(),
+        exhaustion: sync.vitals.exhaustion.min(MAX_EXHAUSTION_LEVEL),
+        concentration: sync.vitals.concentrating_on.clone(),
+        material_components: sync.material_components.clone(),
+    }
+}
+
+/// Applies post-battle [`HeroBattleState`] back onto a tabletop [`TabletopHeroSync`] record,
+/// preserving tabletop vitals invariants (HP bounded by `max_hp`, spell slots bounded by
+/// `maximum`, Exhaustion clamped `0..=6`, and updated ammunition, Concentration, and materials).
+#[must_use]
+pub fn apply_battle_state_to_tabletop(
+    before: &TabletopHeroSync,
+    after: &HeroBattleState,
+) -> TabletopHeroSync {
+    let mut vitals = before.vitals.clone();
+    let max_hp = i32::try_from(vitals.max_hp).unwrap_or(i32::MAX);
+    vitals.current_hp = u32::try_from(after.hp.clamp(0, max_hp)).unwrap_or(0);
+    vitals.temp_hp = u32::try_from(after.temp_hp.max(0)).unwrap_or(0);
+    for slot in &mut vitals.spell_slots {
+        if vitals.pact_magic
+            && let Some(pact_left) = after.pact_slots_left
+        {
+            slot.left = pact_left.min(slot.maximum);
+        } else if let Some(&left) = after.spell_slots.get(&slot.level) {
+            slot.left = left.min(slot.maximum);
+        }
+    }
+    vitals.exhaustion = after.exhaustion.min(MAX_EXHAUSTION_LEVEL);
+    vitals.concentrating_on.clone_from(&after.concentration);
+
+    let mut ammunition = before.ammunition.clone();
+    for (kind, &count) in &after.ammunition {
+        ammunition.insert(kind.clone(), count);
+    }
+    let material_components = if after.material_components.is_some() {
+        after.material_components.clone()
+    } else {
+        before.material_components.clone()
+    };
+
+    TabletopHeroSync {
+        hero_id: before.hero_id.clone(),
+        vitals,
+        ammunition,
+        material_components,
+    }
+}
 
 /// Result of running one wave of a combat gauntlet through `df-battle-script`.
 #[derive(Debug, Clone)]
@@ -690,6 +783,19 @@ pub fn run_gauntlet_wave(
     wave: &GauntletWave,
     story: &mut Story,
 ) -> Result<WaveRunResult, BattleError> {
+    run_gauntlet_wave_synced(assets_root, seed, wave, story, &[]).map(|synced| synced.wave)
+}
+
+/// Runs a single [`GauntletWave`] with bidirectional tabletop-battle hero state sync: injects
+/// `party_before` into the battle ECS before tick 1 and extracts post-battle HP, temporary HP,
+/// spell/Pact slots, ammunition, Exhaustion, active Concentration, and costly materials on exit.
+pub fn run_gauntlet_wave_synced(
+    assets_root: &Path,
+    seed: u64,
+    wave: &GauntletWave,
+    story: &mut Story,
+    party_before: &[TabletopHeroSync],
+) -> Result<SyncedWaveResult, BattleError> {
     // Plant any foreshadowed surprises anchored to this wave's scene before combat starts.
     let foreshadow_ids: Vec<String> =
         df_narrative::foreshadow_surprises_at(&story.surprises, &story.steering, &wave.scene_id)
@@ -720,6 +826,11 @@ pub fn run_gauntlet_wave(
         party: Vec::new(),
     };
     let runtime = BattleRuntime::new(config)?;
+    if !party_before.is_empty() {
+        let initial_states: Vec<HeroBattleState> =
+            party_before.iter().map(hero_state_from_tabletop).collect();
+        let _ = runtime.sync_hero_states(&initial_states)?;
+    }
     let mut digest = CombatEventDigest::new(wave.wave_index);
     let mut beats = vec![CombatNarrativeBeat {
         wave_index: wave.wave_index,
@@ -825,20 +936,29 @@ pub fn run_gauntlet_wave(
                     surviving_heroes,
                 ),
             );
-            return Ok(WaveRunResult {
-                wave_index: wave.wave_index,
-                title: wave.title.clone(),
-                preset_id: wave.preset_id.clone(),
-                winner,
-                reason,
-                rounds: current_round,
-                ticks,
-                surviving_heroes,
-                beats,
+            let hero_states_after = extract_hero_states(&snap);
+            let party_after = merge_synced_party(party_before, &hero_states_after);
+            return Ok(SyncedWaveResult {
+                wave: WaveRunResult {
+                    wave_index: wave.wave_index,
+                    title: wave.title.clone(),
+                    preset_id: wave.preset_id.clone(),
+                    winner,
+                    reason,
+                    rounds: current_round,
+                    ticks,
+                    surviving_heroes,
+                    beats,
+                },
+                hero_states_after,
+                party_after,
             });
         }
     }
 
+    let final_snap = runtime.snapshot()?;
+    let hero_states_after = extract_hero_states(&final_snap);
+    let party_after = merge_synced_party(party_before, &hero_states_after);
     df_observe::record_audit_line(
         "BATTLE_BRIDGE",
         format!(
@@ -851,17 +971,39 @@ pub fn run_gauntlet_wave(
             ticks,
         ),
     );
-    Ok(WaveRunResult {
-        wave_index: wave.wave_index,
-        title: wave.title.clone(),
-        preset_id: wave.preset_id.clone(),
-        winner,
-        reason: "tick_cap".to_owned(),
-        rounds: current_round,
-        ticks,
-        surviving_heroes: 0,
-        beats,
+    Ok(SyncedWaveResult {
+        wave: WaveRunResult {
+            wave_index: wave.wave_index,
+            title: wave.title.clone(),
+            preset_id: wave.preset_id.clone(),
+            winner,
+            reason: "tick_cap".to_owned(),
+            rounds: current_round,
+            ticks,
+            surviving_heroes: 0,
+            beats,
+        },
+        hero_states_after,
+        party_after,
     })
+}
+
+fn merge_synced_party(
+    party_before: &[TabletopHeroSync],
+    states_after: &[HeroBattleState],
+) -> Vec<TabletopHeroSync> {
+    party_before
+        .iter()
+        .map(|before| {
+            states_after
+                .iter()
+                .find(|after| after.hero_id == before.hero_id)
+                .map_or_else(
+                    || before.clone(),
+                    |after| apply_battle_state_to_tabletop(before, after),
+                )
+        })
+        .collect()
 }
 
 /// Runs the entire 5-wave *Crucible of the Ashen Crown* gauntlet, validating the Narrative Engine
@@ -1031,6 +1173,98 @@ mod tests {
         assert!(
             story.steering.triggered_encounters.contains(&preset),
             "battle must mark bell_before_dusk_gate triggered in Story::steering"
+        );
+    }
+
+    #[test]
+    fn bidirectional_tabletop_battle_hero_sync_preserves_all_srd_resources() {
+        use df_rules::hero::SpellSlots;
+        use df_rules::roll::DieSize;
+
+        let mut ammo = BTreeMap::new();
+        ammo.insert("arrow".to_owned(), 18);
+        let mut materials = BTreeMap::new();
+        materials.insert("diamonds".to_owned(), 300);
+
+        let before = TabletopHeroSync {
+            hero_id: "hero-1".to_owned(),
+            vitals: HeroVitals {
+                max_hp: 45,
+                current_hp: 32,
+                temp_hp: 6,
+                hit_die: DieSize::D8,
+                hit_dice_max: 5,
+                hit_dice_left: 5,
+                constitution: 2,
+                features: Vec::new(),
+                spell_slots: vec![
+                    SpellSlots {
+                        level: 1,
+                        left: 3,
+                        maximum: 4,
+                    },
+                    SpellSlots {
+                        level: 2,
+                        left: 2,
+                        maximum: 3,
+                    },
+                ],
+                recovery_levels: 0,
+                pact_magic: false,
+                concentrating_on: Some("bless".to_owned()),
+                exhaustion: 1,
+                conditions: Vec::new(),
+                last_long_rest_game_secs: None,
+            },
+            ammunition: ammo,
+            material_components: Some(materials),
+        };
+
+        let into_battle = hero_state_from_tabletop(&before);
+        assert_eq!(into_battle.hp, 32);
+        assert_eq!(into_battle.max_hp, 45);
+        assert_eq!(into_battle.temp_hp, 6);
+        assert_eq!(into_battle.spell_slots.get(&1), Some(&3));
+        assert_eq!(into_battle.spell_slots.get(&2), Some(&2));
+        assert_eq!(into_battle.ammunition.get("arrow"), Some(&18));
+        assert_eq!(into_battle.exhaustion, 1);
+        assert_eq!(into_battle.concentration.as_deref(), Some("bless"));
+
+        // Simulate combat expenditure: took damage, spent a level-1 slot, fired 5 arrows, gained
+        // 1 Exhaustion level, broke Concentration, and consumed Revivify's 300gp diamonds.
+        let mut post_battle = into_battle;
+        post_battle.hp = 19;
+        post_battle.temp_hp = 0;
+        post_battle.spell_slots.insert(1, 2);
+        post_battle.ammunition.insert("arrow".to_owned(), 13);
+        post_battle.exhaustion = 2;
+        post_battle.concentration = None;
+        post_battle.material_components = Some(BTreeMap::new());
+
+        let after = apply_battle_state_to_tabletop(&before, &post_battle);
+        assert_eq!(after.vitals.current_hp, 19);
+        assert_eq!(after.vitals.temp_hp, 0);
+        assert_eq!(after.vitals.spell_slots[0].left, 2);
+        assert_eq!(after.vitals.spell_slots[1].left, 2);
+        assert_eq!(after.ammunition.get("arrow"), Some(&13));
+        assert_eq!(after.vitals.exhaustion, 2);
+        assert_eq!(after.vitals.concentrating_on, None);
+        assert_eq!(after.material_components, Some(BTreeMap::new()));
+    }
+
+    #[test]
+    fn synced_wave_runner_extracts_live_post_battle_hero_states() {
+        let (mut story, waves) = ashen_crown_gauntlet();
+        let synced =
+            run_gauntlet_wave_synced(&battle_assets_root(), 20261208, &waves[0], &mut story, &[])
+                .expect("synced wave runs cleanly");
+        assert!(
+            !synced.hero_states_after.is_empty(),
+            "synced wave must extract post-battle hero states"
+        );
+        assert!(
+            synced.hero_states_after.iter().all(|h| h.max_hp > 0),
+            "every extracted hero must report max_hp > 0"
         );
     }
 }

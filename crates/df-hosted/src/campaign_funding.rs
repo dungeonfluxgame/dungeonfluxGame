@@ -1,7 +1,13 @@
 //! Funding readiness reads the finance owner's persisted allocations and consent.
 //! A wallet balance or a campaign's sponsor intention never substitutes for that consent.
 
-use tokio::sync::Mutex;
+use std::{
+    ops::{Deref, DerefMut},
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
+use tokio::sync::{Mutex, MutexGuard};
+use tokio_postgres::Config;
 
 use df_campaign::{
     errors::{StoreError, StoreResult},
@@ -9,34 +15,129 @@ use df_campaign::{
     store::FundingDirectory,
 };
 use df_finance::host_funding::HostFunding;
+use df_persistence::postgres_tls::PostgresTransport;
 use df_types::{AccountId, CampaignId, SessionId};
 
-use crate::database::Connection;
+use crate::database::{Connection, Pool};
 
 const FEED_BATCH: i64 = 256;
 
-/// The funding adapter: the feed on one connection and host funding (readiness, opening, ending a
-/// lobby) through the finance owner's handle on another.
+struct HostSlot {
+    funding: Option<HostFunding>,
+    _driver: Option<crate::database::Driver>,
+}
+
+struct HostFundingPool {
+    slots: Vec<Mutex<HostSlot>>,
+    next: AtomicUsize,
+    dial: Option<(Config, PostgresTransport)>,
+}
+
+struct HostFundingGuard<'a>(MutexGuard<'a, HostSlot>);
+
+impl Deref for HostFundingGuard<'_> {
+    type Target = HostFunding;
+
+    fn deref(&self) -> &Self::Target {
+        self.0
+            .funding
+            .as_ref()
+            .expect("host funding guard always holds a handle")
+    }
+}
+
+impl DerefMut for HostFundingGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.0
+            .funding
+            .as_mut()
+            .expect("host funding guard always holds a handle")
+    }
+}
+
+impl HostFundingPool {
+    async fn open(
+        config: Config,
+        transport: PostgresTransport,
+        size: usize,
+    ) -> Result<Self, crate::database::DatabaseError> {
+        let first = Connection::open(&config, &transport).await?;
+        let Connection { client, driver } = first;
+        let size = size.max(1);
+        let mut slots = Vec::with_capacity(size);
+        slots.push(Mutex::new(HostSlot {
+            funding: Some(HostFunding::new(client)),
+            _driver: Some(driver),
+        }));
+        for _ in 1..size {
+            slots.push(Mutex::new(HostSlot {
+                funding: None,
+                _driver: None,
+            }));
+        }
+        Ok(Self {
+            slots,
+            next: AtomicUsize::new(0),
+            dial: Some((config, transport)),
+        })
+    }
+
+    async fn acquire(&self) -> StoreResult<HostFundingGuard<'_>> {
+        let len = self.slots.len();
+        let start = self.next.fetch_add(1, Ordering::Relaxed) % len;
+        let mut slot = {
+            let mut chosen = None;
+            for offset in 0..len {
+                let candidate = &self.slots[(start + offset) % len];
+                if let Ok(guard) = candidate.try_lock() {
+                    chosen = Some(guard);
+                    break;
+                }
+            }
+            match chosen {
+                Some(guard) => guard,
+                None => self.slots[start].lock().await,
+            }
+        };
+        if slot.funding.is_none() {
+            let Some((config, transport)) = &self.dial else {
+                return Err(StoreError::Unavailable);
+            };
+            let Connection { client, driver } = Connection::open(config, transport)
+                .await
+                .map_err(|_| StoreError::Unavailable)?;
+            slot.funding = Some(HostFunding::new(client));
+            slot._driver = Some(driver);
+        }
+        Ok(HostFundingGuard(slot))
+    }
+}
+
+/// The funding adapter: the feed on a bounded pool and host funding (readiness, opening, ending a
+/// lobby) through a bounded pool of finance owner handles.
 pub(super) struct Funding {
-    feed: Mutex<Connection>,
-    host: Mutex<HostFunding>,
-    /// Keeps the host-funding connection's driver task alive for as long as the handle is used.
-    _host_driver: crate::database::Driver,
+    feed: Pool,
+    host: HostFundingPool,
 }
 
 impl Funding {
-    pub(super) fn new(feed: Connection, host_funding: Connection) -> Self {
-        let Connection { client, driver } = host_funding;
-        Self {
-            feed: Mutex::new(feed),
-            host: Mutex::new(HostFunding::new(client)),
-            _host_driver: driver,
-        }
+    pub(super) async fn open_pooled(
+        feed: Pool,
+        config: Config,
+        transport: PostgresTransport,
+        host_pool_size: usize,
+    ) -> Result<Self, crate::database::DatabaseError> {
+        let host = HostFundingPool::open(config, transport, host_pool_size).await?;
+        Ok(Self { feed, host })
     }
 
     async fn consume(&self, campaign: CampaignId) -> StoreResult<()> {
         // The connection owns this bounded transaction; cancellation rolls it back on drop.
-        let mut connection = self.feed.lock().await;
+        let mut connection = self
+            .feed
+            .acquire()
+            .await
+            .map_err(|_| StoreError::Unavailable)?;
         let tx = connection.client.transaction().await.map_err(failure)?;
         let head = tx
             .query_opt(
@@ -185,8 +286,8 @@ impl FundingDirectory for Funding {
         let ready = {
             match self
                 .host
-                .lock()
-                .await
+                .acquire()
+                .await?
                 .start_fundable(
                     df_commerce::finance_ids::CampaignKey::from_array(*campaign.as_bytes()),
                     df_commerce::finance_ids::SessionKey::from_array(*session.as_bytes()),
@@ -222,7 +323,7 @@ impl FundingDirectory for Funding {
         session: SessionId,
     ) -> StoreResult<()> {
         use df_finance::host_funding::Error;
-        let mut funding = self.host.lock().await;
+        let mut funding = self.host.acquire().await?;
         let key = df_commerce::finance_ids::SessionKey::from_array(*session.as_bytes());
         let host = funding
             .host_of(df_commerce::finance_ids::CampaignKey::from_array(
@@ -253,8 +354,8 @@ impl FundingDirectory for Funding {
     ) -> StoreResult<()> {
         self.consume(campaign).await?;
         self.host
-            .lock()
-            .await
+            .acquire()
+            .await?
             .open(
                 df_commerce::finance_ids::CampaignKey::from_array(*campaign.as_bytes()),
                 df_commerce::finance_ids::SessionKey::from_array(*session.as_bytes()),

@@ -654,6 +654,7 @@ fn authored(
 fn no_roll() -> super::request::CheckJudged {
     super::request::CheckJudged {
         verdict: super::request::CheckVerdict {
+            feasibility: super::request::Feasibility::Trivial,
             initiator: Initiator::Narrator,
             reason: super::request::CheckReason::NoStakes,
             call: None,
@@ -770,4 +771,170 @@ fn the_dungeon_master_calls_the_lock_with_the_tool_the_scenario_names() {
     // A tool that is no catalog tool is never called.
     request.tool = Some("lockpick_of_doom".to_owned());
     assert!(super::flow::dm_called(&no_roll(), &request).is_none());
+}
+
+#[test]
+fn dm_called_never_overrides_impossible_or_socially_unwilling_verdicts() {
+    use df_rules::roll::Skill;
+
+    use super::request::{CheckKind, CheckReason, DcBand, Feasibility};
+
+    let request = authored(
+        test_of(CheckKind::AbilityCheck, Some(Skill::Persuasion)),
+        Some(DcBand::Medium),
+    );
+    for (reason, feasibility) in [
+        (
+            CheckReason::ImpossibleNoCheck,
+            Feasibility::PhysicallyImpossible,
+        ),
+        (
+            CheckReason::PhysicallyImpossible,
+            Feasibility::PhysicallyImpossible,
+        ),
+        (
+            CheckReason::SociallyUnwilling,
+            Feasibility::SociallyUnwilling,
+        ),
+    ] {
+        let mut judged = no_roll();
+        judged.verdict.reason = reason;
+        judged.verdict.feasibility = feasibility;
+        assert!(
+            super::flow::dm_called(&judged, &request).is_none(),
+            "dm_called must never override {reason:?}"
+        );
+    }
+}
+
+#[test]
+fn social_influence_wires_unwilling_auto_fail_hesitant_int_dc_and_24h_lockout() {
+    use df_rules::influence::{Attitude, InfluenceOutcome, NoRollCause};
+    use df_rules::roll::{Ability, RollMode, Skill};
+
+    use super::flow::{
+        INFLUENCE_LOCKOUT_SECS, InfluenceLockouts, SocialInfluenceContext, resolve_social_influence,
+    };
+    use super::request::{
+        CheckCall, CheckKind, CheckReason, CheckVerdict, DcBand, Feasibility, ModeGround,
+    };
+
+    let sheet = super::fixtures::sheet();
+    let mut lockouts = InfluenceLockouts::default();
+
+    // Nat-20 persuading a hostile king to abdicate is classified SociallyUnwilling -> auto-fail
+    // with zero dice rolled.
+    let unwilling_verdict = CheckVerdict {
+        feasibility: Feasibility::SociallyUnwilling,
+        initiator: Initiator::Player,
+        reason: CheckReason::SociallyUnwilling,
+        call: None,
+    };
+    let unwilling = resolve_social_influence(
+        &unwilling_verdict,
+        &sheet,
+        &SocialInfluenceContext {
+            character: "hero-1",
+            target_id: "hostile_king",
+            topic: "abdicate_throne",
+            attitude: Attitude::Hostile,
+            target_intelligence: 16,
+            now_game_secs: 1_000,
+            extra_sources: &[],
+        },
+        &mut lockouts,
+        &[20],
+    )
+    .expect("unwilling resolves without rolling");
+    assert_eq!(
+        unwilling.outcome,
+        InfluenceOutcome::NoRoll(NoRollCause::Unwilling)
+    );
+    assert!(unwilling.faces.is_empty());
+
+    // SociallyHesitant against an INT 18 hostile NPC uses DC = max(15, 18) = 18 with Disadvantage
+    // (lowest of two d20s).
+    let hesitant_verdict = CheckVerdict {
+        feasibility: Feasibility::SociallyHesitant,
+        initiator: Initiator::Player,
+        reason: CheckReason::SociallyHesitant,
+        call: Some(CheckCall {
+            kind: CheckKind::AbilityCheck,
+            ability: Some(Ability::Charisma),
+            skill: Some(Skill::Persuasion),
+            dc_band: Some(DcBand::Hard),
+            mode: RollMode::Normal,
+            grounds: ModeGround::None,
+            feature_id: None,
+            uses: None,
+            attack_mode: None,
+            target_ac: None,
+        }),
+    };
+    let context = SocialInfluenceContext {
+        character: "hero-1",
+        target_id: "archmage_guard",
+        topic: "open_vault",
+        attitude: Attitude::Hostile,
+        target_intelligence: 18,
+        now_game_secs: 5_000,
+        extra_sources: &[],
+    };
+    let failed =
+        resolve_social_influence(&hesitant_verdict, &sheet, &context, &mut lockouts, &[19, 4])
+            .expect("hesitant resolves through df_rules::influence::resolve");
+    assert_eq!(failed.difficulty_class, 18);
+    assert_eq!(failed.counted, Some(4), "Hostile imposes Disadvantage");
+    assert_eq!(failed.outcome, InfluenceOutcome::Failure);
+    assert_eq!(failed.retry_same_request_hours, Some(24));
+
+    // Retrying the same request 1 hour later is locked out for 23 remaining hours.
+    let retry_too_soon = SocialInfluenceContext {
+        now_game_secs: 5_000 + 3_600,
+        ..context
+    };
+    assert_eq!(
+        resolve_social_influence(
+            &hesitant_verdict,
+            &sheet,
+            &retry_too_soon,
+            &mut lockouts,
+            &[20, 20]
+        ),
+        Err(CheckError::InfluenceLockedOut {
+            target: "archmage_guard".to_owned(),
+            remaining_secs: INFLUENCE_LOCKOUT_SECS - 3_600,
+        })
+    );
+
+    // After 24 in-game hours have elapsed, a retry is permitted.
+    let retry_after_24h = SocialInfluenceContext {
+        now_game_secs: 5_000 + INFLUENCE_LOCKOUT_SECS,
+        ..context
+    };
+    let retried = resolve_social_influence(
+        &hesitant_verdict,
+        &sheet,
+        &retry_after_24h,
+        &mut lockouts,
+        &[20, 20],
+    )
+    .expect("24h elapsed allows retry");
+    assert_eq!(retried.outcome, InfluenceOutcome::Success);
+}
+
+#[tokio::test]
+async fn exhaustion_level_subtracts_two_per_level_from_d20_checks() {
+    use super::request::LiveCheckContext;
+
+    let table = table(answers()).await;
+    let mut exhausted = request("I climb the cliff while exhausted.");
+    exhausted.judge.live_context = Some(LiveCheckContext {
+        exhaustion: 3,
+        ..LiveCheckContext::default()
+    });
+    // Die 14 + STR 3 + Prof 2 - 6 (Exhaustion 3) = 13 against DC 15 -> failure.
+    let (run, _clock) = run(&table, &[14], &exhausted).await;
+    let rolled = run.rolled.expect("check rolled");
+    assert_eq!(rolled.view.total, 13);
 }

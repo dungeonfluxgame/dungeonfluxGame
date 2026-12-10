@@ -47,9 +47,113 @@ pub struct LogEntry {
     pub fields: BTreeMap<String, String>,
 }
 
+/// Zero-allocation ASCII case-insensitive substring check (`needle` must be lowercase ASCII).
+fn contains_ascii_ignore_case(haystack: &str, needle: &[u8]) -> bool {
+    let hay = haystack.as_bytes();
+    if needle.is_empty() {
+        return true;
+    }
+    if hay.len() < needle.len() {
+        return false;
+    }
+    hay.windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle))
+}
+
+fn classify_audit_level(trimmed: &str) -> &'static str {
+    if contains_ascii_ignore_case(trimmed, b"failed")
+        || contains_ascii_ignore_case(trimmed, b"error=")
+        || contains_ascii_ignore_case(trimmed, b"degraded")
+    {
+        "error"
+    } else if contains_ascii_ignore_case(trimmed, b"refused")
+        || contains_ascii_ignore_case(trimmed, b"reject")
+        || contains_ascii_ignore_case(trimmed, b"unsaved")
+        || contains_ascii_ignore_case(trimmed, b"stall")
+    {
+        "warn"
+    } else {
+        "info"
+    }
+}
+
+enum StoredLogEntry {
+    Structured(LogEntry),
+    /// Raw audit line stored without eager `BTreeMap` allocation; parsed lazily only when
+    /// matched and returned by [`RuntimeLogBuffer::query`].
+    AuditText {
+        timestamp_ms: u64,
+        level: &'static str,
+        subsystem_end: usize,
+        raw: String,
+    },
+}
+
+impl StoredLogEntry {
+    fn subsystem(&self) -> &str {
+        match self {
+            Self::Structured(entry) => &entry.subsystem,
+            Self::AuditText {
+                raw, subsystem_end, ..
+            } => {
+                if *subsystem_end == 0 {
+                    "HOST"
+                } else {
+                    &raw[..*subsystem_end]
+                }
+            }
+        }
+    }
+
+    fn level(&self) -> &str {
+        match self {
+            Self::Structured(entry) => &entry.level,
+            Self::AuditText { level, .. } => level,
+        }
+    }
+
+    fn to_log_entry(&self) -> LogEntry {
+        match self {
+            Self::Structured(entry) => entry.clone(),
+            Self::AuditText {
+                timestamp_ms,
+                level,
+                raw,
+                ..
+            } => {
+                let mut tokens = raw.split_ascii_whitespace();
+                let subsystem = tokens.next().unwrap_or("HOST").to_owned();
+                let mut message_parts = Vec::new();
+                let mut fields = BTreeMap::new();
+                for token in tokens {
+                    if let Some((key, value)) = token.split_once('=')
+                        && !key.is_empty()
+                    {
+                        fields.insert(key.to_owned(), value.to_owned());
+                        continue;
+                    }
+                    message_parts.push(token);
+                }
+                let message = if message_parts.is_empty() {
+                    raw.clone()
+                } else {
+                    message_parts.join(" ")
+                };
+                LogEntry {
+                    timestamp_ms: *timestamp_ms,
+                    level: (*level).to_owned(),
+                    subsystem,
+                    message,
+                    fields,
+                }
+            }
+        }
+    }
+}
+
 /// Thread-safe bounded ring buffer of structured runtime log events.
 pub struct RuntimeLogBuffer {
-    entries: RwLock<VecDeque<LogEntry>>,
+    entries: RwLock<VecDeque<StoredLogEntry>>,
     max_entries: usize,
 }
 
@@ -98,8 +202,7 @@ impl RuntimeLogBuffer {
         self.len() == 0
     }
 
-    /// Appends one entry, evicting the oldest entry if the buffer is full.
-    pub fn push(&self, entry: LogEntry) {
+    fn push_stored(&self, entry: StoredLogEntry) {
         let mut guard = self
             .entries
             .write()
@@ -108,6 +211,11 @@ impl RuntimeLogBuffer {
             guard.pop_front();
         }
         guard.push_back(entry);
+    }
+
+    /// Appends one entry, evicting the oldest entry if the buffer is full.
+    pub fn push(&self, entry: LogEntry) {
+        self.push_stored(StoredLogEntry::Structured(entry));
     }
 
     /// Records a structured event stamped with the current wall clock time.
@@ -127,44 +235,24 @@ impl RuntimeLogBuffer {
         });
     }
 
-    /// Parses an audit line (`SUBSYSTEM action key=val ...`) into a structured [`LogEntry`].
+    /// Records an audit line (`SUBSYSTEM action key=val ...`) into the ring buffer without
+    /// allocating a lowercased copy or eagerly parsing its `key=val` map on the hot write path.
     pub fn record_audit_text(&self, text: &str) {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return;
         }
-        let mut tokens = trimmed.split_ascii_whitespace();
-        let subsystem = tokens.next().unwrap_or("HOST").to_owned();
-        let mut message_parts = Vec::new();
-        let mut fields = BTreeMap::new();
-        for token in tokens {
-            if let Some((key, value)) = token.split_once('=') {
-                if !key.is_empty() {
-                    fields.insert(key.to_owned(), value.to_owned());
-                    continue;
-                }
-            }
-            message_parts.push(token);
-        }
-        let message = if message_parts.is_empty() {
-            trimmed.to_owned()
-        } else {
-            message_parts.join(" ")
-        };
-        let lower = trimmed.to_ascii_lowercase();
-        let level =
-            if lower.contains("failed") || lower.contains("error=") || lower.contains("degraded") {
-                "error"
-            } else if lower.contains("refused")
-                || lower.contains("reject")
-                || lower.contains("unsaved")
-                || lower.contains("stall")
-            {
-                "warn"
-            } else {
-                "info"
-            };
-        self.record(level, &subsystem, message, fields);
+        let subsystem_end = trimmed
+            .bytes()
+            .position(|b| b.is_ascii_whitespace())
+            .unwrap_or(trimmed.len());
+        let level = classify_audit_level(trimmed);
+        self.push_stored(StoredLogEntry::AuditText {
+            timestamp_ms: WallClock.now_ms(),
+            level,
+            subsystem_end,
+            raw: trimmed.to_owned(),
+        });
     }
 
     /// Returns the most recent entries matching optional `subsystem` and `level` filters
@@ -189,11 +277,11 @@ impl RuntimeLogBuffer {
             .iter()
             .rev()
             .filter(|entry| {
-                subsystem.is_none_or(|wanted| entry.subsystem.eq_ignore_ascii_case(wanted))
-                    && level.is_none_or(|wanted| entry.level.eq_ignore_ascii_case(wanted))
+                subsystem.is_none_or(|wanted| entry.subsystem().eq_ignore_ascii_case(wanted))
+                    && level.is_none_or(|wanted| entry.level().eq_ignore_ascii_case(wanted))
             })
             .take(cap)
-            .cloned()
+            .map(StoredLogEntry::to_log_entry)
             .collect();
         matched.reverse();
         matched
@@ -597,7 +685,7 @@ impl ToggleRegistry {
         };
         if existing.built_in {
             let spec = BUILTIN_TOGGLES.iter().find(|spec| spec.key == key);
-            let default_enabled = spec.map_or(false, |spec| spec.default_enabled);
+            let default_enabled = spec.is_some_and(|spec| spec.default_enabled);
             let default_desc = spec.map_or("", |spec| spec.description);
             let updated = ToggleRecord {
                 key: existing.key.clone(),

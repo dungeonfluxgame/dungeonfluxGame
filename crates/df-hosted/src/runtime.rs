@@ -241,17 +241,25 @@ impl Hosted {
         let reconnect_to = (config.database.clone(), config.transport.clone());
         let finance = crate::finance::Finance::new(finance_connection, accounts.clone())
             .map_err(|_| OpenError::Port)?
-            .with_reconnect(Arc::new(move || {
-                let (database, transport) = reconnect_to.clone();
-                Box::pin(async move { Connection::open(&database, &transport).await })
-            }));
+            .with_pool(
+                crate::database::SECONDARY_POOL_SIZE,
+                Arc::new(move || {
+                    let (database, transport) = reconnect_to.clone();
+                    Box::pin(async move { Connection::open(&database, &transport).await })
+                }),
+            );
         let trial_worker = finance.spawn_trial_worker(std::time::Duration::from_secs(30));
         let tunables = portal_tunables(&config.portal_config).await;
+        let db_pool = crate::database::Pool::open(
+            config.database.clone(),
+            config.transport.clone(),
+            crate::database::DEFAULT_POOL_SIZE,
+        )
+        .await
+        .map_err(|_| OpenError::Database)?;
         let checkout = crate::checkout::Checkout::configured(
             config.profile,
-            Connection::open(&config.database, &config.transport)
-                .await
-                .map_err(|_| OpenError::Database)?,
+            db_pool.clone(),
             finance.clone(),
             config.stripe,
             &config.origin,
@@ -259,13 +267,7 @@ impl Hosted {
         )
         .await
         .map_err(|_| OpenError::Port)?
-        .with_paypal(
-            Connection::open(&config.database, &config.transport)
-                .await
-                .map_err(|_| OpenError::Database)?,
-            config.paypal,
-            &config.origin,
-        )
+        .with_paypal(db_pool.clone(), config.paypal, &config.origin)
         .map_err(|_| OpenError::Port)?;
         let catalog = df_campaign::catalog::AdventureCatalog::load(&config.adventure_catalog)
             .map_err(|error| {
@@ -299,26 +301,17 @@ impl Hosted {
         );
         let campaigns = Arc::new(crate::campaigns::Campaigns::new(
             campaign_store,
-            crate::campaign_accounts::Accounts::new(
-                accounts.clone(),
-                Connection::open(&config.database, &config.transport)
-                    .await
-                    .map_err(|_| OpenError::Database)?,
-            ),
+            crate::campaign_accounts::Accounts::from_accounts(accounts.clone()),
             config.campaign_keys,
-            crate::campaign_sessions::Sessions::new(
-                Connection::open(&config.database, &config.transport)
-                    .await
-                    .map_err(|_| OpenError::Database)?,
-            ),
-            crate::campaign_funding::Funding::new(
-                Connection::open(&config.database, &config.transport)
-                    .await
-                    .map_err(|_| OpenError::Database)?,
-                Connection::open(&config.database, &config.transport)
-                    .await
-                    .map_err(|_| OpenError::Database)?,
-            ),
+            crate::campaign_sessions::Sessions::new(db_pool.clone()),
+            crate::campaign_funding::Funding::open_pooled(
+                db_pool.clone(),
+                config.database.clone(),
+                config.transport.clone(),
+                crate::database::SECONDARY_POOL_SIZE,
+            )
+            .await
+            .map_err(|_| OpenError::Database)?,
             catalog,
             storage,
         ));
@@ -350,16 +343,8 @@ impl Hosted {
                 .map_err(|_| OpenError::TableOrigin)?,
             None => df_portal::app_api::TableOrigin::none(),
         };
-        let assets = crate::account_records::Assets::new(
-            Connection::open(&config.database, &config.transport)
-                .await
-                .map_err(|_| OpenError::Database)?,
-        );
-        let extras = crate::account_records::Extras::new(
-            Connection::open(&config.database, &config.transport)
-                .await
-                .map_err(|_| OpenError::Database)?,
-        );
+        let assets = crate::account_records::Assets::new(db_pool.clone());
+        let extras = crate::account_records::Extras::new(db_pool);
         extras.connect_readers(finance.clone(), assets.clone());
         let export_preparer = extras.spawn_preparer(std::time::Duration::from_secs(30));
         finance.connect_campaigns(&campaigns);

@@ -199,16 +199,32 @@ async fn compose_and_store(
             });
             app.record_line_and_echo(crate::spend::format_spend_audit_line(&entry, balance));
             let directory = media_directory(app.playground().files());
-            let cached_key =
-                match super::cache::store(app, &request.prompt, request.length_seconds, &audio) {
-                    Ok(key) => key,
-                    Err(_) => super::cache::cache_key(&request.prompt, request.length_seconds),
-                };
-            store_bytes(directory, file, &audio)
+            let cache_dir = super::cache::cache_directory(app);
+            let prompt_owned = request.prompt.clone();
+            let length_seconds = request.length_seconds;
+            let audio_shared: std::sync::Arc<[u8]> = audio.into();
+            let cache_audio = std::sync::Arc::clone(&audio_shared);
+            let cached_key = match run_blocking(
+                move || {
+                    super::cache::store_in_dir(
+                        &cache_dir,
+                        &prompt_owned,
+                        length_seconds,
+                        &cache_audio,
+                    )
+                },
+                std::io::Error::other("music cache worker stopped"),
+            )
+            .await
+            {
+                Ok(key) => key,
+                Err(_) => super::cache::cache_key(&request.prompt, request.length_seconds),
+            };
+            store_bytes(directory, file, &audio_shared)
                 .await
                 .map(|_| {
                     (
-                        u64::try_from(audio.len()).unwrap_or(u64::MAX),
+                        u64::try_from(audio_shared.len()).unwrap_or(u64::MAX),
                         cached_key,
                         recorded,
                     )
@@ -352,9 +368,23 @@ async fn ensure_in_turn(
             })
         }
         Track::Compose { file } => {
-            if let Some((cache_key, audio)) =
-                super::cache::lookup(app, &request.prompt, request.length_seconds)
-            {
+            let cache_dir = super::cache::cache_directory(app);
+            let prompt_owned = request.prompt.clone();
+            let length_seconds = request.length_seconds;
+            let cached = run_blocking(
+                move || {
+                    Ok::<_, ()>(super::cache::lookup_in_dir(
+                        &cache_dir,
+                        &prompt_owned,
+                        length_seconds,
+                    ))
+                },
+                (),
+            )
+            .await
+            .ok()
+            .flatten();
+            if let Some((cache_key, audio)) = cached {
                 let directory = media_directory(app.playground().files());
                 store_bytes(directory, &file, &audio)
                     .await

@@ -149,6 +149,7 @@ pub mod render;
 pub mod repl;
 pub mod report;
 pub mod request;
+pub mod rules_gate;
 #[cfg_attr(
     not(feature = "dev-surfaces"),
     allow(dead_code, unused_imports, reason = "dev-only")

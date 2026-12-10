@@ -135,6 +135,8 @@ pub(super) async fn roll_for_seat<P: Pacer>(
         in_sight: offered.into_iter().map(|thing| thing.name).collect(),
         checked: routes.seat_checked(&character, place.as_deref()),
         intent: Some(test),
+        scene_creatures: Vec::new(),
+        live_context: None,
         model: None,
     };
     let request = CheckRunRequest {
@@ -191,8 +193,8 @@ const MAX_SEAT_ROLLS_PER_WINDOW: usize = 20;
 const SEAT_ROLL_BUCKET_PRUNE_THRESHOLD: usize = 64;
 
 fn allow_seat_roll(app_id: usize, seat: u64) -> Result<(), u64> {
-    static BUCKETS: LazyLock<Mutex<HashMap<(usize, u64), VecDeque<Instant>>>> =
-        LazyLock::new(|| Mutex::new(HashMap::new()));
+    type BucketMap = HashMap<(usize, u64), VecDeque<Instant>>;
+    static BUCKETS: LazyLock<Mutex<BucketMap>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
     let now = Instant::now();
     let mut guard = BUCKETS.lock().unwrap_or_else(|poison| poison.into_inner());

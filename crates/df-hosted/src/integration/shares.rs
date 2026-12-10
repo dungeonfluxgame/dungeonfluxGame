@@ -1,10 +1,7 @@
 //! Campaign-owned curated projections. Current host and exact per-person consent are durable.
 mod cleanup;
 
-use std::sync::Arc;
-
 use sha2::{Digest, Sha256};
-use tokio::sync::Mutex;
 use tokio_postgres::{GenericClient, Row, Transaction};
 
 use df_account_app::wire_share::{
@@ -14,14 +11,14 @@ use df_customer::integration::TokenId;
 use df_portal::share::{PublicSummary, ShareFailure, Sharing};
 use df_types::AccountId;
 
-use crate::database::Connection;
+use crate::database::{Connection, Pool};
 pub(crate) use cleanup::Cleanup;
 type Result<T> = std::result::Result<T, ShareFailure>;
 #[derive(Clone)]
-pub(crate) struct Shares(Arc<Mutex<Connection>>);
+pub(crate) struct Shares(Pool);
 impl Shares {
-    pub(crate) fn new(connection: Connection) -> Self {
-        Self(Arc::new(Mutex::new(connection)))
+    pub(crate) fn new(connection: impl Into<Pool>) -> Self {
+        Self(connection.into())
     }
 }
 fn failed(error: tokio_postgres::Error) -> ShareFailure {
@@ -208,7 +205,11 @@ fn audit(event: &str, session: &[u8]) {
 impl Sharing for Shares {
     async fn preview(&self, account: AccountId, session: &str) -> Result<SharePreview> {
         let session = id(session)?;
-        let c = self.0.lock().await;
+        let c = self
+            .0
+            .acquire()
+            .await
+            .map_err(|_| ShareFailure::Unavailable)?;
         preview(&c.client, account, &session).await
     }
     async fn save_preview(
@@ -234,7 +235,11 @@ impl Sharing for Shares {
         {
             return Err(ShareFailure::Invalid);
         }
-        let mut c = self.0.lock().await;
+        let mut c = self
+            .0
+            .acquire()
+            .await
+            .map_err(|_| ShareFailure::Unavailable)?;
         let tx = begin(&mut c).await?;
         let source = host(&tx, account, &session).await?;
         let campaign: Vec<u8> = source.try_get(0).map_err(failed)?;
@@ -335,7 +340,11 @@ impl Sharing for Shares {
         consent: ShareConsent,
     ) -> Result<()> {
         let session = id(session)?;
-        let mut c = self.0.lock().await;
+        let mut c = self
+            .0
+            .acquire()
+            .await
+            .map_err(|_| ShareFailure::Unavailable)?;
         let tx = begin(&mut c).await?;
         let current = tx
             .query_opt(
@@ -411,7 +420,11 @@ impl Sharing for Shares {
             return Err(ShareFailure::Invalid);
         }
         let session = id(session)?;
-        let mut c = self.0.lock().await;
+        let mut c = self
+            .0
+            .acquire()
+            .await
+            .map_err(|_| ShareFailure::Unavailable)?;
         let tx = begin(&mut c).await?;
         host(&tx, account, &session).await?;
         let locked = tx
@@ -488,7 +501,11 @@ impl Sharing for Shares {
     }
     async fn list(&self, account: AccountId, session: &str) -> Result<Vec<ShareLinkView>> {
         let session = id(session)?;
-        let mut c = self.0.lock().await;
+        let mut c = self
+            .0
+            .acquire()
+            .await
+            .map_err(|_| ShareFailure::Unavailable)?;
         let tx = begin(&mut c).await?;
         host(&tx, account, &session).await?;
         let rows = tx
@@ -507,7 +524,11 @@ impl Sharing for Shares {
     async fn revoke(&self, account: AccountId, session: &str, key: &str) -> Result<()> {
         let session = id(session)?;
         let key = id(key)?;
-        let mut c = self.0.lock().await;
+        let mut c = self
+            .0
+            .acquire()
+            .await
+            .map_err(|_| ShareFailure::Unavailable)?;
         let tx = begin(&mut c).await?;
         host(&tx, account, &session).await?;
         let at = now(&tx).await?;
@@ -531,7 +552,11 @@ impl Sharing for Shares {
         Ok(())
     }
     async fn public(&self, digest: [u8; 32]) -> Result<PublicSummary> {
-        let mut c = self.0.lock().await;
+        let mut c = self
+            .0
+            .acquire()
+            .await
+            .map_err(|_| ShareFailure::Unavailable)?;
         let tx = begin(&mut c).await?;
         let row = tx
             .query_opt(

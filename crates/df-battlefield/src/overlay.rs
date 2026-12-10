@@ -146,14 +146,83 @@ pub struct Overlay {
     base_scratch: Vec<BaseInstance>,
     base_bytes: Vec<u8>,
     mark_vertices: Option<(wgpu::Buffer, u32)>,
-    figure_vertices: Option<(wgpu::Buffer, u32)>,
+    figure_vertices: DynamicVertexBuffer,
     /// Each figure vertex's position on the last frame.
-    figure_previous: Option<wgpu::Buffer>,
+    figure_previous: DynamicVertexBuffer,
     figures: wgpu::RenderPipeline,
-    effect_vertices: Option<(wgpu::Buffer, u32)>,
+    effect_vertices: DynamicVertexBuffer,
+    upload_bytes: Vec<u8>,
+    previous_scratch: Vec<[f32; 3]>,
     marks_shown: bool,
     /// Whether the grid draws every side whole (the dev toggle) rather than the quiet marks.
     full_lines: bool,
+}
+
+/// A grow-only vertex buffer reused across frames via `queue.write_buffer`.
+struct DynamicVertexBuffer {
+    label: &'static str,
+    buffer: Option<wgpu::Buffer>,
+    capacity_bytes: u64,
+    used_bytes: u64,
+    count: u32,
+}
+
+impl DynamicVertexBuffer {
+    fn new(label: &'static str) -> Self {
+        Self {
+            label,
+            buffer: None,
+            capacity_bytes: 0,
+            used_bytes: 0,
+            count: 0,
+        }
+    }
+
+    fn upload<const N: usize>(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        vertices: &[[f32; N]],
+        scratch: &mut Vec<u8>,
+    ) {
+        if vertices.is_empty() {
+            self.used_bytes = 0;
+            self.count = 0;
+            return;
+        }
+        scratch.clear();
+        scratch.extend(
+            vertices
+                .iter()
+                .flatten()
+                .flat_map(|value| value.to_le_bytes()),
+        );
+        let needed = scratch.len() as u64;
+        if self.buffer.is_none() || needed > self.capacity_bytes {
+            let next_capacity = needed.next_power_of_two().max(256);
+            self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(self.label),
+                size: next_capacity,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+            self.capacity_bytes = next_capacity;
+        }
+        if let Some(buffer) = &self.buffer {
+            queue.write_buffer(buffer, 0, scratch);
+        }
+        self.used_bytes = needed;
+        // A battlefield has at most some tens of thousands of vertices.
+        self.count = vertices.len() as u32;
+    }
+
+    fn slice(&self) -> Option<(wgpu::BufferSlice<'_>, u32)> {
+        if self.count == 0 {
+            return None;
+        }
+        let buffer = self.buffer.as_ref()?;
+        Some((buffer.slice(0..self.used_bytes), self.count))
+    }
 }
 
 impl Overlay {
@@ -384,9 +453,11 @@ impl Overlay {
             figure_uniform,
             line_vertices: None,
             mark_vertices: None,
-            figure_vertices: None,
-            figure_previous: None,
-            effect_vertices: None,
+            figure_vertices: DynamicVertexBuffer::new("battlefield figures"),
+            figure_previous: DynamicVertexBuffer::new("battlefield figures before"),
+            effect_vertices: DynamicVertexBuffer::new("battlefield effects"),
+            upload_bytes: Vec::new(),
+            previous_scratch: Vec::new(),
             marks_shown: HEIGHT_MARKS_AT_START,
             full_lines: false,
         }
@@ -473,32 +544,29 @@ impl Overlay {
     pub fn set_figures(
         &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         triangles: &[Vertex],
         previous: &[[f32; 3]],
     ) {
-        self.figure_vertices = upload(device, "battlefield figures", triangles);
-        let still: Vec<[f32; 3]>;
-        let previous = if previous.len() == triangles.len() {
-            previous
+        self.figure_vertices
+            .upload(device, queue, triangles, &mut self.upload_bytes);
+        if previous.len() == triangles.len() {
+            self.figure_previous
+                .upload(device, queue, previous, &mut self.upload_bytes);
         } else {
-            still = triangles
-                .iter()
-                .map(|vertex| [vertex[0], vertex[1], vertex[2]])
-                .collect();
-            &still
-        };
-        self.figure_previous = (!previous.is_empty()).then(|| {
-            let bytes: Vec<u8> = previous
-                .iter()
-                .flatten()
-                .flat_map(|value| value.to_le_bytes())
-                .collect();
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("battlefield figures before"),
-                contents: &bytes,
-                usage: wgpu::BufferUsages::VERTEX,
-            })
-        });
+            self.previous_scratch.clear();
+            self.previous_scratch.extend(
+                triangles
+                    .iter()
+                    .map(|vertex| [vertex[0], vertex[1], vertex[2]]),
+            );
+            self.figure_previous.upload(
+                device,
+                queue,
+                &self.previous_scratch,
+                &mut self.upload_bytes,
+            );
+        }
     }
 
     /// Sets the smoke under each of `figures` at `now_ms` (`BaseLooks::instances`), on squares
@@ -530,8 +598,14 @@ impl Overlay {
     }
 
     /// Replaces the lines of fire, areas and inspect outline with `triangles` (`Effects::build`'s).
-    pub fn set_effects(&mut self, device: &wgpu::Device, triangles: &[Vertex]) {
-        self.effect_vertices = upload(device, "battlefield effects", triangles);
+    pub fn set_effects(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        triangles: &[Vertex],
+    ) {
+        self.effect_vertices
+            .upload(device, queue, triangles, &mut self.upload_bytes);
     }
 
     /// Gives the overlay this frame's camera and the last frame's view-projection, `previous`,
@@ -597,14 +671,14 @@ impl Overlay {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        if let (Some((buffer, count)), Some(previous)) =
-            (&self.figure_vertices, &self.figure_previous)
+        if let (Some((buffer, count)), Some((previous, _))) =
+            (self.figure_vertices.slice(), self.figure_previous.slice())
         {
             pass.set_bind_group(0, &self.figure_bind_group, &[]);
             pass.set_pipeline(&self.figures);
-            pass.set_vertex_buffer(0, buffer.slice(..));
-            pass.set_vertex_buffer(1, previous.slice(..));
-            pass.draw(0..*count, 0..1);
+            pass.set_vertex_buffer(0, buffer);
+            pass.set_vertex_buffer(1, previous);
+            pass.draw(0..count, 0..1);
         }
     }
 
@@ -649,10 +723,15 @@ impl Overlay {
             pass.set_vertex_buffer(0, buffer.slice(..));
             pass.draw(0..*count, 0..1);
         }
-        for (buffer, count) in [marks, &self.effect_vertices].into_iter().flatten() {
+        if let Some((buffer, count)) = marks {
             pass.set_pipeline(&self.triangles);
             pass.set_vertex_buffer(0, buffer.slice(..));
             pass.draw(0..*count, 0..1);
+        }
+        if let Some((slice, count)) = self.effect_vertices.slice() {
+            pass.set_pipeline(&self.triangles);
+            pass.set_vertex_buffer(0, slice);
+            pass.draw(0..count, 0..1);
         }
     }
 }

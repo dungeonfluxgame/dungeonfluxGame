@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -195,6 +195,16 @@ impl std::fmt::Display for PoolContributeError {
 
 impl std::error::Error for PoolContributeError {}
 
+/// Zero-allocation scalar summary of the session pool for hot-path seat view rendering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionPoolSummaryData {
+    pub pool_balance_micro_usd: u64,
+    pub total_contributed_micro_usd: u64,
+    pub total_billed_micro_usd: u64,
+    pub profit_margin_bps: u32,
+    pub enforced: bool,
+}
+
 /// Full snapshot of the session spend & pool ledger, persisted to JSON and exposed to APIs/MCP.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -210,7 +220,7 @@ pub struct SessionPoolSnapshot {
     pub enforced: bool,
     pub contributions: BTreeMap<String, u64>,
     pub account_balances: BTreeMap<String, u64>,
-    pub entries: Vec<SpendEntry>,
+    pub entries: VecDeque<SpendEntry>,
     #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
     pub applied_contribution_ops: VecDeque<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -230,7 +240,7 @@ impl Default for SessionPoolSnapshot {
             enforced: default_enforced(),
             contributions: BTreeMap::new(),
             account_balances: BTreeMap::new(),
-            entries: Vec::new(),
+            entries: VecDeque::new(),
             applied_contribution_ops: VecDeque::new(),
             applied_contribution_amounts: BTreeMap::new(),
         }
@@ -287,16 +297,21 @@ impl PoolReservation<'_> {
     /// inside a single ledger lock acquisition, eliminating any TOCTOU window between releasing
     /// reserved capacity and debiting the session pool.
     pub fn commit(mut self, charge: SpendCharge) -> (SpendEntry, u64) {
-        let mut guard = self
-            .ledger
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if self.held_micro_usd > 0 {
-            guard.reserved_micro_usd = guard.reserved_micro_usd.saturating_sub(self.held_micro_usd);
-            self.held_micro_usd = 0;
-        }
-        self.ledger.record_call_locked(&mut guard, charge)
+        let (entry, balance, snapshot) = {
+            let mut guard = self
+                .ledger
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if self.held_micro_usd > 0 {
+                guard.reserved_micro_usd =
+                    guard.reserved_micro_usd.saturating_sub(self.held_micro_usd);
+                self.held_micro_usd = 0;
+            }
+            self.ledger.record_call_locked(&mut guard, charge)
+        };
+        self.ledger.schedule_persist(snapshot);
+        (entry, balance)
     }
 
     fn release_inner(&mut self) {
@@ -318,11 +333,97 @@ impl Drop for PoolReservation<'_> {
     }
 }
 
+struct PersistSlot {
+    pending: Option<SessionPoolSnapshot>,
+    writer_active: bool,
+}
+
+/// Serialized, coalescing background persistence queue for `session-pool.json`.
+///
+/// Guarantees that `serde_json` serialization and `write_atomically` (`fsync`) never run while
+/// `SessionSpendLedger::state` is locked and never block a Tokio worker thread.
+struct PersistQueue {
+    path: PathBuf,
+    slot: Mutex<PersistSlot>,
+    io_lock: Mutex<()>,
+    last_error: Mutex<Option<String>>,
+}
+
+impl PersistQueue {
+    fn new(path: PathBuf) -> Arc<Self> {
+        Arc::new(Self {
+            path,
+            slot: Mutex::new(PersistSlot {
+                pending: None,
+                writer_active: false,
+            }),
+            io_lock: Mutex::new(()),
+            last_error: Mutex::new(None),
+        })
+    }
+
+    fn write_snapshot(&self, snapshot: &SessionPoolSnapshot) {
+        let _io = self.io_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        match save_pool(&self.path, snapshot) {
+            Ok(()) => {
+                *self
+                    .last_error
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = None;
+            }
+            Err(error) => {
+                *self
+                    .last_error
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = Some(error.to_string());
+            }
+        }
+    }
+
+    fn schedule(self: &Arc<Self>, snapshot: SessionPoolSnapshot) {
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let spawn_writer = {
+                let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+                slot.pending = Some(snapshot);
+                if slot.writer_active {
+                    false
+                } else {
+                    slot.writer_active = true;
+                    true
+                }
+            };
+            if spawn_writer {
+                let queue = Arc::clone(self);
+                handle.spawn_blocking(move || queue.drain_loop());
+            }
+        } else {
+            // Outside a Tokio runtime (synchronous tests/CLI), write synchronously after the
+            // state mutex has already been released.
+            self.write_snapshot(&snapshot);
+        }
+    }
+
+    fn drain_loop(&self) {
+        loop {
+            let next = {
+                let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+                match slot.pending.take() {
+                    Some(snapshot) => snapshot,
+                    None => {
+                        slot.writer_active = false;
+                        return;
+                    }
+                }
+            };
+            self.write_snapshot(&next);
+        }
+    }
+}
+
 /// Thread-safe, disk-persisted unified spend and session pool ledger.
 pub struct SessionSpendLedger {
-    path: PathBuf,
     state: Mutex<LedgerState>,
-    last_persist_error: Mutex<Option<String>>,
+    persist: Arc<PersistQueue>,
 }
 
 impl SessionSpendLedger {
@@ -345,9 +446,8 @@ impl SessionSpendLedger {
             is_production_runtime(),
         );
         Self {
-            path,
             state: Mutex::new(LedgerState::from_snapshot(persisted)),
-            last_persist_error: Mutex::new(None),
+            persist: PersistQueue::new(path),
         }
     }
 
@@ -355,20 +455,20 @@ impl SessionSpendLedger {
     pub fn open(path: PathBuf) -> Self {
         let persisted = load_pool(&path);
         Self {
-            path,
             state: Mutex::new(LedgerState::from_snapshot(persisted)),
-            last_persist_error: Mutex::new(None),
+            persist: PersistQueue::new(path),
         }
     }
 
     /// Path on disk where this ledger persists.
     pub fn path(&self) -> &Path {
-        &self.path
+        &self.persist.path
     }
 
     /// Last persistence error recorded when saving the ledger, if the most recent write failed.
     pub fn last_persist_error(&self) -> Option<String> {
-        self.last_persist_error
+        self.persist
+            .last_error
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
@@ -387,10 +487,13 @@ impl SessionSpendLedger {
     /// and returns the previous margin in basis points.
     pub fn set_profit_margin_bps(&self, margin_bps: u32) -> Result<u32, MarginError> {
         let validated = validate_margin_bps(margin_bps)?;
-        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let previous = guard.snapshot.profit_margin_bps;
-        guard.snapshot.profit_margin_bps = validated;
-        self.persist_pool(&guard.snapshot);
+        let (previous, snapshot) = {
+            let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let previous = guard.snapshot.profit_margin_bps;
+            guard.snapshot.profit_margin_bps = validated;
+            (previous, guard.snapshot.clone())
+        };
+        self.schedule_persist(snapshot);
         Ok(previous)
     }
 
@@ -409,9 +512,24 @@ impl SessionSpendLedger {
     /// cannot be disabled.
     pub fn set_enforced(&self, enforced: bool) {
         let effective = enforced || is_production_runtime();
-        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.snapshot.enforced = effective;
-        self.persist_pool(&guard.snapshot);
+        let snapshot = {
+            let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.snapshot.enforced = effective;
+            guard.snapshot.clone()
+        };
+        self.schedule_persist(snapshot);
+    }
+
+    /// Zero-allocation scalar summary of pool balances and enforcement state for hot-path views.
+    pub fn summary(&self) -> SessionPoolSummaryData {
+        let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        SessionPoolSummaryData {
+            pool_balance_micro_usd: guard.snapshot.pool_balance_micro_usd,
+            total_contributed_micro_usd: guard.snapshot.total_contributed_micro_usd,
+            total_billed_micro_usd: guard.snapshot.total_billed_micro_usd,
+            profit_margin_bps: guard.snapshot.profit_margin_bps,
+            enforced: guard.snapshot.enforced,
+        }
     }
 
     /// Current remaining session pool balance in micro-dollars.
@@ -444,12 +562,15 @@ impl SessionSpendLedger {
     /// closed-loop pilot cap [`MAX_SESSION_POOL_MICRO_USD`]) and persists.
     pub fn set_account_balance(&self, payer_id: &str, balance_micro_usd: u64) {
         let capped = balance_micro_usd.min(MAX_SESSION_POOL_MICRO_USD);
-        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        guard
-            .snapshot
-            .account_balances
-            .insert(payer_id.to_owned(), capped);
-        self.persist_pool(&guard.snapshot);
+        let snapshot = {
+            let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            guard
+                .snapshot
+                .account_balances
+                .insert(payer_id.to_owned(), capped);
+            guard.snapshot.clone()
+        };
+        self.schedule_persist(snapshot);
     }
 
     /// Returns a player/account's tracked balance in micro-dollars, if tracked.
@@ -582,7 +703,8 @@ impl SessionSpendLedger {
         }
 
         let snapshot = guard.snapshot.clone();
-        self.persist_pool(&guard.snapshot);
+        drop(guard);
+        self.schedule_persist(snapshot.clone());
         Ok(snapshot)
     }
 
@@ -668,15 +790,19 @@ impl SessionSpendLedger {
     ///
     /// Returns the recorded [`SpendEntry`] and the updated `pool_balance_micro_usd`.
     pub fn record_call(&self, charge: SpendCharge) -> (SpendEntry, u64) {
-        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        self.record_call_locked(&mut guard, charge)
+        let (entry, balance, snapshot) = {
+            let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            self.record_call_locked(&mut guard, charge)
+        };
+        self.schedule_persist(snapshot);
+        (entry, balance)
     }
 
     fn record_call_locked(
         &self,
         guard: &mut LedgerState,
         charge: SpendCharge,
-    ) -> (SpendEntry, u64) {
+    ) -> (SpendEntry, u64, SessionPoolSnapshot) {
         // Fail closed on margin overflow: saturate to maximum billable cost so an overflowing
         // charge can never silently bypass profit margin or pool deficit enforcement.
         let billed = match apply_profit_margin(
@@ -728,14 +854,12 @@ impl SessionSpendLedger {
             seat: charge.seat,
             timestamp_ms: now_unix_ms(),
         };
-        if guard.snapshot.entries.len() >= MAX_SPEND_ENTRIES {
-            let excess = guard.snapshot.entries.len() + 1 - MAX_SPEND_ENTRIES;
-            guard.snapshot.entries.drain(0..excess);
+        while guard.snapshot.entries.len() >= MAX_SPEND_ENTRIES {
+            guard.snapshot.entries.pop_front();
         }
-        guard.snapshot.entries.push(entry.clone());
+        guard.snapshot.entries.push_back(entry.clone());
         let balance = guard.snapshot.pool_balance_micro_usd;
-        self.persist_pool(&guard.snapshot);
-        (entry, balance)
+        (entry, balance, guard.snapshot.clone())
     }
 
     /// Returns a consistent clone of the full session spend & pool snapshot.
@@ -747,22 +871,8 @@ impl SessionSpendLedger {
             .clone()
     }
 
-    fn persist_pool(&self, snapshot: &SessionPoolSnapshot) {
-        match save_pool(&self.path, snapshot) {
-            Ok(()) => {
-                *self
-                    .last_persist_error
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner) = None;
-            }
-            Err(error) => {
-                let message = error.to_string();
-                *self
-                    .last_persist_error
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner) = Some(message);
-            }
-        }
+    fn schedule_persist(&self, snapshot: SessionPoolSnapshot) {
+        self.persist.schedule(snapshot);
     }
 }
 

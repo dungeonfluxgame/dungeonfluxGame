@@ -116,19 +116,53 @@ pub fn audit_line(line: String) -> String {
         }
     }
 
-    let mut line = sanitize_audit_text(&line).into_owned();
+    let mut line = match sanitize_audit_text(&line) {
+        std::borrow::Cow::Borrowed(_) => line,
+        std::borrow::Cow::Owned(sanitized) => sanitized,
+    };
     AUDIT_CONTEXT.with_borrow(|context| {
-        let numeric_alias = |key: &str| {
-            line.split_ascii_whitespace().find_map(|field| {
-                field
-                    .strip_prefix(key)
-                    .and_then(|value| value.parse::<u64>().ok())
-            })
-        };
-        let operation = numeric_alias("operation_hash=")
+        let mut operation_hash = None;
+        let mut seat_hash = None;
+        let mut elapsed_ms = None;
+        let mut duration_ms = None;
+        let mut commit_ms = None;
+        let mut has_op = false;
+        let mut has_seat = false;
+        let mut has_room = false;
+        let mut has_rev = false;
+        let mut has_ms = false;
+        for field in line.split_ascii_whitespace() {
+            let Some((key, value)) = field.split_once('=') else {
+                continue;
+            };
+            match key {
+                "op" => has_op = true,
+                "seat" => has_seat = true,
+                "room" => has_room = true,
+                "rev" => has_rev = true,
+                "ms" => has_ms = true,
+                "operation_hash" if operation_hash.is_none() => {
+                    operation_hash = value.parse::<u64>().ok();
+                }
+                "seat_hash" if seat_hash.is_none() => {
+                    seat_hash = value.parse::<u64>().ok();
+                }
+                "elapsed_ms" if elapsed_ms.is_none() => {
+                    elapsed_ms = value.parse::<u64>().ok();
+                }
+                "duration_ms" if duration_ms.is_none() => {
+                    duration_ms = value.parse::<u64>().ok();
+                }
+                "commit_ms" if commit_ms.is_none() => {
+                    commit_ms = value.parse::<u64>().ok();
+                }
+                _ => {}
+            }
+        }
+        let operation = operation_hash
             .or(context.operation)
             .map_or(AuditValue::Str("none"), AuditValue::Num);
-        let seat = numeric_alias("seat_hash=")
+        let seat = seat_hash
             .or(context.seat)
             .map_or(AuditValue::Str("none"), AuditValue::Num);
         let room = context
@@ -138,22 +172,18 @@ pub fn audit_line(line: String) -> String {
         let revision = sanitized_revision
             .as_deref()
             .map_or(AuditValue::Str("none"), AuditValue::Str);
-        let elapsed = numeric_alias("elapsed_ms=")
-            .or_else(|| numeric_alias("duration_ms="))
-            .or_else(|| numeric_alias("commit_ms="))
+        let elapsed = elapsed_ms
+            .or(duration_ms)
+            .or(commit_ms)
             .map_or(AuditValue::Str("unmeasured"), AuditValue::Num);
-        for (key, value) in [
-            ("op", operation),
-            ("seat", seat),
-            ("room", room),
-            ("rev", revision),
-            ("ms", elapsed),
+        for (present, key, value) in [
+            (has_op, "op", operation),
+            (has_seat, "seat", seat),
+            (has_room, "room", room),
+            (has_rev, "rev", revision),
+            (has_ms, "ms", elapsed),
         ] {
-            if !line.split_ascii_whitespace().any(|field| {
-                field
-                    .strip_prefix(key)
-                    .is_some_and(|rest| rest.starts_with('='))
-            }) {
+            if !present {
                 // Writing into a `String` cannot fail.
                 let _infallible = write!(line, " {key}={value}");
             }

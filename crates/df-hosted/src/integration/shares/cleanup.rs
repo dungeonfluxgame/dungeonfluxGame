@@ -58,7 +58,11 @@ impl Shares {
         Cleanup(Some(task))
     }
     pub(crate) async fn cleanup(&self, retention_days: u16) -> Result<(u64, u64)> {
-        let mut c = self.0.lock().await;
+        let mut c = self
+            .0
+            .acquire()
+            .await
+            .map_err(|_| ShareFailure::Unavailable)?;
         let tx = begin(&mut c).await?;
         let cutoff = now(&tx).await? - i64::from(retention_days) * 86_400_000;
         let links = tx

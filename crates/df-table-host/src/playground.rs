@@ -482,6 +482,40 @@ pub(crate) async fn apply_scene_change(
     apply_scene_changes(state, vec![change]).await
 }
 
+/// Whether `change` references any media library file checked by [`media_problem`].
+fn needs_media_check(change: &SceneChange) -> bool {
+    match change {
+        SceneChange::Image { .. } | SceneChange::Music { .. } | SceneChange::Sound { .. } => true,
+        SceneChange::Clues { notes } => notes.iter().any(|note| note.picture.is_some()),
+        SceneChange::SeatSet { portrait, .. } => portrait.set_value().is_some(),
+        SceneChange::Screen { edit } => !edit.media_names().is_empty(),
+        SceneChange::Home { edit } => !edit.media_names().is_empty(),
+        _ => false,
+    }
+}
+
+/// Whether `change` targets a stage element checked by [`camera_problem`].
+fn needs_stage_check(change: &SceneChange) -> bool {
+    matches!(
+        change,
+        SceneChange::Camera {
+            target: Some(_),
+            ..
+        }
+    )
+}
+
+/// O(1) readability probe for the media directory when a scene change names no media files:
+/// avoids enumerating and stating every file in `media/` while preserving `media_unreadable`
+/// errors when the directory is corrupted or inaccessible.
+fn verify_media_directory(directory: &std::path::Path) -> Result<(), FileError> {
+    match std::fs::read_dir(directory) {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// Applies `changes` to the live scene as one numbered change, each checked as
 /// `apply_scene_change` checks it: a line's speaking cue and its sound start in the same
 /// revision. If any is refused none is applied. Each applied change writes its audit line.
@@ -501,8 +535,24 @@ pub(crate) async fn apply_scene_changes(
         changes_with_layout.push(with_backdrop_layout(state, change).await);
     }
     let changes = changes_with_layout;
+    let check_media = changes.iter().any(needs_media_check);
+    let check_stage = changes.iter().any(needs_stage_check);
     let media_directory = media_directory(state.playground().files());
-    let library = run_blocking(move || media_entries(&media_directory), FileError::Stopped)
+    let library = if check_media {
+        run_blocking(move || media_entries(&media_directory), FileError::Stopped)
+            .await
+            .map_err(|error| {
+                state.record_line(file_reject_line(
+                    "media_unreadable",
+                    &[("fixture", fixture.clone())],
+                ));
+                SceneApplyError::from(error)
+            })?
+    } else {
+        run_blocking(
+            move || verify_media_directory(&media_directory),
+            FileError::Stopped,
+        )
         .await
         .map_err(|error| {
             state.record_line(file_reject_line(
@@ -511,13 +561,21 @@ pub(crate) async fn apply_scene_changes(
             ));
             SceneApplyError::from(error)
         })?;
-    let stage = stage_ids(state, &base).await;
-    for change in &changes {
-        if let Some(message) = media_problem(change, &library) {
-            return Err(refuse_scene_change(state, "no_such_media", message));
-        }
-        if let Some(message) = camera_problem(change, &stage) {
-            return Err(refuse_scene_change(state, "no_such_element", message));
+        Vec::new()
+    };
+    let stage = if check_stage {
+        stage_ids(state, &base).await
+    } else {
+        Vec::new()
+    };
+    if check_media || check_stage {
+        for change in &changes {
+            if check_media && let Some(message) = media_problem(change, &library) {
+                return Err(refuse_scene_change(state, "no_such_media", message));
+            }
+            if check_stage && let Some(message) = camera_problem(change, &stage) {
+                return Err(refuse_scene_change(state, "no_such_element", message));
+            }
         }
     }
     // The changes are applied only if the fixture is still the one they were checked against.

@@ -243,10 +243,18 @@ async fn changing(
 ) -> Response {
     let key = key_of(verb, operation.as_deref(), &(&owner, &changes));
     let book = inventory_book(app);
+    let capacity = if changes
+        .iter()
+        .any(|change| matches!(change, InventoryChange::Add { .. }))
+    {
+        super::capacity_of(app, &owner).await.ok()
+    } else {
+        None
+    };
     let result = match key {
         Ok(key) => {
             run_blocking(
-                move || change_keyed(&book, Some(&key), &owner, &changes, None, None),
+                move || change_keyed(&book, Some(&key), &owner, &changes, capacity, None),
                 InventoryError::Stopped,
             )
             .await
@@ -383,9 +391,14 @@ async fn transfer(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
             ..request.clone()
         };
         let key = key_of("transfer", request.operation.as_deref(), &identity)?;
+        let to_capacity = match super::capacity_of(&app, &request.to).await {
+            Ok(capacity) => Some(capacity),
+            Err(InventoryError::NoCarryingCapacity { .. }) => None,
+            Err(error) => return Err(error),
+        };
         let book = inventory_book(&app);
         run_blocking(
-            move || move_between(&book, Some(&key), &request),
+            move || move_between(&book, Some(&key), &request, to_capacity),
             InventoryError::Stopped,
         )
         .await

@@ -5,8 +5,6 @@
 
 use std::sync::Arc;
 
-use tokio::sync::Mutex;
-
 use df_account_app::wire::{
     ActionOutcome, AssetHoldState, AssetKind, AssetRow, AssetsView, EmailPreferences, ExportStatus,
 };
@@ -20,7 +18,7 @@ use df_portal::app_api::ports::{
 };
 use df_types::{AccountId, CampaignId, OperationId};
 
-use crate::database::Connection;
+use crate::database::Pool;
 
 /// Assets in one page of the account's asset list.
 const ASSET_PAGE_ROWS: i64 = 50;
@@ -64,10 +62,7 @@ fn write_failed(error: &tokio_postgres::Error) -> PortError {
 /// (`hosted.data_export_request`). The copy of the data is built on demand when it is
 /// downloaded, so a recorded request is ready.
 #[derive(Clone)]
-pub(crate) struct Extras(
-    Arc<Mutex<Connection>>,
-    Arc<std::sync::OnceLock<SectionReaders>>,
-);
+pub(crate) struct Extras(Pool, Arc<std::sync::OnceLock<SectionReaders>>);
 
 /// The owners of the sections of a copy that are not the account's own records: the ledger's
 /// usage statements and the generated media. A copy is ready only when these can be read too.
@@ -77,11 +72,8 @@ struct SectionReaders {
 }
 
 impl Extras {
-    pub(crate) fn new(connection: Connection) -> Self {
-        Self(
-            Arc::new(Mutex::new(connection)),
-            Arc::new(std::sync::OnceLock::new()),
-        )
+    pub(crate) fn new(connection: impl Into<Pool>) -> Self {
+        Self(connection.into(), Arc::new(std::sync::OnceLock::new()))
     }
 
     /// Gives the adapter the other owners' sections to read when it prepares a copy. Called once
@@ -95,8 +87,9 @@ impl AccountExtrasPort for Extras {
     async fn preferences(&self, account: AccountId) -> PortResult<EmailPreferences> {
         let row = self
             .0
-            .lock()
+            .acquire()
             .await
+            .map_err(|_| PortError::Unavailable)?
             .client
             .query_opt(
                 "SELECT product_news, session_reminders FROM hosted.email_preference \
@@ -124,7 +117,7 @@ impl AccountExtrasPort for Extras {
         preferences: EmailPreferences,
         operation: OperationId,
     ) -> PortResult<()> {
-        let mut connection = self.0.lock().await;
+        let mut connection = self.0.acquire().await.map_err(|_| PortError::Unavailable)?;
         let transaction = connection
             .client
             .transaction()
@@ -195,8 +188,9 @@ impl AccountExtrasPort for Extras {
     async fn export_status(&self, account: AccountId) -> PortResult<(ExportStatus, Option<u64>)> {
         let row = self
             .0
-            .lock()
+            .acquire()
             .await
+            .map_err(|_| PortError::Unavailable)?
             .client
             .query_opt(
                 "SELECT requested_at_ms, prepared_at_ms FROM hosted.data_export_request \
@@ -215,7 +209,7 @@ impl AccountExtrasPort for Extras {
     }
 
     async fn export_allowance(&self, account: AccountId, quota: DataQuota) -> PortResult<u32> {
-        let connection = self.0.lock().await;
+        let connection = self.0.acquire().await.map_err(|_| PortError::Unavailable)?;
         let spent = spent_in_window(&connection.client, account, quota)
             .await
             .map_err(|error| read_failed(&error))?;
@@ -233,7 +227,7 @@ impl AccountExtrasPort for Extras {
         operation: OperationId,
         quota: DataQuota,
     ) -> PortResult<ExportAdmission> {
-        let mut connection = self.0.lock().await;
+        let mut connection = self.0.acquire().await.map_err(|_| PortError::Unavailable)?;
         let transaction = connection
             .client
             .transaction()
@@ -310,8 +304,9 @@ impl AccountExtrasPort for Extras {
             return Ok(());
         };
         self.0
-            .lock()
+            .acquire()
             .await
+            .map_err(|_| PortError::Unavailable)?
             .client
             .execute(
                 "DELETE FROM hosted.data_action \
@@ -338,7 +333,7 @@ impl AccountExtrasPort for Extras {
         let Ok(action) = reservation.id.parse::<i64>() else {
             return Err(PortError::NotFound);
         };
-        let mut connection = self.0.lock().await;
+        let mut connection = self.0.acquire().await.map_err(|_| PortError::Unavailable)?;
         let transaction = connection
             .client
             .transaction()
@@ -421,8 +416,9 @@ impl AccountExtrasPort for Extras {
     ) -> PortResult<bool> {
         Ok(self
             .0
-            .lock()
+            .acquire()
             .await
+            .map_err(|_| PortError::Unavailable)?
             .client
             .query_opt(
                 "SELECT 1 FROM hosted.data_action WHERE account_id = $1 AND operation_id = $2 \
@@ -449,7 +445,7 @@ impl AccountExtrasPort for Extras {
         operation: df_types::OperationId,
         quota: DataQuota,
     ) -> PortResult<DownloadAdmission> {
-        let mut connection = self.0.lock().await;
+        let mut connection = self.0.acquire().await.map_err(|_| PortError::Unavailable)?;
         let transaction = connection
             .client
             .transaction()
@@ -536,8 +532,9 @@ impl AccountExtrasPort for Extras {
         let (offset, fetch) = page_window(request.cursor, limit)?;
         let rows = self
             .0
-            .lock()
+            .acquire()
             .await
+            .map_err(|_| PortError::Unavailable)?
             .client
             .query(
                 "SELECT t.template_id, r.identity_record, r.provenance, r.rules_version, \
@@ -612,7 +609,7 @@ impl AccountExtrasPort for Extras {
         account: AccountId,
         request: ExportPageRequest<'_>,
     ) -> PortResult<ExportPage<ExportCampaignExcerpt>> {
-        let connection = self.0.lock().await;
+        let connection = self.0.acquire().await.map_err(|_| PortError::Unavailable)?;
         let account_id = account.as_bytes().as_slice();
         let memberships = connection
             .client
@@ -777,8 +774,9 @@ impl AccountExtrasPort for Extras {
         let (offset, fetch) = page_window(request.cursor, limit)?;
         let rows = self
             .0
-            .lock()
+            .acquire()
             .await
+            .map_err(|_| PortError::Unavailable)?
             .client
             .query(
                 "SELECT u.upload_id, u.purpose, a.created_at_ms, \
@@ -834,9 +832,10 @@ impl Extras {
 
     /// Whether the account's waiting job may be tried now (its backoff has passed).
     async fn due(&self, account: AccountId) -> bool {
-        self.0
-            .lock()
-            .await
+        let Ok(connection) = self.0.acquire().await else {
+            return false;
+        };
+        connection
             .client
             .query_opt(
                 "SELECT 1 FROM hosted.data_export_request WHERE account_id = $1 \
@@ -869,7 +868,9 @@ impl Extras {
                             3600000) \
               WHERE account_id = $1 AND prepared_at_ms IS NULL"
         };
-        let connection = self.0.lock().await;
+        let Ok(connection) = self.0.acquire().await else {
+            return false;
+        };
         let touched = connection
             .client
             .execute(sql, &[&account.as_bytes().as_slice()])
@@ -988,8 +989,9 @@ impl Extras {
     pub(crate) async fn prepare_waiting(&self) -> PortResult<usize> {
         let waiting = self
             .0
-            .lock()
+            .acquire()
             .await
+            .map_err(|_| PortError::Unavailable)?
             .client
             .query(
                 "SELECT account_id FROM hosted.data_export_request \
@@ -1186,11 +1188,11 @@ fn job_of(row: &tokio_postgres::Row) -> PortResult<ExportJob> {
 /// carries no thumbnail and no media link, and the page keeps its fallback icon and offers nothing
 /// to open.
 #[derive(Clone)]
-pub(crate) struct Assets(Arc<Mutex<Connection>>);
+pub(crate) struct Assets(Pool);
 
 impl Assets {
-    pub(crate) fn new(connection: Connection) -> Self {
-        Self(Arc::new(Mutex::new(connection)))
+    pub(crate) fn new(connection: impl Into<Pool>) -> Self {
+        Self(connection.into())
     }
 }
 
@@ -1271,7 +1273,7 @@ impl AssetsPort for Assets {
             None => (None, None),
         };
         let kind = kind.map(kind_name);
-        let connection = self.0.lock().await;
+        let connection = self.0.acquire().await.map_err(|_| PortError::Unavailable)?;
         let total: i64 = connection
             .client
             .query_one(

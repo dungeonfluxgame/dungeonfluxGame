@@ -5,7 +5,7 @@
 //! paced loop is a task that ends when the arena is dropped.
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -63,8 +63,15 @@ impl From<ReplayError> for ArenaError {
     }
 }
 
+/// Process-wide unique counter for [`Arena`] instances so view caches never confuse a restarted
+/// battle on the same level with an older instance.
+static NEXT_ARENA_ID: AtomicU64 = AtomicU64::new(1);
+
 /// A level's battle and its pace.
 pub struct Arena {
+    id: u64,
+    /// Per-arena monotonic revision incremented on every state mutation (`notify`).
+    revision: AtomicU64,
     level: String,
     runtime: Arc<BattleRuntime>,
     /// The battle's recording and the point of it shown; held for the whole of each call that
@@ -248,6 +255,8 @@ impl Arena {
         let model_timing = timing_of(&source.level, model_timing);
         let music = music_of(&source.level, &scene, music_table, 0);
         let arena = Arc::new(Self {
+            id: NEXT_ARENA_ID.fetch_add(1, Ordering::Relaxed),
+            revision: AtomicU64::new(1),
             level: source.level.clone(),
             runtime: Arc::new(runtime),
             timeline: Arc::new(Mutex::new(timeline)),
@@ -280,9 +289,21 @@ impl Arena {
     }
 
     fn notify(&self) {
+        self.revision.fetch_add(1, Ordering::Release);
         self.state_version.send_modify(|version| {
             *version = version.wrapping_add(1);
         });
+    }
+
+    /// Process-unique identifier of this arena instance.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Per-arena monotonic state revision incremented on every tick, pause/resume, step, seek,
+    /// reset, hand action, opening, or narration change.
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
     }
 
     pub fn level(&self) -> &str {

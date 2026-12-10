@@ -6,9 +6,10 @@
 //! battlefield, its WASM package (`/pkg/*`), assets (`/battle/*`), and live gRPC-over-WebSocket
 //! stream (`/battle/grpc`) without ever reaching out to `127.0.0.1:7892`.
 
+use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
@@ -33,6 +34,10 @@ const MAX_REQUEST_BODY_BYTES: usize = 256 * 1024;
 const MAX_CHUNKED_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_RESPONSE_BODY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_UPGRADE_HEAD_BYTES: usize = 16 * 1024;
+const MAX_IDLE_UPSTREAM_CONNS: usize = 16;
+const MAX_UPSTREAM_POOL_HOSTS: usize = 8;
+const UPSTREAM_IDLE_TTL: Duration = Duration::from_secs(30);
+const STREAM_CHUNK_BYTES: usize = 32 * 1024;
 pub(crate) const MAX_WS_PROXY_CONNECTIONS: usize = 64;
 pub(crate) const MAX_BATTLE_WS_PER_PRINCIPAL: usize = 4;
 const HTTP_SEAT_GRANT_TTL_MS: u64 = 5 * 60 * 1_000;
@@ -40,6 +45,51 @@ const WS_SEAT_GRANT_TTL_MS: u64 = 2 * 60 * 60 * 1_000;
 const BATTLE_WS_MAX_LIFETIME: Duration = Duration::from_millis(WS_SEAT_GRANT_TTL_MS);
 const BATTLE_WS_IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const BATTLE_WS_REVOCATION_POLL: Duration = Duration::from_secs(5);
+
+type UpstreamHttpPool = HashMap<String, Vec<(TcpStream, Instant)>>;
+
+static UPSTREAM_HTTP_POOL: OnceLock<Mutex<UpstreamHttpPool>> = OnceLock::new();
+
+fn pop_idle_upstream(addr: &str) -> Option<TcpStream> {
+    let pool = UPSTREAM_HTTP_POOL.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = pool.lock().unwrap_or_else(PoisonError::into_inner);
+    let entries = guard.get_mut(addr)?;
+    let now = Instant::now();
+    entries.retain(|(_, stored)| now.saturating_duration_since(*stored) < UPSTREAM_IDLE_TTL);
+    entries.pop().map(|(stream, _)| stream)
+}
+
+fn return_idle_upstream(addr: &str, stream: TcpStream) {
+    let pool = UPSTREAM_HTTP_POOL.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = pool.lock().unwrap_or_else(PoisonError::into_inner);
+    let now = Instant::now();
+    if guard.len() >= MAX_UPSTREAM_POOL_HOSTS && !guard.contains_key(addr) {
+        guard.retain(|_, entries| {
+            entries
+                .retain(|(_, stored)| now.saturating_duration_since(*stored) < UPSTREAM_IDLE_TTL);
+            !entries.is_empty()
+        });
+        if guard.len() >= MAX_UPSTREAM_POOL_HOSTS {
+            return;
+        }
+    }
+    let entries = guard.entry(addr.to_owned()).or_default();
+    entries.retain(|(_, stored)| now.saturating_duration_since(*stored) < UPSTREAM_IDLE_TTL);
+    if entries.len() < MAX_IDLE_UPSTREAM_CONNS {
+        entries.push((stream, now));
+    }
+}
+
+fn response_allows_keep_alive(headers: &HeaderMap) -> bool {
+    !headers
+        .get_all(header::CONNECTION)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .any(|v| {
+            v.split(',')
+                .any(|token| token.trim().eq_ignore_ascii_case("close"))
+        })
+}
 
 /// Routes mounted on both the dev and player listeners to proxy `df-battle` on the same origin.
 pub(crate) fn router(state: Arc<AppState>) -> Router {
@@ -280,7 +330,8 @@ fn build_upstream_http_head(
     headers: &HeaderMap,
     seat_grant: Option<&str>,
 ) -> String {
-    let mut head = format!("{method} {target} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
+    let mut head =
+        format!("{method} {target} HTTP/1.1\r\nHost: {addr}\r\nConnection: keep-alive\r\n");
     if *method == Method::POST {
         head.push_str(&format!("Content-Length: {body_len}\r\n"));
     }
@@ -324,12 +375,12 @@ async fn is_seat_withheld(state: &AppState, seat: u64) -> bool {
         .is_err()
 }
 
-async fn reject_if_seat_withheld(state: &AppState, seat: u64) -> Result<(), Response> {
+async fn reject_if_seat_withheld(state: &AppState, seat: u64) -> Result<(), Box<Response>> {
     if is_seat_withheld(state, seat).await {
-        return Err(battle_reject(
+        return Err(Box::new(battle_reject(
             "seat_withheld",
             "This seat is currently held or revoked.".to_owned(),
-        ));
+        )));
     }
     Ok(())
 }
@@ -378,13 +429,13 @@ async fn authorize_battle_ws(
     state: &AppState,
     headers: &HeaderMap,
     peer_ip: Option<IpAddr>,
-) -> Result<(BattleWsAuth, (u64, String), String), Response> {
+) -> Result<(BattleWsAuth, (u64, String), String), Box<Response>> {
     let status = state.battle_session().status();
     if state.has_valid_display_token(headers) {
         let Some(active_level) = status.battle.as_ref().map(|b| b.level.clone()) else {
-            return Err(
+            return Err(Box::new(
                 (StatusCode::CONFLICT, "no active battle session is running").into_response(),
-            );
+            ));
         };
         let ip = crate::guard::client_ip_for_peer(peer_ip, headers)
             .map(|ip| ip.to_string())
@@ -399,16 +450,18 @@ async fn authorize_battle_ws(
     }
     if let Some((seat, key_hash)) = seat_and_hash_of_headers(state, headers).await {
         if is_seat_withheld(state, seat).await {
-            return Err((
-                StatusCode::FORBIDDEN,
-                "seat is currently held or revoked for battle websocket",
-            )
-                .into_response());
+            return Err(Box::new(
+                (
+                    StatusCode::FORBIDDEN,
+                    "seat is currently held or revoked for battle websocket",
+                )
+                    .into_response(),
+            ));
         }
         let Some(active_level) = status.battle.as_ref().map(|b| b.level.clone()) else {
-            return Err(
+            return Err(Box::new(
                 (StatusCode::CONFLICT, "no active battle session is running").into_response(),
-            );
+            ));
         };
         let mapped_hero = status.seat_actors.get(&seat).cloned();
         let role = mapped_hero
@@ -425,11 +478,13 @@ async fn authorize_battle_ws(
             format!("seat:{seat}"),
         ));
     }
-    Err((
-        StatusCode::FORBIDDEN,
-        "valid seat key or display token required for battle websocket",
-    )
-        .into_response())
+    Err(Box::new(
+        (
+            StatusCode::FORBIDDEN,
+            "valid seat key or display token required for battle websocket",
+        )
+            .into_response(),
+    ))
 }
 
 async fn is_battle_ws_still_authorized(state: &AppState, auth: &BattleWsAuth) -> bool {
@@ -555,7 +610,7 @@ async fn proxy_grpc_websocket(
                 state.record_line(
                     "BATTLE proxy_refused route=grpc cause=unauthenticated".to_owned(),
                 );
-                return response;
+                return *response;
             }
         };
     let Some(principal_guard) = state
@@ -714,18 +769,18 @@ async fn forward_http(state: &AppState, request: Request, target: String) -> Res
                 match enforce_seat_hero_ownership_for(state, &headers, Some(&requested_hero)).await
                 {
                     Ok(pair) => authorized_seat_hero = Some(pair),
-                    Err(response) => return response,
+                    Err(response) => return *response,
                 }
             } else {
                 match enforce_hand_unscoped_auth(state, &headers).await {
                     Ok(pair) => authorized_seat_hero = Some(pair),
-                    Err(response) => return response,
+                    Err(response) => return *response,
                 }
             }
         } else if is_battle_state_read_path(&target) {
             match enforce_battle_read_auth(state, &headers).await {
                 Ok(pair) => authorized_seat_hero = Some(pair),
-                Err(response) => return response,
+                Err(response) => return *response,
             }
         }
     }
@@ -741,12 +796,12 @@ async fn forward_http(state: &AppState, request: Request, target: String) -> Res
     if method == Method::POST {
         if is_hand_post {
             if let Err(response) = precheck_seat_battle_hero(state, &headers).await {
-                return response;
+                return *response;
             }
         } else if is_telemetry_log_path(&target) {
             match enforce_telemetry_log_auth(state, &headers).await {
                 Ok(pair) => authorized_seat_hero = Some(pair),
-                Err(response) => return response,
+                Err(response) => return *response,
             }
         } else {
             let is_gauntlet = is_gauntlet_action_path(&target);
@@ -759,7 +814,7 @@ async fn forward_http(state: &AppState, request: Request, target: String) -> Res
                         authorized_seat_hero = Some((seat, role));
                     }
                 }
-                Err(response) => return response,
+                Err(response) => return *response,
             }
         }
     }
@@ -776,7 +831,7 @@ async fn forward_http(state: &AppState, request: Request, target: String) -> Res
     if is_hand_post {
         match enforce_seat_hero_ownership(state, &headers, &body_bytes).await {
             Ok(pair) => authorized_seat_hero = Some(pair),
-            Err(response) => return response,
+            Err(response) => return *response,
         }
     }
 
@@ -806,9 +861,27 @@ async fn forward_http(state: &AppState, request: Request, target: String) -> Res
     );
 
     let send_and_read_head = async {
+        // Reuse a pooled keep-alive connection when available; if the idle peer already closed it,
+        // transparently redial once on a fresh TCP socket.
+        if let Some(mut pooled) = pop_idle_upstream(&addr) {
+            let sent = async {
+                pooled.write_all(head.as_bytes()).await?;
+                if !body_bytes.is_empty() {
+                    pooled.write_all(&body_bytes).await?;
+                }
+                Ok::<(), std::io::Error>(())
+            }
+            .await;
+            if sent.is_ok()
+                && let Ok((status, resp_headers, leftover)) = read_response_head(&mut pooled).await
+            {
+                return Ok::<_, String>((pooled, status, resp_headers, leftover));
+            }
+        }
         let mut stream = TcpStream::connect(&addr)
             .await
             .map_err(|error| format!("df-battle unreachable at {addr}: {error}"))?;
+        let _ = stream.set_nodelay(true);
         stream
             .write_all(head.as_bytes())
             .await
@@ -824,7 +897,7 @@ async fn forward_http(state: &AppState, request: Request, target: String) -> Res
     };
 
     match tokio::time::timeout(PROXY_TIMEOUT, send_and_read_head).await {
-        Ok(Ok((mut stream, status, resp_headers, leftover))) => {
+        Ok(Ok((stream, status, resp_headers, leftover))) => {
             let is_chunked = resp_headers
                 .get(header::TRANSFER_ENCODING)
                 .and_then(|v| v.to_str().ok())
@@ -833,39 +906,27 @@ async fn forward_http(state: &AppState, request: Request, target: String) -> Res
                 .get(header::CONTENT_LENGTH)
                 .and_then(|v| v.to_str().ok())
                 .and_then(|v| v.trim().parse::<usize>().ok());
+            let keep_alive = response_allows_keep_alive(&resp_headers);
             if content_length.is_some_and(|len| len > MAX_RESPONSE_BODY_BYTES) {
                 state.record_line(format!(
                     "BATTLE proxy_error route=http addr={addr} detail=response_exceeded_limit"
                 ));
                 return (StatusCode::BAD_GATEWAY, "battle service unavailable").into_response();
             }
-            let body = if method == Method::HEAD {
+            let bodyless = method == Method::HEAD
+                || status == StatusCode::NO_CONTENT
+                || status == StatusCode::NOT_MODIFIED
+                || status.is_informational()
+                || (!is_chunked && content_length == Some(0));
+            let body = if bodyless {
+                if keep_alive && leftover.is_empty() {
+                    return_idle_upstream(&addr, stream);
+                }
                 Body::empty()
             } else if is_chunked {
-                match tokio::time::timeout(
-                    PROXY_TIMEOUT,
-                    read_chunked_upstream_body(&mut stream, leftover),
-                )
-                .await
-                {
-                    Ok(Ok(decoded)) => Body::from(decoded),
-                    Ok(Err(message)) => {
-                        state.record_line(format!(
-                            "BATTLE proxy_error route=http addr={addr} detail={message}"
-                        ));
-                        return (StatusCode::BAD_GATEWAY, "battle service unavailable")
-                            .into_response();
-                    }
-                    Err(_) => {
-                        state.record_line(format!(
-                            "BATTLE proxy_error route=http addr={addr} cause=timeout"
-                        ));
-                        return (StatusCode::GATEWAY_TIMEOUT, "battle service timed out")
-                            .into_response();
-                    }
-                }
+                stream_chunked_upstream_body(addr.clone(), stream, leftover, keep_alive)
             } else {
-                stream_upstream_body(stream, leftover, content_length)
+                stream_upstream_body(addr.clone(), stream, leftover, content_length, keep_alive)
             };
             let mut builder = Response::builder().status(status);
             for (name, value) in &resp_headers {
@@ -895,56 +956,249 @@ async fn forward_http(state: &AppState, request: Request, target: String) -> Res
     }
 }
 
-async fn read_chunked_upstream_body(
-    stream: &mut TcpStream,
-    mut raw: Vec<u8>,
-) -> Result<Vec<u8>, String> {
-    let mut chunk = [0_u8; 16 * 1024];
-    loop {
-        if raw.len() > MAX_CHUNKED_RESPONSE_BYTES {
-            return Err("chunked upstream response exceeded proxy limit".to_owned());
-        }
-        let read = stream
-            .read(&mut chunk)
-            .await
-            .map_err(|error| error.to_string())?;
-        if read == 0 {
-            break;
-        }
-        if raw.len().saturating_add(read) > MAX_CHUNKED_RESPONSE_BYTES {
-            return Err("chunked upstream response exceeded proxy limit".to_owned());
-        }
-        raw.extend_from_slice(&chunk[..read]);
+fn stream_chunked_upstream_body(
+    addr: String,
+    stream: TcpStream,
+    leftover: Vec<u8>,
+    keep_alive: bool,
+) -> Body {
+    enum Phase {
+        SizeLine,
+        ChunkData { remaining: usize },
+        ChunkCrLf,
+        Trailers,
+        Done,
     }
-    decode_chunked_bytes(&raw)
+    struct ChunkState {
+        addr: String,
+        stream: Option<TcpStream>,
+        buf: Vec<u8>,
+        scratch: Vec<u8>,
+        total_bytes: usize,
+        keep_alive: bool,
+        phase: Phase,
+    }
+    let initial = ChunkState {
+        addr,
+        stream: Some(stream),
+        buf: leftover,
+        scratch: vec![0_u8; STREAM_CHUNK_BYTES],
+        total_bytes: 0,
+        keep_alive,
+        phase: Phase::SizeLine,
+    };
+    let byte_stream = futures::stream::unfold(initial, |mut state| async move {
+        loop {
+            match state.phase {
+                Phase::Done => return None,
+                Phase::SizeLine => {
+                    if let Some(pos) = state.buf.windows(2).position(|w| w == b"\r\n") {
+                        let line = match std::str::from_utf8(&state.buf[..pos]) {
+                            Ok(s) => s,
+                            Err(error) => {
+                                state.phase = Phase::Done;
+                                return Some((
+                                    Err(std::io::Error::new(
+                                        std::io::ErrorKind::InvalidData,
+                                        error.to_string(),
+                                    )),
+                                    state,
+                                ));
+                            }
+                        };
+                        let size_text = line.split(';').next().unwrap_or("").trim();
+                        let size = match usize::from_str_radix(size_text, 16) {
+                            Ok(size) => size,
+                            Err(_) => {
+                                state.phase = Phase::Done;
+                                return Some((
+                                    Err(std::io::Error::new(
+                                        std::io::ErrorKind::InvalidData,
+                                        format!("invalid chunk size: {size_text}"),
+                                    )),
+                                    state,
+                                ));
+                            }
+                        };
+                        state.buf.drain(..pos + 2);
+                        if size == 0 {
+                            state.phase = Phase::Trailers;
+                        } else {
+                            state.phase = Phase::ChunkData { remaining: size };
+                        }
+                        continue;
+                    }
+                    if state.buf.len() > MAX_UPGRADE_HEAD_BYTES {
+                        state.phase = Phase::Done;
+                        return Some((
+                            Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "chunked size line exceeded limit",
+                            )),
+                            state,
+                        ));
+                    }
+                }
+                Phase::ChunkData { remaining } => {
+                    if !state.buf.is_empty() {
+                        let take = remaining.min(state.buf.len());
+                        if state.total_bytes.saturating_add(take) > MAX_CHUNKED_RESPONSE_BYTES {
+                            state.phase = Phase::Done;
+                            return Some((
+                                Err(std::io::Error::other(
+                                    "chunked upstream response exceeded proxy limit",
+                                )),
+                                state,
+                            ));
+                        }
+                        let chunk = Bytes::copy_from_slice(&state.buf[..take]);
+                        state.buf.drain(..take);
+                        state.total_bytes = state.total_bytes.saturating_add(take);
+                        let left = remaining - take;
+                        state.phase = if left == 0 {
+                            Phase::ChunkCrLf
+                        } else {
+                            Phase::ChunkData { remaining: left }
+                        };
+                        return Some((Ok(chunk), state));
+                    }
+                }
+                Phase::ChunkCrLf => {
+                    if state.buf.len() >= 2 {
+                        if &state.buf[..2] != b"\r\n" {
+                            state.phase = Phase::Done;
+                            return Some((
+                                Err(std::io::Error::new(
+                                    std::io::ErrorKind::InvalidData,
+                                    "invalid chunk terminator",
+                                )),
+                                state,
+                            ));
+                        }
+                        state.buf.drain(..2);
+                        state.phase = Phase::SizeLine;
+                        continue;
+                    }
+                }
+                Phase::Trailers => {
+                    let done = if state.buf.starts_with(b"\r\n") {
+                        state.buf.drain(..2);
+                        true
+                    } else if let Some(pos) = state.buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        state.buf.drain(..pos + 4);
+                        true
+                    } else {
+                        false
+                    };
+                    if done {
+                        state.phase = Phase::Done;
+                        if state.keep_alive
+                            && state.buf.is_empty()
+                            && let Some(stream) = state.stream.take()
+                        {
+                            return_idle_upstream(&state.addr, stream);
+                        }
+                        return None;
+                    }
+                    if state.buf.len() > MAX_UPGRADE_HEAD_BYTES {
+                        state.phase = Phase::Done;
+                        return Some((
+                            Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "chunked trailers exceeded limit",
+                            )),
+                            state,
+                        ));
+                    }
+                }
+            }
+            let stream = state.stream.as_mut()?;
+            match tokio::time::timeout(PROXY_TIMEOUT, stream.read(&mut state.scratch)).await {
+                Ok(Ok(0)) => {
+                    let was_trailers = matches!(state.phase, Phase::Trailers);
+                    state.phase = Phase::Done;
+                    if was_trailers {
+                        return None;
+                    }
+                    return Some((
+                        Err(std::io::Error::new(
+                            std::io::ErrorKind::UnexpectedEof,
+                            "truncated chunked body from df-battle",
+                        )),
+                        state,
+                    ));
+                }
+                Ok(Ok(n)) => {
+                    if state
+                        .total_bytes
+                        .saturating_add(state.buf.len())
+                        .saturating_add(n)
+                        > MAX_CHUNKED_RESPONSE_BYTES.saturating_add(MAX_UPGRADE_HEAD_BYTES)
+                    {
+                        state.phase = Phase::Done;
+                        return Some((
+                            Err(std::io::Error::other(
+                                "chunked upstream response exceeded proxy limit",
+                            )),
+                            state,
+                        ));
+                    }
+                    state.buf.extend_from_slice(&state.scratch[..n]);
+                }
+                Ok(Err(error)) => {
+                    state.phase = Phase::Done;
+                    return Some((Err(error), state));
+                }
+                Err(_) => {
+                    state.phase = Phase::Done;
+                    return Some((
+                        Err(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "upstream response timed out",
+                        )),
+                        state,
+                    ));
+                }
+            }
+        }
+    });
+    Body::from_stream(byte_stream)
 }
 
 fn stream_upstream_body(
+    addr: String,
     stream: TcpStream,
     leftover: Vec<u8>,
     content_length: Option<usize>,
+    keep_alive: bool,
 ) -> Body {
     struct StreamState {
-        stream: TcpStream,
+        addr: String,
+        stream: Option<TcpStream>,
         leftover: Option<Vec<u8>>,
+        scratch: Vec<u8>,
         sent: usize,
         limit: usize,
         known_len: bool,
+        keep_alive: bool,
         done: bool,
     }
     let limit = content_length.map_or(MAX_RESPONSE_BODY_BYTES, |len| {
         len.min(MAX_RESPONSE_BODY_BYTES)
     });
     let initial = StreamState {
-        stream,
+        addr,
+        stream: Some(stream),
         leftover: if leftover.is_empty() {
             None
         } else {
             Some(leftover)
         },
+        scratch: vec![0_u8; STREAM_CHUNK_BYTES],
         sent: 0,
         limit,
         known_len: content_length.is_some(),
+        keep_alive: keep_alive && content_length.is_some(),
         done: false,
     };
     let byte_stream = futures::stream::unfold(initial, |mut state| async move {
@@ -952,9 +1206,11 @@ fn stream_upstream_body(
             return None;
         }
         if let Some(mut chunk) = state.leftover.take() {
-            if chunk.len() > state.limit {
+            let extra_bytes = chunk.len() > state.limit;
+            if extra_bytes {
                 if state.known_len {
                     chunk.truncate(state.limit);
+                    state.keep_alive = false;
                 } else {
                     state.done = true;
                     return Some((
@@ -966,16 +1222,31 @@ fn stream_upstream_body(
                 }
             }
             state.sent = state.sent.saturating_add(chunk.len());
+            if state.known_len && state.sent >= state.limit {
+                state.done = true;
+                if state.keep_alive
+                    && let Some(stream) = state.stream.take()
+                {
+                    return_idle_upstream(&state.addr, stream);
+                }
+            }
             return Some((Ok(Bytes::from(chunk)), state));
         }
         if state.known_len && state.sent >= state.limit {
+            state.done = true;
+            if state.keep_alive
+                && let Some(stream) = state.stream.take()
+            {
+                return_idle_upstream(&state.addr, stream);
+            }
             return None;
         }
         let remaining = state.limit.saturating_sub(state.sent);
+        let stream = state.stream.as_mut()?;
         if remaining == 0 {
             let mut probe = [0_u8; 1];
             state.done = true;
-            return match tokio::time::timeout(PROXY_TIMEOUT, state.stream.read(&mut probe)).await {
+            return match tokio::time::timeout(PROXY_TIMEOUT, stream.read(&mut probe)).await {
                 Ok(Ok(0)) => None,
                 Ok(Ok(_)) => Some((
                     Err(std::io::Error::other(
@@ -993,14 +1264,22 @@ fn stream_upstream_body(
                 )),
             };
         }
-        let mut buf = vec![0_u8; 16 * 1024];
-        let to_read = buf.len().min(remaining);
-        match tokio::time::timeout(PROXY_TIMEOUT, state.stream.read(&mut buf[..to_read])).await {
+        let to_read = state.scratch.len().min(remaining);
+        match tokio::time::timeout(PROXY_TIMEOUT, stream.read(&mut state.scratch[..to_read])).await
+        {
             Ok(Ok(0)) => None,
             Ok(Ok(n)) => {
-                buf.truncate(n);
+                let bytes = Bytes::copy_from_slice(&state.scratch[..n]);
                 state.sent = state.sent.saturating_add(n);
-                Some((Ok(Bytes::from(buf)), state))
+                if state.known_len && state.sent >= state.limit {
+                    state.done = true;
+                    if state.keep_alive
+                        && let Some(stream) = state.stream.take()
+                    {
+                        return_idle_upstream(&state.addr, stream);
+                    }
+                }
+                Some((Ok(bytes), state))
             }
             Ok(Err(error)) => {
                 state.done = true;
@@ -1098,6 +1377,7 @@ fn parse_head_bytes(head: &[u8]) -> Result<(StatusCode, HeaderMap), String> {
     Ok((status, headers))
 }
 
+#[cfg(test)]
 fn decode_chunked_bytes(mut data: &[u8]) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     while !data.is_empty() {
@@ -1130,7 +1410,17 @@ fn decode_chunked_bytes(mut data: &[u8]) -> Result<Vec<u8>, String> {
 
 fn has_dot_dot_segment(target: &str) -> bool {
     let path = target.split('?').next().unwrap_or(target);
-    path.split('/').any(|segment| segment == "..")
+    if path.contains('\\') || path.contains("//") {
+        return true;
+    }
+    let lower = path.to_ascii_lowercase();
+    if lower.contains("%5c") {
+        return true;
+    }
+    lower.split('/').any(|segment| {
+        let decoded = segment.replace("%2e", ".");
+        decoded == ".." || decoded == "."
+    })
 }
 
 fn is_hand_path(target: &str) -> bool {
@@ -1263,21 +1553,21 @@ fn battle_reject(code: &str, message: String) -> Response {
 async fn enforce_hand_unscoped_auth(
     state: &AppState,
     headers: &HeaderMap,
-) -> Result<(u64, String), Response> {
+) -> Result<(u64, String), Box<Response>> {
     let Some(seat) = state.seat_of_headers(headers).await else {
-        return Err(battle_reject(
+        return Err(Box::new(battle_reject(
             "auth_required",
             "A valid seat key is required to view battle hands.".to_owned(),
-        ));
+        )));
     };
     reject_if_seat_withheld(state, seat).await?;
     if state.seats().host_seat() != Some(seat) {
-        return Err(battle_reject(
+        return Err(Box::new(battle_reject(
             "hero_required",
             "A non-empty hero query parameter or host seat authorization is required for battle \
              hand routes."
                 .to_owned(),
-        ));
+        )));
     }
     Ok((seat, BATTLE_ROLE_HOST.to_owned()))
 }
@@ -1285,7 +1575,7 @@ async fn enforce_hand_unscoped_auth(
 async fn enforce_battle_read_auth(
     state: &AppState,
     headers: &HeaderMap,
-) -> Result<(u64, String), Response> {
+) -> Result<(u64, String), Box<Response>> {
     if state.has_valid_display_token(headers) {
         return Ok((0, BATTLE_ROLE_DISPLAY.to_owned()));
     }
@@ -1293,16 +1583,16 @@ async fn enforce_battle_read_auth(
         reject_if_seat_withheld(state, seat).await?;
         return Ok((seat, seated_hero_or_seat_role(state, seat)));
     }
-    Err(battle_reject(
+    Err(Box::new(battle_reject(
         "auth_required",
         "A valid seat key or display token is required for battle read routes.".to_owned(),
-    ))
+    )))
 }
 
 async fn enforce_telemetry_log_auth(
     state: &AppState,
     headers: &HeaderMap,
-) -> Result<(u64, String), Response> {
+) -> Result<(u64, String), Box<Response>> {
     if state.has_valid_display_token(headers) {
         return Ok((0, BATTLE_ROLE_DISPLAY.to_owned()));
     }
@@ -1313,35 +1603,35 @@ async fn enforce_telemetry_log_auth(
         }
         return Ok((seat, seated_hero_or_seat_role(state, seat)));
     }
-    Err(battle_reject(
+    Err(Box::new(battle_reject(
         "auth_required",
         "A valid seat key or display token is required for battle telemetry routes.".to_owned(),
-    ))
+    )))
 }
 
 async fn precheck_seat_battle_hero(
     state: &AppState,
     headers: &HeaderMap,
-) -> Result<(u64, String), Response> {
+) -> Result<(u64, String), Box<Response>> {
     let Some(seat) = state.seat_of_headers(headers).await else {
-        return Err(battle_reject(
+        return Err(Box::new(battle_reject(
             "seat_required",
             "Join a seat on your phone to control a battle hero.".to_owned(),
-        ));
+        )));
     };
     reject_if_seat_withheld(state, seat).await?;
     let status = state.battle_session().status();
     if !status.active {
-        return Err(battle_reject(
+        return Err(Box::new(battle_reject(
             "battle_inactive",
             "No active battle session is running.".to_owned(),
-        ));
+        )));
     }
     let Some(expected_hero) = status.seat_actors.get(&seat) else {
-        return Err(battle_reject(
+        return Err(Box::new(battle_reject(
             "not_your_hero",
             format!("Seat {seat} does not control a hero in this battle."),
-        ));
+        )));
     };
     Ok((seat, expected_hero.clone()))
 }
@@ -1350,19 +1640,19 @@ async fn enforce_seated_battle_post(
     state: &AppState,
     headers: &HeaderMap,
     require_host: bool,
-) -> Result<u64, Response> {
+) -> Result<u64, Box<Response>> {
     let Some(seat) = state.seat_of_headers(headers).await else {
-        return Err(battle_reject(
+        return Err(Box::new(battle_reject(
             "seat_required",
             "Join a seat on your phone before changing battle state.".to_owned(),
-        ));
+        )));
     };
     reject_if_seat_withheld(state, seat).await?;
     if require_host && state.seats().host_seat() != Some(seat) {
-        return Err(battle_reject(
+        return Err(Box::new(battle_reject(
             "host_only",
             "Only the host seat can advance the battle gauntlet.".to_owned(),
-        ));
+        )));
     }
     Ok(seat)
 }
@@ -1371,7 +1661,7 @@ async fn enforce_seat_hero_ownership(
     state: &AppState,
     headers: &HeaderMap,
     body_bytes: &[u8],
-) -> Result<(u64, String), Response> {
+) -> Result<(u64, String), Box<Response>> {
     let requested_hero = serde_json::from_slice::<serde_json::Value>(body_bytes)
         .ok()
         .and_then(|value| {
@@ -1387,33 +1677,33 @@ async fn enforce_seat_hero_ownership_for(
     state: &AppState,
     headers: &HeaderMap,
     requested_hero: Option<&str>,
-) -> Result<(u64, String), Response> {
+) -> Result<(u64, String), Box<Response>> {
     let Some(seat) = state.seat_of_headers(headers).await else {
-        return Err(battle_reject(
+        return Err(Box::new(battle_reject(
             "seat_required",
             "Join a seat on your phone to control a battle hero.".to_owned(),
-        ));
+        )));
     };
     reject_if_seat_withheld(state, seat).await?;
     let status = state.battle_session().status();
     if !status.active {
-        return Err(battle_reject(
+        return Err(Box::new(battle_reject(
             "battle_inactive",
             "No active battle session is running.".to_owned(),
-        ));
+        )));
     }
     let Some(expected_hero) = status.seat_actors.get(&seat) else {
-        return Err(battle_reject(
+        return Err(Box::new(battle_reject(
             "not_your_hero",
             format!("Seat {seat} does not control a hero in this battle."),
-        ));
+        )));
     };
     if requested_hero != Some(expected_hero.as_str()) {
         let requested = requested_hero.unwrap_or("none");
-        return Err(battle_reject(
+        return Err(Box::new(battle_reject(
             "not_your_hero",
             format!("Seat {seat} plays {expected_hero}, not {requested}."),
-        ));
+        )));
     }
     Ok((seat, expected_hero.clone()))
 }

@@ -252,6 +252,8 @@ async fn judge_request(args: &CheckArgs) -> Result<CheckJudgeRequest, DevError> 
         in_sight: args.sight.clone(),
         checked: args.checked.clone(),
         intent: args.intent.clone(),
+        scene_creatures: Vec::new(),
+        live_context: None,
         model: args.model.clone(),
     })
 }

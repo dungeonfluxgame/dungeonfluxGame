@@ -16,7 +16,11 @@ use df_auth::throttle::ThrottlePolicy;
 use df_portal::app_api::ports::{CheckoutPort, PortError, PortResult};
 use df_types::{AccountId, CheckoutId, OperationId};
 
-use crate::{config::Profile, database::Connection, finance::Finance};
+use crate::{
+    config::Profile,
+    database::{Connection, Pool},
+    finance::Finance,
+};
 
 mod creation_limit;
 mod paypal;
@@ -149,7 +153,7 @@ pub(crate) fn router(checkout: Checkout) -> axum::Router {
 
 #[derive(Clone)]
 pub(crate) struct Checkout {
-    development: Option<Arc<tokio::sync::Mutex<Connection>>>,
+    development: Option<Pool>,
     stripe: Option<Arc<stripe::Stripe>>,
     paypal: Option<Arc<paypal::Paypal>>,
     finance: Finance,
@@ -167,12 +171,13 @@ impl Checkout {
     /// (`checkout_per_account` in `content/portal.json`), applied before any processor call.
     pub(crate) async fn configured(
         profile: Profile,
-        connection: Connection,
+        connection: impl Into<Pool>,
         finance: Finance,
         settings: Option<Settings>,
         origin: &str,
         creation_policy: ThrottlePolicy,
     ) -> PortResult<Self> {
+        let pool = connection.into();
         let creation_limit = Arc::new(creation_limit::CreationLimit::new(creation_policy));
         let purchases_open = Arc::new(std::sync::atomic::AtomicBool::new(
             finance.new_purchases_allowed().await.unwrap_or(false),
@@ -183,7 +188,7 @@ impl Checkout {
                 PortError::Unavailable
             })?;
             let stripe = Arc::new(stripe::Stripe {
-                connection: tokio::sync::Mutex::new(connection),
+                connection: pool,
                 gateway: Arc::new(provider),
                 creations: Arc::new(std::sync::Mutex::new(stripe::CreationState::default())),
             });
@@ -198,7 +203,7 @@ impl Checkout {
             });
         }
         let development = if profile == Profile::Development {
-            Some(Arc::new(tokio::sync::Mutex::new(connection)))
+            Some(pool)
         } else {
             None
         };
@@ -218,7 +223,7 @@ impl Checkout {
     /// with Stripe also configured, the customer chooses between them.
     pub(crate) fn with_paypal(
         self,
-        connection: Connection,
+        connection: impl Into<Pool>,
         settings: Option<PaypalSettings>,
         origin: &str,
     ) -> PortResult<Self> {
@@ -242,7 +247,7 @@ impl Checkout {
     /// the Stripe creation claims.
     fn with_paypal_gateway(
         mut self,
-        connection: Connection,
+        connection: impl Into<Pool>,
         provider: Arc<dyn processor::OrderGateway>,
     ) -> Self {
         let creations = self.stripe.as_ref().map_or_else(
@@ -251,7 +256,7 @@ impl Checkout {
         );
         self.development = None;
         let paypal = Arc::new(paypal::Paypal {
-            connection: tokio::sync::Mutex::new(connection),
+            connection: connection.into(),
             provider,
             creations,
         });
@@ -287,8 +292,9 @@ impl Checkout {
             .development
             .as_ref()
             .ok_or(PortError::Unavailable)?
-            .lock()
-            .await;
+            .acquire()
+            .await
+            .map_err(|_| PortError::Unavailable)?;
         let row = connection
             .client
             .query_opt(
@@ -445,7 +451,11 @@ impl CheckoutPort for Checkout {
         // An issued checkout replays from its stored receipt, whichever processor started it and
         // whether or not that processor is still configured; a replay never spends quota.
         if let Some(first) = self.processors.first() {
-            let connection = first.connection().lock().await;
+            let connection = first
+                .connection()
+                .acquire()
+                .await
+                .map_err(|_| PortError::Unavailable)?;
             if let Some((created, is_test_mode, is_replayable)) =
                 processor::stored_checkout(&connection, account, operation, amount_cents).await?
             {
@@ -512,7 +522,10 @@ impl CheckoutPort for Checkout {
         if method.is_some_and(|method| method != Processor::DEVELOPMENT.name()) {
             return Err(PortError::Forbidden);
         }
-        let mut connection = connection.lock().await;
+        let mut connection = connection
+            .acquire()
+            .await
+            .map_err(|_| PortError::Unavailable)?;
         if !processor::receipt_exists(&connection, account, operation).await? {
             self.enforce_balance_cap(&connection, account, amount_cents)
                 .await?;
@@ -587,15 +600,20 @@ impl CheckoutPort for Checkout {
     async fn status(&self, account: AccountId, checkout: CheckoutId) -> PortResult<CheckoutView> {
         if let Some(first) = self.processors.first() {
             // Receipts of a processor that is no longer configured still answer.
-            let connection = first.connection().lock().await;
+            let connection = first
+                .connection()
+                .acquire()
+                .await
+                .map_err(|_| PortError::Unavailable)?;
             return processor::stored_status(&connection, account, checkout).await;
         }
         let connection = self
             .development
             .as_ref()
             .ok_or(PortError::Unavailable)?
-            .lock()
-            .await;
+            .acquire()
+            .await
+            .map_err(|_| PortError::Unavailable)?;
         processor::stored_status(&connection, account, checkout).await
     }
 }

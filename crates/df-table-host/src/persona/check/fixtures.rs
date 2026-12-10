@@ -132,6 +132,8 @@ pub(super) fn judge_request(moment: Initiator, action: Option<&str>) -> CheckJud
         in_sight: Vec::new(),
         checked: Vec::new(),
         intent: None,
+        scene_creatures: Vec::new(),
+        live_context: None,
         model: None,
     }
 }
@@ -149,18 +151,19 @@ pub(super) fn with(mut base: Value, changes: Value) -> Value {
 /// A judge answer that calls an Athletics check at difficulty 15 at a player moment.
 pub(super) fn athletics_answer() -> Value {
     json!({
-        "check_required": true, "initiator": "player", "kind": "ability_check",
-        "ability": "strength", "skill": "athletics", "dc_band": 15, "mode": "normal",
-        "grounds": "none", "uses": null, "reason": "uncertain_with_consequence"
+        "feasibility": "uncertain", "check_required": true, "initiator": "player",
+        "kind": "ability_check", "ability": "strength", "skill": "athletics", "dc_band": 15,
+        "mode": "normal", "grounds": "none", "feature_id": null, "uses": null,
+        "reason": "uncertain_with_consequence"
     })
 }
 
 /// A judge answer that calls no roll because the action is trivial.
 pub(super) fn trivial_answer() -> Value {
     json!({
-        "check_required": false, "initiator": "player", "kind": null, "ability": null,
-        "skill": null, "dc_band": null, "mode": "normal", "grounds": "none", "uses": null,
-        "reason": "trivial_no_check"
+        "feasibility": "trivial", "check_required": false, "initiator": "player", "kind": null,
+        "ability": null, "skill": null, "dc_band": null, "mode": "normal", "grounds": "none",
+        "feature_id": null, "uses": null, "reason": "trivial_no_check"
     })
 }
 

@@ -15,6 +15,7 @@
 //! (a full legal build from a species and class), `vitals` (the live Hit
 //! Points, uses and spell slots) and `cast` (whether a spell may be cast). Pure: no I/O, no clock,
 //! no dice; "Surprise me" takes the caller's choice of index.
+mod bounds;
 mod cast;
 mod catalog;
 mod choices;
@@ -26,6 +27,9 @@ mod sheet;
 mod surprise;
 mod vitals;
 
+pub use bounds::{
+    HeroPhysicalBounds, armor_proficiency_allows, costly_material_cp, required_ammunition,
+};
 pub use cast::{CastError, CastPlan, plan_cast, plan_cast_from, plan_cast_using};
 pub(crate) use catalog::SPELLBOOK_SPELLS;
 pub use catalog::{CoreSpecies, HeroBackground, HeroClass, Tool};
@@ -45,7 +49,8 @@ pub use sheet::{
 };
 pub use surprise::{Pick, check_choice, check_slot, fill_build, surprise_build};
 pub use vitals::{
-    ARCANE_RECOVERY, FeatureUses, HeroVitals, SECOND_WIND, SpellSlots, VitalsChange, VitalsError,
+    ARCANE_RECOVERY, Condition, FeatureUses, HeroVitals, LONG_REST_COOLDOWN_SECS, MAX_EXHAUSTION,
+    SECOND_WIND, SpellSlots, VitalsChange, VitalsError,
 };
 
 /// The choice slots a build fills, for callers that name one.

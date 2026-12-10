@@ -111,11 +111,11 @@ pub(super) struct GroundMove<'a> {
     pub(super) picked: &'a [ItemCount],
 }
 
-/// `changes` to the inventory of `owner`, all taken or none: refused `over_capacity` when
-/// `capacity` is given and they load the owner past it (`check_load`). With `ground`, what the
-/// changes leave at the place goes onto its ground (with the owner's words, price and coin; the
-/// ground is made when it holds nothing yet) and what they pick up comes off it, in the same
-/// transaction: both written, or neither.
+/// `changes` to the inventory of `owner`, all taken or none (used by tests and unkeyed callers).
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "used by bag_tests and legacy internal callers")
+)]
 pub(super) fn change(
     book: &WorldBook,
     owner: &str,
@@ -123,7 +123,25 @@ pub(super) fn change(
     capacity: Option<Weight>,
     ground: Option<GroundMove<'_>>,
 ) -> Result<Changed, InventoryError> {
-    change_keyed(book, None, owner, changes, capacity, ground).map(|once| once.value)
+    change_tagged(book, owner, changes, capacity, ground, &[])
+}
+
+/// `changes` to the inventory of `owner`, all taken or none: refused `over_capacity` when
+/// `capacity` is given and they load the owner past it (`check_load`). With `ground`, what the
+/// changes leave at the place goes onto its ground (with the owner's words, price and coin; the
+/// ground is made when it holds nothing yet) and what they pick up comes off it, in the same
+/// transaction: both written, or neither. `non_sellable` lists newly gathered uncatalogued item
+/// ids to flag as non-sellable in the same transaction.
+pub(super) fn change_tagged(
+    book: &WorldBook,
+    owner: &str,
+    changes: &[InventoryChange],
+    capacity: Option<Weight>,
+    ground: Option<GroundMove<'_>>,
+    non_sellable: &[String],
+) -> Result<Changed, InventoryError> {
+    change_keyed_tagged(book, None, owner, changes, capacity, ground, non_sellable)
+        .map(|once| once.value)
 }
 
 /// [`change`] for a change a caller may send again: `operation` names it, and a repeat of one the
@@ -135,6 +153,18 @@ pub(super) fn change_keyed(
     changes: &[InventoryChange],
     capacity: Option<Weight>,
     ground: Option<GroundMove<'_>>,
+) -> Result<Once<Changed>, InventoryError> {
+    change_keyed_tagged(book, operation, owner, changes, capacity, ground, &[])
+}
+
+fn change_keyed_tagged(
+    book: &WorldBook,
+    operation: Option<&OperationKey>,
+    owner: &str,
+    changes: &[InventoryChange],
+    capacity: Option<Weight>,
+    ground: Option<GroundMove<'_>>,
+    non_sellable: &[String],
 ) -> Result<Once<Changed>, InventoryError> {
     check_owner(owner)?;
     let mut owners = vec![owner];
@@ -149,7 +179,12 @@ pub(super) fn change_keyed(
                 owner: owner.to_owned(),
             });
         };
-        let (after, mut applied) = apply_changes(&inventory, changes)?;
+        let (mut after, mut applied) = apply_changes(&inventory, changes)?;
+        for id in non_sellable {
+            if !after.non_sellable.contains(id) {
+                after.non_sellable.push(id.clone());
+            }
+        }
         if let Some(capacity) = capacity {
             check_load(&inventory, &after, capacity)?;
         }
@@ -222,6 +257,11 @@ pub(super) fn price(book: &WorldBook, request: &PriceRequest) -> Result<Priced, 
                 owner: request.owner.clone(),
             });
         };
+        if inventory.non_sellable.contains(&request.item) {
+            return Err(InventoryError::NotSellable {
+                item: request.item.clone(),
+            });
+        }
         let item = inventory
             .items
             .iter_mut()
@@ -248,10 +288,12 @@ pub(super) fn price(book: &WorldBook, request: &PriceRequest) -> Result<Priced, 
 }
 
 /// `request.count` of `request.item` from one owner to another, both sides changed or neither.
+/// Enforces `check_load` (`STR * 15 lb`, SRD p. 178) on the receiver when `to_capacity` is known.
 pub(super) fn move_between(
     book: &WorldBook,
     operation: Option<&OperationKey>,
     request: &TransferRequest,
+    to_capacity: Option<Weight>,
 ) -> Result<Once<Changed>, InventoryError> {
     check_owner(&request.from)?;
     check_owner(&request.to)?;
@@ -275,6 +317,9 @@ pub(super) fn move_between(
             (request.item.as_str(), request.count),
             &request.why,
         )?;
+        if let Some(capacity) = to_capacity {
+            check_load(&to, &to_after, capacity)?;
+        }
         Ok((
             vec![from_after.clone(), to_after.clone()],
             Changed {

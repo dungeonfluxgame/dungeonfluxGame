@@ -357,6 +357,38 @@ pub enum InventoryError {
     NoCarryingCapacity {
         owner: String,
     },
+    /// A crafted item's value exceeds 2x the value of the materials consumed to make it
+    /// (SRD 5.2.1 p. 97).
+    CraftValueExceeded {
+        item: String,
+        output_cp: u64,
+        max_cp: u64,
+    },
+    /// Gathering uncatalogued items would exceed the per-item cap.
+    GatheredLimitExceeded {
+        item: String,
+        count: u64,
+        limit: u64,
+    },
+    /// Uncatalogued gathered items are non-sellable and cannot be priced or sold.
+    NotSellable {
+        item: String,
+    },
+    /// The hero already holds the maximum number of attuned items (3, SRD 5.2.1 p. 221).
+    AttunementLimit {
+        owner: String,
+        limit: usize,
+    },
+    /// The item is already attuned by this owner.
+    AlreadyAttuned {
+        owner: String,
+        item: String,
+    },
+    /// The item is not currently attuned by this owner.
+    NotAttuned {
+        owner: String,
+        item: String,
+    },
 }
 
 impl InventoryError {
@@ -397,6 +429,12 @@ impl InventoryError {
             Self::ContainerFull { .. } => "container_full",
             Self::OverCapacity { .. } => "over_capacity",
             Self::NoCarryingCapacity { .. } => "no_carrying_capacity",
+            Self::CraftValueExceeded { .. } => "craft_value_exceeded",
+            Self::GatheredLimitExceeded { .. } => "gathered_limit_exceeded",
+            Self::NotSellable { .. } => "not_sellable",
+            Self::AttunementLimit { .. } => "attunement_limit",
+            Self::AlreadyAttuned { .. } => "already_attuned",
+            Self::NotAttuned { .. } => "not_attuned",
         }
     }
 
@@ -575,6 +613,30 @@ impl fmt::Display for InventoryError {
                 formatter,
                 "{owner} has no Strength and size to weigh a load against"
             ),
+            Self::CraftValueExceeded {
+                item,
+                output_cp,
+                max_cp,
+            } => write!(
+                formatter,
+                "crafting {item} worth {output_cp} cp exceeds 2x material value limit ({max_cp} cp)"
+            ),
+            Self::GatheredLimitExceeded { item, count, limit } => write!(
+                formatter,
+                "gathering {count} of uncatalogued {item} exceeds the cap of {limit}"
+            ),
+            Self::NotSellable { item } => {
+                write!(formatter, "{item} is a gathered item and cannot be sold")
+            }
+            Self::AttunementLimit { owner, limit } => {
+                write!(formatter, "{owner} is already attuned to {limit} items")
+            }
+            Self::AlreadyAttuned { owner, item } => {
+                write!(formatter, "{owner} is already attuned to {item}")
+            }
+            Self::NotAttuned { owner, item } => {
+                write!(formatter, "{owner} is not attuned to {item}")
+            }
         }
     }
 }
@@ -611,7 +673,13 @@ impl RouteError for InventoryError {
             | Self::NoChange { .. }
             | Self::ContainerFull { .. }
             | Self::OverCapacity { .. }
-            | Self::NoCarryingCapacity { .. } => StatusCode::UNPROCESSABLE_ENTITY,
+            | Self::NoCarryingCapacity { .. }
+            | Self::CraftValueExceeded { .. }
+            | Self::GatheredLimitExceeded { .. }
+            | Self::NotSellable { .. }
+            | Self::AttunementLimit { .. }
+            | Self::AlreadyAttuned { .. }
+            | Self::NotAttuned { .. } => StatusCode::UNPROCESSABLE_ENTITY,
             Self::NotSaved { cause } => cause.status(),
             Self::InvalidOperation | Self::OperationRequired => StatusCode::BAD_REQUEST,
             Self::OperationReused | Self::OperationExpired => StatusCode::CONFLICT,

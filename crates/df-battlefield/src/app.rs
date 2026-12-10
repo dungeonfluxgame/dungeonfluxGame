@@ -347,7 +347,7 @@ async fn run(document: &Document) -> Result<(), String> {
         .get_element_by_id(CANVAS_ID)
         .and_then(|element| element.dyn_into().ok())
         .ok_or("the page has no battlefield canvas")?;
-    let (width, height) = canvas_size(&window, &canvas);
+    let (width, height, _) = canvas_size(&window, &canvas);
     canvas.set_width(width);
     canvas.set_height(height);
     let gpu = Gpu::new(&canvas, width, height)
@@ -1216,12 +1216,18 @@ pub(crate) async fn sleep_ms(window: &Window, milliseconds: u32) {
     let _ = JsFuture::from(promise).await;
 }
 
-/// The canvas's size in device pixels.
-fn canvas_size(window: &Window, canvas: &HtmlCanvasElement) -> (u32, u32) {
+/// The canvas's size in device pixels and CSS pixels, read from the DOM once per frame.
+fn canvas_size(window: &Window, canvas: &HtmlCanvasElement) -> (u32, u32, (f32, f32)) {
     let ratio = window.device_pixel_ratio();
+    let css_width = canvas.client_width();
+    let css_height = canvas.client_height();
     // Client sizes are small non-negative CSS pixel counts.
     let size = |css: i32| ((f64::from(css.max(1)) * ratio).round() as u32).max(1);
-    (size(canvas.client_width()), size(canvas.client_height()))
+    (
+        size(css_width),
+        size(css_height),
+        (css_width as f32, css_height as f32),
+    )
 }
 
 impl Gpu {
@@ -2112,7 +2118,7 @@ impl App {
         }
         if self.figures_stale || animating {
             self.overlay
-                .set_figures(&self.gpu.device, &triangles, &previous);
+                .set_figures(&self.gpu.device, &self.gpu.queue, &triangles, &previous);
         }
         self.overlay.set_bases(
             &self.gpu.device,
@@ -2219,10 +2225,15 @@ impl App {
 
     /// Moves the camera toward its director's goal for `now_ms`, on a view `aspect` wide, and
     /// keeps its eye above the floor and the cut.
-    fn drive_camera(&mut self, now_ms: f64, aspect: f32) {
+    fn drive_camera(&mut self, now_ms: f64, aspect: f32, css: (f32, f32)) {
         let now = self.camera.pose();
         let subject = self.camera_subject(now_ms);
-        let goal = self.camera_goal(subject.as_ref().map(|(_, subject)| subject), now_ms, aspect);
+        let goal = self.camera_goal(
+            subject.as_ref().map(|(_, subject)| subject),
+            now_ms,
+            aspect,
+            css,
+        );
         if let Some(pose) = self.director.step(goal, now, now_ms) {
             self.camera.set_pose(pose);
         }
@@ -2248,7 +2259,7 @@ impl App {
         if !changes.is_empty() {
             self.stage.record(changes, LogClock::Stage);
         }
-        self.note_camera_subject(subject, goal, now_ms, aspect);
+        self.note_camera_subject(subject, goal, now_ms, aspect, css);
         self.camera.set_lowest_eye(self.lowest_eye_m());
         self.fade_in_the_way(now_ms, aspect);
     }
@@ -2423,6 +2434,7 @@ impl App {
         subject: Option<&Subject>,
         now_ms: f64,
         aspect: f32,
+        css: (f32, f32),
     ) -> Option<follow::Pose> {
         let focus = self.director.current(now_ms).clone();
         let now = self.camera.pose();
@@ -2449,7 +2461,7 @@ impl App {
                 &self.bystanders(subject?, now_ms),
                 now.yaw,
                 (FIELD_OF_VIEW, aspect),
-                &self.camera_room(),
+                &self.camera_room(css),
             )),
         }
     }
@@ -2457,11 +2469,8 @@ impl App {
     /// Where the follow films at this moment: the screen clear of the turn order and the panels
     /// shown (`follow::Frame::around`), the dice tray's corner avoided, the grid's scenery and the
     /// lowest the eye may be.
-    fn camera_room(&self) -> follow::Room {
-        let (width, height) = (
-            self.canvas.client_width().max(1) as f32,
-            self.canvas.client_height().max(1) as f32,
-        );
+    fn camera_room(&self, css: (f32, f32)) -> follow::Room {
+        let (width, height) = (css.0.max(1.0), css.1.max(1.0));
         let mut panels = Vec::new();
         if let Some(document) = self.window.document() {
             for selector in [".ladder", ".hud", ".feed", ".controls", ".perf", ".banner"] {
@@ -2621,6 +2630,7 @@ impl App {
         goal: Option<follow::Pose>,
         now_ms: f64,
         aspect: f32,
+        css: (f32, f32),
     ) {
         let (Some((who, subject)), Some(goal)) = (subject, goal) else {
             // The camera stops filming anyone: say why it stands still.
@@ -2642,7 +2652,7 @@ impl App {
             }
             return;
         }
-        let view_px = self.canvas.client_height().max(1) as f32;
+        let view_px = css.1.max(1.0);
         let share = follow::figure_share(&subject.actor(), &goal, FIELD_OF_VIEW, aspect);
         let glide_ms = f64::from(self.director.settings().glide_s) * 1000.0;
         let part = format!(
@@ -2666,7 +2676,7 @@ impl App {
 
     /// Once a subject's glide has settled, logs what the filmed `camera` shows of its acting
     /// figure: the eye's distance to it and its height on the screen, in CSS pixels.
-    fn measure_camera(&mut self, camera: &CameraFrame, now_ms: f64) {
+    fn measure_camera(&mut self, camera: &CameraFrame, css: (f32, f32), now_ms: f64) {
         let Some(shot) = self.camera_shot.as_mut().filter(|shot| !shot.measured) else {
             return;
         };
@@ -2675,10 +2685,6 @@ impl App {
         }
         shot.measured = true;
         let actor = shot.subject.actor();
-        let css = (
-            self.canvas.client_width() as f32,
-            self.canvas.client_height() as f32,
-        );
         let head = [actor.feet[0], actor.feet[1] + actor.height_m, actor.feet[2]];
         let figure_px = match (
             camera.project(actor.feet, css.0, css.1),
@@ -3176,7 +3182,7 @@ impl App {
 
     fn frame(&mut self, now_ms: f64, due: Due) -> Result<(), String> {
         let started_ms = self.window.performance().map(|clock| clock.now());
-        let (width, height) = canvas_size(&self.window, &self.canvas);
+        let (width, height, css) = canvas_size(&self.window, &self.canvas);
         if (self.canvas.width(), self.canvas.height()) != (width, height) {
             self.canvas.set_width(width);
             self.canvas.set_height(height);
@@ -3196,13 +3202,13 @@ impl App {
             .advance(play_ms, &mut self.director, &mut self.stage);
         self.stage.set_stage_clock(now_ms, stage_ms);
         self.camera_ms = stage_ms;
-        self.drive_camera(stage_ms, width as f32 / height.max(1) as f32);
+        self.drive_camera(stage_ms, width as f32 / height.max(1) as f32, css);
         self.follow_view_cut(stage_ms);
         self.play_gallery(stage_ms);
         // A dice moment keeps the two-shot: its tray sits in a corner, clear of the pair.
         let clear = matches!(self.grid_hold(), Hold::Clear | Hold::Dice);
         let camera = self.cinema.film(self.camera.frame(width, height), clear);
-        self.measure_camera(&camera, stage_ms);
+        self.measure_camera(&camera, css, stage_ms);
         self.splats.update(&camera, (now_ms / 1000.0) as f32);
         let texture = match self.gpu.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(texture)
@@ -3291,10 +3297,15 @@ impl App {
         self.stage
             .set_camera(&self.gpu.queue, &camera, &previous, stage_ms);
         let logged_before = self.stage.logged().len();
-        self.stage
-            .draw(&self.gpu.device, &mut encoder, &targets, stage_ms);
+        self.stage.draw(
+            &self.gpu.device,
+            &self.gpu.queue,
+            &mut encoder,
+            &targets,
+            stage_ms,
+        );
         self.perf.mark_gpu(&mut encoder, "vfx");
-        self.play_sound(&camera, logged_before, stage_ms, now_ms);
+        self.play_sound(&camera, css, logged_before, stage_ms, now_ms);
         self.stage.flush_log(now_ms);
         let (source, marked) = if blurring {
             self.motion_blur.draw(&mut encoder, &pictures.moved);
@@ -3303,10 +3314,6 @@ impl App {
         } else {
             (Source::Scene, &pictures.scene)
         };
-        let css = (
-            self.canvas.client_width() as f32,
-            self.canvas.client_height() as f32,
-        );
         self.update_effects(&camera, css, stage_ms);
         // The grid's light gathers round the acting figure.
         let focus = self
@@ -3396,6 +3403,7 @@ impl App {
     fn play_sound(
         &mut self,
         camera: &CameraFrame,
+        css: (f32, f32),
         logged_before: usize,
         stage_ms: f64,
         now_ms: f64,
@@ -3406,8 +3414,7 @@ impl App {
         // The music's battle-start stinger waits for the opening's call for initiative.
         audio.hold_battle_start(self.intro.before_call());
         let parts = self.stage.logged().get(logged_before..).unwrap_or_default();
-        let width = self.canvas.client_width() as f32;
-        let height = self.canvas.client_height() as f32;
+        let (width, height) = css;
         let figures = &self.figures_drawn;
         let pan_of = |anchor: &Anchor| {
             let point = match anchor {
@@ -3445,7 +3452,8 @@ impl App {
                 return;
             };
             let triangles = self.effects.build(&battle.grid, now_ms);
-            self.overlay.set_effects(&self.gpu.device, &triangles);
+            self.overlay
+                .set_effects(&self.gpu.device, &self.gpu.queue, &triangles);
             self.effects_drawn = !triangles.is_empty();
         }
     }

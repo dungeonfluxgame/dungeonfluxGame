@@ -54,18 +54,26 @@ fn current(kept: Option<&HeroVitals>, whole: Option<HeroVitals>) -> Option<HeroV
     }
 }
 
+/// Computes live vitals for `hero` from already-loaded `heroes` and `table` snapshots.
+pub(super) fn hero_vitals_from(
+    heroes: &HeroStates,
+    table: Option<&CreationTable>,
+    hero: u64,
+) -> Option<HeroVitals> {
+    current(
+        heroes.get(&hero).map(|state| &state.vitals),
+        fresh(table, hero),
+    )
+}
+
 /// The live vitals of hero `hero`: as kept, or whole from its finished build when nothing has
 /// changed them yet; none for a hero no seat has built.
 pub async fn hero_vitals(
     app: &AppState,
     hero: u64,
 ) -> Result<Option<HeroVitals>, CreationRouteError> {
-    let heroes = store::load_heroes(app).await?;
-    let table = store::load(app).await?;
-    Ok(current(
-        heroes.get(&hero).map(|state| &state.vitals),
-        fresh(table.as_ref(), hero),
-    ))
+    let (table, heroes) = store::load_both(app).await?;
+    Ok(hero_vitals_from(&heroes, table.as_ref(), hero))
 }
 
 /// Applies `change` to hero `hero`'s vitals, checked by the rules, and keeps them; answers the

@@ -110,3 +110,34 @@ fn the_manifest_naming_a_level_gives_its_grid_fit_and_the_default_level() {
     assert_eq!(default_level(assets.path()).as_deref(), Some("34eb266d"));
     assert_eq!(default_level(&assets.path().join("missing")), None);
 }
+
+#[test]
+fn manifest_cache_reuses_unchanged_files_and_reloads_when_modified() {
+    let assets = tempfile::tempdir().expect("temporary folder");
+    write(
+        assets.path(),
+        "scenes/keep.json",
+        r#"{ "resources": { "battle": { "scene_id": "keep_v1", "level_id": "11223344" } } }"#,
+    );
+    let (first, problems) = scene_for(assets.path(), "11223344");
+    assert!(problems.is_empty());
+    assert_eq!(first.expect("v1 scene").scene_id, "keep_v1");
+
+    // Second read hits cache identically.
+    let (second, problems) = scene_for(assets.path(), "11223344");
+    assert!(problems.is_empty());
+    assert_eq!(second.expect("cached scene").scene_id, "keep_v1");
+
+    // Modifying the manifest (changed len/mtime) invalidates the cache entry immediately.
+    write(
+        assets.path(),
+        "scenes/keep.json",
+        concat!(
+            r#"{ "resources": { "battle": { "#,
+            r#""scene_id": "keep_v2_reloaded", "level_id": "11223344" } } }"#,
+        ),
+    );
+    let (third, problems) = scene_for(assets.path(), "11223344");
+    assert!(problems.is_empty());
+    assert_eq!(third.expect("v2 scene").scene_id, "keep_v2_reloaded");
+}

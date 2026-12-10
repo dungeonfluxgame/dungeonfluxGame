@@ -374,6 +374,10 @@ impl DiceStage {
             size,
             css,
         } = *target;
+        let before_key = self
+            .queue
+            .playing()
+            .map(|playing| (playing.roll.seq, playing.started_ms.to_bits()));
         fill_die_points(
             self.queue.playing(),
             size,
@@ -384,13 +388,19 @@ impl DiceStage {
         self.queue.advance(now_ms, &|index| {
             self.points_scratch.get(index).copied().flatten()
         });
-        fill_die_points(
-            self.queue.playing(),
-            size,
-            css,
-            now_ms,
-            &mut self.points_scratch,
-        );
+        let after_key = self
+            .queue
+            .playing()
+            .map(|playing| (playing.roll.seq, playing.started_ms.to_bits()));
+        if after_key != before_key {
+            fill_die_points(
+                self.queue.playing(),
+                size,
+                css,
+                now_ms,
+                &mut self.points_scratch,
+            );
+        }
         if let Some(surround) = &mut self.surround {
             surround.update(
                 self.queue.playing(),

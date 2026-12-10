@@ -185,28 +185,36 @@ impl Persistence {
             .join(format!("{position:020}.spool"))
     }
     pub fn check_conflicts(&self, records: &[Record]) -> Result<(), TelemetryError> {
-        let digests: Vec<[u8; 32]> = records.iter().map(digest).collect();
-        for (record, digest) in records.iter().zip(&digests) {
-            for (prior, prior_digest) in records.iter().zip(&digests) {
-                if record.key.producer == prior.key.producer
-                    && (record.key.record == prior.key.record
-                        || record.key.sequence == prior.key.sequence)
-                    && (record.key != prior.key || digest != prior_digest)
-                {
+        let mut batch_identities: HashMap<(ProducerId, RecordId), (i64, [u8; 32])> =
+            HashMap::with_capacity(records.len());
+        let mut batch_sequences: HashMap<(ProducerId, i64), RecordId> =
+            HashMap::with_capacity(records.len());
+        for record in records {
+            let record_digest = digest(record);
+            let identity_key = (record.key.producer, record.key.record);
+            let sequence_val = record.key.sequence.get();
+            let sequence_key = (record.key.producer, sequence_val);
+            if let Some((prior_seq, prior_digest)) = batch_identities.get(&identity_key) {
+                if *prior_seq != sequence_val || *prior_digest != record_digest {
                     return Err(TelemetryError::Conflict);
                 }
+            } else {
+                batch_identities.insert(identity_key, (sequence_val, record_digest));
+            }
+            if let Some(prior_record) = batch_sequences.get(&sequence_key) {
+                if *prior_record != record.key.record {
+                    return Err(TelemetryError::Conflict);
+                }
+            } else {
+                batch_sequences.insert(sequence_key, record.key.record);
             }
             // The bounded durable index includes records still waiting for SQLite.
-            if let Some((sequence, prior_digest)) = self
-                .identities
-                .get(&(record.key.producer, record.key.record))
-                && (*sequence != record.key.sequence.get() || prior_digest != digest)
+            if let Some((sequence, prior_digest)) = self.identities.get(&identity_key)
+                && (*sequence != sequence_val || *prior_digest != record_digest)
             {
                 return Err(TelemetryError::Conflict);
             }
-            if let Some(prior_record) = self
-                .sequences
-                .get(&(record.key.producer, record.key.sequence.get()))
+            if let Some(prior_record) = self.sequences.get(&sequence_key)
                 && *prior_record != record.key.record
             {
                 return Err(TelemetryError::Conflict);

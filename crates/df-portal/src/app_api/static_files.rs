@@ -90,18 +90,30 @@ fn plain(status: StatusCode, text: &'static str) -> Response {
     )
 }
 
-/// Reads a regular file inside the bundle off the async threads; `None` when it is not there.
+/// Reads a regular, non-symlink file inside the bundle off the async threads with a hard byte cap;
+/// `None` when missing, a symlink, or larger than `MAXIMUM_FILE_BYTES`.
 async fn read_file(root: Arc<PathBuf>, relative: String) -> Option<Vec<u8>> {
+    use std::io::Read;
+
     tokio::task::spawn_blocking(move || {
         let path = root.join(relative);
-        let metadata = match std::fs::metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(_) => return None,
-        };
-        if !metadata.is_file() || metadata.len() > MAXIMUM_FILE_BYTES {
+        let sym = std::fs::symlink_metadata(&path).ok()?;
+        if sym.file_type().is_symlink() || !sym.is_file() || sym.len() > MAXIMUM_FILE_BYTES {
             return None;
         }
-        std::fs::read(path).ok()
+        let file = std::fs::File::open(&path).ok()?;
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() || meta.len() > MAXIMUM_FILE_BYTES {
+            return None;
+        }
+        let mut bytes = Vec::with_capacity((meta.len() as usize).min(64 * 1024));
+        file.take(MAXIMUM_FILE_BYTES.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .ok()?;
+        if (bytes.len() as u64) > MAXIMUM_FILE_BYTES {
+            return None;
+        }
+        Some(bytes)
     })
     .await
     .ok()

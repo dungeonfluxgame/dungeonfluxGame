@@ -14,9 +14,16 @@ pub(super) struct Accounts {
 }
 
 impl Accounts {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn new(
         accounts: df_persistence::account_store::PostgresAccountStore,
         _connection: Connection,
+    ) -> Self {
+        Self { accounts }
+    }
+
+    pub(super) fn from_accounts(
+        accounts: df_persistence::account_store::PostgresAccountStore,
     ) -> Self {
         Self { accounts }
     }

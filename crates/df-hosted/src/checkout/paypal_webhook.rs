@@ -284,7 +284,15 @@ async fn lookup_return_checkout(
     operation: df_types::CheckoutId,
     order_id: &str,
 ) -> Result<CheckoutLookup, Error> {
-    let connection = paypal.connection.lock().await;
+    let connection = paypal
+        .connection
+        .acquire()
+        .await
+        .map_err(|error| match error {
+            crate::database::DatabaseError::Query(cause) => Error::Database(cause),
+            crate::database::DatabaseError::Connect
+            | crate::database::DatabaseError::Migration { .. } => Error::Unavailable,
+        })?;
     let Some(row) = connection
         .client
         .query_opt(
@@ -317,7 +325,15 @@ async fn lookup_cancel_checkout(
     paypal: &Paypal,
     operation: df_types::CheckoutId,
 ) -> Result<CheckoutLookup, Error> {
-    let connection = paypal.connection.lock().await;
+    let connection = paypal
+        .connection
+        .acquire()
+        .await
+        .map_err(|error| match error {
+            crate::database::DatabaseError::Query(cause) => Error::Database(cause),
+            crate::database::DatabaseError::Connect
+            | crate::database::DatabaseError::Migration { .. } => Error::Unavailable,
+        })?;
     let Some(row) = connection
         .client
         .query_opt(

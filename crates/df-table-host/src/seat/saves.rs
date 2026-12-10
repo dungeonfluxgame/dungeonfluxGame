@@ -485,6 +485,7 @@ pub(crate) fn write_save(directory: &Path, save: &SavedAdventure) -> Result<(), 
     let hist = history_directory(directory, &save.id);
     let _ = write_atomically(&hist, &step_file_name(save.runner.step), &bytes);
     prune_history(&hist);
+    invalidate_summary_cache(directory);
     prune_oldest(directory);
     Ok(())
 }
@@ -497,13 +498,15 @@ pub(crate) fn delete_save(directory: &Path, id: &str) -> Result<bool, SeatError>
     }
     let path = directory.join(save_file_name(id));
     let _ = std::fs::remove_dir_all(history_directory(directory, id));
-    match std::fs::remove_file(&path) {
+    let result = match std::fs::remove_file(&path) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(SeatError::Storage {
             cause: IoCause::from_kind(error.kind()),
         }),
-    }
+    };
+    invalidate_summary_cache(directory);
+    result
 }
 
 /// Lists all rewind snapshots kept for `id`, oldest step first.
@@ -530,7 +533,7 @@ pub(crate) fn list_rewind_points(
             let _ = parse_step_file_name(name)?;
             let bytes = read_bounded_regular_bytes(&entry.path(), MAX_SAVE_FILE_BYTES).ok()?;
             let save: SavedAdventure = serde_json::from_slice(&bytes).ok()?;
-            (save.schema == SAVED_ADVENTURE_SCHEMA).then(|| RewindPoint {
+            (save.schema == SAVED_ADVENTURE_SCHEMA).then_some(RewindPoint {
                 step: save.runner.step,
                 saved_at_ms: save.saved_at_ms,
                 scene_index: save.scene_index,
@@ -589,6 +592,7 @@ pub(crate) fn rewind_save(
     for point in points.iter().filter(|point| point.step > chosen_step) {
         let _ = std::fs::remove_file(hist.join(step_file_name(point.step)));
     }
+    invalidate_summary_cache(directory);
     Ok(save)
 }
 
@@ -610,8 +614,67 @@ fn prune_history(hist: &Path) {
     }
 }
 
+const MAX_SUMMARY_CACHE_DIRS: usize = 32;
+
+struct CachedSaveSummaries {
+    dir_mtime: Option<std::time::SystemTime>,
+    summaries: Vec<SavedAdventureSummary>,
+}
+
+static SUMMARY_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<PathBuf, CachedSaveSummaries>>,
+> = std::sync::OnceLock::new();
+
+fn invalidate_summary_cache(directory: &Path) {
+    if let Some(cache) = SUMMARY_CACHE.get() {
+        let mut guard = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.remove(directory);
+    }
+}
+
 /// Lists summaries of all valid saved adventures in `directory`, newest first.
+///
+/// Results are cached per `directory` and validated against the directory's modification time
+/// (as well as explicitly invalidated on every save, rewind, delete, and prune) so repeated
+/// host `SeatView` builds avoid re-reading and parsing every save file on disk.
 pub(crate) fn list_summaries(directory: &Path) -> Vec<SavedAdventureSummary> {
+    let dir_mtime = std::fs::metadata(directory)
+        .and_then(|meta| meta.modified())
+        .ok();
+    let cache =
+        SUMMARY_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if dir_mtime.is_some() {
+        let guard = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = guard.get(directory)
+            && entry.dir_mtime == dir_mtime
+        {
+            return entry.summaries.clone();
+        }
+    }
+    let saves = list_summaries_uncached(directory);
+    if dir_mtime.is_some() {
+        let mut guard = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.len() >= MAX_SUMMARY_CACHE_DIRS && !guard.contains_key(directory) {
+            guard.clear();
+        }
+        guard.insert(
+            directory.to_path_buf(),
+            CachedSaveSummaries {
+                dir_mtime,
+                summaries: saves.clone(),
+            },
+        );
+    }
+    saves
+}
+
+fn list_summaries_uncached(directory: &Path) -> Vec<SavedAdventureSummary> {
     let Ok(entries) = std::fs::read_dir(directory) else {
         return Vec::new();
     };
@@ -638,7 +701,7 @@ pub(crate) fn list_summaries(directory: &Path) -> Vec<SavedAdventureSummary> {
 }
 
 fn prune_oldest(directory: &Path) {
-    let summaries = list_summaries(directory);
+    let summaries = list_summaries_uncached(directory);
     if summaries.len() <= MAXIMUM_SAVED_ADVENTURES {
         return;
     }
@@ -646,6 +709,7 @@ fn prune_oldest(directory: &Path) {
         let _ = std::fs::remove_file(directory.join(save_file_name(&stale.id)));
         let _ = std::fs::remove_dir_all(history_directory(directory, &stale.id));
     }
+    invalidate_summary_cache(directory);
 }
 
 /// Derives the current scene index (1-based), total scenes, place id and place label from `story`.

@@ -9,7 +9,6 @@
 use std::collections::BTreeMap;
 
 use wasm_bindgen_futures::spawn_local;
-use wgpu::util::DeviceExt;
 
 use countersplat_render::camera::Mat4;
 
@@ -180,6 +179,77 @@ pub struct VfxStage {
     sprite_before: Vec<[f32; 3]>,
     sprite_prev: Vec<SpriteVertex>,
     upload_bytes: Vec<u8>,
+    sprite_buf: DynamicVertexBuffer,
+    sprite_before_buf: DynamicVertexBuffer,
+    missile_buf: DynamicVertexBuffer,
+    missile_before_buf: DynamicVertexBuffer,
+    piece_buf: DynamicVertexBuffer,
+}
+
+/// A grow-only vertex buffer reused across frames via `queue.write_buffer`.
+struct DynamicVertexBuffer {
+    label: &'static str,
+    buffer: Option<wgpu::Buffer>,
+    capacity_bytes: u64,
+    used_bytes: u64,
+    count: u32,
+}
+
+impl DynamicVertexBuffer {
+    fn new(label: &'static str) -> Self {
+        Self {
+            label,
+            buffer: None,
+            capacity_bytes: 0,
+            used_bytes: 0,
+            count: 0,
+        }
+    }
+
+    fn upload<const N: usize>(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        vertices: &[[f32; N]],
+        scratch: &mut Vec<u8>,
+    ) {
+        if vertices.is_empty() {
+            self.used_bytes = 0;
+            self.count = 0;
+            return;
+        }
+        scratch.clear();
+        scratch.extend(
+            vertices
+                .iter()
+                .flatten()
+                .flat_map(|value| value.to_le_bytes()),
+        );
+        let needed = scratch.len() as u64;
+        if self.buffer.is_none() || needed > self.capacity_bytes {
+            let next_capacity = needed.next_power_of_two().max(256);
+            self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(self.label),
+                size: next_capacity,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+            self.capacity_bytes = next_capacity;
+        }
+        if let Some(buffer) = &self.buffer {
+            queue.write_buffer(buffer, 0, scratch);
+        }
+        self.used_bytes = needed;
+        self.count = vertices.len() as u32;
+    }
+
+    fn slice(&self) -> Option<(wgpu::BufferSlice<'_>, u32)> {
+        if self.count == 0 {
+            return None;
+        }
+        let buffer = self.buffer.as_ref()?;
+        Some((buffer.slice(0..self.used_bytes), self.count))
+    }
 }
 
 /// The clock an entry for the effect log was timed on: the log keeps the page's.
@@ -284,6 +354,11 @@ impl VfxStage {
             sprite_before: Vec::new(),
             sprite_prev: Vec::new(),
             upload_bytes: Vec::new(),
+            sprite_buf: DynamicVertexBuffer::new("battlefield sprites"),
+            sprite_before_buf: DynamicVertexBuffer::new("battlefield sprites before"),
+            missile_buf: DynamicVertexBuffer::new("battlefield missiles"),
+            missile_before_buf: DynamicVertexBuffer::new("battlefield missiles before"),
+            piece_buf: DynamicVertexBuffer::new("battlefield effects"),
         }
     }
 
@@ -657,6 +732,7 @@ impl VfxStage {
     pub fn draw(
         &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         targets: &DrawTargets<'_>,
         now_ms: f64,
@@ -678,36 +754,20 @@ impl VfxStage {
         if self.sprite_now.is_empty() && frame.missiles.is_empty() && quads.is_empty() {
             return;
         }
-        let sprite_buffers = upload(
+        self.sprite_buf
+            .upload(device, queue, &self.sprite_now, &mut self.upload_bytes);
+        self.sprite_before_buf
+            .upload(device, queue, &self.sprite_before, &mut self.upload_bytes);
+        self.missile_buf
+            .upload(device, queue, &frame.missiles, &mut self.upload_bytes);
+        self.missile_before_buf.upload(
             device,
-            "battlefield sprites",
-            &self.sprite_now,
-            &mut self.upload_bytes,
-        )
-        .zip(upload(
-            device,
-            "battlefield sprites before",
-            &self.sprite_before,
-            &mut self.upload_bytes,
-        ));
-        let missile_buffers = upload(
-            device,
-            "battlefield missiles",
-            &frame.missiles,
-            &mut self.upload_bytes,
-        )
-        .zip(upload(
-            device,
-            "battlefield missiles before",
+            queue,
             &frame.missiles_before,
             &mut self.upload_bytes,
-        ));
-        let piece_buffer = upload(
-            device,
-            "battlefield effects",
-            &quads,
-            &mut self.upload_bytes,
         );
+        self.piece_buf
+            .upload(device, queue, &quads, &mut self.upload_bytes);
         let attachment = |view| {
             Some(wgpu::RenderPassColorAttachment {
                 view,
@@ -735,21 +795,23 @@ impl VfxStage {
             multiview_mask: None,
         });
         pass.set_bind_group(0, &self.bind_group, &[]);
-        for (pipeline, buffers) in [
-            (&self.sprites, &sprite_buffers),
-            (&self.solids, &missile_buffers),
+        for (pipeline, now_buf, before_buf) in [
+            (&self.sprites, &self.sprite_buf, &self.sprite_before_buf),
+            (&self.solids, &self.missile_buf, &self.missile_before_buf),
         ] {
-            if let Some(((now, count), (before, _))) = buffers {
+            if let (Some((now_slice, count)), Some((before_slice, _))) =
+                (now_buf.slice(), before_buf.slice())
+            {
                 pass.set_pipeline(pipeline);
-                pass.set_vertex_buffer(0, now.slice(..));
-                pass.set_vertex_buffer(1, before.slice(..));
-                pass.draw(0..*count, 0..1);
+                pass.set_vertex_buffer(0, now_slice);
+                pass.set_vertex_buffer(1, before_slice);
+                pass.draw(0..count, 0..1);
             }
         }
-        if let Some((buffer, count)) = &piece_buffer {
+        if let Some((slice, count)) = self.piece_buf.slice() {
             pass.set_pipeline(&self.pieces);
-            pass.set_vertex_buffer(0, buffer.slice(..));
-            pass.draw(0..*count, 0..1);
+            pass.set_vertex_buffer(0, slice);
+            pass.draw(0..count, 0..1);
         }
     }
 
@@ -1175,29 +1237,4 @@ fn halve(rgba: &[u8], size: [u32; 2]) -> (Vec<u8>, [u32; 2]) {
         }
     }
     (out, half)
-}
-
-/// A vertex buffer of `vertices`, and their count; `None` without any.
-fn upload<const N: usize>(
-    device: &wgpu::Device,
-    label: &str,
-    vertices: &[[f32; N]],
-    scratch: &mut Vec<u8>,
-) -> Option<(wgpu::Buffer, u32)> {
-    if vertices.is_empty() {
-        return None;
-    }
-    scratch.clear();
-    scratch.extend(
-        vertices
-            .iter()
-            .flatten()
-            .flat_map(|value| value.to_le_bytes()),
-    );
-    let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some(label),
-        contents: scratch,
-        usage: wgpu::BufferUsages::VERTEX,
-    });
-    Some((buffer, vertices.len() as u32))
 }

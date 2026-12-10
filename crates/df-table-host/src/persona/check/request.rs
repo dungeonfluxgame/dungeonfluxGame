@@ -28,6 +28,7 @@ pub type CheckRouteError = JudgeRouteError<CheckError>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AnswerField {
+    Feasibility,
     CheckRequired,
     Initiator,
     Kind,
@@ -36,6 +37,7 @@ pub enum AnswerField {
     DcBand,
     Mode,
     Grounds,
+    FeatureId,
     Uses,
     AttackMode,
     TargetCreature,
@@ -45,6 +47,7 @@ pub enum AnswerField {
 impl AnswerField {
     pub fn key(self) -> &'static str {
         match self {
+            Self::Feasibility => "feasibility",
             Self::CheckRequired => "check_required",
             Self::Initiator => "initiator",
             Self::Kind => "kind",
@@ -53,11 +56,56 @@ impl AnswerField {
             Self::DcBand => "dc_band",
             Self::Mode => "mode",
             Self::Grounds => "grounds",
+            Self::FeatureId => "feature_id",
             Self::Uses => "uses",
             Self::AttackMode => "attack_mode",
             Self::TargetCreature => "target_creature",
             Self::Reason => "reason",
         }
+    }
+}
+
+/// Closed-schema reality-gate feasibility classification for a check verdict.
+///
+/// Separates trivially automatic actions, genuinely uncertain actions, physically impossible
+/// actions (beyond SRD 5.2.1 physical bounds or without required means), socially unwilling
+/// targets (SRD 5.2.1 p. 184 auto-fail, no roll), and socially hesitant targets (SRD 5.2.1
+/// p. 184 Influence check).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Feasibility {
+    Trivial,
+    Uncertain,
+    PhysicallyImpossible,
+    SociallyUnwilling,
+    SociallyHesitant,
+}
+
+impl Feasibility {
+    pub const ALL: [Self; 5] = [
+        Self::Trivial,
+        Self::Uncertain,
+        Self::PhysicallyImpossible,
+        Self::SociallyUnwilling,
+        Self::SociallyHesitant,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Trivial => "trivial",
+            Self::Uncertain => "uncertain",
+            Self::PhysicallyImpossible => "physically_impossible",
+            Self::SociallyUnwilling => "socially_unwilling",
+            Self::SociallyHesitant => "socially_hesitant",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|item| item.key() == key)
+    }
+
+    pub(super) fn default_uncertain() -> Self {
+        Self::Uncertain
     }
 }
 
@@ -378,6 +426,9 @@ pub fn mode_from_key(key: &str) -> Option<RollMode> {
 pub enum CheckReason {
     /// The player's action may fail and failing matters.
     UncertainWithConsequence,
+    /// A hesitant NPC/monster may comply only after a successful Influence check
+    /// (SRD 5.2.1 p. 184).
+    SociallyHesitant,
     /// The narrator calls a roll for a hazard the character meets.
     NarratorHazard,
     /// The narrator calls a roll for an obstacle in the way (a lock, a climb).
@@ -388,6 +439,11 @@ pub enum CheckReason {
     TrivialNoCheck,
     /// It cannot be done; no roll.
     ImpossibleNoCheck,
+    /// Physically impossible given the hero's computed SRD bounds or missing means; no roll.
+    PhysicallyImpossible,
+    /// The social target is unwilling (repugnant/counter to alignment/hostile demand); auto-fails
+    /// with no roll (SRD 5.2.1 p. 184).
+    SociallyUnwilling,
     /// Nothing rides on it; no roll.
     NoStakes,
     /// The same test was already rolled here.
@@ -397,13 +453,16 @@ pub enum CheckReason {
 }
 
 impl CheckReason {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 12] = [
         Self::UncertainWithConsequence,
+        Self::SociallyHesitant,
         Self::NarratorHazard,
         Self::NarratorObstacle,
         Self::NarratorReaction,
         Self::TrivialNoCheck,
         Self::ImpossibleNoCheck,
+        Self::PhysicallyImpossible,
+        Self::SociallyUnwilling,
         Self::NoStakes,
         Self::AlreadyChecked,
         Self::IntentUnsuitable,
@@ -412,11 +471,14 @@ impl CheckReason {
     pub fn key(self) -> &'static str {
         match self {
             Self::UncertainWithConsequence => "uncertain_with_consequence",
+            Self::SociallyHesitant => "socially_hesitant",
             Self::NarratorHazard => "narrator_hazard",
             Self::NarratorObstacle => "narrator_obstacle",
             Self::NarratorReaction => "narrator_reaction",
             Self::TrivialNoCheck => "trivial_no_check",
             Self::ImpossibleNoCheck => "impossible_no_check",
+            Self::PhysicallyImpossible => "physically_impossible",
+            Self::SociallyUnwilling => "socially_unwilling",
             Self::NoStakes => "no_stakes",
             Self::AlreadyChecked => "already_checked",
             Self::IntentUnsuitable => "intent_unsuitable",
@@ -430,12 +492,14 @@ impl CheckReason {
     /// The initiator a reason for calling a roll belongs to; none for a reason not to call one.
     pub fn initiator(self) -> Option<Initiator> {
         match self {
-            Self::UncertainWithConsequence => Some(Initiator::Player),
+            Self::UncertainWithConsequence | Self::SociallyHesitant => Some(Initiator::Player),
             Self::NarratorHazard | Self::NarratorObstacle | Self::NarratorReaction => {
                 Some(Initiator::Narrator)
             }
             Self::TrivialNoCheck
             | Self::ImpossibleNoCheck
+            | Self::PhysicallyImpossible
+            | Self::SociallyUnwilling
             | Self::NoStakes
             | Self::AlreadyChecked
             | Self::IntentUnsuitable => None,
@@ -444,6 +508,14 @@ impl CheckReason {
 
     pub fn calls_for_check(self) -> bool {
         self.initiator().is_some()
+    }
+
+    /// Whether this reason marks an impossibility that `dm_called` must never override.
+    pub fn is_impossible(self) -> bool {
+        matches!(
+            self,
+            Self::ImpossibleNoCheck | Self::PhysicallyImpossible | Self::SociallyUnwilling
+        )
     }
 }
 
@@ -618,6 +690,43 @@ pub struct CheckStation {
     pub situation: String,
 }
 
+/// Live runtime state injected into the check judge alongside the static [`CheckSheet`] so the
+/// judge sees exact SRD 5.2.1 physical bounds, live bag contents, spells/slots, and exhaustion.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LiveCheckContext {
+    /// Exact Strength score when known (otherwise estimated from `CheckSheet` modifier).
+    #[serde(default)]
+    pub strength_score: Option<u8>,
+    /// Base walking speed in feet (defaults to 30 when omitted).
+    #[serde(default)]
+    pub base_speed_ft: Option<u16>,
+    /// Active flying speed in feet (0 when the character cannot fly).
+    #[serde(default)]
+    pub fly_speed_ft: u16,
+    /// Active SRD 5.2.1 Exhaustion level (`0..=6`; `-2 * level` on d20 tests, `-5 * level` ft).
+    #[serde(default)]
+    pub exhaustion: u8,
+    /// Live inventory item labels / catalog ids currently carried in the hero's bag.
+    #[serde(default)]
+    pub inventory: Vec<String>,
+    /// Live prepared or known spell keys.
+    #[serde(default)]
+    pub spells: Vec<String>,
+    /// Remaining spell slots as `(level, remaining)` pairs.
+    #[serde(default)]
+    pub spell_slots: Vec<(u8, u8)>,
+    /// Optional social target metadata for Influence checks (SRD 5.2.1 p. 184).
+    #[serde(default)]
+    pub social_target_id: Option<String>,
+    #[serde(default)]
+    pub social_target_attitude: Option<String>,
+    #[serde(default)]
+    pub social_target_int: Option<u8>,
+    #[serde(default)]
+    pub social_topic: Option<String>,
+}
+
 /// The body of `POST /dev/persona/check/judge`.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -646,6 +755,13 @@ pub struct CheckJudgeRequest {
     /// `intent_unsuitable`.
     #[serde(default)]
     pub intent: Option<CheckTest>,
+    /// SRD stat-block ids of creatures actually present in this scene. When non-empty,
+    /// `target_creature` on an attack roll is locked exclusively to these ids.
+    #[serde(default)]
+    pub scene_creatures: Vec<String>,
+    /// Live runtime bounds, bag contents, spells, slots, and exhaustion for the reality gate.
+    #[serde(default)]
+    pub live_context: Option<LiveCheckContext>,
     #[serde(default)]
     pub model: Option<String>,
 }
@@ -702,6 +818,9 @@ pub struct CheckCall {
     pub dc_band: Option<DcBand>,
     pub mode: RollMode,
     pub grounds: ModeGround,
+    /// Exact feature name from `sheet.features` when `grounds == ModeGround::CharacterFeature`.
+    #[serde(default)]
+    pub feature_id: Option<String>,
     /// The sheet attack or healing the roll uses, or for a tool check the tool's catalog key (its
     /// `skill` is then the skill used with the tool, when one is).
     pub uses: Option<String>,
@@ -717,6 +836,8 @@ pub struct CheckCall {
 /// The judge's validated answer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckVerdict {
+    #[serde(default = "Feasibility::default_uncertain")]
+    pub feasibility: Feasibility,
     pub initiator: Initiator,
     pub reason: CheckReason,
     pub call: Option<CheckCall>,
@@ -886,6 +1007,24 @@ pub enum CheckError {
     GroundNotInSheet {
         grounds: ModeGround,
     },
+    /// `target_creature` is not among the creatures present in `scene_creatures`.
+    TargetNotInScene {
+        id: String,
+    },
+    /// `feature_id` does not match any entry in `sheet.features`.
+    UnknownFeature {
+        id: String,
+    },
+    /// `feasibility` contradicts `reason` or `check_required`.
+    FeasibilityMismatch {
+        feasibility: Feasibility,
+        reason: CheckReason,
+    },
+    /// Influence retry against the same target and topic is locked out for 24 hours (SRD p. 184).
+    InfluenceLockedOut {
+        target: String,
+        remaining_secs: u64,
+    },
     /// A mode on a roll that has no d20.
     ModeOnDice {
         kind: CheckKind,
@@ -973,6 +1112,10 @@ impl CheckError {
             Self::AttackModeUnfit { .. } => "attack_mode_unfit",
             Self::UngroundedMode { .. } => "ungrounded_mode",
             Self::GroundNotInSheet { .. } => "ground_not_in_sheet",
+            Self::TargetNotInScene { .. } => "target_not_in_scene",
+            Self::UnknownFeature { .. } => "unknown_feature",
+            Self::FeasibilityMismatch { .. } => "feasibility_mismatch",
+            Self::InfluenceLockedOut { .. } => "influence_locked_out",
             Self::ModeOnDice { .. } => "mode_on_dice",
             Self::DoubleCheck => "double_check",
             Self::NothingChecked => "nothing_checked",
@@ -1081,6 +1224,31 @@ impl fmt::Display for CheckError {
                 formatter,
                 "grounds {} needs something the sheet does not have",
                 grounds.key()
+            ),
+            Self::TargetNotInScene { id } => write!(
+                formatter,
+                "target_creature '{id}' is not among the creatures present in this scene"
+            ),
+            Self::UnknownFeature { id } => write!(
+                formatter,
+                "feature_id '{id}' is not a feature on the character's sheet"
+            ),
+            Self::FeasibilityMismatch {
+                feasibility,
+                reason,
+            } => write!(
+                formatter,
+                "feasibility {} does not go with reason {}",
+                feasibility.key(),
+                reason.key()
+            ),
+            Self::InfluenceLockedOut {
+                target,
+                remaining_secs,
+            } => write!(
+                formatter,
+                "influence on '{target}' is locked out for {remaining_secs} more seconds (24-hour \
+                 SRD retry wait)"
             ),
             Self::ModeOnDice { kind } => write!(
                 formatter,

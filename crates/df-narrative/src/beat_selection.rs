@@ -1,4 +1,6 @@
 //! Bounded authored beat selection over one canonical owner snapshot.
+use std::collections::{HashMap, HashSet};
+
 use df_model::checkpoint::{
     AudienceScope, Basis, Checkpoint, CheckpointError, CheckpointLimits, CheckpointPins,
     ContentReference, FactId, FactValue, ReferenceInventory,
@@ -76,6 +78,10 @@ impl Work {
     }
 }
 
+fn content_key(reference: &ContentReference) -> (&str, &str) {
+    (reference.package.as_str(), reference.entry.as_str())
+}
+
 /// Selects an already authored alternative using accepted events and current access.
 /// Only beat history and the explicitly admitted new thread may change. Selection
 /// never emits facts, knowledge, draws, effects, mechanical rewards or durable receipts.
@@ -127,6 +133,12 @@ pub fn stage_checkpoint_beat_selection(
     if selected.causes.len() > limits.records || selected.required_threads.len() > limits.records {
         return Err(BeatSelectionError::Capacity);
     }
+    let mut admitted_content: HashSet<(&str, &str)> =
+        HashSet::with_capacity(request.inventory.content.len());
+    for entry in request.inventory.content {
+        work.charge()?;
+        admitted_content.insert(content_key(entry));
+    }
     for reference in [
         Some(request.selection),
         Some(selected.from),
@@ -140,7 +152,7 @@ pub fn stage_checkpoint_beat_selection(
     {
         work.charge()?;
         if reference.package != current.pins().content.package
-            || !work.contains(request.inventory.content, reference)?
+            || !admitted_content.contains(&content_key(reference))
         {
             return Err(BeatSelectionError::UnadmittedContent);
         }
@@ -179,50 +191,76 @@ pub fn stage_checkpoint_beat_selection(
     if !joined {
         return Err(BeatSelectionError::Recipient);
     }
+    let mut open_threads: HashSet<(&str, &str)> =
+        HashSet::with_capacity(state.narrative.open_threads.len());
+    for thread in &state.narrative.open_threads {
+        work.charge()?;
+        open_threads.insert(content_key(thread));
+    }
     for thread in selected.required_threads {
-        if !work.contains(&state.narrative.open_threads, thread)? {
+        work.charge()?;
+        if !open_threads.contains(&content_key(thread)) {
             return Err(BeatSelectionError::Prerequisite);
         }
     }
-    if let Some(thread) = selected.opened_thread
-        && work.contains(&state.narrative.open_threads, thread)?
-    {
-        return Err(BeatSelectionError::Prerequisite);
+    if let Some(thread) = selected.opened_thread {
+        work.charge()?;
+        if open_threads.contains(&content_key(thread)) {
+            return Err(BeatSelectionError::Prerequisite);
+        }
     }
-    for (position, cause) in selected.causes.iter().enumerate() {
-        for earlier in &selected.causes[..position] {
+    let mut facts_by_id = HashMap::with_capacity(state.facts.len());
+    for fact in &state.facts {
+        work.charge()?;
+        facts_by_id.entry(fact.id).or_insert(fact);
+    }
+    let mut decisions_by_key = HashMap::with_capacity(state.decisions.len());
+    for decision in &state.decisions {
+        work.charge()?;
+        decisions_by_key
+            .entry((decision.operation, decision.revision))
+            .or_insert(decision);
+    }
+    let needs_accepted_facts = selected
+        .causes
+        .iter()
+        .any(|cause| cause.consumed_by_narrative);
+    let accepted_facts = if needs_accepted_facts {
+        let mut set = HashSet::with_capacity(state.narrative.accepted_facts.len());
+        for id in &state.narrative.accepted_facts {
             work.charge()?;
-            if earlier.fact == cause.fact {
-                return Err(BeatSelectionError::Source);
-            }
+            set.insert(*id);
         }
-        let mut source = None;
-        for fact in &state.facts {
-            work.charge()?;
-            if fact.id == cause.fact {
-                source = Some(fact);
-                break;
-            }
+        Some(set)
+    } else {
+        None
+    };
+    let mut seen_causes: HashSet<FactId> = HashSet::with_capacity(selected.causes.len());
+    for cause in selected.causes {
+        work.charge()?;
+        if !seen_causes.insert(cause.fact) {
+            return Err(BeatSelectionError::Source);
         }
-        let source = source.ok_or(BeatSelectionError::Source)?;
+        let source = *facts_by_id
+            .get(&cause.fact)
+            .ok_or(BeatSelectionError::Source)?;
         if !matches!(
             &source.value,
             FactValue::ContentEvent { definition, .. } if definition == cause.event
         ) {
             return Err(BeatSelectionError::Source);
         }
-        let mut accepted = false;
-        for decision in &state.decisions {
-            work.charge()?;
-            if decision.operation == source.operation && decision.revision == source.revision {
-                work.charge()?;
-                accepted = decision.facts.get(source.ordinal as usize) == Some(&source.id);
-                break;
-            }
-        }
+        work.charge()?;
+        let accepted = decisions_by_key
+            .get(&(source.operation, source.revision))
+            .is_some_and(|decision| {
+                decision.facts.get(source.ordinal as usize) == Some(&source.id)
+            });
         if !accepted
             || (cause.consumed_by_narrative
-                && !work.contains(&state.narrative.accepted_facts, &source.id)?)
+                && !accepted_facts
+                    .as_ref()
+                    .is_some_and(|set| set.contains(&source.id)))
         {
             return Err(BeatSelectionError::Source);
         }

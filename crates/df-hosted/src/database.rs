@@ -1,11 +1,27 @@
 //! Connection drivers remain owned; migrations are serialized and recorded transactionally.
 
-use std::time::Duration;
+use std::{
+    ops::{Deref, DerefMut},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
-use tokio::{sync::Mutex, task::JoinHandle};
+use tokio::{
+    sync::{Mutex, MutexGuard},
+    task::JoinHandle,
+};
 use tokio_postgres::{Client, Config};
 
 use df_persistence::postgres_tls::{PostgresTransport, connect};
+
+/// Default bounded connection pool size for hosted database adapters.
+pub(crate) const DEFAULT_POOL_SIZE: usize = 8;
+
+/// Bounded connection pool size for `TablePlacementDirectory` and `HostFunding`.
+pub(crate) const SECONDARY_POOL_SIZE: usize = 4;
 
 pub(crate) struct Connection {
     pub(crate) client: Client,
@@ -51,6 +67,173 @@ impl Connection {
             .await
             .map_err(DatabaseError::Query)?;
         Ok(owned)
+    }
+
+    pub(crate) async fn open_with_role(
+        config: &Config,
+        transport: &PostgresTransport,
+        role: Option<&str>,
+    ) -> Result<Self, DatabaseError> {
+        let connection = Self::open(config, transport).await?;
+        if let Some(role) = role {
+            connection
+                .client
+                .batch_execute(&format!("SET ROLE {role}"))
+                .await
+                .map_err(DatabaseError::Query)?;
+        }
+        Ok(connection)
+    }
+}
+
+struct PoolSlot {
+    connection: Option<Connection>,
+}
+
+enum PoolOrigin {
+    Single,
+    Dial {
+        config: Box<Config>,
+        transport: PostgresTransport,
+        role: Option<String>,
+    },
+}
+
+struct PoolInner {
+    slots: Vec<Mutex<PoolSlot>>,
+    next: AtomicUsize,
+    origin: PoolOrigin,
+}
+
+/// Bounded PostgreSQL connection pool modeled on `df-persistence`'s `AccountStore` pool: fixed
+/// round-robin slots with lazy opening, automatic reconnect on closed clients, and per-slot
+/// mutex checkout so transaction-scoped advisory locks and row locks stay bound to one session.
+#[derive(Clone)]
+pub(crate) struct Pool(Arc<PoolInner>);
+
+/// Checked-out connection from a [`Pool`]; returns the slot to the pool on drop.
+pub(crate) struct PoolGuard<'a> {
+    slot: MutexGuard<'a, PoolSlot>,
+}
+
+impl Deref for PoolGuard<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Self::Target {
+        self.slot
+            .connection
+            .as_ref()
+            .expect("pool guard always holds a live connection")
+    }
+}
+
+impl DerefMut for PoolGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.slot
+            .connection
+            .as_mut()
+            .expect("pool guard always holds a live connection")
+    }
+}
+
+impl From<Connection> for Pool {
+    fn from(connection: Connection) -> Self {
+        Self::single(connection)
+    }
+}
+
+impl Pool {
+    /// Wraps a single already-opened connection (used in tests that run `SET ROLE` before passing
+    /// the connection to an adapter).
+    pub(crate) fn single(connection: Connection) -> Self {
+        Self(Arc::new(PoolInner {
+            slots: vec![Mutex::new(PoolSlot {
+                connection: Some(connection),
+            })],
+            next: AtomicUsize::new(0),
+            origin: PoolOrigin::Single,
+        }))
+    }
+
+    /// Opens a bounded pool of `size` connections (eagerly opening slot 0 to fail fast on
+    /// unreachable or misconfigured databases; additional slots open lazily on demand).
+    pub(crate) async fn open(
+        config: Config,
+        transport: PostgresTransport,
+        size: usize,
+    ) -> Result<Self, DatabaseError> {
+        Self::open_with_role(config, transport, size, None).await
+    }
+
+    /// Opens a bounded pool where every newly dialed connection executes `SET ROLE <role>`.
+    /// Caller must validate `role` as an ASCII lowercase identifier before calling.
+    pub(crate) async fn open_with_role(
+        config: Config,
+        transport: PostgresTransport,
+        size: usize,
+        role: Option<&str>,
+    ) -> Result<Self, DatabaseError> {
+        let first = Connection::open_with_role(&config, &transport, role).await?;
+        let size = size.max(1);
+        let mut slots = Vec::with_capacity(size);
+        slots.push(Mutex::new(PoolSlot {
+            connection: Some(first),
+        }));
+        for _ in 1..size {
+            slots.push(Mutex::new(PoolSlot { connection: None }));
+        }
+        Ok(Self(Arc::new(PoolInner {
+            slots,
+            next: AtomicUsize::new(0),
+            origin: PoolOrigin::Dial {
+                config: Box::new(config),
+                transport,
+                role: role.map(str::to_owned),
+            },
+        })))
+    }
+
+    /// Checks out a connection slot round-robin, dialing or reconnecting if closed.
+    pub(crate) async fn acquire(&self) -> Result<PoolGuard<'_>, DatabaseError> {
+        let len = self.0.slots.len();
+        let start = self.0.next.fetch_add(1, Ordering::Relaxed) % len;
+        let mut slot = {
+            let mut chosen = None;
+            for offset in 0..len {
+                let candidate = &self.0.slots[(start + offset) % len];
+                if let Ok(guard) = candidate.try_lock() {
+                    chosen = Some(guard);
+                    break;
+                }
+            }
+            match chosen {
+                Some(guard) => guard,
+                None => self.0.slots[start].lock().await,
+            }
+        };
+        let needs_dial = match &slot.connection {
+            Some(conn) => conn.client.is_closed(),
+            None => true,
+        };
+        if needs_dial {
+            match &self.0.origin {
+                PoolOrigin::Single => {
+                    if slot.connection.is_none() {
+                        return Err(DatabaseError::Connect);
+                    }
+                }
+                PoolOrigin::Dial {
+                    config,
+                    transport,
+                    role,
+                } => {
+                    let fresh =
+                        Connection::open_with_role(config, transport, role.as_deref()).await?;
+                    slot.connection = Some(fresh);
+                }
+            }
+        }
+        Ok(PoolGuard { slot })
     }
 }
 
@@ -165,23 +348,31 @@ pub(crate) async fn apply(
         )
         .await
         .map_err(DatabaseError::Query)?;
+    let mut media_catalog_migrated = false;
+    let mut imagery_migrated = false;
     for (number, sql) in migrations {
         if (10..=14).contains(number) {
-            df_persistence::media_catalog::migrate_in(&transaction)
-                .await
-                .map_err(|cause| DatabaseError::Migration {
-                    number: *number,
-                    cause,
-                })?;
+            if !media_catalog_migrated {
+                df_persistence::media_catalog::migrate_in(&transaction)
+                    .await
+                    .map_err(|cause| DatabaseError::Migration {
+                        number: *number,
+                        cause,
+                    })?;
+                media_catalog_migrated = true;
+            }
             continue;
         }
         if (38..=53).contains(number) || *number == 55 {
-            df_persistence::imagery_migrations::migrate_in(&transaction)
-                .await
-                .map_err(|cause| DatabaseError::Migration {
-                    number: *number,
-                    cause,
-                })?;
+            if !imagery_migrated {
+                df_persistence::imagery_migrations::migrate_in(&transaction)
+                    .await
+                    .map_err(|cause| DatabaseError::Migration {
+                        number: *number,
+                        cause,
+                    })?;
+                imagery_migrated = true;
+            }
             continue;
         }
         if transaction

@@ -181,6 +181,12 @@ impl InventoryItem {
     }
 }
 
+/// Maximum number of magic items a creature can be attuned to at once (SRD 5.2.1 p. 221).
+pub const MAX_ATTUNEMENT_SLOTS: usize = 3;
+
+/// Maximum total units held of any single uncatalogued item acquired via [`GainSource::Gathered`].
+pub const GATHERED_UNCATALOGUED_MAX: u64 = 10;
+
 /// Everything one owner holds. An item whose count reaches zero stays listed, so its id and words
 /// are kept for when it is gained again.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -193,6 +199,13 @@ pub struct Inventory {
     /// What is put away in a container the owner holds; the rest of each item is carried as it is.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stowed: Vec<Stowed>,
+    /// Held item ids the owner is currently attuned to (at most [`MAX_ATTUNEMENT_SLOTS`], SRD
+    /// 5.2.1 p. 221).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attuned: Vec<String>,
+    /// Item ids acquired as uncatalogued gathered items that cannot be priced or sold.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub non_sellable: Vec<String>,
 }
 
 /// `count` of the owner's `item` inside their container `container` (both item ids they hold).
@@ -528,14 +541,31 @@ fn picks_up_lying(context: &GainContext<'_>, delta: &InventoryDelta) -> bool {
 /// price, so no shop buys it).
 pub const GATHERED_UNIT_CP: u64 = 1;
 
-/// Whether a gathered gain of `delta.item` stands: no coin (a coin item held, or a standard coin),
-/// no thing of the place named (that is a find), and, when the catalog or the world file prices
-/// the item, at most [`GATHERED_UNIT_CP`] apiece and [`FOUND_TRINKET_CP`] for all of it. Anything
-/// else gathered is a new thing worth nothing.
-fn gatherable(inventory: &Inventory, delta: &InventoryDelta, context: &GainContext<'_>) -> bool {
+/// Whether a gathered gain of `delta.item` is an uncatalogued item (neither in the SRD catalog nor
+/// priced in the world bible).
+fn is_uncatalogued_item(item: &str, context: &GainContext<'_>) -> bool {
+    let world = context.known.iter().any(|(known, _)| known == item);
+    let catalogued = df_rules::srd_equipment_prices::equipment(item).is_some();
+    !world && !catalogued
+}
+
+/// Checks whether a [`GainSource::Gathered`] gain stands: no coin, no named place thing,
+/// catalog/world items worth at most [`GATHERED_UNIT_CP`] apiece and [`FOUND_TRINKET_CP`] total,
+/// and uncatalogued items capped at [`GATHERED_UNCATALOGUED_MAX`] total held (non-sellable).
+fn check_gatherable(
+    inventory: &Inventory,
+    delta: &InventoryDelta,
+    context: &GainContext<'_>,
+) -> Result<(), InventoryError> {
+    let unsourced = || InventoryError::UnsourcedGain {
+        item: delta.item.clone(),
+    };
     if delta.place_thing.is_some() || bag::coin_of(&inventory.items, &delta.item).is_some() {
-        return false;
+        return Err(unsourced());
     }
+    let Ok(count) = u64::try_from(delta.change) else {
+        return Err(unsourced());
+    };
     let world = context
         .known
         .iter()
@@ -545,15 +575,79 @@ fn gatherable(inventory: &Inventory, delta: &InventoryDelta, context: &GainConte
     let catalogued = df_rules::srd_equipment_prices::equipment(&delta.item).is_some();
     match world.or(catalog) {
         Some(value_cp) => {
-            value_cp <= GATHERED_UNIT_CP
-                && u64::try_from(delta.change)
-                    .ok()
-                    .and_then(|count| count.checked_mul(value_cp))
+            if value_cp <= GATHERED_UNIT_CP
+                && count
+                    .checked_mul(value_cp)
                     .is_some_and(|total| total <= FOUND_TRINKET_CP)
+            {
+                Ok(())
+            } else {
+                Err(unsourced())
+            }
         }
-        // A catalog item with no whole-copper price is not gathered; one it does not know is.
-        None => !catalogued,
+        // A catalog item with no whole-copper price is not gathered; an uncatalogued item is
+        // capped at GATHERED_UNCATALOGUED_MAX total held and flagged non-sellable.
+        None if catalogued => Err(unsourced()),
+        None => {
+            let held = inventory.item(&delta.item).map_or(0, |item| item.count);
+            let total = held.saturating_add(count);
+            if total > GATHERED_UNCATALOGUED_MAX {
+                Err(InventoryError::GatheredLimitExceeded {
+                    item: delta.item.clone(),
+                    count: total,
+                    limit: GATHERED_UNCATALOGUED_MAX,
+                })
+            } else {
+                Ok(())
+            }
+        }
     }
+}
+
+/// The copper value of one unit of `item` for crafting validation: world bible value, SRD catalog
+/// price, coin denomination value, or the held item's stored price (0 for uncatalogued items).
+fn item_unit_value_cp(inventory: &Inventory, context: &GainContext<'_>, item: &str) -> u64 {
+    if let Some(coin) = bag::coin_of(&inventory.items, item) {
+        return coin.copper();
+    }
+    if let Some((_, value_cp)) = context.known.iter().find(|(known, _)| known == item) {
+        return *value_cp;
+    }
+    if let Some(price) = df_rules::srd_equipment_prices::price_cp(item) {
+        return price.copper();
+    }
+    inventory
+        .item(item)
+        .and_then(|held| held.price_cp)
+        .unwrap_or(0)
+}
+
+/// Validates SRD 5.2.1 p. 97 crafting economics: crafted output value must not exceed 2x the total
+/// copper value of the materials consumed in `delta.made_from`.
+fn check_craft_value(
+    inventory: &Inventory,
+    delta: &InventoryDelta,
+    count: u64,
+    context: &GainContext<'_>,
+) -> Result<(), InventoryError> {
+    let output_unit_cp = item_unit_value_cp(inventory, context, &delta.item);
+    let output_cp = u128::from(output_unit_cp).saturating_mul(u128::from(count));
+    if output_cp == 0 {
+        return Ok(());
+    }
+    let input_cp: u128 = delta.made_from.iter().fold(0_u128, |acc, material| {
+        let unit = item_unit_value_cp(inventory, context, &material.item);
+        acc.saturating_add(u128::from(unit).saturating_mul(u128::from(material.count)))
+    });
+    let max_cp = input_cp.saturating_mul(2);
+    if output_cp > max_cp {
+        return Err(InventoryError::CraftValueExceeded {
+            item: delta.item.clone(),
+            output_cp: u64::try_from(output_cp).unwrap_or(u64::MAX),
+            max_cp: u64::try_from(max_cp).unwrap_or(u64::MAX),
+        });
+    }
+    Ok(())
 }
 
 /// Whether a found gain of `item` is something that exists to be found and a search may turn up:
@@ -864,8 +958,10 @@ fn payments_of<'a>(
             Some(giver) if giver != owner && context.present.contains(giver) => Ok(&[]),
             _ => Err(()),
         },
-        GainSource::Gathered if gatherable(inventory, delta, context) => Ok(&[]),
-        GainSource::Gathered => Err(()),
+        GainSource::Gathered => match check_gatherable(inventory, delta, context) {
+            Ok(()) => Ok(&[]),
+            Err(_) => Err(()),
+        },
     }
 }
 
@@ -980,6 +1076,22 @@ pub fn judge_deltas(
                     owner: inventory.owner.clone(),
                     item: delta.item.clone(),
                 });
+                continue;
+            }
+            if delta.source == Some(GainSource::Gathered)
+                && let Err(error) = check_gatherable(inventory, delta, context)
+            {
+                alive[index] = false;
+                changed = true;
+                refused.push(error);
+                continue;
+            }
+            if delta.source == Some(GainSource::Made)
+                && let Err(error) = check_craft_value(inventory, delta, change.count(), context)
+            {
+                alive[index] = false;
+                changed = true;
+                refused.push(error);
                 continue;
             }
             let covered = !heap
@@ -1136,8 +1248,14 @@ fn judge_line(
     } else {
         Vec::new()
     };
+    let needs_known = deltas.iter().any(|delta| {
+        matches!(
+            delta.source,
+            Some(GainSource::Found | GainSource::Gathered | GainSource::Made)
+        )
+    });
     // A world with no bible knows no items of its own; the catalog still counts.
-    let known: Vec<(String, u64)> = if finds {
+    let known: Vec<(String, u64)> = if needs_known {
         super::store::read_bible(&super::store::world_directory(app))
             .map(|bible| {
                 bible
@@ -1421,7 +1539,32 @@ pub fn take_judged_changes(
             left: &left,
             picked: &picked,
         });
-    match operations::change(&book, owner, &changes, capacity, moves) {
+    let known: Vec<(String, u64)> = super::store::read_bible(&super::store::world_directory(app))
+        .map(|bible| {
+            bible
+                .items
+                .into_iter()
+                .map(|item| (item.id, item.base_value_cp))
+                .collect()
+        })
+        .unwrap_or_default();
+    let gather_ctx = GainContext {
+        things: &[],
+        lying: &[],
+        searched: &[],
+        known: &known,
+        present,
+    };
+    let non_sellable: Vec<String> = deltas
+        .iter()
+        .filter(|delta| {
+            delta.source == Some(GainSource::Gathered)
+                && delta.change > 0
+                && is_uncatalogued_item(&delta.item, &gather_ctx)
+        })
+        .map(|delta| delta.item.clone())
+        .collect();
+    match operations::change_tagged(&book, owner, &changes, capacity, moves, &non_sellable) {
         Ok(changed) => {
             record_changed(app, &changed);
             record_left(app, owner, &left, place.as_deref());
@@ -1438,15 +1581,34 @@ pub fn take_judged_changes(
 /// One change `owner`'s own hands make (a seat's Bag: using or dropping a thing), taken or refused
 /// whole: each change one `WORLD inventory_changed` line, a refusal one `WORLD refused
 /// verb=inventory_bag` line. `claim` is the seat's fence claim, checked again where the change is
-/// committed (none for a change no seat made).
+/// committed (none for a change no seat made). Enforces `check_load` (`STR * 15 lb`, SRD p. 178)
+/// for additions when the hero's carrying capacity is known, except for starting-equipment
+/// hand-outs (SRD p. 15).
 pub(crate) fn change_own(
     app: &AppState,
     owner: &str,
     change: InventoryChange,
     (claim, operation): (Option<FenceClaim>, Option<OperationKey>),
 ) -> Result<Vec<InventoryApplied>, InventoryError> {
+    let capacity =
+        if matches!(change, InventoryChange::Add { .. }) && change.why() != "starting equipment" {
+            app.deals().capacity(owner)
+        } else {
+            None
+        };
+    change_own_with_capacity(app, owner, change, capacity, (claim, operation))
+}
+
+/// [`change_own`] with an explicit carrying capacity override for `check_load`.
+pub(crate) fn change_own_with_capacity(
+    app: &AppState,
+    owner: &str,
+    change: InventoryChange,
+    capacity: Option<Weight>,
+    (claim, operation): (Option<FenceClaim>, Option<OperationKey>),
+) -> Result<Vec<InventoryApplied>, InventoryError> {
     let book = store::inventory_book_claimed(app, claim);
-    match operations::change_keyed(&book, operation.as_ref(), owner, &[change], None, None) {
+    match operations::change_keyed(&book, operation.as_ref(), owner, &[change], capacity, None) {
         // A repeat of a change already applied answers what it changed and records nothing.
         Ok(once) if once.replayed => Ok(once.value.applied),
         Ok(once) => {
@@ -2020,17 +2182,27 @@ fn same_terms(left: &[ItemCount], right: &[ItemCount]) -> bool {
     sorted(left) == sorted(right)
 }
 
-/// Why a shop would give `items` it has no price for: a ware of a shop is sold only at its price.
+/// Why an owner cannot trade away `items`: uncatalogued gathered items are non-sellable, and a
+/// shop's ware is sold only at its price.
 fn unpriced_miss(app: &AppState, owner: &str, items: &[ItemCount]) -> Option<String> {
     let book = store::inventory_book(app);
-    let shop = store::read_inventory(&book, owner).ok()?;
-    if shop.kind != OwnerKind::Shop {
+    let held = store::read_inventory(&book, owner).ok()?;
+    if let Some(named) = items
+        .iter()
+        .find(|named| held.non_sellable.contains(&named.item))
+    {
+        return Some(format!(
+            "{} is a gathered item and cannot be sold",
+            logged_id(&named.item)
+        ));
+    }
+    if held.kind != OwnerKind::Shop {
         return None;
     }
     items
         .iter()
         .find(|named| {
-            shop.item(&named.item)
+            held.item(&named.item)
                 .is_some_and(|item| item.price_cp.is_none() && item.coin.is_none())
         })
         .map(|named| {
@@ -2771,6 +2943,8 @@ impl Inventory {
             kind,
             items,
             stowed: Vec::new(),
+            attuned: Vec::new(),
+            non_sellable: Vec::new(),
         };
         inventory.check()?;
         Ok(inventory)
@@ -2811,7 +2985,67 @@ impl Inventory {
                 });
             }
         }
+        if self.attuned.len() > MAX_ATTUNEMENT_SLOTS {
+            return Err(InventoryError::AttunementLimit {
+                owner: self.owner.clone(),
+                limit: MAX_ATTUNEMENT_SLOTS,
+            });
+        }
+        for (index, item) in self.attuned.iter().enumerate() {
+            if self.attuned[..index].iter().any(|seen| seen == item) {
+                return Err(InventoryError::AlreadyAttuned {
+                    owner: self.owner.clone(),
+                    item: item.clone(),
+                });
+            }
+            if self.item(item).is_none_or(|held| held.count == 0) {
+                return Err(InventoryError::UnknownItem {
+                    owner: self.owner.clone(),
+                    item: item.clone(),
+                });
+            }
+        }
         Ok(())
+    }
+
+    /// Attunes the owner to a held item `item`, enforcing the SRD 5.2.1 cap of
+    /// [`MAX_ATTUNEMENT_SLOTS`] (3) attuned items (p. 221).
+    pub fn attune(&self, item: &str) -> Result<Self, InventoryError> {
+        check_item_id(item)?;
+        if self.item(item).is_none_or(|held| held.count == 0) {
+            return Err(InventoryError::UnknownItem {
+                owner: self.owner.clone(),
+                item: item.to_owned(),
+            });
+        }
+        if self.attuned.iter().any(|held| held == item) {
+            return Err(InventoryError::AlreadyAttuned {
+                owner: self.owner.clone(),
+                item: item.to_owned(),
+            });
+        }
+        if self.attuned.len() >= MAX_ATTUNEMENT_SLOTS {
+            return Err(InventoryError::AttunementLimit {
+                owner: self.owner.clone(),
+                limit: MAX_ATTUNEMENT_SLOTS,
+            });
+        }
+        let mut after = self.clone();
+        after.attuned.push(item.to_owned());
+        Ok(after)
+    }
+
+    /// Ends attunement to `item`.
+    pub fn unattune(&self, item: &str) -> Result<Self, InventoryError> {
+        if !self.attuned.iter().any(|held| held == item) {
+            return Err(InventoryError::NotAttuned {
+                owner: self.owner.clone(),
+                item: item.to_owned(),
+            });
+        }
+        let mut after = self.clone();
+        after.attuned.retain(|held| held != item);
+        Ok(after)
     }
 
     /// The owner's row of the index of owners: its kind and how many items and units it holds.
@@ -2945,6 +3179,13 @@ pub fn apply_changes(
         });
     }
     bag::settle_stowed(&mut after)?;
+    let held_ids: Vec<String> = after
+        .items
+        .iter()
+        .filter(|item| item.count > 0)
+        .map(|item| item.id.clone())
+        .collect();
+    after.attuned.retain(|id| held_ids.contains(id));
     Ok((after, applied))
 }
 

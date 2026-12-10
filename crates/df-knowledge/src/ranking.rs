@@ -104,9 +104,9 @@ pub type RankingResult<'a, O> = Result<
 /// Reauthorize and rank a bounded batch without cloning or changing its basis.
 ///
 /// Equal policy comparisons retain input order. A failed admission, owner check
-/// or selected prefix budget returns no successful partial result. Insertion
-/// ordering performs at most n*(n-1)/2 comparisons over authorized candidates;
-/// the caller must select an admission cap within its decision work budget.
+/// or selected prefix budget returns no successful partial result. Stable merge
+/// ordering performs O(n log n) comparisons over authorized candidates; the
+/// caller must select an admission cap within its decision work budget.
 pub fn rank_candidates<'a, O: RankingOwner>(
     owner: &O,
     request: &O::Request,
@@ -135,19 +135,9 @@ pub fn rank_candidates<'a, O: RankingOwner>(
         owner
             .validate_candidate(request, basis, candidate)
             .map_err(RankingError::Owner)?;
-        let mut position = selected.len();
-        for (index, previous) in selected.iter().enumerate() {
-            if owner
-                .compare_candidates(request, basis, candidate, previous)
-                .map_err(RankingError::Owner)?
-                == Ordering::Greater
-            {
-                position = index;
-                break;
-            }
-        }
-        selected.insert(position, candidate);
+        selected.push(candidate);
     }
+    stable_merge_sort_desc(owner, request, basis, &mut selected)?;
     selected.truncate(limits.selected);
     let mut bytes = 0_usize;
     let mut tokens = 0_usize;
@@ -168,6 +158,54 @@ pub fn rank_candidates<'a, O: RankingOwner>(
         basis,
         candidates: selected,
     })
+}
+
+/// Fallible stable descending merge sort: higher-ranked candidates come first,
+/// and `Ordering::Equal` retains earlier input order.
+fn stable_merge_sort_desc<'a, O: RankingOwner>(
+    owner: &O,
+    request: &O::Request,
+    basis: &'a O::Basis,
+    items: &mut Vec<&'a O::Candidate>,
+) -> Result<(), RankingError<O::Error>> {
+    let len = items.len();
+    if len <= 1 {
+        return Ok(());
+    }
+    let mut scratch: Vec<&'a O::Candidate> = Vec::new();
+    scratch
+        .try_reserve_exact(len)
+        .map_err(|_| RankingError::AllocationCapacity)?;
+    let mut width = 1_usize;
+    while width < len {
+        scratch.clear();
+        let mut start = 0_usize;
+        while start < len {
+            let mid = (start + width).min(len);
+            let end = (mid + width).min(len);
+            let mut left = start;
+            let mut right = mid;
+            while left < mid && right < end {
+                if owner
+                    .compare_candidates(request, basis, items[right], items[left])
+                    .map_err(RankingError::Owner)?
+                    == Ordering::Greater
+                {
+                    scratch.push(items[right]);
+                    right += 1;
+                } else {
+                    scratch.push(items[left]);
+                    left += 1;
+                }
+            }
+            scratch.extend_from_slice(&items[left..mid]);
+            scratch.extend_from_slice(&items[right..end]);
+            start = end;
+        }
+        std::mem::swap(items, &mut scratch);
+        width = width.saturating_mul(2);
+    }
+    Ok(())
 }
 
 /// Current native query/read/return authority for an owned immutable batch.

@@ -5,8 +5,11 @@
 //! A step reads the record, changes it and writes it back whole under one lock, on the blocking
 //! pool. No record is no creation yet.
 
+use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::SystemTime;
 
 use df_table::creation::CreationTable;
 
@@ -18,9 +21,90 @@ use crate::seat::PLAYERS_DIRECTORY;
 use crate::state::AppState;
 
 const CREATION_FILE: &str = "creation.json";
+const MAX_CACHE_DIRS: usize = 32;
 
 /// Held around each read-change-write of the record, so two steps never overwrite each other.
 static RECORD_LOCK: WriteLock = WriteLock::new();
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+fn file_stamp(path: &Path) -> Result<Option<FileStamp>, ErrorKind> {
+    match std::fs::metadata(path) {
+        Ok(meta) => Ok(Some(FileStamp {
+            modified: meta.modified().ok(),
+            len: meta.len(),
+        })),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.kind()),
+    }
+}
+
+struct CachedCreation {
+    stamp: FileStamp,
+    catalog: String,
+    table: CreationTable,
+}
+
+struct CachedHeroes {
+    stamp: FileStamp,
+    heroes: HeroStates,
+}
+
+static CREATION_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedCreation>>> = OnceLock::new();
+static HEROES_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedHeroes>>> = OnceLock::new();
+
+fn creation_cache() -> &'static Mutex<HashMap<PathBuf, CachedCreation>> {
+    CREATION_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn heroes_cache() -> &'static Mutex<HashMap<PathBuf, CachedHeroes>> {
+    HEROES_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cache_creation(directory: &Path, catalog: String, table: CreationTable) {
+    let Ok(Some(stamp)) = file_stamp(&directory.join(CREATION_FILE)) else {
+        creation_cache()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(directory);
+        return;
+    };
+    let mut cache = creation_cache()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if cache.len() >= MAX_CACHE_DIRS && !cache.contains_key(directory) {
+        cache.clear();
+    }
+    cache.insert(
+        directory.to_path_buf(),
+        CachedCreation {
+            stamp,
+            catalog,
+            table,
+        },
+    );
+}
+
+fn cache_heroes(directory: &Path, heroes: HeroStates) {
+    let Ok(Some(stamp)) = file_stamp(&directory.join(HEROES_FILE)) else {
+        heroes_cache()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(directory);
+        return;
+    };
+    let mut cache = heroes_cache()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if cache.len() >= MAX_CACHE_DIRS && !cache.contains_key(directory) {
+        cache.clear();
+    }
+    cache.insert(directory.to_path_buf(), CachedHeroes { stamp, heroes });
+}
 
 fn storage(kind: ErrorKind) -> CreationRouteError {
     CreationRouteError::Storage {
@@ -75,14 +159,37 @@ impl CatalogChanged {
 fn read(
     directory: &Path,
 ) -> Result<(Option<CreationTable>, Option<CatalogChanged>), CreationRouteError> {
-    let bytes = match std::fs::read(directory.join(CREATION_FILE)) {
+    let path = directory.join(CREATION_FILE);
+    let now = df_rules::srd::ruleset().identity().to_string();
+    let stamp = match file_stamp(&path) {
+        Ok(Some(stamp)) => stamp,
+        Ok(None) => {
+            creation_cache()
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(directory);
+            return Ok((None, None));
+        }
+        Err(kind) => return Err(storage(kind)),
+    };
+    {
+        let cache = creation_cache()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(entry) = cache.get(directory)
+            && entry.stamp == stamp
+            && entry.catalog == now
+        {
+            return Ok((Some(entry.table.clone()), None));
+        }
+    }
+    let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok((None, None)),
         Err(error) => return Err(storage(error.kind())),
     };
     let mut table: CreationTable =
         serde_json::from_slice(&bytes).map_err(|_| storage(ErrorKind::InvalidData))?;
-    let now = df_rules::srd::ruleset().identity().to_string();
     // A record made under another catalog is pinned to it: once play started its heroes are not
     // derived again under rules they were not built by, so it is refused. A table still gathering
     // is migrated explicitly: its builds are derived again, those that no longer stand go back
@@ -112,14 +219,26 @@ fn read(
     if changed.is_some() {
         table.mark_lobby_pending();
     }
-    table.set_catalog(now);
+    table.set_catalog(now.clone());
+    if changed.is_none() {
+        cache_creation(directory, now, table.clone());
+    }
     Ok((Some(table), changed))
 }
 
 fn write(directory: &Path, table: &CreationTable) -> Result<(), CreationRouteError> {
     let bytes = serde_json::to_vec_pretty(table).map_err(|_| storage(ErrorKind::InvalidData))?;
     crate::atomic_file::write_atomically(directory, CREATION_FILE, &bytes)
-        .map_err(|error| storage(error.kind()))
+        .map_err(|error| storage(error.kind()))?;
+    if let Some(catalog) = table.catalog() {
+        cache_creation(directory, catalog.to_owned(), table.clone());
+    } else {
+        creation_cache()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(directory);
+    }
+    Ok(())
 }
 
 /// The record as it stands; none when creation has not begun.
@@ -201,15 +320,63 @@ pub(super) struct HeroState {
 const HEROES_FILE: &str = "hero-states.json";
 
 fn read_heroes(directory: &Path) -> Result<HeroStates, CreationRouteError> {
-    let bytes = match std::fs::read(directory.join(HEROES_FILE)) {
+    let path = directory.join(HEROES_FILE);
+    let stamp = match file_stamp(&path) {
+        Ok(Some(stamp)) => stamp,
+        Ok(None) => {
+            heroes_cache()
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(directory);
+            return Ok(HeroStates::new());
+        }
+        Err(kind) => return Err(storage(kind)),
+    };
+    {
+        let cache = heroes_cache()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(entry) = cache.get(directory)
+            && entry.stamp == stamp
+        {
+            return Ok(entry.heroes.clone());
+        }
+    }
+    let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(HeroStates::new()),
         Err(error) => return Err(storage(error.kind())),
     };
-    serde_json::from_slice(&bytes).map_err(|_| storage(ErrorKind::InvalidData))
+    let heroes: HeroStates =
+        serde_json::from_slice(&bytes).map_err(|_| storage(ErrorKind::InvalidData))?;
+    cache_heroes(directory, heroes.clone());
+    Ok(heroes)
+}
+
+/// Reads both `creation.json` and `hero-states.json` under one lock acquisition (hitting the
+/// mtime/len-validated in-memory cache when unchanged).
+pub(super) async fn load_both(
+    app: &AppState,
+) -> Result<(Option<CreationTable>, HeroStates), CreationRouteError> {
+    let directory = directory(app);
+    let (table, changed, heroes) = run_blocking(
+        move || {
+            let _held = RECORD_LOCK.lock();
+            let (table, changed) = read(&directory)?;
+            let heroes = read_heroes(&directory)?;
+            Ok((table, changed, heroes))
+        },
+        CreationRouteError::Stopped,
+    )
+    .await?;
+    if let Some(line) = changed.and_then(|changed| changed.line_once()) {
+        app.record_line(line);
+    }
+    Ok((table, heroes))
 }
 
 /// Every built hero's live state; none recorded yet is an empty record.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) async fn load_heroes(app: &AppState) -> Result<HeroStates, CreationRouteError> {
     let directory = directory(app);
     run_blocking(
@@ -241,6 +408,7 @@ pub(super) async fn change_heroes<T: Send + 'static>(
                 serde_json::to_vec_pretty(&heroes).map_err(|_| storage(ErrorKind::InvalidData))?;
             crate::atomic_file::write_atomically(&directory, HEROES_FILE, &bytes)
                 .map_err(|error| storage(error.kind()))?;
+            cache_heroes(&directory, heroes);
             Ok(answer)
         },
         CreationRouteError::Stopped,

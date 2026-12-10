@@ -18,6 +18,7 @@ use crate::{
     grid::BattleGrid,
     limits::{COMMAND_QUEUE_CAPACITY, RELOAD_POLL},
     snapshot::{BattleSnapshot, CONFIG_RESOURCE, PARTY_RESOURCE},
+    sync::{HeroBattleState, extract_hero_states},
     trace::{DiceRoll, TickTrace},
 };
 
@@ -108,6 +109,7 @@ enum Command {
         serde_json::Value,
         Reply<Result<serde_json::Value, BattleError>>,
     ),
+    SyncHeroStates(Vec<HeroBattleState>, Reply<Result<usize, BattleError>>),
 }
 
 impl Command {
@@ -124,7 +126,8 @@ impl Command {
             | Command::Restore(..)
             | Command::SetResource(..)
             | Command::ScriptRevision(_)
-            | Command::Query(..) => true,
+            | Command::Query(..)
+            | Command::SyncHeroStates(..) => true,
             Command::Snapshot(_) | Command::Checkpoint(_) | Command::Resource(..) => false,
         }
     }
@@ -235,6 +238,21 @@ impl BattleRuntime {
         self.ask(|reply| Command::Query(name, args, reply))?
     }
 
+    /// Synchronizes tabletop hero states (HP, temporary HP, spell slots, Pact Magic slots,
+    /// ammunition, Exhaustion level, active Concentration, and costly material components) into
+    /// the live battle ECS world. Returns the number of matching hero entities updated.
+    pub fn sync_hero_states(&self, states: &[HeroBattleState]) -> Result<usize, BattleError> {
+        let owned = states.to_vec();
+        self.ask(|reply| Command::SyncHeroStates(owned, reply))?
+    }
+
+    /// Extracts current [`HeroBattleState`] records for every non-token hero combatant in the
+    /// battle snapshot.
+    pub fn extract_hero_states(&self) -> Result<Vec<HeroBattleState>, BattleError> {
+        let snap = self.snapshot()?;
+        Ok(extract_hero_states(&snap))
+    }
+
     fn ask<T>(&self, command: impl FnOnce(Reply<T>) -> Command) -> Result<T, BattleError> {
         let commands = self.commands.as_ref().ok_or(BattleError::Stopped)?;
         let (reply, answer) = mpsc::channel();
@@ -322,6 +340,9 @@ fn run_owner(
             }
             Command::ScriptRevision(reply) => answer(&reply, battle.script_revision()),
             Command::Query(name, args, reply) => answer(&reply, battle.query(&name, &args)),
+            Command::SyncHeroStates(states, reply) => {
+                answer(&reply, battle.sync_hero_states(&states));
+            }
         }
     }
 }

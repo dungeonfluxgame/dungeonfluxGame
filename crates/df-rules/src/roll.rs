@@ -32,7 +32,7 @@ pub use crate::influence::RollMode;
 pub use abilities::{Ability, Skill};
 pub use d20::{
     D20Request, D20Test, HeroicInspiration, PassivePerceptionRequest, Proficiency,
-    unarmed_strike_dc,
+    apply_exhaustion_penalty, unarmed_strike_dc,
 };
 pub use dice::{DiceExpression, DiceExpressionError, DiePlace, DieRole, DieSize, RolledDie};
 pub use expression::DiceRequest;

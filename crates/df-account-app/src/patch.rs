@@ -24,6 +24,8 @@
 //! `field_target` find the nearest ancestor-or-self element on that path that carries the wanted
 //! intent.
 
+use std::collections::HashMap;
+
 use crate::{
     node::{Element, Node},
     state::{Field, Intent},
@@ -177,13 +179,21 @@ fn is_property(element: &Element, name: &str) -> bool {
 
 /// The attributes `dom.rs` writes with `set_attribute` when it builds `element`.
 pub fn plain_attributes(element: &Element) -> Vec<(&'static str, &str)> {
-    let mut written: Vec<(&'static str, &str)> = Vec::new();
-    for (name, _) in &element.attributes {
-        if is_property(element, name) || written.iter().any(|(seen, _)| seen == name) {
+    if element.attributes.is_empty() {
+        return Vec::new();
+    }
+    let mut written: Vec<(&'static str, &str)> = Vec::with_capacity(element.attributes.len());
+    let mut positions: HashMap<&'static str, usize> =
+        HashMap::with_capacity(element.attributes.len());
+    for (name, value) in &element.attributes {
+        if is_property(element, name) {
             continue;
         }
-        if let Some(value) = attribute_value(element, name) {
-            written.push((name, value));
+        if let Some(&slot) = positions.get(name) {
+            written[slot].1 = value.as_str();
+        } else {
+            positions.insert(name, written.len());
+            written.push((name, value.as_str()));
         }
     }
     written
@@ -210,14 +220,31 @@ pub fn creation_properties(element: &Element) -> Vec<Property> {
 }
 
 fn diff_attributes(old: &Element, new: &Element, path: &[usize], ops: &mut Vec<Op>) {
-    let mut seen: Vec<&'static str> = Vec::new();
-    for (name, _) in &new.attributes {
-        if is_property(new, name) || seen.contains(name) {
+    if old.attributes.is_empty() && new.attributes.is_empty() {
+        return;
+    }
+    let mut old_effective: HashMap<&'static str, &str> =
+        HashMap::with_capacity(old.attributes.len());
+    let mut old_order: Vec<&'static str> = Vec::with_capacity(old.attributes.len());
+    for (name, value) in &old.attributes {
+        if old_effective.insert(name, value.as_str()).is_none() {
+            old_order.push(name);
+        }
+    }
+    let mut new_effective: HashMap<&'static str, &str> =
+        HashMap::with_capacity(new.attributes.len());
+    let mut new_order: Vec<&'static str> = Vec::with_capacity(new.attributes.len());
+    for (name, value) in &new.attributes {
+        if new_effective.insert(name, value.as_str()).is_none() {
+            new_order.push(name);
+        }
+    }
+    for name in new_order {
+        if is_property(new, name) {
             continue;
         }
-        seen.push(name);
-        if let Some(value) = attribute_value(new, name)
-            && attribute_value(old, name) != Some(value)
+        if let Some(&value) = new_effective.get(name)
+            && old_effective.get(name).copied() != Some(value)
         {
             ops.push(Op::SetAttribute {
                 path: path.to_vec(),
@@ -226,12 +253,10 @@ fn diff_attributes(old: &Element, new: &Element, path: &[usize], ops: &mut Vec<O
             });
         }
     }
-    let mut removed: Vec<&'static str> = Vec::new();
-    for (name, _) in &old.attributes {
-        if is_property(new, name) || has_flag(new, name) || removed.contains(name) {
+    for name in old_order {
+        if is_property(new, name) || new_effective.contains_key(name) {
             continue;
         }
-        removed.push(name);
         ops.push(Op::RemoveAttribute {
             path: path.to_vec(),
             name,

@@ -185,11 +185,10 @@ const BACKSTORY_GENERATE_RATE_WINDOW: std::time::Duration = std::time::Duration:
 const MAX_BACKSTORY_GENERATES_PER_WINDOW: usize = 10;
 
 fn allow_backstory_generate(app_id: usize, seat: u64) -> Result<(), u64> {
-    static BUCKETS: std::sync::LazyLock<
-        std::sync::Mutex<
-            std::collections::HashMap<(usize, u64), std::collections::VecDeque<std::time::Instant>>,
-        >,
-    > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    type BucketMap =
+        std::collections::HashMap<(usize, u64), std::collections::VecDeque<std::time::Instant>>;
+    static BUCKETS: std::sync::LazyLock<std::sync::Mutex<BucketMap>> =
+        std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
     crate::seat::routes::check_sliding_window(
         &BUCKETS,

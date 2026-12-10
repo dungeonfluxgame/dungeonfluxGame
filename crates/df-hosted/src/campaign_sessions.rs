@@ -1,9 +1,6 @@
 //! PostgreSQL session records. O1 replaces this adapter with its runtime-command facade.
 //! Starting requires the real current owner fence; these records never manufacture a lease.
 
-use std::sync::Arc;
-
-use tokio::sync::Mutex;
 use tokio_postgres::Row;
 
 use df_campaign::{
@@ -13,14 +10,16 @@ use df_campaign::{
 };
 use df_types::{CampaignId, SessionId};
 
+#[cfg(test)]
 use crate::database::Connection;
+use crate::database::Pool;
 
 #[derive(Clone)]
-pub(super) struct Sessions(Arc<Mutex<Connection>>);
+pub(super) struct Sessions(Pool);
 
 impl Sessions {
-    pub(super) fn new(connection: Connection) -> Self {
-        Self(Arc::new(Mutex::new(connection)))
+    pub(super) fn new(connection: impl Into<Pool>) -> Self {
+        Self(connection.into())
     }
 
     /// Both opens, in one transaction: the campaign's live session, else a new lobby, unless
@@ -35,7 +34,11 @@ impl Sessions {
             df_customer::SecretToken::generate().map_err(|_| StoreError::RandomUnavailable)?;
         let id =
             SessionId::from_hex(&token.text()[..32]).map_err(|_| StoreError::RandomUnavailable)?;
-        let mut connection = self.0.lock().await;
+        let mut connection = self
+            .0
+            .acquire()
+            .await
+            .map_err(|_| StoreError::Unavailable)?;
         let tx = connection.client.transaction().await.map_err(query_error)?;
         // Lock order, the same on every campaign path (`CampaignStore` docs): 1. the host's account
         // status row (share), 2. the host's advisory lock, 3. campaign rows, 4. runtime session
@@ -198,8 +201,9 @@ fn facts(row: Row) -> StoreResult<(SessionId, SessionFacts)> {
 impl SessionDirectory for Sessions {
     async fn session(&self, session: SessionId) -> StoreResult<Option<SessionFacts>> {
         self.0
-            .lock()
+            .acquire()
             .await
+            .map_err(|_| StoreError::Unavailable)?
             .client
             .query_opt(
                 "SELECT session_id, campaign_id, phase FROM df_runtime.table_sessions \
@@ -218,8 +222,9 @@ impl SessionDirectory for Sessions {
         campaign: CampaignId,
     ) -> StoreResult<Option<(SessionId, SessionPhase)>> {
         self.0
-            .lock()
+            .acquire()
             .await
+            .map_err(|_| StoreError::Unavailable)?
             .client
             .query_opt(
                 "SELECT session_id, campaign_id, phase FROM df_runtime.table_sessions \
@@ -237,8 +242,9 @@ impl SessionDirectory for Sessions {
         // One query over the host's own campaigns, a started table before an open lobby; it never
         // goes through a capped list. The same joins as the open-table check in `open_session`.
         self.0
-            .lock()
+            .acquire()
             .await
+            .map_err(|_| StoreError::Unavailable)?
             .client
             .query_opt(
                 "SELECT s.session_id, s.campaign_id, s.phase FROM df_runtime.table_sessions s \
@@ -283,7 +289,11 @@ impl SessionDirectory for Sessions {
         roster: &[SeatedMember],
     ) -> StoreResult<()> {
         // This connection serializes one bounded transaction; cancellation rolls it back on drop.
-        let mut connection = self.0.lock().await;
+        let mut connection = self
+            .0
+            .acquire()
+            .await
+            .map_err(|_| StoreError::Unavailable)?;
         let tx = connection.client.transaction().await.map_err(query_error)?;
         tx.batch_execute("SELECT df_runtime.enter_service()")
             .await
@@ -504,8 +514,9 @@ impl Sessions {
             .map(|(_, session)| session.as_bytes().as_slice());
         let rows = self
             .0
-            .lock()
+            .acquire()
             .await
+            .map_err(|_| StoreError::Unavailable)?
             .client
             .query(
                 "SELECT ss.session_id, ss.campaign_id, c.name, ss.started_at_ms, \
@@ -559,8 +570,9 @@ impl Sessions {
         let session_filter = only_session.map(|id| id.as_bytes().to_vec());
         let rows = self
             .0
-            .lock()
+            .acquire()
             .await
+            .map_err(|_| StoreError::Unavailable)?
             .client
             .query(
                 "SELECT c.campaign_id, c.name, m.role = 'host', live.session_id \
@@ -607,8 +619,9 @@ impl Sessions {
     ) -> StoreResult<Vec<String>> {
         let rows = self
             .0
-            .lock()
+            .acquire()
             .await
+            .map_err(|_| StoreError::Unavailable)?
             .client
             .query(
                 "SELECT c.name FROM campaigns.campaign c \
@@ -632,8 +645,9 @@ impl Sessions {
         let ids: Vec<Vec<u8>> = campaigns.iter().map(|id| id.as_bytes().to_vec()).collect();
         let rows = self
             .0
-            .lock()
+            .acquire()
             .await
+            .map_err(|_| StoreError::Unavailable)?
             .client
             .query(
                 "SELECT campaign_id, name, spend_preset, custom_hourly_micro_dollars \

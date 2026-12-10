@@ -49,6 +49,7 @@ struct ReceiveState {
     failed: bool,
     waker: Option<Waker>,
     read_budget: usize,
+    read_wakeup_pending: bool,
 }
 impl ReceiveState {
     fn wake(&mut self) {
@@ -74,7 +75,6 @@ struct WebSocketIo {
     _close: Closure<dyn FnMut(Event)>,
     _error: Closure<dyn FnMut(Event)>,
     write_wakeup: Option<Timeout>,
-    read_wakeup: Option<Timeout>,
     metrics: Arc<ConnectionMetrics>,
 }
 impl WebSocketIo {
@@ -90,6 +90,7 @@ impl WebSocketIo {
             failed: false,
             waker: None,
             read_budget: 64 * 1024,
+            read_wakeup_pending: false,
         }));
         let message_metrics = metrics.clone();
         let message_state = state.clone();
@@ -186,7 +187,6 @@ impl WebSocketIo {
             _close: close,
             _error: error,
             write_wakeup: None,
-            read_wakeup: None,
             metrics,
         };
         const CONNECTION_TIMEOUT_MS: u32 = 5_000;
@@ -291,7 +291,7 @@ pub async fn observe_callback_overflow_fixture(
 
 impl AsyncRead for WebSocketIo {
     fn poll_read(
-        mut self: Pin<&mut Self>,
+        self: Pin<&mut Self>,
         context: &mut Context<'_>,
         buffer: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
@@ -303,15 +303,26 @@ impl AsyncRead for WebSocketIo {
             )));
         }
         if state.read_budget == 0 {
-            drop(state);
-            let state = self.state.clone();
-            let waker = context.waker().clone();
-            self.read_wakeup = Some(Timeout::new(0, move || {
-                state.borrow_mut().read_budget = 64 * 1024;
-                waker.wake();
-            }));
-            if let Err(error) = self.metrics.yield_decode() {
-                return Poll::Ready(Err(error));
+            if !state.read_wakeup_pending {
+                state.read_wakeup_pending = true;
+                state.waker = Some(context.waker().clone());
+                drop(state);
+                let state = self.state.clone();
+                // Yield via the browser microtask queue instead of `setTimeout(0)`, which
+                // browsers clamp to a 4ms macrotask throttle during nested reads.
+                wasm_bindgen_futures::spawn_local(async move {
+                    let mut state = state.borrow_mut();
+                    state.read_wakeup_pending = false;
+                    state.read_budget = 64 * 1024;
+                    if !state.failed && !state.closed {
+                        state.wake();
+                    }
+                });
+                if let Err(error) = self.metrics.yield_decode() {
+                    return Poll::Ready(Err(error));
+                }
+            } else {
+                state.waker = Some(context.waker().clone());
             }
             return Poll::Pending;
         }
@@ -386,10 +397,13 @@ impl AsyncWrite for WebSocketIo {
         )
     }
     fn poll_flush(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if let Err(error) = self.metrics.backlog(self.socket.buffered_amount() as usize) {
+        let buffered = self.socket.buffered_amount() as usize;
+        if let Err(error) = self.metrics.backlog(buffered) {
             return Poll::Ready(Err(error));
         }
-        if self.socket.buffered_amount() == 0 {
+        // Browser WebSockets drain queued frames asynchronously; only apply backpressure once
+        // the socket buffer reaches the message watermark instead of polling a 5ms timer per flush.
+        if buffered < MESSAGE_BYTES {
             Poll::Ready(Ok(()))
         } else {
             self.wait_for_write(context);

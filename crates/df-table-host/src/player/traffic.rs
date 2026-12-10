@@ -12,8 +12,6 @@
 //! listener's watch writes them every `PLAYER_TRAFFIC_WINDOW` as `PLAYER traffic window_s=
 //! requests= not_modified= bytes_out=` when there were any.
 
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -197,9 +195,7 @@ pub(crate) async fn bounded_requests(
 
 /// The entity tag of an answer's bytes.
 fn tag_of(bytes: &[u8]) -> String {
-    let mut hasher = DefaultHasher::new();
-    bytes.hash(&mut hasher);
-    format!("\"{:x}-{:016x}\"", bytes.len(), hasher.finish())
+    crate::media_links::json_etag(bytes)
 }
 
 /// The body bytes an answer carries: its `Content-Length`, else its body's exact size, else none
@@ -239,11 +235,19 @@ pub(crate) async fn conditional_answers(
         return response;
     }
     let (mut parts, body) = response.into_parts();
-    let Ok(bytes) = to_bytes(body, MAXIMUM_RESPONSE_BYTES).await else {
-        traffic.count(false, 0);
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    let (bytes, tag) = if let Some(collected) = parts
+        .extensions
+        .remove::<crate::media_links::CollectedJsonBody>()
+    {
+        (collected.bytes, collected.etag)
+    } else {
+        let Ok(bytes) = to_bytes(body, MAXIMUM_RESPONSE_BYTES).await else {
+            traffic.count(false, 0);
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        let tag = tag_of(&bytes);
+        (bytes, tag)
     };
-    let tag = tag_of(&bytes);
     if let Ok(value) = HeaderValue::from_str(&tag) {
         parts.headers.insert(ETAG, value);
     }

@@ -343,6 +343,7 @@ impl PlaygroundService for PlaygroundGrpcService {
         }
         let rx = state.watch_changes();
         let initial_version = state.change_count();
+        let initial_canvas_rev = state.canvas().revision();
         let initial_bytes = build_seat_bytes(&state, &seat_key).await?;
         let initial = SeatSnapshotEvent {
             version: initial_version,
@@ -350,10 +351,37 @@ impl PlaygroundService for PlaygroundGrpcService {
         };
         let weak_state = Arc::downgrade(&state);
         let stream = futures::stream::unfold(
-            (Some(initial), rx, weak_state, seat_key, initial_bytes),
-            |(pending, mut rx, weak_state, seat_key, last_bytes)| async move {
+            (
+                Some(initial),
+                rx,
+                weak_state,
+                seat_key,
+                initial_bytes,
+                initial_version,
+                initial_canvas_rev,
+            ),
+            |(
+                pending,
+                mut rx,
+                weak_state,
+                seat_key,
+                last_bytes,
+                mut last_version,
+                mut last_canvas_rev,
+            )| async move {
                 if let Some(first) = pending {
-                    return Some((Ok(first), (None, rx, weak_state, seat_key, last_bytes)));
+                    return Some((
+                        Ok(first),
+                        (
+                            None,
+                            rx,
+                            weak_state,
+                            seat_key,
+                            last_bytes,
+                            last_version,
+                            last_canvas_rev,
+                        ),
+                    ));
                 }
                 loop {
                     if rx.changed().await.is_err() {
@@ -361,6 +389,17 @@ impl PlaygroundService for PlaygroundGrpcService {
                     }
                     let version = *rx.borrow_and_update();
                     let state = weak_state.upgrade()?;
+                    let canvas_rev = state.canvas().revision();
+                    let version_delta = version.saturating_sub(last_version);
+                    let canvas_delta = canvas_rev.saturating_sub(last_canvas_rev);
+                    last_version = version;
+                    last_canvas_rev = canvas_rev;
+                    // SeatView never reads the TV canvas; every canvas motion tick or canvas
+                    // effect advances both `canvas.revision()` and `changes` by 1, whereas every
+                    // non-canvas `announce_change()` advances only `changes`.
+                    if version_delta > 0 && version_delta <= canvas_delta {
+                        continue;
+                    }
                     match build_seat_bytes(&state, &seat_key).await {
                         Ok(seat_view_json) => {
                             if seat_view_json == last_bytes {
@@ -372,13 +411,29 @@ impl PlaygroundService for PlaygroundGrpcService {
                                     version,
                                     seat_view_json,
                                 }),
-                                (None, rx, weak_state, seat_key, next_last),
+                                (
+                                    None,
+                                    rx,
+                                    weak_state,
+                                    seat_key,
+                                    next_last,
+                                    last_version,
+                                    last_canvas_rev,
+                                ),
                             ));
                         }
                         Err(status) => {
                             return Some((
                                 Err(status),
-                                (None, rx, weak_state, seat_key, last_bytes),
+                                (
+                                    None,
+                                    rx,
+                                    weak_state,
+                                    seat_key,
+                                    last_bytes,
+                                    last_version,
+                                    last_canvas_rev,
+                                ),
                             ));
                         }
                     }

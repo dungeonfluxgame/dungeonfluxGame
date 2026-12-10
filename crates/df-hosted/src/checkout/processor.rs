@@ -20,7 +20,10 @@ use super::{
     paypal_provider::{Capture, Order},
     provider::{Error, IntentSession, Session},
 };
-use crate::{database::Connection, finance::Finance};
+use crate::{
+    database::{Connection, Pool},
+    finance::Finance,
+};
 
 /// A boxed future, so the port can be held as `dyn` and a processor added without a new match arm.
 pub(super) type Boxed<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -34,9 +37,9 @@ pub(super) trait CheckoutProcessor: Send + Sync {
     /// Whether the adapter runs against the processor's test mode or sandbox.
     fn is_test_mode(&self) -> bool;
 
-    /// The adapter's receipt database connection, for the neutral reads of [`stored_checkout`]
+    /// The adapter's receipt database connection pool, for the neutral reads of [`stored_checkout`]
     /// and [`stored_status`] and the claim row of [`claim`].
-    fn connection(&self) -> &tokio::sync::Mutex<Connection>;
+    fn connection(&self) -> &Pool;
 
     /// Starts the checkout this request owns. A new receipt is admitted against the account's
     /// window in the same transaction as its insert; the caller has already replayed an issued one.

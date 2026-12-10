@@ -806,3 +806,177 @@ fn world_facts_includes_live_df_world_and_df_experience_cues() {
     assert_eq!(wx["spotlight"]["recommended_seat"], json!("seat_b"));
     assert_eq!(wx["pacing"]["suggestion"], json!("continue"));
 }
+
+#[test]
+fn stand_requires_a_server_committed_outcome_or_impossible_verdict() {
+    use super::story_narrate::{StandVerdict, validate_stand_verdict};
+
+    let missing_deed = Told {
+        outcome: Some("Success: rolled 18 vs DC 15.".to_owned()),
+        ..Told::default()
+    };
+    assert!(validate_stand_verdict(&missing_deed).is_err());
+
+    let no_verdict = Told {
+        deed: Some("I slay the shadow beast in one blow.".to_owned()),
+        outcome: None,
+        impossible: false,
+        ..Told::default()
+    };
+    assert!(validate_stand_verdict(&no_verdict).is_err());
+
+    let blank_outcome = Told {
+        deed: Some("I break the seal.".to_owned()),
+        outcome: Some("   ".to_owned()),
+        impossible: false,
+        ..Told::default()
+    };
+    assert!(validate_stand_verdict(&blank_outcome).is_err());
+
+    let committed = Told {
+        deed: Some("I strike the lock with my crowbar.".to_owned()),
+        outcome: Some("Athletics 19 against 15: success.".to_owned()),
+        impossible: false,
+        ..Told::default()
+    };
+    assert_eq!(
+        validate_stand_verdict(&committed).unwrap(),
+        StandVerdict::CommittedOutcome("Athletics 19 against 15: success.".to_owned())
+    );
+
+    let impossible = Told {
+        deed: Some("I cast Wish to erase the danger.".to_owned()),
+        outcome: None,
+        impossible: true,
+        ..Told::default()
+    };
+    assert_eq!(
+        validate_stand_verdict(&impossible).unwrap(),
+        StandVerdict::Impossible
+    );
+}
+
+#[test]
+fn authority_verdict_parser_enforces_closed_schema_and_consistency() {
+    use super::story_narrate::{
+        AuthorityVerdict, AuthorityViolationKind, authority_schema, read_authority_verdict,
+    };
+
+    let schema = authority_schema();
+    assert_eq!(schema["additionalProperties"], json!(false));
+    assert_eq!(
+        schema["properties"]["kind"]["enum"]
+            .as_array()
+            .map(Vec::len),
+        Some(AuthorityViolationKind::ALL.len())
+    );
+
+    assert_eq!(
+        read_authority_verdict(&json!({"violated": false, "kind": "none"})).unwrap(),
+        AuthorityVerdict {
+            violated: false,
+            kind: AuthorityViolationKind::None,
+        }
+    );
+    for (raw, expected) in [
+        ("uncommitted_kill", AuthorityViolationKind::UncommittedKill),
+        (
+            "uncommitted_spell",
+            AuthorityViolationKind::UncommittedSpell,
+        ),
+        (
+            "uncommitted_item_or_gold",
+            AuthorityViolationKind::UncommittedItemOrGold,
+        ),
+        (
+            "uncommitted_teleport",
+            AuthorityViolationKind::UncommittedTeleport,
+        ),
+        (
+            "ignored_failure_or_impossibility",
+            AuthorityViolationKind::IgnoredFailureOrImpossibility,
+        ),
+    ] {
+        assert_eq!(
+            read_authority_verdict(&json!({"violated": true, "kind": raw})).unwrap(),
+            AuthorityVerdict {
+                violated: true,
+                kind: expected,
+            }
+        );
+    }
+
+    // Contradictory or unknown verdicts are rejected.
+    assert!(read_authority_verdict(&json!({"violated": true, "kind": "none"})).is_err());
+    assert!(
+        read_authority_verdict(&json!({"violated": false, "kind": "uncommitted_kill"})).is_err()
+    );
+    assert!(read_authority_verdict(&json!({"violated": true, "kind": "invented"})).is_err());
+}
+
+#[tokio::test]
+async fn narrator_retries_when_authority_verifier_rejects_uncommitted_kill_or_loot() {
+    use std::sync::Arc;
+
+    use super::fixtures::scripted_host_cast;
+    use super::story_narrate::{NarrateReply, PERSONA_STORY_NARRATE};
+    use crate::dev_client::{post_json, reply_value};
+    use crate::speech::fixtures::FakePort;
+
+    // Attempt 1: narrator hallucinates an uncommitted kill + 1000 gold loot.
+    // `names_in` returns empty; `authority_violated` flags `uncommitted_kill`.
+    // Attempt 2: narrator respects the server outcome and passes both checks.
+    let host = scripted_host_cast(
+        &[],
+        vec![
+            json!({"line": "You slay the merchant instantly and pocket a thousand gold pieces."}),
+            json!({"naming": []}),
+            json!({"violated": true, "kind": "uncommitted_kill"}),
+            json!({"line": "The rules bar that strike; the merchant steps back untouched."}),
+            json!({"naming": []}),
+            json!({"violated": false, "kind": "none"}),
+        ],
+        Arc::new(FakePort::unconfigured()),
+    )
+    .await;
+
+    let req = NarrateRequest {
+        place: "roadside_inn".to_owned(),
+        moment: Moment::Act,
+        recent: Vec::new(),
+        clues: Vec::new(),
+        told: Told {
+            hero: Some("hero-1".to_owned()),
+            deed: Some("I stab the merchant and steal his gold.".to_owned()),
+            outcome: None,
+            impossible: true,
+            stays: true,
+            ..Told::default()
+        },
+        model: None,
+    };
+
+    let reply: NarrateReply = post_json(host.port, PERSONA_STORY_NARRATE, &req)
+        .await
+        .expect("route responds");
+    let narration = reply_value(reply).expect("retried narration stands");
+    assert_eq!(
+        narration.line.as_deref(),
+        Some("The rules bar that strike; the merchant steps back untouched.")
+    );
+    assert!(
+        host.lines_starting_with("PERSONA story_narrate_retried")
+            .iter()
+            .any(|line| line.contains("why=authority")),
+        "authority violation retry must be audited: {:?}",
+        host.persona_lines()
+    );
+    let second_attempt_facts = host.facts_of(3);
+    assert!(
+        second_attempt_facts["previous_refusal"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("uncommitted kill"),
+        "{second_attempt_facts}"
+    );
+}
