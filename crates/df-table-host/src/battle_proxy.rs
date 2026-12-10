@@ -56,7 +56,15 @@ fn pop_idle_upstream(addr: &str) -> Option<TcpStream> {
     let entries = guard.get_mut(addr)?;
     let now = Instant::now();
     entries.retain(|(_, stored)| now.saturating_duration_since(*stored) < UPSTREAM_IDLE_TTL);
-    entries.pop().map(|(stream, _)| stream)
+    while let Some((stream, _)) = entries.pop() {
+        let mut probe = [0_u8; 1];
+        match stream.try_read(&mut probe) {
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Some(stream),
+            // Discard half-closed (`Ok(0)`), unexpected buffered bytes, or errored sockets.
+            _ => continue,
+        }
+    }
+    None
 }
 
 fn return_idle_upstream(addr: &str, stream: TcpStream) {
@@ -860,10 +868,12 @@ async fn forward_http(state: &AppState, request: Request, target: String) -> Res
         seat_grant.as_deref(),
     );
 
+    let idempotent_reuse = matches!(method, Method::GET | Method::HEAD);
     let send_and_read_head = async {
-        // Reuse a pooled keep-alive connection when available; if the idle peer already closed it,
-        // transparently redial once on a fresh TCP socket.
-        if let Some(mut pooled) = pop_idle_upstream(&addr) {
+        // Reuse a pooled keep-alive connection and fall through to redial ONLY for idempotent
+        // GET/HEAD requests; non-idempotent POSTs always dial a fresh socket so a response error
+        // after upstream execution can never silently re-execute a mutation.
+        if idempotent_reuse && let Some(mut pooled) = pop_idle_upstream(&addr) {
             let sent = async {
                 pooled.write_all(head.as_bytes()).await?;
                 if !body_bytes.is_empty() {
@@ -3132,5 +3142,129 @@ mod tests {
         dup_site.append("sec-fetch-site", HeaderValue::from_static("same-origin"));
         dup_site.append("sec-fetch-site", HeaderValue::from_static("cross-site"));
         assert!(!ws_origin_allowed_for(&dup_site, false, None));
+    }
+
+    #[tokio::test]
+    async fn post_error_after_upstream_execution_is_not_retried() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let post_hits = Arc::new(AtomicUsize::new(0));
+        let post_hits_srv = Arc::clone(&post_hits);
+
+        let server = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let hits = Arc::clone(&post_hits_srv);
+                tokio::spawn(async move {
+                    let mut buf = [0_u8; 4096];
+                    while let Ok(n) = socket.read(&mut buf).await {
+                        if n == 0 {
+                            break;
+                        }
+                        if buf[..n].starts_with(b"POST ") {
+                            // Upstream runs the mutation, then drops the socket before replying.
+                            hits.fetch_add(1, Ordering::SeqCst);
+                            let _ = socket.shutdown().await;
+                            break;
+                        }
+                        let resp = concat!(
+                            "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\n",
+                            "Content-Length: 2\r\n\r\nok"
+                        );
+                        if socket.write_all(resp.as_bytes()).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let files = crate::playground::PlaygroundFiles::new(
+            dir.path().join("assets"),
+            dir.path().join("pkg"),
+        );
+        let log = Arc::new(crate::event_log::EventLog::default());
+        let state = Arc::new(AppState::new(
+            df_table::canvas::Canvas::new(df_table::kind::KindRegistry::default()),
+            crate::observe::HostEventSink::new(log, Arc::new(crate::observe::WallClock)),
+            None,
+            dir.path().to_path_buf(),
+            files,
+        ));
+        state
+            .battle_session()
+            .set_test_active_url(format!("http://{addr}"), std::collections::BTreeMap::new());
+
+        // Warm a live keep-alive socket into `UPSTREAM_HTTP_POOL` for this upstream address.
+        let get_req = Request::builder()
+            .method(Method::GET)
+            .uri("/battle/state/church")
+            .header(crate::state::DISPLAY_TOKEN_HEADER, state.display_token())
+            .body(Body::empty())
+            .unwrap();
+        let get_resp = forward_http(&state, get_req, "/battle/state/church".to_owned()).await;
+        assert_eq!(get_resp.status(), StatusCode::OK);
+        let body = to_bytes(get_resp.into_body(), 1024).await.unwrap();
+        assert_eq!(&body[..], b"ok");
+
+        // Now send a POST whose upstream executes and closes without replying -> must NOT retry!
+        let post_req = Request::builder()
+            .method(Method::POST)
+            .uri("/battle/vfx-log/church")
+            .header(crate::state::DISPLAY_TOKEN_HEADER, state.display_token())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"event":"strike"}"#))
+            .unwrap();
+        let post_resp = forward_http(&state, post_req, "/battle/vfx-log/church".to_owned()).await;
+        assert_eq!(post_resp.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(
+            post_hits.load(Ordering::SeqCst),
+            1,
+            "non-idempotent POST must never be retried after upstream execution"
+        );
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn pop_idle_upstream_discards_half_closed_and_buffered_sockets() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let key = format!("probe-test-{addr}");
+
+        // 1. Clean idle socket (peer stays open and sends nothing -> WouldBlock).
+        let (clean_client, clean_server) =
+            tokio::try_join!(TcpStream::connect(addr), listener.accept()).unwrap();
+        let clean_local = clean_client.local_addr().unwrap();
+
+        // 2. Dirty socket with unexpected buffered bytes from peer (`Ok(1)`).
+        let (dirty_client, (mut dirty_server, _)) =
+            tokio::try_join!(TcpStream::connect(addr), listener.accept()).unwrap();
+        dirty_server.write_all(b"X").await.unwrap();
+        dirty_client.readable().await.unwrap();
+
+        // 3. Half-closed socket where peer sent FIN (`Ok(0)`).
+        let (closed_client, (closed_server, _)) =
+            tokio::try_join!(TcpStream::connect(addr), listener.accept()).unwrap();
+        drop(closed_server);
+        closed_client.readable().await.unwrap();
+
+        // Push clean first, then dirty, then half-closed so LIFO pops closed -> dirty -> clean.
+        return_idle_upstream(&key, clean_client);
+        return_idle_upstream(&key, dirty_client);
+        return_idle_upstream(&key, closed_client);
+
+        let popped = pop_idle_upstream(&key).expect("must return clean idle socket");
+        assert_eq!(
+            popped.local_addr().unwrap(),
+            clean_local,
+            "pop_idle_upstream must skip half-closed and buffered sockets"
+        );
+        assert!(pop_idle_upstream(&key).is_none());
+
+        drop(clean_server);
+        drop(dirty_server);
     }
 }

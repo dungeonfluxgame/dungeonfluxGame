@@ -39,6 +39,26 @@ pub struct HeroBattleState {
     pub material_components: Option<BTreeMap<String, u32>>,
 }
 
+impl HeroBattleState {
+    /// Applies SRD 5.2.1 Short Rest recovery (p. 187) to a hero state carried between gauntlet
+    /// waves:
+    /// - A living hero (`hp > 0` and `exhaustion < 6`) recovers 25% of `max_hp` (at least 1 HP,
+    ///   capped at `max_hp`), representing Hit Point Dice spent on a Short Rest without granting a
+    ///   free Long Rest.
+    /// - Warlock Pact Magic slots recharge (`pact_slots_left = None`, SRD p. 71), whereas regular
+    ///   spell slots remain at their post-wave remaining counts (SRD p. 104).
+    /// - Active Concentration ends over the 1-hour rest; Exhaustion, ammunition, and material
+    ///   components persist unchanged (SRD pp. 181, 187).
+    pub fn apply_short_rest(&mut self) {
+        if self.exhaustion < MAX_EXHAUSTION_LEVEL && self.hp > 0 && self.max_hp > 0 {
+            let heal = (self.max_hp / 4).max(1);
+            self.hp = self.hp.saturating_add(heal).min(self.max_hp);
+        }
+        self.pact_slots_left = None;
+        self.concentration = None;
+    }
+}
+
 /// Extracts live [`HeroBattleState`] records for every non-token hero combatant in `snapshot`.
 #[must_use]
 pub fn extract_hero_states(snapshot: &BattleSnapshot) -> Vec<HeroBattleState> {
@@ -460,5 +480,54 @@ mod tests {
         let snap = runtime.snapshot().expect("snapshot");
         let from_snap = extract_hero_states(&snap);
         assert_eq!(from_snap, after_sync);
+    }
+
+    #[test]
+    fn short_rest_recovers_partial_hp_and_pact_slots_without_granting_long_rest() {
+        let mut slots = BTreeMap::new();
+        slots.insert(1, 1);
+        slots.insert(2, 0);
+        let mut ammo = BTreeMap::new();
+        ammo.insert("arrow".to_owned(), 7);
+        let mut materials = BTreeMap::new();
+        materials.insert("diamonds".to_owned(), 300);
+
+        let mut state = HeroBattleState {
+            hero_id: "hero-1".to_owned(),
+            hp: 20,
+            max_hp: 100,
+            temp_hp: 5,
+            spell_slots: slots.clone(),
+            pact_slots_left: Some(0),
+            ammunition: ammo.clone(),
+            exhaustion: 2,
+            concentration: Some("bless".to_owned()),
+            material_components: Some(materials.clone()),
+        };
+
+        state.apply_short_rest();
+
+        assert_eq!(
+            state.hp, 45,
+            "Short Rest recovers 25% max HP (not full Long Rest)"
+        );
+        assert_eq!(
+            state.spell_slots, slots,
+            "regular spell slots stay expended on Short Rest"
+        );
+        assert_eq!(
+            state.pact_slots_left, None,
+            "Pact Magic slots recharge on Short Rest"
+        );
+        assert_eq!(
+            state.ammunition, ammo,
+            "ammunition persists across Short Rest"
+        );
+        assert_eq!(state.exhaustion, 2, "Exhaustion persists across Short Rest");
+        assert_eq!(
+            state.concentration, None,
+            "Concentration ends during a 1-hour Short Rest"
+        );
+        assert_eq!(state.material_components, Some(materials));
     }
 }

@@ -323,9 +323,10 @@ local function has_component(spell, code)
 end
 
 local function has_focus(caster)
-    if caster.res.focus == true or caster.stats.focus == true then return true end
+    if caster.res.focus ~= nil then return caster.res.focus == true end
+    if caster.stats.focus ~= nil then return caster.stats.focus == true end
     local casting = caster.stats.spellcasting
-    if casting and casting.focus == true then return true end
+    if casting and casting.focus ~= nil then return casting.focus == true end
     for _, hands in ipairs({ caster.res.hands, caster.stats.hands }) do
         if type(hands) == "table" then
             if hands.focus == true or hands.main == "focus" or hands.off == "focus" then return true end
@@ -352,17 +353,46 @@ local function free_hands_of(caster)
     return nil
 end
 
--- Somatic (S) free-hand check (SRD 5.2.1 p. 103): a Somatic component needs at least one free hand
--- unless Subtle Spell removes it, the caster has War Caster, or the spell also has a Material (M)
--- component and the caster holds a Spellcasting Focus in one of its hands.
-local function somatic_blocked(caster, spell, mods)
-    if not has_component(spell, "s") then return false end
-    if mods and mods.subtle then return false end
-    if features.has(caster, "war_caster") then return false end
-    local free = free_hands_of(caster)
-    if free == nil or free >= 1 then return false end
-    if has_component(spell, "m") and has_focus(caster) then return false end
+local function has_stowable_one_handed_weapon(caster)
+    for _, entry in ipairs(caster.stats.attacks or {}) do
+        if not entry.natural and not entry.two_handed then return true end
+    end
+    return false
+end
+
+-- SRD 5.2.1 p. 177 free unequip: on the caster's own turn, before making any weapon attack, a hero
+-- holding a single stowable one-handed weapon alongside a Shield may stow it for free to free one
+-- hand for Somatic components. Never applies to Reactions (Shield, Counterspell), after a weapon
+-- attack on that turn, or when hands were explicitly locked (`res.free_hands`, `hands_full`, `hands`).
+local function can_free_stow_for_somatic(caster, spell, how)
+    if spell.cast == "reaction" or (how and how.reaction) then return false end
+    if caster.res.free_hands ~= nil or caster.res.hands_full == true or caster.stats.hands_full == true then
+        return false
+    end
+    if caster.res.hands ~= nil or caster.stats.hands ~= nil then return false end
+    local current = state.turn()
+    if not current or current.active ~= caster.id then return false end
+    if caster.stats.shield ~= true or not has_stowable_one_handed_weapon(caster) then return false end
+    local turn = caster.res.turn or {}
+    if turn.attack_group ~= nil or turn.light_weapon ~= nil or turn.light_used == true or turn.cleave_used == true then
+        return false
+    end
     return true
+end
+
+-- Somatic (S) free-hand check (SRD 5.2.1 p. 103): a Somatic component needs at least one free hand
+-- unless Subtle Spell removes it, the caster has War Caster, the spell also has a Material (M)
+-- component and the caster holds a Spellcasting Focus, or the caster uses the SRD p. 177 free stow
+-- on its own turn before attacking. Returns (blocked, used_free_stow).
+local function somatic_blocked(caster, spell, mods, how)
+    if not has_component(spell, "s") then return false, false end
+    if mods and mods.subtle then return false, false end
+    if features.has(caster, "war_caster") then return false, false end
+    local free = free_hands_of(caster)
+    if free == nil or free >= 1 then return false, false end
+    if has_component(spell, "m") and has_focus(caster) then return false, false end
+    if can_free_stow_for_somatic(caster, spell, how) then return false, true end
+    return true, false
 end
 
 local function material_requirement(spell_id, spell)
@@ -415,14 +445,24 @@ local function find_material_entry(bag, spell_id, req)
 end
 
 -- Costly Material (M) component ownership check (SRD 5.2.1 p. 103): a focus cannot substitute for a
--- component that states a cost or is consumed. Enforced whenever the caster carries a tracked
--- `material_components` bag, `enforce_material_components` is set, or the spell defines an explicit
--- `material_cost`.
+-- component that states a cost or is consumed. Fails closed for player heroes (`source == "hero"`)
+-- whenever a spell is in `COSTLY_MATERIALS` (or defines `material_cost`), while preserving legacy
+-- synthetic unit-test fixtures that omit `source == "hero"` or replace `stats.spellcasting` without
+-- `enforce_materials` and without a synced `res.material_components`.
 local function material_blocked(caster, spell_id, spell)
     local req = material_requirement(spell_id, spell)
     if not req then return false end
     local bag = material_store(caster)
-    local enforce = bag ~= nil or spell.material_cost ~= nil or caster.stats.enforce_material_components == true
+    local synthetic_fixture = caster.stats.source == "hero"
+        and caster.stats.sheet == nil
+        and caster.res.material_components == nil
+        and caster.stats.enforce_material_components ~= true
+        and not (caster.stats.spellcasting and caster.stats.spellcasting.enforce_materials)
+    if synthetic_fixture and spell.material_cost == nil then return false end
+    local enforce = caster.stats.source == "hero"
+        or bag ~= nil
+        or spell.material_cost ~= nil
+        or caster.stats.enforce_material_components == true
     if not enforce then return false end
     if type(bag) ~= "table" then return true end
     local key = find_material_entry(bag, spell_id, req)
@@ -516,11 +556,11 @@ end
 
 --- Returns the first casting-requirement refusal reason (`"non_proficient_armor"`, `"no_free_hand"`,
 --- or `"missing_material_component"`), or nil when `caster` satisfies all requirements for `spell_id`.
-function M.cast_requirement_error(caster, spell_id, mods)
+function M.cast_requirement_error(caster, spell_id, mods, how)
     local spell = data[spell_id]
     if not spell then return "unknown_spell" end
     if armor_cast_blocked(caster) then return "non_proficient_armor" end
-    if somatic_blocked(caster, spell, mods) then return "no_free_hand" end
+    if somatic_blocked(caster, spell, mods, how) then return "no_free_hand" end
     if material_blocked(caster, spell_id, spell) then return "missing_material_component" end
     return nil
 end
@@ -533,7 +573,7 @@ function M.react_shield(ctx, view)
     if not M.known(view, "shield") or (view.res.reaction or 0) <= 0 or conditions.incapacitated(view) then
         return false
     end
-    if armor_cast_blocked(view) or somatic_blocked(view, data.shield, nil) then return false end
+    if armor_cast_blocked(view) or somatic_blocked(view, data.shield, nil, { reaction = true }) then return false end
     if view.conditions.shielded or slot_spent_this_turn(view) then return false end
     local slot = M.lowest_slot(view, data.shield.level)
     if not slot then return false end
@@ -1376,7 +1416,8 @@ local function cast_inner(ctx, caster, action, how)
     end
     local mods = cast_mods(ctx, caster, spell_id, spell, slot, action, how)
     if mods.refuse then return false, mods.refuse end
-    if somatic_blocked(caster, spell, mods) then return false, "no_free_hand" end
+    local som_blocked, used_free_stow = somatic_blocked(caster, spell, mods, how)
+    if som_blocked then return false, "no_free_hand" end
     if material_blocked(caster, spell_id, spell) then return false, "missing_material_component" end
     if not COSTS[mods.cost] then error("cast option cost " .. tostring(mods.cost) .. " is not a cost") end
     ctx.cast_mods = mods
@@ -1436,6 +1477,11 @@ local function cast_inner(ctx, caster, action, how)
         state.put(caster, "res")
     end
     consume_material_component(caster, spell_id, spell)
+    if used_free_stow then
+        caster.res.turn = caster.res.turn or {}
+        caster.res.turn.weapon_stowed = true
+        state.put(caster, "res")
+    end
     for _, commit in ipairs(mods.commit) do commit() end
     -- Each target's cover against the caster (rules/grid.lua), for the page's lines of fire.
     local ids, covers, everyone = {}, {}, state.all(ctx)

@@ -90,6 +90,7 @@ local function attack_entry(sheet_attack, masteries)
         to_hit = sheet_attack.attack_bonus, damage = parts,
         thrown = kind == "melee_or_thrown", light = props.light or false, heavy = props.heavy or false,
         finesse = props.finesse or false, two_handed = props.two_handed or false, loading = props.loading or false,
+        ammunition = weapon and weapon.ammunition or nil,
         natural = weapon == nil,
         mastery = (weapon and masteries[id]) and weapon.mastery or nil,
     }
@@ -118,6 +119,7 @@ local function spellcasting_of(sheet, class_id)
     end
     local out = casting_numbers(sheet, casting.ability)
     out.cantrips, out.prepared, out.slots_max, out.by_spell, out.not_in_battle = {}, {}, {}, {}, {}
+    out.enforce_materials = true
     local top = 0
     for _, slot in ipairs(casting.slots or {}) do
         if not integer(slot.level) or not integer(slot.count) or slot.level < 1 then return nil, "sheet_slots" end
@@ -176,6 +178,99 @@ local function species_defenses(sheet, species_id)
     for _, condition in ipairs(species.save_advantage_against or {}) do advantage[#advantage + 1] = condition end
     table.sort(resistances)
     return resistances, advantage
+end
+
+local AMMO_EQUIPMENT_KINDS = {
+    arrow = "arrow", arrows = "arrow",
+    bolt = "bolt", bolts = "bolt",
+    ["crossbow bolt"] = "bolt", ["crossbow bolts"] = "bolt",
+    bullet = "bullet", bullets = "bullet",
+    ["sling bullet"] = "bullet", ["sling bullets"] = "bullet",
+    ["firearm bullet"] = "bullet", ["firearm bullets"] = "bullet",
+    needle = "needle", needles = "needle",
+    ["blowgun needle"] = "needle", ["blowgun needles"] = "needle",
+}
+
+local FOCUS_EQUIPMENT_PREFIXES = {
+    "holy symbol", "arcane focus", "druidic focus", "component pouch", "musical instrument",
+}
+
+local function sheet_has_focus(sheet)
+    for _, line in ipairs(sheet.equipment or {}) do
+        if type(line) == "string" then
+            local lower = line:lower()
+            for _, prefix in ipairs(FOCUS_EQUIPMENT_PREFIXES) do
+                if lower:sub(1, #prefix) == prefix then return true end
+            end
+        end
+    end
+    return false
+end
+
+local function trim_ascii(text)
+    local first = 1
+    local last = #text
+    while first <= last and text:byte(first) <= 32 do first = first + 1 end
+    while last >= first and text:byte(last) <= 32 do last = last - 1 end
+    return text:sub(first, last)
+end
+
+-- Parses an equipment line like "Arrows (20)" into (lowercased name, integer count) without
+-- multi-quantifier Lua patterns (the battle VM caps pattern quantifiers).
+local function parse_equipment_line(line)
+    local trimmed = trim_ascii(line)
+    local count = 1
+    local name = trimmed
+    if trimmed:sub(-1) == ")" then
+        local open = nil
+        local pos = 1
+        while true do
+            local found = trimmed:find("(", pos, true)
+            if not found then break end
+            open = found
+            pos = found + 1
+        end
+        if open then
+            local inside = trim_ascii(trimmed:sub(open + 1, -2))
+            local parsed = tonumber(inside)
+            if parsed and math.type(parsed) == "integer" and parsed >= 0 then
+                count = parsed
+                name = trim_ascii(trimmed:sub(1, open - 1))
+            end
+        end
+    end
+    return name:lower(), count
+end
+
+-- Parses SRD equipment lines such as "Arrows (20)" or "Crossbow Bolts (20)" into ammunition
+-- counts keyed by weapon.ammunition kind. When a test sheet omits both `ammunition` and
+-- `equipment`, seeds a standard 20-piece quiver for each ammunition kind used by its attacks.
+local function sheet_ammunition(sheet, attacks)
+    local ammo = {}
+    if type(sheet.ammunition) == "table" then
+        for kind, count in pairs(sheet.ammunition) do
+            if integer(count) and count >= 0 then ammo[kind] = count end
+        end
+        return ammo
+    end
+    if type(sheet.equipment) == "table" then
+        for _, line in ipairs(sheet.equipment) do
+            if type(line) == "string" then
+                local name, count = parse_equipment_line(line)
+                local kind = AMMO_EQUIPMENT_KINDS[name]
+                if kind and count >= 0 then
+                    ammo[kind] = (ammo[kind] or 0) + count
+                end
+            end
+        end
+        return ammo
+    end
+    for _, entry in ipairs(attacks or {}) do
+        if entry.ammunition and ammo[entry.ammunition] == nil then
+            ammo[entry.ammunition] = 20
+        end
+    end
+    return ammo
 end
 
 --- A combatant from a character sheet: { stats, hp, resources = { uses, slots, ammunition, thrown } },
@@ -244,6 +339,9 @@ function M.combatant(sheet)
         if worn then stats.armor = worn.category end
         if line == armor.SHIELD then stats.shield = true end
     end
+    stats.free_hands = stats_mod.derive_free_hands(stats.attacks, stats.shield)
+    stats.focus = sheet_has_focus(sheet)
+    stats.material_components = {}
 
     -- A sheet's class feature or species trait is in the battle when a feature module defines its
     -- id, or the core reads it from the sheet's own numbers (heroes.sheet_features_read). Its
@@ -278,8 +376,9 @@ function M.combatant(sheet)
     if casting and casting.pact then uses.pact_magic = features.use_record(casting.pact.count, "short") end
     local slots = {}
     for level, count in ipairs(casting and casting.slots_max or {}) do slots[level] = count end
+    local ammunition = sheet_ammunition(sheet, stats.attacks)
     return { stats = stats, hp = sheet.hit_points.maximum,
-        resources = { uses = uses, slots = slots, ammunition = {}, thrown = {} } }
+        resources = { uses = uses, slots = slots, ammunition = ammunition, thrown = {} } }
 end
 
 return M

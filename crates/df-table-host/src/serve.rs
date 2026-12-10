@@ -392,13 +392,24 @@ async fn serve_started(
         }
         _ => None,
     };
-    // The provider keys are the descriptor's and nothing else, from here until the host stops.
+    // Placed hosts read provider keys strictly from the descriptor frame; standalone hosts may
+    // explicitly opt into process environment credentials (`DF_TABLE_ENV_CREDENTIALS=true`).
     #[cfg(not(feature = "dev-surfaces"))]
-    let _credentials_held = placed.as_ref().map(|start| {
-        crate::credentials::install(crate::credentials::HostCredentials::from_grant(
-            &start.descriptor.providers,
-        ))
-    });
+    let _credentials_held = match placed.as_ref() {
+        Some(start) => Some(crate::credentials::install(
+            crate::credentials::HostCredentials::from_grant(&start.descriptor.providers),
+        )),
+        None if matches!(
+            crate::environment::text("DF_TABLE_ENV_CREDENTIALS").as_deref(),
+            Some("true" | "1")
+        ) =>
+        {
+            Some(crate::credentials::install(
+                crate::credentials::HostCredentials::from_environment(),
+            ))
+        }
+        None => None,
+    };
     // The production host does not run without a durable telemetry store.
     #[cfg(not(feature = "dev-surfaces"))]
     if options.telemetry_root.is_none() {

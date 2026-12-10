@@ -167,6 +167,7 @@ jobs:
             --file deploy/demo/Dockerfile \
             --platform linux/amd64 \
             --target web-export \
+            --build-arg DF_SITE_ACCOUNTS_OPEN=true \
             --output "type=local,dest=$RUNNER_TEMP/demo-web" \
             --cache-from type=gha \
             --cache-to type=gha,mode=max \
@@ -336,9 +337,10 @@ jobs:
           version=$4
           demo_dir=/opt/dungeonflux/demo
 
-          mkdir -p "$demo_dir" /var/lib/dungeonflux-portal/telemetry
-          chown -R 10001:10001 /var/lib/dungeonflux-portal
-          chmod 0700 /var/lib/dungeonflux-portal
+          mkdir -p "$demo_dir" /var/lib/dungeonflux-portal/telemetry /var/lib/dungeonflux-portal/outbox /var/lib/dungeonflux-table/playground /var/lib/dungeonflux-table/telemetry
+          chown -R 10001:10001 /var/lib/dungeonflux-portal /var/lib/dungeonflux-table
+          chmod 0750 /var/lib/dungeonflux-portal /var/lib/dungeonflux-table
+          chmod 0700 /var/lib/dungeonflux-portal/outbox
 
           prev_demo=""
           if [[ -s "$demo_dir/current.digest" ]]; then
@@ -370,6 +372,15 @@ jobs:
           docker pull "ghcr.io/dungeonfluxgame/dungeonflux-demo@${demo_digest}"
           docker pull "ghcr.io/dungeonfluxgame/dungeonflux-portal@${portal_digest}"
 
+          # Seed writable playground assets from the new image without overwriting existing saves/seats.
+          seed_ctr="$(docker create "ghcr.io/dungeonfluxgame/dungeonflux-demo@${demo_digest}")"
+          seed_tmp="$(mktemp -d /tmp/df-pg-seed.XXXXXX)"
+          docker cp "${seed_ctr}:/opt/dungeonflux/assets/playground/." "$seed_tmp/"
+          docker rm -f "$seed_ctr" >/dev/null 2>&1 || true
+          cp -rn "$seed_tmp/." /var/lib/dungeonflux-table/playground/ || true
+          chown -R 10001:10001 /var/lib/dungeonflux-table
+          rm -rf "$seed_tmp"
+
           # Start/update the game container via Docker Compose with health verification and auto-rollback.
           cat > "$demo_dir/.env" <<EOF
           DEMO_DIGEST=${demo_digest}
@@ -380,8 +391,8 @@ jobs:
           docker compose --env-file "$demo_dir/.env" -f "$demo_dir/compose.alpha.yml" up -d --remove-orphans game
 
           game_ok=0
-          for _ in $(seq 1 36); do
-            if curl -fsS --max-time 3 http://127.0.0.1:63309/gameplay >/dev/null 2>&1; then
+          for _ in $(seq 1 30); do
+            if curl -fsS --max-time 3 http://127.0.0.1:63309/healthz >/dev/null 2>&1; then
               game_ok=1
               break
             fi
@@ -400,18 +411,21 @@ jobs:
           printf '%s\n' "$demo_digest" > "$demo_dir/current.digest"
           echo "Game container healthy (v${version}, ${demo_digest})."
 
-          # Start/update the portal Docker container if required hosted auth/mail keys are configured.
+          # Start/update the portal Docker container if hosted auth/mail keys OR development profile are configured.
           has_portal_keys=0
-          if [[ -f /etc/dungeonflux/portal.env ]] \
-            && grep -Eq '^DF_RESEND_API_KEY=.+' /etc/dungeonflux/portal.env \
-            && grep -Eq '^DF_WORKOS_CLIENT_ID=.+' /etc/dungeonflux/portal.env \
-            && grep -Eq '^DF_WORKOS_API_KEY=.+' /etc/dungeonflux/portal.env; then
+          if [[ -f /etc/dungeonflux/portal.env ]] && grep -Eq '^DF_PROFILE=development$' /etc/dungeonflux/portal.env; then
+            has_portal_keys=1
+          elif [[ -f /etc/dungeonflux/portal.env ]] \
+            && grep -Eq '^DF_RESEND_API_KEY=.+' /etc/dungeonflux/portal.env /etc/dungeonflux/demo.env 2>/dev/null \
+            && grep -Eq '^DF_WORKOS_CLIENT_ID=.+' /etc/dungeonflux/portal.env /etc/dungeonflux/demo.env 2>/dev/null \
+            && grep -Eq '^DF_WORKOS_API_KEY=.+' /etc/dungeonflux/portal.env /etc/dungeonflux/demo.env 2>/dev/null; then
             has_portal_keys=1
           fi
           if [[ "$has_portal_keys" == "1" ]]; then
             # Run bounded one-shot migration container with root-only migrator URL, then start runtime portal.
             if [[ -f /etc/dungeonflux/portal-migrator.env ]]; then
-              docker run --rm --network host --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+              docker rm -f df-portal-migrate >/dev/null 2>&1 || true
+              docker run -d --name df-portal-migrate --network host --read-only --cap-drop ALL --security-opt no-new-privileges:true \
                 --env-file /etc/dungeonflux/demo.env \
                 --env-file /etc/dungeonflux/portal.env \
                 --env-file /etc/dungeonflux/portal-migrator.env \
@@ -419,21 +433,23 @@ jobs:
                 -e DF_OPERATOR_TUNNEL=false \
                 -v /var/lib/dungeonflux-portal:/var/lib/dungeonflux-portal \
                 --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777 \
-                "ghcr.io/dungeonfluxgame/dungeonflux-portal@${portal_digest}" &
-              mig_pid=$!
+                "ghcr.io/dungeonfluxgame/dungeonflux-portal@${portal_digest}" >/dev/null
               mig_ok=0
-              for _ in $(seq 1 20); do
-                if curl -fsS --max-time 2 http://127.0.0.1:18099/app/healthz >/dev/null 2>&1; then
+              for _ in $(seq 1 25); do
+                if curl -fsS --max-time 2 http://127.0.0.1:18099/app/readyz >/dev/null 2>&1; then
                   mig_ok=1
+                  break
+                fi
+                if ! docker ps --filter name=^df-portal-migrate$ --format '{{.Names}}' | grep -q '^df-portal-migrate$'; then
+                  docker logs --tail 40 df-portal-migrate >&2 || true
                   break
                 fi
                 sleep 2
               done
-              kill "$mig_pid" >/dev/null 2>&1 || true
-              wait "$mig_pid" >/dev/null 2>&1 || true
+              docker rm -f df-portal-migrate >/dev/null 2>&1 || true
               [[ "$mig_ok" == "1" ]] || { echo "Portal migration failed." >&2; exit 1; }
             fi
-            docker compose --env-file "$demo_dir/.env" -f "$demo_dir/compose.alpha.yml" --profile portal up -d portal
+            docker compose --env-file "$demo_dir/.env" -f "$demo_dir/compose.alpha.yml" --profile portal up -d --force-recreate portal
             portal_ok=0
             for _ in $(seq 1 24); do
               if curl -fsS --max-time 3 http://127.0.0.1:8099/app/healthz >/dev/null 2>&1; then

@@ -100,15 +100,31 @@ fn play_panel(screen: &DashboardScreen, model: &Model, lang: Lang) -> Node {
             "btn btn-gilt",
         ));
     }
-    actions = actions.child(link(
-        text::JOIN_WITH_ROOM_CODE.get(lang),
-        Route::Join { token: None },
-        "btn btn-outline",
-    ));
+    actions = actions
+        .child(button(
+            if model.entering_live_play.is_sending() {
+                text::ENTERING_LIVE_PLAY.get(lang)
+            } else {
+                text::ENTER_LIVE_PLAY.get(lang)
+            },
+            Some(Intent::EnterLivePlay),
+            ButtonKind::Secondary,
+            model.entering_live_play.is_sending(),
+        ))
+        .child(
+            new_tab_link(text::OPEN_TV_SCREEN.get(lang), "/tv", "btn btn-outline")
+                .attr("aria-label", text::OPEN_TV_SCREEN_ARIA.get(lang)),
+        )
+        .child(link(
+            text::JOIN_WITH_ROOM_CODE.get(lang),
+            Route::Join { token: None },
+            "btn btn-outline",
+        ));
     el("section")
         .class("panel panel-lit play-panel")
         .attr("aria-labelledby", "play-title")
         .child(heading)
+        .child(error_summary(model.entering_live_play.error()))
         .child(actions)
         .child(
             el("div")

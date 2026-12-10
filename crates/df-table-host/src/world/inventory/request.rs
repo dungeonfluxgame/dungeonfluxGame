@@ -149,6 +149,18 @@ pub struct TillRequest {
     pub owner: String,
 }
 
+/// `POST /dev/world/inventory/attune` and `POST /dev/world/inventory/unattune`: attunes or ends
+/// attunement to a held item (enforcing the SRD 5.2.1 p. 221 3-item attunement cap).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AttuneRequest {
+    pub owner: String,
+    pub item: String,
+    /// Optional operation id so retries answer with the first result and never double-apply.
+    #[serde(default)]
+    pub operation: Option<String>,
+}
+
 /// The query of `GET /dev/world/inventory/history`: the changes of one owner (all owners when
 /// none), the newest `limit` of them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

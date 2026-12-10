@@ -339,6 +339,19 @@ pub(super) fn verify_pending(screen: &VerifyPending, model: &Model) -> Node {
     };
     let mut section =
         form_page(t(AuthText::CheckEmail), Some(&sent)).child(error_summary(screen.resend.error()));
+    if model
+        .session
+        .ready()
+        .is_some_and(|session| session.dev_sign_in.is_some())
+        && screen.sent_to.is_some()
+    {
+        section = section.child(el("p").class("actions").child(button(
+            "Open verification link (dev outbox)",
+            Some(Intent::OpenDevVerifyLink),
+            ButtonKind::Primary,
+            screen.resend.is_sending(),
+        )));
+    }
     section = if account.is_some() {
         if screen.is_resent {
             section.child(super::status_line(t(AuthText::NewLinkOnWay)))

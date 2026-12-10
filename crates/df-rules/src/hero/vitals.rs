@@ -302,6 +302,22 @@ pub enum VitalsError {
     LongRestCooldown {
         remaining_secs: u64,
     },
+    /// A creature at 0 Hit Points cannot benefit from a Long Rest (SRD 5.2.1 p. 185).
+    CannotLongRestAtZeroHp,
+    /// Exhaustion level 6 kills the creature (SRD 5.2.1 p. 181).
+    ExhaustionDead,
+    /// An Incapacitated creature cannot take actions or cast spells (SRD 5.2.1 p. 184).
+    Incapacitated,
+    /// Wearing armor without training prevents casting spells (SRD 5.2.1 p. 92).
+    NonProficientArmorSpellLockout {
+        armor: String,
+    },
+    /// Casting a spell with a costly Material component requires holding that component
+    /// (SRD 5.2.1 p. 105).
+    MissingMaterialComponent {
+        spell: String,
+        required_cp: u64,
+    },
     /// An Incapacitated creature cannot maintain Concentration (SRD 5.2.1 p. 178).
     IncapacitatedForConcentration,
 }
@@ -320,6 +336,11 @@ impl VitalsError {
             Self::RecoveryOverBudget { .. } => "recovery_over_budget",
             Self::SlotNotExpended { .. } => "slot_not_expended",
             Self::LongRestCooldown { .. } => "long_rest_cooldown",
+            Self::CannotLongRestAtZeroHp => "cannot_long_rest_at_zero_hp",
+            Self::ExhaustionDead => "exhaustion_dead",
+            Self::Incapacitated => "incapacitated",
+            Self::NonProficientArmorSpellLockout { .. } => "non_proficient_armor_spell_lockout",
+            Self::MissingMaterialComponent { .. } => "missing_material_component",
             Self::IncapacitatedForConcentration => "incapacitated_for_concentration",
         }
     }
@@ -353,6 +374,23 @@ impl fmt::Display for VitalsError {
             Self::LongRestCooldown { remaining_secs } => write!(
                 formatter,
                 "a Long Rest requires 24 hours since the last one ({remaining_secs}s remaining)"
+            ),
+            Self::CannotLongRestAtZeroHp => {
+                formatter.write_str("a Long Rest requires at least 1 Hit Point (SRD 5.2.1 p. 185)")
+            }
+            Self::ExhaustionDead => formatter.write_str(
+                "the hero has reached Exhaustion level 6 and cannot act (SRD 5.2.1 p. 181)",
+            ),
+            Self::Incapacitated => {
+                formatter.write_str("an incapacitated hero cannot cast spells or take actions")
+            }
+            Self::NonProficientArmorSpellLockout { armor } => write!(
+                formatter,
+                "wearing non-proficient armor '{armor}' prevents spellcasting (SRD 5.2.1 p. 92)"
+            ),
+            Self::MissingMaterialComponent { spell, required_cp } => write!(
+                formatter,
+                "casting '{spell}' requires a material component worth at least {required_cp} cp"
             ),
             Self::IncapacitatedForConcentration => {
                 formatter.write_str("an incapacitated hero cannot maintain concentration")
@@ -470,7 +508,9 @@ impl HeroVitals {
     /// Whether a Long Rest may finish at `now_game_secs`.
     #[must_use]
     pub fn can_long_rest_at(&self, now_game_secs: u64) -> bool {
-        self.long_rest_remaining_secs(now_game_secs) == 0
+        self.current_hp > 0
+            && !self.is_exhaustion_dead()
+            && self.long_rest_remaining_secs(now_game_secs) == 0
     }
 
     /// Whether these vitals belong to a build of the same shape as `whole` (the vitals fresh from
@@ -615,9 +655,16 @@ impl HeroVitals {
                 }
             }
             VitalsChange::LongRest => {
+                after.check_long_rest_eligible()?;
+                if after.last_long_rest_game_secs.is_some() {
+                    return Err(VitalsError::LongRestCooldown {
+                        remaining_secs: LONG_REST_COOLDOWN_SECS,
+                    });
+                }
                 after.finish_long_rest(None);
             }
             VitalsChange::LongRestAt { game_secs } => {
+                after.check_long_rest_eligible()?;
                 let remaining = after.long_rest_remaining_secs(*game_secs);
                 if remaining > 0 {
                     return Err(VitalsError::LongRestCooldown {
@@ -664,6 +711,16 @@ impl HeroVitals {
             }
         }
         Ok(after)
+    }
+
+    fn check_long_rest_eligible(&self) -> Result<(), VitalsError> {
+        if self.is_exhaustion_dead() {
+            return Err(VitalsError::ExhaustionDead);
+        }
+        if self.current_hp == 0 {
+            return Err(VitalsError::CannotLongRestAtZeroHp);
+        }
+        Ok(())
     }
 
     fn finish_long_rest(&mut self, game_secs: Option<u64>) {
@@ -782,5 +839,51 @@ mod tests {
         assert_eq!(vitals.current_hp, 0);
         assert_eq!(vitals.concentrating_on, None);
         assert_eq!(vitals.exhaustion_d20_penalty(), -12);
+    }
+
+    #[test]
+    fn long_rest_rejects_zero_hp_exhaustion_six_and_untimestamped_cooldown_bypass() {
+        let mut vitals = wizard_vitals();
+        let max_hp = vitals.max_hp;
+
+        // Dropping to 0 HP blocks both LongRest and LongRestAt (SRD 5.2.1 p. 185).
+        let downed = vitals
+            .apply(&VitalsChange::Damage { amount: max_hp })
+            .expect("drops to 0 HP");
+        assert_eq!(downed.current_hp, 0);
+        assert!(!downed.can_long_rest_at(100_000));
+        assert_eq!(
+            downed.apply(&VitalsChange::LongRest),
+            Err(VitalsError::CannotLongRestAtZeroHp)
+        );
+        assert_eq!(
+            downed.apply(&VitalsChange::LongRestAt { game_secs: 100_000 }),
+            Err(VitalsError::CannotLongRestAtZeroHp)
+        );
+
+        // Exhaustion level 6 (death) blocks LongRest and LongRestAt even with elapsed time.
+        let dead = vitals
+            .apply(&VitalsChange::AddExhaustion { levels: 6 })
+            .expect("exhaustion 6");
+        assert!(!dead.can_long_rest_at(200_000));
+        assert_eq!(
+            dead.apply(&VitalsChange::LongRest),
+            Err(VitalsError::ExhaustionDead)
+        );
+        assert_eq!(
+            dead.apply(&VitalsChange::LongRestAt { game_secs: 200_000 }),
+            Err(VitalsError::ExhaustionDead)
+        );
+
+        // After a timestamped LongRestAt, un-timestamped LongRest cannot bypass the 24h cooldown.
+        vitals = vitals
+            .apply(&VitalsChange::LongRestAt { game_secs: 10_000 })
+            .expect("first long rest");
+        assert_eq!(
+            vitals.apply(&VitalsChange::LongRest),
+            Err(VitalsError::LongRestCooldown {
+                remaining_secs: LONG_REST_COOLDOWN_SECS,
+            })
+        );
     }
 }

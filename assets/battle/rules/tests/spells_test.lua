@@ -881,3 +881,79 @@ H.test("non-proficient armor or shield locks out spellcasting, trained armor all
     H.rig({ { 18 }, { 3, 3 } })
     t.ok(K.cast("fire_bolt", { target = "a" }), "trained armor allows casting")
 end)
+
+H.test("C3: sword-and-shield hero free_hands derivation, Reaction Shield lockout, post-attack lockout, free-stow, and War Caster", function()
+    local stats_mod = require("rules.stats")
+    local sheets = require("rules.tests.sheets")
+
+    -- Derive free_hands: weapon+shield = 0, weapon-only = 1, unarmed = 2.
+    t.eq(stats_mod.hero("cleric", "life", 5).free_hands, 0, "cleric with mace + shield starts with 0 free hands")
+    t.eq(stats_mod.hero("wizard", "evoker", 5).free_hands, 1, "wizard with weapons and no shield has 1 free hand")
+    t.eq(stats_mod.derive_free_hands({ { id = "unarmed_strike", natural = true } }, false), 2, "unarmed has 2 free hands")
+    t.eq(rules.combatant_from_sheet(sheets["hero-4"]).stats.free_hands, 0, "sheet cleric with mace + shield has 0 free hands")
+    t.eq(rules.combatant_from_sheet(sheets["hero-3"]).stats.free_hands, 1, "sheet ranger without shield has 1 free hand")
+
+    -- (a) Sword+shield hero Reaction Shield is blocked without War Caster.
+    start("cleric", { bandit("foe", 2, 1) }, { { id = "ally", col = 1, row = 2 } })
+    local caster = H.view("caster")
+    caster.stats.spellcasting.prepared[#caster.stats.spellcasting.prepared + 1] = "shield"
+    state.put(caster, "stats")
+    t.eq(spells.react_shield(H.ctx(), H.view("caster")), false, "sword+shield blocks Reaction Shield (no free hand)")
+
+    -- (b) Sword+shield Cleric casting Cure Wounds (V, S) on her own turn BEFORE attacking succeeds via SRD p. 177 free stow.
+    H.patch("ally", "health", { hp = 5 })
+    H.rig({ { 3, 4 } })
+    t.ok(cast({ spell = "cure_wounds", target = "ally" }), "Cleric can stow mace on her turn before attacking")
+    t.eq(H.view("caster").res.turn.weapon_stowed, true, "free stow is recorded on the turn")
+
+    -- (c) Sword+shield Cleric casting a V+S Bonus Action spell AFTER a weapon attack this turn is blocked.
+    next_turn()
+    H.rig({ { 15 }, { 3 } })
+    t.ok(rules.apply("caster", { kind = "attack", weapon = "mace", target = "foe" }), "mace attack succeeds")
+    t.eq(select(2, cast({ spell = "spiritual_weapon", target = "foe", point = { col = 3, row = 1 } })), "no_free_hand",
+        "V+S cast after weapon attack with shield is blocked")
+
+    -- (d) War Caster allows both post-attack V+S casting and Reaction Shield while holding weapon + shield.
+    local with_wc = H.view("caster")
+    with_wc.stats.features.war_caster = true
+    state.put(with_wc, "stats")
+    H.rig({ { 15 }, { 3 } })
+    t.ok(cast({ spell = "spiritual_weapon", target = "foe", point = { col = 3, row = 1 } }),
+        "War Caster allows post-attack V+S spell")
+    next_turn()
+    t.eq(spells.react_shield(H.ctx(), H.view("caster")), true, "War Caster allows Reaction Shield with weapon + shield")
+end)
+
+H.test("C3: hero costly Material lockout fails closed by default and passes when component is synced", function()
+    local sheets = require("rules.tests.sheets")
+
+    -- Built-in hero (stats.hero) fails closed on costly materials by default (no manual res.material_components patch).
+    start("cleric", { bandit("foe", 5, 1) }, { { id = "ally", col = 2, row = 1 } })
+    local caster = H.view("caster")
+    caster.stats.spellcasting.prepared[#caster.stats.spellcasting.prepared + 1] = "revivify"
+    state.put(caster, "stats")
+    H.patch("ally", "health", { hp = 0 })
+    H.give("ally", "dead", { source = "test", died_round = state.turn().round })
+    t.eq(select(2, cast({ spell = "revivify", target = "ally" })), "missing_material_component",
+        "built-in hero fails closed on Revivify without diamonds")
+
+    -- Once synced into res.material_components, Revivify succeeds and consumes the 300gp diamonds.
+    H.patch("caster", "res", { material_components = { diamonds = 300 } })
+    t.ok(cast({ spell = "revivify", target = "ally" }), "Revivify succeeds when 300gp diamonds are synced")
+    t.eq(H.view("caster").res.material_components.diamonds, nil, "diamonds consumed on cast")
+
+    -- Sheet hero (sheet.combatant) also fails closed on Chromatic Orb without a 50gp diamond, and tracks arrows on Longbow.
+    local kaelen_built = rules.combatant_from_sheet(sheets["hero-3"])
+    local longbow = require("rules.stats").attack(kaelen_built.stats, "longbow")
+    t.eq(longbow.ammunition, "arrow", "sheet longbow populates entry.ammunition")
+    t.eq(kaelen_built.resources.ammunition.arrow, 20, "sheet ranger parses Arrows (20) from equipment")
+
+    H.start({ heroes = { { sheet = sheets["hero-3"], col = 1, row = 1 } }, monsters = { bandit("foe", 6, 1) } })
+    H.activate("hero-3")
+    H.rig({ { 15 }, { 4 } })
+    t.ok(rules.apply("hero-3", { kind = "attack", weapon = "longbow", target = "foe" }))
+    t.eq(H.view("hero-3").res.ammunition.arrow, 19, "firing sheet longbow decrements arrow count")
+    H.patch("hero-3", "res", { action = 1, ammunition = { arrow = 0 } })
+    t.eq(select(2, rules.apply("hero-3", { kind = "attack", weapon = "longbow", target = "foe" })), "no_ammunition",
+        "sheet longbow refuses to fire at 0 arrows")
+end)

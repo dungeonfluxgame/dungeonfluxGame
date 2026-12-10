@@ -163,6 +163,11 @@ fn stat_block(key: &str) -> Option<&'static df_rules::SrdCreature> {
     stat_blocks().find(|creature| creature.id == key)
 }
 
+/// Canonical SRD stat block id matching `key`, when present in the catalog.
+pub(super) fn stat_block_id(key: &str) -> Option<&'static str> {
+    stat_block(key).map(|creature| creature.id)
+}
+
 /// How many times the judge is asked about one check, the first asking included: a model that
 /// keeps giving an answer that cannot stand must not hold the turn up. Past it the check does not
 /// resolve, and the caller tells the player and offers the line again.
@@ -668,24 +673,33 @@ fn call_of(
 
 /// What the sheet's own rules give a test, whatever the judge says: the armour worn gives
 /// Disadvantage on Dexterity (Stealth) checks when its Stealth entry says so (SRD 5.2.1 p. 92,
-/// Armor table), and a tool check has Advantage when the character is proficient with the tool and
-/// with the skill used with it (p. 93, Tools).
+/// Armor table), wearing armor without training imposes Disadvantage on any D20 Test involving
+/// Strength or Dexterity (p. 92), and a tool check has Advantage when the character is proficient
+/// with the tool and with the skill used with it (p. 93, Tools).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) struct SheetModes {
     pub(super) armor_penalty: bool,
+    pub(super) non_proficient_armor: bool,
     pub(super) tool_and_skill: bool,
 }
 
 pub(super) fn sheet_modes(
     kind: CheckKind,
+    ability: Option<Ability>,
     skill: Option<Skill>,
     uses: Option<&str>,
     sheet: &CheckSheet,
+    non_proficient_armor_in_bag: bool,
 ) -> SheetModes {
+    let str_or_dex = matches!(
+        ability.or_else(|| skill.map(Skill::ability)),
+        Some(Ability::Strength | Ability::Dexterity)
+    );
     SheetModes {
         armor_penalty: kind == CheckKind::AbilityCheck
             && skill == Some(Skill::Stealth)
             && sheet.stealth_disadvantage.is_some(),
+        non_proficient_armor: non_proficient_armor_in_bag && kind.is_d20() && str_or_dex,
         tool_and_skill: kind == CheckKind::ToolCheck
             && uses.is_some_and(|tool| sheet.tool_proficiencies.iter().any(|held| held == tool))
             && skill.is_some_and(|skill| sheet.skill_proficiencies.contains(&skill)),
@@ -709,7 +723,7 @@ pub(super) fn combined_mode(
     if mode != RollMode::Normal {
         sources.push(source(grounds));
     }
-    if sheet.armor_penalty && grounds != ModeGround::ArmorPenalty {
+    if (sheet.armor_penalty || sheet.non_proficient_armor) && grounds != ModeGround::ArmorPenalty {
         sources.push(source(ModeGround::ArmorPenalty));
     }
     if sheet.tool_and_skill && grounds != ModeGround::ToolAndSkill {
@@ -756,7 +770,7 @@ fn check_mode(
         }
         ModeGround::ArmorPenalty => {
             forbid(&feature_id, AnswerField::FeatureId)?;
-            if rules.armor_penalty {
+            if rules.armor_penalty || rules.non_proficient_armor {
                 Ok(())
             } else {
                 Err(CheckError::GroundNotInSheet { grounds })
@@ -781,9 +795,20 @@ fn check_mode(
 /// moment's, the reason one that fits, the fields the kind needs, the ability the skill's, the band
 /// on the ladder, the mode grounded and no test rolled twice. The answer is refused, never
 /// repaired.
+#[cfg(test)]
 pub(super) fn parse_verdict(
     answer: &Value,
     request: &CheckJudgeRequest,
+) -> Result<CheckVerdict, CheckError> {
+    parse_verdict_with(answer, request, false)
+}
+
+/// [`parse_verdict`] with live `non_proficient_armor_in_bag` state so wearing armor without
+/// training imposes Disadvantage on Strength and Dexterity D20 tests (SRD 5.2.1 p. 92).
+pub(super) fn parse_verdict_with(
+    answer: &Value,
+    request: &CheckJudgeRequest,
+    non_proficient_armor_in_bag: bool,
 ) -> Result<CheckVerdict, CheckError> {
     let feasibility = required(answer, AnswerField::Feasibility, Feasibility::from_key)?;
     let check_required = match answer.get("check_required") {
@@ -889,7 +914,14 @@ pub(super) fn parse_verdict(
             });
         }
     }
-    let rules = sheet_modes(kind, skill, uses.as_deref(), &request.sheet);
+    let rules = sheet_modes(
+        kind,
+        ability,
+        skill,
+        uses.as_deref(),
+        &request.sheet,
+        non_proficient_armor_in_bag,
+    );
     check_mode(mode, grounds, feature_id.as_deref(), kind, request, rules)?;
     let (mode, grounds) = combined_mode(mode, grounds, rules);
     let feature_id = if grounds == ModeGround::CharacterFeature {
@@ -1018,6 +1050,8 @@ pub(super) async fn judge_check(
     let schema = judge_schema(request);
     let mut refusals: Vec<String> = Vec::new();
     let mut retried = 0_u32;
+    let non_proficient_armor =
+        super::flow::hero_has_non_proficient_armor(app, &request.character).await;
     let verdict = loop {
         let question = text_request(
             route.profile(),
@@ -1026,7 +1060,7 @@ pub(super) async fn judge_check(
             OUTPUT_NAME,
             schema.clone(),
         );
-        let read = |answer: &Value| parse_verdict(answer, request);
+        let read = |answer: &Value| parse_verdict_with(answer, request, non_proficient_armor);
         match ask_request(&route, "check_judge", &question, read).await {
             Ok(verdict) => break verdict,
             Err(CheckRouteError::AnswerRefused { replayed, cause }) => {

@@ -22,6 +22,14 @@ pub(crate) enum Mail {
     Resend(String),
 }
 
+/// Development-only seeded account configuration (`DF_DEV_ACCOUNTS=on`).
+/// Deliberately has no `Debug` implementation so credentials never appear in diagnostics.
+pub(crate) struct DevAccountConfig {
+    pub(crate) label: String,
+    pub(crate) email: String,
+    pub(crate) password: String,
+}
+
 /// Validated native configuration. Deliberately has no Debug implementation.
 pub struct Config {
     pub(crate) profile: Profile,
@@ -67,6 +75,12 @@ pub struct Config {
     /// valid range `0..=10_000`).
     #[allow(dead_code, reason = "validated at startup for portal AppApiState")]
     pub(crate) profit_margin_bps: u32,
+    /// Development-only opt-in (`DF_DEV_ALLOW_LOCAL_PASSWORDS_ON_HTTPS=true`) permitting
+    /// `Identity::Local` on an `https://` public origin. Rejected in `Demo` and `Production`.
+    pub(crate) dev_allow_local_passwords_on_https: bool,
+    /// Development-only seeded quick sign-in account (`DF_DEV_ACCOUNTS=on`). Always `None` in
+    /// `Demo` and `Production`.
+    pub(crate) dev_accounts: Option<DevAccountConfig>,
 }
 
 /// Configuration failures identify names only; they never retain an environment value.
@@ -317,6 +331,43 @@ impl Config {
             }
             None => df_commerce::margin::DEFAULT_PROFIT_MARGIN_BPS,
         };
+        let dev_allow_local_passwords_on_https = if profile == Profile::Development {
+            match present(&get, "DF_DEV_ALLOW_LOCAL_PASSWORDS_ON_HTTPS").as_deref() {
+                None | Some("off" | "false" | "0") => false,
+                Some("on" | "true" | "1") => true,
+                Some(_) => {
+                    return Err(ConfigError::Invalid(
+                        "DF_DEV_ALLOW_LOCAL_PASSWORDS_ON_HTTPS",
+                    ));
+                }
+            }
+        } else {
+            false
+        };
+        let dev_accounts = if profile == Profile::Development {
+            match present(&get, "DF_DEV_ACCOUNTS").as_deref() {
+                None | Some("off" | "false" | "0") => None,
+                Some("on" | "true" | "1") => {
+                    let email = present(&get, "DF_DEV_ACCOUNT_EMAIL")
+                        .unwrap_or_else(|| "alpha@dungeonflux.local".to_owned());
+                    df_customer::EmailAddress::parse(&email)
+                        .map_err(|_| ConfigError::Invalid("DF_DEV_ACCOUNT_EMAIL"))?;
+                    let password = present(&get, "DF_DEV_ACCOUNT_PASSWORD")
+                        .unwrap_or_else(|| "lantern-alpha-dev-pass".to_owned());
+                    if password.chars().count() < 12 {
+                        return Err(ConfigError::Invalid("DF_DEV_ACCOUNT_PASSWORD"));
+                    }
+                    Some(DevAccountConfig {
+                        label: "Alpha Dev".to_owned(),
+                        email,
+                        password,
+                    })
+                }
+                Some(_) => return Err(ConfigError::Invalid("DF_DEV_ACCOUNTS")),
+            }
+        } else {
+            None
+        };
         Ok(Self {
             profile,
             accounts_open,
@@ -370,6 +421,8 @@ impl Config {
             staff_roles: present(&get, "DF_STAFF_ROLES")
                 .map_or_else(|| PathBuf::from("content/staff-roles.json"), PathBuf::from),
             profit_margin_bps,
+            dev_allow_local_passwords_on_https,
+            dev_accounts,
         })
     }
 }
@@ -411,6 +464,7 @@ fn reject_development_ports(
     }
     for name in [
         "DF_DEV_ACCOUNTS",
+        "DF_DEV_ALLOW_LOCAL_PASSWORDS_ON_HTTPS",
         "DF_GAMEPLAY_DEV_CONTROL",
         "DF_GAMEPLAY_DEV_CONTROL_PUBLIC",
         "DF_GAMEPLAY_DEV_OVERRIDES",
@@ -422,8 +476,14 @@ fn reject_development_ports(
             return Err(ConfigError::DevelopmentOnly(name));
         }
     }
-    if present(get, "DF_PORTAL_OUTBOX").is_some() {
-        return Err(ConfigError::DevelopmentOnly("DF_PORTAL_OUTBOX"));
+    for name in [
+        "DF_PORTAL_OUTBOX",
+        "DF_DEV_ACCOUNT_EMAIL",
+        "DF_DEV_ACCOUNT_PASSWORD",
+    ] {
+        if present(get, name).is_some() {
+            return Err(ConfigError::DevelopmentOnly(name));
+        }
     }
     for name in ["DF_PORTAL_FAKE_PORTS", "DF_PORTAL_FAKE_CHECKOUT"] {
         if present(get, name).is_some_and(|value| !matches!(value.as_str(), "off" | "false" | "0"))
@@ -439,3 +499,137 @@ fn reject_development_ports(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod alpha_dev_config_tests {
+    use std::collections::HashMap;
+
+    use super::*;
+
+    fn dev_env() -> HashMap<String, String> {
+        let mut values: HashMap<String, String> = [
+            ("DF_PROFILE", "development"),
+            ("DF_GAMEPLAY_PUBLIC_URL", "https://dungeonflux.com"),
+            (
+                "DF_PORTAL_DATABASE_URL",
+                "host=127.0.0.1 port=55911 user=postgres dbname=hostedstack_config",
+            ),
+            ("DF_GAMEPLAY_DATABASE_TLS", "loopback-plaintext"),
+            ("DF_PORTAL_BUNDLE_DIR", "artifacts/build/account-app-web"),
+            (
+                "DF_TRIAL_EMAIL_HMAC_KEY",
+                "3333333333333333333333333333333333333333333333333333333333333333",
+            ),
+            (
+                "DF_CAMPAIGN_IP_KEY",
+                "1111111111111111111111111111111111111111111111111111111111111111",
+            ),
+            (
+                "DF_CAMPAIGN_CODE_KEY",
+                "2222222222222222222222222222222222222222222222222222222222222222",
+            ),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+        values.insert(
+            "DF_TELEMETRY_DIR".to_owned(),
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("telemetry-fixture-config-only")
+                .display()
+                .to_string(),
+        );
+        values
+    }
+
+    fn parse(values: &HashMap<String, String>) -> Result<Config, ConfigError> {
+        Config::parse(|key| values.get(key).cloned())
+    }
+
+    #[test]
+    fn development_defaults_keep_https_local_passwords_and_dev_accounts_off() {
+        let parsed = parse(&dev_env()).expect("development config");
+        assert!(!parsed.dev_allow_local_passwords_on_https);
+        assert!(parsed.dev_accounts.is_none());
+    }
+
+    #[test]
+    fn development_accepts_explicit_https_local_password_and_dev_account_opt_ins() {
+        let mut values = dev_env();
+        values.insert(
+            "DF_DEV_ALLOW_LOCAL_PASSWORDS_ON_HTTPS".to_owned(),
+            "true".to_owned(),
+        );
+        values.insert("DF_DEV_ACCOUNTS".to_owned(), "on".to_owned());
+        let parsed = parse(&values).expect("development alpha opt-in config");
+        assert!(parsed.dev_allow_local_passwords_on_https);
+        let account = parsed.dev_accounts.expect("seeded dev account");
+        assert_eq!(account.email, "alpha@dungeonflux.local");
+        assert!(account.password.chars().count() >= 12);
+
+        values.insert(
+            "DF_DEV_ACCOUNT_EMAIL".to_owned(),
+            "tester@dungeonflux.com".to_owned(),
+        );
+        values.insert(
+            "DF_DEV_ACCOUNT_PASSWORD".to_owned(),
+            "custom-alpha-passphrase".to_owned(),
+        );
+        let custom = parse(&values).expect("custom dev account");
+        let account = custom.dev_accounts.expect("custom dev account");
+        assert_eq!(account.email, "tester@dungeonflux.com");
+        assert_eq!(account.password, "custom-alpha-passphrase");
+    }
+
+    #[test]
+    fn development_rejects_invalid_dev_auth_settings() {
+        let mut bad_flag = dev_env();
+        bad_flag.insert(
+            "DF_DEV_ALLOW_LOCAL_PASSWORDS_ON_HTTPS".to_owned(),
+            "maybe".to_owned(),
+        );
+        assert_eq!(
+            parse(&bad_flag).err(),
+            Some(ConfigError::Invalid(
+                "DF_DEV_ALLOW_LOCAL_PASSWORDS_ON_HTTPS"
+            ))
+        );
+
+        let mut short_pass = dev_env();
+        short_pass.insert("DF_DEV_ACCOUNTS".to_owned(), "on".to_owned());
+        short_pass.insert("DF_DEV_ACCOUNT_PASSWORD".to_owned(), "too-short".to_owned());
+        assert_eq!(
+            parse(&short_pass).err(),
+            Some(ConfigError::Invalid("DF_DEV_ACCOUNT_PASSWORD"))
+        );
+
+        let mut bad_email = dev_env();
+        bad_email.insert("DF_DEV_ACCOUNTS".to_owned(), "on".to_owned());
+        bad_email.insert("DF_DEV_ACCOUNT_EMAIL".to_owned(), "not-an-email".to_owned());
+        assert_eq!(
+            parse(&bad_email).err(),
+            Some(ConfigError::Invalid("DF_DEV_ACCOUNT_EMAIL"))
+        );
+    }
+
+    #[test]
+    fn demo_and_production_reject_dev_https_local_passwords_and_dev_account_vars() {
+        for profile in ["demo", "production"] {
+            for (name, value) in [
+                ("DF_DEV_ALLOW_LOCAL_PASSWORDS_ON_HTTPS", "true"),
+                ("DF_DEV_ACCOUNTS", "on"),
+                ("DF_DEV_ACCOUNT_EMAIL", "alpha@dungeonflux.local"),
+                ("DF_DEV_ACCOUNT_PASSWORD", "lantern-alpha-dev-pass"),
+            ] {
+                let mut values = dev_env();
+                values.insert("DF_PROFILE".to_owned(), profile.to_owned());
+                values.insert(name.to_owned(), value.to_owned());
+                assert_eq!(
+                    parse(&values).err(),
+                    Some(ConfigError::DevelopmentOnly(name)),
+                    "profile={profile} should reject {name}"
+                );
+            }
+        }
+    }
+}

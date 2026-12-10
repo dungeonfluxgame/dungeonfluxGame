@@ -860,7 +860,7 @@ impl AppState {
         self.changes.send_modify(|count| {
             *count += 1;
             // Stored under the channel's lock, so it never goes back past a later change.
-            self.last_content_change.store(*count, Ordering::Relaxed);
+            self.last_content_change.store(*count, Ordering::Release);
         });
     }
 
@@ -870,9 +870,20 @@ impl AppState {
         self.changes.send_modify(|count| *count += 1);
     }
 
+    #[cfg(test)]
+    pub(crate) fn announce_motion_for_test(&self) {
+        self.announce_motion();
+    }
+
     /// The count of changes so far.
     pub(crate) fn change_count(&self) -> u64 {
         *self.changes.borrow()
+    }
+
+    /// The change count of the newest non-motion change (`announce_change`), read lock-free.
+    /// Untouched by clock motion ticks (`announce_motion`).
+    pub(crate) fn last_content_change(&self) -> u64 {
+        self.last_content_change.load(Ordering::Acquire)
     }
 
     /// A receiver that sees every later announcement.

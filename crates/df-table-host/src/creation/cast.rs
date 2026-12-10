@@ -10,14 +10,19 @@ use std::fmt;
 
 use serde::Serialize;
 
-use df_rules::hero::{self, HeroSheet, VitalsChange, VitalsError, plan_cast_from};
+use df_rules::hero::{self, HeroSheet, VitalsError, costly_material_cp};
 
 use super::request::CreationRouteError;
-use super::rules::HeroRules;
+use super::rules::{HeroRules, sheet_id};
 use super::store;
 use super::vitals::{apply_vitals, hero_vitals};
 use crate::io_cause::IoCause;
+use crate::persona::intent::{Intent, IntentKind, IntentScene};
+use crate::rules_gate::{CastGateSpec, GateDecision, GateRejection, PreGateInput, evaluate_intent};
 use crate::state::AppState;
+use crate::world::inventory::{
+    InventoryChange, InventoryError, ItemUse, bag_view, change_own, inventory_of,
+};
 
 /// A cast the rules allowed, as the dungeon master is handed it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -78,7 +83,7 @@ impl CastError {
         match self {
             Self::Refused { cause } => cause.key(),
             Self::UnknownHero { .. } => "unknown_hero",
-            Self::InvalidVitals { .. } => "invalid_vitals",
+            Self::InvalidVitals { cause } => cause.key(),
             Self::Storage { .. } => "storage",
             Self::NotAvailable => "not_available",
             Self::Stopped => "stopped",
@@ -214,6 +219,32 @@ pub(crate) async fn cast_spell_from(
     }
 }
 
+fn gate_rejection_error(cause: GateRejection) -> CastError {
+    match cause {
+        GateRejection::CastRefused { cause } => CastError::Refused { cause },
+        GateRejection::NoSpellSlotLeft { level } => CastError::Refused {
+            cause: hero::CastError::NoSlot { level },
+        },
+        GateRejection::ExhaustionDead => CastError::InvalidVitals {
+            cause: VitalsError::ExhaustionDead,
+        },
+        GateRejection::Incapacitated => CastError::InvalidVitals {
+            cause: VitalsError::Incapacitated,
+        },
+        GateRejection::NonProficientArmorSpellLockout { armor } => CastError::InvalidVitals {
+            cause: VitalsError::NonProficientArmorSpellLockout { armor },
+        },
+        GateRejection::MissingMaterialComponent { spell, required_cp } => {
+            CastError::InvalidVitals {
+                cause: VitalsError::MissingMaterialComponent { spell, required_cp },
+            }
+        }
+        _ => CastError::InvalidVitals {
+            cause: VitalsError::Incapacitated,
+        },
+    }
+}
+
 async fn cast(
     app: &AppState,
     hero: u64,
@@ -224,24 +255,96 @@ async fn cast(
     let before = hero_vitals(app, hero)
         .await?
         .ok_or(CastError::UnknownHero { hero })?;
-    let use_left = |feature: &str| {
-        before
-            .features
+    let owner = sheet_id(hero);
+    let bag = match bag_view(app, &owner).await {
+        Ok(bag) => Some(bag),
+        Err(InventoryError::UnknownOwner { .. }) => None,
+        Err(_) => None,
+    };
+    let bag_items = if bag.is_some() {
+        inventory_of(app, &owner)
+    } else {
+        Vec::new()
+    };
+
+    let mut cast_intent = Intent::fallback();
+    cast_intent.kind = IntentKind::Cast;
+    cast_intent.fallback = false;
+    cast_intent.question = None;
+    let empty_scene = IntentScene {
+        place: None,
+        things: Vec::new(),
+        people: Vec::new(),
+        carries: Vec::new(),
+    };
+    let decision = evaluate_intent(&PreGateInput {
+        speaker: &owner,
+        intent: &cast_intent,
+        scene: &empty_scene,
+        bag: bag.as_ref(),
+        bag_items: &bag_items,
+        hero_sheet: Some(&sheet),
+        vitals: Some(&before),
+        now_game_secs: 0,
+        cast_spec: Some(CastGateSpec {
+            spell_id: spell,
+            slot_level: level,
+            as_ritual,
+            grant: source,
+        }),
+        attack_spec: None,
+        tool_id: None,
+        rest_kind: None,
+        living_npc_ids: &[],
+    });
+    let (plan, vitals_changes, consumed_material) = match decision {
+        GateDecision::AllowCast {
+            plan,
+            vitals_changes,
+            consumed_material,
+            ..
+        } => (plan, vitals_changes, consumed_material),
+        GateDecision::Reject { cause, .. } => return Err(gate_rejection_error(cause)),
+        _ => {
+            return Err(CastError::InvalidVitals {
+                cause: VitalsError::Incapacitated,
+            });
+        }
+    };
+
+    // Deduct consumed costly Material components BEFORE spending any slot or updating vitals.
+    if let Some(consumed) = consumed_material {
+        let usage = bag_items
             .iter()
-            .any(|uses| uses.feature == feature && uses.left > 0)
-    };
-    let plan = plan_cast_from(&sheet, spell, level, as_ritual, source, &use_left)
-        .map_err(|cause| CastError::Refused { cause })?;
-    let vitals = match (plan.feature, plan.slot) {
-        (Some(feature), _) => {
-            let feature = feature.to_owned();
-            apply_vitals(app, hero, VitalsChange::UseFeature { feature }).await?
+            .find(|item| item.id == consumed.item_id)
+            .map_or(ItemUse::Consumed, |item| item.usage);
+        let why = format!("consumed casting {}", plan.spell.id);
+        let change = match usage {
+            ItemUse::Consumed => InventoryChange::Consume {
+                item: consumed.item_id,
+                count: consumed.count,
+                why,
+            },
+            ItemUse::Kept => InventoryChange::Remove {
+                item: consumed.item_id,
+                count: consumed.count,
+                why,
+            },
+        };
+        if change_own(app, &owner, change, (None, None)).is_err() {
+            return Err(CastError::InvalidVitals {
+                cause: VitalsError::MissingMaterialComponent {
+                    spell: plan.spell.id.to_owned(),
+                    required_cp: costly_material_cp(plan.spell.components).unwrap_or(0),
+                },
+            });
         }
-        (None, Some(level)) => {
-            apply_vitals(app, hero, VitalsChange::SpendSpellSlot { level }).await?
-        }
-        (None, None) => before,
-    };
+    }
+
+    let mut vitals = before;
+    for change in vitals_changes {
+        vitals = apply_vitals(app, hero, change).await?;
+    }
     let facts = plan.spell;
     let casting_time = if plan.ritual {
         format!(
@@ -268,4 +371,294 @@ async fn cast(
         summary: facts.summary,
         page: facts.page,
     })
+}
+
+#[cfg(all(test, feature = "dev-surfaces"))]
+mod srd_gate_tests {
+    use std::sync::Arc;
+
+    use df_rules::hero::{Condition, VitalsChange, VitalsError};
+    use df_table::creation::{CreationTable, HeroStart};
+    use df_table::identity::SeatId;
+    use df_table::machine::{CarryItem, Entry};
+
+    use super::*;
+    use crate::creation::rules::HeroRules;
+    use crate::creation::store;
+    use crate::creation::vitals::{apply_vitals, hero_vitals};
+    use crate::world::document::WorldDelta;
+    use crate::world::inventory::{Inventory, InventoryItem, ItemUse, OwnerKind, inventory_of};
+
+    const WIZARD: u64 = 42;
+
+    const WIZARD_PICKS: [(&str, &str); 33] = [
+        ("background", "sage"),
+        ("background-cantrip-1", "light"),
+        ("background-cantrip-2", "mage-hand"),
+        ("background-spell", "detect-magic"),
+        ("background-casting-ability", "intelligence"),
+        ("ability-method", "point-buy"),
+        ("strength", "8"),
+        ("dexterity", "14"),
+        ("constitution", "15"),
+        ("intelligence", "15"),
+        ("wisdom", "10"),
+        ("charisma", "8"),
+        ("ability-increase", "one-each"),
+        ("class-skill-1", "investigation"),
+        ("class-skill-2", "medicine"),
+        ("language-1", "dwarvish"),
+        ("language-2", "elvish"),
+        ("alignment", "neutral-good"),
+        ("class-equipment", "a"),
+        ("background-equipment", "a"),
+        ("cantrip-1", "light"),
+        ("cantrip-2", "mage-hand"),
+        ("cantrip-3", "prestidigitation"),
+        ("spellbook-1", "detect-magic"),
+        ("spellbook-2", "find-familiar"),
+        ("spellbook-3", "identify"),
+        ("spellbook-4", "magic-missile"),
+        ("spellbook-5", "shield"),
+        ("spellbook-6", "sleep"),
+        ("prepared-1", "magic-missile"),
+        ("prepared-2", "find-familiar"),
+        ("prepared-3", "sleep"),
+        ("prepared-4", "detect-magic"),
+    ];
+
+    async fn app_with_wizard_bag(items: Vec<InventoryItem>) -> (tempfile::TempDir, Arc<AppState>) {
+        use df_table::testkit::{MARKER_KIND, registry_from};
+        let directory = tempfile::TempDir::new().expect("temp dir");
+        let log = Arc::new(crate::event_log::EventLog::default());
+        let app = Arc::new(AppState::new(
+            df_table::canvas::Canvas::new(registry_from(&[MARKER_KIND])),
+            crate::observe::HostEventSink::new(log, Arc::new(crate::observe::WallClock)),
+            None,
+            directory.path().to_path_buf(),
+            crate::playground::PlaygroundFiles::new(
+                directory.path().join("assets"),
+                directory.path().join("pkg"),
+            ),
+        ));
+        std::fs::create_dir_all(store::directory(&app)).expect("players dir");
+        let seat = SeatId::new(1);
+        let mut table =
+            CreationTable::enter(&Entry::carrying(vec![CarryItem::Seat(seat)])).expect("enter");
+        table
+            .begin(
+                seat,
+                HeroStart {
+                    hero: WIZARD,
+                    name: "Bram".to_owned(),
+                    species: "dwarf".to_owned(),
+                    class: "wizard".to_owned(),
+                    portrait: None,
+                    public_story: Vec::new(),
+                },
+                &HeroRules,
+            )
+            .expect("begin");
+        for (slot, option) in WIZARD_PICKS {
+            table
+                .choose(seat, slot, option, &HeroRules)
+                .expect("choose");
+        }
+        store::change(&app, |_| Ok((table, ())))
+            .await
+            .expect("store creation");
+        let owner = sheet_id(WIZARD);
+        let inv = Inventory::new(&owner, OwnerKind::Character, items).expect("valid bag");
+        app.world_book()
+            .commit(WorldDelta::inventories(vec![(owner, None)], vec![inv]))
+            .expect("commit bag");
+        (directory, app)
+    }
+
+    #[tokio::test]
+    async fn live_cast_blocks_zero_hp_incapacitated_exhaustion_six_and_non_proficient_armor() {
+        // 1) Non-proficient armor (chain-mail on Wizard) blocks casting with zero slots spent.
+        let chain_mail = InventoryItem {
+            id: "chain-mail".to_owned(),
+            name: "Chain Mail".to_owned(),
+            look: "heavy steel rings".to_owned(),
+            usage: ItemUse::Kept,
+            count: 1,
+            price_cp: Some(7_500),
+            coin: None,
+        };
+        let (_dir, app) = app_with_wizard_bag(vec![chain_mail]).await;
+        let armor_err = cast_spell(&app, WIZARD, "magic-missile", 1, false)
+            .await
+            .expect_err("non-proficient armor blocks casting");
+        assert!(matches!(
+            armor_err,
+            CastError::InvalidVitals {
+                cause: VitalsError::NonProficientArmorSpellLockout { .. }
+            }
+        ));
+        assert_eq!(
+            hero_vitals(&app, WIZARD)
+                .await
+                .unwrap()
+                .unwrap()
+                .slots_left(1),
+            2
+        );
+
+        // 2) 0 HP / Unconscious / Incapacitated / Exhaustion 6 all block casting.
+        let (_dir2, app2) = app_with_wizard_bag(Vec::new()).await;
+        apply_vitals(
+            &app2,
+            WIZARD,
+            VitalsChange::AddCondition {
+                condition: Condition::Incapacitated,
+            },
+        )
+        .await
+        .expect("incapacitated");
+        let incap_err = cast_spell(&app2, WIZARD, "magic-missile", 1, false)
+            .await
+            .expect_err("incapacitated blocks casting");
+        assert_eq!(
+            incap_err,
+            CastError::InvalidVitals {
+                cause: VitalsError::Incapacitated
+            }
+        );
+
+        apply_vitals(
+            &app2,
+            WIZARD,
+            VitalsChange::RemoveCondition {
+                condition: Condition::Incapacitated,
+            },
+        )
+        .await
+        .expect("remove condition");
+        let max_hp = hero_vitals(&app2, WIZARD).await.unwrap().unwrap().max_hp;
+        apply_vitals(&app2, WIZARD, VitalsChange::Damage { amount: max_hp })
+            .await
+            .expect("drop to 0 hp");
+        let zero_hp_err = cast_spell(&app2, WIZARD, "magic-missile", 1, false)
+            .await
+            .expect_err("0 HP blocks casting");
+        assert_eq!(
+            zero_hp_err,
+            CastError::InvalidVitals {
+                cause: VitalsError::Incapacitated
+            }
+        );
+
+        apply_vitals(&app2, WIZARD, VitalsChange::AddExhaustion { levels: 6 })
+            .await
+            .expect("exhaustion 6");
+        let dead_err = cast_spell(&app2, WIZARD, "light", 0, false)
+            .await
+            .expect_err("exhaustion 6 blocks even cantrips");
+        assert_eq!(
+            dead_err,
+            CastError::InvalidVitals {
+                cause: VitalsError::ExhaustionDead
+            }
+        );
+        assert_eq!(
+            hero_vitals(&app2, WIZARD)
+                .await
+                .unwrap()
+                .unwrap()
+                .slots_left(1),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn live_cast_enforces_concentration_replacement_and_consumes_costly_material() {
+        // Spyglass (1,000 GP) does NOT satisfy Find Familiar's 10 GP incense requirement.
+        let spyglass = InventoryItem {
+            id: "spyglass".to_owned(),
+            name: "Spyglass".to_owned(),
+            look: "brass spyglass".to_owned(),
+            usage: ItemUse::Kept,
+            count: 1,
+            price_cp: Some(100_000),
+            coin: None,
+        };
+        let (_dir, app) = app_with_wizard_bag(vec![spyglass]).await;
+        let missing = cast_spell(&app, WIZARD, "find-familiar", 1, false)
+            .await
+            .expect_err("spyglass cannot substitute for incense");
+        assert!(matches!(
+            missing,
+            CastError::InvalidVitals {
+                cause: VitalsError::MissingMaterialComponent {
+                    required_cp: 1_000,
+                    ..
+                }
+            }
+        ));
+        assert_eq!(
+            hero_vitals(&app, WIZARD)
+                .await
+                .unwrap()
+                .unwrap()
+                .slots_left(1),
+            2
+        );
+
+        // Concentration replacement: casting detect-magic then sleep replaces concentration.
+        cast_spell(&app, WIZARD, "detect-magic", 1, true)
+            .await
+            .expect("detect-magic ritual");
+        assert_eq!(
+            hero_vitals(&app, WIZARD)
+                .await
+                .unwrap()
+                .unwrap()
+                .concentrating_on
+                .as_deref(),
+            Some("detect-magic")
+        );
+        cast_spell(&app, WIZARD, "sleep", 1, false)
+            .await
+            .expect("sleep replaces concentration");
+        assert_eq!(
+            hero_vitals(&app, WIZARD)
+                .await
+                .unwrap()
+                .unwrap()
+                .concentrating_on
+                .as_deref(),
+            Some("sleep")
+        );
+
+        // Casting Find Familiar WITH 10 GP incense succeeds and consumes 1 incense from the bag.
+        let owner = sheet_id(WIZARD);
+        change_own(
+            &app,
+            &owner,
+            InventoryChange::Add {
+                item: "incense".to_owned(),
+                count: 2,
+                name: Some("Ritual Incense".to_owned()),
+                look: Some("fragrant ritual incense".to_owned()),
+                usage: Some(ItemUse::Consumed),
+                price_cp: Some(1_000),
+                why: "bought".to_owned(),
+            },
+            (None, None),
+        )
+        .expect("adds incense");
+        cast_spell(&app, WIZARD, "find-familiar", 1, true)
+            .await
+            .expect("find-familiar with incense");
+        let after_incense = inventory_of(&app, &owner)
+            .into_iter()
+            .find(|item| item.id == "incense")
+            .expect("incense entry");
+        assert_eq!(
+            after_incense.count, 1,
+            "one incense consumed by Find Familiar"
+        );
+    }
 }

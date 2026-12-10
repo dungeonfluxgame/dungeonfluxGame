@@ -17,6 +17,12 @@ pub struct AppApiState<S, M, P> {
     pub(super) table_origin: Arc<TableOrigin>,
     pub(super) table_tasks: Arc<TableTasks>,
     pub(super) profit_margin_bps: Arc<AtomicU32>,
+    /// Development-only prefilled sign-in accounts advertised to `df-account-app`. Always empty
+    /// outside `Profile::Development`.
+    pub(super) dev_sign_in: Arc<Vec<df_account_app::wire::DevSignIn>>,
+    /// Development-only local email outbox, enabling `POST /app/api/dev/verify-link`. Always
+    /// `None` outside `Profile::Development`.
+    pub(super) dev_outbox: Option<Arc<df_customer::DevOutbox>>,
 }
 
 /// The most table actions in flight at once; another is refused as busy.
@@ -158,6 +164,8 @@ impl<S, M, P> Clone for AppApiState<S, M, P> {
             table_origin: Arc::clone(&self.table_origin),
             table_tasks: Arc::clone(&self.table_tasks),
             profit_margin_bps: Arc::clone(&self.profit_margin_bps),
+            dev_sign_in: Arc::clone(&self.dev_sign_in),
+            dev_outbox: self.dev_outbox.as_ref().map(Arc::clone),
         }
     }
 }
@@ -182,6 +190,8 @@ impl<S, M, P> AppApiState<S, M, P> {
             table_origin: Arc::new(TableOrigin::none()),
             table_tasks: Arc::new(TableTasks::default()),
             profit_margin_bps: Arc::new(AtomicU32::new(initial_margin)),
+            dev_sign_in: Arc::new(Vec::new()),
+            dev_outbox: None,
         }
     }
 
@@ -214,6 +224,18 @@ impl<S, M, P> AppApiState<S, M, P> {
     /// is ever shown ready.
     pub fn with_table_origin(mut self, table_origin: TableOrigin) -> Self {
         self.table_origin = Arc::new(table_origin);
+        self
+    }
+
+    /// Attaches development-only quick sign-in accounts and optional local mail outbox lookup.
+    /// Callers must never invoke this in `Demo` or `Production` profiles.
+    pub fn with_dev_auth(
+        mut self,
+        accounts: Vec<df_account_app::wire::DevSignIn>,
+        outbox: Option<Arc<df_customer::DevOutbox>>,
+    ) -> Self {
+        self.dev_sign_in = Arc::new(accounts);
+        self.dev_outbox = outbox;
         self
     }
 }

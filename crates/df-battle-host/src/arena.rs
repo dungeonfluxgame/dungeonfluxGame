@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use df_battle_dice::JoltTumbler;
 use df_battle_hand::wire::{HandError, HandView};
-use df_battle_script::{BattleConfig, BattleError, BattleRuntime, BattleSnapshot};
+use df_battle_script::{BattleConfig, BattleError, BattleRuntime, BattleSnapshot, HeroBattleState};
 use df_battlefield::dice_roll::RollView;
 use df_battlefield::timeline::{SeekTarget, TimelineView};
 use df_battlefield::wire::{BattleView, DataFailureView, InspectView, MusicView, NarrationView};
@@ -161,6 +161,29 @@ impl Arena {
         log_sink: Arc<LogSink>,
         toggles: Arc<ToggleRegistry>,
     ) -> Result<Arc<Self>, ArenaError> {
+        Self::start_notifying_with_states(
+            config,
+            source,
+            tick,
+            state_version,
+            log_sink,
+            toggles,
+            Vec::new(),
+        )
+        .await
+    }
+
+    /// Starts the battle `config` describes, applying `initial_hero_states` onto spawned hero
+    /// entities before step 0 is recorded or any paced tick runs.
+    pub(crate) async fn start_notifying_with_states(
+        config: BattleConfig,
+        source: ReplaySource,
+        tick: Duration,
+        state_version: Arc<tokio::sync::watch::Sender<u64>>,
+        log_sink: Arc<LogSink>,
+        toggles: Arc<ToggleRegistry>,
+        initial_hero_states: Vec<HeroBattleState>,
+    ) -> Result<Arc<Self>, ArenaError> {
         let begin_source = source.clone();
         let initial_paused = toggles.is_enabled("paused");
         Self::launch(
@@ -171,6 +194,7 @@ impl Arena {
             state_version,
             log_sink,
             toggles,
+            initial_hero_states,
             move |runtime| Timeline::begin(runtime, begin_source),
         )
         .await
@@ -217,6 +241,7 @@ impl Arena {
             state_version,
             log_sink,
             toggles,
+            Vec::new(),
             move |runtime| {
                 let timeline = Timeline::open(runtime, recording, open_source)?;
                 log_loaded(&timeline, started.elapsed().as_millis());
@@ -238,6 +263,7 @@ impl Arena {
         state_version: Arc<tokio::sync::watch::Sender<u64>>,
         log_sink: Arc<LogSink>,
         toggles: Arc<ToggleRegistry>,
+        initial_hero_states: Vec<HeroBattleState>,
         timeline: impl FnOnce(&BattleRuntime) -> Result<Timeline, ReplayError> + Send + 'static,
     ) -> Result<Arc<Self>, ArenaError> {
         let scene = config.scene_id.clone();
@@ -247,6 +273,11 @@ impl Arena {
                 let music_table = read_table(&config.assets_root);
                 let model_timing = ModelTiming::read(&config.assets_root);
                 let runtime = BattleRuntime::new(config).map_err(ArenaError::Runtime)?;
+                if !initial_hero_states.is_empty() {
+                    runtime
+                        .sync_hero_states(&initial_hero_states)
+                        .map_err(ArenaError::Runtime)?;
+                }
                 let timeline = timeline(&runtime)?;
                 Ok::<_, ArenaError>((runtime, timeline, music_table, model_timing))
             })
@@ -400,6 +431,33 @@ impl Arena {
     pub async fn snapshot(&self) -> Result<BattleSnapshot, ArenaError> {
         let runtime = Arc::clone(&self.runtime);
         tokio::task::spawn_blocking(move || runtime.snapshot())
+            .await
+            .map_err(|_| ArenaError::Interrupted)?
+            .map_err(ArenaError::Runtime)
+    }
+
+    /// Synchronizes tabletop or previous-wave [`HeroBattleState`] records into this arena's live
+    /// battle ECS world, notifying watchers if any hero entity was updated.
+    pub async fn sync_hero_states(
+        &self,
+        states: Vec<HeroBattleState>,
+    ) -> Result<usize, ArenaError> {
+        if states.is_empty() {
+            return Ok(0);
+        }
+        let updated = self
+            .with_timeline(move |runtime, _| Ok(runtime.sync_hero_states(&states)?))
+            .await?;
+        if updated > 0 {
+            self.notify();
+        }
+        Ok(updated)
+    }
+
+    /// Extracts live [`HeroBattleState`] records for every non-token hero combatant in this arena.
+    pub async fn extract_hero_states(&self) -> Result<Vec<HeroBattleState>, ArenaError> {
+        let runtime = Arc::clone(&self.runtime);
+        tokio::task::spawn_blocking(move || runtime.extract_hero_states())
             .await
             .map_err(|_| ArenaError::Interrupted)?
             .map_err(ArenaError::Runtime)

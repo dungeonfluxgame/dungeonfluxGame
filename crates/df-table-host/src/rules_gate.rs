@@ -16,7 +16,7 @@ use df_rules::hero::{
 use df_rules::srd_equipment_prices::{EquipmentCategory, equipment};
 
 use crate::persona::intent::{Intent, IntentKind, IntentScene};
-use crate::world::inventory::BagView;
+use crate::world::inventory::{BagView, InventoryItem};
 
 /// Unarmed Strike is always available without carrying a weapon item (SRD 5.2.1 p. 15).
 pub const UNARMED_STRIKE_ID: &str = "unarmed_strike";
@@ -54,6 +54,9 @@ pub struct PreGateInput<'a> {
     pub scene: &'a IntentScene,
     /// Live server-owned inventory snapshot (authoritative over static sheet equipment lists).
     pub bag: Option<&'a BagView>,
+    /// Live inventory items carrying item-level `price_cp` (for costly Material components not
+    /// listed in the static SRD equipment catalog, such as diamonds, pearls, or incense).
+    pub bag_items: &'a [InventoryItem],
     pub hero_sheet: Option<&'a HeroSheet>,
     pub vitals: Option<&'a HeroVitals>,
     /// Current in-world game clock in seconds (for 24h Long Rest cooldown).
@@ -65,6 +68,14 @@ pub struct PreGateInput<'a> {
     pub rest_kind: Option<RestKind>,
     /// IDs of living NPCs currently present in the scene.
     pub living_npc_ids: &'a [String],
+}
+
+/// Material component item to deduct from the hero's live inventory when casting a spell whose
+/// costly Material component is consumed (SRD 5.2.1 p. 105).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsumedMaterial {
+    pub item_id: String,
+    pub count: u64,
 }
 
 /// Deterministic outcome of the Layer 2 pre-gate before any roll or narration.
@@ -82,11 +93,13 @@ pub enum GateDecision {
         weapon: String,
         escalate_to_battle: bool,
     },
-    /// Validated spell cast with deterministic vitals mutations to commit.
+    /// Validated spell cast with deterministic vitals mutations and optional consumed material
+    /// component deduction to commit.
     AllowCast {
         plan: CastPlan,
         replaces_concentration: Option<String>,
         vitals_changes: Vec<VitalsChange>,
+        consumed_material: Option<ConsumedMaterial>,
     },
     /// Validated rest with deterministic vitals mutation to commit.
     AllowRest {
@@ -119,6 +132,7 @@ pub enum GateRejection {
     NoSpellSlotLeft { level: u8 },
     UnknownAttackTarget { target: String },
     MissingRestKind,
+    CannotRestAtZeroHp,
     LongRestCooldown { remaining_secs: u64 },
 }
 
@@ -141,6 +155,7 @@ impl GateRejection {
             Self::NoSpellSlotLeft { .. } => "no_spell_slot_left",
             Self::UnknownAttackTarget { .. } => "unknown_attack_target",
             Self::MissingRestKind => "missing_rest_kind",
+            Self::CannotRestAtZeroHp => "cannot_rest_at_zero_hp",
             Self::LongRestCooldown { .. } => "long_rest_cooldown",
         }
     }
@@ -188,6 +203,9 @@ impl fmt::Display for GateRejection {
             }
             Self::MissingRestKind => {
                 formatter.write_str("rest intent lacks short or long rest kind")
+            }
+            Self::CannotRestAtZeroHp => {
+                formatter.write_str("cannot benefit from a rest at 0 Hit Points (SRD 5.2.1 p. 185)")
             }
             Self::LongRestCooldown { remaining_secs } => write!(
                 formatter,
@@ -239,14 +257,184 @@ pub fn non_proficient_armor_in_bag(bag: &BagView, armor_training: &[String]) -> 
     None
 }
 
-/// Whether the hero's live `BagView` contains at least one held item whose catalog price is at
-/// least `required_cp` (for costly spell Material components, SRD 5.2.1 p. 105).
+/// Structured material component category parsed from SRD catalog `SpellFacts::components`
+/// strings (never free-form player text).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MaterialKind {
+    Weapon,
+    HolySymbol,
+    HolyWater,
+    Diamond,
+    Pearl,
+    Incense,
+    Ink,
+    Named(String),
+}
+
+/// Structured costly Material component requirement parsed from `SpellFacts::components`
+/// (SRD 5.2.1 p. 105).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MaterialRequirement {
+    pub kind: MaterialKind,
+    pub required_cp: u64,
+    pub consumed: bool,
+}
+
+/// Parses the structured SRD catalog `SpellFacts::components` string into a typed costly Material
+/// requirement (`None` when the spell has no costly Material component).
 #[must_use]
-pub fn bag_has_costly_material(bag: &BagView, required_cp: u64) -> bool {
-    bag.lines.iter().filter(|line| line.count > 0).any(|line| {
-        df_rules::srd_equipment_prices::price_cp(&line.item)
-            .is_some_and(|price| price.copper() >= required_cp)
+pub fn parse_material_requirement(components: &str) -> Option<MaterialRequirement> {
+    let required_cp = costly_material_cp(components)?;
+    let (_, detail) = components.split_once('(')?;
+    let detail = detail.trim_end_matches(')').trim();
+    let lower = detail.to_ascii_lowercase();
+    let consumed = lower.contains("consumed") || lower.contains("consumes");
+    let kind = if lower.contains("holy water") {
+        MaterialKind::HolyWater
+    } else if lower.contains("holy symbol") {
+        MaterialKind::HolySymbol
+    } else if lower.contains("weapon") {
+        MaterialKind::Weapon
+    } else if lower.contains("diamond") {
+        MaterialKind::Diamond
+    } else if lower.contains("pearl") {
+        MaterialKind::Pearl
+    } else if lower.contains("incense") {
+        MaterialKind::Incense
+    } else if lower.contains("ink") {
+        MaterialKind::Ink
+    } else {
+        let before_worth = lower.split("worth").next().unwrap_or(&lower).trim();
+        let noun = before_worth
+            .split_whitespace()
+            .rev()
+            .find(|word| {
+                !matches!(
+                    *word,
+                    "a" | "an" | "the" | "of" | "some" | "burning" | "flask" | "vial" | "sprig"
+                )
+            })
+            .unwrap_or("component")
+            .trim_matches(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-')
+            .to_owned();
+        MaterialKind::Named(noun)
+    };
+    Some(MaterialRequirement {
+        kind,
+        required_cp,
+        consumed,
     })
+}
+
+fn item_matches_material(item_id: &str, item_name: &str, kind: &MaterialKind) -> bool {
+    let id_norm = item_id.to_ascii_lowercase().replace('_', "-");
+    let name_norm = item_name.to_ascii_lowercase();
+    match kind {
+        MaterialKind::Weapon => equipment(&id_norm).is_some_and(|entry| {
+            matches!(
+                entry.category,
+                EquipmentCategory::SimpleWeapon | EquipmentCategory::MartialWeapon
+            )
+        }),
+        MaterialKind::HolySymbol => {
+            id_norm == "holy-symbol"
+                || id_norm.starts_with("holy-symbol-")
+                || name_norm.contains("holy symbol")
+        }
+        MaterialKind::HolyWater => {
+            id_norm == "holy-water"
+                || id_norm.starts_with("holy-water-")
+                || name_norm.contains("holy water")
+        }
+        MaterialKind::Diamond => {
+            id_norm == "diamond"
+                || id_norm == "diamonds"
+                || id_norm.starts_with("diamond-")
+                || id_norm.ends_with("-diamond")
+                || name_norm.contains("diamond")
+        }
+        MaterialKind::Pearl => {
+            id_norm == "pearl"
+                || id_norm == "pearls"
+                || id_norm.starts_with("pearl-")
+                || id_norm.ends_with("-pearl")
+                || name_norm.contains("pearl")
+        }
+        MaterialKind::Incense => {
+            id_norm == "incense"
+                || id_norm.starts_with("incense-")
+                || id_norm.ends_with("-incense")
+                || name_norm.contains("incense")
+        }
+        MaterialKind::Ink => {
+            id_norm == "ink"
+                || (id_norm.starts_with("ink-") && id_norm != "ink-pen")
+                || id_norm.ends_with("-ink")
+        }
+        MaterialKind::Named(term) => {
+            !term.is_empty()
+                && (id_norm == *term
+                    || id_norm.starts_with(&format!("{term}-"))
+                    || id_norm.ends_with(&format!("-{term}"))
+                    || name_norm.contains(term.as_str()))
+        }
+    }
+}
+
+fn unit_price_cp_of(item_id: &str, bag_items: &[InventoryItem]) -> Option<u64> {
+    bag_items
+        .iter()
+        .find(|item| item.id == item_id && item.count > 0)
+        .and_then(|item| item.price_cp)
+        .or_else(|| df_rules::srd_equipment_prices::price_cp(item_id).map(|price| price.copper()))
+}
+
+/// Finds a matching costly Material component in `bag` (using catalog prices and item-level
+/// `price_cp` from `bag_items`) that satisfies `req`, returning the matched item id and units
+/// needed (`Some(ConsumedMaterial)` when consumed, or `Some` match metadata).
+fn match_costly_material(
+    bag: &BagView,
+    bag_items: &[InventoryItem],
+    req: &MaterialRequirement,
+) -> Option<(String, u64)> {
+    for line in bag.lines.iter().filter(|line| line.count > 0) {
+        if !item_matches_material(&line.item, &line.name, &req.kind) {
+            continue;
+        }
+        let Some(unit_cp) = unit_price_cp_of(&line.item, bag_items) else {
+            continue;
+        };
+        if unit_cp == 0 {
+            continue;
+        }
+        if unit_cp >= req.required_cp {
+            return Some((line.item.clone(), 1));
+        }
+        // For consumed bulk components (e.g. incense sticks or diamonds totaling the cost),
+        // allow consuming enough units from a single matching stack to meet `required_cp`.
+        if req.consumed {
+            let units_needed = req.required_cp.div_ceil(unit_cp);
+            if line.count >= units_needed {
+                return Some((line.item.clone(), units_needed));
+            }
+        }
+    }
+    None
+}
+
+/// Whether the hero's live `BagView` contains a matching held Material component worth at least
+/// the spell's required copper cost (never accepting unrelated expensive gear such as plate armor
+/// or a spyglass, SRD 5.2.1 p. 105).
+#[must_use]
+pub fn bag_has_costly_material(
+    bag: &BagView,
+    bag_items: &[InventoryItem],
+    components: &str,
+) -> bool {
+    let Some(req) = parse_material_requirement(components) else {
+        return true;
+    };
+    match_costly_material(bag, bag_items, &req).is_some()
 }
 
 fn reject(cause: GateRejection, in_fiction_refusal: impl Into<String>) -> GateDecision {
@@ -382,22 +570,27 @@ fn evaluate_cast(input: &PreGateInput<'_>) -> GateDecision {
         );
     }
 
-    // Verify costly Material components against live BagView (SRD 5.2.1 p. 105).
-    if let Some(required_cp) = costly_material_cp(plan.spell.components) {
-        let has_component = input
-            .bag
-            .is_some_and(|bag| bag_has_costly_material(bag, required_cp));
-        if !has_component {
-            return reject(
-                GateRejection::MissingMaterialComponent {
-                    spell: plan.spell.id.to_owned(),
-                    required_cp,
-                },
-                format!(
-                    "You lack the costly material component required to cast {}.",
-                    plan.spell.name
-                ),
-            );
+    // Verify costly Material components against live BagView + item prices (SRD 5.2.1 p. 105).
+    let mut consumed_material = None;
+    if let (Some(req), Some(bag)) = (parse_material_requirement(plan.spell.components), input.bag) {
+        match match_costly_material(bag, input.bag_items, &req) {
+            Some((item_id, count)) => {
+                if req.consumed {
+                    consumed_material = Some(ConsumedMaterial { item_id, count });
+                }
+            }
+            None => {
+                return reject(
+                    GateRejection::MissingMaterialComponent {
+                        spell: plan.spell.id.to_owned(),
+                        required_cp: req.required_cp,
+                    },
+                    format!(
+                        "You lack the costly material component required to cast {}.",
+                        plan.spell.name
+                    ),
+                );
+            }
         }
     }
 
@@ -424,6 +617,7 @@ fn evaluate_cast(input: &PreGateInput<'_>) -> GateDecision {
         plan,
         replaces_concentration,
         vitals_changes,
+        consumed_material,
     }
 }
 
@@ -506,6 +700,21 @@ fn evaluate_attack(input: &PreGateInput<'_>) -> GateDecision {
 }
 
 fn evaluate_rest(input: &PreGateInput<'_>) -> GateDecision {
+    if let Some(vitals) = input.vitals {
+        if vitals.is_exhaustion_dead() {
+            return reject(
+                GateRejection::ExhaustionDead,
+                "Total exhaustion has claimed your strength; you cannot rest.",
+            );
+        }
+        if vitals.current_hp == 0 {
+            return reject(
+                GateRejection::CannotRestAtZeroHp,
+                "You are at 0 Hit Points and must regain at least 1 Hit Point before you can \
+                 benefit from a rest (SRD 5.2.1 p. 185).",
+            );
+        }
+    }
     let Some(kind) = input.rest_kind else {
         return reject(
             GateRejection::MissingRestKind,
@@ -617,6 +826,7 @@ mod tests {
             intent: &injection,
             scene: &scene,
             bag: None,
+            bag_items: &[],
             hero_sheet: None,
             vitals: None,
             now_game_secs: 0,
@@ -640,6 +850,7 @@ mod tests {
             intent: &fallback,
             scene: &scene,
             bag: None,
+            bag_items: &[],
             hero_sheet: None,
             vitals: None,
             now_game_secs: 0,
@@ -680,6 +891,7 @@ mod tests {
             intent: &cast_intent,
             scene: &scene,
             bag: Some(&armored_bag),
+            bag_items: &[],
             hero_sheet: Some(&sheet),
             vitals: Some(&vitals),
             now_game_secs: 0,
@@ -714,6 +926,7 @@ mod tests {
             intent: &cast_intent,
             scene: &scene,
             bag: Some(&empty_bag),
+            bag_items: &[],
             hero_sheet: Some(&sheet),
             vitals: Some(&vitals),
             now_game_secs: 0,
@@ -736,7 +949,7 @@ mod tests {
             }
         ));
 
-        // 3) Costly Material component missing (e.g., Find Familiar requires 10 GP incense/herbs).
+        // 3) Costly Material component missing (e.g., Identify requires 100 GP pearl).
         let fresh_vitals = HeroVitals::fresh(&sheet);
         let mut sheet_with_identify = sheet.clone();
         if let Some(casting) = sheet_with_identify.spellcasting.as_mut() {
@@ -768,6 +981,7 @@ mod tests {
             intent: &cast_intent,
             scene: &scene,
             bag: Some(&empty_bag),
+            bag_items: &[],
             hero_sheet: Some(&sheet_with_identify),
             vitals: Some(&fresh_vitals),
             now_game_secs: 0,
@@ -808,6 +1022,7 @@ mod tests {
             intent: &attack,
             scene: &scene,
             bag: Some(&empty),
+            bag_items: &[],
             hero_sheet: None,
             vitals: None,
             now_game_secs: 0,
@@ -835,6 +1050,7 @@ mod tests {
             intent: &attack,
             scene: &scene,
             bag: Some(&bow_no_arrows),
+            bag_items: &[],
             hero_sheet: None,
             vitals: None,
             now_game_secs: 0,
@@ -862,6 +1078,7 @@ mod tests {
             intent: &attack,
             scene: &scene,
             bag: Some(&bow_with_arrows),
+            bag_items: &[],
             hero_sheet: None,
             vitals: None,
             now_game_secs: 0,
@@ -898,6 +1115,7 @@ mod tests {
             intent: &rest_intent,
             scene: &scene,
             bag: None,
+            bag_items: &[],
             hero_sheet: None,
             vitals: Some(&vitals),
             now_game_secs: 5_000,
@@ -920,6 +1138,7 @@ mod tests {
             intent: &rest_intent,
             scene: &scene,
             bag: None,
+            bag_items: &[],
             hero_sheet: None,
             vitals: Some(&vitals),
             now_game_secs: 1_000 + LONG_REST_COOLDOWN_SECS,
@@ -938,5 +1157,252 @@ mod tests {
                 },
             }
         );
+    }
+
+    #[test]
+    fn costly_material_rejects_unrelated_expensive_gear_and_tracks_consumed_component() {
+        use crate::world::inventory::ItemUse;
+
+        let (mut sheet, vitals) = wizard_sheet_and_vitals();
+        if let Some(casting) = sheet.spellcasting.as_mut() {
+            for spell_id in ["identify", "find-familiar", "protection-from-evil-and-good"] {
+                let facts = df_rules::spells::spell(spell_id).expect("spell in SRD");
+                casting.spells.push(df_rules::hero::SheetSpell {
+                    source: df_rules::hero::SpellSource::Class,
+                    ability: "int",
+                    always: false,
+                    slotless: false,
+                    free_use: None,
+                    restriction: None,
+                    id: facts.id,
+                    name: facts.name,
+                    level: facts.level,
+                    school: facts.school.title(),
+                    ritual: facts.ritual,
+                    concentration: facts.concentration,
+                    prepared: true,
+                    casting_time: facts.casting_time,
+                    range: facts.range,
+                    components: facts.components,
+                    duration: facts.duration,
+                    summary: facts.summary,
+                    page: facts.page,
+                });
+            }
+        }
+        let scene = scene_with_guard();
+        let cast_intent = intent_of_kind(IntentKind::Cast);
+
+        // Carrying a 1,000 GP spyglass must NOT satisfy Identify's 100 GP pearl requirement!
+        let spyglass_bag = bag_with(&[("spyglass", 1)]);
+        assert!(!bag_has_costly_material(
+            &spyglass_bag,
+            &[],
+            "V, S, M (a pearl worth 100+ GP)"
+        ));
+        let blocked = evaluate_intent(&PreGateInput {
+            speaker: "hero-1",
+            intent: &cast_intent,
+            scene: &scene,
+            bag: Some(&spyglass_bag),
+            bag_items: &[],
+            hero_sheet: Some(&sheet),
+            vitals: Some(&vitals),
+            now_game_secs: 0,
+            cast_spec: Some(CastGateSpec {
+                spell_id: "identify",
+                slot_level: 1,
+                as_ritual: false,
+                grant: None,
+            }),
+            attack_spec: None,
+            tool_id: None,
+            rest_kind: None,
+            living_npc_ids: &[],
+        });
+        assert!(matches!(
+            blocked,
+            GateDecision::Reject {
+                cause: GateRejection::MissingMaterialComponent {
+                    required_cp: 10_000,
+                    ..
+                },
+                ..
+            }
+        ));
+
+        // Carrying a 100 GP pearl satisfies Identify (NOT consumed).
+        let pearl_bag = bag_with(&[("pearl", 1)]);
+        let pearl_items = [InventoryItem {
+            id: "pearl".to_owned(),
+            name: "Lustrous Pearl".to_owned(),
+            look: "a 100 gp pearl".to_owned(),
+            usage: ItemUse::Kept,
+            count: 1,
+            price_cp: Some(10_000),
+            coin: None,
+        }];
+        let allowed_identify = evaluate_intent(&PreGateInput {
+            speaker: "hero-1",
+            intent: &cast_intent,
+            scene: &scene,
+            bag: Some(&pearl_bag),
+            bag_items: &pearl_items,
+            hero_sheet: Some(&sheet),
+            vitals: Some(&vitals),
+            now_game_secs: 0,
+            cast_spec: Some(CastGateSpec {
+                spell_id: "identify",
+                slot_level: 1,
+                as_ritual: false,
+                grant: None,
+            }),
+            attack_spec: None,
+            tool_id: None,
+            rest_kind: None,
+            living_npc_ids: &[],
+        });
+        assert!(matches!(
+            allowed_identify,
+            GateDecision::AllowCast {
+                consumed_material: None,
+                ..
+            }
+        ));
+
+        // Carrying 10 GP incense satisfies Find Familiar AND flags it for consumption.
+        let incense_bag = bag_with(&[("incense", 2)]);
+        let incense_items = [InventoryItem {
+            id: "incense".to_owned(),
+            name: "Ritual Incense".to_owned(),
+            look: "fragrant incense".to_owned(),
+            usage: ItemUse::Consumed,
+            count: 2,
+            price_cp: Some(1_000),
+            coin: None,
+        }];
+        let allowed_familiar = evaluate_intent(&PreGateInput {
+            speaker: "hero-1",
+            intent: &cast_intent,
+            scene: &scene,
+            bag: Some(&incense_bag),
+            bag_items: &incense_items,
+            hero_sheet: Some(&sheet),
+            vitals: Some(&vitals),
+            now_game_secs: 0,
+            cast_spec: Some(CastGateSpec {
+                spell_id: "find-familiar",
+                slot_level: 1,
+                as_ritual: false,
+                grant: None,
+            }),
+            attack_spec: None,
+            tool_id: None,
+            rest_kind: None,
+            living_npc_ids: &[],
+        });
+        assert!(matches!(
+            allowed_familiar,
+            GateDecision::AllowCast {
+                consumed_material: Some(ConsumedMaterial { ref item_id, count: 1 }),
+                ..
+            } if item_id == "incense"
+        ));
+
+        // Catalog Holy Water (25 GP) satisfies Protection from Evil and Good AND is consumed.
+        let holy_bag = bag_with(&[("holy-water", 1)]);
+        let allowed_protection = evaluate_intent(&PreGateInput {
+            speaker: "hero-1",
+            intent: &cast_intent,
+            scene: &scene,
+            bag: Some(&holy_bag),
+            bag_items: &[],
+            hero_sheet: Some(&sheet),
+            vitals: Some(&vitals),
+            now_game_secs: 0,
+            cast_spec: Some(CastGateSpec {
+                spell_id: "protection-from-evil-and-good",
+                slot_level: 1,
+                as_ritual: false,
+                grant: None,
+            }),
+            attack_spec: None,
+            tool_id: None,
+            rest_kind: None,
+            living_npc_ids: &[],
+        });
+        assert!(matches!(
+            allowed_protection,
+            GateDecision::AllowCast {
+                consumed_material: Some(ConsumedMaterial { ref item_id, count: 1 }),
+                ..
+            } if item_id == "holy-water"
+        ));
+    }
+
+    #[test]
+    fn rest_intent_is_rejected_at_zero_hp_and_exhaustion_six() {
+        let (_sheet, vitals) = wizard_sheet_and_vitals();
+        let scene = scene_with_guard();
+        let rest_intent = intent_of_kind(IntentKind::Rest);
+
+        let downed = vitals
+            .apply(&VitalsChange::Damage {
+                amount: vitals.max_hp,
+            })
+            .expect("0 HP");
+        for kind in [RestKind::Short, RestKind::Long] {
+            let decision = evaluate_intent(&PreGateInput {
+                speaker: "hero-1",
+                intent: &rest_intent,
+                scene: &scene,
+                bag: None,
+                bag_items: &[],
+                hero_sheet: None,
+                vitals: Some(&downed),
+                now_game_secs: 100_000,
+                cast_spec: None,
+                attack_spec: None,
+                tool_id: None,
+                rest_kind: Some(kind),
+                living_npc_ids: &[],
+            });
+            assert!(
+                matches!(
+                    decision,
+                    GateDecision::Reject {
+                        cause: GateRejection::CannotRestAtZeroHp,
+                        ..
+                    }
+                ),
+                "{kind:?}: {decision:?}"
+            );
+        }
+
+        let dead = vitals
+            .apply(&VitalsChange::AddExhaustion { levels: 6 })
+            .expect("exhaustion 6");
+        let dead_rest = evaluate_intent(&PreGateInput {
+            speaker: "hero-1",
+            intent: &rest_intent,
+            scene: &scene,
+            bag: None,
+            bag_items: &[],
+            hero_sheet: None,
+            vitals: Some(&dead),
+            now_game_secs: 100_000,
+            cast_spec: None,
+            attack_spec: None,
+            tool_id: None,
+            rest_kind: Some(RestKind::Long),
+            living_npc_ids: &[],
+        });
+        assert!(matches!(
+            dead_rest,
+            GateDecision::Reject {
+                cause: GateRejection::ExhaustionDead,
+                ..
+            }
+        ));
     }
 }

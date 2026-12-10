@@ -1,12 +1,9 @@
 //! Funding readiness reads the finance owner's persisted allocations and consent.
 //! A wallet balance or a campaign's sponsor intention never substitutes for that consent.
 
-use std::{
-    ops::{Deref, DerefMut},
-    sync::atomic::{AtomicUsize, Ordering},
-};
+use std::ops::{Deref, DerefMut};
 
-use tokio::sync::{Mutex, MutexGuard};
+use tokio::sync::MutexGuard;
 use tokio_postgres::Config;
 
 use df_campaign::{
@@ -18,40 +15,41 @@ use df_finance::host_funding::HostFunding;
 use df_persistence::postgres_tls::PostgresTransport;
 use df_types::{AccountId, CampaignId, SessionId};
 
-use crate::database::{Connection, Pool};
+use crate::database::{Connection, LazySlots, Pool};
 
 const FEED_BATCH: i64 = 256;
 
-struct HostSlot {
-    funding: Option<HostFunding>,
-    _driver: Option<crate::database::Driver>,
+struct HostConn {
+    funding: HostFunding,
+    _driver: crate::database::Driver,
 }
 
 struct HostFundingPool {
-    slots: Vec<Mutex<HostSlot>>,
-    next: AtomicUsize,
+    slots: LazySlots<HostConn>,
     dial: Option<(Config, PostgresTransport)>,
 }
 
-struct HostFundingGuard<'a>(MutexGuard<'a, HostSlot>);
+struct HostFundingGuard<'a>(MutexGuard<'a, Option<HostConn>>);
 
 impl Deref for HostFundingGuard<'_> {
     type Target = HostFunding;
 
     fn deref(&self) -> &Self::Target {
-        self.0
-            .funding
+        &self
+            .0
             .as_ref()
             .expect("host funding guard always holds a handle")
+            .funding
     }
 }
 
 impl DerefMut for HostFundingGuard<'_> {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        self.0
-            .funding
+        &mut self
+            .0
             .as_mut()
             .expect("host funding guard always holds a handle")
+            .funding
     }
 }
 
@@ -63,53 +61,38 @@ impl HostFundingPool {
     ) -> Result<Self, crate::database::DatabaseError> {
         let first = Connection::open(&config, &transport).await?;
         let Connection { client, driver } = first;
-        let size = size.max(1);
-        let mut slots = Vec::with_capacity(size);
-        slots.push(Mutex::new(HostSlot {
-            funding: Some(HostFunding::new(client)),
-            _driver: Some(driver),
-        }));
-        for _ in 1..size {
-            slots.push(Mutex::new(HostSlot {
-                funding: None,
-                _driver: None,
-            }));
-        }
         Ok(Self {
-            slots,
-            next: AtomicUsize::new(0),
+            slots: LazySlots::new(
+                HostConn {
+                    funding: HostFunding::new(client),
+                    _driver: driver,
+                },
+                size,
+            ),
             dial: Some((config, transport)),
         })
     }
 
     async fn acquire(&self) -> StoreResult<HostFundingGuard<'_>> {
-        let len = self.slots.len();
-        let start = self.next.fetch_add(1, Ordering::Relaxed) % len;
-        let mut slot = {
-            let mut chosen = None;
-            for offset in 0..len {
-                let candidate = &self.slots[(start + offset) % len];
-                if let Ok(guard) = candidate.try_lock() {
-                    chosen = Some(guard);
-                    break;
-                }
-            }
-            match chosen {
-                Some(guard) => guard,
-                None => self.slots[start].lock().await,
-            }
-        };
-        if slot.funding.is_none() {
-            let Some((config, transport)) = &self.dial else {
-                return Err(StoreError::Unavailable);
-            };
-            let Connection { client, driver } = Connection::open(config, transport)
-                .await
-                .map_err(|_| StoreError::Unavailable)?;
-            slot.funding = Some(HostFunding::new(client));
-            slot._driver = Some(driver);
-        }
-        Ok(HostFundingGuard(slot))
+        let guard = self
+            .slots
+            .acquire(
+                |conn| !conn.funding.is_closed(),
+                || async {
+                    let Some((config, transport)) = &self.dial else {
+                        return Err(StoreError::Unavailable);
+                    };
+                    let Connection { client, driver } = Connection::open(config, transport)
+                        .await
+                        .map_err(|_| StoreError::Unavailable)?;
+                    Ok(HostConn {
+                        funding: HostFunding::new(client),
+                        _driver: driver,
+                    })
+                },
+            )
+            .await?;
+        Ok(HostFundingGuard(guard))
     }
 }
 

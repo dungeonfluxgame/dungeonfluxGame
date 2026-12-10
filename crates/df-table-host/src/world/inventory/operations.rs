@@ -6,8 +6,8 @@ use df_rules::srd_equipment_prices::Weight;
 
 use super::bag::{Bought, DealPaid, Paid, check_load, deal_transfers, paying, purchase, with_till};
 use super::request::{
-    Changed, History, HistoryEntry, HistoryQuery, InventoryError, InventoryView, OwnerList,
-    PriceRequest, Priced, SetRequest, TransferRequest,
+    AttuneRequest, Changed, History, HistoryEntry, HistoryQuery, InventoryError, InventoryView,
+    OwnerList, PriceRequest, Priced, SetRequest, TransferRequest,
 };
 use super::store::{Once, read_index, read_inventory, transact, transact_once};
 use super::{
@@ -225,7 +225,8 @@ fn change_keyed_tagged(
             why: format!("picked up by {owner}"),
         }));
         let (mut lying_after, lying_applied) = apply_changes(&lying, &moves)?;
-        // Money stays money where it lies.
+        // Money stays money where it lies, and non-sellable items stay non-sellable across
+        // drop/pickup.
         for left in ground.left {
             let coin = inventory.item(&left.item).and_then(|held| held.coin);
             if let Some(lies) = lying_after
@@ -234,6 +235,18 @@ fn change_keyed_tagged(
                 .find(|held| held.id == left.item)
             {
                 lies.coin = coin;
+            }
+            if inventory.non_sellable.contains(&left.item)
+                && !lying_after.non_sellable.contains(&left.item)
+            {
+                lying_after.non_sellable.push(left.item.clone());
+            }
+        }
+        for picked in ground.picked {
+            if lying.non_sellable.contains(&picked.item)
+                && !after.non_sellable.contains(&picked.item)
+            {
+                after.non_sellable.push(picked.item.clone());
             }
         }
         applied.extend(lying_applied);
@@ -284,6 +297,43 @@ pub(super) fn price(book: &WorldBook, request: &PriceRequest) -> Result<Priced, 
             }
         };
         Ok((vec![inventory], priced))
+    })
+}
+
+/// Attunes `request.owner` to `request.item`, enforcing the SRD 5.2.1 3-item Attunement cap
+/// ([`Inventory::attune`]).
+pub(super) fn attune(
+    book: &WorldBook,
+    operation: Option<&OperationKey>,
+    request: &AttuneRequest,
+) -> Result<Once<InventoryView>, InventoryError> {
+    check_owner(&request.owner)?;
+    transact_once(book, operation, &[request.owner.as_str()], |stored| {
+        let Some(Some(inventory)) = stored.into_iter().next() else {
+            return Err(InventoryError::UnknownOwner {
+                owner: request.owner.clone(),
+            });
+        };
+        let after = inventory.attune(&request.item)?;
+        Ok((vec![after.clone()], view_of(after)))
+    })
+}
+
+/// Ends attunement of `request.owner` to `request.item` ([`Inventory::unattune`]).
+pub(super) fn unattune(
+    book: &WorldBook,
+    operation: Option<&OperationKey>,
+    request: &AttuneRequest,
+) -> Result<Once<InventoryView>, InventoryError> {
+    check_owner(&request.owner)?;
+    transact_once(book, operation, &[request.owner.as_str()], |stored| {
+        let Some(Some(inventory)) = stored.into_iter().next() else {
+            return Err(InventoryError::UnknownOwner {
+                owner: request.owner.clone(),
+            });
+        };
+        let after = inventory.unattune(&request.item)?;
+        Ok((vec![after.clone()], view_of(after)))
     })
 }
 

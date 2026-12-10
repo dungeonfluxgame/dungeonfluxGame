@@ -78,7 +78,7 @@ if [ -z "$fonts" ]; then
   echo "build-web: content/site-assets.json names no fonts.stylesheet" >&2
   exit 1
 fi
-sed "s|%FONTS_STYLESHEET%|$fonts|" $APP/web/index.html > "$stage/index.html"
+sed "s|data-df-font=\"stylesheet\" rel=\"stylesheet\" href=\"[^\"]*\"|data-df-font=\"stylesheet\" rel=\"stylesheet\" href=\"$fonts\"|" $APP/web/index.html > "$stage/index.html"
 cp $APP/web/google-g.svg "$stage/assets/google-g.svg"
 cp docs/assets/establishing-harbor-canal-rowboat-bridge.webp "$stage/assets/landing.webp"
 

@@ -938,3 +938,248 @@ async fn exhaustion_level_subtracts_two_per_level_from_d20_checks() {
     let rolled = run.rolled.expect("check rolled");
     assert_eq!(rolled.view.total, 13);
 }
+
+#[tokio::test]
+async fn run_check_routes_social_influence_and_enforces_24h_lockout_on_routes() {
+    use super::flow::INFLUENCE_LOCKOUT_SECS;
+    use super::request::LiveCheckContext;
+
+    let unwilling_verdict = with(
+        trivial_answer(),
+        serde_json::json!({
+            "feasibility": "socially_unwilling",
+            "reason": "socially_unwilling"
+        }),
+    );
+    let hesitant_verdict = with(
+        athletics_answer(),
+        serde_json::json!({
+            "feasibility": "socially_hesitant",
+            "reason": "socially_hesitant",
+            "ability": "charisma",
+            "skill": "persuasion",
+            "dc_band": 15
+        }),
+    );
+
+    // Script: 1) unwilling (no lines), 2) hesitant fail (2 lines), 3) hesitant locked-out
+    // (stops before lines), 4) hesitant retry after 24h (2 lines).
+    let script = vec![
+        unwilling_verdict,
+        hesitant_verdict.clone(),
+        line_answer(BEFORE, AFTER),
+        line_answer(BEFORE, AFTER),
+        hesitant_verdict.clone(),
+        hesitant_verdict,
+        line_answer(BEFORE, AFTER),
+        line_answer(BEFORE, AFTER),
+    ];
+    let table = table(script).await;
+    // Dice: [19, 4] for hostile disadvantage fail (kept 4 + CHA -1 = 3 < DC 18);
+    // [20, 19] for retry after 24h (kept 19 + CHA -1 = 18 >= DC 18 -> success).
+    let routes = routes_over(&table, dice_showing(&[19, 4, 20, 19]));
+
+    let mut req = request("I urge the archmage guard to unlock the vault.");
+    req.judge.live_context = Some(LiveCheckContext {
+        social_target_id: Some("archmage_guard".to_owned()),
+        social_target_attitude: Some("hostile".to_owned()),
+        social_target_int: Some(18),
+        social_topic: Some("open_vault".to_owned()),
+        ..LiveCheckContext::default()
+    });
+
+    // 1) SociallyUnwilling auto-fails with zero dice rolled.
+    let clock = VirtualClock::over(table.app());
+    let unwilling_run = run_check(&routes, &clock, &req)
+        .await
+        .expect("unwilling resolves without roll");
+    assert_eq!(unwilling_run.rolled, None);
+
+    // 2) SociallyHesitant uses DC = max(15, 18) = 18 and Hostile Disadvantage (kept 4).
+    let clock = VirtualClock::over(table.app());
+    let failed_run = run_check(&routes, &clock, &req)
+        .await
+        .expect("hesitant resolves");
+    let rolled = failed_run.rolled.expect("hesitant rolled");
+    assert_eq!(rolled.view.target.as_ref().map(|t| t.value), Some(18));
+    assert_eq!(rolled.view.dice.len(), 2, "Hostile imposes Disadvantage");
+    assert_eq!(
+        rolled.view.outcome,
+        Some(df_playground::fixture::RollOutcome::Failure)
+    );
+
+    // 3) Immediate retry is rejected with InfluenceLockedOut before any dice are rolled.
+    let clock = VirtualClock::over(table.app());
+    let locked = run_check(&routes, &clock, &req)
+        .await
+        .expect_err("locked out for 24h");
+    assert!(
+        matches!(
+            locked,
+            CheckRouteError::BadRequest {
+                cause: CheckError::InfluenceLockedOut { ref target, remaining_secs }
+            } if target == "archmage_guard" && remaining_secs > 0
+        ),
+        "{locked:?}"
+    );
+
+    // 4) Advancing the route game clock by 24h unlocks retry and succeeds against DC 18.
+    routes.advance_game_secs(INFLUENCE_LOCKOUT_SECS);
+    let clock = VirtualClock::over(table.app());
+    let retried = run_check(&routes, &clock, &req)
+        .await
+        .expect("24h elapsed allows retry");
+    let rolled = retried.rolled.expect("retry rolled");
+    assert_eq!(
+        rolled.view.outcome,
+        Some(df_playground::fixture::RollOutcome::Success)
+    );
+}
+
+#[tokio::test]
+async fn run_check_hydrates_live_context_and_non_proficient_armor_disadvantage_for_hero() {
+    use df_rules::hero::VitalsChange;
+    use df_table::creation::{CreationTable, HeroStart};
+    use df_table::identity::SeatId;
+    use df_table::machine::{CarryItem, Entry};
+
+    use crate::creation::rules::HeroRules;
+    use crate::world::document::WorldDelta;
+    use crate::world::inventory::{Inventory, InventoryItem, ItemUse, OwnerKind};
+
+    let table = table(answers()).await;
+    let app = table.app();
+    let hero_id: u64 = 77;
+    let owner = crate::creation::rules::sheet_id(hero_id);
+
+    // Copy the warrior persona under hero-77 with matching id so prepare_wording loads it.
+    let persona_src = table
+        .running
+        .playground_path("assets/personas/gauntlet_warrior.persona.json");
+    let persona_dst = table
+        .running
+        .playground_path(&format!("assets/personas/{owner}.persona.json"));
+    let persona_text = std::fs::read_to_string(&persona_src)
+        .expect("reads persona")
+        .replace("\"gauntlet_warrior\"", &format!("\"{owner}\""));
+    std::fs::write(&persona_dst, persona_text).expect("writes hero persona");
+
+    // Build a Wizard (no armor training) in players/creation.json.
+    let players_dir = app
+        .playground()
+        .files()
+        .assets()
+        .join(crate::seat::PLAYERS_DIRECTORY);
+    std::fs::create_dir_all(&players_dir).expect("players dir");
+    let seat = SeatId::new(1);
+    let mut creation =
+        CreationTable::enter(&Entry::carrying(vec![CarryItem::Seat(seat)])).expect("enter");
+    creation
+        .begin(
+            seat,
+            HeroStart {
+                hero: hero_id,
+                name: "Alden".to_owned(),
+                species: "dwarf".to_owned(),
+                class: "wizard".to_owned(),
+                portrait: None,
+                public_story: Vec::new(),
+            },
+            &HeroRules,
+        )
+        .expect("begin");
+    let picks = [
+        ("background", "sage"),
+        ("background-cantrip-1", "light"),
+        ("background-cantrip-2", "mage-hand"),
+        ("background-spell", "detect-magic"),
+        ("background-casting-ability", "intelligence"),
+        ("ability-method", "point-buy"),
+        ("strength", "8"),
+        ("dexterity", "14"),
+        ("constitution", "15"),
+        ("intelligence", "15"),
+        ("wisdom", "10"),
+        ("charisma", "8"),
+        ("ability-increase", "one-each"),
+        ("class-skill-1", "investigation"),
+        ("class-skill-2", "medicine"),
+        ("language-1", "dwarvish"),
+        ("language-2", "elvish"),
+        ("alignment", "neutral-good"),
+        ("class-equipment", "a"),
+        ("background-equipment", "a"),
+        ("cantrip-1", "light"),
+        ("cantrip-2", "mage-hand"),
+        ("cantrip-3", "prestidigitation"),
+        ("spellbook-1", "detect-magic"),
+        ("spellbook-2", "comprehend-languages"),
+        ("spellbook-3", "identify"),
+        ("spellbook-4", "magic-missile"),
+        ("spellbook-5", "shield"),
+        ("spellbook-6", "sleep"),
+        ("prepared-1", "magic-missile"),
+        ("prepared-2", "shield"),
+        ("prepared-3", "sleep"),
+        ("prepared-4", "detect-magic"),
+    ];
+    for (slot, opt) in picks {
+        creation
+            .choose(seat, slot, opt, &HeroRules)
+            .expect("choose");
+    }
+    let build = creation.build_of(hero_id).expect("built hero");
+    HeroRules::sheet(build.hero.as_ref().expect("hero"), &build.draft).expect("legal wizard build");
+    let bytes = serde_json::to_vec(&creation).expect("serialize creation");
+    std::fs::write(players_dir.join("creation.json"), bytes).expect("write creation.json");
+
+    // Set Exhaustion 2 in live vitals and put non-proficient chain-mail in the wizard's live bag.
+    crate::creation::apply_vitals(app, hero_id, VitalsChange::AddExhaustion { levels: 2 })
+        .await
+        .expect("exhaustion 2");
+    let bag = Inventory::new(
+        &owner,
+        OwnerKind::Character,
+        vec![InventoryItem {
+            id: "chain-mail".to_owned(),
+            name: "Chain Mail".to_owned(),
+            look: "heavy steel mail".to_owned(),
+            usage: ItemUse::Kept,
+            count: 1,
+            price_cp: Some(7_500),
+            coin: None,
+        }],
+    )
+    .expect("valid bag");
+    app.world_book()
+        .commit(WorldDelta::inventories(
+            vec![(owner.clone(), None)],
+            vec![bag],
+        ))
+        .expect("commit bag");
+
+    let mut req = request("I climb the cliff.");
+    req.judge.character = owner.clone();
+    req.judge.sheet.id = owner;
+    req.judge.live_context = None;
+
+    // Disadvantage draws two d20s ([18, 12] -> keeps 12); STR +3, Prof +2, Exhaustion 2 (-4) = 13.
+    let (check_run, _clock) = run(&table, &[18, 12], &req).await;
+    let rolled = check_run.rolled.expect("rolled");
+    assert_eq!(
+        rolled.view.dice.len(),
+        2,
+        "non-proficient armor imposes Disadvantage on STR checks"
+    );
+    assert_eq!(
+        rolled.view.total, 13,
+        "kept 12 + STR 3 + Prof 2 - 4 (Exhaustion 2)"
+    );
+    // Verify the judge received hydrated live_state automatically.
+    let asked_facts = table.facts_of(0);
+    assert_eq!(asked_facts["character"]["live_state"]["exhaustion"], 2);
+    assert_eq!(
+        asked_facts["character"]["live_state"]["inventory"][0],
+        "chain-mail"
+    );
+}

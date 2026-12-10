@@ -1,10 +1,11 @@
 //! Connection drivers remain owned; migrations are serialized and recorded transactionally.
 
 use std::{
+    future::Future,
     ops::{Deref, DerefMut},
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -18,10 +19,10 @@ use tokio_postgres::{Client, Config};
 use df_persistence::postgres_tls::{PostgresTransport, connect};
 
 /// Default bounded connection pool size for hosted database adapters.
-pub(crate) const DEFAULT_POOL_SIZE: usize = 8;
+pub(crate) const DEFAULT_POOL_SIZE: usize = 3;
 
-/// Bounded connection pool size for `TablePlacementDirectory` and `HostFunding`.
-pub(crate) const SECONDARY_POOL_SIZE: usize = 4;
+/// Bounded connection pool size for `TablePlacementDirectory` and `Finance`.
+pub(crate) const SECONDARY_POOL_SIZE: usize = 2;
 
 pub(crate) struct Connection {
     pub(crate) client: Client,
@@ -86,8 +87,143 @@ impl Connection {
     }
 }
 
-struct PoolSlot {
-    connection: Option<Connection>,
+struct LazySlot<T> {
+    inner: Mutex<Option<T>>,
+    open: AtomicBool,
+}
+
+/// Bounded round-robin slot pool with lazy opening, preference for already-open idle slots,
+/// automatic reconnect when a slot's handle closes, and fallback to waiting on an already-open
+/// slot when dialing a new connection fails (e.g. under a tight PostgreSQL `CONNECTION LIMIT`).
+pub(crate) struct LazySlots<T> {
+    slots: Vec<LazySlot<T>>,
+    next: AtomicUsize,
+}
+
+impl<T> LazySlots<T> {
+    pub(crate) fn new(first: T, size: usize) -> Self {
+        let size = size.max(1);
+        let mut slots = Vec::with_capacity(size);
+        slots.push(LazySlot {
+            inner: Mutex::new(Some(first)),
+            open: AtomicBool::new(true),
+        });
+        for _ in 1..size {
+            slots.push(LazySlot {
+                inner: Mutex::new(None),
+                open: AtomicBool::new(false),
+            });
+        }
+        Self {
+            slots,
+            next: AtomicUsize::new(0),
+        }
+    }
+
+    async fn lock_first(&self) -> MutexGuard<'_, Option<T>> {
+        self.slots[0].inner.lock().await
+    }
+
+    fn first_open_slot_from(&self, start: usize) -> Option<usize> {
+        let len = self.slots.len();
+        (0..len)
+            .map(|offset| (start + offset) % len)
+            .find(|&idx| self.slots[idx].open.load(Ordering::Acquire))
+    }
+
+    async fn wait_for_open_slot(
+        &self,
+        start: usize,
+        failed_index: usize,
+        is_live: &impl Fn(&T) -> bool,
+    ) -> Option<MutexGuard<'_, Option<T>>> {
+        let len = self.slots.len();
+        // First check if any open slot became free while the dial was in flight.
+        for offset in 0..len {
+            let idx = (start + offset) % len;
+            if let Ok(guard) = self.slots[idx].inner.try_lock()
+                && guard.as_ref().is_some_and(is_live)
+            {
+                self.slots[idx].open.store(true, Ordering::Release);
+                return Some(guard);
+            }
+        }
+        // Otherwise wait on another slot known to hold an open connection.
+        for offset in 0..len {
+            let idx = (start + offset) % len;
+            if idx == failed_index || !self.slots[idx].open.load(Ordering::Acquire) {
+                continue;
+            }
+            let guard = self.slots[idx].inner.lock().await;
+            if guard.as_ref().is_some_and(is_live) {
+                return Some(guard);
+            }
+            self.slots[idx].open.store(false, Ordering::Release);
+        }
+        None
+    }
+
+    pub(crate) async fn acquire<E, F, Fut>(
+        &self,
+        is_live: impl Fn(&T) -> bool,
+        dial: F,
+    ) -> Result<MutexGuard<'_, Option<T>>, E>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<T, E>>,
+    {
+        let len = self.slots.len();
+        let start = self.next.fetch_add(1, Ordering::Relaxed) % len;
+        // Pass 1: prefer an already-open, non-closed idle slot before dialing an un-opened slot.
+        for offset in 0..len {
+            let idx = (start + offset) % len;
+            if let Ok(guard) = self.slots[idx].inner.try_lock() {
+                if guard.as_ref().is_some_and(&is_live) {
+                    self.slots[idx].open.store(true, Ordering::Release);
+                    return Ok(guard);
+                }
+                self.slots[idx].open.store(false, Ordering::Release);
+            }
+        }
+        // Pass 2: claim any unlocked slot to dial/reconnect, or await an open slot if all busy.
+        let (slot_index, mut guard) = {
+            let mut chosen = None;
+            for offset in 0..len {
+                let idx = (start + offset) % len;
+                if let Ok(guard) = self.slots[idx].inner.try_lock() {
+                    chosen = Some((idx, guard));
+                    break;
+                }
+            }
+            match chosen {
+                Some(found) => found,
+                None => {
+                    let wait_idx = self.first_open_slot_from(start).unwrap_or(start);
+                    (wait_idx, self.slots[wait_idx].inner.lock().await)
+                }
+            }
+        };
+        if guard.as_ref().is_some_and(&is_live) {
+            self.slots[slot_index].open.store(true, Ordering::Release);
+            return Ok(guard);
+        }
+        *guard = None;
+        self.slots[slot_index].open.store(false, Ordering::Release);
+        match dial().await {
+            Ok(fresh) => {
+                *guard = Some(fresh);
+                self.slots[slot_index].open.store(true, Ordering::Release);
+                Ok(guard)
+            }
+            Err(err) => {
+                drop(guard);
+                if let Some(fallback) = self.wait_for_open_slot(start, slot_index, &is_live).await {
+                    return Ok(fallback);
+                }
+                Err(err)
+            }
+        }
+    }
 }
 
 enum PoolOrigin {
@@ -100,8 +236,7 @@ enum PoolOrigin {
 }
 
 struct PoolInner {
-    slots: Vec<Mutex<PoolSlot>>,
-    next: AtomicUsize,
+    slots: LazySlots<Connection>,
     origin: PoolOrigin,
 }
 
@@ -113,7 +248,7 @@ pub(crate) struct Pool(Arc<PoolInner>);
 
 /// Checked-out connection from a [`Pool`]; returns the slot to the pool on drop.
 pub(crate) struct PoolGuard<'a> {
-    slot: MutexGuard<'a, PoolSlot>,
+    slot: MutexGuard<'a, Option<Connection>>,
 }
 
 impl Deref for PoolGuard<'_> {
@@ -121,7 +256,6 @@ impl Deref for PoolGuard<'_> {
 
     fn deref(&self) -> &Self::Target {
         self.slot
-            .connection
             .as_ref()
             .expect("pool guard always holds a live connection")
     }
@@ -130,7 +264,6 @@ impl Deref for PoolGuard<'_> {
 impl DerefMut for PoolGuard<'_> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.slot
-            .connection
             .as_mut()
             .expect("pool guard always holds a live connection")
     }
@@ -147,10 +280,7 @@ impl Pool {
     /// the connection to an adapter).
     pub(crate) fn single(connection: Connection) -> Self {
         Self(Arc::new(PoolInner {
-            slots: vec![Mutex::new(PoolSlot {
-                connection: Some(connection),
-            })],
-            next: AtomicUsize::new(0),
+            slots: LazySlots::new(connection, 1),
             origin: PoolOrigin::Single,
         }))
     }
@@ -174,17 +304,8 @@ impl Pool {
         role: Option<&str>,
     ) -> Result<Self, DatabaseError> {
         let first = Connection::open_with_role(&config, &transport, role).await?;
-        let size = size.max(1);
-        let mut slots = Vec::with_capacity(size);
-        slots.push(Mutex::new(PoolSlot {
-            connection: Some(first),
-        }));
-        for _ in 1..size {
-            slots.push(Mutex::new(PoolSlot { connection: None }));
-        }
         Ok(Self(Arc::new(PoolInner {
-            slots,
-            next: AtomicUsize::new(0),
+            slots: LazySlots::new(first, size),
             origin: PoolOrigin::Dial {
                 config: Box::new(config),
                 transport,
@@ -193,47 +314,33 @@ impl Pool {
         })))
     }
 
-    /// Checks out a connection slot round-robin, dialing or reconnecting if closed.
+    /// Checks out a connection slot, preferring already-open idle slots and falling back to an
+    /// open slot if dialing an additional slot fails.
     pub(crate) async fn acquire(&self) -> Result<PoolGuard<'_>, DatabaseError> {
-        let len = self.0.slots.len();
-        let start = self.0.next.fetch_add(1, Ordering::Relaxed) % len;
-        let mut slot = {
-            let mut chosen = None;
-            for offset in 0..len {
-                let candidate = &self.0.slots[(start + offset) % len];
-                if let Ok(guard) = candidate.try_lock() {
-                    chosen = Some(guard);
-                    break;
+        match &self.0.origin {
+            PoolOrigin::Single => {
+                let slot = self.0.slots.lock_first().await;
+                if slot.is_none() {
+                    return Err(DatabaseError::Connect);
                 }
+                Ok(PoolGuard { slot })
             }
-            match chosen {
-                Some(guard) => guard,
-                None => self.0.slots[start].lock().await,
-            }
-        };
-        let needs_dial = match &slot.connection {
-            Some(conn) => conn.client.is_closed(),
-            None => true,
-        };
-        if needs_dial {
-            match &self.0.origin {
-                PoolOrigin::Single => {
-                    if slot.connection.is_none() {
-                        return Err(DatabaseError::Connect);
-                    }
-                }
-                PoolOrigin::Dial {
-                    config,
-                    transport,
-                    role,
-                } => {
-                    let fresh =
-                        Connection::open_with_role(config, transport, role.as_deref()).await?;
-                    slot.connection = Some(fresh);
-                }
+            PoolOrigin::Dial {
+                config,
+                transport,
+                role,
+            } => {
+                let slot = self
+                    .0
+                    .slots
+                    .acquire(
+                        |conn| !conn.client.is_closed(),
+                        || Connection::open_with_role(config, transport, role.as_deref()),
+                    )
+                    .await?;
+                Ok(PoolGuard { slot })
             }
         }
-        Ok(PoolGuard { slot })
     }
 }
 
@@ -666,3 +773,110 @@ pub(crate) const MIGRATIONS: &[(i32, &str)] = &[
 #[cfg(test)]
 #[path = "database_deploy_tests.rs"]
 mod deploy_tests;
+
+#[cfg(test)]
+mod pool_slot_tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+
+    use super::LazySlots;
+
+    struct FakeConn {
+        id: usize,
+        closed: Arc<AtomicBool>,
+    }
+
+    impl FakeConn {
+        fn live(id: usize) -> (Self, Arc<AtomicBool>) {
+            let closed = Arc::new(AtomicBool::new(false));
+            (
+                Self {
+                    id,
+                    closed: Arc::clone(&closed),
+                },
+                closed,
+            )
+        }
+
+        fn is_live(&self) -> bool {
+            !self.closed.load(Ordering::Acquire)
+        }
+    }
+
+    #[tokio::test]
+    async fn sequential_acquires_reuse_open_slot_without_dialing_unopened_slots() {
+        let (first, _closed) = FakeConn::live(1);
+        let pool = LazySlots::new(first, 3);
+        let dials = AtomicUsize::new(0);
+
+        for _ in 0..8 {
+            let guard = pool
+                .acquire(FakeConn::is_live, || async {
+                    dials.fetch_add(1, Ordering::SeqCst);
+                    Ok::<_, ()>(FakeConn::live(99).0)
+                })
+                .await
+                .expect("reuses slot 0");
+            assert_eq!(guard.as_ref().unwrap().id, 1);
+        }
+        assert_eq!(
+            dials.load(Ordering::SeqCst),
+            0,
+            "sequential traffic must reuse already-open idle slot without dialing"
+        );
+    }
+
+    #[tokio::test]
+    async fn dial_failure_falls_back_to_waiting_on_already_open_slot() {
+        let (first, _closed) = FakeConn::live(1);
+        let pool = Arc::new(LazySlots::new(first, 3));
+        let held = pool
+            .acquire(FakeConn::is_live, || async {
+                Err::<FakeConn, &str>("nope")
+            })
+            .await
+            .expect("acquires slot 0");
+        assert_eq!(held.as_ref().unwrap().id, 1);
+
+        let dials = Arc::new(AtomicUsize::new(0));
+        let pool_clone = Arc::clone(&pool);
+        let dials_clone = Arc::clone(&dials);
+        let waiter = tokio::spawn(async move {
+            let guard = pool_clone
+                .acquire(FakeConn::is_live, || async {
+                    dials_clone.fetch_add(1, Ordering::SeqCst);
+                    Err::<FakeConn, &str>("connection_limit_reached")
+                })
+                .await
+                .expect("must fall back to waiting on open slot 0");
+            guard.as_ref().unwrap().id
+        });
+
+        // Give the waiter a chance to fail dialing slot 1 and park on slot 0.
+        tokio::task::yield_now().await;
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        assert_eq!(dials.load(Ordering::SeqCst), 1);
+
+        // Releasing slot 0 immediately unblocks the waiter without returning an error.
+        drop(held);
+        let got_id = waiter.await.unwrap();
+        assert_eq!(got_id, 1);
+    }
+
+    #[tokio::test]
+    async fn closed_slot_reconnects_automatically() {
+        let (first, closed0) = FakeConn::live(1);
+        let pool = LazySlots::new(first, 2);
+        closed0.store(true, Ordering::Release);
+
+        let guard = pool
+            .acquire(FakeConn::is_live, || async {
+                Ok::<_, ()>(FakeConn::live(2).0)
+            })
+            .await
+            .expect("reconnects closed slot");
+        assert_eq!(guard.as_ref().unwrap().id, 2);
+    }
+}

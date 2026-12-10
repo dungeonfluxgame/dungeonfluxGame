@@ -1290,3 +1290,224 @@ async fn battle_view_cache_reuses_arc_at_same_revision_and_invalidates_on_step()
     let parsed: serde_json::Value = serde_json::from_slice(&third).expect("valid json");
     assert_eq!(parsed["paused"], serde_json::json!(true));
 }
+
+async fn post_json(
+    address: std::net::SocketAddr,
+    path: &str,
+    body: &str,
+) -> (u16, String, Vec<u8>) {
+    let mut stream = TcpStream::connect(address).await.expect("connected");
+    let raw = format!(
+        "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(raw.as_bytes()).await.expect("sent");
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.expect("read");
+    let split = response
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("a header end");
+    let head = String::from_utf8_lossy(&response[..split]).to_string();
+    let status = head[9..12].parse().expect("a status");
+    let content_type = head
+        .lines()
+        .find_map(|line| {
+            line.to_ascii_lowercase()
+                .strip_prefix("content-type: ")
+                .map(str::to_owned)
+        })
+        .unwrap_or_default();
+    (status, content_type, response[split + 4..].to_vec())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dev_reset_applies_hero_states_and_hero_states_endpoint_exposes_them() {
+    use crate::routes::BattleHeroStatesView;
+    use df_battle_script::HeroBattleState;
+    use std::collections::BTreeMap;
+
+    let (address, _folders) = serve(Duration::from_secs(3600)).await;
+    let mut spell_slots = BTreeMap::new();
+    spell_slots.insert(1, 2);
+    spell_slots.insert(2, 1);
+    let mut ammunition = BTreeMap::new();
+    ammunition.insert("arrow".to_owned(), 11);
+    let mut materials = BTreeMap::new();
+    materials.insert("diamonds".to_owned(), 300);
+
+    let injected = HeroBattleState {
+        hero_id: "hero".to_owned(),
+        hp: 4,
+        max_hp: 7,
+        temp_hp: 3,
+        spell_slots: spell_slots.clone(),
+        pact_slots_left: None,
+        ammunition: ammunition.clone(),
+        exhaustion: 2,
+        concentration: Some("bless".to_owned()),
+        material_components: Some(materials.clone()),
+    };
+
+    let body = serde_json::json!({ "hero_states": [injected] }).to_string();
+    let (status, _, reply_bytes) =
+        post_json(address, "/dev/battle/reset?level=aaaaaaaa", &body).await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&reply_bytes));
+    let reply: DevReply = serde_json::from_slice(&reply_bytes).expect("dev reply");
+    assert!(reply.errors.is_empty(), "{:?}", reply.errors);
+
+    // Both /dev/battle/hero-states/{level} and /battle/hero-states/{level} report synced resources.
+    for path in [
+        "/dev/battle/hero-states/aaaaaaaa",
+        "/battle/hero-states/aaaaaaaa",
+    ] {
+        let (status, _, bytes) = get(address, path).await;
+        assert_eq!(status, 200, "{path}: {}", String::from_utf8_lossy(&bytes));
+        let view: BattleHeroStatesView = serde_json::from_slice(&bytes).expect("hero states view");
+        assert_eq!(view.level, "aaaaaaaa");
+        let hero = view
+            .hero_states
+            .iter()
+            .find(|h| h.hero_id == "hero")
+            .expect("hero present");
+        assert_eq!(hero.hp, 4);
+        assert_eq!(hero.max_hp, 7);
+        assert_eq!(hero.temp_hp, 3);
+        assert_eq!(hero.spell_slots, spell_slots);
+        assert_eq!(hero.ammunition, ammunition);
+        assert_eq!(hero.exhaustion, 2);
+        assert_eq!(hero.concentration.as_deref(), Some("bless"));
+        assert_eq!(hero.material_components, Some(materials.clone()));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gauntlet_advance_carries_hero_states_and_applies_short_rest_only_when_configured() {
+    use crate::routes::BattleHeroStatesView;
+    use df_battle_script::HeroBattleState;
+    use std::collections::BTreeMap;
+
+    // Minimal scripted arena where heroes spawn at full 40/40 HP and 3/2 spell slots on each wave,
+    // proving wave transitions preserve damaged HP / spent slots / ammo / exhaustion rather than
+    // granting a free Long Rest.
+    let turns = r#"local turns = {}
+function turns.start(encounter)
+    local order = {}
+    for _, spec in ipairs(encounter) do
+        local entity = ecs.spawn()
+        ecs.set(entity, "Combatant", {
+            id = spec.id, name = spec.name, side = spec.side,
+            kind = spec.id, size = "medium",
+        })
+        ecs.set(entity, "Position", { col = spec.col, row = spec.row })
+        ecs.set(entity, "Health", { hp = 40, max = 40, temp = 0 })
+        ecs.set(entity, "Resources", { slots = { 3, 2 }, ammunition = { arrow = 20 } })
+        ecs.set(entity, "Conditions", {})
+        order[#order + 1] = spec.id
+    end
+    ecs.set_resource("battle.turn", { round = 1, order = order, index = 1, active = "hero" })
+    ecs.set_resource("battle.state", { phase = "running" })
+end
+function turns.tick() end
+return turns"#;
+
+    let (host, _folders) = host(Duration::from_secs(3600), turns);
+    let host = Arc::new(host);
+    let address = listen(dev_server_router(Arc::clone(&host))).await;
+
+    // Start gauntlet Wave 1 (short_rest_after = false).
+    let (status, _, _) = request(address, "POST", "/dev/battle/gauntlet/aaaaaaaa/start").await;
+    assert_eq!(status, 200);
+
+    // Simulate Wave 1 combat attrition: 16/40 HP, 1 level-1 slot left, 0 level-2 slots left,
+    // 9 arrows left, Exhaustion 1, concentrating on "bless".
+    let arena_w1 = host.running("aaaaaaaa").await.expect("wave 1 arena");
+    let mut slots = BTreeMap::new();
+    slots.insert(1, 1);
+    slots.insert(2, 0);
+    let mut ammo = BTreeMap::new();
+    ammo.insert("arrow".to_owned(), 9);
+    arena_w1
+        .sync_hero_states(vec![HeroBattleState {
+            hero_id: "hero".to_owned(),
+            hp: 16,
+            max_hp: 40,
+            temp_hp: 0,
+            spell_slots: slots.clone(),
+            pact_slots_left: None,
+            ammunition: ammo.clone(),
+            exhaustion: 1,
+            concentration: Some("bless".to_owned()),
+            material_components: Some(BTreeMap::new()),
+        }])
+        .await
+        .expect("sync wave 1 attrition");
+
+    // Advance Wave 1 -> Wave 2 (Wave 1 has short_rest_after = false: NO recovery at all).
+    let (status, _, bytes) = request(address, "POST", "/dev/battle/gauntlet/aaaaaaaa/next").await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+    let w2_view: BattleHeroStatesView = {
+        let (st, _, b) = get(address, "/dev/battle/hero-states/aaaaaaaa").await;
+        assert_eq!(st, 200);
+        serde_json::from_slice(&b).expect("w2 hero states")
+    };
+    let w2_hero = w2_view
+        .hero_states
+        .iter()
+        .find(|h| h.hero_id == "hero")
+        .expect("w2 hero");
+    assert_eq!(
+        w2_hero.hp, 16,
+        "Wave 1 -> Wave 2 (no short rest) must keep exact HP"
+    );
+    assert_eq!(
+        w2_hero.spell_slots, slots,
+        "spent spell slots carry into Wave 2"
+    );
+    assert_eq!(
+        w2_hero.ammunition, ammo,
+        "expended arrows carry into Wave 2"
+    );
+    assert_eq!(w2_hero.exhaustion, 1, "Exhaustion carries into Wave 2");
+    assert_eq!(
+        w2_hero.concentration.as_deref(),
+        Some("bless"),
+        "Concentration carries across back-to-back waves without a rest"
+    );
+
+    // Advance Wave 2 -> Wave 3 (Wave 2 has short_rest_after = true: Short Rest partial HP heal,
+    // Concentration ends, but regular spell slots, ammo, and Exhaustion stay expended!).
+    let (status, _, bytes) = request(address, "POST", "/dev/battle/gauntlet/aaaaaaaa/next").await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+    let w3_view: BattleHeroStatesView = {
+        let (st, _, b) = get(address, "/dev/battle/hero-states/aaaaaaaa").await;
+        assert_eq!(st, 200);
+        serde_json::from_slice(&b).expect("w3 hero states")
+    };
+    let w3_hero = w3_view
+        .hero_states
+        .iter()
+        .find(|h| h.hero_id == "hero")
+        .expect("w3 hero");
+    assert_eq!(
+        w3_hero.hp, 26,
+        "Wave 2 -> Wave 3 Short Rest heals 25% of 40 max HP (16 + 10 = 26, NOT full 40 Long Rest)"
+    );
+    assert_eq!(
+        w3_hero.spell_slots, slots,
+        "Short Rest must NOT restore regular spell slots"
+    );
+    assert_eq!(
+        w3_hero.ammunition, ammo,
+        "Short Rest must NOT refill arrows"
+    );
+    assert_eq!(
+        w3_hero.exhaustion, 1,
+        "Short Rest must NOT clear Exhaustion"
+    );
+    assert_eq!(
+        w3_hero.concentration, None,
+        "1-hour Short Rest ends Concentration"
+    );
+}

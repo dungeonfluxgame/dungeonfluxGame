@@ -9,8 +9,9 @@
 //! seeded in the host, and a test passes its own entropy.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use axum::body::Bytes;
@@ -18,7 +19,7 @@ use axum::extract::State;
 use axum::response::Response;
 use axum::routing::post;
 
-use super::flow::{RunClock, rolling_seat, run_check};
+use super::flow::{InfluenceLockouts, RunClock, rolling_seat, run_check};
 use super::judge::judge_check;
 use super::limits::{LINE_BUDGET_MS, MAXIMUM_REMEMBERED_FLOURISHES, ROLL_WATCH_MS};
 use super::pending::PendingRolls;
@@ -57,6 +58,11 @@ pub(crate) struct CheckRoutes {
     /// The tests each character rolled from a seat at each place, by (character, place): the
     /// judge is told them, so a check is not rolled again until something changes.
     seat_checked: Mutex<SeatChecked>,
+    /// Per-`(character, target, topic)` 24-hour Influence retry lockouts (SRD 5.2.1 p. 184).
+    influence_lockouts: Mutex<InfluenceLockouts>,
+    /// Optional monotonic offset added to wall-clock seconds for deterministic clock advancement
+    /// in tests.
+    game_clock_offset_secs: AtomicU64,
     /// The roll a seated hero's player is asked to make now.
     pub(super) pending: PendingRolls,
     /// How often a waiting roll looks at whether its seat still plays the hero and its player is
@@ -80,9 +86,37 @@ impl CheckRoutes {
             said: Mutex::new(VecDeque::new()),
             table: tokio::sync::Mutex::new(()),
             seat_checked: Mutex::new(BTreeMap::new()),
+            influence_lockouts: Mutex::new(InfluenceLockouts::default()),
+            game_clock_offset_secs: AtomicU64::new(0),
             pending: PendingRolls::default(),
             roll_watch: Duration::from_millis(ROLL_WATCH_MS),
         }
+    }
+
+    /// Runs `f` against the shared Influence retry lockout table.
+    pub(super) fn with_influence_lockouts<R>(
+        &self,
+        f: impl FnOnce(&mut InfluenceLockouts) -> R,
+    ) -> R {
+        let mut guard = self
+            .influence_lockouts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        f(&mut guard)
+    }
+
+    /// Current game-clock seconds used for Influence 24-hour lockout enforcement.
+    pub(super) fn now_game_secs(&self) -> u64 {
+        let wall = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_secs());
+        wall.saturating_add(self.game_clock_offset_secs.load(Ordering::Relaxed))
+    }
+
+    #[cfg(test)]
+    pub(super) fn advance_game_secs(&self, secs: u64) {
+        self.game_clock_offset_secs
+            .fetch_add(secs, Ordering::Relaxed);
     }
 
     /// Waits for the table's turn; the check runs while the guard is held.

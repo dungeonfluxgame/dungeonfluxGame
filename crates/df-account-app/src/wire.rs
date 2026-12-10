@@ -330,6 +330,61 @@ pub struct VerifyEmailRequest {
     pub confirmation: String,
 }
 
+/// Development-outbox only: asks the development portal for the latest verification token for
+/// `email` when no real mail provider is configured.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DevVerifyLinkRequest {
+    pub email: String,
+}
+
+/// Development-outbox only: the verification token extracted from the local outbox.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DevVerifyLinkView {
+    pub token: String,
+}
+
+impl std::fmt::Debug for DevVerifyLinkView {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DevVerifyLinkView")
+            .field("token", &"[redacted]")
+            .finish()
+    }
+}
+
+/// Requests a short-lived signed `DFACCT1:...` grant token for entering the live game (`/play`).
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TableTokenRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+}
+
+/// Signed account grant returned by `POST /app/api/table-token`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TableTokenView {
+    pub token: String,
+    pub account_id: String,
+    pub display_name: String,
+    pub expires_at_ms: u64,
+}
+
+impl std::fmt::Debug for TableTokenView {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("TableTokenView")
+            .field("token", &"[redacted]")
+            .field("account_id", &self.account_id)
+            .field("display_name", &self.display_name)
+            .field("expires_at_ms", &self.expires_at_ms)
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VerifyOutcome {

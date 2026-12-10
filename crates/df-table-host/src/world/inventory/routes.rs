@@ -17,10 +17,13 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use serde::Serialize;
 
-use super::operations::{change_keyed, get as get_owner, history, list, move_between, price, set};
+use super::operations::{
+    attune as attune_op, change_keyed, get as get_owner, history, list, move_between, price, set,
+    unattune as unattune_op,
+};
 use super::request::{
-    AddRequest, BatchRequest, Changed, HistoryQuery, InventoryError, OwnerQuery, PayRequest,
-    PriceRequest, SetRequest, TakeRequest, TillRequest, TransferRequest,
+    AddRequest, AttuneRequest, BatchRequest, Changed, HistoryQuery, InventoryError, OwnerQuery,
+    PayRequest, PriceRequest, SetRequest, TakeRequest, TillRequest, TransferRequest,
 };
 use super::screen::{self, ShowRequest, follow};
 use super::store::inventory_book;
@@ -54,6 +57,10 @@ pub mod path {
     pub const INVENTORY_PAY: &str = "/dev/world/inventory/pay";
     /// `POST`: an owner keeps a till that can make change.
     pub const INVENTORY_TILL: &str = "/dev/world/inventory/till";
+    /// Attunes an owner to a held item, enforcing the 3-item cap (POST an `AttuneRequest`).
+    pub const INVENTORY_ATTUNE: &str = "/dev/world/inventory/attune";
+    /// Ends an owner's attunement to a held item (POST an `AttuneRequest`).
+    pub const INVENTORY_UNATTUNE: &str = "/dev/world/inventory/unattune";
     /// The change lines of the host's log (GET with `?owner=&limit=`).
     pub const INVENTORY_HISTORY: &str = "/dev/world/inventory/history";
     /// Shows one owner's inventory on the shared screen (POST a `ShowRequest`).
@@ -458,6 +465,72 @@ async fn till(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
     answer(&app, "till", result)
 }
 
+async fn attune_item(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
+    let result = async {
+        let request: AttuneRequest = parse_body(&bytes)?;
+        let identity = AttuneRequest {
+            operation: None,
+            ..request.clone()
+        };
+        let key = request
+            .operation
+            .as_deref()
+            .map(|op| key_of("attune", Some(op), &identity))
+            .transpose()?;
+        let book = inventory_book(&app);
+        let asked = request.clone();
+        let once = run_blocking(
+            move || attune_op(&book, key.as_ref(), &asked),
+            InventoryError::Stopped,
+        )
+        .await?;
+        if !once.replayed {
+            app.record_line(format!(
+                "WORLD inventory_attuned owner={} item={} slots={}",
+                super::logged_id(&request.owner),
+                super::logged_id(&request.item),
+                once.value.inventory.attuned.len()
+            ));
+        }
+        Ok(once.value)
+    }
+    .await;
+    answer(&app, "attune", result)
+}
+
+async fn unattune_item(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
+    let result = async {
+        let request: AttuneRequest = parse_body(&bytes)?;
+        let identity = AttuneRequest {
+            operation: None,
+            ..request.clone()
+        };
+        let key = request
+            .operation
+            .as_deref()
+            .map(|op| key_of("unattune", Some(op), &identity))
+            .transpose()?;
+        let book = inventory_book(&app);
+        let asked = request.clone();
+        let once = run_blocking(
+            move || unattune_op(&book, key.as_ref(), &asked),
+            InventoryError::Stopped,
+        )
+        .await?;
+        if !once.replayed {
+            app.record_line(format!(
+                "WORLD inventory_unattuned owner={} item={} slots={}",
+                super::logged_id(&request.owner),
+                super::logged_id(&request.item),
+                once.value.inventory.attuned.len()
+            ));
+        }
+        Ok(once.value)
+    }
+    .await;
+    answer(&app, "unattune", result)
+}
+
 async fn show(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
     let result = async {
         let request: ShowRequest = parse_body(&bytes)?;
@@ -496,6 +569,8 @@ pub fn router_with(app: Arc<AppState>) -> Router {
         .route(path::INVENTORY_TRANSFER, post(transfer))
         .route(path::INVENTORY_PAY, post(pay))
         .route(path::INVENTORY_TILL, post(till))
+        .route(path::INVENTORY_ATTUNE, post(attune_item))
+        .route(path::INVENTORY_UNATTUNE, post(unattune_item))
         .route(path::INVENTORY_HISTORY, get(changes))
         .route(path::INVENTORY_SHOW, post(show))
         .route(path::INVENTORY_HIDE, post(hide))

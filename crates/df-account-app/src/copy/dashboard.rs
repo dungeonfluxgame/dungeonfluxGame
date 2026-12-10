@@ -57,6 +57,30 @@ pub const JOIN_WITH_ROOM_CODE: Tr = Tr::new([
     "Mit Raumcode beitreten",
     "Rejoindre avec un code de salle",
 ]);
+pub const ENTER_LIVE_PLAY: Tr = Tr::new([
+    "Join live game",
+    "Entrar a la partida",
+    "Live-Spiel beitreten",
+    "Rejoindre la partie",
+]);
+pub const ENTERING_LIVE_PLAY: Tr = Tr::new([
+    "Opening live game",
+    "Abriendo la partida",
+    "Live-Spiel wird geöffnet",
+    "Ouverture de la partie",
+]);
+pub const OPEN_TV_SCREEN: Tr = Tr::new([
+    "Open TV screen",
+    "Abrir pantalla de TV",
+    "TV-Bildschirm öffnen",
+    "Ouvrir l'écran TV",
+]);
+pub const OPEN_TV_SCREEN_ARIA: Tr = Tr::new([
+    "Open TV screen (opens in a new tab)",
+    "Abrir pantalla de TV (se abre en una pestaña nueva)",
+    "TV-Bildschirm öffnen (öffnet einen neuen Tab)",
+    "Ouvrir l'écran TV (ouvre un nouvel onglet)",
+]);
 pub const CHECKING_TABLE_PRICE: Tr = Tr::new([
     "Checking the table price.",
     "Comprobando el precio de la mesa.",

@@ -1,7 +1,8 @@
 use super::*;
 use crate::wire::{
-    Accepted, ForgotPasswordRequest, Refusal, ResetOutcome, ResetPasswordRequest, SignInRequest,
-    SignUpRequest, VerifyEmailRequest, VerifyOutcome,
+    Accepted, DevSignIn, DevVerifyLinkRequest, DevVerifyLinkView, ForgotPasswordRequest, Refusal,
+    ResetOutcome, ResetPasswordRequest, SignInRequest, SignUpRequest, TableTokenRequest,
+    TableTokenView, VerifyEmailRequest, VerifyOutcome,
 };
 
 fn token_route(token: &str) -> Route {
@@ -461,4 +462,85 @@ fn a_sign_out_that_could_not_be_confirmed_keeps_the_screen_and_says_so() {
     assert!(matches!(model.screen, Screen::Dashboard(_)));
     assert_eq!(model.notice, Some(Notice::SignOutFailed));
     assert!(model.account().is_some());
+}
+
+#[test]
+fn dev_outbox_verify_link_opens_the_verify_confirmation_screen() {
+    let mut session = anonymous();
+    session.dev_sign_in = Some(vec![DevSignIn {
+        label: "Alpha Dev".to_owned(),
+        email: "alpha@dungeonflux.local".to_owned(),
+        password: "lantern-alpha-dev-pass".to_owned(),
+    }]);
+    let mut model = booted(Route::SignUp, session);
+    issue(&mut model, OperationSlot::Primary, "op-dev-signup");
+    type_into(&mut model, Field::Email, "tester@example.test");
+    type_into(&mut model, Field::Password, "a long enough passphrase");
+    tick(&mut model, Field::IsAdult, true);
+    tick(&mut model, Field::AcceptsTerms, true);
+    submit(&mut model, Form::SignUp);
+    deliver(&mut model, Reply::SignedUp(Ok(Accepted { accepted: true })));
+
+    let effects = click(&mut model, Intent::OpenDevVerifyLink);
+    assert_eq!(
+        first_call(&effects),
+        Some(&ApiCall::DevVerifyLink(DevVerifyLinkRequest {
+            email: "tester@example.test".to_owned(),
+        }))
+    );
+
+    let effects = deliver(
+        &mut model,
+        Reply::DevVerifyLink(Ok(DevVerifyLinkView {
+            token: "deadbeef01".to_owned(),
+        })),
+    );
+    assert_eq!(
+        model.route,
+        Route::VerifyEmail {
+            token: Some("deadbeef01".to_owned()),
+        }
+    );
+    assert!(matches!(model.screen, Screen::VerifyConfirm(_)));
+    assert!(has_effect(
+        &effects,
+        &Effect::PushUrl("/app/verify-email".to_owned())
+    ));
+}
+
+#[test]
+fn enter_live_play_mints_account_token_and_falls_back_when_unavailable() {
+    let mut model = booted(Route::Dashboard, signed_in(true));
+    let effects = click(&mut model, Intent::EnterLivePlay);
+    assert_eq!(
+        first_call(&effects),
+        Some(&ApiCall::TableToken(TableTokenRequest::default()))
+    );
+
+    let effects = deliver(
+        &mut model,
+        Reply::TableToken(Ok(TableTokenView {
+            token: "DFACCT1:signed-token".to_owned(),
+            account_id: "acct-1".to_owned(),
+            display_name: "Robin".to_owned(),
+            expires_at_ms: 9_999_999,
+        })),
+    );
+    assert!(has_effect(
+        &effects,
+        &Effect::Leave("/play#account_token=DFACCT1:signed-token".to_owned())
+    ));
+    let rendered_debug = format!("{:?}", effects);
+    assert!(
+        !rendered_debug.contains("DFACCT1:signed-token"),
+        "Effect::Leave Debug must redact account_token fragments: {rendered_debug}"
+    );
+
+    let mut fallback = booted(Route::Dashboard, signed_in(true));
+    click(&mut fallback, Intent::EnterLivePlay);
+    let effects = deliver(
+        &mut fallback,
+        Reply::TableToken(Err(ApiError::of(ErrorCode::Unavailable))),
+    );
+    assert!(has_effect(&effects, &Effect::Leave("/play".to_owned())));
 }

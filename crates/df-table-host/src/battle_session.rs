@@ -22,10 +22,16 @@ use tokio::net::TcpStream;
 use tokio::task::AbortHandle;
 use zeroize::Zeroizing;
 
+use df_battle_script::HeroBattleState;
 use df_playground::overlay::ActiveBattle;
 use df_playground::scene::SceneChange;
 
+use crate::battle_bridge::{
+    BagSyncResources, TabletopHeroSync, extract_bag_resources, hero_state_from_tabletop,
+    inventory_consumptions_from_battle, vitals_changes_from_battle,
+};
 use crate::state::AppState;
+use crate::world::inventory::{InventoryChange, InventoryError};
 
 /// Default base URL for the local `df-battle` server when `DF_BATTLE_URL` is unset.
 pub const DEFAULT_BATTLE_URL: &str = "http://127.0.0.1:7892";
@@ -406,6 +412,104 @@ pub fn resolve_battle_url(override_url: Option<&str>) -> String {
         .unwrap_or_else(|| DEFAULT_BATTLE_URL.to_owned())
 }
 
+#[derive(Debug, Clone)]
+struct TrackedHeroSync {
+    hero_num: u64,
+    hero_id: String,
+    bag_before: Option<BagSyncResources>,
+}
+
+fn parse_hero_numeric_id(hero_id: &str) -> Option<u64> {
+    hero_id.strip_prefix("hero-")?.parse::<u64>().ok()
+}
+
+/// Hydrates live tabletop [`HeroVitals`] and [`BagView`] for `hero_id` into a [`HeroBattleState`]
+/// payload plus tracking metadata for post-battle write-back.
+async fn hydrate_hero_sync(
+    app: &AppState,
+    hero_id: &str,
+) -> Option<(HeroBattleState, TrackedHeroSync)> {
+    let hero_num = parse_hero_numeric_id(hero_id)?;
+    let vitals = crate::creation::hero_vitals(app, hero_num)
+        .await
+        .ok()
+        .flatten()?;
+    let bag_before = match crate::world::inventory::bag_view(app, hero_id).await {
+        Ok(bag) => {
+            let items = crate::world::inventory::inventory_of(app, hero_id);
+            Some(extract_bag_resources(&bag, &items))
+        }
+        Err(_) => None,
+    };
+    let (ammunition, material_components) = match &bag_before {
+        Some(res) => (
+            res.ammunition.clone(),
+            Some(res.material_components.clone()),
+        ),
+        None => (BTreeMap::new(), Some(BTreeMap::new())),
+    };
+    let sync = TabletopHeroSync {
+        hero_id: hero_id.to_owned(),
+        vitals,
+        ammunition,
+        material_components,
+    };
+    let state = hero_state_from_tabletop(&sync);
+    Some((
+        state,
+        TrackedHeroSync {
+            hero_num,
+            hero_id: hero_id.to_owned(),
+            bag_before,
+        },
+    ))
+}
+
+/// Applies post-battle [`HeroBattleState`] deltas (HP, Temporary HP, spell/Pact slots, Exhaustion,
+/// Concentration, ammunition, and consumed costly materials) back to tabletop vitals and
+/// inventories via `creation::apply_vitals` and `world::inventory`.
+async fn sync_battle_results_to_tabletop(
+    app: &AppState,
+    tracked: &[TrackedHeroSync],
+    final_states: &[HeroBattleState],
+) {
+    for hero in tracked {
+        let Some(after) = final_states.iter().find(|s| s.hero_id == hero.hero_id) else {
+            continue;
+        };
+        if let Ok(Some(before_vitals)) = crate::creation::hero_vitals(app, hero.hero_num).await {
+            for change in vitals_changes_from_battle(&before_vitals, after) {
+                let _ = crate::creation::apply_vitals(app, hero.hero_num, change).await;
+            }
+        }
+        if let Some(bag_before) = &hero.bag_before {
+            let consumptions = inventory_consumptions_from_battle(bag_before, after);
+            for (item, count) in consumptions {
+                let consume = InventoryChange::Consume {
+                    item: item.clone(),
+                    count,
+                    why: "expended in tactical battle".to_owned(),
+                };
+                if let Err(InventoryError::KeptItem { .. }) =
+                    crate::world::inventory::change_own(app, &hero.hero_id, consume, (None, None))
+                {
+                    let remove = InventoryChange::Remove {
+                        item,
+                        count,
+                        why: "expended in tactical battle".to_owned(),
+                    };
+                    let _ = crate::world::inventory::change_own(
+                        app,
+                        &hero.hero_id,
+                        remove,
+                        (None, None),
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Launches a live 3D battle on `df-battle`, switches TV and all seated phones into battle mode,
 /// and spawns a bounded watcher that returns the party to the tabletop when combat ends.
 pub async fn launch_battle(
@@ -457,13 +561,19 @@ pub async fn launch_battle(
     };
 
     // Gather live seated tabletop heroes (1-6) so df-battle spawns the real party with exact
-    // stats, classes, weapons, and spells instead of fixed 2-hero templates.
+    // stats, classes, weapons, spells, and live tabletop vitals/inventory resources.
     let mut party_sheets: Vec<serde_json::Value> = Vec::new();
     let mut seated_hero_ids: BTreeMap<u64, String> = BTreeMap::new();
+    let mut initial_hero_states: Vec<HeroBattleState> = Vec::new();
+    let mut tracked_heroes: Vec<TrackedHeroSync> = Vec::new();
     for seat in 1..=6_u64 {
         if let Ok(sheet) = crate::creation::sheet_file(app, seat).await {
             if let Some(hero_id) = sheet.get("id").and_then(serde_json::Value::as_str) {
                 seated_hero_ids.insert(seat, hero_id.to_owned());
+                if let Some((battle_state, tracked)) = hydrate_hero_sync(app, hero_id).await {
+                    initial_hero_states.push(battle_state);
+                    tracked_heroes.push(tracked);
+                }
             }
             party_sheets.push(sheet);
         }
@@ -474,20 +584,29 @@ pub async fn launch_battle(
         None
     };
 
-    // Reset the level on df-battle so combat always starts fresh at Round 1 with the live party.
+    // Reset the level on df-battle so combat always starts fresh at Round 1 with the live party
+    // and hydrated HeroBattleState resources (HP, spell slots, ammo, Exhaustion, Concentration,
+    // and costly materials).
     let reset_path = format!("/dev/battle/reset?level={resolved_level}");
-    let reset_payload = if !party_sheets.is_empty() || preset_override.is_some() {
-        let mut body = serde_json::Map::new();
-        if let Some(preset) = preset_override {
-            body.insert("preset".to_owned(), serde_json::Value::String(preset));
-        }
-        if !party_sheets.is_empty() {
-            body.insert("party".to_owned(), serde_json::Value::Array(party_sheets));
-        }
-        Some(serde_json::to_vec(&serde_json::Value::Object(body)).unwrap_or_default())
-    } else {
-        None
-    };
+    let reset_payload =
+        if !party_sheets.is_empty() || preset_override.is_some() || !initial_hero_states.is_empty()
+        {
+            let mut body = serde_json::Map::new();
+            if let Some(preset) = preset_override {
+                body.insert("preset".to_owned(), serde_json::Value::String(preset));
+            }
+            if !party_sheets.is_empty() {
+                body.insert("party".to_owned(), serde_json::Value::Array(party_sheets));
+            }
+            if !initial_hero_states.is_empty()
+                && let Ok(states_val) = serde_json::to_value(&initial_hero_states)
+            {
+                body.insert("hero_states".to_owned(), states_val);
+            }
+            Some(serde_json::to_vec(&serde_json::Value::Object(body)).unwrap_or_default())
+        } else {
+            None
+        };
     let (reset_status, reset_body) = match reset_payload.as_deref() {
         Some(bytes) => http_post_json(&battle_url, &reset_path, bytes).await?,
         None => http_request(&battle_url, "POST", &reset_path).await?,
@@ -564,6 +683,7 @@ pub async fn launch_battle(
             url_for_watch,
             level_for_watch,
             encounter_for_watch,
+            tracked_heroes,
         )
         .await;
     })
@@ -619,11 +739,27 @@ pub async fn finish_battle(
     app.battle_session().status()
 }
 
+async fn fetch_final_hero_states(battle_url: &str, level: &str) -> Vec<HeroBattleState> {
+    for path in [
+        format!("/dev/battle/hero-states/{level}"),
+        format!("/battle/hero-states/{level}"),
+    ] {
+        if let Ok((status, body)) = http_request(battle_url, "GET", &path).await
+            && (200..300).contains(&status)
+            && let Ok(parsed) = serde_json::from_str::<BattleHeroStatesPayload>(&body)
+        {
+            return parsed.hero_states;
+        }
+    }
+    Vec::new()
+}
+
 async fn watch_battle_until_end(
     app: Arc<AppState>,
     battle_url: String,
     level: String,
     encounter_id: Option<String>,
+    tracked_heroes: Vec<TrackedHeroSync>,
 ) {
     let state_path = format!("/battle/state/{level}");
     loop {
@@ -639,6 +775,12 @@ async fn watch_battle_until_end(
         };
         if snapshot.phase != "ended" {
             continue;
+        }
+        if !tracked_heroes.is_empty() {
+            let final_states = fetch_final_hero_states(&battle_url, &level).await;
+            if !final_states.is_empty() {
+                sync_battle_results_to_tabletop(&app, &tracked_heroes, &final_states).await;
+            }
         }
         let outcome = match snapshot.winner.as_deref() {
             Some("heroes") => "won".to_owned(),
@@ -768,6 +910,12 @@ struct BattleSnapshot {
     winner: Option<String>,
     #[serde(default)]
     combatants: Vec<BattleCombatant>,
+}
+
+#[derive(Deserialize)]
+struct BattleHeroStatesPayload {
+    #[serde(default)]
+    hero_states: Vec<HeroBattleState>,
 }
 
 #[derive(Deserialize)]
@@ -1263,6 +1411,251 @@ mod tests {
         assert_eq!(
             parsed,
             (0, BATTLE_ROLE_DISPLAY.to_owned(), "crypt".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn launch_battle_syncs_vitals_and_bag_into_reset_and_writes_post_battle_deltas_back() {
+        use axum::routing::{get, post};
+        use df_rules::hero::{HeroVitals, SpellSlots};
+        use df_rules::roll::DieSize;
+        use tokio::net::TcpListener;
+
+        let dir = tempfile::tempdir().unwrap();
+        let files = crate::playground::PlaygroundFiles::new(
+            dir.path().join("assets"),
+            dir.path().join("pkg"),
+        );
+        let log = Arc::new(crate::event_log::EventLog::default());
+        let app = Arc::new(AppState::new(
+            df_table::canvas::Canvas::new(df_table::testkit::registry_from(&[
+                df_table::testkit::MARKER_KIND,
+            ])),
+            crate::observe::HostEventSink::new(log, Arc::new(crate::observe::WallClock)),
+            None,
+            dir.path().to_path_buf(),
+            files,
+        ));
+
+        // Seed hero-1 tabletop vitals (24/35 HP, 2/3 L1 slots, Exhaustion 1, concentrating on
+        // bless) and tabletop inventory (18 arrows + 1x 300gp diamonds).
+        let initial_vitals = HeroVitals {
+            max_hp: 35,
+            current_hp: 24,
+            temp_hp: 4,
+            hit_die: DieSize::D8,
+            hit_dice_max: 4,
+            hit_dice_left: 4,
+            constitution: 2,
+            features: Vec::new(),
+            spell_slots: vec![SpellSlots {
+                level: 1,
+                left: 2,
+                maximum: 3,
+            }],
+            recovery_levels: 0,
+            pact_magic: false,
+            concentrating_on: Some("bless".to_owned()),
+            exhaustion: 1,
+            conditions: Vec::new(),
+            last_long_rest_game_secs: None,
+        };
+        crate::creation::restore_vitals(&app, 1, initial_vitals.clone())
+            .await
+            .expect("restore vitals");
+        crate::world::inventory::routes::reset_owner(
+            &app,
+            "hero-1",
+            crate::world::inventory::OwnerKind::Character,
+            |_| true,
+        )
+        .await
+        .expect("create hero-1 inventory");
+        crate::world::inventory::change_own(
+            &app,
+            "hero-1",
+            InventoryChange::Add {
+                item: "arrows".to_owned(),
+                count: 18,
+                name: Some("Arrows".to_owned()),
+                look: Some("Fletched arrows.".to_owned()),
+                usage: Some(crate::world::inventory::ItemUse::Consumed),
+                price_cp: Some(5),
+                why: "test setup".to_owned(),
+            },
+            (None, None),
+        )
+        .expect("add arrows");
+        crate::world::inventory::change_own(
+            &app,
+            "hero-1",
+            InventoryChange::Add {
+                item: "diamonds-300gp".to_owned(),
+                count: 1,
+                name: Some("Diamonds".to_owned()),
+                look: Some("300 gp diamonds for Revivify.".to_owned()),
+                usage: Some(crate::world::inventory::ItemUse::Consumed),
+                price_cp: Some(30_000),
+                why: "test setup".to_owned(),
+            },
+            (None, None),
+        )
+        .expect("add diamonds");
+
+        // Hydrate hero-1 into HeroBattleState and verify all tabletop fields carried in.
+        let (hydrated, tracked) = hydrate_hero_sync(&app, "hero-1")
+            .await
+            .expect("hydrate hero-1");
+        assert_eq!(hydrated.hp, 24);
+        assert_eq!(hydrated.max_hp, 35);
+        assert_eq!(hydrated.temp_hp, 4);
+        assert_eq!(hydrated.spell_slots.get(&1), Some(&2));
+        assert_eq!(hydrated.ammunition.get("arrow"), Some(&18));
+        assert_eq!(hydrated.exhaustion, 1);
+        assert_eq!(hydrated.concentration.as_deref(), Some("bless"));
+        assert_eq!(
+            hydrated
+                .material_components
+                .as_ref()
+                .and_then(|m| m.get("diamonds")),
+            Some(&300)
+        );
+
+        // Spin up a lightweight loopback mock df-battle server that records POST /dev/battle/reset
+        // and immediately reports phase="ended" with post-battle hero_states on GET.
+        let captured_reset: Arc<Mutex<Option<serde_json::Value>>> = Arc::new(Mutex::new(None));
+        let captured_for_route = Arc::clone(&captured_reset);
+        let post_battle_state = HeroBattleState {
+            hero_id: "hero-1".to_owned(),
+            hp: 11,
+            max_hp: 35,
+            temp_hp: 0,
+            spell_slots: BTreeMap::from([(1, 1)]),
+            pact_slots_left: None,
+            ammunition: BTreeMap::from([("arrow".to_owned(), 13)]),
+            exhaustion: 2,
+            concentration: None,
+            material_components: Some(BTreeMap::new()),
+        };
+        let post_for_route = post_battle_state.clone();
+        let mock_router = axum::Router::new()
+            .route(
+                "/battle/levels.json",
+                get(|| async { Json(serde_json::json!({ "levels": [{ "id": "church" }] })) }),
+            )
+            .route(
+                "/dev/battle/reset",
+                post(move |Json(body): Json<serde_json::Value>| {
+                    let slot = Arc::clone(&captured_for_route);
+                    async move {
+                        *slot.lock().unwrap() = Some(body);
+                        Json(serde_json::json!({
+                            "levels": ["church"],
+                            "paused": false,
+                            "errors": []
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/battle/state/church",
+                get(|| async {
+                    Json(serde_json::json!({
+                        "round": 3,
+                        "phase": "ended",
+                        "winner": "heroes",
+                        "combatants": [{
+                            "id": "hero-1",
+                            "name": "Hero",
+                            "side": "heroes",
+                            "hit_points": 11,
+                            "maximum": 35
+                        }]
+                    }))
+                }),
+            )
+            .route(
+                "/dev/battle/hero-states/church",
+                get(move || {
+                    let st = post_for_route.clone();
+                    async move {
+                        Json(serde_json::json!({
+                            "level": "church",
+                            "phase": "ended",
+                            "winner": "heroes",
+                            "round": 3,
+                            "hero_states": [st]
+                        }))
+                    }
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_router).await;
+        });
+        let base_url = format!("http://{addr}");
+
+        // Verify POST /dev/battle/reset carries hero_states JSON cleanly.
+        let reset_bytes = serde_json::to_vec(&serde_json::json!({
+            "hero_states": [hydrated]
+        }))
+        .unwrap();
+        let (st, _) = http_post_json(&base_url, "/dev/battle/reset?level=church", &reset_bytes)
+            .await
+            .unwrap();
+        assert_eq!(st, 200);
+        let recorded = captured_reset
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("reset payload captured");
+        assert_eq!(recorded["hero_states"][0]["hp"], 24);
+        assert_eq!(recorded["hero_states"][0]["ammunition"]["arrow"], 18);
+
+        // Drive watch_battle_until_end directly with our tracked hero and verify write-back.
+        watch_battle_until_end(
+            Arc::clone(&app),
+            base_url,
+            "church".to_owned(),
+            None,
+            vec![tracked],
+        )
+        .await;
+        server.abort();
+
+        let after_vitals = crate::creation::hero_vitals(&app, 1)
+            .await
+            .expect("read vitals")
+            .expect("vitals present");
+        assert_eq!(after_vitals.current_hp, 11, "post-battle HP written back");
+        assert_eq!(after_vitals.temp_hp, 0, "post-battle temp HP written back");
+        assert_eq!(
+            after_vitals.spell_slots[0].left, 1,
+            "post-battle spent spell slot written back"
+        );
+        assert_eq!(
+            after_vitals.exhaustion, 2,
+            "post-battle Exhaustion written back"
+        );
+        assert_eq!(
+            after_vitals.concentrating_on, None,
+            "post-battle Concentration drop written back"
+        );
+
+        let after_items = crate::world::inventory::inventory_of(&app, "hero-1");
+        let arrows_left = after_items
+            .iter()
+            .find(|i| i.id == "arrows")
+            .map_or(0, |i| i.count);
+        let diamonds_left = after_items
+            .iter()
+            .find(|i| i.id == "diamonds-300gp")
+            .map_or(0, |i| i.count);
+        assert_eq!(arrows_left, 13, "5 fired arrows deducted from tabletop bag");
+        assert_eq!(
+            diamonds_left, 0,
+            "consumed 300gp diamonds deducted from tabletop bag"
         );
     }
 }

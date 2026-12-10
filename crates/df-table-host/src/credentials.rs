@@ -50,6 +50,20 @@ impl HostCredentials {
         Self { keys }
     }
 
+    /// Reads provider keys from process environment variables for a standalone (non-placed) host
+    /// that explicitly opted in (`DF_TABLE_ENV_CREDENTIALS=true`). Placed hosts never call this.
+    pub fn from_environment() -> Self {
+        let keys = CAPABILITIES
+            .into_iter()
+            .filter_map(|capability| {
+                let variables = env_variables_for(capability);
+                let value = crate::environment::first_text(variables)?;
+                Some((capability, SecretText::new(value)?))
+            })
+            .collect();
+        Self { keys }
+    }
+
     /// The key for `capability`, when the descriptor gave one.
     pub fn key(&self, capability: ProviderCapability) -> Option<&SecretText> {
         self.keys
@@ -99,6 +113,16 @@ pub fn install(credentials: HostCredentials) -> CredentialsHeld {
     CredentialsHeld(credentials)
 }
 
+fn env_variables_for(capability: ProviderCapability) -> &'static [&'static str] {
+    match capability {
+        ProviderCapability::Text => &crate::text::KEY_VARIABLES,
+        ProviderCapability::Image => &crate::locate::FAL_KEY_VARIABLES,
+        ProviderCapability::Voice | ProviderCapability::Music | ProviderCapability::Speech => {
+            &crate::speech::limits::KEY_VARIABLES
+        }
+    }
+}
+
 /// The key for `capability`: the installed one; and, only in a build with `dev-surfaces` and
 /// only when nothing is installed, the environment's.
 pub fn key(capability: ProviderCapability) -> Option<Zeroizing<String>> {
@@ -113,14 +137,7 @@ pub fn key(capability: ProviderCapability) -> Option<Zeroizing<String>> {
     }
     #[cfg(feature = "dev-surfaces")]
     {
-        let variables: &[&str] = match capability {
-            ProviderCapability::Text => &crate::text::KEY_VARIABLES,
-            ProviderCapability::Image => &crate::locate::FAL_KEY_VARIABLES,
-            ProviderCapability::Voice | ProviderCapability::Music | ProviderCapability::Speech => {
-                &crate::speech::limits::KEY_VARIABLES
-            }
-        };
-        crate::environment::first_text(variables).map(Zeroizing::new)
+        crate::environment::first_text(env_variables_for(capability)).map(Zeroizing::new)
     }
     #[cfg(not(feature = "dev-surfaces"))]
     None

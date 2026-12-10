@@ -4046,3 +4046,368 @@ async fn transfer_and_attunement_enforce_srd_weight_and_three_item_limits() {
     let after_reattune = after_loss.attune("amulet_4").unwrap();
     assert_eq!(after_reattune.attuned.len(), 3);
 }
+
+#[tokio::test]
+async fn non_sellable_preserved_across_transfer_drop_pickup_and_blocks_sold_and_zero_input_made() {
+    let host = host().await;
+    seed(&host, "danny", "character", &[("ochre", 1)]).await;
+    seed(&host, "piper", "character", &[("ochre", 1)]).await;
+
+    // 1) Gather uncatalogued item -> non_sellable.
+    let gathered = [InventoryDelta {
+        name: Some("dry sticks".to_owned()),
+        ..gain("dry-sticks", 4, Some(GainSource::Gathered))
+    }];
+    assert_eq!(
+        take_judged_changes(&host.state, "danny", &gathered, &[]).len(),
+        1
+    );
+
+    // 2) Selling a non_sellable item via judge_deltas is refused with NotSellable.
+    let danny_inv = done(owner_view(&host, "danny").await).inventory;
+    let ctx = GainContext {
+        things: &[],
+        lying: &[],
+        searched: &[],
+        known: &[],
+        present: &["piper".to_owned()],
+    };
+    let sell_attempt = [
+        delta("dry-sticks", -1, InventoryReason::Sold),
+        InventoryDelta {
+            source: Some(GainSource::Exchange),
+            paid_with: vec![ItemCount {
+                item: "dry-sticks".to_owned(),
+                count: 1,
+            }],
+            name: Some("copper piece".to_owned()),
+            look: Some("a dull copper coin".to_owned()),
+            ..delta("copper-piece", 10, InventoryReason::Gained)
+        },
+    ];
+    let refused_sale = judge_deltas(&danny_inv, &sell_attempt, &ctx);
+    assert!(refused_sale.changes.is_empty());
+    assert!(
+        refused_sale.refused.contains(&InventoryError::NotSellable {
+            item: "dry-sticks".to_owned(),
+        }),
+        "{:?}",
+        refused_sale.refused
+    );
+
+    // 3) Transferring a non_sellable item preserves non_sellable on the receiver (no laundering!).
+    let _: Changed = done(
+        post(
+            &host,
+            path::INVENTORY_TRANSFER,
+            json!({
+                "from": "danny",
+                "to": "piper",
+                "item": "dry-sticks",
+                "count": 1,
+                "why": "pass"
+            }),
+        )
+        .await,
+    );
+    let piper_price: InventoryReply<Priced> = post(
+        &host,
+        path::INVENTORY_PRICE,
+        json!({"owner": "piper", "item": "dry-sticks", "price_cp": 50}),
+    )
+    .await;
+    assert_eq!(
+        refusal(piper_price),
+        InventoryError::NotSellable {
+            item: "dry-sticks".to_owned(),
+        }
+    );
+
+    // 4) Dropping and picking back up preserves non_sellable across ground-<place>.
+    let _: Value = post_json(
+        host.port,
+        "/dev/world/arrive",
+        &json!({"place": {"id": "field-launder", "name": "a field",
+            "things": [{"id": "old-oak", "name": "the old oak", "look": "a broad oak"}]}}),
+    )
+    .await
+    .unwrap();
+    super::inventory::drop_own(&host.state, "danny", "dry-sticks", 1, (None, None))
+        .expect("drops dry-sticks on field ground");
+    let ground_view = done(owner_view(&host, "ground-field-launder").await);
+    assert!(
+        ground_view
+            .inventory
+            .non_sellable
+            .contains(&"dry-sticks".to_owned()),
+        "ground preserves non_sellable"
+    );
+    seed(&host, "scout", "character", &[("ochre", 1)]).await;
+    let pickup = [InventoryDelta {
+        source: Some(GainSource::Found),
+        place_thing: Some("dry-sticks".to_owned()),
+        name: Some("dry sticks".to_owned()),
+        look: Some("a bundle of dry sticks".to_owned()),
+        ..delta("dry-sticks", 1, InventoryReason::Gained)
+    }];
+    assert_eq!(
+        take_judged_changes(&host.state, "scout", &pickup, &[]).len(),
+        2,
+        "picked up from ground"
+    );
+    let scout_price: InventoryReply<Priced> = post(
+        &host,
+        path::INVENTORY_PRICE,
+        json!({"owner": "scout", "item": "dry-sticks", "price_cp": 50}),
+    )
+    .await;
+    assert_eq!(
+        refusal(scout_price),
+        InventoryError::NotSellable {
+            item: "dry-sticks".to_owned(),
+        }
+    );
+
+    // 5) Crafting an uncatalogued item from zero-value/non-sellable inputs tags it non_sellable.
+    let craft = [
+        delta("dry-sticks", -1, InventoryReason::UsedUp),
+        InventoryDelta {
+            source: Some(GainSource::Made),
+            made_from: vec![ItemCount {
+                item: "dry-sticks".to_owned(),
+                count: 1,
+            }],
+            name: Some("carved twig idol".to_owned()),
+            look: Some("a rough twig figure".to_owned()),
+            ..delta("carved-idol", 1, InventoryReason::Gained)
+        },
+    ];
+    assert_eq!(
+        take_judged_changes(&host.state, "danny", &craft, &[]).len(),
+        2
+    );
+    let idol_price: InventoryReply<Priced> = post(
+        &host,
+        path::INVENTORY_PRICE,
+        json!({"owner": "danny", "item": "carved-idol", "price_cp": 500}),
+    )
+    .await;
+    assert_eq!(
+        refusal(idol_price),
+        InventoryError::NotSellable {
+            item: "carved-idol".to_owned(),
+        }
+    );
+}
+
+#[tokio::test]
+async fn uncached_hero_capacity_is_enforced_after_restart_in_change_own_and_judged_changes() {
+    use df_table::creation::{CreationTable, HeroStart};
+    use df_table::identity::SeatId;
+    use df_table::machine::{CarryItem, Entry};
+
+    use crate::creation::rules::HeroRules;
+
+    let host = host().await;
+    let hero_id: u64 = 88;
+    let owner = crate::creation::rules::sheet_id(hero_id);
+    seed(&host, &owner, "character", &[("ochre", 1)]).await;
+
+    // Persist a STR 8 Medium Wizard (carrying capacity = 8 * 15 = 120 lb) without calling weigh().
+    let players_dir = host
+        .state
+        .playground()
+        .files()
+        .assets()
+        .join(crate::seat::PLAYERS_DIRECTORY);
+    std::fs::create_dir_all(&players_dir).expect("players dir");
+    let seat = SeatId::new(1);
+    let mut creation =
+        CreationTable::enter(&Entry::carrying(vec![CarryItem::Seat(seat)])).expect("enter");
+    creation
+        .begin(
+            seat,
+            HeroStart {
+                hero: hero_id,
+                name: "Bram".to_owned(),
+                species: "dwarf".to_owned(),
+                class: "wizard".to_owned(),
+                portrait: None,
+                public_story: Vec::new(),
+            },
+            &HeroRules,
+        )
+        .expect("begin");
+    for (slot, opt) in [
+        ("background", "sage"),
+        ("background-cantrip-1", "light"),
+        ("background-cantrip-2", "mage-hand"),
+        ("background-spell", "detect-magic"),
+        ("background-casting-ability", "intelligence"),
+        ("ability-method", "point-buy"),
+        ("strength", "8"),
+        ("dexterity", "14"),
+        ("constitution", "15"),
+        ("intelligence", "15"),
+        ("wisdom", "10"),
+        ("charisma", "8"),
+        ("ability-increase", "one-each"),
+        ("class-skill-1", "investigation"),
+        ("class-skill-2", "medicine"),
+        ("language-1", "dwarvish"),
+        ("language-2", "elvish"),
+        ("alignment", "neutral-good"),
+        ("class-equipment", "a"),
+        ("background-equipment", "a"),
+        ("cantrip-1", "light"),
+        ("cantrip-2", "mage-hand"),
+        ("cantrip-3", "prestidigitation"),
+        ("spellbook-1", "detect-magic"),
+        ("spellbook-2", "comprehend-languages"),
+        ("spellbook-3", "identify"),
+        ("spellbook-4", "magic-missile"),
+        ("spellbook-5", "shield"),
+        ("spellbook-6", "sleep"),
+        ("prepared-1", "magic-missile"),
+        ("prepared-2", "shield"),
+        ("prepared-3", "sleep"),
+        ("prepared-4", "detect-magic"),
+    ] {
+        creation
+            .choose(seat, slot, opt, &HeroRules)
+            .expect("choose");
+    }
+    let build = creation.build_of(hero_id).expect("built hero");
+    HeroRules::sheet(build.hero.as_ref().expect("hero"), &build.draft).expect("legal wizard build");
+    std::fs::write(
+        players_dir.join("creation.json"),
+        serde_json::to_vec(&creation).expect("json"),
+    )
+    .expect("writes creation.json");
+
+    // 2x plate-armor = 130 lb > 120 lb capacity: change_own refuses OverCapacity without weigh().
+    let over = super::inventory::change_own(
+        &host.state,
+        &owner,
+        InventoryChange::Add {
+            item: "plate-armor".to_owned(),
+            count: 2,
+            name: Some("Plate Armor".to_owned()),
+            look: Some("heavy plate".to_owned()),
+            usage: Some(ItemUse::Kept),
+            price_cp: None,
+            why: "looted".to_owned(),
+        },
+        (None, None),
+    );
+    assert!(
+        matches!(over, Err(InventoryError::OverCapacity { .. })),
+        "{over:?}"
+    );
+
+    // take_judged_changes must also refuse OverCapacity when cache was cold.
+    let gifted_heavy = [InventoryDelta {
+        source: Some(GainSource::Given),
+        giver: Some("smith".to_owned()),
+        name: Some("Plate Armor".to_owned()),
+        look: Some("heavy plate".to_owned()),
+        ..delta("plate-armor", 2, InventoryReason::Gained)
+    }];
+    let applied = take_judged_changes(&host.state, &owner, &gifted_heavy, &["smith".to_owned()]);
+    assert!(applied.is_empty(), "over_capacity must reject judged gain");
+}
+
+#[tokio::test]
+async fn attune_and_unattune_routes_enforce_three_item_cap() {
+    let host = host().await;
+    seed(
+        &host,
+        "wizard",
+        "character",
+        &[
+            ("ring_1", 1),
+            ("ring_2", 1),
+            ("cloak_3", 1),
+            ("amulet_4", 1),
+        ],
+    )
+    .await;
+
+    for (idx, id) in ["ring_1", "ring_2", "cloak_3"].into_iter().enumerate() {
+        let view: InventoryView = done(
+            post(
+                &host,
+                path::INVENTORY_ATTUNE,
+                json!({"owner": "wizard", "item": id, "operation": format!("attune-{idx}")}),
+            )
+            .await,
+        );
+        assert_eq!(view.inventory.attuned.len(), idx + 1);
+    }
+
+    // 4th attunement hits the SRD 5.2.1 3-item cap.
+    let over: InventoryReply<InventoryView> = post(
+        &host,
+        path::INVENTORY_ATTUNE,
+        json!({"owner": "wizard", "item": "amulet_4", "operation": "attune-over"}),
+    )
+    .await;
+    assert_eq!(
+        refusal(over),
+        InventoryError::AttunementLimit {
+            owner: "wizard".to_owned(),
+            limit: super::inventory::MAX_ATTUNEMENT_SLOTS,
+        }
+    );
+
+    // Duplicate attunement is rejected.
+    let dup: InventoryReply<InventoryView> = post(
+        &host,
+        path::INVENTORY_ATTUNE,
+        json!({"owner": "wizard", "item": "ring_1", "operation": "attune-dup"}),
+    )
+    .await;
+    assert_eq!(
+        refusal(dup),
+        InventoryError::AlreadyAttuned {
+            owner: "wizard".to_owned(),
+            item: "ring_1".to_owned(),
+        }
+    );
+
+    // Unattuning frees a slot and allows attuning the 4th item.
+    let freed: InventoryView = done(
+        post(
+            &host,
+            path::INVENTORY_UNATTUNE,
+            json!({"owner": "wizard", "item": "ring_1", "operation": "unattune-1"}),
+        )
+        .await,
+    );
+    assert_eq!(freed.inventory.attuned.len(), 2);
+
+    let not_attuned: InventoryReply<InventoryView> = post(
+        &host,
+        path::INVENTORY_UNATTUNE,
+        json!({"owner": "wizard", "item": "ring_1", "operation": "unattune-again"}),
+    )
+    .await;
+    assert_eq!(
+        refusal(not_attuned),
+        InventoryError::NotAttuned {
+            owner: "wizard".to_owned(),
+            item: "ring_1".to_owned(),
+        }
+    );
+
+    let fourth: InventoryView = done(
+        post(
+            &host,
+            path::INVENTORY_ATTUNE,
+            json!({"owner": "wizard", "item": "amulet_4", "operation": "attune-4"}),
+        )
+        .await,
+    );
+    assert_eq!(fourth.inventory.attuned.len(), 3);
+    assert!(fourth.inventory.attuned.contains(&"amulet_4".to_owned()));
+}

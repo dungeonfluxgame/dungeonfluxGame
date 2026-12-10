@@ -31,7 +31,7 @@ use df_playground::fixture::{DieRole, RollView};
 use df_playground::path::PLAY_SEAT_ROLL;
 use df_playground::seat::wire::{SeatCheck, SeatRoll, SeatRolled};
 
-use super::flow::{Pacer, RunClock, run_check};
+use super::flow::{Pacer, RunClock, hydrate_live_context, run_check, scene_creatures_here};
 use super::request::{
     CheckError, CheckJudgeRequest, CheckKind, CheckRouteError, CheckRunRequest, CheckSheet,
     CheckTest, Initiator,
@@ -125,6 +125,8 @@ pub(super) async fn roll_for_seat<P: Pacer>(
     let place = crate::world::active_place_name(app);
     // The hero's character id is its sheet's (`hero-<id>`).
     let character = sheet.id.clone();
+    let (live_context, _) = hydrate_live_context(app, &character).await;
+    let scene_creatures = scene_creatures_here(app, &character).await;
     let judge = CheckJudgeRequest {
         character: character.clone(),
         sheet,
@@ -135,8 +137,8 @@ pub(super) async fn roll_for_seat<P: Pacer>(
         in_sight: offered.into_iter().map(|thing| thing.name).collect(),
         checked: routes.seat_checked(&character, place.as_deref()),
         intent: Some(test),
-        scene_creatures: Vec::new(),
-        live_context: None,
+        scene_creatures,
+        live_context,
         model: None,
     };
     let request = CheckRunRequest {

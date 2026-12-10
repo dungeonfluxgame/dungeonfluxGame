@@ -16,10 +16,12 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use df_battle_hand::wire::path as hand_path;
-use df_battle_script::{BattleConfig, BattleGrid, BattleSnapshot, FeedEvent};
+use df_battle_script::{
+    BattleConfig, BattleGrid, BattleSnapshot, FeedEvent, HeroBattleState, extract_hero_states,
+};
 use df_battlefield::finisher::path as finisher_path;
 use df_battlefield::timeline::{self, SeekTarget};
 use df_battlefield::wire::{DevReply, SceneView, path};
@@ -204,6 +206,18 @@ impl std::fmt::Display for BattleHostError {
 }
 
 impl std::error::Error for BattleHostError {}
+
+/// Extracted per-hero SRD battle state returned by `GET /battle/hero-states/{level}` and
+/// `GET /dev/battle/hero-states/{level}` so tabletop hosts can write back HP, spell/Pact slots,
+/// ammunition, Exhaustion, Concentration, and consumed materials when combat ends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BattleHeroStatesView {
+    pub level: String,
+    pub phase: String,
+    pub winner: Option<String>,
+    pub round: u32,
+    pub hero_states: Vec<HeroBattleState>,
+}
 
 /// How a battle ended (`battle.state` once its phase is `ended`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -403,9 +417,24 @@ rows={rows}",
         preset: String,
         party: Vec<serde_json::Value>,
     ) -> Result<(), BattleHostError> {
+        self.start_preset_with_states(level, preset, party, Vec::new())
+            .await
+    }
+
+    /// Starts `level`'s battle with an explicit `preset` override, `party` hero sheets, and
+    /// initial [`HeroBattleState`] resources applied before tick 1.
+    pub async fn start_preset_with_states(
+        &self,
+        level: &str,
+        preset: String,
+        party: Vec<serde_json::Value>,
+        hero_states: Vec<HeroBattleState>,
+    ) -> Result<(), BattleHostError> {
         let mut arenas = self.arenas.lock().await;
         let replaced = arenas.remove(level);
-        let arena = self.launch_with_preset(level, Some(preset), party).await?;
+        let arena = self
+            .launch_with_preset_and_states(level, Some(preset), party, hero_states)
+            .await?;
         arenas.insert(level.to_owned(), arena);
         drop(arenas);
         if let Some(replaced) = replaced {
@@ -423,9 +452,22 @@ rows={rows}",
         level: &str,
         party: Vec<serde_json::Value>,
     ) -> Result<(), BattleHostError> {
+        self.start_with_states(level, party, Vec::new()).await
+    }
+
+    /// Starts `level`'s battle with `party` hero sheets and initial [`HeroBattleState`] resources
+    /// applied before tick 1.
+    pub async fn start_with_states(
+        &self,
+        level: &str,
+        party: Vec<serde_json::Value>,
+        hero_states: Vec<HeroBattleState>,
+    ) -> Result<(), BattleHostError> {
         let mut arenas = self.arenas.lock().await;
         let replaced = arenas.remove(level);
-        let arena = self.launch(level, party).await?;
+        let arena = self
+            .launch_with_preset_and_states(level, self.settings.preset.clone(), party, hero_states)
+            .await?;
         arenas.insert(level.to_owned(), arena);
         drop(arenas);
         if let Some(replaced) = replaced {
@@ -433,6 +475,43 @@ rows={rows}",
         }
         self.notify_state_changed();
         Ok(())
+    }
+
+    /// Extracts live [`BattleHeroStatesView`] for `level` from its running battle snapshot.
+    pub async fn hero_states_view(
+        &self,
+        level: &str,
+        allow_spawn: bool,
+    ) -> Result<BattleHeroStatesView, BattleHostError> {
+        let arena = self.arena_for_read(level, allow_spawn).await?;
+        let snapshot = arena.snapshot().await.map_err(BattleHostError::Battle)?;
+        let phase = snapshot
+            .state
+            .as_ref()
+            .and_then(|s| s.get("phase"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("starting")
+            .to_owned();
+        let winner = snapshot
+            .state
+            .as_ref()
+            .and_then(|s| s.get("winner"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        let round = snapshot
+            .turn
+            .as_ref()
+            .and_then(|t| t.get("round"))
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|r| u32::try_from(r).ok())
+            .unwrap_or(0);
+        Ok(BattleHeroStatesView {
+            level: level.to_owned(),
+            phase,
+            winner,
+            round,
+            hero_states: extract_hero_states(&snapshot),
+        })
     }
 
     /// How `level`'s battle ended: `None` while it runs, or when none was started there.
@@ -638,15 +717,16 @@ rows={rows}",
         level: &str,
         party: Vec<serde_json::Value>,
     ) -> Result<Arc<Arena>, BattleHostError> {
-        self.launch_with_preset(level, self.settings.preset.clone(), party)
+        self.launch_with_preset_and_states(level, self.settings.preset.clone(), party, Vec::new())
             .await
     }
 
-    async fn launch_with_preset(
+    async fn launch_with_preset_and_states(
         &self,
         level: &str,
         preset: Option<String>,
         party: Vec<serde_json::Value>,
+        hero_states: Vec<HeroBattleState>,
     ) -> Result<Arc<Arena>, BattleHostError> {
         let floor = self
             .floors
@@ -666,13 +746,14 @@ rows={rows}",
             party,
             directory: self.settings.replays_directory.clone(),
         };
-        let arena = Arena::start_notifying(
+        let arena = Arena::start_notifying_with_states(
             self.config(&source, grid),
             source,
             self.settings.tick,
             Arc::clone(&self.state_version),
             Arc::clone(&self.log_sink),
             Arc::clone(&self.toggles),
+            hero_states,
         )
         .await
         .map_err(BattleHostError::Battle)?;
@@ -997,6 +1078,7 @@ pub fn play_router(host: Arc<BattleHost>) -> Router {
         .route(path::LEVELS, get(levels))
         .route(path::LEVEL_FILE, get(level_file))
         .route(path::STATE, get(battle_state))
+        .route("/battle/hero-states/{level}", get(battle_hero_states))
         .route(path::INSPECT, get(inspect))
         .route(path::VFX_FILE, get(vfx::file))
         .route(path::MODEL_FILE, get(models::file))
@@ -1043,6 +1125,10 @@ pub fn dev_router(host: Arc<BattleHost>) -> Router {
     Router::new()
         .route(crate::mcp::MCP_PATH, post(crate::mcp::handle_mcp))
         .route(path::RESET, post(dev_reset))
+        .route(
+            "/dev/battle/hero-states/{level}",
+            get(dev_battle_hero_states),
+        )
         .route(path::STEP, post(dev_step))
         .route(path::PAUSE, post(dev_pause))
         .route(path::AUDIO_MIX, post(audio::save_mix))
@@ -1530,14 +1616,55 @@ impl DevAction {
     }
 }
 
-/// Optional JSON body for `POST /dev/battle/reset` to inject a live tabletop party (1-6 heroes)
-/// and/or encounter preset override without restarting `df-battle`.
+async fn battle_hero_states(
+    State(host): State<Arc<BattleHost>>,
+    Path(level): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if host
+        .seats()
+        .check_telemetry_for_level(&headers, &level)
+        .await
+        .is_err()
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            "seat or display authorization required",
+        )
+            .into_response();
+    }
+    let allow_spawn = host
+        .seats()
+        .check_host_for_level(&headers, &level)
+        .await
+        .is_ok();
+    match host.hero_states_view(&level, allow_spawn).await {
+        Ok(view) => Json(view).into_response(),
+        Err(refusal) => refused(&level, refusal),
+    }
+}
+
+async fn dev_battle_hero_states(
+    State(host): State<Arc<BattleHost>>,
+    Path(level): Path<String>,
+) -> Response {
+    match host.hero_states_view(&level, false).await {
+        Ok(view) => Json(view).into_response(),
+        Err(refusal) => refused(&level, refusal),
+    }
+}
+
+/// Optional JSON body for `POST /dev/battle/reset` to inject a live tabletop party (1-6 heroes),
+/// encounter preset override, and/or live [`HeroBattleState`] resources without restarting
+/// `df-battle`.
 #[derive(Default, Deserialize)]
-struct ResetBody {
+pub struct ResetBody {
     #[serde(default)]
-    preset: Option<String>,
+    pub preset: Option<String>,
     #[serde(default)]
-    party: Option<Vec<serde_json::Value>>,
+    pub party: Option<Vec<serde_json::Value>>,
+    #[serde(default)]
+    pub hero_states: Option<Vec<HeroBattleState>>,
 }
 
 async fn dev_reset(
@@ -1560,7 +1687,7 @@ async fn dev_reset(
         }
     };
     if let Some(level) = query.level.as_deref()
-        && (parsed.party.is_some() || parsed.preset.is_some())
+        && (parsed.party.is_some() || parsed.preset.is_some() || parsed.hero_states.is_some())
     {
         let party = match parsed.party {
             Some(heroes) if !heroes.is_empty() => {
@@ -1572,12 +1699,14 @@ async fn dev_reset(
             }
             _ => host.party(),
         };
+        let hero_states = parsed.hero_states.unwrap_or_default();
+        let synced_count = hero_states.len();
         let outcome = match parsed.preset {
             Some(preset) if !preset.trim().is_empty() => {
-                host.start_preset(level, preset.trim().to_owned(), party)
+                host.start_preset_with_states(level, preset.trim().to_owned(), party, hero_states)
                     .await
             }
-            _ => host.start(level, party).await,
+            _ => host.start_with_states(level, party, hero_states).await,
         };
         let mut reply = DevReply {
             levels: vec![level.to_owned()],
@@ -1588,9 +1717,10 @@ async fn dev_reset(
             reply.errors.push(format!("{level}: {error}"));
         }
         record(format!(
-            "BATTLE dev action=reset level={} ok={} dynamic_party=true paused={}",
+            "BATTLE dev action=reset level={} ok={} dynamic_party=true hero_states={} paused={}",
             sanitize_log_token(level),
             reply.errors.is_empty(),
+            synced_count,
             reply.paused
         ));
         return Json(reply).into_response();
@@ -1974,7 +2104,7 @@ async fn gauntlet_advance(
             None => None,
         }
     };
-    let (expected_wave, preset) = {
+    let (expected_wave, preset, short_rest_after) = {
         let mut book = host.gauntlets.lock().await;
         let Some(session) = book.get_mut(&level) else {
             return (StatusCode::NOT_FOUND, "no gauntlet active on this level").into_response();
@@ -1982,8 +2112,9 @@ async fn gauntlet_advance(
         if let Some(snapshot) = &pre_snapshot {
             let _ = session.observe(snapshot);
         }
+        let short_rest = session.wave().short_rest_after;
         match session.begin_advance() {
-            Ok(reserved) => reserved,
+            Ok((expected_wave, preset)) => (expected_wave, preset, short_rest),
             Err(AdvanceBeginError::AlreadyAdvancing) => {
                 return (
                     StatusCode::CONFLICT,
@@ -1996,13 +2127,25 @@ async fn gauntlet_advance(
             }
         }
     };
+    // Carry surviving hero HP, spell slots, ammo, Exhaustion, Concentration, and materials from
+    // the finished wave into the next wave; apply SRD Short Rest recovery ONLY when the finished
+    // wave grants `short_rest_after` (never a free Long Rest between waves).
+    let mut carried_states = pre_snapshot
+        .as_ref()
+        .map(extract_hero_states)
+        .unwrap_or_default();
+    if short_rest_after {
+        for hero_state in &mut carried_states {
+            hero_state.apply_short_rest();
+        }
+    }
     let mut guard = AdvanceGuard {
         host: Arc::clone(&host),
         level: level.clone(),
         armed: true,
     };
     if let Err(error) = host
-        .start_preset(&level, preset.clone(), host.party())
+        .start_preset_with_states(&level, preset.clone(), host.party(), carried_states)
         .await
     {
         if let Some(session) = host.gauntlets.lock().await.get_mut(&level) {

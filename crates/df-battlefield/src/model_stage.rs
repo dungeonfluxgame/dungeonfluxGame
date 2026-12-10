@@ -168,6 +168,7 @@ struct AaPipelines {
 /// The figures' layer at one size (`aa::LAYER_COLOUR`, `LAYER_DEPTH`, `LAYER_RESOLVED`).
 struct Layer {
     size: [u32; 2],
+    scene_depth: wgpu::TextureView,
     colour: wgpu::TextureView,
     depth: wgpu::TextureView,
     resolved: wgpu::TextureView,
@@ -1019,6 +1020,11 @@ impl ModelStage {
     /// a pixel straight in.
     pub fn draw(&mut self, encoder: &mut wgpu::CommandEncoder, targets: &DrawTargets<'_>) {
         if self.drawn.is_empty() {
+            if let Some(layer) = &self.layer
+                && layer.scene_depth != *targets.depth
+            {
+                self.layer = None;
+            }
             return;
         }
         if self.aa_mode() == AaMode::Off {
@@ -1032,6 +1038,12 @@ impl ModelStage {
         let size = [extent.width, extent.height];
         if self.layer.as_ref().is_none_or(|layer| layer.size != size) {
             self.layer = Some(self.new_layer(size, targets.depth));
+        } else if let Some(layer) = &mut self.layer
+            && layer.scene_depth != *targets.depth
+        {
+            layer.scene_depth_group =
+                scene_depth_bind_group(&self.device, &self.aa.scene_depth_layout, targets.depth);
+            layer.scene_depth = targets.depth.clone();
         }
         let Some(layer) = &self.layer else {
             return;
@@ -1118,16 +1130,11 @@ impl ModelStage {
                 resource: wgpu::BindingResource::TextureView(&resolved),
             }],
         });
-        let scene_depth_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("battlefield models scene depth"),
-            layout: &self.aa.scene_depth_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(scene_depth),
-            }],
-        });
+        let scene_depth_group =
+            scene_depth_bind_group(&self.device, &self.aa.scene_depth_layout, scene_depth);
         Layer {
             size,
+            scene_depth: scene_depth.clone(),
             colour: layer_view(&self.device, size, &LAYER_COLOUR),
             depth: layer_view(&self.device, size, &LAYER_DEPTH),
             resolved,
@@ -1135,6 +1142,21 @@ impl ModelStage {
             scene_depth_group,
         }
     }
+}
+
+fn scene_depth_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    scene_depth: &wgpu::TextureView,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("battlefield models scene depth"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(scene_depth),
+        }],
+    })
 }
 
 /// A pass over the scene's colour, velocity and depth in `targets`, keeping what they hold.

@@ -238,7 +238,26 @@ fn not_opened(
     } else {
         words::TABLES_NOT_OPEN_YET.get(lang)
     };
-    lit_panel(words::TABLE_NOT_OPEN_YET.get(lang)).child(el("p").class("hint").text(sentence))
+    let mut panel =
+        lit_panel(words::TABLE_NOT_OPEN_YET.get(lang)).child(el("p").class("hint").text(sentence));
+    if view.can_manage && !view.change_in_progress {
+        panel = panel.child(actions(vec![
+            button(
+                copy::dashboard::ENTER_LIVE_PLAY.get(lang),
+                Some(Intent::EnterLivePlay),
+                ButtonKind::Primary,
+                false,
+            ),
+            crate::view::new_tab_link(
+                copy::dashboard::OPEN_TV_SCREEN.get(lang),
+                "/tv",
+                "btn btn-outline",
+            )
+            .attr("aria-label", copy::dashboard::OPEN_TV_SCREEN_ARIA.get(lang))
+            .into(),
+        ]));
+    }
+    panel
 }
 
 fn stopped(reason: StopReason, view: &GameLaunchView, is_busy: bool, lang: copy::Lang) -> Element {

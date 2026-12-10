@@ -250,6 +250,7 @@ impl Default for SessionPoolSnapshot {
 /// Internal locked ledger state combining the persisted snapshot with active in-flight holds.
 struct LedgerState {
     snapshot: SessionPoolSnapshot,
+    revision: u64,
     reserved_micro_usd: u64,
     applied_ops_index: HashMap<String, Option<u64>>,
 }
@@ -266,9 +267,15 @@ impl LedgerState {
             .collect();
         Self {
             snapshot,
+            revision: 0,
             reserved_micro_usd: 0,
             applied_ops_index,
         }
+    }
+
+    fn next_snapshot(&mut self) -> (u64, SessionPoolSnapshot) {
+        self.revision = self.revision.saturating_add(1);
+        (self.revision, self.snapshot.clone())
     }
 }
 
@@ -297,7 +304,7 @@ impl PoolReservation<'_> {
     /// inside a single ledger lock acquisition, eliminating any TOCTOU window between releasing
     /// reserved capacity and debiting the session pool.
     pub fn commit(mut self, charge: SpendCharge) -> (SpendEntry, u64) {
-        let (entry, balance, snapshot) = {
+        let (entry, balance, revision, snapshot) = {
             let mut guard = self
                 .ledger
                 .state
@@ -310,7 +317,7 @@ impl PoolReservation<'_> {
             }
             self.ledger.record_call_locked(&mut guard, charge)
         };
-        self.ledger.schedule_persist(snapshot);
+        self.ledger.schedule_persist(revision, snapshot);
         (entry, balance)
     }
 
@@ -334,18 +341,21 @@ impl Drop for PoolReservation<'_> {
 }
 
 struct PersistSlot {
-    pending: Option<SessionPoolSnapshot>,
+    pending: Option<(u64, SessionPoolSnapshot)>,
+    latest_revision: u64,
     writer_active: bool,
 }
 
 /// Serialized, coalescing background persistence queue for `session-pool.json`.
 ///
 /// Guarantees that `serde_json` serialization and `write_atomically` (`fsync`) never run while
-/// `SessionSpendLedger::state` is locked and never block a Tokio worker thread.
+/// `SessionSpendLedger::state` is locked, never block a Tokio worker thread, and never allow an
+/// older snapshot revision to overwrite a newer revision on disk.
 struct PersistQueue {
     path: PathBuf,
     slot: Mutex<PersistSlot>,
-    io_lock: Mutex<()>,
+    /// Serializes disk writes and records the highest revision attempted/written.
+    io_lock: Mutex<u64>,
     last_error: Mutex<Option<String>>,
 }
 
@@ -355,23 +365,29 @@ impl PersistQueue {
             path,
             slot: Mutex::new(PersistSlot {
                 pending: None,
+                latest_revision: 0,
                 writer_active: false,
             }),
-            io_lock: Mutex::new(()),
+            io_lock: Mutex::new(0),
             last_error: Mutex::new(None),
         })
     }
 
-    fn write_snapshot(&self, snapshot: &SessionPoolSnapshot) {
-        let _io = self.io_lock.lock().unwrap_or_else(PoisonError::into_inner);
+    fn write_snapshot(&self, revision: u64, snapshot: &SessionPoolSnapshot) {
+        let mut last_written = self.io_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if revision <= *last_written {
+            return;
+        }
         match save_pool(&self.path, snapshot) {
             Ok(()) => {
+                *last_written = revision;
                 *self
                     .last_error
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner) = None;
             }
             Err(error) => {
+                *last_written = revision;
                 *self
                     .last_error
                     .lock()
@@ -380,11 +396,15 @@ impl PersistQueue {
         }
     }
 
-    fn schedule(self: &Arc<Self>, snapshot: SessionPoolSnapshot) {
+    fn schedule(self: &Arc<Self>, revision: u64, snapshot: SessionPoolSnapshot) {
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let spawn_writer = {
                 let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
-                slot.pending = Some(snapshot);
+                if revision <= slot.latest_revision {
+                    return;
+                }
+                slot.latest_revision = revision;
+                slot.pending = Some((revision, snapshot));
                 if slot.writer_active {
                     false
                 } else {
@@ -397,25 +417,32 @@ impl PersistQueue {
                 handle.spawn_blocking(move || queue.drain_loop());
             }
         } else {
+            {
+                let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+                if revision <= slot.latest_revision {
+                    return;
+                }
+                slot.latest_revision = revision;
+            }
             // Outside a Tokio runtime (synchronous tests/CLI), write synchronously after the
             // state mutex has already been released.
-            self.write_snapshot(&snapshot);
+            self.write_snapshot(revision, &snapshot);
         }
     }
 
     fn drain_loop(&self) {
         loop {
-            let next = {
+            let (revision, next) = {
                 let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
                 match slot.pending.take() {
-                    Some(snapshot) => snapshot,
+                    Some(entry) => entry,
                     None => {
                         slot.writer_active = false;
                         return;
                     }
                 }
             };
-            self.write_snapshot(&next);
+            self.write_snapshot(revision, &next);
         }
     }
 }
@@ -487,13 +514,14 @@ impl SessionSpendLedger {
     /// and returns the previous margin in basis points.
     pub fn set_profit_margin_bps(&self, margin_bps: u32) -> Result<u32, MarginError> {
         let validated = validate_margin_bps(margin_bps)?;
-        let (previous, snapshot) = {
+        let (previous, revision, snapshot) = {
             let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             let previous = guard.snapshot.profit_margin_bps;
             guard.snapshot.profit_margin_bps = validated;
-            (previous, guard.snapshot.clone())
+            let (revision, snapshot) = guard.next_snapshot();
+            (previous, revision, snapshot)
         };
-        self.schedule_persist(snapshot);
+        self.schedule_persist(revision, snapshot);
         Ok(previous)
     }
 
@@ -512,12 +540,12 @@ impl SessionSpendLedger {
     /// cannot be disabled.
     pub fn set_enforced(&self, enforced: bool) {
         let effective = enforced || is_production_runtime();
-        let snapshot = {
+        let (revision, snapshot) = {
             let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             guard.snapshot.enforced = effective;
-            guard.snapshot.clone()
+            guard.next_snapshot()
         };
-        self.schedule_persist(snapshot);
+        self.schedule_persist(revision, snapshot);
     }
 
     /// Zero-allocation scalar summary of pool balances and enforcement state for hot-path views.
@@ -562,15 +590,15 @@ impl SessionSpendLedger {
     /// closed-loop pilot cap [`MAX_SESSION_POOL_MICRO_USD`]) and persists.
     pub fn set_account_balance(&self, payer_id: &str, balance_micro_usd: u64) {
         let capped = balance_micro_usd.min(MAX_SESSION_POOL_MICRO_USD);
-        let snapshot = {
+        let (revision, snapshot) = {
             let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             guard
                 .snapshot
                 .account_balances
                 .insert(payer_id.to_owned(), capped);
-            guard.snapshot.clone()
+            guard.next_snapshot()
         };
-        self.schedule_persist(snapshot);
+        self.schedule_persist(revision, snapshot);
     }
 
     /// Returns a player/account's tracked balance in micro-dollars, if tracked.
@@ -702,9 +730,9 @@ impl SessionSpendLedger {
             guard.snapshot.applied_contribution_ops.push_back(key);
         }
 
-        let snapshot = guard.snapshot.clone();
+        let (revision, snapshot) = guard.next_snapshot();
         drop(guard);
-        self.schedule_persist(snapshot.clone());
+        self.schedule_persist(revision, snapshot.clone());
         Ok(snapshot)
     }
 
@@ -790,11 +818,11 @@ impl SessionSpendLedger {
     ///
     /// Returns the recorded [`SpendEntry`] and the updated `pool_balance_micro_usd`.
     pub fn record_call(&self, charge: SpendCharge) -> (SpendEntry, u64) {
-        let (entry, balance, snapshot) = {
+        let (entry, balance, revision, snapshot) = {
             let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             self.record_call_locked(&mut guard, charge)
         };
-        self.schedule_persist(snapshot);
+        self.schedule_persist(revision, snapshot);
         (entry, balance)
     }
 
@@ -802,7 +830,7 @@ impl SessionSpendLedger {
         &self,
         guard: &mut LedgerState,
         charge: SpendCharge,
-    ) -> (SpendEntry, u64, SessionPoolSnapshot) {
+    ) -> (SpendEntry, u64, u64, SessionPoolSnapshot) {
         // Fail closed on margin overflow: saturate to maximum billable cost so an overflowing
         // charge can never silently bypass profit margin or pool deficit enforcement.
         let billed = match apply_profit_margin(
@@ -859,7 +887,8 @@ impl SessionSpendLedger {
         }
         guard.snapshot.entries.push_back(entry.clone());
         let balance = guard.snapshot.pool_balance_micro_usd;
-        (entry, balance, guard.snapshot.clone())
+        let (revision, snapshot) = guard.next_snapshot();
+        (entry, balance, revision, snapshot)
     }
 
     /// Returns a consistent clone of the full session spend & pool snapshot.
@@ -871,8 +900,8 @@ impl SessionSpendLedger {
             .clone()
     }
 
-    fn schedule_persist(&self, snapshot: SessionPoolSnapshot) {
-        self.persist.schedule(snapshot);
+    fn schedule_persist(&self, revision: u64, snapshot: SessionPoolSnapshot) {
+        self.persist.schedule(revision, snapshot);
     }
 }
 
@@ -1609,5 +1638,77 @@ mod tests {
             })
         );
         assert_eq!(reloaded.pool_balance_micro_usd(), 2_000_000);
+    }
+
+    #[test]
+    fn out_of_order_persist_schedule_never_overwrites_newer_revision() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join(SESSION_POOL_FILE_NAME);
+        let queue = PersistQueue::new(path.clone());
+
+        let snap_rev1 = SessionPoolSnapshot {
+            pool_balance_micro_usd: 111_000,
+            ..SessionPoolSnapshot::default()
+        };
+        let snap_rev2 = SessionPoolSnapshot {
+            pool_balance_micro_usd: 222_000,
+            ..SessionPoolSnapshot::default()
+        };
+
+        // Schedule rev 2 first, then stale rev 1 out-of-order.
+        queue.schedule(2, snap_rev2.clone());
+        queue.schedule(1, snap_rev1.clone());
+        // Direct write_snapshot with stale rev 1 must also be ignored under io_lock.
+        queue.write_snapshot(1, &snap_rev1);
+
+        let on_disk = load_pool(&path);
+        assert_eq!(
+            on_disk.pool_balance_micro_usd, 222_000,
+            "stale rev 1 must never overwrite rev 2 on disk"
+        );
+    }
+
+    #[tokio::test]
+    async fn async_out_of_order_persist_schedule_never_overwrites_newer_revision() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join(SESSION_POOL_FILE_NAME);
+        let queue = PersistQueue::new(path.clone());
+
+        let snap_rev1 = SessionPoolSnapshot {
+            pool_balance_micro_usd: 111_000,
+            ..SessionPoolSnapshot::default()
+        };
+        let snap_rev2 = SessionPoolSnapshot {
+            pool_balance_micro_usd: 222_000,
+            ..SessionPoolSnapshot::default()
+        };
+
+        // Hold io_lock while queueing rev 2 then stale rev 1 so slot.pending is tested directly.
+        {
+            let _io = queue.io_lock.lock().unwrap();
+            queue.schedule(2, snap_rev2);
+            queue.schedule(1, snap_rev1.clone());
+        }
+        // Wait for the background writer task to drain.
+        for _ in 0..100 {
+            if !queue.slot.lock().unwrap().writer_active {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        // Also schedule stale rev 1 after drain completes.
+        queue.schedule(1, snap_rev1);
+        for _ in 0..100 {
+            if !queue.slot.lock().unwrap().writer_active {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+
+        let on_disk = load_pool(&path);
+        assert_eq!(
+            on_disk.pool_balance_micro_usd, 222_000,
+            "stale rev 1 must never overwrite rev 2 on disk in async PersistQueue"
+        );
     }
 }

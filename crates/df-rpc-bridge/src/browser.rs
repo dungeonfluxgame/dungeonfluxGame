@@ -57,6 +57,15 @@ impl ReceiveState {
             waker.wake();
         }
     }
+    fn complete_read_wakeup(&mut self) {
+        self.read_wakeup_pending = false;
+        self.read_budget = 64 * 1024;
+        // Wake even when `self.closed` became true before this microtask ran so
+        // `poll_read` can drain any trailing queued bytes and deliver clean EOF.
+        if !self.failed {
+            self.wake();
+        }
+    }
     fn clear_queued(&mut self, metrics: &ConnectionMetrics) {
         for bytes in self.messages.drain(..) {
             if metrics.queue(bytes.len(), false, true).is_err() {
@@ -311,12 +320,7 @@ impl AsyncRead for WebSocketIo {
                 // Yield via the browser microtask queue instead of `setTimeout(0)`, which
                 // browsers clamp to a 4ms macrotask throttle during nested reads.
                 wasm_bindgen_futures::spawn_local(async move {
-                    let mut state = state.borrow_mut();
-                    state.read_wakeup_pending = false;
-                    state.read_budget = 64 * 1024;
-                    if !state.failed && !state.closed {
-                        state.wake();
-                    }
+                    state.borrow_mut().complete_read_wakeup();
                 });
                 if let Err(error) = self.metrics.yield_decode() {
                     return Poll::Ready(Err(error));
@@ -768,4 +772,48 @@ impl Body for ReceiveBody {
 
 fn transport_status(error: h2::Error) -> tonic::Status {
     tonic::Status::from_error(Box::new(error))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        collections::VecDeque,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        task::{Wake, Waker},
+    };
+
+    use super::ReceiveState;
+
+    struct FlagWaker(AtomicBool);
+
+    impl Wake for FlagWaker {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn read_budget_wakeup_fires_even_after_onclose_so_eof_is_delivered() {
+        let woke = Arc::new(FlagWaker(AtomicBool::new(false)));
+        let mut state = ReceiveState {
+            messages: VecDeque::new(),
+            bytes: 0,
+            open: true,
+            closed: true,
+            failed: false,
+            waker: Some(Waker::from(Arc::clone(&woke))),
+            read_budget: 0,
+            read_wakeup_pending: true,
+        };
+        state.complete_read_wakeup();
+        assert!(!state.read_wakeup_pending);
+        assert_eq!(state.read_budget, 64 * 1024);
+        assert!(
+            woke.0.load(Ordering::SeqCst),
+            "microtask wakeup must still wake reader after onclose to avoid permanent deadlock"
+        );
+    }
 }

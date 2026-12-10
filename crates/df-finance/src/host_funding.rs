@@ -100,6 +100,11 @@ impl HostFunding {
         Self { client }
     }
 
+    /// Whether the underlying PostgreSQL connection has closed.
+    pub fn is_closed(&self) -> bool {
+        self.client.is_closed()
+    }
+
     /// The customer-safe quote of the host's session. [`Error::PriceUnavailable`] when the
     /// effective published price version is a proposed pilot and the funding is not yet open.
     pub async fn quote(

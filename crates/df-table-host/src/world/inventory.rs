@@ -830,7 +830,15 @@ fn check_loss_reason(
         InventoryReason::UsedUp => inventory
             .item(&delta.item)
             .is_none_or(|held| held.usage != ItemUse::Kept),
-        InventoryReason::Sold | InventoryReason::Left => true,
+        InventoryReason::Sold => {
+            if inventory.non_sellable.contains(&delta.item) {
+                return Err(InventoryError::NotSellable {
+                    item: delta.item.clone(),
+                });
+            }
+            true
+        }
+        InventoryReason::Left => true,
         InventoryReason::Lost | InventoryReason::Broken | InventoryReason::WornOut => {
             nonblank(delta.what_happened.as_ref()).is_some()
         }
@@ -1504,8 +1512,9 @@ pub fn take_judged_changes(
         return Vec::new();
     }
     // A hero carries what a line gives them only within their capacity (as weighed for the line,
-    // `OpenDeals::weigh`), as a purchase or a deal: `over_capacity` takes none of it.
-    let capacity = app.deals().capacity(owner);
+    // `OpenDeals::weigh`, or computed on demand after restart), as a purchase or a deal:
+    // `over_capacity` takes none of it.
+    let capacity = app.deals().capacity_or_compute(app, owner);
     // What the line leaves at the place, and what it picks back up from its ground, move between
     // the bag and the ground in the same transaction.
     let left: Vec<ItemCount> = deltas
@@ -1558,9 +1567,26 @@ pub fn take_judged_changes(
     let non_sellable: Vec<String> = deltas
         .iter()
         .filter(|delta| {
-            delta.source == Some(GainSource::Gathered)
-                && delta.change > 0
-                && is_uncatalogued_item(&delta.item, &gather_ctx)
+            if delta.change <= 0 || !is_uncatalogued_item(&delta.item, &gather_ctx) {
+                return false;
+            }
+            match delta.source {
+                Some(GainSource::Gathered) => true,
+                Some(GainSource::Made) => {
+                    let input_cp: u128 = delta.made_from.iter().fold(0_u128, |acc, material| {
+                        let unit = item_unit_value_cp(&inventory, &gather_ctx, &material.item);
+                        acc.saturating_add(
+                            u128::from(unit).saturating_mul(u128::from(material.count)),
+                        )
+                    });
+                    let uses_non_sellable = delta
+                        .made_from
+                        .iter()
+                        .any(|material| inventory.non_sellable.contains(&material.item));
+                    input_cp == 0 || uses_non_sellable
+                }
+                _ => false,
+            }
         })
         .map(|delta| delta.item.clone())
         .collect();
@@ -1592,7 +1618,7 @@ pub(crate) fn change_own(
 ) -> Result<Vec<InventoryApplied>, InventoryError> {
     let capacity =
         if matches!(change, InventoryChange::Add { .. }) && change.why() != "starting equipment" {
-            app.deals().capacity(owner)
+            app.deals().capacity_or_compute(app, owner)
         } else {
             None
         };
@@ -1974,6 +2000,42 @@ impl OpenDeals {
         self.carrying().get(owner).copied()
     }
 
+    /// Returns the cached carrying capacity of `owner`, computing it on demand from the hero's
+    /// derived creation sheet when the in-memory cache is cold (e.g. after restart) so
+    /// `check_load` is never silently skipped.
+    fn capacity_or_compute(&self, app: &AppState, owner: &str) -> Option<Weight> {
+        if let Some(cached) = self.capacity(owner) {
+            return Some(cached);
+        }
+        if !owner.starts_with("hero-") {
+            return None;
+        }
+        let path = app
+            .playground()
+            .files()
+            .assets()
+            .join(crate::seat::PLAYERS_DIRECTORY)
+            .join("creation.json");
+        let bytes = std::fs::read(path).ok()?;
+        let table: df_table::creation::CreationTable = serde_json::from_slice(&bytes).ok()?;
+        let capacity = table.builds().find_map(|creation| {
+            let hero = creation.hero.as_ref()?;
+            if crate::creation::rules::sheet_id(hero.hero) != owner {
+                return None;
+            }
+            let sheet = crate::creation::HeroRules::sheet(hero, &creation.draft).ok()?;
+            let size = sheet
+                .size
+                .and_then(df_rules::local_journey::SpeciesSize::from_key)?;
+            Some(df_rules::srd_equipment_prices::carrying_capacity(
+                sheet.ability_scores.strength,
+                size,
+            ))
+        })?;
+        self.carrying().insert(owner.to_owned(), capacity);
+        Some(capacity)
+    }
+
     /// Drops every open deal: the party left the place (`WORLD deal_dropped .. reason=left`).
     pub fn leave(&self, app: &AppState) {
         self.settled().clear();
@@ -2121,7 +2183,7 @@ fn settle_preview(
     let side = |owner, gives| operations::DealSide {
         owner,
         gives,
-        capacity: app.deals().capacity(owner),
+        capacity: app.deals().capacity_or_compute(app, owner),
     };
     operations::settled(
         (&proposer, side(&open.proposer, &open.gives)),
@@ -2498,7 +2560,7 @@ pub fn settle_deal(
             let side = |owner, gives| operations::DealSide {
                 owner,
                 gives,
-                capacity: app.deals().capacity(owner),
+                capacity: app.deals().capacity_or_compute(app, owner),
             };
             // The terms are worked out first (`settle_preview`: a shop's wares never for nothing),
             // then written in one transaction.
@@ -2642,7 +2704,7 @@ fn give(app: &AppState, owner: &str, deal: &DealRecord) -> Vec<InventoryApplied>
     let side = |owner, gives| operations::DealSide {
         owner,
         gives,
-        capacity: app.deals().capacity(owner),
+        capacity: app.deals().capacity_or_compute(app, owner),
     };
     let settled = operations::settle(
         &store::inventory_book(app),
@@ -3235,6 +3297,12 @@ pub fn transfer(
     // Money stays money: a coin the receiver did not hold arrives as that coin.
     if let Some(arrived) = to_after.items.iter_mut().find(|held| held.id == item) {
         arrived.coin = words.coin;
+    }
+    // Non-sellable items stay non-sellable across transfers (blocks transfer-laundering).
+    if from.non_sellable.iter().any(|id| id == item)
+        && !to_after.non_sellable.iter().any(|id| id == item)
+    {
+        to_after.non_sellable.push(item.to_owned());
     }
     out[0].kind = ChangeKind::TransferOut;
     received[0].kind = ChangeKind::TransferIn;

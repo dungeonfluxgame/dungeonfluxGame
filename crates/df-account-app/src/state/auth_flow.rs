@@ -10,8 +10,9 @@ use crate::{
     api::{ApiCall, Reply},
     route::Route,
     wire::{
-        ApiError, CURRENT_TERMS_VERSION, ForgotPasswordRequest, Refusal, ResetOutcome,
-        ResetPasswordRequest, SignInRequest, SignUpRequest, VerifyEmailRequest, VerifyOutcome,
+        ApiError, CURRENT_TERMS_VERSION, DevVerifyLinkRequest, ForgotPasswordRequest, Refusal,
+        ResetOutcome, ResetPasswordRequest, SignInRequest, SignUpRequest, VerifyEmailRequest,
+        VerifyOutcome,
     },
 };
 
@@ -274,6 +275,20 @@ impl Model {
         vec![Effect::Api { generation, call }]
     }
 
+    pub(super) fn open_dev_verify_link(&mut self) -> Vec<Effect> {
+        let Screen::VerifyPending(screen) = &mut self.screen else {
+            return Vec::new();
+        };
+        if screen.resend.is_sending() {
+            return Vec::new();
+        }
+        let Some(email) = screen.sent_to.clone() else {
+            return Vec::new();
+        };
+        screen.resend = Submit::Sending;
+        vec![self.api(ApiCall::DevVerifyLink(DevVerifyLinkRequest { email }))]
+    }
+
     pub(super) fn resend_verification(&mut self) -> Vec<Effect> {
         let resend = match &mut self.screen {
             Screen::VerifyPending(screen) => &mut screen.resend,
@@ -336,6 +351,21 @@ impl Model {
                 }
                 Err(error) => {
                     screen.submit = Submit::Refused(error);
+                    vec![Effect::Focus(FocusTarget::ErrorSummary)]
+                }
+            },
+            (Reply::DevVerifyLink(result), Screen::VerifyPending(screen)) => match result {
+                Ok(view) => {
+                    screen.resend = Submit::Idle;
+                    self.navigate(
+                        Route::VerifyEmail {
+                            token: Some(view.token),
+                        },
+                        History::Push,
+                    )
+                }
+                Err(error) => {
+                    screen.resend = Submit::Refused(error);
                     vec![Effect::Focus(FocusTarget::ErrorSummary)]
                 }
             },

@@ -111,6 +111,7 @@ pub struct MusicRecorded {
 
 struct LedgerState {
     persisted: PersistedAudioLedger,
+    revision: u64,
     tts_daily_budget_micro_dollars: u64,
     tts_micro_dollars_per_char: u64,
     music_micro_dollars_per_second: u64,
@@ -122,17 +123,30 @@ struct LedgerState {
     corrupt_reason: Option<String>,
 }
 
+impl LedgerState {
+    fn next_snapshot_if_writable(&mut self) -> Option<(u64, PersistedAudioLedger)> {
+        if self.corrupt_reason.is_some() {
+            return None;
+        }
+        self.revision = self.revision.saturating_add(1);
+        Some((self.revision, self.persisted.clone()))
+    }
+}
+
 struct AudioPersistSlot {
-    pending: Option<PersistedAudioLedger>,
+    pending: Option<(u64, PersistedAudioLedger)>,
+    latest_revision: u64,
     writer_active: bool,
 }
 
 /// Serialized, coalescing background persistence queue for `audio-spend.json` so `serde_json` +
-/// `write_atomically` (`fsync`) never hold `AudioCostLedger::state` or block Tokio worker threads.
+/// `write_atomically` (`fsync`) never hold `AudioCostLedger::state`, never block Tokio worker
+/// threads, and never allow an older snapshot revision to overwrite a newer revision on disk.
 struct AudioPersistQueue {
     path: PathBuf,
     slot: Mutex<AudioPersistSlot>,
-    io_lock: Mutex<()>,
+    /// Serializes disk writes and records the highest revision attempted/written.
+    io_lock: Mutex<u64>,
 }
 
 impl AudioPersistQueue {
@@ -141,22 +155,31 @@ impl AudioPersistQueue {
             path,
             slot: Mutex::new(AudioPersistSlot {
                 pending: None,
+                latest_revision: 0,
                 writer_active: false,
             }),
-            io_lock: Mutex::new(()),
+            io_lock: Mutex::new(0),
         })
     }
 
-    fn write_snapshot(&self, persisted: &PersistedAudioLedger) {
-        let _io = self.io_lock.lock().unwrap_or_else(PoisonError::into_inner);
+    fn write_snapshot(&self, revision: u64, persisted: &PersistedAudioLedger) {
+        let mut last_written = self.io_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if revision <= *last_written {
+            return;
+        }
         let _ = save_ledger(&self.path, persisted);
+        *last_written = revision;
     }
 
-    fn schedule(self: &Arc<Self>, persisted: PersistedAudioLedger) {
+    fn schedule(self: &Arc<Self>, revision: u64, persisted: PersistedAudioLedger) {
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let spawn_writer = {
                 let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
-                slot.pending = Some(persisted);
+                if revision <= slot.latest_revision {
+                    return;
+                }
+                slot.latest_revision = revision;
+                slot.pending = Some((revision, persisted));
                 if slot.writer_active {
                     false
                 } else {
@@ -169,23 +192,30 @@ impl AudioPersistQueue {
                 handle.spawn_blocking(move || queue.drain_loop());
             }
         } else {
-            self.write_snapshot(&persisted);
+            {
+                let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+                if revision <= slot.latest_revision {
+                    return;
+                }
+                slot.latest_revision = revision;
+            }
+            self.write_snapshot(revision, &persisted);
         }
     }
 
     fn drain_loop(&self) {
         loop {
-            let next = {
+            let (revision, next) = {
                 let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
                 match slot.pending.take() {
-                    Some(persisted) => persisted,
+                    Some(entry) => entry,
                     None => {
                         slot.writer_active = false;
                         return;
                     }
                 }
             };
-            self.write_snapshot(&next);
+            self.write_snapshot(revision, &next);
         }
     }
 }
@@ -252,6 +282,7 @@ impl AudioCostLedger {
         Self {
             state: Mutex::new(LedgerState {
                 persisted,
+                revision: 0,
                 tts_daily_budget_micro_dollars,
                 tts_micro_dollars_per_char,
                 music_micro_dollars_per_second,
@@ -330,9 +361,11 @@ impl AudioCostLedger {
         if projected > budget {
             let entry = guard.persisted.days.entry(date.to_owned()).or_default();
             entry.tts_budget_blocked = entry.tts_budget_blocked.saturating_add(1);
-            let snapshot = guard.persisted.clone();
+            let pending = guard.next_snapshot_if_writable();
             drop(guard);
-            self.persist.schedule(snapshot);
+            if let Some((revision, snapshot)) = pending {
+                self.persist.schedule(revision, snapshot);
+            }
             return Err(BudgetExceeded {
                 spent_micro_dollars: spent.saturating_add(in_flight),
                 budget_micro_dollars: budget,
@@ -362,7 +395,7 @@ impl AudioCostLedger {
         date: &str,
         length_seconds: u32,
     ) -> MusicRecorded {
-        let (seconds, cost, today_music, snapshot) = {
+        let (seconds, cost, today_music, pending) = {
             let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             let seconds = u64::from(length_seconds);
             let cost = seconds.saturating_mul(guard.music_micro_dollars_per_second);
@@ -371,14 +404,11 @@ impl AudioCostLedger {
             entry.music_seconds_generated = entry.music_seconds_generated.saturating_add(seconds);
             entry.music_spent_micro_dollars = entry.music_spent_micro_dollars.saturating_add(cost);
             let today_music = entry.music_spent_micro_dollars;
-            let snapshot = guard
-                .corrupt_reason
-                .is_none()
-                .then(|| guard.persisted.clone());
-            (seconds, cost, today_music, snapshot)
+            let pending = guard.next_snapshot_if_writable();
+            (seconds, cost, today_music, pending)
         };
-        if let Some(snapshot) = snapshot {
-            self.persist.schedule(snapshot);
+        if let Some((revision, snapshot)) = pending {
+            self.persist.schedule(revision, snapshot);
         }
         MusicRecorded {
             length_seconds: seconds,
@@ -393,19 +423,16 @@ impl AudioCostLedger {
     }
 
     pub(crate) fn record_music_cache_hit_on(&self, date: &str) -> u64 {
-        let (hits, snapshot) = {
+        let (hits, pending) = {
             let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             let entry = guard.persisted.days.entry(date.to_owned()).or_default();
             entry.music_cache_hits = entry.music_cache_hits.saturating_add(1);
             let hits = entry.music_cache_hits;
-            let snapshot = guard
-                .corrupt_reason
-                .is_none()
-                .then(|| guard.persisted.clone());
-            (hits, snapshot)
+            let pending = guard.next_snapshot_if_writable();
+            (hits, pending)
         };
-        if let Some(snapshot) = snapshot {
-            self.persist.schedule(snapshot);
+        if let Some((revision, snapshot)) = pending {
+            self.persist.schedule(revision, snapshot);
         }
         hits
     }
@@ -456,7 +483,7 @@ impl AudioCostLedger {
     }
 
     fn commit_tts(&self, date: &str, characters: u64, reserved_micro_dollars: u64) -> TtsRecorded {
-        let (today_tts, budget, snapshot) = {
+        let (today_tts, budget, pending) = {
             let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(current) = guard.in_flight_tts_by_day.get_mut(date) {
                 *current = current.saturating_sub(reserved_micro_dollars);
@@ -472,14 +499,11 @@ impl AudioCostLedger {
                 .tts_spent_micro_dollars
                 .saturating_add(reserved_micro_dollars);
             let today_tts = entry.tts_spent_micro_dollars;
-            let snapshot = guard
-                .corrupt_reason
-                .is_none()
-                .then(|| guard.persisted.clone());
-            (today_tts, budget, snapshot)
+            let pending = guard.next_snapshot_if_writable();
+            (today_tts, budget, pending)
         };
-        if let Some(snapshot) = snapshot {
-            self.persist.schedule(snapshot);
+        if let Some((revision, snapshot)) = pending {
+            self.persist.schedule(revision, snapshot);
         }
         TtsRecorded {
             characters,
@@ -790,5 +814,92 @@ mod tests {
         assert_eq!(music_rate_per_sec_ceil(500_000), 8_334);
         assert_eq!(music_rate_per_sec_ceil(600_000), 10_000);
         assert_eq!(music_rate_per_sec_ceil(0), 0);
+    }
+
+    #[test]
+    fn out_of_order_audio_persist_schedule_never_overwrites_newer_revision() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("audio-spend.json");
+        let queue = AudioPersistQueue::new(path.clone());
+
+        let mut rev1 = PersistedAudioLedger::default();
+        rev1.days.insert(
+            "2026-12-10".to_owned(),
+            DailyAudioSpend {
+                tts_spent_micro_dollars: 10_000,
+                ..DailyAudioSpend::default()
+            },
+        );
+        let mut rev2 = PersistedAudioLedger::default();
+        rev2.days.insert(
+            "2026-12-10".to_owned(),
+            DailyAudioSpend {
+                tts_spent_micro_dollars: 25_000,
+                ..DailyAudioSpend::default()
+            },
+        );
+
+        queue.schedule(2, rev2);
+        queue.schedule(1, rev1.clone());
+        queue.write_snapshot(1, &rev1);
+
+        let LoadLedgerOutcome::Loaded(on_disk) = load_ledger(&path) else {
+            panic!("expected persisted audio ledger on disk");
+        };
+        assert_eq!(
+            on_disk.days["2026-12-10"].tts_spent_micro_dollars, 25_000,
+            "stale rev 1 must never overwrite rev 2 on disk"
+        );
+    }
+
+    #[tokio::test]
+    async fn async_out_of_order_audio_persist_schedule_never_overwrites_newer_revision() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("audio-spend.json");
+        let queue = AudioPersistQueue::new(path.clone());
+
+        let mut rev1 = PersistedAudioLedger::default();
+        rev1.days.insert(
+            "2026-12-10".to_owned(),
+            DailyAudioSpend {
+                tts_spent_micro_dollars: 10_000,
+                ..DailyAudioSpend::default()
+            },
+        );
+        let mut rev2 = PersistedAudioLedger::default();
+        rev2.days.insert(
+            "2026-12-10".to_owned(),
+            DailyAudioSpend {
+                tts_spent_micro_dollars: 25_000,
+                ..DailyAudioSpend::default()
+            },
+        );
+
+        {
+            let _io = queue.io_lock.lock().unwrap();
+            queue.schedule(2, rev2);
+            queue.schedule(1, rev1.clone());
+        }
+        for _ in 0..100 {
+            if !queue.slot.lock().unwrap().writer_active {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        queue.schedule(1, rev1);
+        for _ in 0..100 {
+            if !queue.slot.lock().unwrap().writer_active {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+
+        let LoadLedgerOutcome::Loaded(on_disk) = load_ledger(&path) else {
+            panic!("expected persisted audio ledger on disk");
+        };
+        assert_eq!(
+            on_disk.days["2026-12-10"].tts_spent_micro_dollars, 25_000,
+            "stale rev 1 must never overwrite rev 2 on disk in async AudioPersistQueue"
+        );
     }
 }

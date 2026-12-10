@@ -257,6 +257,24 @@ local function build_feature_ids(class, build, species, level)
     return ids
 end
 
+-- Derive free hands from equipped non-natural weapons and shield state (SRD 5.2.1 pp. 89, 103).
+-- Two-handed weapons require both hands only while attacking (p. 91), so without a shield a hero
+-- carrying weapons has 1 free hand; with both a weapon and a shield, both hands are occupied (0
+-- free hands). Unarmed with a shield has 1 free hand; unarmed without a shield has 2.
+function M.derive_free_hands(attacks, shield)
+    local has_weapon = false
+    for _, entry in ipairs(attacks or {}) do
+        if not entry.natural then
+            has_weapon = true
+            break
+        end
+    end
+    if shield then
+        return has_weapon and 0 or 1
+    end
+    return has_weapon and 1 or 2
+end
+
 function M.hero(class, build_id, level)
     local class_data = assert(heroes.classes[class], "unknown class " .. tostring(class))
     build_id = build_id or heroes.default_build[class]
@@ -304,16 +322,20 @@ function M.hero(class, build_id, level)
         stats.attacks[#stats.attacks + 1] = hero_weapon_attack(id, abilities, proficiency, masteries, stats.shield, class)
     end
     stats.attacks[#stats.attacks + 1] = M.unarmed_strike(abilities, proficiency)
+    stats.free_hands = M.derive_free_hands(stats.attacks, stats.shield)
+    stats.material_components = {}
 
     if class_data.spellcasting then
         local ability = class_data.spellcasting
         local mod = util.modifier(abilities[ability])
+        stats.focus = true
         stats.spellcasting = {
             ability = ability, modifier = mod, attack = mod + proficiency, dc = 8 + mod + proficiency,
             cantrips = util.copy(build.cantrips or {}),
             prepared = util.copy(build.prepared and build.prepared[level] or {}),
             slots_max = util.copy(class_data.slots and class_data.slots[level] or {}),
             pact = M.pact_slots(class, level),
+            enforce_materials = true,
         }
         -- Pact Magic slots are the `pact_magic` pool, not ordinary spell slots (p. 71).
         if stats.spellcasting.pact then stats.spellcasting.slots_max = {} end

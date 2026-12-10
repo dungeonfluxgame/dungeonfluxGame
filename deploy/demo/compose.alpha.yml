@@ -9,6 +9,19 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
+    entrypoint:
+      - /usr/local/bin/df-table
+      - serve
+      - --players
+      - "63309"
+      - --kinds
+      - /opt/dungeonflux/assets/canvas/kinds
+      - --playground
+      - /var/lib/dungeonflux-table/playground
+      - --package
+      - /opt/dungeonflux/pkg-release
+      - --telemetry
+      - /var/lib/dungeonflux-table/telemetry
     ports:
       - "127.0.0.1:63309:63309"
     extra_hosts:
@@ -27,15 +40,18 @@ services:
       DF_GAMEPLAY_DATABASE_PORT: "5432"
       DF_GAMEPLAY_DATABASE_PASSWORD_FILE: /run/secrets/db_password
       DF_GAMEPLAY_LOAD_DOTENV: "off"
+      DF_TABLE_ENV_CREDENTIALS: "true"
     secrets:
       - db_password
+    volumes:
+      - /var/lib/dungeonflux-table:/var/lib/dungeonflux-table
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777
     healthcheck:
-      test: [CMD, /usr/bin/curl, --fail, --silent, --show-error, http://127.0.0.1:63309/gameplay]
+      test: [CMD, /usr/bin/curl, --fail, --silent, --show-error, http://127.0.0.1:63309/healthz]
       interval: 30s
       timeout: 5s
-      start_period: 90s
+      start_period: 60s
       retries: 3
 
   portal:

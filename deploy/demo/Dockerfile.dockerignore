@@ -13,7 +13,10 @@ target
 **/target
 *.log
 **/*.log
-development
+development/*
+!development/release-page.py
+!development/release-theme.py
+!development/release-install.py
 planning
 ADR
 infra

@@ -343,7 +343,7 @@ impl PlaygroundService for PlaygroundGrpcService {
         }
         let rx = state.watch_changes();
         let initial_version = state.change_count();
-        let initial_canvas_rev = state.canvas().revision();
+        let initial_content_change = state.last_content_change();
         let initial_bytes = build_seat_bytes(&state, &seat_key).await?;
         let initial = SeatSnapshotEvent {
             version: initial_version,
@@ -357,30 +357,13 @@ impl PlaygroundService for PlaygroundGrpcService {
                 weak_state,
                 seat_key,
                 initial_bytes,
-                initial_version,
-                initial_canvas_rev,
+                initial_content_change,
             ),
-            |(
-                pending,
-                mut rx,
-                weak_state,
-                seat_key,
-                last_bytes,
-                mut last_version,
-                mut last_canvas_rev,
-            )| async move {
+            |(pending, mut rx, weak_state, seat_key, last_bytes, mut last_change)| async move {
                 if let Some(first) = pending {
                     return Some((
                         Ok(first),
-                        (
-                            None,
-                            rx,
-                            weak_state,
-                            seat_key,
-                            last_bytes,
-                            last_version,
-                            last_canvas_rev,
-                        ),
+                        (None, rx, weak_state, seat_key, last_bytes, last_change),
                     ));
                 }
                 loop {
@@ -389,17 +372,13 @@ impl PlaygroundService for PlaygroundGrpcService {
                     }
                     let version = *rx.borrow_and_update();
                     let state = weak_state.upgrade()?;
-                    let canvas_rev = state.canvas().revision();
-                    let version_delta = version.saturating_sub(last_version);
-                    let canvas_delta = canvas_rev.saturating_sub(last_canvas_rev);
-                    last_version = version;
-                    last_canvas_rev = canvas_rev;
-                    // SeatView never reads the TV canvas; every canvas motion tick or canvas
-                    // effect advances both `canvas.revision()` and `changes` by 1, whereas every
-                    // non-canvas `announce_change()` advances only `changes`.
-                    if version_delta > 0 && version_delta <= canvas_delta {
+                    let content_change = state.last_content_change();
+                    // SeatView never reads the TV canvas; clock motion ticks advance only
+                    // `changes` (`announce_motion`) and leave `last_content_change` untouched.
+                    if content_change == last_change {
                         continue;
                     }
+                    last_change = content_change;
                     match build_seat_bytes(&state, &seat_key).await {
                         Ok(seat_view_json) => {
                             if seat_view_json == last_bytes {
@@ -411,29 +390,13 @@ impl PlaygroundService for PlaygroundGrpcService {
                                     version,
                                     seat_view_json,
                                 }),
-                                (
-                                    None,
-                                    rx,
-                                    weak_state,
-                                    seat_key,
-                                    next_last,
-                                    last_version,
-                                    last_canvas_rev,
-                                ),
+                                (None, rx, weak_state, seat_key, next_last, last_change),
                             ));
                         }
                         Err(status) => {
                             return Some((
                                 Err(status),
-                                (
-                                    None,
-                                    rx,
-                                    weak_state,
-                                    seat_key,
-                                    last_bytes,
-                                    last_version,
-                                    last_canvas_rev,
-                                ),
+                                (None, rx, weak_state, seat_key, last_bytes, last_change),
                             ));
                         }
                     }
@@ -1117,5 +1080,85 @@ mod tests {
         drop(s_b);
         drop(guards_a);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn watch_seat_skips_motion_ticks_and_delivers_content_changes_lock_free() {
+        use futures::StreamExt;
+
+        let running = crate::test_support::start(&crate::test_support::STARTER_FILES).await;
+        let state = Arc::clone(&running.state);
+        let seat_key = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+        {
+            let mut open = state.seats().open().await.unwrap();
+            open.books().seat(
+                &crate::seat::key::KeyHash::of(seat_key),
+                1,
+                crate::seat::book::Holder::Guest,
+                "Player One",
+                1,
+            );
+            open.save(crate::seat::book::Book::Seats).await.unwrap();
+        }
+
+        let service = PlaygroundGrpcService::new(Arc::downgrade(&state));
+        let mut stream = service
+            .watch_seat(Request::new(WatchSeatRequest {
+                seat_key: seat_key.to_owned(),
+            }))
+            .await
+            .expect("watch_seat starts")
+            .into_inner();
+
+        let initial = stream
+            .next()
+            .await
+            .expect("initial seat event")
+            .expect("initial ok");
+        assert!(!initial.seat_view_json.is_empty());
+
+        // Hold the canvas mutex on a dedicated OS thread across BOTH a motion tick and a real
+        // content change to prove `watch_seat` never locks `state.canvas()` and never drops
+        // content changes even when motion ticks precede them.
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let state_for_lock = Arc::clone(&state);
+        let holder = std::thread::spawn(move || {
+            let _canvas_guard = state_for_lock.canvas();
+            let _ = locked_tx.send(());
+            let _ = release_rx.recv();
+        });
+        locked_rx.recv().unwrap();
+
+        // Motion-only wakeups leave `last_content_change()` unchanged and emit no seat snapshot.
+        let before_motion = state.last_content_change();
+        state.announce_motion_for_test();
+        state.announce_motion_for_test();
+        assert_eq!(state.last_content_change(), before_motion);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), stream.next())
+                .await
+                .is_err(),
+            "motion-only ticks must not emit seat snapshots"
+        );
+
+        // Mutate seat-visible state (session pool margin) and announce a real content change.
+        state.spend().set_profit_margin_bps(3_500).unwrap();
+        state.announce_change();
+        assert!(state.last_content_change() > before_motion);
+
+        let updated = tokio::time::timeout(Duration::from_secs(2), stream.next())
+            .await
+            .expect("watch_seat must deliver content change while canvas mutex is held")
+            .expect("updated seat event")
+            .expect("updated ok");
+        let _ = release_tx.send(());
+        holder.join().unwrap();
+        assert_ne!(updated.seat_view_json, initial.seat_view_json);
+        let body = std::str::from_utf8(&updated.seat_view_json).unwrap();
+        assert!(
+            body.contains("3500"),
+            "updated seat snapshot must carry new margin: {body}"
+        );
     }
 }

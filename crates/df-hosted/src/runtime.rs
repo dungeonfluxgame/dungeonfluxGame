@@ -81,6 +81,36 @@ impl GuardState for Development {
 /// (and recorded as abandoned).
 const TABLE_SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// Maximum runtime PostgreSQL connections `Hosted::open()` may allocate concurrently under the
+/// `df_portal_runtime` role's `CONNECTION LIMIT 16`, leaving at least 2 spare connections
+/// (`deploy/demo/README.md`).
+///
+/// Worst-case concurrent connection budget:
+/// - `accounts` (`PostgresAccountStore`): `ACCOUNT_POOL_SIZE` (3)
+/// - `campaign_store` (`PgCampaignStore`: write + read pools): `CAMPAIGN_STORE_POOL_SIZE * 2` (2)
+/// - `finance` (`Finance` pool): `database::SECONDARY_POOL_SIZE` (2)
+/// - `db_pool` (checkout, sessions, funding feed, account records, `ReadinessProbe`):
+///   `database::DEFAULT_POOL_SIZE` (3)
+/// - `HostFundingPool` (`campaign_funding::Funding`): `HOST_FUNDING_POOL_SIZE` (1)
+/// - `operators` (`PostgresOperatorStore`): `OPERATOR_STORE_CONNECTIONS` (1)
+/// - `support_worker` (optional mailbox ingest): `SUPPORT_WORKER_CONNECTIONS` (1)
+///
+/// Total = 13 <= 14.
+const MAX_RUNTIME_DB_CONNECTIONS: usize = 14;
+const ACCOUNT_POOL_SIZE: usize = 3;
+const CAMPAIGN_STORE_POOL_SIZE: usize = 1;
+const HOST_FUNDING_POOL_SIZE: usize = 1;
+const OPERATOR_STORE_CONNECTIONS: usize = 1;
+const SUPPORT_WORKER_CONNECTIONS: usize = 1;
+const TOTAL_RUNTIME_DB_CONNECTIONS: usize = ACCOUNT_POOL_SIZE
+    + (CAMPAIGN_STORE_POOL_SIZE * 2)
+    + crate::database::SECONDARY_POOL_SIZE
+    + crate::database::DEFAULT_POOL_SIZE
+    + HOST_FUNDING_POOL_SIZE
+    + OPERATOR_STORE_CONNECTIONS
+    + SUPPORT_WORKER_CONNECTIONS;
+const _: () = assert!(TOTAL_RUNTIME_DB_CONNECTIONS <= MAX_RUNTIME_DB_CONNECTIONS);
+
 /// An opened composition. Dropping it cancels account workers and drops PG pools/drivers.
 pub struct Hosted {
     app: Router,
@@ -308,7 +338,7 @@ impl Hosted {
                 db_pool.clone(),
                 config.database.clone(),
                 config.transport.clone(),
-                crate::database::SECONDARY_POOL_SIZE,
+                HOST_FUNDING_POOL_SIZE,
             )
             .await
             .map_err(|_| OpenError::Database)?,
@@ -317,14 +347,34 @@ impl Hosted {
         ));
         let sessions = tunables.sessions;
         let staff_accounts = accounts.clone();
+        let is_local_identity = matches!(config.identity, Identity::Local);
+        let mail = mail_sender(config.mail).await?;
+        let dev_outbox = if config.profile == Profile::Development {
+            match &mail {
+                Sender::Outbox(outbox) => Some(Arc::clone(outbox)),
+                Sender::Resend { .. } => None,
+            }
+        } else {
+            None
+        };
+        let dev_allow_local_passwords_on_https =
+            config.profile == Profile::Development && config.dev_allow_local_passwords_on_https;
         let (service, tasks) = start_accounts(
             config.hosts,
             config.identity,
-            config.mail,
+            mail,
             accounts,
             tunables,
+            dev_allow_local_passwords_on_https,
         )
         .await?;
+        if config.profile == Profile::Development
+            && is_local_identity
+            && let (Some(dev_account), Some(outbox)) =
+                (config.dev_accounts.as_ref(), dev_outbox.as_ref())
+        {
+            ensure_dev_account(&service, outbox, &dev_account.email, &dev_account.password).await;
+        }
         // Retention asks finance before closing out an account (admin controls section 6).
         service.connect_money_hold(Arc::new(df_portal::app_api::ports::FinanceMoneyHold(
             finance.clone(),
@@ -344,7 +394,7 @@ impl Hosted {
             None => df_portal::app_api::TableOrigin::none(),
         };
         let assets = crate::account_records::Assets::new(db_pool.clone());
-        let extras = crate::account_records::Extras::new(db_pool);
+        let extras = crate::account_records::Extras::new(db_pool.clone());
         extras.connect_readers(finance.clone(), assets.clone());
         let export_preparer = extras.spawn_preparer(std::time::Duration::from_secs(30));
         finance.connect_campaigns(&campaigns);
@@ -370,13 +420,38 @@ impl Hosted {
             unavailable: crate::ports::Refusing,
         });
         let payments = crate::checkout::router(ports.checkout.clone());
-        let (portal, table_tasks) = df_portal::app_api::compose(
-            service.clone(),
-            PortalOrigin::parse(&config.origin).map_err(|_| OpenError::Origin)?,
-            Arc::clone(&ports),
-            table_origin,
-            config.bundle,
-        );
+        let portal_origin = PortalOrigin::parse(&config.origin).map_err(|_| OpenError::Origin)?;
+        let (portal, table_tasks) = if config.profile == Profile::Development
+            && (config.dev_accounts.is_some() || dev_outbox.is_some())
+        {
+            let dev_sign_in = config
+                .dev_accounts
+                .map(|account| {
+                    vec![df_account_app::wire::DevSignIn {
+                        label: account.label,
+                        email: account.email,
+                        password: account.password,
+                    }]
+                })
+                .unwrap_or_default();
+            let api_state = df_portal::app_api::AppApiState::new(
+                service.clone(),
+                portal_origin,
+                Arc::clone(&ports),
+            )
+            .with_table_origin(table_origin)
+            .with_dev_auth(dev_sign_in, dev_outbox);
+            let tasks = api_state.table_tasks();
+            (df_portal::app_api::router(api_state, config.bundle), tasks)
+        } else {
+            df_portal::app_api::compose(
+                service.clone(),
+                portal_origin,
+                Arc::clone(&ports),
+                table_origin,
+                config.bundle,
+            )
+        };
         let mut app = portal.merge(payments).merge(drafts);
         if config.profile == Profile::Development {
             app = app.merge(
@@ -392,15 +467,7 @@ impl Hosted {
                     }),
             );
         }
-        let readiness = ReadinessProbe {
-            database: config.database.clone(),
-            transport: config.transport.clone(),
-            connection: Arc::new(tokio::sync::Mutex::new(Some(
-                Connection::open(&config.database, &config.transport)
-                    .await
-                    .map_err(|_| OpenError::Database)?,
-            ))),
-        };
+        let readiness = ReadinessProbe { pool: db_pool };
         app = app
             .route(
                 "/app/healthz",
@@ -585,9 +652,10 @@ pub(crate) async fn mail_sender(mail: Mail) -> Result<Sender, OpenError> {
 async fn start_accounts(
     hosts: df_customer::HostConfig,
     identity: Identity,
-    mail: Mail,
+    mail: Sender,
     accounts: PostgresAccountStore,
     tunables: Tunables,
+    dev_allow_local_passwords_on_https: bool,
 ) -> Result<(CustomerService<PostgresAccountStore, Sender>, ServiceTasks), OpenError> {
     let google_hosts = hosts.clone();
     let google_accounts = accounts.clone();
@@ -605,7 +673,6 @@ async fn start_accounts(
             ))
         }
     };
-    let mail = mail_sender(mail).await?;
     let (service, tasks) = CustomerService::start(
         CustomerConfig {
             hosts,
@@ -615,7 +682,7 @@ async fn start_accounts(
             maximum_concurrent_hashes: 2,
             hash_permit_wait: Duration::from_secs(5),
             provider_signup_floor: Duration::from_secs(2),
-            dev_allow_local_passwords_on_https: false,
+            dev_allow_local_passwords_on_https,
         },
         accounts,
         mail,
@@ -629,6 +696,138 @@ async fn start_accounts(
             .map_err(|_| OpenError::Identity)?,
         tasks,
     ))
+}
+
+/// Idempotently seeds and verifies the configured development sign-in account using the local
+/// outbox so alpha testers can sign in immediately after a fresh boot. Never called outside
+/// `Profile::Development`.
+async fn ensure_dev_account(
+    service: &CustomerService<PostgresAccountStore, Sender>,
+    outbox: &DevOutbox,
+    email: &str,
+    password: &str,
+) {
+    use df_customer::{
+        Client, DeviceLabel, LoginOutcome, MailPurpose, SignupForm, SignupOutcome,
+        VerifyWithPasswordOutcome,
+    };
+
+    let client = Client {
+        ip: Some(std::net::IpAddr::from([127, 0, 0, 1])),
+        device: DeviceLabel::Unknown,
+    };
+    let already_pending_verification = match service.login(email, password, client).await {
+        Ok(LoginOutcome::SignedIn(issued)) => {
+            if let Ok(Some(auth)) = service.authenticate(&issued.token.text()).await {
+                let _ = service.logout(&auth, client).await;
+            }
+            return;
+        }
+        Ok(LoginOutcome::Refused) => false,
+        Ok(LoginOutcome::VerificationRequired) => true,
+        Ok(LoginOutcome::Throttled) | Err(_) => {
+            df_observe::record_audit_line(
+                "hosted.dev_account_seed_skipped",
+                "HOSTED dev_account_seed_skipped reason=login_unavailable".to_owned(),
+            );
+            return;
+        }
+    };
+
+    let min_sequence = if already_pending_verification {
+        0
+    } else {
+        outbox
+            .index()
+            .await
+            .ok()
+            .and_then(|entries| entries.last().map(|entry| entry.sequence))
+            .unwrap_or(0)
+    };
+    let Ok(operation) = service.new_operation() else {
+        return;
+    };
+    let form = SignupForm {
+        email,
+        password,
+        operation,
+        adult_attested: true,
+        terms_version: df_account_app::wire::CURRENT_TERMS_VERSION.to_owned(),
+    };
+    let Ok(SignupOutcome::CheckYourEmail) = service.signup(form, client).await else {
+        df_observe::record_audit_line(
+            "hosted.dev_account_seed_skipped",
+            "HOSTED dev_account_seed_skipped reason=signup_not_accepted".to_owned(),
+        );
+        return;
+    };
+
+    let normalized = email.trim().to_ascii_lowercase();
+    let expected_purpose = MailPurpose::VerifyEmail.label();
+    let mut token = None;
+    for attempt in 0..30 {
+        if let Ok(entries) = outbox.index().await {
+            for entry in entries.into_iter().rev() {
+                if entry.sequence <= min_sequence {
+                    break;
+                }
+                let Ok(Some(raw)) = outbox.message(entry.sequence).await else {
+                    continue;
+                };
+                if let Some((headers, body)) = raw
+                    .split_once("\n\n")
+                    .or_else(|| raw.split_once("\r\n\r\n"))
+                {
+                    let purpose_ok = headers.lines().any(|line| {
+                        line.strip_prefix("X-DungeonFlux-Purpose:")
+                            .is_some_and(|value| value.trim() == expected_purpose)
+                    });
+                    let to_ok = headers.lines().any(|line| {
+                        line.strip_prefix("To:")
+                            .is_some_and(|value| value.trim().eq_ignore_ascii_case(&normalized))
+                    });
+                    if purpose_ok
+                        && to_ok
+                        && let Some((_, rest)) = body.split_once("#token=")
+                    {
+                        let candidate: String =
+                            rest.chars().take_while(char::is_ascii_hexdigit).collect();
+                        if !candidate.is_empty() {
+                            token = Some(candidate);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if token.is_some() {
+            break;
+        }
+        if attempt + 1 < 30 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    let Some(token) = token else {
+        df_observe::record_audit_line(
+            "hosted.dev_account_seed_skipped",
+            "HOSTED dev_account_seed_skipped reason=verify_token_not_found".to_owned(),
+        );
+        return;
+    };
+
+    if let Ok(VerifyWithPasswordOutcome::Verified(issued)) = service
+        .verify_email_and_set_password(&token, password, password, client)
+        .await
+    {
+        if let Ok(Some(auth)) = service.authenticate(&issued.token.text()).await {
+            let _ = service.logout(&auth, client).await;
+        }
+        df_observe::record_audit_line(
+            "hosted.dev_account_seeded",
+            "HOSTED dev_account_seeded status=verified".to_owned(),
+        );
+    }
 }
 
 async fn open_stores(
@@ -679,7 +878,7 @@ async fn open_stores(
     let campaign_store = crate::campaign_store::PgCampaignStore::open(
         Box::new(connector.clone()),
         Box::new(connector),
-        2,
+        CAMPAIGN_STORE_POOL_SIZE,
         df_campaign::config::Tunables::default(),
         if config.profile == Profile::Development {
             crate::campaign_store::TimeoutPolicy::NotChecked
@@ -692,7 +891,7 @@ async fn open_stores(
     let accounts = PostgresAccountStore::open(
         config.database.clone(),
         config.transport.clone(),
-        4,
+        ACCOUNT_POOL_SIZE,
         timeout,
     )
     .await
@@ -757,32 +956,15 @@ const READYZ_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone)]
 struct ReadinessProbe {
-    database: tokio_postgres::Config,
-    transport: df_persistence::postgres_tls::PostgresTransport,
-    connection: Arc<tokio::sync::Mutex<Option<Connection>>>,
+    pool: crate::database::Pool,
 }
 
 impl ReadinessProbe {
     async fn check(&self) -> bool {
-        let mut guard = self.connection.lock().await;
-        // Take the cached connection out before awaiting so a timeout cancellation drops any
-        // wedged or half-open socket instead of leaving it cached in the mutex.
-        if let Some(conn) = guard.take()
-            && !conn.client.is_closed()
-            && conn.client.query_one("SELECT 1", &[]).await.is_ok()
-        {
-            *guard = Some(conn);
-            return true;
-        }
-        let Ok(conn) = Connection::open(&self.database, &self.transport).await else {
+        let Ok(conn) = self.pool.acquire().await else {
             return false;
         };
-        if conn.client.query_one("SELECT 1", &[]).await.is_ok() {
-            *guard = Some(conn);
-            true
-        } else {
-            false
-        }
+        conn.client.query_one("SELECT 1", &[]).await.is_ok()
     }
 }
 
@@ -852,6 +1034,23 @@ pub(crate) fn write_adventure_pictures(bundle: &std::path::Path) {
 #[cfg(test)]
 mod database_failed_tests {
     use super::database_failed_line;
+
+    #[test]
+    fn hosted_runtime_connection_budget_fits_under_role_connection_limit_16() {
+        let total = super::ACCOUNT_POOL_SIZE
+            + (super::CAMPAIGN_STORE_POOL_SIZE * 2)
+            + crate::database::SECONDARY_POOL_SIZE
+            + crate::database::DEFAULT_POOL_SIZE
+            + super::HOST_FUNDING_POOL_SIZE
+            + super::OPERATOR_STORE_CONNECTIONS
+            + super::SUPPORT_WORKER_CONNECTIONS;
+        assert_eq!(total, 13);
+        assert!(
+            total <= super::MAX_RUNTIME_DB_CONNECTIONS,
+            "Hosted::open() worst-case runtime connections ({total}) exceeds cap ({})",
+            super::MAX_RUNTIME_DB_CONNECTIONS
+        );
+    }
 
     #[test]
     fn a_finance_diagnostic_keeps_its_message_and_others_keep_only_the_sqlstate() {

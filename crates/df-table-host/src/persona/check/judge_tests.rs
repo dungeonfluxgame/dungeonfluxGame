@@ -1410,3 +1410,85 @@ fn socially_hesitant_requires_an_srd_influence_skill_and_unwilling_never_rolls()
         }
     );
 }
+
+#[test]
+fn non_proficient_armor_imposes_disadvantage_on_str_and_dex_d20_checks_only() {
+    use super::judge::parse_verdict_with;
+
+    let mut bare = player();
+    bare.sheet.stealth_disadvantage = None;
+
+    // STR AbilityCheck (Athletics): Disadvantage when carrying non-proficient armor (SRD p. 92).
+    let str_check = parse_verdict_with(&athletics_answer(), &bare, true)
+        .expect("stands")
+        .call
+        .expect("called");
+    assert_eq!(
+        (str_check.mode, str_check.grounds),
+        (RollMode::Disadvantage, ModeGround::ArmorPenalty)
+    );
+
+    // DEX SavingThrow: Disadvantage when carrying non-proficient armor.
+    let dex_save = with(
+        athletics_answer(),
+        json!({"kind": "saving_throw", "ability": "dexterity", "skill": null}),
+    );
+    let dex_call = parse_verdict_with(&dex_save, &bare, true)
+        .expect("stands")
+        .call
+        .expect("called");
+    assert_eq!(
+        (dex_call.mode, dex_call.grounds),
+        (RollMode::Disadvantage, ModeGround::ArmorPenalty)
+    );
+
+    // STR AttackRoll: Disadvantage when carrying non-proficient armor.
+    let str_attack = with(
+        athletics_answer(),
+        json!({
+            "kind": "attack_roll",
+            "skill": null,
+            "ability": "strength",
+            "uses": "longsword",
+            "attack_mode": "melee",
+            "dc_band": null,
+            "target_creature": "guard"
+        }),
+    );
+    let attack_call = parse_verdict_with(&str_attack, &bare, true)
+        .expect("stands")
+        .call
+        .expect("called");
+    assert_eq!(
+        (attack_call.mode, attack_call.grounds),
+        (RollMode::Disadvantage, ModeGround::ArmorPenalty)
+    );
+
+    // CHA AbilityCheck (Persuasion): unaffected (stays Normal).
+    let cha_check = with(
+        athletics_answer(),
+        json!({"ability": "charisma", "skill": "persuasion"}),
+    );
+    let cha_call = parse_verdict_with(&cha_check, &bare, true)
+        .expect("stands")
+        .call
+        .expect("called");
+    assert_eq!(
+        (cha_call.mode, cha_call.grounds),
+        (RollMode::Normal, ModeGround::None)
+    );
+
+    // Advantage (AllyHelp) + non-proficient armor Disadvantage cancel to Normal (SRD p. 8).
+    let helped = with(
+        athletics_answer(),
+        json!({"mode": "advantage", "grounds": "ally_help"}),
+    );
+    let cancelled = parse_verdict_with(&helped, &bare, true)
+        .expect("stands")
+        .call
+        .expect("called");
+    assert_eq!(
+        (cancelled.mode, cancelled.grounds),
+        (RollMode::Normal, ModeGround::None)
+    );
+}

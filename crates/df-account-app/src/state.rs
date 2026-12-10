@@ -115,6 +115,10 @@ pub enum Intent {
     Submit(Form),
     SignOut,
     UseDevSignIn(usize),
+    /// Development outbox only: opens the latest verification link for the pending email.
+    OpenDevVerifyLink,
+    /// Mints a signed account token and navigates into the live player view (`/play`).
+    EnterLivePlay,
     ResendVerification,
     ChooseAmount(u32),
     /// The way to pay the customer chose (`PaymentMethod::id`).
@@ -214,6 +218,8 @@ impl std::fmt::Debug for Intent {
             Self::UseDevSignIn(index) => {
                 formatter.debug_tuple("UseDevSignIn").field(index).finish()
             }
+            Self::OpenDevVerifyLink => formatter.write_str("OpenDevVerifyLink"),
+            Self::EnterLivePlay => formatter.write_str("EnterLivePlay"),
             Self::ResendVerification => formatter.write_str("ResendVerification"),
             Self::ChooseAmount(cents) => {
                 formatter.debug_tuple("ChooseAmount").field(cents).finish()
@@ -816,7 +822,10 @@ impl std::fmt::Debug for Effect {
                 .finish(),
             Self::PushUrl(url) => formatter.debug_tuple("PushUrl").field(url).finish(),
             Self::ReplaceUrl(url) => formatter.debug_tuple("ReplaceUrl").field(url).finish(),
-            Self::Leave(url) => formatter.debug_tuple("Leave").field(url).finish(),
+            Self::Leave(url) => {
+                let redacted = url.split_once('#').map_or(url.as_str(), |(base, _)| base);
+                formatter.debug_tuple("Leave").field(&redacted).finish()
+            }
             Self::CancelPending => formatter.write_str("CancelPending"),
             Self::Remember { attempt } => formatter
                 .debug_struct("Remember")
@@ -979,6 +988,7 @@ pub struct Model {
     after_sign_in: Option<Route>,
     sent_to: Option<String>,
     pub play_now: Submit,
+    pub entering_live_play: Submit,
     pub play_operation: Remote<String>,
     /// The adventure the last named Play button asked for, kept to offer replacing an open table.
     pub play_adventure: Option<String>,
@@ -1002,6 +1012,7 @@ impl Default for Model {
             after_sign_in: None,
             sent_to: None,
             play_now: Submit::Idle,
+            entering_live_play: Submit::Idle,
             play_operation: Remote::Loading,
             play_adventure: None,
             play_replace: None,
@@ -1137,6 +1148,8 @@ impl Model {
                 self.use_dev_sign_in(index);
                 Vec::new()
             }
+            Intent::OpenDevVerifyLink => self.open_dev_verify_link(),
+            Intent::EnterLivePlay => self.enter_live_play(),
             Intent::Submit(form) => self.submit(form),
             Intent::ChooseLanguage(language) => {
                 self.language = language;
@@ -1304,9 +1317,11 @@ impl Model {
             reply @ (Reply::SignedUp(_)
             | Reply::SignedIn(_)
             | Reply::Verified(_)
+            | Reply::DevVerifyLink(_)
             | Reply::Resent(_)
             | Reply::ForgotSent(_)
             | Reply::Reset(_)) => self.auth_reply(reply),
+            Reply::TableToken(result) => self.live_play_token(result),
             reply @ (Reply::StaffEnrolment(_) | Reply::StaffAccepted(_) | Reply::StaffList(_)) => {
                 self.staff_reply(reply)
             }
@@ -1393,6 +1408,7 @@ impl Model {
             return Vec::new();
         }
         self.generation += 1;
+        self.entering_live_play = Submit::Idle;
         let route = self.guard(requested.clone());
         let mut effects = vec![Effect::CancelPending];
         match history {
@@ -1513,7 +1529,9 @@ fn reply_error(reply: &Reply) -> Option<ApiError> {
         | Reply::ForgotSent(result)
         | Reply::ProfileSaved(result) => of(result),
         Reply::Verified(result) => of(result),
+        Reply::DevVerifyLink(result) => of(result),
         Reply::Reset(result) => of(result),
+        Reply::TableToken(result) => of(result),
         Reply::Overview(result) => of(result),
         Reply::CreditOffers(result) => of(result),
         Reply::CheckoutCreated(result) => of(result),

@@ -5,7 +5,7 @@ use axum::extract::State;
 use serde::{Deserialize, Serialize};
 
 use df_account_app::wire::{
-    AccountView, CSRF_FORM, ErrorCode, OperationView, OperatorView, SessionView,
+    AccountView, CSRF_FORM, DevSignIn, ErrorCode, OperationView, OperatorView, SessionView,
 };
 use df_campaign::account_grant::{
     AccountGrantClaims, AccountRole, DEFAULT_GRANT_TTL_MS, mint, secret_from_env,
@@ -22,6 +22,10 @@ use super::{
     ports::{OperatorDirectory, PortError, Ports, TablePhase, TablePlacement},
     state::AppApiState,
 };
+
+pub(super) fn dev_sign_in_hints<S, M, P>(state: &AppApiState<S, M, P>) -> Option<Vec<DevSignIn>> {
+    (!state.dev_sign_in.is_empty()).then(|| (*state.dev_sign_in).clone())
+}
 
 /// The session view of a signed-in caller, with the operator's capabilities when it has any.
 pub(super) async fn signed_in_view<S: AccountStore, M: EmailSender, P: Ports>(
@@ -55,7 +59,7 @@ pub(super) async fn signed_in_view<S: AccountStore, M: EmailSender, P: Ports>(
             is_verified: caller.account.is_verified,
             operator,
         }),
-        dev_sign_in: None,
+        dev_sign_in: dev_sign_in_hints(state),
     })
 }
 
@@ -71,7 +75,7 @@ pub(super) async fn get_session<S: AccountStore, M: EmailSender, P: Ports>(
         google_enabled: state.service.google_enabled(),
         csrf: secret.form_token(CSRF_FORM),
         account: None,
-        dev_sign_in: None,
+        dev_sign_in: dev_sign_in_hints(&state),
     };
     let mut answer = Reply::new(view);
     if let Some(cookie) = cookie {

@@ -405,6 +405,16 @@ pub fn api_router<S: AccountStore, M: EmailSender, P: Ports>(
     } else {
         routes
     };
+    // The local outbox verification lookup is only mounted when the server explicitly attached a
+    // development outbox; in demo and production it falls through to `/app/api/{*missing}` (404).
+    let routes = if state.dev_outbox.is_some() {
+        routes.route(
+            "/app/api/dev/verify-link",
+            post(auth::dev_verify_link::<S, M, P>),
+        )
+    } else {
+        routes
+    };
     routes
         .layer(DefaultBodyLimit::max(MAXIMUM_BODY_BYTES))
         .layer(middleware::from_fn(api_headers))

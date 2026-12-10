@@ -15,6 +15,7 @@ use crate::{
         CreateCheckoutRequest, CreditOffers, EmailPreferencesRequest, ErrorCode, ExportRequest,
         ExportView, FundingView, OverviewView, PacePreset, PlaySessionRow, ProfileRequest, Refusal,
         RevokeSessionRequest, SetPaceRequest, SettingsView, StatementFilter, StatementLine,
+        TableTokenRequest, TableTokenView,
     },
     wire_campaign::{CampaignRole, DashboardView, LobbyView, PendingInvitation},
 };
@@ -569,6 +570,38 @@ fn is_checkout_destination(url: &str, is_test_mode: bool) -> bool {
 }
 
 impl Model {
+    /// Mints a short-lived signed `DFACCT1:...` grant token and navigates into `/play` with the
+    /// account pre-authenticated via the URL fragment.
+    pub(super) fn enter_live_play(&mut self) -> Vec<Effect> {
+        if self.account().is_none() || self.entering_live_play.is_sending() {
+            return Vec::new();
+        }
+        self.entering_live_play = Submit::Sending;
+        vec![self.api(ApiCall::TableToken(TableTokenRequest::default()))]
+    }
+
+    pub(super) fn live_play_token(
+        &mut self,
+        result: Result<TableTokenView, ApiError>,
+    ) -> Vec<Effect> {
+        match result {
+            Ok(view) => {
+                self.entering_live_play = Submit::Idle;
+                vec![Effect::Leave(format!("/play#account_token={}", view.token))]
+            }
+            // When the portal has no table grant secret configured yet, still let the tester enter
+            // the live `/play` surface directly rather than trapping them on the dashboard.
+            Err(error) if error.code == ErrorCode::Unavailable => {
+                self.entering_live_play = Submit::Idle;
+                vec![Effect::Leave("/play".to_owned())]
+            }
+            Err(error) => {
+                self.entering_live_play = Submit::Refused(error);
+                vec![Effect::Focus(FocusTarget::ErrorSummary)]
+            }
+        }
+    }
+
     /// Whether the loaded credit offers are in the processors' test mode; false until they load, so
     /// only the live hosts are allowed then.
     pub fn credit_is_test_mode(&self) -> bool {

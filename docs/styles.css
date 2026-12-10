@@ -502,19 +502,20 @@ strong, b {
     flex-direction: row;
     align-items: center;
     justify-content: flex-end;
-    gap: 0 var(--sp-5);
+    gap: 0 var(--sp-4);
     font-size: var(--fs-md);
   }
   .bar-nav-wide .bar-nav-links {
     flex-direction: row;
-    gap: 0 var(--sp-5);
-    margin: 0 auto 0 var(--sp-6);
+    gap: 0 var(--sp-4);
+    margin: 0 auto 0 var(--sp-5);
   }
   .bar-nav-wide a {
     min-height: 44px;
     padding: 0;
     border-bottom: 2px solid transparent;
     box-shadow: none;
+    white-space: nowrap;
   }
   .bar-nav-wide a[aria-current="page"] {
     padding-left: 0;

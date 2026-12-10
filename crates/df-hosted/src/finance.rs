@@ -4,7 +4,7 @@ use std::{
     ops::{Deref, DerefMut},
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
@@ -308,6 +308,7 @@ impl DerefMut for FinanceGuard<'_> {
 
 struct Inner {
     slots: Vec<tokio::sync::Mutex<FinanceSlot>>,
+    slot_open: Vec<AtomicBool>,
     next: AtomicUsize,
     /// Opens a new finance connection when a slot is empty or its connection has closed.
     reconnect: Option<Reconnect>,
@@ -353,6 +354,7 @@ impl Finance {
                     service: Some(backend::create(connection.client)?),
                     driver: Some(connection.driver),
                 })],
+                slot_open: vec![AtomicBool::new(true)],
                 next: AtomicUsize::new(0),
                 reconnect: None,
                 reconnecting: tokio::sync::Mutex::new(()),
@@ -390,6 +392,7 @@ impl Finance {
                     service: None,
                     driver: None,
                 }));
+                inner.slot_open.push(AtomicBool::new(false));
             }
             inner.reconnect = Some(reconnect);
         }
@@ -408,6 +411,7 @@ impl Finance {
                 .as_ref()
                 .is_some_and(|svc| !svc.client().is_closed())
             {
+                self.inner.slot_open[slot_index].store(true, Ordering::Release);
                 return Ok(());
             }
         }
@@ -430,6 +434,7 @@ impl Finance {
         let mut guard = self.inner.slots[slot_index].lock().await;
         guard.service = Some(service);
         guard.driver = Some(connection.driver);
+        self.inner.slot_open[slot_index].store(true, Ordering::Release);
         if replacing_closed {
             df_observe::record_audit_line(
                 "hosted.finance_reconnected",
@@ -439,11 +444,73 @@ impl Finance {
         Ok(())
     }
 
-    /// Checks out a connected finance service slot from the bounded pool, dialing lazily or
-    /// reconnecting a closed connection without holding any slot mutex during the connect dial.
+    fn first_open_slot_from(&self, start: usize) -> Option<usize> {
+        let len = self.inner.slots.len();
+        (0..len)
+            .map(|offset| (start + offset) % len)
+            .find(|&idx| self.inner.slot_open[idx].load(Ordering::Acquire))
+    }
+
+    async fn wait_for_open_slot(
+        &self,
+        start: usize,
+        failed_index: usize,
+    ) -> Option<FinanceGuard<'_>> {
+        let len = self.inner.slots.len();
+        // First check if any open slot became idle while the dial was in flight.
+        for offset in 0..len {
+            let idx = (start + offset) % len;
+            if let Ok(guard) = self.inner.slots[idx].try_lock()
+                && guard
+                    .service
+                    .as_ref()
+                    .is_some_and(|svc| !svc.client().is_closed())
+            {
+                self.inner.slot_open[idx].store(true, Ordering::Release);
+                return Some(FinanceGuard(guard));
+            }
+        }
+        // Otherwise wait on another slot known to hold an open connection.
+        for offset in 0..len {
+            let idx = (start + offset) % len;
+            if idx == failed_index || !self.inner.slot_open[idx].load(Ordering::Acquire) {
+                continue;
+            }
+            let guard = self.inner.slots[idx].lock().await;
+            if guard
+                .service
+                .as_ref()
+                .is_some_and(|svc| !svc.client().is_closed())
+            {
+                return Some(FinanceGuard(guard));
+            }
+            self.inner.slot_open[idx].store(false, Ordering::Release);
+        }
+        None
+    }
+
+    /// Checks out a connected finance service slot from the bounded pool, preferring already-open
+    /// idle slots, dialing lazily without holding any slot mutex during connect, and falling back
+    /// to waiting on an already-open slot if dialing an additional slot fails.
     async fn acquire(&self) -> PortResult<FinanceGuard<'_>> {
         let len = self.inner.slots.len();
         let start = self.inner.next.fetch_add(1, Ordering::Relaxed) % len;
+        // Pass 1: prefer an already-open, non-closed idle slot before dialing an un-opened slot.
+        for offset in 0..len {
+            let idx = (start + offset) % len;
+            if let Ok(guard) = self.inner.slots[idx].try_lock() {
+                if guard
+                    .service
+                    .as_ref()
+                    .is_some_and(|svc| !svc.client().is_closed())
+                {
+                    self.inner.slot_open[idx].store(true, Ordering::Release);
+                    return Ok(FinanceGuard(guard));
+                }
+                self.inner.slot_open[idx].store(false, Ordering::Release);
+            }
+        }
+        // Pass 2: claim any unlocked slot to dial/reconnect, or await an already-open slot.
         let (slot_index, guard) = {
             let mut chosen = None;
             for offset in 0..len {
@@ -455,7 +522,10 @@ impl Finance {
             }
             match chosen {
                 Some(found) => found,
-                None => (start, self.inner.slots[start].lock().await),
+                None => {
+                    let wait_idx = self.first_open_slot_from(start).unwrap_or(start);
+                    (wait_idx, self.inner.slots[wait_idx].lock().await)
+                }
             }
         };
         let (needs_dial, replacing_closed) = match &guard.service {
@@ -464,18 +534,31 @@ impl Finance {
             None => (true, false),
         };
         if !needs_dial {
+            self.inner.slot_open[slot_index].store(true, Ordering::Release);
             return Ok(FinanceGuard(guard));
         }
+        self.inner.slot_open[slot_index].store(false, Ordering::Release);
         drop(guard);
-        self.dial_slot(slot_index, replacing_closed).await?;
+        if let Err(err) = self.dial_slot(slot_index, replacing_closed).await {
+            if let Some(fallback) = self.wait_for_open_slot(start, slot_index).await {
+                return Ok(fallback);
+            }
+            return Err(err);
+        }
         let guard = self.inner.slots[slot_index].lock().await;
         if guard
             .service
             .as_ref()
             .is_none_or(|svc| svc.client().is_closed())
         {
+            self.inner.slot_open[slot_index].store(false, Ordering::Release);
+            drop(guard);
+            if let Some(fallback) = self.wait_for_open_slot(start, slot_index).await {
+                return Ok(fallback);
+            }
             return Err(PortError::Unavailable);
         }
+        self.inner.slot_open[slot_index].store(true, Ordering::Release);
         Ok(FinanceGuard(guard))
     }
 
