@@ -10,7 +10,7 @@ use std::collections::hash_map::RandomState;
 use std::fs;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{ErrorKind, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use sha2::{Digest, Sha256};
@@ -35,6 +35,184 @@ const MAXIMUM_PAGE_PREALLOCATION: usize = 1024;
 const MAXIMUM_HEAD_BYTES: u64 = 512 * 1024 * 1024;
 /// Fixed stack buffer size used when stream-hashing version files in `head`.
 const HEAD_HASH_CHUNK_BYTES: usize = 8 * 1024;
+
+#[cfg(unix)]
+const O_NOFOLLOW: i32 = {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(target_arch = "arm", target_arch = "aarch64"),
+    ))]
+    {
+        0o100_000
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        not(any(target_arch = "arm", target_arch = "aarch64")),
+    ))]
+    {
+        0o400_000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux",
+        target_os = "android",
+    )))]
+    {
+        0
+    }
+};
+
+#[cfg(unix)]
+const ELOOP_ERRNO: i32 = {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+    ))]
+    {
+        62
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+    )))]
+    {
+        40
+    }
+};
+
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+#[cfg(windows)]
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+
+fn is_symlink_or_reparse(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        metadata.file_type().is_symlink()
+            || (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
+}
+
+/// Walks every relative component of `target` beneath `root` and refuses any symlink or
+/// reparse point along the path. When `allow_missing` is true, stops once a non-existent
+/// component is reached (used before directory creation or optional reads).
+fn verify_no_symlink_components(
+    root: &Path,
+    target: &Path,
+    allow_missing: bool,
+) -> Result<(), ObjectStoreError> {
+    let relative = target
+        .strip_prefix(root)
+        .map_err(|_| ObjectStoreError::Denied)?;
+    let mut current = root.to_path_buf();
+    for component in relative.components() {
+        let Component::Normal(part) = component else {
+            return Err(ObjectStoreError::Denied);
+        };
+        current.push(part);
+        match fs::symlink_metadata(&current) {
+            Ok(meta) => {
+                if is_symlink_or_reparse(&meta) {
+                    return Err(ObjectStoreError::Denied);
+                }
+            }
+            Err(error) if allow_missing && error.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(io_error(&error)),
+        }
+    }
+    Ok(())
+}
+
+/// Opens a regular file beneath `root` without following symlinks or reparse points on any
+/// path component or on the target itself, and re-verifies handle metadata after open.
+fn open_regular_file_nofollow(
+    root: &Path,
+    path: &Path,
+) -> Result<(fs::File, fs::Metadata), ObjectStoreError> {
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|_| ObjectStoreError::Denied)?;
+    let mut current = root.to_path_buf();
+    let mut leaf_meta = None;
+    for component in relative.components() {
+        let Component::Normal(part) = component else {
+            return Err(ObjectStoreError::Denied);
+        };
+        current.push(part);
+        let meta = fs::symlink_metadata(&current).map_err(|error| io_error(&error))?;
+        if is_symlink_or_reparse(&meta) {
+            return Err(ObjectStoreError::Denied);
+        }
+        leaf_meta = Some(meta);
+    }
+    let link_meta = leaf_meta.ok_or(ObjectStoreError::Denied)?;
+    if !link_meta.is_file() {
+        return Err(ObjectStoreError::Denied);
+    }
+
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        if O_NOFOLLOW != 0 {
+            options.custom_flags(O_NOFOLLOW);
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path).map_err(|error| {
+        #[cfg(unix)]
+        if error.raw_os_error() == Some(ELOOP_ERRNO) {
+            return ObjectStoreError::Denied;
+        }
+        io_error(&error)
+    })?;
+    let opened_meta = file.metadata().map_err(|error| io_error(&error))?;
+    if !opened_meta.is_file() || is_symlink_or_reparse(&opened_meta) {
+        return Err(ObjectStoreError::Denied);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if opened_meta.dev() != link_meta.dev() || opened_meta.ino() != link_meta.ino() {
+            return Err(ObjectStoreError::Denied);
+        }
+    }
+    Ok((file, opened_meta))
+}
 
 /// The owned, clonable view of a store that moves onto the blocking pool.
 #[derive(Clone)]
@@ -115,7 +293,9 @@ impl KeyedFiles {
 
     fn write_temporary(&self, body: &[u8]) -> Result<PathBuf, ObjectStoreError> {
         let directory = self.root.join(TEMPORARY_DIRECTORY);
+        verify_no_symlink_components(&self.root, &directory, true)?;
         fs::create_dir_all(&directory).map_err(|error| io_error(&error))?;
+        verify_no_symlink_components(&self.root, &directory, false)?;
         for _ in 0..MAXIMUM_TEMPORARY_NAME_ATTEMPTS {
             let path = directory.join(random_name());
             let opened = fs::OpenOptions::new()
@@ -153,7 +333,9 @@ impl KeyedFiles {
             return Err(ObjectStoreError::IntegrityMismatch);
         }
         let dir = self.object_dir(key);
+        verify_no_symlink_components(&self.root, &dir, true)?;
         fs::create_dir_all(&dir).map_err(|error| io_error(&error))?;
+        verify_no_symlink_components(&self.root, &dir, false)?;
         let existing = Self::generations(&dir)?;
         let generation = match (current, existing.last()) {
             (None, Some(_)) => return Err(ObjectStoreError::AlreadyExists),
@@ -161,8 +343,10 @@ impl KeyedFiles {
             (Some(required), Some(head)) if generation_of(required) == Some(*head) => head + 1,
             (Some(_), _) => return Err(ObjectStoreError::PreconditionFailed),
         };
+        let target_path = dir.join(version_file_name(generation));
+        verify_no_symlink_components(&self.root, &target_path, true)?;
         let temporary = self.write_temporary(body)?;
-        let linked = fs::hard_link(&temporary, dir.join(version_file_name(generation)));
+        let linked = fs::hard_link(&temporary, &target_path);
         // The version file now holds the bytes (or the link lost a race); the temporary is spent.
         let _removed = fs::remove_file(&temporary);
         match linked {
@@ -211,30 +395,19 @@ impl KeyedFiles {
         max_bytes: u64,
     ) -> Result<Option<StoredObject>, ObjectStoreError> {
         let dir = self.object_dir(key);
+        verify_no_symlink_components(&self.root, &dir, true)?;
         let Some(head) = Self::generations(&dir)?.last().copied() else {
             return Ok(None);
         };
         let path = dir.join(version_file_name(head));
-        let metadata = match fs::symlink_metadata(&path) {
-            Ok(metadata) => metadata,
-            // Deleted between the listing and the stat: the key has no current version.
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(io_error(&error)),
+        let (mut file, opened_meta) = match open_regular_file_nofollow(&self.root, &path) {
+            Ok(opened) => opened,
+            // Deleted between the listing and the stat/open: the key has no current version.
+            Err(ObjectStoreError::NotFound) => return Ok(None),
+            Err(error) => return Err(error),
         };
-        if !metadata.is_file() {
-            return Err(ObjectStoreError::Denied);
-        }
-        if metadata.len() > max_bytes {
+        if opened_meta.len() > max_bytes {
             return Err(ObjectStoreError::TooLarge);
-        }
-        let mut file = match fs::File::open(&path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(io_error(&error)),
-        };
-        let opened_meta = file.metadata().map_err(|error| io_error(&error))?;
-        if !opened_meta.is_file() {
-            return Err(ObjectStoreError::Denied);
         }
         let mut hasher = Sha256::new();
         let mut buf = [0u8; HEAD_HASH_CHUNK_BYTES];
@@ -281,18 +454,7 @@ impl KeyedFiles {
         let path = self
             .object_dir(&object.key)
             .join(version_file_name(generation));
-        let metadata = fs::symlink_metadata(&path).map_err(|error| io_error(&error))?;
-        if !metadata.is_file() {
-            return Err(ObjectStoreError::Denied);
-        }
-        if metadata.len() > max_bytes {
-            return Err(ObjectStoreError::TooLarge);
-        }
-        let file = fs::File::open(&path).map_err(|error| io_error(&error))?;
-        let opened_meta = file.metadata().map_err(|error| io_error(&error))?;
-        if !opened_meta.is_file() {
-            return Err(ObjectStoreError::Denied);
-        }
+        let (file, opened_meta) = open_regular_file_nofollow(&self.root, &path)?;
         if opened_meta.len() > max_bytes {
             return Err(ObjectStoreError::TooLarge);
         }
@@ -313,7 +475,9 @@ impl KeyedFiles {
     }
 
     fn list_versions(&self, key: &ObjectKey) -> Result<Vec<ObjectVersion>, ObjectStoreError> {
-        Self::generations(&self.object_dir(key))?
+        let dir = self.object_dir(key);
+        verify_no_symlink_components(&self.root, &dir, true)?;
+        Self::generations(&dir)?
             .into_iter()
             .map(version_of)
             .collect()
@@ -328,6 +492,7 @@ impl KeyedFiles {
             return Ok(());
         };
         let dir = self.object_dir(key);
+        verify_no_symlink_components(&self.root, &dir, true)?;
         match fs::remove_file(dir.join(version_file_name(generation))) {
             Ok(()) => {}
             Err(error) if error.kind() == ErrorKind::NotFound => {}
@@ -351,14 +516,21 @@ impl KeyedFiles {
             after,
             wanted,
         };
-        Self::collect_objects(&self.domain_dir(prefix.domain()), "", &bounds, &mut found)?;
+        let domain_dir = self.domain_dir(prefix.domain());
+        verify_no_symlink_components(&self.root, &domain_dir, true)?;
+        Self::collect_objects(&domain_dir, "", &bounds, &mut found)?;
         let mut objects = Vec::with_capacity(found.len());
         for (path, dir) in found {
             let Some(version) = Self::generations(&dir)?.last().copied() else {
                 continue;
             };
-            let length = match fs::metadata(dir.join(version_file_name(version))) {
-                Ok(metadata) => metadata.len(),
+            let length = match fs::symlink_metadata(dir.join(version_file_name(version))) {
+                Ok(metadata) => {
+                    if !metadata.is_file() || is_symlink_or_reparse(&metadata) {
+                        continue;
+                    }
+                    metadata.len()
+                }
                 // Deleted between the listing and the stat: no longer listed.
                 Err(error) if error.kind() == ErrorKind::NotFound => continue,
                 Err(error) => return Err(io_error(&error)),
@@ -400,11 +572,13 @@ impl KeyedFiles {
             let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
                 continue;
             };
-            if !entry
-                .file_type()
-                .map_err(|error| io_error(&error))?
-                .is_dir()
-            {
+            let entry_path = entry.path();
+            let entry_meta = match fs::symlink_metadata(&entry_path) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                Err(error) => return Err(io_error(&error)),
+            };
+            if is_symlink_or_reparse(&entry_meta) || !entry_meta.is_dir() {
                 continue;
             }
             // A directory sorts as `name/` and an object as its stem, which is key-path order.
@@ -412,7 +586,7 @@ impl KeyedFiles {
                 Some(stem) => (stem.to_owned(), true),
                 None => (format!("{name}/"), false),
             };
-            children.push((sort_key, is_object, entry.path()));
+            children.push((sort_key, is_object, entry_path));
         }
         children.sort_unstable_by(|left, right| left.0.cmp(&right.0));
         for (sort_key, is_object, path) in children {
@@ -773,6 +947,106 @@ mod head_stream_tests {
             lowered.read_with_limit(&stored, 1),
             Err(ObjectStoreError::TooLarge)
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn symlinked_dirs_and_files_are_rejected_across_put_head_read_and_list_page() {
+        let root = temp_root("symlink-hardening");
+        let files = KeyedFiles {
+            root: root.clone(),
+            max_object_bytes: 1024,
+        };
+        let outside_dir = root.join("outside-dir");
+        fs::create_dir_all(&outside_dir).unwrap();
+        let outside_file = outside_dir.join("secret.bin");
+        let body = b"outside-secret-payload".to_vec();
+        fs::write(&outside_file, &body).unwrap();
+
+        let domain_dir = files.domain_dir(StorageDomain::PublicStatic);
+        fs::create_dir_all(&domain_dir).unwrap();
+
+        // 1. Intermediate directory symlink (or Windows directory junction) is rejected on
+        // put/head/read/list_page.
+        let linked_subdir = domain_dir.join("linked");
+        let created_dir_link = {
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(&outside_dir, &linked_subdir).is_ok()
+            }
+            #[cfg(windows)]
+            {
+                if std::os::windows::fs::symlink_dir(&outside_dir, &linked_subdir).is_ok() {
+                    true
+                } else {
+                    std::process::Command::new("cmd")
+                        .args(["/C", "mklink", "/J"])
+                        .arg(&linked_subdir)
+                        .arg(&outside_dir)
+                        .status()
+                        .is_ok_and(|status| status.success())
+                }
+            }
+        };
+        if created_dir_link {
+            let escaped_key =
+                ObjectKey::from_stored(StorageDomain::PublicStatic, "linked/item").unwrap();
+            assert_eq!(
+                files.put(&escaped_key, None, &body, manifest_of(&body)),
+                Err(ObjectStoreError::Denied)
+            );
+            assert_eq!(files.head(&escaped_key), Err(ObjectStoreError::Denied));
+            let fake_stored = StoredObject {
+                key: escaped_key.clone(),
+                version: version_of(1).unwrap(),
+                manifest: manifest_of(&body),
+            };
+            assert_eq!(files.read(&fake_stored), Err(ObjectStoreError::Denied));
+            let prefix = crate::object_store::KeyLayout::new(
+                crate::object_store::ObjectEnvironment::new("linked").unwrap(),
+            )
+            .domain_prefix(StorageDomain::PublicStatic);
+            let page = files.list_page(&prefix, None, 10).unwrap();
+            assert!(
+                page.objects.is_empty(),
+                "list_page must skip symlinked/junction directories"
+            );
+        }
+
+        // 2. Symlinked version file is rejected by head/read and skipped by list_page.
+        let sym_key = ObjectKey::from_stored(StorageDomain::PublicStatic, "real/sym").unwrap();
+        let sym_obj_dir = files.object_dir(&sym_key);
+        fs::create_dir_all(&sym_obj_dir).unwrap();
+        let sym_version_path = sym_obj_dir.join(version_file_name(1));
+        let created_file_link = {
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(&outside_file, &sym_version_path).is_ok()
+            }
+            #[cfg(windows)]
+            {
+                std::os::windows::fs::symlink_file(&outside_file, &sym_version_path).is_ok()
+            }
+        };
+        if created_file_link {
+            assert_eq!(files.head(&sym_key), Err(ObjectStoreError::Denied));
+            let sym_stored = StoredObject {
+                key: sym_key.clone(),
+                version: version_of(1).unwrap(),
+                manifest: manifest_of(&body),
+            };
+            assert_eq!(files.read(&sym_stored), Err(ObjectStoreError::Denied));
+            let prefix = crate::object_store::KeyLayout::new(
+                crate::object_store::ObjectEnvironment::new("real").unwrap(),
+            )
+            .domain_prefix(StorageDomain::PublicStatic);
+            let page = files.list_page(&prefix, None, 10).unwrap();
+            assert!(
+                page.objects.is_empty(),
+                "list_page must not report symlinked version files"
+            );
+        }
 
         let _ = fs::remove_dir_all(&root);
     }

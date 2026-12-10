@@ -608,7 +608,8 @@ async fn signed_seats_gate_omitted_hero_hand_and_read_routes_and_dev_router_sets
     const SECRET: &str = "0123456789abcdef-read-routes-secret";
     let seats: Arc<dyn HeroSeats> = Arc::new(SignedBattleSeats::new(Some(SECRET)));
     let (host, _folders) = host_with_seats(Duration::from_secs(3600), TURNS, seats);
-    let address = listen(dev_server_router(Arc::new(host))).await;
+    let host = Arc::new(host);
+    let address = listen(dev_server_router(Arc::clone(&host))).await;
 
     let future_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -632,6 +633,27 @@ async fn signed_seats_gate_omitted_hero_hand_and_read_routes_and_dev_router_sets
             "unauthenticated GET {path} must fail closed with 403"
         );
     }
+
+    // Non-host read/hand requests MUST NOT lazily spawn an unstarted arena (returns 404).
+    for (path, grant) in [
+        ("/battle/hand/aaaaaaaa", &seat_grant),
+        ("/battle/state/aaaaaaaa", &display_grant),
+        ("/battle/inspect/aaaaaaaa?col=0&row=0", &display_grant),
+        ("/battle/timeline/aaaaaaaa", &display_grant),
+    ] {
+        assert_eq!(
+            request_with_grant(address, "GET", path, "", Some(grant)).await,
+            404,
+            "non-host GET {path} must not lazily spawn an unstarted arena"
+        );
+    }
+    assert!(
+        host.running(LEVEL).await.is_none(),
+        "non-host read/hand routes must leave unstarted level inactive"
+    );
+
+    // Once the host starts the battle, valid `*seat` and `*display` grants read it (200).
+    host.start(LEVEL, Vec::new()).await.expect("start battle");
 
     // Valid `*seat` and `*display` grants pass read-route authorization.
     assert_eq!(
@@ -700,6 +722,34 @@ async fn signed_seats_gate_omitted_hero_hand_and_read_routes_and_dev_router_sets
         )
         .await,
         404
+    );
+
+    // Level-scoped grant minted for level `bbbbbbbb` is rejected (403) on `aaaaaaaa`.
+    let other_level_hero = crate::hand::seats::sign_battle_seat_grant_for_level(
+        SECRET, 2, "hero", "bbbbbbbb", future_ms,
+    )
+    .expect("mints bbbbbbbb grant");
+    assert_eq!(
+        request_with_grant(
+            address,
+            "GET",
+            "/battle/hand/aaaaaaaa?hero=hero",
+            "",
+            Some(&other_level_hero),
+        )
+        .await,
+        403
+    );
+    assert_eq!(
+        request_with_grant(
+            address,
+            "GET",
+            "/battle/state/aaaaaaaa",
+            "",
+            Some(&other_level_hero),
+        )
+        .await,
+        403
     );
 
     // dev_router responses carry security headers (nosniff + CSP).

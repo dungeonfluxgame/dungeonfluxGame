@@ -4,28 +4,47 @@ set -Eeuo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)
 config="$root/deploy/demo/nginx/dungeonflux.conf"
 tls_script="$root/deploy/demo/enable-tls.sh"
-# L9: /app/api/ intercepts only 502/504 (preserving backend 503 for webhooks/API retries), while /app/ intercepts 502/503/504.
+# H6: /app/api/ must NOT intercept upstream errors or redirect API/webhook callers into @accounts_closed; /app/ still intercepts 502/503/504.
 app_api=$(awk '/location \^~ \/app\/api\/ \{/,/^\s*\}/' "$config")
-grep -Fq 'error_page 502 504 = @accounts_closed;' <<< "$app_api" || {
-  printf '%s\n' '/app/api/ must intercept only 502 504 into @accounts_closed' >&2; exit 1
+! grep -Fq 'proxy_intercept_errors' <<< "$app_api" || {
+  printf '%s\n' '/app/api/ must not set proxy_intercept_errors' >&2; exit 1
 }
-! grep -Eq 'error_page[^;]*\b503\b' <<< "$app_api" || {
-  printf '%s\n' '/app/api/ must not intercept upstream 503 responses' >&2; exit 1
+! grep -Eq 'error_page|@accounts_closed' <<< "$app_api" || {
+  printf '%s\n' '/app/api/ must not route errors into @accounts_closed' >&2; exit 1
 }
 app_html=$(awk '/location \^~ \/app\/ \{/,/^\s*\}/' "$config")
 grep -Fq 'error_page 502 503 504 = @accounts_closed;' <<< "$app_html" || {
   printf '%s\n' '/app/ must intercept 502 503 504 into @accounts_closed' >&2; exit 1
 }
 [[ $(grep -Fc 'location @accounts_closed {' "$config") -eq 1 ]]
-[[ $(grep -Fc 'root /opt/dungeonflux/site;' "$config") -ge 2 ]]
-[[ $(grep -Fc 'try_files $uri $uri/ $uri/index.html /app/index.html;' "$config") -eq 1 ]]
+[[ $(grep -Fc 'location @accounts_closed_index {' "$config") -eq 1 ]]
+[[ $(grep -Fc 'root /opt/dungeonflux/site;' "$config") -ge 3 ]]
+accounts_closed=$(awk '/location @accounts_closed \{/,/^\s*\}/' "$config")
+grep -Fq 'try_files $uri $uri/ $uri/index.html @accounts_closed_index;' <<< "$accounts_closed" || {
+  printf '%s\n' '@accounts_closed must fall back to @accounts_closed_index' >&2; exit 1
+}
+! grep -Fq '/app/index.html' <<< "$accounts_closed" || {
+  printf '%s\n' '@accounts_closed must not redirect internally to /app/index.html' >&2; exit 1
+}
+accounts_closed_index=$(awk '/location @accounts_closed_index \{/,/^\s*\}/' "$config")
+grep -Fq 'root /opt/dungeonflux/site;' <<< "$accounts_closed_index" || {
+  printf '%s\n' '@accounts_closed_index must set root /opt/dungeonflux/site;' >&2; exit 1
+}
+grep -Fq 'rewrite ^ /app/index.html break;' <<< "$accounts_closed_index" || {
+  printf '%s\n' '@accounts_closed_index must use rewrite ^ /app/index.html break;' >&2; exit 1
+}
 grep -Fq 'return 301 https://dungeonflux.com$request_uri;' "$config"
 ! grep -Fq 'dungeonfluxdnd.com' "$config" || {
   printf '%s\n' 'legacy dungeonfluxdnd.com domain still present in dungeonflux.conf' >&2; exit 1
 }
+! grep -Fq 'dungeonfluxdnd.com' "$tls_script" || {
+  printf '%s\n' 'legacy dungeonfluxdnd.com domain still present in enable-tls.sh' >&2; exit 1
+}
+! grep -Fq -- '--register-unsafely-without-email' "$tls_script" || {
+  printf '%s\n' '--register-unsafely-without-email still present in enable-tls.sh' >&2; exit 1
+}
 
-# R2-20: @accounts_closed repeats all 4 security headers + HSTS; @session_waiting includes HSTS.
-accounts_closed=$(awk '/location @accounts_closed \{/,/^\s*\}/' "$config")
+# R2-20 & H6: @accounts_closed and @accounts_closed_index repeat all 4 security headers + HSTS; @session_waiting includes HSTS.
 for header in \
   'add_header X-Content-Type-Options nosniff always;' \
   'add_header Referrer-Policy no-referrer always;' \
@@ -33,6 +52,7 @@ for header in \
   'add_header X-Frame-Options DENY always;' \
   'include /etc/nginx/snippets/dungeonflux-hsts.conf;'; do
   grep -Fq "$header" <<< "$accounts_closed" || { printf 'missing in @accounts_closed: %s\n' "$header" >&2; exit 1; }
+  grep -Fq "$header" <<< "$accounts_closed_index" || { printf 'missing in @accounts_closed_index: %s\n' "$header" >&2; exit 1; }
 done
 session_waiting=$(awk '/location @session_waiting \{/,/^\s*\}/' "$config")
 grep -Fq 'include /etc/nginx/snippets/dungeonflux-hsts.conf;' <<< "$session_waiting" || {
@@ -59,11 +79,21 @@ done
   printf '%s\n' 'unsafe-inline found in script-src in dungeonflux.conf' >&2; exit 1
 }
 
-# R2-30: HTTPS default_server rejection block and pinned Host header.
+# R2-30 & M14: HTTP and HTTPS default_server rejection blocks, pinned Host header, and tightened gameplay CSP.
+grep -Fq 'listen 80 default_server;' "$config"
+grep -Fq 'listen [::]:80 default_server;' "$config"
+grep -Fq 'return 444;' "$config"
 grep -Fq 'listen 443 ssl default_server;' "$config"
 grep -Fq 'listen [::]:443 ssl default_server;' "$config"
 grep -Fq 'ssl_reject_handshake on;' "$config"
 grep -Fq 'ssl_reject_handshake on;' "$tls_script"
+grep -Fq "connect-src 'self' wss://dungeonflux.com;" "$config"
+! grep -Eq "connect-src[^;]*\bws:" "$config" || {
+  printf '%s\n' 'insecure ws: still allowed in connect-src in dungeonflux.conf' >&2; exit 1
+}
+! grep -Eq "connect-src[^;]*\bwss:;" "$config" || {
+  printf '%s\n' 'wildcard wss: still allowed in connect-src in dungeonflux.conf' >&2; exit 1
+}
 grep -Fq 'proxy_set_header Host $server_name;' "$config"
 ! grep -Fq 'proxy_set_header Host $host;' "$config" || {
   printf '%s\n' 'unpinned proxy_set_header Host $host still present in dungeonflux.conf' >&2; exit 1

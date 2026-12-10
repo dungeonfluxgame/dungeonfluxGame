@@ -27,6 +27,33 @@ pub(super) struct Paypal {
     pub(super) creations: Arc<Mutex<CreationState>>,
 }
 
+/// Closes unissued PayPal checkout receipts older than PayPal's 5-hour idempotency window so
+/// abandoned pre-issue rows do not permanently occupy the per-account balance cap or block closure.
+const CLOSE_EXPIRED_UNISSUED_SQL: &str = "\
+    UPDATE hosted.paypal_checkout SET cancelled=true, closed=true \
+     WHERE operation_id IN (\
+         SELECT operation_id FROM hosted.paypal_checkout \
+          WHERE paypal_order_id IS NULL AND is_test_mode=$1 AND NOT paid AND NOT closed \
+            AND created_at <= clock_timestamp() - interval '5 hours' \
+          ORDER BY created_at LIMIT $2\
+     )";
+
+/// Selects unsettled PayPal receipts (any age, rotated by `last_swept_at`) and paid receipts
+/// within the 60-day hourly refund-reconciliation window.
+const SWEEP_ISSUED_SQL: &str = "\
+    SELECT operation_id,paypal_order_id,paid,capture_started_at IS NOT NULL,\
+            created_at <= clock_timestamp() - interval '24 hours' \
+       FROM hosted.paypal_checkout \
+     WHERE paypal_order_id IS NOT NULL AND is_test_mode=$1 AND NOT closed \
+       AND capture_marker IS NULL \
+       AND (NOT paid \
+         OR (paid AND created_at > clock_timestamp() - interval '60 days' \
+             AND coalesce(last_swept_at, '-infinity'::timestamptz) \
+                 < clock_timestamp() - interval '1 hour')) \
+       AND coalesce(capture_started_at, created_at) \
+           < clock_timestamp() - interval '1 minute' \
+     ORDER BY last_swept_at NULLS FIRST, created_at LIMIT $2";
+
 /// Where an order stands after `complete` asked PayPal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Completion {
@@ -431,34 +458,61 @@ impl Paypal {
         Ok(())
     }
 
+    /// Closes an expired unapproved order only while no approval has been seen, so an approval
+    /// racing the sweep is never hidden.
+    async fn close_unapproved(&self, operation: CheckoutId) -> Result<(), Error> {
+        let connection = self.connection.lock().await;
+        connection
+            .client
+            .execute(
+                "UPDATE hosted.paypal_checkout SET cancelled=true, closed=true \
+                 WHERE operation_id=$1 AND NOT paid AND capture_started_at IS NULL",
+                &[&&operation.as_bytes()[..]],
+            )
+            .await
+            .map_err(Error::Database)?;
+        Ok(())
+    }
+
     /// Reconciles unsettled receipts with PayPal, so a notification that never arrived does not
-    /// strand a payment: an approved order is captured however old the approval; an order still
-    /// awaiting approval (created within a day) is asked after, because its approval notification
-    /// may have been missed; and a paid receipt (for 60 days, hourly) is asked for the refunds
-    /// PayPal reports on its order. Each pass takes at most `batch` receipts, least recently tried
-    /// first, so a backlog drains in rotation and no receipt is abandoned by age while PayPal can
-    /// still settle it. `complete` and the refund facts are idempotent, so repeating any is safe.
+    /// strand a payment or leave abandoned receipts occupying the balance cap: unissued receipts
+    /// past PayPal's 5-hour idempotency window are closed directly; an approved order is captured
+    /// however old the approval; an order still awaiting approval is queried at any age and closed
+    /// when PayPal reports it voided, missing (404), or still unapproved after 24 hours; and a
+    /// paid receipt (for 60 days, hourly) is asked for the refunds PayPal reports on its order.
+    /// Each pass takes at most `batch` receipts, least recently tried first, so a backlog drains
+    /// in rotation and no receipt is abandoned by age while PayPal can still settle it. `complete`
+    /// and the refund facts are idempotent, so repeating any is safe.
     pub(super) async fn sweep(&self, finance: &Finance, batch: usize) -> usize {
+        if batch == 0 {
+            return 0;
+        }
         let limit = i64::try_from(batch).unwrap_or(i64::MAX);
+        let closed_unissued = {
+            let connection = self.connection.lock().await;
+            connection
+                .client
+                .execute(
+                    CLOSE_EXPIRED_UNISSUED_SQL,
+                    &[&self.provider.is_test_mode(), &limit],
+                )
+                .await
+        };
+        let closed_unissued = match closed_unissued {
+            Ok(count) => usize::try_from(count).unwrap_or(usize::MAX),
+            Err(_) => {
+                df_observe::record_audit_line(
+                    "hosted.paypal_sweep_failed",
+                    "SPEND paypal_sweep_failed error=close_unissued".to_owned(),
+                );
+                0
+            }
+        };
         let rows = {
             let connection = self.connection.lock().await;
             connection
                 .client
-                .query(
-                    "SELECT operation_id,paypal_order_id,paid,capture_started_at IS NOT NULL \
-                       FROM hosted.paypal_checkout \
-                     WHERE paypal_order_id IS NOT NULL AND is_test_mode=$1 AND NOT closed \
-                       AND capture_marker IS NULL \
-                       AND ((NOT paid AND (capture_started_at IS NOT NULL \
-                                           OR created_at > clock_timestamp() - interval '1 day')) \
-                         OR (paid AND created_at > clock_timestamp() - interval '60 days' \
-                             AND coalesce(last_swept_at, '-infinity'::timestamptz) \
-                                 < clock_timestamp() - interval '1 hour')) \
-                       AND coalesce(capture_started_at, created_at) \
-                           < clock_timestamp() - interval '1 minute' \
-                     ORDER BY last_swept_at NULLS FIRST, created_at LIMIT $2",
-                    &[&self.provider.is_test_mode(), &limit],
-                )
+                .query(SWEEP_ISSUED_SQL, &[&self.provider.is_test_mode(), &limit])
                 .await
         };
         let rows = match rows {
@@ -468,16 +522,17 @@ impl Paypal {
                     "hosted.paypal_sweep_failed",
                     "SPEND paypal_sweep_failed error=query".to_owned(),
                 );
-                return 0;
+                return closed_unissued;
             }
         };
-        let mut attempted = 0;
+        let mut attempted = closed_unissued;
         for row in rows {
-            let (Ok(operation), Ok(order), Ok(paid), Ok(approved)) = (
+            let (Ok(operation), Ok(order), Ok(paid), Ok(approved), Ok(expired)) = (
                 row.try_get::<_, Vec<u8>>(0),
                 row.try_get::<_, String>(1),
                 row.try_get::<_, bool>(2),
                 row.try_get::<_, bool>(3),
+                row.try_get::<_, bool>(4),
             ) else {
                 continue;
             };
@@ -505,7 +560,8 @@ impl Paypal {
             } else if approved {
                 self.complete(operation, &order, finance).await.map(|_| ())
             } else {
-                self.reconcile_unapproved(operation, &order, finance).await
+                self.reconcile_unapproved(operation, &order, expired, finance)
+                    .await
             };
             if let Err(error) = outcome {
                 error.audit_for("paypal");
@@ -515,21 +571,29 @@ impl Paypal {
     }
 
     /// Asks after an order the customer has not been seen to approve: PayPal's answer decides. An
-    /// approved or completed order settles through `complete`; a voided one is closed; one still
-    /// awaiting approval is left as it is.
+    /// approved or completed order settles through `complete` regardless of age; a voided or
+    /// missing (404) order is closed; one still awaiting approval is closed once older than 24
+    /// hours so abandoned checkouts release the per-account balance cap.
     async fn reconcile_unapproved(
         &self,
         operation: CheckoutId,
         order_id: &str,
+        expired: bool,
         finance: &Finance,
     ) -> Result<(), Error> {
-        let order = self.provider.inspect(order_id).await?;
+        let order = match self.provider.inspect(order_id).await {
+            Ok(order) => order,
+            // PayPal returns 404 (`Error::Rejected`) when an abandoned order is purged.
+            Err(Error::Rejected) => return self.close(operation).await,
+            Err(error) => return Err(error),
+        };
         match order.status.as_str() {
             "APPROVED" | "COMPLETED" => self
                 .complete(operation, order_id, finance)
                 .await
                 .map(|_| ()),
             "VOIDED" => self.close(operation).await,
+            _ if expired => self.close_unapproved(operation).await,
             _ => Ok(()),
         }
     }
@@ -814,6 +878,15 @@ impl Paypal {
         }
         let paid: bool = row.try_get(6).map_err(Error::Database)?;
         if !paid && closed && on_hold {
+            if let Some(event) = event {
+                transaction
+                    .execute(
+                        "UPDATE hosted.paypal_event SET credited=true WHERE event_id=$1",
+                        &[&event],
+                    )
+                    .await
+                    .map_err(Error::Database)?;
+            }
             transaction.commit().await.map_err(Error::Database)?;
             return Ok(());
         }
@@ -878,8 +951,8 @@ impl Paypal {
                 Err(PortError::Refused(df_account_app::wire::Refusal::AmountOutOfRange)) => {
                     // Terminal balance-cap collision at settlement: keep `paid = false` (no credit
                     // granted), close `replayable` (`closed = true`) and flag `on_hold = true` for
-                    // operator refund/remediation, and commit `hosted.paypal_event` (with
-                    // `credited = false`) so PayPal stops infinite 503 retry storms.
+                    // operator refund/remediation, and mark `hosted.paypal_event.credited = true`
+                    // so signed replays deduplicate without redundant outbound PayPal API calls.
                     transaction
                         .execute(
                             "UPDATE hosted.paypal_checkout \
@@ -889,6 +962,15 @@ impl Paypal {
                         )
                         .await
                         .map_err(Error::Database)?;
+                    if let Some(event) = event {
+                        transaction
+                            .execute(
+                                "UPDATE hosted.paypal_event SET credited=true WHERE event_id=$1",
+                                &[&event],
+                            )
+                            .await
+                            .map_err(Error::Database)?;
+                    }
                     transaction.commit().await.map_err(Error::Database)?;
                     df_observe::record_audit_line(
                         "hosted.paypal_settlement_balance_cap_exceeded",
@@ -1343,5 +1425,23 @@ impl super::processor::CheckoutProcessor for Paypal {
 
     fn routes(&self, checkout: super::Checkout) -> axum::Router {
         super::paypal_webhook::router(checkout)
+    }
+}
+
+#[cfg(test)]
+mod sweep_contract_tests {
+    use super::{CLOSE_EXPIRED_UNISSUED_SQL, SWEEP_ISSUED_SQL};
+
+    #[test]
+    fn paypal_sweep_sql_closes_unissued_past_five_hours_and_never_abandons_old_unapproved() {
+        assert!(CLOSE_EXPIRED_UNISSUED_SQL.contains("paypal_order_id IS NULL"));
+        assert!(CLOSE_EXPIRED_UNISSUED_SQL.contains("NOT paid AND NOT closed"));
+        assert!(CLOSE_EXPIRED_UNISSUED_SQL.contains("interval '5 hours'"));
+        assert!(CLOSE_EXPIRED_UNISSUED_SQL.contains("closed=true"));
+        assert!(!SWEEP_ISSUED_SQL.contains("interval '1 day'"));
+        assert!(SWEEP_ISSUED_SQL.contains("interval '24 hours'"));
+        assert!(
+            SWEEP_ISSUED_SQL.contains("ORDER BY last_swept_at NULLS FIRST, created_at LIMIT $2")
+        );
     }
 }

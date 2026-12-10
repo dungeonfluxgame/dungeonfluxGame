@@ -12,7 +12,11 @@
 set -Eeuo pipefail
 
 readonly host='root@157.230.52.8'
-readonly ssh_key="${HOME}/.ssh/id_ed25519_dungeonfluxdnd"
+default_ssh_key="${HOME}/.ssh/id_ed25519_dungeonflux"
+if [[ -z "${DF_SSH_KEY:-}" && ! -r "$default_ssh_key" && -r "${HOME}/.ssh/id_ed25519_dungeonfluxdnd" ]]; then
+  default_ssh_key="${HOME}/.ssh/id_ed25519_dungeonfluxdnd"
+fi
+readonly ssh_key="${DF_SSH_KEY:-$default_ssh_key}"
 readonly script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 readonly repository_dir="$(cd -- "$script_dir/../.." && pwd)"
 readonly temporary_dir="$(mktemp -d)"

@@ -422,15 +422,13 @@ impl Hosted {
                 get(|| async { axum::Json(serde_json::json!({ "status": "ok" })) }),
             )
             .route("/app/readyz", get(readyz).with_state(readiness))
-            .layer(axum::middleware::from_fn(private_headers))
             .layer(axum::Extension(df_portal::ClientAddressPolicy {
                 proxies: config.proxies,
             }));
         app = crate::accounts_gate::apply(app, config.accounts_open);
-        app = app.layer(axum::middleware::from_fn_with_state(
-            Arc::clone(&telemetry),
-            crate::telemetry::observe,
-        ));
+        app = app.layer(axum::middleware::from_fn(private_headers)).layer(
+            axum::middleware::from_fn_with_state(Arc::clone(&telemetry), crate::telemetry::observe),
+        );
         df_observe::record_audit_line(
             "hosted.composed",
             format!(
@@ -822,11 +820,7 @@ async fn readyz(
     }
 }
 
-pub(crate) async fn private_headers(
-    request: axum::extract::Request,
-    next: axum::middleware::Next,
-) -> axum::response::Response {
-    let mut response = next.run(request).await;
+pub(crate) fn apply_private_headers(response: &mut axum::response::Response) {
     let headers = response.headers_mut();
     headers
         .entry(axum::http::header::CACHE_CONTROL)
@@ -840,6 +834,14 @@ pub(crate) async fn private_headers(
     headers
         .entry(axum::http::header::X_FRAME_OPTIONS)
         .or_insert(axum::http::HeaderValue::from_static("DENY"));
+}
+
+pub(crate) async fn private_headers(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let mut response = next.run(request).await;
+    apply_private_headers(&mut response);
     response
 }
 

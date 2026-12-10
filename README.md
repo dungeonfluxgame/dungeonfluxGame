@@ -2,7 +2,7 @@
 
 AI-powered tabletop adventures for a shared screen and each player's phone.
 
-[Website](https://dungeonfluxdnd.com) · [X](https://x.com/DungeonFluxGame) · [Facebook](https://www.facebook.com/profile.php?id=61595900670341) · [Issues](https://github.com/dungeonfluxgame/dungeonfluxGame/issues)
+[Website](https://dungeonflux.com) · [X](https://x.com/DungeonFluxGame) · [Facebook](https://www.facebook.com/profile.php?id=61595900670341) · [Issues](https://github.com/dungeonfluxgame/dungeonfluxGame/issues)
 
 **Status:** Active development; the local game is playable. Hosted accounts and billing are in development and are not deployed.
 
@@ -243,5 +243,5 @@ options and what to include.
 ## Community and support
 
 Follow [DungeonFlux on X](https://x.com/DungeonFluxGame) and [Facebook](https://www.facebook.com/profile.php?id=61595900670341),
-visit [dungeonfluxdnd.com](https://dungeonfluxdnd.com), or contact
-[support@dungeonfluxdnd.com](mailto:support@dungeonfluxdnd.com). Use [GitHub issues](https://github.com/dungeonfluxgame/dungeonfluxGame/issues) for public project work.
+visit [dungeonflux.com](https://dungeonflux.com), or contact
+[support@dungeonflux.com](mailto:support@dungeonflux.com). Use [GitHub issues](https://github.com/dungeonfluxgame/dungeonfluxGame/issues) for public project work.

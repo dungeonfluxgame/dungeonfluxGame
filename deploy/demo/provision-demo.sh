@@ -41,15 +41,32 @@ vm.swappiness=10
 EOF
 sysctl --system >/dev/null
 
+verify_gpg_primary_fpr() {
+  local key_file=$1 expected_fpr=$2 actual_fprs
+  actual_fprs=$(gpg --batch --show-keys --with-colons "$key_file" | awk -F: '$1 == "pub" { want_fpr = 1; next } want_fpr && $1 == "fpr" { print $10; want_fpr = 0 }')
+  if [[ "$actual_fprs" != "$expected_fpr" ]]; then
+    printf 'Refusing APT GPG key with unexpected primary fingerprint (got %q, expected %s)\n' "$actual_fprs" "$expected_fpr" >&2
+    exit 1
+  fi
+}
+
+keyring_tmp=$(mktemp -d)
+chmod 0700 "$keyring_tmp"
+trap 'rm -rf -- "$keyring_tmp"' EXIT
+
 install -d -m 0755 /usr/share/postgresql-common/pgdg
-curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | gpg --dearmor --yes -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg
-chmod 0644 /usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg
+curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o "$keyring_tmp/pgdg.asc"
+verify_gpg_primary_fpr "$keyring_tmp/pgdg.asc" 'B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8'
+gpg --batch --dearmor --yes -o "$keyring_tmp/apt.postgresql.org.gpg" "$keyring_tmp/pgdg.asc"
+install -m 0644 "$keyring_tmp/apt.postgresql.org.gpg" /usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg
 . /etc/os-release
 printf 'deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg] https://apt.postgresql.org/pub/repos/apt %s-pgdg main\n' "$VERSION_CODENAME" > /etc/apt/sources.list.d/pgdg.list
 
 install -m 0755 -d /etc/apt/keyrings
-curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
-chmod a+r /etc/apt/keyrings/docker.asc
+curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o "$keyring_tmp/docker.asc"
+verify_gpg_primary_fpr "$keyring_tmp/docker.asc" '9DC858229FC7DD38854AE2D88D81803C0EBFCD88'
+install -m 0644 "$keyring_tmp/docker.asc" /etc/apt/keyrings/docker.asc
+rm -rf -- "$keyring_tmp"
 printf 'Types: deb\nURIs: https://download.docker.com/linux/ubuntu\nSuites: %s\nComponents: stable\nArchitectures: %s\nSigned-By: /etc/apt/keyrings/docker.asc\n' "${UBUNTU_CODENAME:-$VERSION_CODENAME}" "$(dpkg --print-architecture)" > /etc/apt/sources.list.d/docker.sources
 apt-get update
 

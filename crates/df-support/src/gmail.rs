@@ -39,7 +39,7 @@ impl GmailCredentials {
                 .ok_or(MailSourceError::Rejected)
         };
         let mailbox_address = take(ENV_MAILBOX_ADDRESS)?;
-        if mailbox_address != "support@dungeonfluxdnd.com" {
+        if mailbox_address != "support@dungeonflux.com" {
             return Err(MailSourceError::Rejected);
         }
         Ok(Self {

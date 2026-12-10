@@ -2,10 +2,17 @@
 set -Eeuo pipefail
 
 readonly expected_ip='157.230.52.8'
-readonly names=(dungeonfluxdnd.com www.dungeonfluxdnd.com play.dungeonfluxdnd.com tv.dungeonfluxdnd.com)
+readonly names=(dungeonflux.com www.dungeonflux.com play.dungeonflux.com tv.dungeonflux.com)
 
 if [[ ${EUID} -ne 0 ]]; then
   printf '%s\n' 'Run this script as root.' >&2
+  exit 1
+fi
+
+readonly acme_email="${DF_ACME_EMAIL:?Set DF_ACME_EMAIL for ACME certificate expiry notifications}"
+readonly acme_email_pattern='^[^[:space:]<>@]+@[^[:space:]<>@]+\.[^[:space:]<>@]+$'
+if [[ ! "$acme_email" =~ $acme_email_pattern ]]; then
+  printf 'Invalid DF_ACME_EMAIL: %s\n' "$acme_email" >&2
   exit 1
 fi
 
@@ -17,22 +24,22 @@ for name in "${names[@]}"; do
 done
 
 certbot certonly --nginx --dry-run \
-  -d dungeonfluxdnd.com \
-  -d www.dungeonfluxdnd.com \
-  -d play.dungeonfluxdnd.com \
-  -d tv.dungeonfluxdnd.com \
+  -d dungeonflux.com \
+  -d www.dungeonflux.com \
+  -d play.dungeonflux.com \
+  -d tv.dungeonflux.com \
   --agree-tos \
-  --register-unsafely-without-email
+  --email "$acme_email"
 
 certbot --nginx \
   --reinstall \
-  -d dungeonfluxdnd.com \
-  -d www.dungeonfluxdnd.com \
-  -d play.dungeonfluxdnd.com \
-  -d tv.dungeonfluxdnd.com \
+  -d dungeonflux.com \
+  -d www.dungeonflux.com \
+  -d play.dungeonflux.com \
+  -d tv.dungeonflux.com \
   --redirect \
   --agree-tos \
-  --register-unsafely-without-email
+  --email "$acme_email"
 
 python3 - <<'PY'
 from pathlib import Path
@@ -44,10 +51,10 @@ lines = [
     for line in lines
 ]
 redirects = {
-    'dungeonfluxdnd.com': 'https://dungeonfluxdnd.com$request_uri',
-    'www.dungeonfluxdnd.com': 'https://dungeonfluxdnd.com$request_uri',
-    'play.dungeonfluxdnd.com': 'https://dungeonfluxdnd.com/play',
-    'tv.dungeonfluxdnd.com': 'https://dungeonfluxdnd.com/tv',
+    'dungeonflux.com': 'https://dungeonflux.com$request_uri',
+    'www.dungeonflux.com': 'https://dungeonflux.com$request_uri',
+    'play.dungeonflux.com': 'https://dungeonflux.com/play',
+    'tv.dungeonflux.com': 'https://dungeonflux.com/tv',
 }
 updated = []
 replaced = set()
@@ -125,7 +132,7 @@ if not any(line.strip() == 'server_name 157.230.52.8;' for line in updated):
             '        return 200 "ok\\n";',
             '    }',
             '    location ^~ /app {',
-            '        return 301 https://dungeonfluxdnd.com$request_uri;',
+            '        return 301 https://dungeonflux.com$request_uri;',
             '    }',
             '    location / {',
             '        try_files $uri $uri/ $uri/index.html =404;',
@@ -204,10 +211,10 @@ for name in "${names[@]}"; do
   curl --fail --silent --show-error --output /dev/null "https://${name}/"
 done
 
-test "$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' https://www.dungeonfluxdnd.com/test-path)" = 301
-test "$(curl --silent --show-error --output /dev/null --write-out '%{redirect_url}' https://www.dungeonfluxdnd.com/test-path)" = 'https://dungeonfluxdnd.com/test-path'
-test "$(curl --silent --show-error --output /dev/null --write-out '%{redirect_url}' http://www.dungeonfluxdnd.com/test-path)" = 'https://dungeonfluxdnd.com/test-path'
-test "$(curl --silent --show-error --output /dev/null --write-out '%{redirect_url}' http://play.dungeonfluxdnd.com/)" = 'https://dungeonfluxdnd.com/play'
-test "$(curl --silent --show-error --output /dev/null --write-out '%{redirect_url}' http://tv.dungeonfluxdnd.com/)" = 'https://dungeonfluxdnd.com/tv'
-test "$(curl --silent --show-error --output /dev/null --write-out '%{redirect_url}' https://play.dungeonfluxdnd.com/)" = 'https://dungeonfluxdnd.com/play'
-test "$(curl --silent --show-error --output /dev/null --write-out '%{redirect_url}' https://tv.dungeonfluxdnd.com/)" = 'https://dungeonfluxdnd.com/tv'
+test "$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' https://www.dungeonflux.com/test-path)" = 301
+test "$(curl --silent --show-error --output /dev/null --write-out '%{redirect_url}' https://www.dungeonflux.com/test-path)" = 'https://dungeonflux.com/test-path'
+test "$(curl --silent --show-error --output /dev/null --write-out '%{redirect_url}' http://www.dungeonflux.com/test-path)" = 'https://dungeonflux.com/test-path'
+test "$(curl --silent --show-error --output /dev/null --write-out '%{redirect_url}' http://play.dungeonflux.com/)" = 'https://dungeonflux.com/play'
+test "$(curl --silent --show-error --output /dev/null --write-out '%{redirect_url}' http://tv.dungeonflux.com/)" = 'https://dungeonflux.com/tv'
+test "$(curl --silent --show-error --output /dev/null --write-out '%{redirect_url}' https://play.dungeonflux.com/)" = 'https://dungeonflux.com/play'
+test "$(curl --silent --show-error --output /dev/null --write-out '%{redirect_url}' https://tv.dungeonflux.com/)" = 'https://dungeonflux.com/tv'

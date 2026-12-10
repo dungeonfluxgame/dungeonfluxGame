@@ -1089,7 +1089,11 @@ next_speaker() {
 for index in "${!LINES[@]}"; do
   raw=${LINES[$index]}
   case "$raw" in
-    '!'*) eval "$D dev --port $P ${raw#!}" < /dev/null | sed 's/^/       ! /'; continue ;;
+    '!'*)
+      read -r -a extra_args <<< "${raw#!}"
+      "$D" dev --port "$P" "${extra_args[@]}" < /dev/null | sed 's/^/       ! /'
+      continue
+      ;;
     '@'*|'#'*|'') continue ;;
   esac
   who=${raw%%|*}

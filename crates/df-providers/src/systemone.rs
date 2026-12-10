@@ -1,15 +1,25 @@
 //! Bounded System One choice calls using the shared native HTTP transport.
 //! Wire contract: SchemaFlux `systemone.go` and `decision_wire_contract_test.go`.
 
-use std::{collections::BTreeMap, fmt, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    net::SocketAddr,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use serde_json::{Value, json};
 
 use crate::metering::{
     AnsweredUsage, CallMeter, MeterSlot, MeteredClient, SentCall, settle_refusal, settle_status,
 };
-use crate::native_http::{NativeHttp, is_valid_credential};
-use crate::{HttpRequest, NativeHttpCause, NativeHttpLimits, ProviderName};
+use crate::native_http::{
+    ExchangeRecord, ExchangeTrace, NativeHttp, SendState, answered_cause, classify_transport_error,
+    exchange_host, hardened_client_builder, header_block_bytes, is_valid_credential,
+    read_bounded_body,
+};
+use crate::{HttpRequest, NativeHttpCause, NativeHttpLimits, ProviderName, ProviderRequestId};
 
 // 800 ms and 32 KiB failed every free-roam judgement (larger generated-place context) as a
 // transport error, which silenced every stranger (2026-10-24, owner: remove the limits).
@@ -25,8 +35,22 @@ const MAXIMUM_HEADER_BYTES: usize = 16 * 1024;
 const MAXIMUM_CHUNKS: usize = 65_536;
 /// The model every call asks for.
 const MODEL: &str = "jev-latest";
+/// Longest supplier request id retained from `x-request-id`.
+const MAXIMUM_SUPPLIER_ID_BYTES: usize = 256;
 /// Closed allowlist of remote HTTPS hosts permitted for SystemOne requests.
 const ALLOWED_PUBLIC_HOSTS: [&str; 2] = ["api.systemone.ai", "api.schemaflux.com"];
+
+fn transport_limits() -> NativeHttpLimits {
+    NativeHttpLimits {
+        connect_timeout: DEADLINE,
+        read_timeout: DEADLINE,
+        total_timeout: DEADLINE,
+        maximum_request_bytes: MAXIMUM_REQUEST_BYTES,
+        maximum_response_bytes: MAXIMUM_RESPONSE_BYTES,
+        maximum_header_bytes: MAXIMUM_HEADER_BYTES,
+        maximum_chunks: MAXIMUM_CHUNKS,
+    }
+}
 
 /// A closed failure vocabulary that never includes credentials, URLs or payloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,19 +107,8 @@ impl SystemOneChoiceProvider {
             ));
         }
         let (canonical_base, allow_http, remote_host) = validate_base_url(base_url)?;
-        let http = NativeHttp::new(
-            NativeHttpLimits {
-                connect_timeout: DEADLINE,
-                read_timeout: DEADLINE,
-                total_timeout: DEADLINE,
-                maximum_request_bytes: MAXIMUM_REQUEST_BYTES,
-                maximum_response_bytes: MAXIMUM_RESPONSE_BYTES,
-                maximum_header_bytes: MAXIMUM_HEADER_BYTES,
-                maximum_chunks: MAXIMUM_CHUNKS,
-            },
-            allow_http,
-        )
-        .map_err(|failure| SystemOneError::Transport(failure.cause))?;
+        let http = NativeHttp::new(transport_limits(), allow_http)
+            .map_err(|failure| SystemOneError::Transport(failure.cause))?;
         Ok(Self {
             http,
             endpoint: format!("{canonical_base}/v1/systemone"),
@@ -129,18 +142,13 @@ impl SystemOneChoiceProvider {
             "state": state,
         }))
         .map_err(|_| SystemOneError::InvalidAnswer)?;
-        if let Some(host) = &self.remote_host {
-            verify_public_dns(host).await?;
-        }
+        let pinned_client = if let Some(host) = &self.remote_host {
+            let resolved = verify_public_dns(host, 443).await?;
+            Some(pinned_remote_client(host, &resolved)?)
+        } else {
+            None
+        };
         let body_bytes = body.len();
-        let request = HttpRequest::bearer_native(
-            &self.endpoint,
-            &self.credential,
-            "application/json".to_owned(),
-            body,
-        )
-        .with_provider(ProviderName::SystemOne)
-        .with_operation("choice");
         let ticket = self.meter.sent(SentCall {
             client: MeteredClient::Choice,
             model: MODEL,
@@ -148,25 +156,38 @@ impl SystemOneChoiceProvider {
             pictures: 0,
             maximum_output_tokens: 0,
         });
-        let response = match self
-            .http
-            .execute(request, DEADLINE, std::future::pending())
-            .await
-        {
-            Ok(response) => response,
-            Err(failure) => {
-                settle_refusal(ticket, failure.cause);
-                return Err(match failure.cause {
+        let exchange_result = if let Some(client) = pinned_client {
+            self.execute_pinned(&client, body).await
+        } else {
+            let request = HttpRequest::bearer_native(
+                &self.endpoint,
+                &self.credential,
+                "application/json".to_owned(),
+                body,
+            )
+            .with_provider(ProviderName::SystemOne)
+            .with_operation("choice");
+            self.http
+                .execute(request, DEADLINE, std::future::pending())
+                .await
+                .map(|response| (response.status, response.body))
+                .map_err(|failure| failure.cause)
+        };
+        let (status, response_body) = match exchange_result {
+            Ok(pair) => pair,
+            Err(cause) => {
+                settle_refusal(ticket, cause);
+                return Err(match cause {
                     NativeHttpCause::Deadline => SystemOneError::Timeout,
                     cause => SystemOneError::Transport(cause),
                 });
             }
         };
-        if response.status != 200 {
-            settle_status(ticket, response.status);
-            return Err(SystemOneError::Provider(response.status));
+        if status != 200 {
+            settle_status(ticket, status);
+            return Err(SystemOneError::Provider(status));
         }
-        let response: Result<Value, _> = serde_json::from_slice(&response.body);
+        let response: Result<Value, _> = serde_json::from_slice(&response_body);
         // An answer that does not parse reports no usage; it is still settled below as unusable.
         let usage = response.as_ref().map(reported_usage).unwrap_or_default();
         let choice = response
@@ -183,24 +204,150 @@ impl SystemOneChoiceProvider {
         }
         choice
     }
+
+    async fn execute_pinned(
+        &self,
+        client: &reqwest::Client,
+        body: Vec<u8>,
+    ) -> Result<(u16, Vec<u8>), NativeHttpCause> {
+        let started = Instant::now();
+        let host = exchange_host(&self.endpoint);
+        let request_bytes = body.len();
+        let mut trace = ExchangeTrace::default();
+        let mut request_id: Option<ProviderRequestId> = None;
+        let result = self
+            .execute_pinned_owned(client, body, &mut trace, &mut request_id)
+            .await;
+        let (cause, response_bytes) = match &result {
+            Ok((status, response_body)) => (answered_cause(*status), response_body.len()),
+            Err(cause) => (cause.key(), 0),
+        };
+        ExchangeRecord {
+            provider: ProviderName::SystemOne,
+            operation: Some("choice"),
+            host: &host,
+            status: trace.status,
+            cause,
+            sent: trace.sent,
+            request_bytes,
+            response_bytes,
+            duration: started.elapsed(),
+            request_id: request_id.as_ref().map(ProviderRequestId::as_str),
+        }
+        .record();
+        result
+    }
+
+    async fn execute_pinned_owned(
+        &self,
+        client: &reqwest::Client,
+        body: Vec<u8>,
+        trace: &mut ExchangeTrace,
+        request_id: &mut Option<ProviderRequestId>,
+    ) -> Result<(u16, Vec<u8>), NativeHttpCause> {
+        if body.len() > MAXIMUM_REQUEST_BYTES {
+            return Err(NativeHttpCause::RequestTooLarge);
+        }
+        let exchange = async {
+            let auth = format!("Bearer {}", self.credential);
+            trace.sent = SendState::PossiblySent;
+            let mut response = client
+                .post(&self.endpoint)
+                .header(reqwest::header::AUTHORIZATION, auth)
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(body)
+                .send()
+                .await
+                .map_err(classify_transport_error)?;
+            trace.sent = SendState::KnownSent;
+            let status = response.status().as_u16();
+            trace.status = Some(status);
+            if let Some(value) = response.headers().get("x-request-id") {
+                let value = value.to_str().map_err(|_| NativeHttpCause::Unknown)?;
+                if value.len() > MAXIMUM_SUPPLIER_ID_BYTES {
+                    return Err(NativeHttpCause::HeadersTooLarge);
+                }
+                *request_id =
+                    Some(ProviderRequestId::new(value).map_err(|_| NativeHttpCause::Unknown)?);
+            }
+            if response.status().is_redirection() {
+                return Err(NativeHttpCause::Redirect);
+            }
+            if header_block_bytes(response.headers())
+                .is_none_or(|bytes| bytes > MAXIMUM_HEADER_BYTES)
+            {
+                return Err(NativeHttpCause::HeadersTooLarge);
+            }
+            if !(500..=599).contains(&status) {
+                let mut content_types = response
+                    .headers()
+                    .get_all(reqwest::header::CONTENT_TYPE)
+                    .iter();
+                let content_type = content_types
+                    .next()
+                    .and_then(|value| value.to_str().ok())
+                    .ok_or(NativeHttpCause::ContentType)?;
+                if content_types.next().is_some()
+                    || !content_type
+                        .split(';')
+                        .next()
+                        .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json"))
+                {
+                    return Err(NativeHttpCause::ContentType);
+                }
+            }
+            if response
+                .content_length()
+                .is_some_and(|length| length > MAXIMUM_RESPONSE_BYTES as u64)
+            {
+                return Err(NativeHttpCause::ResponseTooLarge);
+            }
+            let response_body =
+                read_bounded_body(&mut response, MAXIMUM_RESPONSE_BYTES, MAXIMUM_CHUNKS).await?;
+            Ok((status, response_body))
+        };
+        tokio::time::timeout(DEADLINE, exchange)
+            .await
+            .map_err(|_| NativeHttpCause::Deadline)?
+    }
 }
 
-/// Verifies that every DNS answer for a remote allowlisted host is a public IP address.
-async fn verify_public_dns(host: &str) -> Result<(), SystemOneError> {
-    let resolved: Vec<std::net::SocketAddr> =
-        tokio::time::timeout(DEADLINE, tokio::net::lookup_host((host, 443)))
-            .await
-            .map_err(|_| SystemOneError::Timeout)?
-            .map_err(|_| SystemOneError::Transport(NativeHttpCause::Unknown))?
-            .collect();
-    if resolved.is_empty()
-        || resolved
+/// Validates that resolved DNS answers are non-empty and contain only public IP addresses.
+fn validate_public_addrs(addrs: &[SocketAddr]) -> Result<(), SystemOneError> {
+    if addrs.is_empty()
+        || addrs
             .iter()
             .any(|addr| !crate::output_fetch::is_public(addr.ip()))
     {
         return Err(SystemOneError::Transport(NativeHttpCause::InvalidEndpoint));
     }
     Ok(())
+}
+
+/// Resolves a remote allowlisted host and verifies that every DNS answer is a public IP address.
+async fn verify_public_dns(host: &str, port: u16) -> Result<Vec<SocketAddr>, SystemOneError> {
+    let resolved: Vec<SocketAddr> =
+        tokio::time::timeout(DEADLINE, tokio::net::lookup_host((host, port)))
+            .await
+            .map_err(|_| SystemOneError::Timeout)?
+            .map_err(|_| SystemOneError::Transport(NativeHttpCause::Unknown))?
+            .collect();
+    validate_public_addrs(&resolved)?;
+    Ok(resolved)
+}
+
+/// Builds a hardened HTTPS-only client pinned to pre-validated public socket addresses so
+/// `reqwest` never re-resolves DNS (preventing DNS rebinding TOCTOU).
+fn pinned_remote_client(
+    host: &str,
+    addrs: &[SocketAddr],
+) -> Result<reqwest::Client, SystemOneError> {
+    validate_public_addrs(addrs)?;
+    hardened_client_builder(&transport_limits(), true)
+        .no_proxy()
+        .resolve_to_addrs(host, addrs)
+        .build()
+        .map_err(|_| SystemOneError::Transport(NativeHttpCause::Unknown))
 }
 
 /// Validates the SystemOne base URL: allows verified loopback (`http`/`https`) for local tests,
@@ -383,6 +530,29 @@ mod tests {
                 validate_base_url(rejected).err(),
                 Some(SystemOneError::Transport(NativeHttpCause::InvalidEndpoint)),
                 "expected rejected base_url: {rejected}"
+            );
+        }
+    }
+
+    #[test]
+    fn pinned_remote_client_rejects_empty_and_private_addrs_and_accepts_public_addrs() {
+        let public_v4: SocketAddr = "93.184.216.34:443".parse().unwrap();
+        let public_v6: SocketAddr = "[2606:2800:220:1:248:1893:25c8:1946]:443".parse().unwrap();
+        assert!(pinned_remote_client("api.systemone.ai", &[public_v4, public_v6]).is_ok());
+
+        for denied in [
+            vec![],
+            vec!["127.0.0.1:443".parse().unwrap()],
+            vec!["10.0.0.1:443".parse().unwrap()],
+            vec!["169.254.169.254:443".parse().unwrap()],
+            vec!["[::1]:443".parse().unwrap()],
+            vec!["[::ffff:127.0.0.1]:443".parse().unwrap()],
+            vec![public_v4, "192.168.1.1:443".parse().unwrap()],
+        ] {
+            assert_eq!(
+                pinned_remote_client("api.systemone.ai", &denied).err(),
+                Some(SystemOneError::Transport(NativeHttpCause::InvalidEndpoint)),
+                "expected pinned client refusal for {denied:?}"
             );
         }
     }

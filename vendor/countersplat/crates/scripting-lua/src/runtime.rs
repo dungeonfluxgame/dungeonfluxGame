@@ -14,14 +14,17 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 const SYSTEMS: &str = "countersplat.lua.systems";
 const HANDLERS: &str = "countersplat.lua.handlers";
 const HOOK_INTERVAL: u32 = 1_000;
+const DEFAULT_WALL_CLOCK_LIMIT: Duration = Duration::from_secs(5);
 const MAX_LOAD_CHUNK_BYTES: usize = 1_048_576;
 const MAX_PATTERN_SUBJECT_BYTES: usize = 65_536;
 const MAX_COMPLEX_PATTERN_SUBJECT_BYTES: usize = 256;
+const MAX_STRING_ARITHMETIC_BYTES: usize = 64;
 const MAX_PATTERN_BYTES: usize = 256;
 const MAX_PATTERN_QUANTIFIERS: usize = 4;
 const MAX_PATTERN_UNBOUNDED_QUANTIFIERS: usize = 3;
@@ -53,6 +56,8 @@ pub struct ScriptOptions {
     pub memory_limit_bytes: Option<usize>,
     /// Approximate Lua instruction budget per host call.
     pub instruction_limit: Option<u64>,
+    /// Wall-clock deadline per host call (`None` disables the wall-clock limit).
+    pub wall_clock_limit: Option<Duration>,
     /// Maximum number of pending commands submitted to a [crate::ScriptWorker].
     pub worker_queue_capacity: usize,
 }
@@ -62,47 +67,106 @@ impl Default for ScriptOptions {
         Self {
             memory_limit_bytes: Some(64 * 1024 * 1024),
             instruction_limit: Some(10_000_000),
+            wall_clock_limit: Some(DEFAULT_WALL_CLOCK_LIMIT),
             worker_queue_capacity: 64,
         }
     }
 }
 
 struct BudgetState {
-    remaining: Rc<Cell<u64>>,
+    remaining: Option<Rc<Cell<u64>>>,
     exhausted: Arc<AtomicBool>,
+    deadline_exceeded: Rc<Cell<bool>>,
     hook_tightened: Rc<Cell<bool>>,
-    limit: u64,
+    deadline: Rc<Cell<Option<Instant>>>,
+    wall_clock_limit: Cell<Option<Duration>>,
+    call_generation: Rc<Cell<u64>>,
+    limit: Option<u64>,
 }
 
 #[derive(Clone)]
 struct BudgetTracker {
     remaining: Option<Rc<Cell<u64>>>,
-    exhausted: Option<Arc<AtomicBool>>,
-    hook_tightened: Option<Rc<Cell<bool>>>,
+    exhausted: Arc<AtomicBool>,
+    deadline_exceeded: Rc<Cell<bool>>,
+    hook_tightened: Rc<Cell<bool>>,
+    deadline: Rc<Cell<Option<Instant>>>,
+    call_generation: Rc<Cell<u64>>,
 }
 
 impl BudgetTracker {
+    fn budget_error(&self) -> mlua::Error {
+        if self.deadline_exceeded.get() {
+            mlua::Error::runtime("Lua wall-clock deadline exceeded")
+        } else {
+            mlua::Error::runtime("Lua instruction budget exceeded")
+        }
+    }
+
+    fn is_exhausted(&self) -> bool {
+        if self.exhausted.load(Ordering::Acquire) {
+            return true;
+        }
+        if let Some(deadline) = self.deadline.get() {
+            if Instant::now() >= deadline {
+                self.deadline_exceeded.set(true);
+                self.exhausted.store(true, Ordering::Release);
+                return true;
+            }
+        }
+        false
+    }
+
     fn check(&self) -> mlua::Result<()> {
-        check_budget_exhausted(&self.exhausted)
+        if self.is_exhausted() {
+            return Err(self.budget_error());
+        }
+        Ok(())
+    }
+
+    fn check_with_lua(&self, lua: &Lua) -> mlua::Result<()> {
+        if self.is_exhausted() {
+            if !self.hook_tightened.replace(true) {
+                let _ = install_exhausted_hook(
+                    lua,
+                    Arc::clone(&self.exhausted),
+                    Rc::clone(&self.deadline_exceeded),
+                );
+            }
+            return Err(self.budget_error());
+        }
+        Ok(())
     }
 
     fn charge(&self, lua: &Lua, cost: u64) -> mlua::Result<()> {
-        self.check()?;
-        if let (Some(rem), Some(flag)) = (&self.remaining, &self.exhausted) {
+        self.check_with_lua(lua)?;
+        if let Some(rem) = &self.remaining {
             let left = rem.get();
             let next = left.saturating_sub(cost.max(1));
             rem.set(next);
             if next == 0 {
-                flag.store(true, Ordering::Release);
-                if let Some(tightened) = &self.hook_tightened {
-                    if !tightened.replace(true) {
-                        let _ = install_exhausted_hook(lua, Arc::clone(flag));
-                    }
+                self.exhausted.store(true, Ordering::Release);
+                if !self.hook_tightened.replace(true) {
+                    let _ = install_exhausted_hook(
+                        lua,
+                        Arc::clone(&self.exhausted),
+                        Rc::clone(&self.deadline_exceeded),
+                    );
                 }
                 return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
             }
         }
         Ok(())
+    }
+}
+
+struct DeadlineGuard<'a> {
+    deadline: &'a Cell<Option<Instant>>,
+}
+
+impl Drop for DeadlineGuard<'_> {
+    fn drop(&mut self) {
+        self.deadline.set(None);
     }
 }
 
@@ -113,7 +177,7 @@ impl BudgetTracker {
 pub struct LuaRuntime {
     lua: Lua,
     system_order: SystemOrder,
-    budget: Option<BudgetState>,
+    budget: BudgetState,
 }
 
 impl LuaRuntime {
@@ -121,6 +185,7 @@ impl LuaRuntime {
     pub fn new(bridge: impl WorldBridge + 'static, options: ScriptOptions) -> mlua::Result<Self> {
         if options.instruction_limit == Some(0)
             || options.memory_limit_bytes == Some(0)
+            || options.wall_clock_limit == Some(Duration::ZERO)
             || options.worker_queue_capacity == 0
         {
             return Err(mlua::Error::runtime(
@@ -148,94 +213,167 @@ impl LuaRuntime {
         let budget_remaining = options
             .instruction_limit
             .map(|limit| Rc::new(Cell::new(limit)));
-        let budget_exhausted = options
-            .instruction_limit
-            .map(|_| Arc::new(AtomicBool::new(false)));
-        let hook_tightened = options.instruction_limit.map(|_| Rc::new(Cell::new(false)));
+        let budget_exhausted = Arc::new(AtomicBool::new(false));
+        let deadline_exceeded = Rc::new(Cell::new(false));
+        let hook_tightened = Rc::new(Cell::new(false));
+        let deadline = Rc::new(Cell::new(None));
+        let call_generation = Rc::new(Cell::new(0u64));
         let tracker = BudgetTracker {
             remaining: budget_remaining.clone(),
-            exhausted: budget_exhausted.clone(),
-            hook_tightened: hook_tightened.clone(),
+            exhausted: Arc::clone(&budget_exhausted),
+            deadline_exceeded: Rc::clone(&deadline_exceeded),
+            hook_tightened: Rc::clone(&hook_tightened),
+            deadline: Rc::clone(&deadline),
+            call_generation: Rc::clone(&call_generation),
         };
+        lua.set_app_data(tracker.clone());
         harden_base_globals(&lua, &globals, &tracker)?;
         wrap_load_sandbox(&lua, &globals, &tracker)?;
-        wrap_metatable_sandbox(&lua, &globals, &budget_exhausted)?;
-        if let Some(ref exhausted) = budget_exhausted {
-            wrap_pcall_budget_guard(&lua, &globals, exhausted)?;
-        }
+        wrap_metatable_sandbox(&lua, &globals, &tracker)?;
+        wrap_pcall_budget_guard(&lua, &globals, &tracker)?;
         harden_string_patterns(&lua, &globals, &tracker)?;
         harden_table_ops(&lua, &globals, &tracker)?;
         harden_utf8_ops(&lua, &globals, &tracker)?;
         lua.array_metatable().raw_set("__metatable", "protected")?;
         let order = Rc::new(RefCell::new(Rc::new(Vec::new())));
         let bridge: Bridge = Rc::new(RefCell::new(Box::new(bridge)));
-        install_ecs_api(&lua, &bridge, &order, &budget_exhausted)?;
+        install_ecs_api(&lua, &bridge, &order, &tracker)?;
         lua.load(include_str!("engine_api.lua"))
             .set_name("engine_api")
             .exec()?;
-        let budget = match (
-            options.instruction_limit,
-            budget_remaining,
-            budget_exhausted,
+        let budget = BudgetState {
+            remaining: budget_remaining,
+            exhausted: budget_exhausted,
+            deadline_exceeded,
             hook_tightened,
-        ) {
-            (Some(limit), Some(remaining), Some(exhausted), Some(tightened)) => {
-                install_instruction_hook(
-                    &lua,
-                    Rc::clone(&remaining),
-                    Arc::clone(&exhausted),
-                    Rc::clone(&tightened),
-                )?;
-                Some(BudgetState {
-                    remaining,
-                    exhausted,
-                    hook_tightened: tightened,
-                    limit,
-                })
-            }
-            _ => None,
+            deadline,
+            wall_clock_limit: Cell::new(options.wall_clock_limit),
+            call_generation,
+            limit: options.instruction_limit,
         };
-        Ok(Self {
+        let runtime = Self {
             lua,
             system_order: order,
             budget,
-        })
+        };
+        runtime.sync_instruction_hook()?;
+        Ok(runtime)
     }
 
-    fn reset_budget(&self) {
-        if let Some(budget) = &self.budget {
-            budget.remaining.set(budget.limit);
-            budget.exhausted.store(false, Ordering::Release);
-            if budget.hook_tightened.replace(false) {
-                let _ = install_instruction_hook(
-                    &self.lua,
-                    Rc::clone(&budget.remaining),
-                    Arc::clone(&budget.exhausted),
-                    Rc::clone(&budget.hook_tightened),
-                );
-            }
+    fn sync_instruction_hook(&self) -> mlua::Result<()> {
+        if self.budget.limit.is_some() || self.budget.wall_clock_limit.get().is_some() {
+            install_instruction_hook(
+                &self.lua,
+                self.budget.remaining.clone(),
+                Arc::clone(&self.budget.exhausted),
+                Rc::clone(&self.budget.deadline_exceeded),
+                Rc::clone(&self.budget.hook_tightened),
+                Rc::clone(&self.budget.deadline),
+            )
+        } else {
+            self.lua.remove_hook();
+            Ok(())
         }
     }
 
-    /// Whether the active instruction budget has been exhausted during the last call.
-    pub fn is_budget_exhausted(&self) -> bool {
+    fn reset_budget(&self) {
+        if let (Some(rem), Some(limit)) = (&self.budget.remaining, self.budget.limit) {
+            rem.set(limit);
+        }
+        self.budget.exhausted.store(false, Ordering::Release);
+        self.budget.deadline_exceeded.set(false);
+        self.budget.deadline.set(
+            self.budget
+                .wall_clock_limit
+                .get()
+                .and_then(|limit| Instant::now().checked_add(limit)),
+        );
         self.budget
-            .as_ref()
-            .is_some_and(|budget| budget.exhausted.load(Ordering::Acquire))
+            .call_generation
+            .set(self.budget.call_generation.get().wrapping_add(1));
+        if self.budget.hook_tightened.replace(false) {
+            let _ = self.sync_instruction_hook();
+        }
     }
 
-    /// Shared atomic flag set when this runtime's instruction budget is exhausted.
+    fn begin_call(&self) -> DeadlineGuard<'_> {
+        self.reset_budget();
+        DeadlineGuard {
+            deadline: &self.budget.deadline,
+        }
+    }
+
+    /// Override the per-call wall-clock deadline (`None` disables the wall-clock limit).
+    pub fn set_wall_clock_limit(&self, limit: Option<Duration>) -> mlua::Result<()> {
+        if limit == Some(Duration::ZERO) {
+            return Err(mlua::Error::runtime(
+                "wall-clock limit must be greater than zero",
+            ));
+        }
+        self.budget.wall_clock_limit.set(limit);
+        self.sync_instruction_hook()
+    }
+
+    /// Charge work performed by a host-installed Rust callback against this VM's active
+    /// instruction budget and wall-clock deadline.
+    ///
+    /// No-op on standalone `mlua::Lua` instances that were not constructed via [`LuaRuntime`].
+    pub fn charge_budget(lua: &Lua, units: u64) -> mlua::Result<()> {
+        let tracker = lua.app_data_ref::<BudgetTracker>().as_deref().cloned();
+        if let Some(tracker) = tracker {
+            tracker.charge(lua, units)?;
+        }
+        Ok(())
+    }
+
+    /// Check whether this VM's instruction budget or wall-clock deadline has been exceeded.
+    pub fn check_budget(lua: &Lua) -> mlua::Result<()> {
+        let tracker = lua.app_data_ref::<BudgetTracker>().as_deref().cloned();
+        if let Some(tracker) = tracker {
+            tracker.check_with_lua(lua)?;
+        }
+        Ok(())
+    }
+
+    /// Monotonic call generation incremented on every [`LuaRuntime`] budget reset.
+    pub fn budget_call_generation(lua: &Lua) -> Option<u64> {
+        lua.app_data_ref::<BudgetTracker>()
+            .map(|tracker| tracker.call_generation.get())
+    }
+
+    /// Whether the active instruction budget or wall-clock deadline has been exhausted.
+    pub fn is_budget_exhausted(&self) -> bool {
+        if self.budget.exhausted.load(Ordering::Acquire) {
+            return true;
+        }
+        if let Some(deadline) = self.budget.deadline.get() {
+            if Instant::now() >= deadline {
+                self.budget.deadline_exceeded.set(true);
+                self.budget.exhausted.store(true, Ordering::Release);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Shared atomic flag set when this runtime's instruction budget or wall-clock deadline is
+    /// exhausted.
     ///
     /// Hosts installing custom Lua callbacks can check this flag at callback entry to block
     /// post-exhaustion side effects (such as `<close>` finalizers running during stack unwind).
     pub fn budget_exhausted_flag(&self) -> Option<Arc<AtomicBool>> {
-        self.budget
-            .as_ref()
-            .map(|budget| Arc::clone(&budget.exhausted))
+        if self.budget.limit.is_some() || self.budget.wall_clock_limit.get().is_some() {
+            Some(Arc::clone(&self.budget.exhausted))
+        } else {
+            None
+        }
     }
 
     fn finish_call<R>(&self, result: mlua::Result<R>) -> mlua::Result<R> {
         if self.is_budget_exhausted() {
+            if self.budget.deadline_exceeded.get() {
+                return Err(mlua::Error::runtime("Lua wall-clock deadline exceeded"));
+            }
             return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
         }
         result
@@ -243,7 +381,7 @@ impl LuaRuntime {
 
     /// Execute a script in the VM's persistent global environment.
     pub fn execute(&self, source: &str) -> mlua::Result<()> {
-        self.reset_budget();
+        let _guard = self.begin_call();
         let result = self.lua.load(source).set_name("script").exec();
         self.finish_call(result)
     }
@@ -256,7 +394,7 @@ impl LuaRuntime {
     /// Run one named system. The callback receives delta time in seconds.
     pub fn run_system(&self, name: &str, dt: f64) -> mlua::Result<()> {
         validate_dt(dt)?;
-        self.reset_budget();
+        let _guard = self.begin_call();
         let systems: Table = self.lua.named_registry_value(SYSTEMS)?;
         let callback: Option<Function> = systems.get(name)?;
         let result = callback
@@ -271,7 +409,7 @@ impl LuaRuntime {
     /// on the next call. A failure stops the current pass and is returned.
     pub fn run_systems(&self, dt: f64) -> mlua::Result<()> {
         validate_dt(dt)?;
-        self.reset_budget();
+        let _guard = self.begin_call();
         let names = Rc::clone(&self.system_order.borrow());
         let systems: Table = self.lua.named_registry_value(SYSTEMS)?;
         for name in names.iter() {
@@ -288,7 +426,7 @@ impl LuaRuntime {
     /// The handler list is snapshotted before dispatch. This does not consume
     /// ECS event queues; use the Lua ecs.drain API for those.
     pub fn dispatch(&self, name: &str, payload: &JsonValue) -> mlua::Result<()> {
-        self.reset_budget();
+        let _guard = self.begin_call();
         let handlers: Table = self.lua.named_registry_value(HANDLERS)?;
         let Some(list) = handlers.get::<Option<Table>>(name)? else {
             return Ok(());
@@ -319,7 +457,7 @@ impl LuaRuntime {
         function: &Function,
         args: impl IntoLuaMulti,
     ) -> mlua::Result<R> {
-        self.reset_budget();
+        let _guard = self.begin_call();
         let result = function.call(args);
         self.finish_call(result)
     }
@@ -335,48 +473,75 @@ fn validate_dt(dt: f64) -> mlua::Result<()> {
     }
 }
 
-fn check_budget_exhausted(exhausted: &Option<Arc<AtomicBool>>) -> mlua::Result<()> {
-    if let Some(flag) = exhausted {
-        if flag.load(Ordering::Acquire) {
-            return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
-        }
-    }
-    Ok(())
-}
-
 fn install_instruction_hook(
     lua: &Lua,
-    remaining: Rc<Cell<u64>>,
+    remaining: Option<Rc<Cell<u64>>>,
     exhausted: Arc<AtomicBool>,
+    deadline_exceeded: Rc<Cell<bool>>,
     hook_tightened: Rc<Cell<bool>>,
+    deadline: Rc<Cell<Option<Instant>>>,
 ) -> mlua::Result<()> {
     lua.set_hook(
         HookTriggers::new().every_nth_instruction(HOOK_INTERVAL),
         move |lua, _| {
             if exhausted.load(Ordering::Acquire) {
                 if !hook_tightened.replace(true) {
-                    let _ = install_exhausted_hook(lua, Arc::clone(&exhausted));
+                    let _ = install_exhausted_hook(
+                        lua,
+                        Arc::clone(&exhausted),
+                        Rc::clone(&deadline_exceeded),
+                    );
+                }
+                if deadline_exceeded.get() {
+                    return Err(mlua::Error::runtime("Lua wall-clock deadline exceeded"));
                 }
                 return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
             }
-            let left = remaining.get();
-            if left <= u64::from(HOOK_INTERVAL) {
-                remaining.set(0);
-                exhausted.store(true, Ordering::Release);
-                if !hook_tightened.replace(true) {
-                    let _ = install_exhausted_hook(lua, Arc::clone(&exhausted));
+            if let Some(limit) = deadline.get() {
+                if Instant::now() >= limit {
+                    deadline_exceeded.set(true);
+                    exhausted.store(true, Ordering::Release);
+                    if !hook_tightened.replace(true) {
+                        let _ = install_exhausted_hook(
+                            lua,
+                            Arc::clone(&exhausted),
+                            Rc::clone(&deadline_exceeded),
+                        );
+                    }
+                    return Err(mlua::Error::runtime("Lua wall-clock deadline exceeded"));
                 }
-                return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
             }
-            remaining.set(left - u64::from(HOOK_INTERVAL));
+            if let Some(ref remaining) = remaining {
+                let left = remaining.get();
+                if left <= u64::from(HOOK_INTERVAL) {
+                    remaining.set(0);
+                    exhausted.store(true, Ordering::Release);
+                    if !hook_tightened.replace(true) {
+                        let _ = install_exhausted_hook(
+                            lua,
+                            Arc::clone(&exhausted),
+                            Rc::clone(&deadline_exceeded),
+                        );
+                    }
+                    return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
+                }
+                remaining.set(left - u64::from(HOOK_INTERVAL));
+            }
             Ok(VmState::Continue)
         },
     )
 }
 
-fn install_exhausted_hook(lua: &Lua, exhausted: Arc<AtomicBool>) -> mlua::Result<()> {
+fn install_exhausted_hook(
+    lua: &Lua,
+    exhausted: Arc<AtomicBool>,
+    deadline_exceeded: Rc<Cell<bool>>,
+) -> mlua::Result<()> {
     lua.set_hook(HookTriggers::new().every_nth_instruction(1), move |_, _| {
         if exhausted.load(Ordering::Acquire) {
+            if deadline_exceeded.get() {
+                return Err(mlua::Error::runtime("Lua wall-clock deadline exceeded"));
+            }
             return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
         }
         Ok(VmState::Continue)
@@ -483,7 +648,7 @@ fn is_forbidden_metamethod_key(key: &Value) -> bool {
 
 fn make_metatable_guard(
     lua: &Lua,
-    exhausted: &Option<Arc<AtomicBool>>,
+    budget: &BudgetTracker,
     guard_marker: &Table,
     existing_mt: Option<&Table>,
 ) -> mlua::Result<Table> {
@@ -512,11 +677,11 @@ fn make_metatable_guard(
         }
         None => None,
     };
-    let ni_exhausted = exhausted.clone();
+    let ni_budget = budget.clone();
     guard.raw_set(
         "__newindex",
-        lua.create_function(move |_, (table, key, value): (Table, Value, Value)| {
-            check_budget_exhausted(&ni_exhausted)?;
+        lua.create_function(move |lua, (table, key, value): (Table, Value, Value)| {
+            ni_budget.check_with_lua(lua)?;
             if is_forbidden_metamethod_key(&key) {
                 return Err(mlua::Error::runtime(
                     "__gc and __close metamethods are forbidden in sandbox",
@@ -525,11 +690,11 @@ fn make_metatable_guard(
             match &existing_newindex {
                 Some(Value::Function(func)) => {
                     func.call::<()>((table, key, value))?;
-                    check_budget_exhausted(&ni_exhausted)?;
+                    ni_budget.check_with_lua(lua)?;
                 }
                 Some(Value::Table(backing)) => {
                     backing.set(key, value)?;
-                    check_budget_exhausted(&ni_exhausted)?;
+                    ni_budget.check_with_lua(lua)?;
                 }
                 Some(_) => {
                     return Err(mlua::Error::runtime(
@@ -551,19 +716,15 @@ fn make_metatable_guard(
 /// Forbids attaching `__gc` or `__close` finalizers through `setmetatable`, post-`setmetatable`
 /// metatable mutation, or `rawset`, and refuses both primitives once the instruction budget has
 /// been exhausted.
-fn wrap_metatable_sandbox(
-    lua: &Lua,
-    globals: &Table,
-    exhausted: &Option<Arc<AtomicBool>>,
-) -> mlua::Result<()> {
+fn wrap_metatable_sandbox(lua: &Lua, globals: &Table, budget: &BudgetTracker) -> mlua::Result<()> {
     let raw_setmetatable: Function = globals.get("setmetatable")?;
-    let setmt_exhausted = exhausted.clone();
+    let setmt_budget = budget.clone();
     let guard_marker = lua.create_table()?;
-    let default_guard = make_metatable_guard(lua, exhausted, &guard_marker, None)?;
+    let default_guard = make_metatable_guard(lua, budget, &guard_marker, None)?;
     globals.set(
         "setmetatable",
         lua.create_function(move |lua, args: mlua::MultiValue| {
-            check_budget_exhausted(&setmt_exhausted)?;
+            setmt_budget.check_with_lua(lua)?;
             let mut iter = args.iter();
             let _target = iter.next();
             let mt_table = match iter.next() {
@@ -580,7 +741,7 @@ fn wrap_metatable_sandbox(
                 _ => None,
             };
             let result = raw_setmetatable.call::<mlua::MultiValue>(args)?;
-            check_budget_exhausted(&setmt_exhausted)?;
+            setmt_budget.check_with_lua(lua)?;
             if let Some(mt) = mt_table {
                 match mt.metatable() {
                     None => {
@@ -594,7 +755,7 @@ fn wrap_metatable_sandbox(
                         if !already_guarded {
                             let wrapped = make_metatable_guard(
                                 lua,
-                                &setmt_exhausted,
+                                &setmt_budget,
                                 &guard_marker,
                                 Some(&existing),
                             )?;
@@ -608,11 +769,11 @@ fn wrap_metatable_sandbox(
     )?;
 
     let raw_rawset: Function = globals.get("rawset")?;
-    let rawset_exhausted = exhausted.clone();
+    let rawset_budget = budget.clone();
     globals.set(
         "rawset",
-        lua.create_function(move |_, args: mlua::MultiValue| {
-            check_budget_exhausted(&rawset_exhausted)?;
+        lua.create_function(move |lua, args: mlua::MultiValue| {
+            rawset_budget.check_with_lua(lua)?;
             let mut iter = args.iter();
             let _target = iter.next();
             if let Some(key) = iter.next() {
@@ -623,64 +784,49 @@ fn wrap_metatable_sandbox(
                 }
             }
             let result = raw_rawset.call::<mlua::MultiValue>(args);
-            check_budget_exhausted(&rawset_exhausted)?;
+            rawset_budget.check_with_lua(lua)?;
             result
         })?,
     )?;
     Ok(())
 }
 
-/// Wraps global `pcall` and `xpcall` so Lua code cannot catch or suppress instruction budget
-/// exhaustion errors raised by the instruction hook, and `xpcall` message handlers never run
-/// after the instruction budget has been exhausted.
-fn wrap_pcall_budget_guard(
-    lua: &Lua,
-    globals: &Table,
-    exhausted: &Arc<AtomicBool>,
-) -> mlua::Result<()> {
+/// Wraps global `pcall` and `xpcall` so Lua code cannot catch or suppress instruction budget or
+/// wall-clock deadline exhaustion errors, and `xpcall` message handlers never run after budget
+/// exhaustion.
+fn wrap_pcall_budget_guard(lua: &Lua, globals: &Table, budget: &BudgetTracker) -> mlua::Result<()> {
     let raw_pcall: Function = globals.get("pcall")?;
-    let pcall_flag = Arc::clone(exhausted);
+    let pcall_budget = budget.clone();
     globals.set(
         "pcall",
-        lua.create_function(move |_, args: mlua::MultiValue| {
-            if pcall_flag.load(Ordering::Acquire) {
-                return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
-            }
+        lua.create_function(move |lua, args: mlua::MultiValue| {
+            pcall_budget.check_with_lua(lua)?;
             let result = raw_pcall.call::<mlua::MultiValue>(args);
-            if pcall_flag.load(Ordering::Acquire) {
-                return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
-            }
+            pcall_budget.check_with_lua(lua)?;
             result
         })?,
     )?;
 
     let raw_xpcall: Function = globals.get("xpcall")?;
-    let xpcall_flag = Arc::clone(exhausted);
+    let xpcall_budget = budget.clone();
     globals.set(
         "xpcall",
         lua.create_function(move |lua, args: mlua::MultiValue| {
-            if xpcall_flag.load(Ordering::Acquire) {
-                return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
-            }
+            xpcall_budget.check_with_lua(lua)?;
             let mut values: Vec<Value> = args.into_iter().collect();
             if let Some(Value::Function(original_msgh)) = values.get(1).cloned() {
-                let msgh_flag = Arc::clone(&xpcall_flag);
-                let guarded_msgh = lua.create_function(move |_, err_args: mlua::MultiValue| {
-                    if msgh_flag.load(Ordering::Acquire) {
-                        return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
-                    }
-                    let result = original_msgh.call::<mlua::MultiValue>(err_args);
-                    if msgh_flag.load(Ordering::Acquire) {
-                        return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
-                    }
-                    result
-                })?;
+                let msgh_budget = xpcall_budget.clone();
+                let guarded_msgh =
+                    lua.create_function(move |lua, err_args: mlua::MultiValue| {
+                        msgh_budget.check_with_lua(lua)?;
+                        let result = original_msgh.call::<mlua::MultiValue>(err_args);
+                        msgh_budget.check_with_lua(lua)?;
+                        result
+                    })?;
                 values[1] = Value::Function(guarded_msgh);
             }
             let result = raw_xpcall.call::<mlua::MultiValue>(mlua::MultiValue::from_vec(values));
-            if xpcall_flag.load(Ordering::Acquire) {
-                return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
-            }
+            xpcall_budget.check_with_lua(lua)?;
             result
         })?,
     )?;
@@ -877,6 +1023,7 @@ fn validate_lua_pattern(
     let mut total_captures = 0usize;
     let mut has_balanced_or_backref = false;
     let mut last_quantified_atom: Option<&[u8]> = None;
+    let mut scan_cost = 0u64;
 
     while i < pattern.len() {
         let byte = pattern[i];
@@ -911,6 +1058,7 @@ fn validate_lua_pattern(
         let atom: &[u8] = match byte {
             b'%' => {
                 if i + 1 >= pattern.len() {
+                    scan_cost = scan_cost.saturating_add(1);
                     break;
                 }
                 match pattern[i + 1] {
@@ -922,12 +1070,15 @@ fn validate_lua_pattern(
                                 "Lua string pattern exceeds maximum unbounded quantifier count",
                             ));
                         }
-                        i = (i + 4).min(pattern.len());
+                        let next_i = (i + 4).min(pattern.len());
+                        scan_cost = scan_cost.saturating_add((next_i - start) as u64);
+                        i = next_i;
                         last_quantified_atom = None;
                         continue;
                     }
                     b'f' => {
                         i += 2;
+                        let class_start = i;
                         if i < pattern.len() && pattern[i] == b'[' {
                             i += 1;
                             if i < pattern.len() && pattern[i] == b'^' {
@@ -947,6 +1098,10 @@ fn validate_lua_pattern(
                                 i += 1;
                             }
                         }
+                        let class_len = (i - class_start) as u64;
+                        // Frontier `%f[...]` evaluates its bracket class twice per subject
+                        // position (previous byte and current byte).
+                        scan_cost = scan_cost.saturating_add(class_len.saturating_mul(2).max(2));
                         last_quantified_atom = None;
                         continue;
                     }
@@ -959,11 +1114,13 @@ fn validate_lua_pattern(
                             ));
                         }
                         i += 2;
+                        scan_cost = scan_cost.saturating_add(2);
                         last_quantified_atom = None;
                         continue;
                     }
                     _ => {
                         i += 2;
+                        scan_cost = scan_cost.saturating_add(2);
                         &pattern[start..i]
                     }
                 }
@@ -986,10 +1143,13 @@ fn validate_lua_pattern(
                 if i < pattern.len() {
                     i += 1;
                 }
-                &pattern[start..i]
+                let atom = &pattern[start..i];
+                scan_cost = scan_cost.saturating_add(atom.len() as u64);
+                atom
             }
             _ => {
                 i += 1;
+                scan_cost = scan_cost.saturating_add(1);
                 &pattern[start..i]
             }
         };
@@ -1045,8 +1205,10 @@ fn validate_lua_pattern(
     }
 
     // Treat every unbounded quantifier as potentially overlapping with all others and with any
-    // unanchored scan offset. Worst-case C-level backtracking states are bounded by
-    // 2^optional_quantifiers * C(subject_len + eff_k, eff_k).
+    // unanchored scan offset, and multiply by the per-position pattern/bracket-class scan cost.
+    // Worst-case C-level work is bounded by
+    // 2^optional_quantifiers * C(subject_len + eff_k, eff_k) * per_position_cost.
+    let per_position_cost = scan_cost.max(pattern.len() as u64).max(1);
     let effective_unbounded = unbounded_quantifiers as u32 + u32::from(!anchored);
     let combinations = saturating_binomial(
         (subject_len as u64).saturating_add(u64::from(effective_unbounded)),
@@ -1055,7 +1217,9 @@ fn validate_lua_pattern(
     let optional_factor = 1u64
         .checked_shl(optional_quantifiers as u32)
         .unwrap_or(u64::MAX);
-    let worst_case_work = combinations.saturating_mul(optional_factor);
+    let worst_case_work = combinations
+        .saturating_mul(optional_factor)
+        .saturating_mul(per_position_cost);
     if worst_case_work > MAX_PATTERN_BACKTRACK_WORK {
         return Err(mlua::Error::runtime(
             "Lua string pattern exceeds backtracking work budget for subject length",
@@ -1820,8 +1984,37 @@ fn harden_string_patterns(lua: &Lua, globals: &Table, budget: &BudgetTracker) ->
         table.set("char", wrapped_char.clone())?;
     }
 
-    // Lock the shared string metatable so scripts cannot mutate string methods or attach hooks.
+    // Wrap Lua 5.4 string arithmetic metamethods so multi-MiB string-to-number coercion scans
+    // cannot execute uncharged in C, then lock the shared string metatable.
     if let Some(mt) = string_mt {
+        for mm_name in [
+            "__add", "__sub", "__mul", "__div", "__idiv", "__mod", "__pow", "__unm",
+        ] {
+            if let Some(raw_mm) = mt.raw_get::<Option<Function>>(mm_name)? {
+                let mm_budget = budget.clone();
+                let wrapped_mm = lua.create_function(move |lua, args: mlua::MultiValue| {
+                    mm_budget.check_with_lua(lua)?;
+                    let mut max_len = 0usize;
+                    for arg in args.iter().take(2) {
+                        if let Value::String(text) = arg {
+                            let len = text.as_bytes().len();
+                            if len > MAX_STRING_ARITHMETIC_BYTES {
+                                return Err(mlua::Error::runtime(format!(
+                                    "string arithmetic {mm_name} operand exceeds maximum size \
+                                     ({MAX_STRING_ARITHMETIC_BYTES} bytes)"
+                                )));
+                            }
+                            max_len = max_len.max(len);
+                        }
+                    }
+                    mm_budget.charge(lua, (max_len as u64).max(1))?;
+                    let result = raw_mm.call::<mlua::MultiValue>(args);
+                    mm_budget.check_with_lua(lua)?;
+                    result
+                })?;
+                mt.raw_set(mm_name, wrapped_mm)?;
+            }
+        }
         mt.raw_set("__metatable", "protected")?;
     }
     Ok(())
@@ -2094,13 +2287,14 @@ fn harden_table_ops(lua: &Lua, globals: &Table, budget: &BudgetTracker) -> mlua:
         })?,
     )?;
 
-    // Wrap `table.sort(list [, comp])` to cap length, charge N log N work, and guard comparator.
+    // Wrap `table.sort(list [, comp])` to cap length, charge N log N work (including long-string
+    // comparison work), and guard custom comparators.
     let raw_sort: Function = table_lib.get("sort")?;
     let sort_budget = budget.clone();
     table_lib.set(
         "sort",
         lua.create_function(move |lua, args: mlua::MultiValue| {
-            sort_budget.check()?;
+            sort_budget.check_with_lua(lua)?;
             let mut values: Vec<Value> = args.into_iter().collect();
             let list = match values.first() {
                 Some(Value::Table(table)) => table,
@@ -2120,14 +2314,58 @@ fn harden_table_ops(lua: &Lua, globals: &Table, budget: &BudgetTracker) -> mlua:
             let cost = n.saturating_mul(log_n).max(1);
             sort_budget.charge(lua, cost)?;
             match values.get(1).cloned() {
-                None | Some(Value::Nil) => {}
+                None | Some(Value::Nil) => {
+                    let has_index = match list.metatable() {
+                        Some(mt) => !matches!(mt.raw_get::<Value>("__index")?, Value::Nil),
+                        None => false,
+                    };
+                    let mut sum_string_bytes = 0u64;
+                    for idx in 1..=len {
+                        let item: Value = if has_index {
+                            sort_budget.check_with_lua(lua)?;
+                            let val = list.get(idx)?;
+                            sort_budget.check_with_lua(lua)?;
+                            val
+                        } else {
+                            list.raw_get(idx)?
+                        };
+                        if let Value::String(text) = item {
+                            let bytes_len = text.as_bytes().len();
+                            if bytes_len > MAX_PATTERN_SUBJECT_BYTES {
+                                return Err(mlua::Error::runtime(format!(
+                                    "table.sort string element exceeds maximum size \
+                                     ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
+                                )));
+                            }
+                            sum_string_bytes = sum_string_bytes.saturating_add(bytes_len as u64);
+                        }
+                    }
+                    let string_cost = sum_string_bytes.saturating_mul(log_n);
+                    if string_cost > 0 {
+                        sort_budget.charge(lua, string_cost)?;
+                    }
+                }
                 Some(Value::Function(comp_fn)) => {
                     let comp_budget = sort_budget.clone();
                     let guarded_comp =
-                        lua.create_function(move |_, comp_args: mlua::MultiValue| {
-                            comp_budget.check()?;
+                        lua.create_function(move |lua, comp_args: mlua::MultiValue| {
+                            comp_budget.check_with_lua(lua)?;
+                            let mut str_cost = 1u64;
+                            for arg in comp_args.iter().take(2) {
+                                if let Value::String(text) = arg {
+                                    let bytes_len = text.as_bytes().len();
+                                    if bytes_len > MAX_PATTERN_SUBJECT_BYTES {
+                                        return Err(mlua::Error::runtime(format!(
+                                            "table.sort string element exceeds maximum size \
+                                             ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
+                                        )));
+                                    }
+                                    str_cost = str_cost.max(bytes_len as u64);
+                                }
+                            }
+                            comp_budget.charge(lua, str_cost)?;
                             let res = comp_fn.call::<mlua::MultiValue>(comp_args);
-                            comp_budget.check()?;
+                            comp_budget.check_with_lua(lua)?;
                             res
                         })?;
                     values[1] = Value::Function(guarded_comp);
@@ -2139,7 +2377,7 @@ fn harden_table_ops(lua: &Lua, globals: &Table, budget: &BudgetTracker) -> mlua:
                 }
             }
             let result = raw_sort.call::<mlua::MultiValue>(mlua::MultiValue::from_vec(values));
-            sort_budget.check()?;
+            sort_budget.check_with_lua(lua)?;
             result
         })?,
     )?;
@@ -2352,7 +2590,7 @@ fn harden_utf8_ops(lua: &Lua, globals: &Table, budget: &BudgetTracker) -> mlua::
 #[derive(Clone)]
 struct EcsBridge {
     bridge: Bridge,
-    budget_exhausted: Option<Arc<AtomicBool>>,
+    budget: BudgetTracker,
 }
 
 fn bind<A, R, F>(lua: &Lua, api: &Table, bridge: &EcsBridge, name: &str, f: F) -> mlua::Result<()>
@@ -2365,14 +2603,14 @@ where
     api.set(
         name,
         lua.create_function(move |lua, args| {
-            check_budget_exhausted(&bridge.budget_exhausted)?;
+            bridge.budget.charge(lua, 1)?;
             f(lua, &bridge, args)
         })?,
     )
 }
 
 fn request(bridge: &EcsBridge, operation: WorldOperation) -> mlua::Result<WorldOutcome> {
-    check_budget_exhausted(&bridge.budget_exhausted)?;
+    bridge.budget.check()?;
     bridge
         .bridge
         .try_borrow_mut()
@@ -2396,9 +2634,44 @@ fn applied(outcome: WorldOutcome) -> mlua::Result<()> {
         Err(unexpected())
     }
 }
-fn maybe_value(lua: &Lua, outcome: WorldOutcome) -> mlua::Result<Value> {
+
+fn json_value_work_cost(root: &JsonValue) -> u64 {
+    let mut cost = 0u64;
+    let mut stack = vec![root];
+    while let Some(value) = stack.pop() {
+        match value {
+            JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) => {
+                cost = cost.saturating_add(1);
+            }
+            JsonValue::String(s) => {
+                cost = cost.saturating_add((s.len() as u64).max(1));
+            }
+            JsonValue::Array(items) => {
+                cost = cost.saturating_add((items.len() as u64).max(1));
+                stack.extend(items.iter());
+            }
+            JsonValue::Object(map) => {
+                cost = cost.saturating_add((map.len() as u64).max(1));
+                for (k, v) in map {
+                    cost = cost.saturating_add((k.len() as u64).max(1));
+                    stack.push(v);
+                }
+            }
+        }
+    }
+    cost.max(1)
+}
+
+fn maybe_value_charged(
+    lua: &Lua,
+    budget: &BudgetTracker,
+    outcome: WorldOutcome,
+) -> mlua::Result<Value> {
     match outcome {
-        WorldOutcome::Value(Some(value)) => lua.to_value(&value),
+        WorldOutcome::Value(Some(value)) => {
+            budget.charge(lua, json_value_work_cost(&value))?;
+            lua.to_value(&value)
+        }
         WorldOutcome::Value(None) => Ok(Value::Nil),
         _ => Err(unexpected()),
     }
@@ -2416,7 +2689,11 @@ fn account_json_bytes(total_bytes: &mut usize, add: usize) -> mlua::Result<()> {
 // serde_json maps NaN and infinity to null. Reject them before conversion so a
 // script cannot silently corrupt a component or resource. Limit nested tables,
 // total materialized bytes, and detect cycles before recursive deserialization.
-fn json_input(lua: &Lua, value: Value) -> mlua::Result<JsonValue> {
+fn json_input_with_budget(
+    lua: &Lua,
+    value: Value,
+    budget: Option<&BudgetTracker>,
+) -> mlua::Result<JsonValue> {
     // Primitive values cannot contain cycles or exceed the nesting/node limits.
     // Preserve the general decoder for binary strings and every compound value.
     match &value {
@@ -2431,7 +2708,11 @@ fn json_input(lua: &Lua, value: Value) -> mlua::Result<JsonValue> {
         }
         Value::String(value) => {
             let bytes = value.as_bytes();
-            if bytes.len().saturating_add(JSON_NODE_OVERHEAD_BYTES) > MAX_JSON_INPUT_BYTES {
+            let len = bytes.len();
+            if let Some(budget) = budget {
+                budget.charge(lua, (len.min(MAX_JSON_INPUT_BYTES) as u64).max(1))?;
+            }
+            if len.saturating_add(JSON_NODE_OVERHEAD_BYTES) > MAX_JSON_INPUT_BYTES {
                 return Err(mlua::Error::runtime(format!(
                     "JSON value exceeds maximum size ({MAX_JSON_INPUT_BYTES} bytes)"
                 )));
@@ -2442,7 +2723,21 @@ fn json_input(lua: &Lua, value: Value) -> mlua::Result<JsonValue> {
         }
         _ => {}
     }
-    json_input_general(lua, value)
+    json_input_general_with_budget(lua, value, budget)
+}
+
+fn json_input_charged(lua: &Lua, budget: &BudgetTracker, value: Value) -> mlua::Result<JsonValue> {
+    json_input_with_budget(lua, value, Some(budget))
+}
+
+#[cfg(test)]
+fn json_input(lua: &Lua, value: Value) -> mlua::Result<JsonValue> {
+    json_input_with_budget(lua, value, None)
+}
+
+#[cfg(test)]
+fn json_input_general(lua: &Lua, value: Value) -> mlua::Result<JsonValue> {
+    json_input_general_with_budget(lua, value, None)
 }
 
 // Most values have only a few nested tables. Track their active ancestors on
@@ -2491,7 +2786,11 @@ impl ActiveTables {
     }
 }
 
-fn json_input_general(lua: &Lua, value: Value) -> mlua::Result<JsonValue> {
+fn json_input_general_with_budget(
+    lua: &Lua,
+    value: Value,
+    budget: Option<&BudgetTracker>,
+) -> mlua::Result<JsonValue> {
     fn validate(
         value: &Value,
         active: &mut ActiveTables,
@@ -2573,13 +2872,18 @@ fn json_input_general(lua: &Lua, value: Value) -> mlua::Result<JsonValue> {
     }
     let mut visited = 0;
     let mut total_bytes = 0;
-    validate(
+    let validate_result = validate(
         &value,
         &mut ActiveTables::new(),
         0,
         &mut visited,
         &mut total_bytes,
-    )?;
+    );
+    if let Some(budget) = budget {
+        let work = (total_bytes as u64).max(visited as u64).max(1);
+        budget.charge(lua, work)?;
+    }
+    validate_result?;
     lua.from_value(value)
 }
 fn entity_strings(entities: Vec<Entity>) -> Vec<String> {
@@ -2590,19 +2894,19 @@ fn install_ecs_api(
     lua: &Lua,
     bridge: &Bridge,
     order: &SystemOrder,
-    budget_exhausted: &Option<Arc<AtomicBool>>,
+    budget: &BudgetTracker,
 ) -> mlua::Result<()> {
     let bridge = &EcsBridge {
         bridge: Rc::clone(bridge),
-        budget_exhausted: budget_exhausted.clone(),
+        budget: budget.clone(),
     };
     let api = lua.create_table()?;
     api.set("null", lua.null())?;
-    let array_exhausted = budget_exhausted.clone();
+    let array_budget = budget.clone();
     api.set(
         "array",
         lua.create_function(move |lua, ()| {
-            check_budget_exhausted(&array_exhausted)?;
+            array_budget.charge(lua, 1)?;
             let result = lua.create_table()?;
             result.set_metatable(Some(lua.array_metatable()))?;
             Ok(result)
@@ -2620,14 +2924,19 @@ fn install_ecs_api(
         &api,
         bridge,
         "despawn",
-        |_, bridge, (id, recursive): (String, Option<bool>)| match request(
+        |lua, bridge, (id, recursive): (String, Option<bool>)| match request(
             bridge,
             WorldOperation::Despawn {
                 entity: entity(id)?,
                 recursive: recursive.unwrap_or(false),
             },
         )? {
-            WorldOutcome::Count(count) => Ok(count),
+            WorldOutcome::Count(count) => {
+                if count > 1 {
+                    bridge.budget.charge(lua, count as u64)?;
+                }
+                Ok(count)
+            }
             _ => Err(unexpected()),
         },
     )?;
@@ -2657,12 +2966,20 @@ fn install_ecs_api(
                 components: Vec::new(),
             },
         )? {
-            WorldOutcome::Entities(ids) => lua.to_value(&entity_strings(ids)),
+            WorldOutcome::Entities(ids) => {
+                let cost = (ids.len() as u64).saturating_mul(16).max(1);
+                bridge.budget.charge(lua, cost)?;
+                lua.to_value(&entity_strings(ids))
+            }
             _ => Err(unexpected()),
         },
     )?;
     bind(lua, &api, bridge, "hierarchy", |lua, bridge, ()| {
-        maybe_value(lua, request(bridge, WorldOperation::Hierarchy)?)
+        maybe_value_charged(
+            lua,
+            &bridge.budget,
+            request(bridge, WorldOperation::Hierarchy)?,
+        )
     })?;
     bind(
         lua,
@@ -2681,6 +2998,22 @@ fn install_ecs_api(
         "snapshot",
         |lua, bridge, ()| match request(bridge, WorldOperation::Snapshot)? {
             WorldOutcome::Snapshot(snapshot) => {
+                let mut total_cost = (snapshot.entities.len() as u64)
+                    .saturating_mul(16)
+                    .saturating_add(snapshot.resources.len() as u64);
+                for item in &snapshot.entities {
+                    for (name, value) in &item.components {
+                        total_cost = total_cost
+                            .saturating_add((name.len() as u64).max(1))
+                            .saturating_add(json_value_work_cost(value));
+                    }
+                }
+                for (name, value) in &snapshot.resources {
+                    total_cost = total_cost
+                        .saturating_add((name.len() as u64).max(1))
+                        .saturating_add(json_value_work_cost(value));
+                }
+                bridge.budget.charge(lua, total_cost.max(1))?;
                 let result = lua.create_table()?;
                 let entities = lua.create_table()?;
                 entities.set_metatable(Some(lua.array_metatable()))?;
@@ -2709,7 +3042,11 @@ fn install_ecs_api(
                 entity: entity(id)?,
             },
         )? {
-            WorldOutcome::Names(names) => lua.to_value(&names),
+            WorldOutcome::Names(names) => {
+                let cost: u64 = names.iter().map(|n| (n.len() as u64).max(1)).sum();
+                bridge.budget.charge(lua, cost.max(1))?;
+                lua.to_value(&names)
+            }
             _ => Err(unexpected()),
         },
     )?;
@@ -2718,12 +3055,18 @@ fn install_ecs_api(
         &api,
         bridge,
         "query",
-        |lua, bridge, names: Vec<String>| match request(
-            bridge,
-            WorldOperation::Query { components: names },
-        )? {
-            WorldOutcome::Entities(ids) => lua.to_value(&entity_strings(ids)),
-            _ => Err(unexpected()),
+        |lua, bridge, names: Vec<String>| {
+            if !names.is_empty() {
+                bridge.budget.charge(lua, names.len() as u64)?;
+            }
+            match request(bridge, WorldOperation::Query { components: names })? {
+                WorldOutcome::Entities(ids) => {
+                    let cost = (ids.len() as u64).saturating_mul(16).max(1);
+                    bridge.budget.charge(lua, cost)?;
+                    lua.to_value(&entity_strings(ids))
+                }
+                _ => Err(unexpected()),
+            }
         },
     )?;
     bind(
@@ -2732,8 +3075,9 @@ fn install_ecs_api(
         bridge,
         "get",
         |lua, bridge, (id, name): (String, String)| {
-            maybe_value(
+            maybe_value_charged(
                 lua,
+                &bridge.budget,
                 request(
                     bridge,
                     WorldOperation::ReadComponent {
@@ -2750,8 +3094,9 @@ fn install_ecs_api(
         bridge,
         "get_field",
         |lua, bridge, (id, name, field): (String, String, String)| {
-            maybe_value(
+            maybe_value_charged(
                 lua,
+                &bridge.budget,
                 request(
                     bridge,
                     WorldOperation::ReadComponentField {
@@ -2769,8 +3114,9 @@ fn install_ecs_api(
         bridge,
         "get_if_changed",
         |lua, bridge, (id, name, revision): (String, String, Option<String>)| {
-            maybe_value(
+            maybe_value_charged(
                 lua,
+                &bridge.budget,
                 request(
                     bridge,
                     WorldOperation::ReadComponentIfChanged {
@@ -2788,8 +3134,12 @@ fn install_ecs_api(
         bridge,
         "get_many",
         |lua, bridge, (id, names): (String, Vec<String>)| {
-            maybe_value(
+            if !names.is_empty() {
+                bridge.budget.charge(lua, names.len() as u64)?;
+            }
+            maybe_value_charged(
                 lua,
+                &bridge.budget,
                 request(
                     bridge,
                     WorldOperation::ReadComponents {
@@ -2827,7 +3177,7 @@ fn install_ecs_api(
                 WorldOperation::WriteComponent {
                     entity: entity(id)?,
                     name,
-                    value: json_input(lua, value)?,
+                    value: json_input_charged(lua, &bridge.budget, value)?,
                 },
             )?)
         },
@@ -2844,7 +3194,7 @@ fn install_ecs_api(
                     entity: entity(id)?,
                     name,
                     field,
-                    value: json_input(lua, value)?,
+                    value: json_input_charged(lua, &bridge.budget, value)?,
                 },
             )?)
         },
@@ -2855,7 +3205,7 @@ fn install_ecs_api(
         bridge,
         "set_fields",
         |lua, bridge, (id, name, fields): (String, String, Value)| {
-            let JsonValue::Object(fields) = json_input(lua, fields)? else {
+            let JsonValue::Object(fields) = json_input_charged(lua, &bridge.budget, fields)? else {
                 return Err(mlua::Error::runtime("component fields must be an object"));
             };
             applied(request(
@@ -2874,8 +3224,9 @@ fn install_ecs_api(
         bridge,
         "remove",
         |lua, bridge, (id, name): (String, String)| {
-            maybe_value(
+            maybe_value_charged(
                 lua,
+                &bridge.budget,
                 request(
                     bridge,
                     WorldOperation::RemoveComponent {
@@ -2892,7 +3243,11 @@ fn install_ecs_api(
         bridge,
         "get_resource",
         |lua, bridge, name: String| {
-            maybe_value(lua, request(bridge, WorldOperation::ReadResource { name })?)
+            maybe_value_charged(
+                lua,
+                &bridge.budget,
+                request(bridge, WorldOperation::ReadResource { name })?,
+            )
         },
     )?;
     bind(
@@ -2901,8 +3256,9 @@ fn install_ecs_api(
         bridge,
         "get_resource_field",
         |lua, bridge, (name, field): (String, String)| {
-            maybe_value(
+            maybe_value_charged(
                 lua,
+                &bridge.budget,
                 request(bridge, WorldOperation::ReadResourceField { name, field })?,
             )
         },
@@ -2917,7 +3273,7 @@ fn install_ecs_api(
                 bridge,
                 WorldOperation::WriteResource {
                     name,
-                    value: json_input(lua, value)?,
+                    value: json_input_charged(lua, &bridge.budget, value)?,
                 },
             )?)
         },
@@ -2928,8 +3284,9 @@ fn install_ecs_api(
         bridge,
         "remove_resource",
         |lua, bridge, name: String| {
-            maybe_value(
+            maybe_value_charged(
                 lua,
+                &bridge.budget,
                 request(bridge, WorldOperation::RemoveResource { name })?,
             )
         },
@@ -2944,7 +3301,7 @@ fn install_ecs_api(
                 bridge,
                 WorldOperation::EmitEvent {
                     name,
-                    value: json_input(lua, value)?,
+                    value: json_input_charged(lua, &bridge.budget, value)?,
                 },
             )?)
         },
@@ -2955,7 +3312,11 @@ fn install_ecs_api(
         bridge,
         "drain",
         |lua, bridge, name: String| match request(bridge, WorldOperation::DrainEvents { name })? {
-            WorldOutcome::Events(events) => lua.to_value(&events),
+            WorldOutcome::Events(events) => {
+                let cost: u64 = events.iter().map(json_value_work_cost).sum();
+                bridge.budget.charge(lua, cost.max(1))?;
+                lua.to_value(&events)
+            }
             _ => Err(unexpected()),
         },
     )?;
@@ -3000,17 +3361,21 @@ fn install_ecs_api(
                 entity: entity(id)?,
             },
         )? {
-            WorldOutcome::Entities(children) => lua.to_value(&entity_strings(children)),
+            WorldOutcome::Entities(children) => {
+                let cost = (children.len() as u64).saturating_mul(16).max(1);
+                bridge.budget.charge(lua, cost)?;
+                lua.to_value(&entity_strings(children))
+            }
             _ => Err(unexpected()),
         },
     )?;
 
     let system_order = Rc::clone(order);
-    let system_exhausted = budget_exhausted.clone();
+    let system_budget = budget.clone();
     api.set(
         "system",
         lua.create_function(move |lua, (name, callback): (String, Function)| {
-            check_budget_exhausted(&system_exhausted)?;
+            system_budget.charge(lua, (name.len() as u64).max(1))?;
             if name.trim().is_empty() {
                 return Err(mlua::Error::runtime("system name cannot be empty"));
             }
@@ -3036,11 +3401,11 @@ fn install_ecs_api(
         })?,
     )?;
     let system_order = Rc::clone(order);
-    let remove_system_exhausted = budget_exhausted.clone();
+    let remove_system_budget = budget.clone();
     api.set(
         "remove_system",
         lua.create_function(move |lua, name: String| {
-            check_budget_exhausted(&remove_system_exhausted)?;
+            remove_system_budget.charge(lua, (name.len() as u64).max(1))?;
             let mut order = system_order
                 .try_borrow_mut()
                 .map_err(|_| mlua::Error::runtime("system registry is in use"))?;
@@ -3053,11 +3418,11 @@ fn install_ecs_api(
             Ok(existed)
         })?,
     )?;
-    let on_exhausted = budget_exhausted.clone();
+    let on_budget = budget.clone();
     api.set(
         "on",
         lua.create_function(move |lua, (name, callback): (String, Function)| {
-            check_budget_exhausted(&on_exhausted)?;
+            on_budget.charge(lua, (name.len() as u64).max(1))?;
             if name.trim().is_empty() {
                 return Err(mlua::Error::runtime("event name cannot be empty"));
             }
@@ -3071,6 +3436,9 @@ fn install_ecs_api(
                 Some(list) => list,
                 None => {
                     let channels = handlers.clone().pairs::<Value, Value>().count();
+                    if channels > 0 {
+                        on_budget.charge(lua, channels as u64)?;
+                    }
                     if channels >= MAX_EVENT_HANDLER_CHANNELS {
                         return Err(mlua::Error::runtime(format!(
                             "event handler channel limit reached ({MAX_EVENT_HANDLER_CHANNELS})"
@@ -3091,11 +3459,11 @@ fn install_ecs_api(
             Ok(())
         })?,
     )?;
-    let off_exhausted = budget_exhausted.clone();
+    let off_budget = budget.clone();
     api.set(
         "off",
         lua.create_function(move |lua, name: String| {
-            check_budget_exhausted(&off_exhausted)?;
+            off_budget.charge(lua, (name.len() as u64).max(1))?;
             let handlers: Table = lua.named_registry_value(HANDLERS)?;
             handlers.set(name, Value::Nil)
         })?,

@@ -854,12 +854,11 @@ fn sync_phone_battle_overlay() {
         }
         return;
     };
-    let base = battle.battle_url.trim_end_matches('/');
-    let src = match battle.actor_id.as_deref() {
-        Some(actor) if !actor.is_empty() => {
-            format!("{base}/hand?level={}&hero={actor}&embedded=1", battle.level)
+    let Some(src) = crate::scene_apply::safe_battle_phone_iframe_src(&battle) else {
+        if let Some(node) = existing {
+            node.remove();
         }
-        _ => format!("{base}/hand?level={}&embedded=1", battle.level),
+        return;
     };
     if let Some(node) = existing {
         if node.get_attribute("data-src").as_deref() == Some(src.as_str()) {

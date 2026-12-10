@@ -36,7 +36,7 @@ if (( available_kib * 1024 < minimum_free_bytes )); then
   exit 1
 fi
 
-database_names=$(psql --no-psqlrc --tuples-only --no-align --dbname=postgres --command="SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate AND (datname = 'dungeonflux' OR datname LIKE 'dungeonflux\\_%' ESCAPE '\\') ORDER BY datname")
+database_names=$(psql --no-psqlrc --tuples-only --no-align --dbname=postgres --command="SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate AND (datname = 'dungeonflux' OR datname LIKE 'dungeonflux\\_%' ESCAPE '\\' OR datname LIKE 'df\\_portal\\_%' ESCAPE '\\') ORDER BY datname")
 if [ -z "$database_names" ]; then
   echo "no DungeonFlux databases found" >&2
   exit 1
@@ -60,7 +60,7 @@ trap cleanup EXIT
 database_count=0
 while IFS= read -r database_name; do
   [ -n "$database_name" ] || continue
-  if ! [[ "$database_name" =~ ^dungeonflux([_][A-Za-z0-9_]+)?$ ]]; then
+  if ! [[ "$database_name" =~ ^(dungeonflux([_][A-Za-z0-9_]+)?|df_portal_[A-Za-z0-9_]+)$ ]]; then
     echo "unexpected database name returned by PostgreSQL" >&2
     exit 1
   fi

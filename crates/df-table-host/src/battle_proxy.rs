@@ -291,11 +291,33 @@ fn req_push_value(head: &mut String, value: &str) {
     head.push_str("\r\n");
 }
 
+async fn is_seat_withheld(state: &AppState, seat: u64) -> bool {
+    let Ok(engine) = state.engine() else {
+        return false;
+    };
+    crate::seat::table::withheld_gate(engine, seat, false)
+        .await
+        .is_err()
+}
+
+async fn reject_if_seat_withheld(state: &AppState, seat: u64) -> Result<(), Response> {
+    if is_seat_withheld(state, seat).await {
+        return Err(battle_reject(
+            "seat_withheld",
+            "This seat is currently held or revoked.".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 async fn resolve_seated_battle_hero(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Option<(u64, String)> {
     let seat = state.seat_of_headers(headers).await?;
+    if is_seat_withheld(state, seat).await {
+        return None;
+    }
     let status = state.battle_session().status();
     if !status.active {
         return None;
@@ -347,6 +369,13 @@ async fn authorize_battle_ws(
         ));
     }
     if let Some((seat, key_hash)) = seat_and_hash_of_headers(state, headers).await {
+        if is_seat_withheld(state, seat).await {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "seat is currently held or revoked for battle websocket",
+            )
+                .into_response());
+        }
         let mapped_hero = if status.active {
             status.seat_actors.get(&seat).cloned()
         } else {
@@ -390,6 +419,9 @@ async fn is_battle_ws_still_authorized(state: &AppState, auth: &BattleWsAuth) ->
                 return false;
             };
             if open.books().seat_of(key_hash).map(|r| r.seat) != Some(*seat) {
+                return false;
+            }
+            if is_seat_withheld(state, *seat).await {
                 return false;
             }
             if let Some(expected_hero) = mapped_hero {
@@ -1188,6 +1220,7 @@ async fn enforce_hand_unscoped_auth(
             "A valid seat key is required to view battle hands.".to_owned(),
         ));
     };
+    reject_if_seat_withheld(state, seat).await?;
     if state.seats().host_seat() != Some(seat) {
         return Err(battle_reject(
             "hero_required",
@@ -1207,6 +1240,7 @@ async fn enforce_battle_read_auth(
         return Ok((0, BATTLE_ROLE_DISPLAY.to_owned()));
     }
     if let Some(seat) = state.seat_of_headers(headers).await {
+        reject_if_seat_withheld(state, seat).await?;
         return Ok((seat, seated_hero_or_seat_role(state, seat)));
     }
     Err(battle_reject(
@@ -1223,6 +1257,7 @@ async fn enforce_telemetry_log_auth(
         return Ok((0, BATTLE_ROLE_DISPLAY.to_owned()));
     }
     if let Some(seat) = state.seat_of_headers(headers).await {
+        reject_if_seat_withheld(state, seat).await?;
         if state.seats().host_seat() == Some(seat) {
             return Ok((seat, BATTLE_ROLE_HOST.to_owned()));
         }
@@ -1244,6 +1279,7 @@ async fn precheck_seat_battle_hero(
             "Join a seat on your phone to control a battle hero.".to_owned(),
         ));
     };
+    reject_if_seat_withheld(state, seat).await?;
     let status = state.battle_session().status();
     if !status.active {
         return Err(battle_reject(
@@ -1271,6 +1307,7 @@ async fn enforce_seated_battle_post(
             "Join a seat on your phone before changing battle state.".to_owned(),
         ));
     };
+    reject_if_seat_withheld(state, seat).await?;
     if require_host && state.seats().host_seat() != Some(seat) {
         return Err(battle_reject(
             "host_only",
@@ -1307,6 +1344,7 @@ async fn enforce_seat_hero_ownership_for(
             "Join a seat on your phone to control a battle hero.".to_owned(),
         ));
     };
+    reject_if_seat_withheld(state, seat).await?;
     let status = state.battle_session().status();
     if !status.active {
         return Err(battle_reject(
@@ -1556,9 +1594,14 @@ mod tests {
 
         // With a freshly minted grant, only the minted token is injected.
         let secret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-        let minted =
-            crate::battle_session::mint_battle_seat_grant(secret, 1, "hero-1", 9_999_999_999_999)
-                .unwrap();
+        let minted = crate::battle_session::mint_battle_seat_grant(
+            secret,
+            1,
+            "hero-1",
+            "church",
+            9_999_999_999_999,
+        )
+        .unwrap();
         let http_with_grant = build_upstream_http_head(
             &Method::GET,
             "/battle/hand/church?hero=hero-1",
@@ -1576,7 +1619,7 @@ mod tests {
         assert!(!ws_with_grant.contains("forged-hero"));
         assert_eq!(
             crate::battle_session::verify_battle_seat_grant(secret, &minted, 1),
-            Some((1, "hero-1".to_owned()))
+            Some((1, "hero-1".to_owned(), "church".to_owned()))
         );
     }
 
@@ -1866,7 +1909,7 @@ mod tests {
         assert!(!raw.contains("spoofed"));
         assert_eq!(
             crate::battle_session::verify_battle_seat_grant(&secret, &grant, 1),
-            Some((1, BATTLE_ROLE_HOST.to_owned()))
+            Some((1, BATTLE_ROLE_HOST.to_owned(), "church".to_owned()))
         );
 
         // Non-host seat advancing gauntlet is rejected with 403 before reaching upstream.
@@ -1879,7 +1922,8 @@ mod tests {
         let resp = forward_http(&state, req, "/battle/gauntlet/church/next".to_owned()).await;
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 
-        // Display-authenticated telemetry POSTs mint `(0, "*display")` for all 3 log routes.
+        // Display-authenticated telemetry POSTs mint `(0, "*display", "church")` for all 3
+        // log routes.
         for path in [
             "/battle/vfx-log/church",
             "/battle/audio-log/church",
@@ -1898,12 +1942,12 @@ mod tests {
             let grant = extract_grant_header(&raw).expect("minted display grant header");
             assert_eq!(
                 crate::battle_session::verify_battle_seat_grant(&secret, &grant, 1),
-                Some((0, BATTLE_ROLE_DISPLAY.to_owned())),
+                Some((0, BATTLE_ROLE_DISPLAY.to_owned(), "church".to_owned())),
                 "path={path}"
             );
         }
 
-        // Host seat telemetry POST mints `(1, "*host")`, never `*display`.
+        // Host seat telemetry POST mints `(1, "*host", "church")`, never `*display`.
         let req = Request::builder()
             .method(Method::POST)
             .uri("/battle/vfx-log/church")
@@ -1920,14 +1964,15 @@ mod tests {
         let grant = extract_grant_header(&raw).expect("minted host telemetry grant header");
         assert_eq!(
             crate::battle_session::verify_battle_seat_grant(&secret, &grant, 1),
-            Some((1, BATTLE_ROLE_HOST.to_owned()))
+            Some((1, BATTLE_ROLE_HOST.to_owned(), "church".to_owned()))
         );
         assert!(
             !raw.contains(host_key),
             "raw seat key must never be forwarded upstream"
         );
 
-        // Non-host seated phone without active hero mints `(2, "*seat")` (never `*display`).
+        // Non-host seated phone without active hero mints `(2, "*seat", "church")` (never
+        // `*display`).
         let req = Request::builder()
             .method(Method::POST)
             .uri("/battle/vfx-log/church")
@@ -1944,7 +1989,7 @@ mod tests {
         let grant = extract_grant_header(&raw).expect("minted guest telemetry grant header");
         assert_eq!(
             crate::battle_session::verify_battle_seat_grant(&secret, &grant, 1),
-            Some((2, BATTLE_ROLE_SEAT.to_owned()))
+            Some((2, BATTLE_ROLE_SEAT.to_owned(), "church".to_owned()))
         );
 
         // Battle state/read routes require display token or seat key and mint matching roles.
@@ -1975,7 +2020,7 @@ mod tests {
             let grant = extract_grant_header(&raw).expect("display read grant");
             assert_eq!(
                 crate::battle_session::verify_battle_seat_grant(&secret, &grant, 1),
-                Some((0, BATTLE_ROLE_DISPLAY.to_owned()))
+                Some((0, BATTLE_ROLE_DISPLAY.to_owned(), "church".to_owned()))
             );
             assert!(
                 !raw.contains(state.display_token()),
@@ -1994,7 +2039,7 @@ mod tests {
             let grant = extract_grant_header(&raw).expect("seat read grant");
             assert_eq!(
                 crate::battle_session::verify_battle_seat_grant(&secret, &grant, 1),
-                Some((2, BATTLE_ROLE_SEAT.to_owned()))
+                Some((2, BATTLE_ROLE_SEAT.to_owned(), "church".to_owned()))
             );
         }
 
@@ -2450,5 +2495,88 @@ mod tests {
         assert!(captured.recv().await.is_some());
 
         upstream.abort();
+    }
+
+    #[tokio::test]
+    async fn held_seat_is_rejected_across_all_battle_proxy_http_and_ws_auth_paths() {
+        use crate::engine::fence::{FenceUpdate, HoldKey};
+        use df_table::identity::SeatId;
+
+        let running = crate::test_support::start(&crate::test_support::STARTER_FILES).await;
+        let state = &running.state;
+        let seat_key = df_playground::seat::wire::hex_digits(&[214_u8; 32]);
+        {
+            let mut open = state.seats().open().await.expect("opens book");
+            open.books().seat(
+                &crate::seat::key::KeyHash::of(&seat_key),
+                1,
+                crate::seat::book::Holder::Guest,
+                "HeldHost",
+                1,
+            );
+            open.save(crate::seat::book::Book::Seats)
+                .await
+                .expect("saves seats");
+        }
+        let _ = state.seats().take_host(1);
+        let mut mapping = std::collections::BTreeMap::new();
+        mapping.insert(1, "hero-1".to_owned());
+        state.battle_session().set_test_active(mapping);
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            df_playground::path::SEAT_KEY_HEADER,
+            HeaderValue::from_str(&seat_key).expect("header"),
+        );
+
+        // Before holding seat 1, WS auth and HTTP auth succeed.
+        let (ws_auth, _, _) = authorize_battle_ws(state, &headers, None)
+            .await
+            .expect("unheld seat authorizes battle WS");
+        assert!(is_battle_ws_still_authorized(state, &ws_auth).await);
+        assert!(
+            enforce_seat_hero_ownership_for(state, &headers, Some("hero-1"))
+                .await
+                .is_ok()
+        );
+
+        // Hold seat 1 via engine custody fence: EVERY battle proxy auth path must reject it.
+        let engine = state.engine().expect("dev engine runs");
+        let hold = HoldKey::SeatHeld {
+            seat: SeatId::new(1),
+        };
+        engine
+            .fence(FenceUpdate::Hold { hold })
+            .await
+            .expect("holds seat");
+
+        assert!(
+            authorize_battle_ws(state, &headers, None).await.is_err(),
+            "held seat must not open battle WS"
+        );
+        assert!(
+            !is_battle_ws_still_authorized(state, &ws_auth).await,
+            "held seat must terminate existing battle WS"
+        );
+        assert!(
+            enforce_seat_hero_ownership_for(state, &headers, Some("hero-1"))
+                .await
+                .is_err()
+        );
+        assert!(enforce_hand_unscoped_auth(state, &headers).await.is_err());
+        assert!(enforce_battle_read_auth(state, &headers).await.is_err());
+        assert!(enforce_telemetry_log_auth(state, &headers).await.is_err());
+        assert!(
+            enforce_seated_battle_post(state, &headers, false)
+                .await
+                .is_err()
+        );
+        assert!(
+            enforce_seated_battle_post(state, &headers, true)
+                .await
+                .is_err()
+        );
+        assert!(precheck_seat_battle_hero(state, &headers).await.is_err());
+        assert!(resolve_seated_battle_hero(state, &headers).await.is_none());
     }
 }

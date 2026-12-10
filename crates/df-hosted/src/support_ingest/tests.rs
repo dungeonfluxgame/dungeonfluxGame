@@ -147,7 +147,7 @@ fn mail(id: &str, thread: &str) -> InboundMail {
         received_at_unix_s: 1_700_000_000,
         sender_address: "ada@example.invalid".into(),
         sender_display_name: Some("Ada".into()),
-        recipient_addresses: vec!["support@dungeonfluxdnd.com".into()],
+        recipient_addresses: vec!["support@dungeonflux.com".into()],
         subject: "Charged twice".into(),
         body_text: "I was charged twice for my subscription.".into(),
         intake_incomplete: false,
@@ -174,7 +174,7 @@ fn worker(
         judge,
         store,
         "mailbox-support".into(),
-        "support@dungeonfluxdnd.com".into(),
+        "support@dungeonflux.com".into(),
         IngestConfig::default(),
         super::State::Ready(state),
     )
@@ -419,20 +419,20 @@ async fn an_expired_mailbox_owner_cannot_advance_its_successors_cursor() {
     let mut db = Database::new().await;
     let first = db
         .state
-        .claim_mailbox("mailbox-support", "support@dungeonfluxdnd.com", 1000)
+        .claim_mailbox("mailbox-support", "support@dungeonflux.com", 1000)
         .await
         .unwrap()
         .unwrap();
     assert!(
         db.state
-            .claim_mailbox("mailbox-support", "support@dungeonfluxdnd.com", 1001)
+            .claim_mailbox("mailbox-support", "support@dungeonflux.com", 1001)
             .await
             .unwrap()
             .is_none()
     );
     let second = db
         .state
-        .claim_mailbox("mailbox-support", "support@dungeonfluxdnd.com", 1091)
+        .claim_mailbox("mailbox-support", "support@dungeonflux.com", 1091)
         .await
         .unwrap()
         .unwrap();
@@ -449,7 +449,7 @@ async fn an_expired_mailbox_owner_cannot_advance_its_successors_cursor() {
         .unwrap();
     let third = db
         .state
-        .claim_mailbox("mailbox-support", "support@dungeonfluxdnd.com", 1200)
+        .claim_mailbox("mailbox-support", "support@dungeonflux.com", 1200)
         .await
         .unwrap()
         .unwrap();
@@ -531,13 +531,12 @@ async fn the_same_provider_identifiers_in_different_mailboxes_remain_distinct() 
 async fn an_interrupted_classification_claim_stays_manual_on_replay() {
     let mut db = Database::new().await;
     let incoming = mail("1", "thread");
-    let input =
-        super::to_inbound(&incoming, "mailbox-support", "support@dungeonfluxdnd.com").unwrap();
+    let input = super::to_inbound(&incoming, "mailbox-support", "support@dungeonflux.com").unwrap();
     let ticket_id = input.ticket_id.clone();
     db.store.as_ref().unwrap().ingest(input).await.unwrap();
     let lease = db
         .state
-        .claim_mailbox("mailbox-support", "support@dungeonfluxdnd.com", 1000)
+        .claim_mailbox("mailbox-support", "support@dungeonflux.com", 1000)
         .await
         .unwrap()
         .unwrap();
@@ -648,7 +647,7 @@ async fn model_pending_usage_and_settlement_are_durable_without_private_text_in_
         df_support::classification::JevJudge::new(Models),
         db.store.clone().unwrap(),
         "mailbox-support".into(),
-        "support@dungeonfluxdnd.com".into(),
+        "support@dungeonflux.com".into(),
         IngestConfig::default(),
         super::State::Ready(db.state.clone()),
     );

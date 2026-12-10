@@ -171,7 +171,7 @@ impl std::error::Error for OpenAiImageError {}
 #[derive(Debug, Clone)]
 pub struct OpenAiImageClient {
     config: OpenAiImageConfig,
-    client: Result<reqwest::Client, String>,
+    client: Option<reqwest::Client>,
     max_response_bytes: usize,
 }
 
@@ -184,9 +184,7 @@ impl OpenAiImageClient {
         )
         .build();
         let https_only = !is_loopback_base_url(&config.base_url);
-        let client = hardened_client_builder(&limits, https_only)
-            .build()
-            .map_err(|error| error.to_string());
+        let client = hardened_client_builder(&limits, https_only).build().ok();
         Self {
             config,
             client,
@@ -223,10 +221,10 @@ impl OpenAiImageClient {
                 "image prompt exceeds OpenAI maximum length",
             ));
         }
-        let client = self.client.as_ref().map_err(|error| {
+        let client = self.client.as_ref().ok_or_else(|| {
             OpenAiImageError::new(
                 OpenAiImageCause::Transport,
-                format!("HTTP client failed: {error}"),
+                "http client configuration failed",
             )
         })?;
         let auth =
@@ -292,10 +290,7 @@ impl OpenAiImageClient {
                 if error.is_timeout() {
                     OpenAiImageError::new(OpenAiImageCause::Timeout, "OpenAI image call timed out")
                 } else {
-                    OpenAiImageError::new(
-                        OpenAiImageCause::Transport,
-                        format!("OpenAI image request failed: {error}"),
-                    )
+                    OpenAiImageError::new(OpenAiImageCause::Transport, "upstream request failed")
                 }
             })?;
         let status = response.status();
@@ -336,9 +331,9 @@ async fn read_bounded_response(
                     format!("OpenAI image response exceeded maximum size ({max_bytes} bytes)"),
                 )
             }
-            other => OpenAiImageError::new(
+            _ => OpenAiImageError::new(
                 OpenAiImageCause::Transport,
-                format!("reading OpenAI response failed: {other}"),
+                "upstream response body read failed",
             ),
         })
 }
@@ -610,13 +605,39 @@ fn build_edits_multipart(
     Ok((boundary, body))
 }
 
+/// Maximum number of Unicode scalar values retained from an upstream error message.
+const MAXIMUM_UPSTREAM_ERROR_CHARS: usize = 256;
+
+fn sanitize_upstream_error_message(raw: &str) -> Option<String> {
+    let mut sanitized = String::with_capacity(raw.len().min(MAXIMUM_UPSTREAM_ERROR_CHARS));
+    let mut count = 0usize;
+    for ch in raw.chars() {
+        let mapped = match ch {
+            '\r' | '\n' | '\t' => Some(' '),
+            c if (c as u32) < 0x20 || c == '\x7f' || c.is_control() => None,
+            c => Some(c),
+        };
+        let Some(c) = mapped else {
+            continue;
+        };
+        if count >= MAXIMUM_UPSTREAM_ERROR_CHARS {
+            break;
+        }
+        sanitized.push(c);
+        count += 1;
+    }
+    let trimmed = sanitized.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
 fn extract_api_error(bytes: &[u8]) -> Option<String> {
     let envelope: Value = serde_json::from_slice(bytes).ok()?;
-    envelope
-        .get("error")?
-        .get("message")?
-        .as_str()
-        .map(str::to_owned)
+    let message = envelope.get("error")?.get("message")?.as_str()?;
+    sanitize_upstream_error_message(message)
 }
 
 fn parse_image_response(bytes: &[u8]) -> Result<OpenAiImageOutput, OpenAiImageError> {
@@ -975,5 +996,79 @@ mod tests {
         let err = build_edits_multipart("gpt-image-1", "test", "1024x1024", &images, 200)
             .expect_err("body exceeding cap must fail before allocation");
         assert_eq!(err.cause, OpenAiImageCause::InvalidRequest);
+    }
+
+    #[test]
+    fn extract_api_error_strips_control_chars_and_truncates_utf8_safely_to_256_chars() {
+        let raw = serde_json::json!({
+            "error": {
+                "message": "bad\x00\x1b[31m\r\nrequest\twith\x07controls\x7f"
+            }
+        })
+        .to_string();
+        assert_eq!(
+            extract_api_error(raw.as_bytes()).as_deref(),
+            Some("bad[31m  request withcontrols")
+        );
+
+        // Multi-byte UTF-8 input longer than 256 chars must truncate at a char boundary.
+        let long_utf8 = "é".repeat(300);
+        let payload = serde_json::json!({ "error": { "message": long_utf8 } }).to_string();
+        let extracted = extract_api_error(payload.as_bytes()).unwrap();
+        assert_eq!(extracted.chars().count(), MAXIMUM_UPSTREAM_ERROR_CHARS);
+        assert!(extracted.chars().all(|c| c == 'é'));
+
+        // Control-only message yields None so caller falls back to HTTP status.
+        let empty = serde_json::json!({ "error": { "message": "\x00\r\n\t\x7f" } }).to_string();
+        assert_eq!(extract_api_error(empty.as_bytes()), None);
+    }
+
+    #[tokio::test]
+    async fn transport_and_client_errors_use_closed_static_details_without_raw_reqwest_leakage() {
+        let request = OpenAiImageRequest {
+            prompt: "A painted dungeon hallway".to_owned(),
+            size: "1024x1024".to_owned(),
+            images: Vec::new(),
+        };
+
+        // Missing/unbuilt HTTP client reports a closed static string.
+        let broken_client = OpenAiImageClient {
+            config: OpenAiImageConfig::new("sk-test-key", "gpt-image-1", "http://127.0.0.1:9/v1")
+                .unwrap(),
+            client: None,
+            max_response_bytes: MAXIMUM_BODY_BYTES,
+        };
+        let err = broken_client
+            .generate(&request, Duration::from_secs(2))
+            .await
+            .unwrap_err();
+        assert_eq!(err.cause, OpenAiImageCause::Transport);
+        assert_eq!(err.detail, "http client configuration failed");
+
+        // Immediate connection reset from a peer reports a closed static string with no
+        // reqwest/hyper URL or socket diagnostics.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = listener.local_addr().unwrap();
+        let closer = tokio::spawn(async move {
+            if let Ok((stream, _)) = listener.accept().await {
+                drop(stream);
+            }
+        });
+        let client = OpenAiImageClient::new(
+            OpenAiImageConfig::new(
+                "sk-test-key",
+                "gpt-image-1",
+                format!("http://{closed_addr}/v1"),
+            )
+            .unwrap(),
+        );
+        let err = client
+            .generate(&request, Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        let _ = closer.await;
+        assert_eq!(err.cause, OpenAiImageCause::Transport);
+        assert_eq!(err.detail, "upstream request failed");
+        assert!(!err.detail.contains(&closed_addr.to_string()));
     }
 }

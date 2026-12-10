@@ -397,7 +397,7 @@ async fn the_shipped_placement_script_assembles_the_scene_in_order() {
     assert_eq!(scene.party[1].conditions, ["Poisoned"]);
     assert_eq!(scene.seats.expect("seats").open, 2);
     let narration = scene.narration.expect("a box");
-    assert_eq!(narration.speaker.as_deref(), Some("The Dungeon Master"));
+    assert_eq!(narration.speaker.as_deref(), Some("The Storyteller"));
     assert_eq!(narration.badge, None);
     assert_eq!(
         narration

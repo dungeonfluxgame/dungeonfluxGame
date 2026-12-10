@@ -65,13 +65,15 @@ async fn gate(
             "hosted.accounts_closed",
             "HOSTED accounts_closed request=refused class=api".to_owned(),
         );
-        return (
+        let mut response = (
             StatusCode::FORBIDDEN,
             Json(ClosedError {
                 error: ClosedErrorCode::AccountsClosed,
             }),
         )
             .into_response();
+        crate::runtime::apply_private_headers(&mut response);
+        return response;
     }
 
     if path == "/app" || path.starts_with("/app/") {
@@ -79,7 +81,9 @@ async fn gate(
             "hosted.accounts_closed",
             "HOSTED accounts_closed request=served class=page".to_owned(),
         );
-        return Html(COMING_SOON_PAGE).into_response();
+        let mut response = Html(COMING_SOON_PAGE).into_response();
+        crate::runtime::apply_private_headers(&mut response);
+        return response;
     }
 
     next.run(request).await
@@ -310,5 +314,29 @@ mod tests {
 
         assert_eq!(calls.verifications.load(Ordering::Relaxed), 3);
         assert_eq!(calls.account_mutations.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn closed_accounts_responses_carry_private_security_headers() {
+        let (app, _) = router(false);
+        for request in [
+            Request::builder()
+                .method("POST")
+                .uri("/app/api/sign-up")
+                .body(Body::empty())
+                .expect("request is valid"),
+            Request::builder()
+                .method("GET")
+                .uri("/app/sign-in")
+                .body(Body::empty())
+                .expect("request is valid"),
+        ] {
+            let response = app.clone().oneshot(request).await.expect("router responds");
+            let headers = response.headers();
+            assert_eq!(headers["cache-control"], "no-store");
+            assert_eq!(headers["x-content-type-options"], "nosniff");
+            assert_eq!(headers["referrer-policy"], "no-referrer");
+            assert_eq!(headers["x-frame-options"], "DENY");
+        }
     }
 }

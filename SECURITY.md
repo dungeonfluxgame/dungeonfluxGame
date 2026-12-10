@@ -8,7 +8,7 @@ The supported version is `main`. There are no packaged releases yet.
 
 Please do not report security vulnerabilities in public issues or pull requests. Use
 GitHub's private vulnerability reporting through **Report a vulnerability** on the
-repository's Security tab, or email [support@dungeonfluxdnd.com](mailto:support@dungeonfluxdnd.com).
+repository's Security tab, or email [support@dungeonflux.com](mailto:support@dungeonflux.com).
 
 Include the affected component or revision, the conditions needed to reproduce the
 issue, its possible impact and any safe proof of concept. Do not include real credentials,

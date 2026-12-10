@@ -7,7 +7,7 @@ fn parses_a_gmail_message_and_decodes_its_plain_text_body() {
     let raw = json!({"id":"msg-1","threadId":"thr-1","internalDate":"1700000000000",
         "payload":{"mimeType":"multipart/alternative","headers":[
             {"name":"from","value":"Ada <ada@example.invalid>"},
-            {"name":"To","value":"support@dungeonfluxdnd.com"},
+            {"name":"To","value":"support@dungeonflux.com"},
             {"name":"Subject","value":"Refund help"}],
             "parts":[{"mimeType":"text/plain","body":{"data":"SGVsbG8"}}]}});
     let mail = parse_gmail_message(&raw).unwrap();
@@ -26,14 +26,16 @@ fn missing_credentials_are_refused_by_name_only() {
 
 #[test]
 fn a_different_mailbox_is_refused() {
-    assert!(
-        GmailCredentials::from_env_names(|name| Some(if name == ENV_MAILBOX_ADDRESS {
-            "other@example.invalid".into()
-        } else {
-            "synthetic".into()
-        }))
-        .is_err()
-    );
+    for rejected in ["other@example.invalid", "support@dungeonfluxdnd.com"] {
+        assert!(
+            GmailCredentials::from_env_names(|name| Some(if name == ENV_MAILBOX_ADDRESS {
+                rejected.into()
+            } else {
+                "synthetic".into()
+            }))
+            .is_err()
+        );
+    }
 }
 
 #[test]
@@ -91,7 +93,7 @@ fn resource(id: &str) -> Value {
 fn bootstrap_replays_from_the_original_history_boundary_and_keeps_spam_in_scope() {
     let credentials = GmailCredentials::from_env_names(|name| {
         Some(if name == ENV_MAILBOX_ADDRESS {
-            "support@dungeonfluxdnd.com".into()
+            "support@dungeonflux.com".into()
         } else {
             "synthetic".into()
         })
@@ -99,7 +101,7 @@ fn bootstrap_replays_from_the_original_history_boundary_and_keeps_spam_in_scope(
     .unwrap();
     let source = GmailMailSource::new(credentials, Script {
         replies:std::sync::Mutex::new(vec![
-            json!({"emailAddress":"support@dungeonfluxdnd.com","historyId":"100"}),
+            json!({"emailAddress":"support@dungeonflux.com","historyId":"100"}),
             json!({"messages":[{"id":"m/1"}],"nextPageToken":"page&2"}),resource("m/1"),
             json!({"messages":[{"id":"m2"}]}),resource("m2"),
             json!({"history":[{"messagesAdded":[{"message":{"id":"m3"}},{"message":{"id":"m3"}}]}],

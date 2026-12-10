@@ -10,7 +10,7 @@ use crate::clues::{ClueBoard, ClueNote};
 use crate::fixture::{Camera, RollView, UnavailableChoice};
 use crate::fixture::{Caption, Choice, ChoiceGroup, Fixture, ImageRef, PartyMember};
 use crate::limits::{MAXIMUM_CAPTION_CHARACTERS, MAXIMUM_CUES_KEPT, MAXIMUM_PARTY_MEMBERS};
-use crate::overlay::Edit;
+use crate::overlay::{ActiveBattle, Edit};
 use crate::roll::ShownRoll;
 use crate::scene::{Cue, ImageSlot, SceneChange, SceneError, SceneOverlay, Target, Track};
 
@@ -182,6 +182,7 @@ impl SceneOverlay {
                 Ok(())
             }
             SceneChange::ActiveBattle { battle } => {
+                validate_active_battle(&battle)?;
                 self.active_battle = Edit::Set(battle);
                 Ok(())
             }
@@ -433,6 +434,313 @@ impl SceneOverlay {
             ImageSlot::TvBackdrop => &mut self.backdrop,
             ImageSlot::TvCard => &mut self.card,
             ImageSlot::PhoneImage => &mut self.phone_image,
+        }
+    }
+}
+
+const MAX_BATTLE_IDENTIFIER_LEN: usize = 64;
+
+fn is_safe_battle_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_BATTLE_IDENTIFIER_LEN
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn parse_valid_port(port_text: &str) -> bool {
+    !port_text.is_empty()
+        && port_text.bytes().all(|b| b.is_ascii_digit())
+        && port_text.parse::<u16>().is_ok_and(|port| port > 0)
+}
+
+/// Returns true only when `raw` is empty (same-origin proxied battle routes) or a strict
+/// loopback `http://`/`https://` origin (`127.0.0.1`, `localhost`, or `[::1]` with optional port
+/// and at most one trailing `/`, and zero userinfo, path, query, fragment, backslash, whitespace,
+/// or control characters).
+fn is_safe_battle_origin(raw: &str) -> bool {
+    if raw.is_empty() {
+        return true;
+    }
+    if raw
+        .chars()
+        .any(|ch| ch.is_whitespace() || ch.is_control() || matches!(ch, '@' | '?' | '#' | '\\'))
+    {
+        return false;
+    }
+    let trimmed = raw.strip_suffix('/').unwrap_or(raw);
+    let Some((scheme, authority)) = trimmed.split_once("://") else {
+        return false;
+    };
+    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) {
+        return false;
+    }
+    if authority.is_empty() || authority.contains('/') {
+        return false;
+    }
+    if let Some(rest) = authority.strip_prefix('[') {
+        let Some((addr, after)) = rest.split_once(']') else {
+            return false;
+        };
+        if addr != "::1" {
+            return false;
+        }
+        return match after {
+            "" => true,
+            _ => after.strip_prefix(':').is_some_and(parse_valid_port),
+        };
+    }
+    let (host, port_opt) = match authority.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    if !(host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1") {
+        return false;
+    }
+    port_opt.is_none_or(parse_valid_port)
+}
+
+/// Validates an [`ActiveBattle`] payload before storing it in [`SceneOverlay`] or mounting a
+/// battle iframe on TV or phones.
+pub(crate) fn validate_active_battle(battle: &ActiveBattle) -> Result<(), SceneError> {
+    if battle.level.is_empty() {
+        return Err(SceneError::Empty("the battle level"));
+    }
+    if battle.level.len() > MAX_BATTLE_IDENTIFIER_LEN {
+        return Err(SceneError::TooLong {
+            what: "the battle level",
+            limit: MAX_BATTLE_IDENTIFIER_LEN,
+        });
+    }
+    if !is_safe_battle_identifier(&battle.level) {
+        return Err(SceneError::InvalidRollId(battle.level.clone()));
+    }
+    if let Some(actor) = battle.actor_id.as_deref()
+        && !actor.is_empty()
+    {
+        if actor.len() > MAX_BATTLE_IDENTIFIER_LEN {
+            return Err(SceneError::TooLong {
+                what: "the battle actor",
+                limit: MAX_BATTLE_IDENTIFIER_LEN,
+            });
+        }
+        if !is_safe_battle_identifier(actor) {
+            return Err(SceneError::InvalidRollId(actor.to_owned()));
+        }
+    }
+    if !is_safe_battle_origin(&battle.battle_url) {
+        return Err(SceneError::InvalidRollId(battle.battle_url.clone()));
+    }
+    Ok(())
+}
+
+/// Builds a validated iframe `src` for the shared TV battle overlay, returning `None` if any
+/// [`ActiveBattle`] field fails validation.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn safe_battle_tv_iframe_src(battle: &ActiveBattle) -> Option<String> {
+    validate_active_battle(battle).ok()?;
+    let base = battle.battle_url.trim_end_matches('/');
+    if base.is_empty() {
+        Some(format!("/battle?level={}&embedded=1", battle.level))
+    } else {
+        Some(format!("{base}/?level={}&embedded=1", battle.level))
+    }
+}
+
+/// Builds a validated iframe `src` for a player phone battle handset overlay, returning `None` if
+/// any [`ActiveBattle`] field fails validation.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn safe_battle_phone_iframe_src(battle: &ActiveBattle) -> Option<String> {
+    validate_active_battle(battle).ok()?;
+    let base = battle.battle_url.trim_end_matches('/');
+    match battle.actor_id.as_deref() {
+        Some(actor) if !actor.is_empty() => Some(format!(
+            "{base}/hand?level={}&hero={actor}&embedded=1",
+            battle.level
+        )),
+        _ => Some(format!("{base}/hand?level={}&embedded=1", battle.level)),
+    }
+}
+
+/// Validates a phone scene backdrop file name before storing it in `data-scene` or formatting a
+/// CSS `url(...)` inline style.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn safe_phone_scene_media(name: &str) -> Option<&str> {
+    if crate::media::media_kind(name) != Some(crate::media::MediaKind::Image) {
+        return None;
+    }
+    if name
+        .chars()
+        .any(|ch| matches!(ch, '"' | '\'' | '(' | ')' | '\\' | ';') || ch.is_control())
+    {
+        return None;
+    }
+    Some(name)
+}
+
+/// Formats `--ph-scene-was:url("...")` only for validated image media names.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn safe_phone_scene_was_style(name: &str) -> Option<String> {
+    let safe = safe_phone_scene_media(name)?;
+    let url = crate::path::media_file(safe);
+    if url
+        .chars()
+        .any(|ch| matches!(ch, '"' | '\'' | '(' | ')' | '\\' | ';') || ch.is_control())
+    {
+        return None;
+    }
+    Some(format!("--ph-scene-was:url(\"{url}\")"))
+}
+
+#[cfg(test)]
+mod active_battle_and_scene_security_tests {
+    use super::*;
+
+    fn battle(level: &str, battle_url: &str, actor_id: Option<&str>) -> ActiveBattle {
+        ActiveBattle {
+            level: level.to_owned(),
+            title: "Test Battle".to_owned(),
+            battle_url: battle_url.to_owned(),
+            actor_id: actor_id.map(ToOwned::to_owned),
+            encounter_id: None,
+        }
+    }
+
+    #[test]
+    fn active_battle_accepts_same_origin_and_loopback_and_rejects_xss_foreign_or_query_injection() {
+        let base = Fixture::parse(
+            r#"{"name":"B","tv":{"place":"P","status":{"kind":"ok"},"elements":[]},
+                "phone":{"hero":"H","status":{"kind":"ok"}}}"#,
+        )
+        .expect("parses test fixture");
+
+        // Valid same-origin and loopback origins pass apply and iframe URL builders.
+        for valid in [
+            battle("bell_before_dusk_gate", "", Some("hero-1")),
+            battle("church", "http://127.0.0.1:7892", None),
+            battle("church", "http://localhost:7892/", Some("hero_2")),
+            battle("church", "https://[::1]:8443", Some("")),
+        ] {
+            let mut overlay = SceneOverlay::default();
+            overlay
+                .apply(
+                    SceneChange::ActiveBattle {
+                        battle: valid.clone(),
+                    },
+                    &base,
+                )
+                .expect("valid active battle accepted");
+            assert!(safe_battle_tv_iframe_src(&valid).is_some());
+            assert!(safe_battle_phone_iframe_src(&valid).is_some());
+        }
+
+        // Hostile URLs (javascript:, data:, foreign origin, userinfo, path, query, fragment,
+        // backslash, whitespace) are rejected in SceneOverlay::apply and both iframe builders.
+        for bad_url in [
+            "javascript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "vbscript:msgbox(1)",
+            "https://evil.example",
+            "http://evil.example:7892",
+            "http://127.0.0.1:7892@evil.example",
+            "http://127.0.0.1:7892/extra",
+            "http://127.0.0.1:7892?x=1",
+            "http://127.0.0.1:7892#frag",
+            "http://127.0.0.1:7892\\evil",
+            "http://127.0.0.1:0",
+            "//evil.example",
+        ] {
+            let hostile = battle("church", bad_url, Some("hero-1"));
+            let mut overlay = SceneOverlay::default();
+            assert!(
+                overlay
+                    .apply(
+                        SceneChange::ActiveBattle {
+                            battle: hostile.clone(),
+                        },
+                        &base,
+                    )
+                    .is_err(),
+                "bad battle_url must fail SceneOverlay::apply: {bad_url:?}"
+            );
+            assert_eq!(safe_battle_tv_iframe_src(&hostile), None);
+            assert_eq!(safe_battle_phone_iframe_src(&hostile), None);
+        }
+
+        // Query-injection / delimiter / oversized `level` and `actor_id` are rejected.
+        let too_long = "a".repeat(MAX_BATTLE_IDENTIFIER_LEN + 1);
+        for bad_level in ["", "church&hero=victim", "../etc", "a/b", "a b", &too_long] {
+            let hostile = battle(bad_level, "", Some("hero-1"));
+            let mut overlay = SceneOverlay::default();
+            assert!(
+                overlay
+                    .apply(
+                        SceneChange::ActiveBattle {
+                            battle: hostile.clone(),
+                        },
+                        &base,
+                    )
+                    .is_err(),
+                "bad level must fail: {bad_level:?}"
+            );
+            assert_eq!(safe_battle_tv_iframe_src(&hostile), None);
+            assert_eq!(safe_battle_phone_iframe_src(&hostile), None);
+        }
+
+        for bad_actor in [
+            "hero&embedded=0",
+            "hero#frag",
+            "hero/x",
+            "bad actor",
+            &too_long,
+        ] {
+            let hostile = battle("church", "", Some(bad_actor));
+            let mut overlay = SceneOverlay::default();
+            assert!(
+                overlay
+                    .apply(
+                        SceneChange::ActiveBattle {
+                            battle: hostile.clone(),
+                        },
+                        &base,
+                    )
+                    .is_err(),
+                "bad actor_id must fail: {bad_actor:?}"
+            );
+            assert_eq!(safe_battle_tv_iframe_src(&hostile), None);
+            assert_eq!(safe_battle_phone_iframe_src(&hostile), None);
+        }
+    }
+
+    #[test]
+    fn phone_scene_crossfade_rejects_hostile_media_names_and_allows_plain_images() {
+        assert_eq!(safe_phone_scene_media("harbour.webp"), Some("harbour.webp"));
+        assert_eq!(
+            safe_phone_scene_was_style("harbour.webp"),
+            Some("--ph-scene-was:url(\"/playground/media/harbour.webp\")".to_owned())
+        );
+
+        for hostile in [
+            "a.webp\");background:url(https://evil.example/x.png",
+            "a.webp;color:red",
+            "a.webp)foo",
+            "a.webp\nbackground:red",
+            "a.webp\\b.png",
+            "../secret.png",
+            "track.mp3",
+            "vector.svg",
+            "",
+        ] {
+            assert_eq!(
+                safe_phone_scene_media(hostile),
+                None,
+                "hostile media must not be stored in data-scene: {hostile:?}"
+            );
+            assert_eq!(
+                safe_phone_scene_was_style(hostile),
+                None,
+                "hostile media must not be formatted into inline style: {hostile:?}"
+            );
         }
     }
 }

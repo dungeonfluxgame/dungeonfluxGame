@@ -721,8 +721,19 @@ async fn approved(
     {
         return Ok(());
     }
-    finished(paypal.complete(operation, order, finance).await?)?;
-    paypal.mark_event_credited(event_id).await
+    match paypal.complete(operation, order, finance).await {
+        Ok(completion) => {
+            finished(completion)?;
+            paypal.mark_event_credited(event_id).await
+        }
+        Err(Error::BalanceCapExceeded) => {
+            // Terminal balance-cap hold already committed; mark event handled so signed replays
+            // within the replay window deduplicate without redundant outbound PayPal API calls.
+            paypal.mark_event_credited(event_id).await?;
+            Err(Error::BalanceCapExceeded)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// A payment PayPal has not finished is retried by PayPal; a settled or closed one is done.

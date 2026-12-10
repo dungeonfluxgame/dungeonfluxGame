@@ -646,15 +646,12 @@ fn battle_overlay(document: &Document, scene: &TvScene) -> Result<Option<Element
     let Some(battle) = &scene.active_battle else {
         return Ok(None);
     };
+    let Some(src) = crate::scene_apply::safe_battle_tv_iframe_src(battle) else {
+        return Ok(None);
+    };
     let overlay = element(document, "div", "tv-battle-overlay")?;
     overlay.set_attribute("data-battle-level", &battle.level)?;
     let frame = element(document, "iframe", "tv-battle-frame")?;
-    let base = battle.battle_url.trim_end_matches('/');
-    let src = if base.is_empty() {
-        format!("/battle?level={}&embedded=1", battle.level)
-    } else {
-        format!("{base}/?level={}&embedded=1", battle.level)
-    };
     frame.set_attribute("src", &src)?;
     frame.set_attribute("title", &battle.title)?;
     frame.set_attribute("allow", "autoplay; fullscreen")?;

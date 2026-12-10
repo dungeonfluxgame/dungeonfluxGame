@@ -555,7 +555,7 @@ pub fn parse_credit_snapshot(value: &Value) -> Wire<CreditSnapshot> {
 pub fn parse_refund_request_snapshot(
     value: &Value,
     payer: df_commerce::finance_ids::PayerId,
-    fallback_currency: CurrencyTag,
+    requested_currency: CurrencyTag,
 ) -> Wire<RefundRequestSnapshot> {
     let lots = field(value, "lots")?
         .as_array()
@@ -584,7 +584,7 @@ pub fn parse_refund_request_snapshot(
     };
     Ok(RefundRequestSnapshot {
         payer,
-        currency: lots.first().map_or(fallback_currency, |lot| lot.currency),
+        currency: requested_currency,
         lots,
         existing_refund,
     })
@@ -992,5 +992,90 @@ mod tests {
                 ..
             }))
         ));
+    }
+
+    #[test]
+    fn parse_refund_request_snapshot_preserves_caller_currency_over_first_lot() {
+        use df_commerce::refund::{
+            RefundPolicy, RefundRefusal, RefundRequest, plan_refund_request,
+        };
+
+        let now_ms = 1_700_000_000_000_i64;
+        let payer = PayerId::from_array([30; 16]);
+        let doc = json!({
+            "existing_refund": null,
+            "lots": [
+                {
+                    "lot": {
+                        "lot_id": hex16(31),
+                        "currency": "EUR",
+                        "class": "purchased",
+                        "state": "active",
+                        "processor": "stripe",
+                        "payment_ref": "pay_eur",
+                        "original_micro_dollars": 10_000_000,
+                        "tax_micro_dollars": 0,
+                        "tax_jurisdiction": null,
+                        "created_at_ms": now_ms - 1_000
+                    },
+                    "available": 10_000_000
+                },
+                {
+                    "lot": {
+                        "lot_id": hex16(32),
+                        "currency": "USD",
+                        "class": "purchased",
+                        "state": "active",
+                        "processor": "stripe",
+                        "payment_ref": "pay_usd",
+                        "original_micro_dollars": 5_000_000,
+                        "tax_micro_dollars": 0,
+                        "tax_jurisdiction": null,
+                        "created_at_ms": now_ms - 2_000
+                    },
+                    "available": 5_000_000
+                }
+            ]
+        });
+        let snapshot = parse_refund_request_snapshot(&doc, payer, CurrencyTag::USD)
+            .expect("valid refund snapshot");
+        assert_eq!(snapshot.currency, CurrencyTag::USD);
+
+        let request = RefundRequest {
+            event_id: EventId::from_array([33; 16]),
+            entry_id: EntryId::from_array([34; 16]),
+            refund: RefundId::from_array([35; 16]),
+            refund_lot_ids: vec![
+                RefundLotId::from_array([36; 16]),
+                RefundLotId::from_array([37; 16]),
+            ],
+            operation: OperationKey::from_array([38; 16]),
+            amount_micro_dollars: 15_000_000,
+            policy: RefundPolicy::StandardFourteenDayUntouched,
+            now_ms,
+        };
+        let plan = plan_refund_request(&snapshot, &request)
+            .expect("USD lot should refund while EUR lot is excluded")
+            .expect("plan emitted");
+        assert_eq!(plan.entries[0].lines.len(), 2);
+        assert!(
+            plan.entries[0]
+                .lines
+                .iter()
+                .all(|line| line.key.currency == CurrencyTag::USD)
+        );
+        assert_eq!(
+            plan.entries[0].lines[0].amount_micro_dollars.unsigned_abs(),
+            5_000_000
+        );
+
+        let gbp = CurrencyTag::parse("GBP").expect("GBP");
+        let gbp_snapshot =
+            parse_refund_request_snapshot(&doc, payer, gbp).expect("valid GBP snapshot");
+        assert_eq!(gbp_snapshot.currency, gbp);
+        assert_eq!(
+            plan_refund_request(&gbp_snapshot, &request),
+            Err(RefundRefusal::NothingToRefund)
+        );
     }
 }

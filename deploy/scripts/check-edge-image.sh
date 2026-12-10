@@ -27,8 +27,8 @@ failures=0
 fail() { echo "FAIL $*"; failures=$((failures + 1)); }
 pass() { echo "PASS $*"; }
 
-# A throwaway CA certificate stands in for the internal CA the Caddyfile trusts; an empty docs tree and an empty extra directory.
-openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=check-edge" -keyout "$work/k.pem" -out "$work/internal_ca_certificate" >/dev/null 2>&1
+# A throwaway CA certificate stands in for the service issuer CA the Caddyfile trusts; an empty docs tree and an empty extra directory.
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=check-edge" -keyout "$work/k.pem" -out "$work/service_issuer_certificate" >/dev/null 2>&1
 mkdir -p "$work/docs" "$work/extra" "$work/data"
 chmod -R a+rX "$work"
 
@@ -37,7 +37,7 @@ run_caddy() { # run_caddy <caddyfile> [docker args...] -- <command...>
   docker run --rm --user 10010:10010 \
     --volume "$root/deploy/edge/$caddyfile:/etc/caddy/Caddyfile:ro" \
     --volume "$work/extra:/etc/caddy/extra:ro" \
-    --volume "$work/internal_ca_certificate:/run/secrets/internal_ca_certificate:ro" \
+    --volume "$work/service_issuer_certificate:/run/secrets/service_issuer_certificate:ro" \
     --volume "$work/docs:/srv/docs:ro" \
     "$@"
 }
@@ -63,7 +63,7 @@ done
 container=$(docker run -d --user 10010:10010 -p 127.0.0.1:18443:443 \
   --volume "$root/deploy/edge/Caddyfile.production:/etc/caddy/Caddyfile:ro" \
   --volume "$work/extra:/etc/caddy/extra:ro" \
-  --volume "$work/internal_ca_certificate:/run/secrets/internal_ca_certificate:ro" \
+  --volume "$work/service_issuer_certificate:/run/secrets/service_issuer_certificate:ro" \
   --volume "$work/docs:/srv/docs:ro" \
   --volume "$work/data:/data" \
   --env DF_PUBLIC_HOST=localhost --env DF_ALLOWED_CIDRS="0.0.0.0/0 ::/0" \

@@ -460,9 +460,8 @@ impl ImageGenerator {
                 .line(),
             );
             let outcome = generator
-                .run(&task_app, job, request, task_backend.as_ref())
+                .run(&task_app, job, request, task_backend.as_ref(), reservation)
                 .await;
-            reservation.release();
             // A waiter that went away stopped only waiting; the record holds the job's end.
             let _ = end.send(outcome);
         });
@@ -609,8 +608,11 @@ impl ImageGenerator {
         job: u64,
         request: ImageRequest,
         backend: &dyn ImageBackend,
+        reservation: crate::spend::PoolReservation<'_>,
     ) -> Result<JobView, GenerateError> {
-        let outcome = self.make_and_store(app, job, &request, backend).await;
+        let outcome = self
+            .make_and_store(app, job, &request, backend, reservation)
+            .await;
         let state = match &outcome {
             Ok((provenance, sidecar)) => JobState::Stored {
                 provenance: Box::new(provenance.clone()),
@@ -665,6 +667,7 @@ impl ImageGenerator {
         job: u64,
         request: &ImageRequest,
         backend: &dyn ImageBackend,
+        reservation: crate::spend::PoolReservation<'_>,
     ) -> Result<(Provenance, Option<Sidecar>), GenerateError> {
         let (width_px, height_px) = request.aspect().requested_size();
         let base = match request.base() {
@@ -783,7 +786,7 @@ impl ImageGenerator {
             image.width_px,
             image.height_px,
         );
-        let (spend_entry, pool_balance) = app.spend().record_call(crate::spend::SpendCharge {
+        let (spend_entry, pool_balance) = reservation.commit(crate::spend::SpendCharge {
             kind: df_commerce::margin::ModelKind::Image,
             provider: backend.name().to_owned(),
             model: backend.name().to_owned(),

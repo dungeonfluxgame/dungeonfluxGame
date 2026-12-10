@@ -1,9 +1,9 @@
 //! The `host` table the battle scripts call (`planning/battle-lua.md`, "The `host` API"): seeded
 //! dice, dice the player will roll, grid queries, log lines and the battle feed.
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
-    fmt::Write as _,
+    fmt::{self, Write as _},
     rc::Rc,
     sync::{
         Arc,
@@ -11,6 +11,7 @@ use std::{
     },
 };
 
+use countersplat_scripting_lua::LuaRuntime;
 use mlua::{DeserializeOptions, Lua, LuaSerdeExt, Table, Value};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
@@ -25,6 +26,10 @@ pub(crate) const MAX_JSON_BYTES: usize = 262_144;
 pub(crate) const MAX_IDENTIFIER_BYTES: usize = 256;
 /// Maximum log lines buffered while a tick is held for a phone roll.
 pub(crate) const MAX_HELD_LINES: usize = 4_096;
+/// Maximum unheld `host.log` / `host.request_draw` audit lines emitted per script call/tick.
+pub(crate) const MAX_UNHELD_LOG_LINES: usize = 256;
+/// Maximum byte length of any single formatted `BATTLE` audit log line.
+pub(crate) const MAX_LOG_LINE_BYTES: usize = 4_096;
 /// Maximum absolute height (in metres above a square's floor) accepted by 3D sight/cover queries.
 pub(crate) const MAX_SIGHT_HEIGHT_M: f64 = 1_000.0;
 /// Maximum character length of a sanitized `host.log` field key.
@@ -53,6 +58,48 @@ fn check_budget_exhausted(exhausted: &Option<Arc<AtomicBool>>) -> mlua::Result<(
     Ok(())
 }
 
+fn charge_host_budget(
+    lua: &Lua,
+    exhausted: &Option<Arc<AtomicBool>>,
+    cost: u64,
+) -> mlua::Result<()> {
+    check_budget_exhausted(exhausted)?;
+    LuaRuntime::charge_budget(lua, cost)
+}
+
+/// Per-VM unheld audit-log line cap that resets whenever [`LuaRuntime`] starts a fresh call/tick.
+#[derive(Default)]
+struct UnheldLogBudget {
+    last_generation: Cell<Option<u64>>,
+    emitted: Cell<usize>,
+    #[cfg(test)]
+    dropped: Cell<usize>,
+}
+
+impl UnheldLogBudget {
+    fn sync_generation(&self, lua: &Lua) {
+        let generation = LuaRuntime::budget_call_generation(lua);
+        if generation.is_some() && generation != self.last_generation.get() {
+            self.last_generation.set(generation);
+            self.emitted.set(0);
+            #[cfg(test)]
+            self.dropped.set(0);
+        }
+    }
+
+    fn try_acquire(&self, lua: &Lua) -> bool {
+        self.sync_generation(lua);
+        let count = self.emitted.get();
+        if count >= MAX_UNHELD_LOG_LINES {
+            #[cfg(test)]
+            self.dropped.set(self.dropped.get().saturating_add(1));
+            return false;
+        }
+        self.emitted.set(count + 1);
+        true
+    }
+}
+
 /// Bounds enforced when validating a Lua value prior to JSON conversion.
 #[derive(Clone, Copy)]
 struct JsonBounds {
@@ -63,7 +110,7 @@ struct JsonBounds {
 }
 
 /// Converts a Lua value to JSON while enforcing depth, total DAG-expanded node count, string byte
-/// count, cycle rejection, and finite number checks.
+/// count, cycle rejection, and finite number checks, charging the active Lua instruction budget.
 pub(crate) fn lua_value_to_json_bounded(
     lua: &Lua,
     value: Value,
@@ -81,7 +128,11 @@ pub(crate) fn lua_value_to_json_bounded(
     let mut active = Vec::with_capacity(max_depth.min(32) + 1);
     let mut nodes = 0usize;
     let mut bytes = 0usize;
-    validate_lua_json_value(&value, &mut active, 0, &mut nodes, &mut bytes, bounds)?;
+    let validate_result =
+        validate_lua_json_value(&value, &mut active, 0, &mut nodes, &mut bytes, bounds);
+    let work = (nodes as u64).saturating_add(bytes as u64).max(1);
+    LuaRuntime::charge_budget(lua, work)?;
+    validate_result?;
     let options = DeserializeOptions::new()
         .deny_unsupported_types(!allow_unsupported)
         .deny_recursive_tables(true);
@@ -214,17 +265,34 @@ pub(crate) struct HostState {
 }
 
 impl HostState {
-    /// Writes a `BATTLE` line now, or keeps it with the held tick until the tick is kept.
-    fn write_line(&self, head: &str, fields: &JsonValue) {
+    /// Writes a bounded `BATTLE` line now (capped at [`MAX_UNHELD_LOG_LINES`] per call/tick and
+    /// [`MAX_LOG_LINE_BYTES`] per line), or keeps it with the held tick until the tick is kept.
+    /// Returns the number of formatted bytes emitted (or `0` when dropped).
+    fn write_line_bounded(
+        &self,
+        lua: &Lua,
+        unheld_budget: &UnheldLogBudget,
+        head: &str,
+        fields: &JsonValue,
+    ) -> usize {
         let mut held_guard = self.held.borrow_mut();
         if let Some(held) = held_guard.as_mut() {
             if held.lines.len() < MAX_HELD_LINES {
-                held.lines.push(line_text(head, fields));
+                let text = line_text(head, fields);
+                let len = text.len();
+                held.lines.push(text);
+                return len;
             }
-            return;
+            return 0;
         }
         drop(held_guard);
-        df_observe::record_audit_line("BATTLE", line_text(head, fields));
+        if !unheld_budget.try_acquire(lua) {
+            return 0;
+        }
+        let text = line_text(head, fields);
+        let len = text.len();
+        df_observe::record_audit_line("BATTLE", text);
+        len
     }
 }
 
@@ -270,21 +338,21 @@ impl SightLines {
         answers: &mut HashMap<SightLine, T>,
         line: SightLine,
         ask: impl FnOnce() -> T,
-    ) -> T {
+    ) -> (T, bool) {
         if let Some(answer) = answers.get(&line) {
-            return *answer;
+            return (*answer, false);
         }
         if answers.len() >= MAXIMUM_REMEMBERED_SIGHT_LINES {
             answers.clear();
         }
-        *answers.entry(line).or_insert_with(ask)
+        (*answers.entry(line).or_insert_with(ask), true)
     }
 
-    fn cover(&mut self, line: SightLine, ask: impl FnOnce() -> Cover) -> Cover {
+    fn cover(&mut self, line: SightLine, ask: impl FnOnce() -> Cover) -> (Cover, bool) {
         Self::remembered(&mut self.covers, line, ask)
     }
 
-    fn sight(&mut self, line: SightLine, ask: impl FnOnce() -> bool) -> bool {
+    fn sight(&mut self, line: SightLine, ask: impl FnOnce() -> bool) -> (bool, bool) {
         Self::remembered(&mut self.sights, line, ask)
     }
 }
@@ -371,23 +439,36 @@ pub(crate) fn install_host_api(
     budget_exhausted: Option<Arc<AtomicBool>>,
 ) -> mlua::Result<()> {
     let host = lua.create_table()?;
+    let unheld_log_budget = Rc::new(UnheldLogBudget::default());
+    lua.set_app_data(Rc::clone(&unheld_log_budget));
     let roll_state = Rc::clone(state);
     let roll_exhausted = budget_exhausted.clone();
     host.set(
         "roll",
         lua.create_function(move |lua, (count, sides): (i64, i64)| {
-            check_budget_exhausted(&roll_exhausted)?;
+            let cost = count.clamp(1, MAXIMUM_DICE_PER_ROLL) as u64;
+            charge_host_budget(lua, &roll_exhausted, cost)?;
             let faces = roll(&roll_state, count, sides)?;
             lua.create_sequence_from(faces)
         })?,
     )?;
     let draw_state = Rc::clone(state);
     let draw_exhausted = budget_exhausted.clone();
+    let draw_unheld = Rc::clone(&unheld_log_budget);
     host.set(
         "request_draw",
-        lua.create_function(move |_, (kind, who, spec): (String, String, Table)| {
-            check_budget_exhausted(&draw_exhausted)?;
-            request_draw(&draw_state, &kind, &who, &spec)
+        lua.create_function(move |lua, (kind, who, spec): (String, String, Table)| {
+            let base_cost = (kind.len().saturating_add(who.len()) as u64).max(1);
+            charge_host_budget(lua, &draw_exhausted, base_cost)?;
+            request_draw(
+                lua,
+                &draw_state,
+                &draw_unheld,
+                &draw_exhausted,
+                &kind,
+                &who,
+                &spec,
+            )
         })?,
     )?;
     let result_state = Rc::clone(state);
@@ -395,11 +476,13 @@ pub(crate) fn install_host_api(
     host.set(
         "draw_result",
         lua.create_function(move |lua, id: String| {
-            check_budget_exhausted(&result_exhausted)?;
-            match result_state.draws.borrow().answered.get(&id) {
-                Some(faces) => Ok(Value::Table(
-                    lua.create_sequence_from(faces.iter().copied())?,
-                )),
+            charge_host_budget(lua, &result_exhausted, (id.len() as u64).max(1))?;
+            let faces = result_state.draws.borrow().answered.get(&id).cloned();
+            match faces {
+                Some(faces) => {
+                    charge_host_budget(lua, &result_exhausted, (faces.len() as u64).max(1))?;
+                    Ok(Value::Table(lua.create_sequence_from(faces)?))
+                }
                 None => Ok(Value::Nil),
             }
         })?,
@@ -407,10 +490,11 @@ pub(crate) fn install_host_api(
     host.set("grid", grid_table(lua, state, &budget_exhausted)?)?;
     let log_state = Rc::clone(state);
     let log_exhausted = budget_exhausted.clone();
+    let log_unheld = unheld_log_budget;
     host.set(
         "log",
         lua.create_function(move |lua, (kind, fields): (String, Option<Table>)| {
-            check_budget_exhausted(&log_exhausted)?;
+            charge_host_budget(lua, &log_exhausted, (kind.len() as u64).max(1))?;
             let fields = match fields {
                 Some(table) => lua_value_to_json_bounded(
                     lua,
@@ -422,7 +506,9 @@ pub(crate) fn install_host_api(
                 )?,
                 None => JsonValue::Null,
             };
-            record_line(&log_state, &kind, &fields)
+            let written = record_line(lua, &log_state, &log_unheld, &kind, &fields)?;
+            charge_host_budget(lua, &log_exhausted, (written as u64).max(1))?;
+            Ok(())
         })?,
     )?;
     let event_state = Rc::clone(state);
@@ -430,8 +516,8 @@ pub(crate) fn install_host_api(
     host.set(
         "event",
         lua.create_function(move |lua, (name, payload): (String, Value)| {
-            check_budget_exhausted(&event_exhausted)?;
-            add_event(lua, &event_state, name, payload)
+            charge_host_budget(lua, &event_exhausted, (name.len() as u64).max(1))?;
+            add_event(lua, &event_state, &event_exhausted, name, payload)
         })?,
     )?;
     lua.globals().set("host", host)
@@ -473,7 +559,15 @@ fn dice_spec(count: i64, sides: i64) -> mlua::Result<(u32, u32)> {
 
 /// A hero's dice. In a held tick, a phone-played hero that has not rolled stops the tick here:
 /// the draw is kept for the phone and the tick is undone (`crate::battle`).
-fn request_draw(state: &HostState, kind: &str, who: &str, spec: &Table) -> mlua::Result<String> {
+fn request_draw(
+    lua: &Lua,
+    state: &HostState,
+    unheld_budget: &UnheldLogBudget,
+    budget_exhausted: &Option<Arc<AtomicBool>>,
+    kind: &str,
+    who: &str,
+    spec: &Table,
+) -> mlua::Result<String> {
     if kind.is_empty() || kind.len() > MAX_IDENTIFIER_BYTES {
         return Err(mlua::Error::runtime(format!(
             "draw kind must be 1 to {MAX_IDENTIFIER_BYTES} bytes"
@@ -486,6 +580,8 @@ fn request_draw(state: &HostState, kind: &str, who: &str, spec: &Table) -> mlua:
     }
     let count: i64 = spec.get("count")?;
     let sides: i64 = spec.get("sides")?;
+    let dice_cost = count.clamp(1, MAXIMUM_DICE_PER_ROLL) as u64;
+    charge_host_budget(lua, budget_exhausted, dice_cost)?;
     if phone_must_roll(state, who)? {
         let (count, sides) = dice_spec(count, sides)?;
         if let Some(held) = state.held.borrow_mut().as_mut() {
@@ -507,7 +603,8 @@ fn request_draw(state: &HostState, kind: &str, who: &str, spec: &Table) -> mlua:
     let fields = serde_json::json!({ "id": id, "kind": kind, "who": who, "faces": faces });
     draws.record(id.clone(), faces);
     drop(draws);
-    record_line(state, "draw", &fields)?;
+    let written = record_line(lua, state, unheld_budget, "draw", &fields)?;
+    charge_host_budget(lua, budget_exhausted, (written as u64).max(1))?;
     Ok(id)
 }
 
@@ -546,8 +643,8 @@ fn grid_table(
     let size_exhausted = budget_exhausted.clone();
     grid.set(
         "size",
-        lua.create_function(move |_, ()| {
-            check_budget_exhausted(&size_exhausted)?;
+        lua.create_function(move |lua, ()| {
+            charge_host_budget(lua, &size_exhausted, 1)?;
             Ok(size_state.grid.borrow().size())
         })?,
     )?;
@@ -555,8 +652,8 @@ fn grid_table(
     let open_exhausted = budget_exhausted.clone();
     grid.set(
         "open",
-        lua.create_function(move |_, (col, row): (i64, i64)| {
-            check_budget_exhausted(&open_exhausted)?;
+        lua.create_function(move |lua, (col, row): (i64, i64)| {
+            charge_host_budget(lua, &open_exhausted, 1)?;
             let grid = open_state.grid.borrow();
             Ok(square_on(grid.as_ref(), col, row).is_some_and(|(col, row)| grid.open(col, row)))
         })?,
@@ -565,8 +662,8 @@ fn grid_table(
     let height_exhausted = budget_exhausted.clone();
     grid.set(
         "height",
-        lua.create_function(move |_, (col, row): (i64, i64)| {
-            check_budget_exhausted(&height_exhausted)?;
+        lua.create_function(move |lua, (col, row): (i64, i64)| {
+            charge_host_budget(lua, &height_exhausted, 1)?;
             let grid = height_state.grid.borrow();
             Ok(square_on(grid.as_ref(), col, row).and_then(|(col, row)| grid.height(col, row)))
         })?,
@@ -575,8 +672,8 @@ fn grid_table(
     let wall_exhausted = budget_exhausted.clone();
     grid.set(
         "wall",
-        lua.create_function(move |_, squares: (i64, i64, i64, i64)| {
-            check_budget_exhausted(&wall_exhausted)?;
+        lua.create_function(move |lua, squares: (i64, i64, i64, i64)| {
+            charge_host_budget(lua, &wall_exhausted, 1)?;
             let grid = wall_state.grid.borrow();
             // Nothing passes to or from beyond the grid's edge.
             Ok(square_pair(grid.as_ref(), squares).is_none_or(|(from, to)| grid.wall(from, to)))
@@ -586,19 +683,24 @@ fn grid_table(
     let cover3d_exhausted = budget_exhausted.clone();
     grid.set(
         "cover3d",
-        lua.create_function(move |_, points: (i64, i64, f64, i64, i64, f64)| {
-            check_budget_exhausted(&cover3d_exhausted)?;
-            let grid = cover3d_state.grid.borrow();
-            let cover = sight_points(grid.as_ref(), points)?.map_or(
-                Cover::Total,
-                |(from, from_h, to, to_h)| {
-                    let line = (from, from_h.to_bits(), to, to_h.to_bits());
-                    cover3d_state
-                        .sight_lines
-                        .borrow_mut()
-                        .cover(line, || grid.cover3d(from, from_h, to, to_h))
-                },
-            );
+        lua.create_function(move |lua, points: (i64, i64, f64, i64, i64, f64)| {
+            charge_host_budget(lua, &cover3d_exhausted, 16)?;
+            let (cover, missed) = {
+                let grid = cover3d_state.grid.borrow();
+                sight_points(grid.as_ref(), points)?.map_or(
+                    (Cover::Total, false),
+                    |(from, from_h, to, to_h)| {
+                        let line = (from, from_h.to_bits(), to, to_h.to_bits());
+                        cover3d_state
+                            .sight_lines
+                            .borrow_mut()
+                            .cover(line, || grid.cover3d(from, from_h, to, to_h))
+                    },
+                )
+            };
+            if missed {
+                charge_host_budget(lua, &cover3d_exhausted, 48)?;
+            }
             Ok(cover.key())
         })?,
     )?;
@@ -606,26 +708,33 @@ fn grid_table(
     let sight3d_exhausted = budget_exhausted.clone();
     grid.set(
         "sight3d",
-        lua.create_function(move |_, points: (i64, i64, f64, i64, i64, f64)| {
-            check_budget_exhausted(&sight3d_exhausted)?;
-            let grid = sight3d_state.grid.borrow();
-            Ok(
-                sight_points(grid.as_ref(), points)?.is_some_and(|(from, from_h, to, to_h)| {
-                    let line = (from, from_h.to_bits(), to, to_h.to_bits());
-                    sight3d_state
-                        .sight_lines
-                        .borrow_mut()
-                        .sight(line, || grid.sight3d(from, from_h, to, to_h))
-                }),
-            )
+        lua.create_function(move |lua, points: (i64, i64, f64, i64, i64, f64)| {
+            charge_host_budget(lua, &sight3d_exhausted, 16)?;
+            let (visible, missed) = {
+                let grid = sight3d_state.grid.borrow();
+                sight_points(grid.as_ref(), points)?.map_or(
+                    (false, false),
+                    |(from, from_h, to, to_h)| {
+                        let line = (from, from_h.to_bits(), to, to_h.to_bits());
+                        sight3d_state
+                            .sight_lines
+                            .borrow_mut()
+                            .sight(line, || grid.sight3d(from, from_h, to, to_h))
+                    },
+                )
+            };
+            if missed {
+                charge_host_budget(lua, &sight3d_exhausted, 48)?;
+            }
+            Ok(visible)
         })?,
     )?;
     let cover_state = Rc::clone(state);
     let cover_exhausted = budget_exhausted.clone();
     grid.set(
         "cover",
-        lua.create_function(move |_, squares: (i64, i64, i64, i64)| {
-            check_budget_exhausted(&cover_exhausted)?;
+        lua.create_function(move |lua, squares: (i64, i64, i64, i64)| {
+            charge_host_budget(lua, &cover_exhausted, 4)?;
             let grid = cover_state.grid.borrow();
             // Nothing can be targeted off the grid.
             let cover = square_pair(grid.as_ref(), squares)
@@ -637,8 +746,8 @@ fn grid_table(
     let sight_exhausted = budget_exhausted.clone();
     grid.set(
         "line_of_sight",
-        lua.create_function(move |_, squares: (i64, i64, i64, i64)| {
-            check_budget_exhausted(&sight_exhausted)?;
+        lua.create_function(move |lua, squares: (i64, i64, i64, i64)| {
+            charge_host_budget(lua, &sight_exhausted, 4)?;
             let grid = sight_state.grid.borrow();
             Ok(square_pair(grid.as_ref(), squares)
                 .is_some_and(|(from, to)| grid.line_of_sight(from, to)))
@@ -685,7 +794,13 @@ fn square_pair(
     ))
 }
 
-fn add_event(lua: &Lua, state: &HostState, name: String, payload: Value) -> mlua::Result<()> {
+fn add_event(
+    lua: &Lua,
+    state: &HostState,
+    budget_exhausted: &Option<Arc<AtomicBool>>,
+    name: String,
+    payload: Value,
+) -> mlua::Result<()> {
     if name.is_empty() {
         return Err(mlua::Error::runtime("an event needs a name"));
     }
@@ -705,29 +820,40 @@ fn add_event(lua: &Lua, state: &HostState, name: String, payload: Value) -> mlua
             false,
         )?,
     };
-    let mut feed = state.feed.borrow_mut();
-    feed.push(name, payload, FEED_EVENTS);
-    let mut world = state
-        .world
-        .try_borrow_mut()
-        .map_err(|_| mlua::Error::runtime("the battle world is in use"))?;
-    world
-        .try_set_dynamic_resource(FEED_RESOURCE, feed.as_resource())
-        .map_err(mlua::Error::runtime)?;
-    if let Some(event) = feed.newest() {
-        state.tape.borrow_mut().note_event(event);
-    }
+    let feed_cost = {
+        let mut feed = state.feed.borrow_mut();
+        feed.push(name, payload, FEED_EVENTS);
+        let resource = feed.as_resource();
+        let feed_len = resource.as_array().map_or(1, Vec::len);
+        let mut world = state
+            .world
+            .try_borrow_mut()
+            .map_err(|_| mlua::Error::runtime("the battle world is in use"))?;
+        world
+            .try_set_dynamic_resource(FEED_RESOURCE, resource)
+            .map_err(mlua::Error::runtime)?;
+        if let Some(event) = feed.newest() {
+            state.tape.borrow_mut().note_event(event);
+        }
+        (feed_len as u64).saturating_mul(8).max(1)
+    };
+    charge_host_budget(lua, budget_exhausted, feed_cost)?;
     Ok(())
 }
 
 /// `host.log`: a script's kind is one word, so its lines split the same way as the host's own.
-fn record_line(state: &HostState, kind: &str, fields: &JsonValue) -> mlua::Result<()> {
+fn record_line(
+    lua: &Lua,
+    state: &HostState,
+    unheld_budget: &UnheldLogBudget,
+    kind: &str,
+    fields: &JsonValue,
+) -> mlua::Result<usize> {
     let is_word = |letter: char| letter.is_ascii_alphanumeric() || "_-.".contains(letter);
     if kind.is_empty() || kind.len() > MAX_IDENTIFIER_BYTES || !kind.chars().all(is_word) {
         return Err(mlua::Error::runtime(format!("invalid log kind '{kind}'")));
     }
-    state.write_line(kind, fields);
-    Ok(())
+    Ok(state.write_line_bounded(lua, unheld_budget, kind, fields))
 }
 
 /// Writes `BATTLE <head> k=v ...` through the host's audit log, keys in order.
@@ -756,15 +882,51 @@ fn sanitize_log_key(key: &str) -> String {
     sanitized
 }
 
-/// `BATTLE <head> k=v ...`, keys in order.
+struct BoundedWriter<'a> {
+    out: &'a mut String,
+    limit: usize,
+    truncated: bool,
+}
+
+impl fmt::Write for BoundedWriter<'_> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        if self.truncated {
+            return Ok(());
+        }
+        let remaining = self.limit.saturating_sub(self.out.len());
+        if text.len() <= remaining {
+            self.out.push_str(text);
+            return Ok(());
+        }
+        let mut cut = remaining;
+        while cut > 0 && !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        self.out.push_str(&text[..cut]);
+        self.truncated = true;
+        Ok(())
+    }
+}
+
+/// `BATTLE <head> k=v ...`, keys in order, capped at [`MAX_LOG_LINE_BYTES`].
 fn line_text(head: &str, fields: &JsonValue) -> String {
+    const TRUNCATED_SUFFIX: &str = "...";
     let extra = match fields {
-        JsonValue::Object(map) => map.len() * 16,
+        JsonValue::Object(map) => map.len().saturating_mul(16),
         _ => 0,
     };
-    let mut line = String::with_capacity(7 + head.len() + extra);
-    line.push_str("BATTLE ");
-    line.push_str(head);
+    let cap = 7usize
+        .saturating_add(head.len())
+        .saturating_add(extra)
+        .min(MAX_LOG_LINE_BYTES);
+    let mut line = String::with_capacity(cap);
+    let mut writer = BoundedWriter {
+        out: &mut line,
+        limit: MAX_LOG_LINE_BYTES,
+        truncated: false,
+    };
+    let _ = writer.write_str("BATTLE ");
+    let _ = writer.write_str(head);
     if let JsonValue::Object(map) = fields {
         let mut entries: Vec<(String, &str, &JsonValue)> = map
             .iter()
@@ -772,18 +934,31 @@ fn line_text(head: &str, fields: &JsonValue) -> String {
             .collect();
         entries.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
         for (key, _, value) in entries {
-            line.push(' ');
-            line.push_str(&key);
-            line.push('=');
-            write_field_text(&mut line, value);
+            if writer.truncated {
+                break;
+            }
+            let _ = writer.write_str(" ");
+            let _ = writer.write_str(&key);
+            let _ = writer.write_str("=");
+            write_field_text(&mut writer, value);
         }
+    }
+    let truncated = writer.truncated;
+    if truncated {
+        let keep = MAX_LOG_LINE_BYTES.saturating_sub(TRUNCATED_SUFFIX.len());
+        let mut cut = keep.min(line.len());
+        while cut > 0 && !line.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        line.truncate(cut);
+        line.push_str(TRUNCATED_SUFFIX);
     }
     line
 }
 
 /// A plain word stays bare; text with spaces, control chars, quotes or `=` is JSON-quoted so the
 /// line still splits into `key=value` fields.
-fn write_field_text(out: &mut String, value: &JsonValue) {
+fn write_field_text(out: &mut BoundedWriter<'_>, value: &JsonValue) {
     match value {
         JsonValue::String(text)
             if !text.is_empty()
@@ -791,10 +966,10 @@ fn write_field_text(out: &mut String, value: &JsonValue) {
                     letter.is_whitespace() || letter.is_ascii_control() || "\"=".contains(letter)
                 }) =>
         {
-            out.push_str(text);
+            let _ = out.write_str(text);
         }
         other => {
-            // Writing to a String is infallible.
+            // BoundedWriter::write_str is infallible.
             let _ = write!(out, "{other}");
         }
     }
@@ -805,7 +980,7 @@ mod bounded_json_tests {
     use super::*;
     use crate::grid::FlatGrid;
     use countersplat_ecs::{WorldOperation, WorldOutcome};
-    use countersplat_scripting_lua::{LuaRuntime, ScriptOptions, WorldBridge};
+    use countersplat_scripting_lua::{ScriptOptions, WorldBridge};
 
     fn test_state() -> Rc<HostState> {
         Rc::new(HostState {
@@ -1229,6 +1404,152 @@ mod bounded_json_tests {
                 .iter()
                 .any(|tok| tok.starts_with(&long_prefix) && tok.ends_with("=long_key")),
             "oversized key must be capped at {MAX_LOG_KEY_LEN} chars in: {line}"
+        );
+    }
+
+    #[test]
+    fn r7_host_log_outside_held_tick_is_bounded_and_charges_budget() {
+        struct SinkBridge;
+        impl WorldBridge for SinkBridge {
+            fn request(&mut self, _: WorldOperation) -> Result<WorldOutcome, String> {
+                Ok(WorldOutcome::Applied)
+            }
+        }
+
+        let state = test_state();
+        let runtime = LuaRuntime::new(
+            SinkBridge,
+            ScriptOptions {
+                instruction_limit: Some(1_000_000),
+                ..ScriptOptions::default()
+            },
+        )
+        .expect("runtime");
+        install_host_api(runtime.lua(), &state, runtime.budget_exhausted_flag())
+            .expect("install host api");
+
+        // Outside a held tick, host.log is capped at MAX_UNHELD_LOG_LINES per call/tick.
+        let total_lines = MAX_UNHELD_LOG_LINES + 50;
+        runtime
+            .execute(&format!(
+                r#"
+                for i = 1, {total_lines} do
+                    host.log("unheld_spam", {{ n = i }})
+                end
+                "#
+            ))
+            .expect("unheld log burst within instruction budget must complete cleanly");
+        {
+            let budget = runtime
+                .lua()
+                .app_data_ref::<Rc<UnheldLogBudget>>()
+                .expect("unheld log budget installed");
+            assert_eq!(budget.emitted.get(), MAX_UNHELD_LOG_LINES);
+            assert_eq!(budget.dropped.get(), 50);
+        }
+
+        // Starting a fresh execute() resets the per-call unheld log counter cleanly.
+        runtime
+            .execute(r#"host.log("next_tick", { ok = true })"#)
+            .expect("fresh call must reset unheld log budget");
+        {
+            let budget = runtime
+                .lua()
+                .app_data_ref::<Rc<UnheldLogBudget>>()
+                .expect("unheld log budget installed");
+            assert_eq!(budget.emitted.get(), 1);
+            assert_eq!(budget.dropped.get(), 0);
+        }
+
+        // Oversized log lines (including multi-byte UTF-8) are truncated to MAX_LOG_LINE_BYTES.
+        let big_utf8 = "🔥".repeat(MAX_LOG_LINE_BYTES);
+        let formatted = line_text("big", &serde_json::json!({ "msg": big_utf8 }));
+        assert!(
+            formatted.len() <= MAX_LOG_LINE_BYTES,
+            "formatted line exceeded MAX_LOG_LINE_BYTES: {}",
+            formatted.len()
+        );
+        assert!(
+            formatted.ends_with("..."),
+            "truncated line must end with ellipsis: {formatted}"
+        );
+
+        // Tight-budget runtime: host.log, host.event, host.roll, and host.grid.cover3d charge
+        // LuaRuntime's instruction budget proportionally.
+        let tight_state = test_state();
+        let tight = LuaRuntime::new(
+            SinkBridge,
+            ScriptOptions {
+                instruction_limit: Some(25_000),
+                ..ScriptOptions::default()
+            },
+        )
+        .expect("tight runtime");
+        install_host_api(tight.lua(), &tight_state, tight.budget_exhausted_flag())
+            .expect("install tight host api");
+
+        let log_err = tight
+            .execute(
+                r#"
+                local msg = string.rep("x", 4000)
+                for i = 1, 20 do
+                    host.log("burst", { msg = msg })
+                end
+                "#,
+            )
+            .expect_err("large host.log loop must exhaust tight budget");
+        assert!(
+            log_err.to_string().contains("instruction budget exceeded"),
+            "unexpected error: {log_err}"
+        );
+
+        let event_err = tight
+            .execute(
+                r#"
+                local msg = string.rep("y", 4000)
+                for i = 1, 20 do
+                    host.event("burst", { msg = msg })
+                end
+                "#,
+            )
+            .expect_err("large host.event loop must exhaust tight budget");
+        assert!(
+            event_err
+                .to_string()
+                .contains("instruction budget exceeded"),
+            "unexpected error: {event_err}"
+        );
+
+        let roll_err = tight
+            .execute(
+                r#"
+                for i = 1, 40 do
+                    host.roll(1000, 20)
+                end
+                "#,
+            )
+            .expect_err("repeated large host.roll must exhaust tight budget");
+        assert!(
+            roll_err.to_string().contains("instruction budget exceeded"),
+            "unexpected error: {roll_err}"
+        );
+
+        let grid_err = tight
+            .execute(
+                r#"
+                for c = 0, 9 do
+                    for r = 0, 9 do
+                        for tc = 0, 9 do
+                            host.grid.cover3d(c, r, 1.5, tc, 9 - r, 1.5)
+                        end
+                    end
+                end
+                "#,
+            )
+            .expect_err("heavy host.grid.cover3d loop must exhaust tight budget");
+        assert!(
+            grid_err.to_string().contains("instruction budget exceeded"),
+            "unexpected error: {grid_err}"
         );
     }
 }

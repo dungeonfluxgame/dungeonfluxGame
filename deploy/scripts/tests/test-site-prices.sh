@@ -254,7 +254,7 @@ cp "$root/deploy/demo/deploy.sh" "$root/deploy/demo/compose.yml" "$root/deploy/d
 cp "$renderer" "$root/deploy/scripts/site-tree.sh" "$repo/deploy/scripts/"
 cp "$work/catalog.json" "$repo/content/customer-prices.json"
 cp "$work/assets.json" "$repo/content/site-assets.json"
-: > "$work/home/.ssh/id_ed25519_dungeonfluxdnd"
+: > "$work/home/.ssh/id_ed25519_dungeonflux"
 make_docs "$repo/docs"
 git -C "$repo" init -q
 git -C "$repo" config core.autocrlf false

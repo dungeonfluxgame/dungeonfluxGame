@@ -4,8 +4,8 @@ contact_links:
     url: https://github.com/dungeonfluxgame/dungeonfluxGame/security/advisories/new
     about: Use private vulnerability reporting; do not post vulnerabilities publicly.
   - name: Support
-    url: mailto:support@dungeonfluxdnd.com
+    url: mailto:support@dungeonflux.com
     about: Contact DungeonFlux support.
   - name: Website
-    url: https://dungeonfluxdnd.com
+    url: https://dungeonflux.com
     about: Visit the DungeonFlux website.

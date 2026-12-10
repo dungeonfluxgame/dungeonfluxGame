@@ -33,6 +33,9 @@ const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 const DEFAULT_TUNNEL_LIFETIME: Duration = Duration::from_secs(6 * 60 * 60);
 const MAXIMUM_TUNNELS_PER_PRINCIPAL: usize = 2;
 const REVOCATION_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+const DATA_REVALIDATION_COOLDOWN: Duration = Duration::from_secs(1);
+const CONTROL_FRAME_WINDOW: Duration = Duration::from_secs(1);
+const MAXIMUM_CONTROL_FRAMES_PER_WINDOW: usize = 16;
 const MAXIMUM_AUTHORITY_CHECK: Duration = Duration::from_millis(500);
 #[cfg(test)]
 const AUTHORITY_ACTIVE: u8 = 0;
@@ -286,6 +289,7 @@ impl HttpRuntime {
                         Ok(RelayEnd::LifetimeLimit) => "lifetime_limit",
                         Ok(RelayEnd::AccessRevoked) => "access_revoked",
                         Ok(RelayEnd::AuthorityUnavailable) => "authority_unavailable",
+                        Ok(RelayEnd::ControlFrameLimit) => "control_frame_limit",
                         Err(()) => "transport_failed",
                     })
                     .emit("session.tunnel");
@@ -422,6 +426,16 @@ enum RelayEnd {
     LifetimeLimit,
     AccessRevoked,
     AuthorityUnavailable,
+    ControlFrameLimit,
+}
+
+fn should_revalidate(
+    last_verified: Option<tokio::time::Instant>,
+    now: tokio::time::Instant,
+) -> bool {
+    last_verified.is_none_or(|verified_at| {
+        now.saturating_duration_since(verified_at) >= DATA_REVALIDATION_COOLDOWN
+    })
 }
 
 async fn relay(
@@ -436,6 +450,9 @@ async fn relay(
     let started = tokio::time::Instant::now();
     let lifetime_deadline = started + config.maximum_lifetime;
     let mut idle_deadline = started + config.idle_timeout;
+    let mut last_verified: Option<tokio::time::Instant> = None;
+    let mut control_window_start = started;
+    let mut control_frames_in_window = 0_usize;
     let mut revocation_check = tokio::time::interval_at(
         started + REVOCATION_CHECK_INTERVAL,
         REVOCATION_CHECK_INTERVAL,
@@ -453,7 +470,9 @@ async fn relay(
             }
             _ = revocation_check.tick() => {
                 match check_tunnel_access(&revalidator, deadline).await {
-                    TunnelAuthorization::Authorized => {}
+                    TunnelAuthorization::Authorized => {
+                        last_verified = Some(tokio::time::Instant::now());
+                    }
                     TunnelAuthorization::Revoked => {
                         close_both(
                             &mut client,
@@ -489,25 +508,42 @@ async fn relay(
                     _ => return Err(()),
                 };
                 let (message, application_data) = message;
-                match check_tunnel_access(&revalidator, deadline).await {
-                    TunnelAuthorization::Authorized => {}
-                    TunnelAuthorization::Revoked => {
-                        close_both(
-                            &mut client,
-                            &mut upstream,
-                            deadline.min(MAXIMUM_AUTHORITY_CHECK),
-                        )
-                        .await;
-                        return Ok(RelayEnd::AccessRevoked);
+                let now = tokio::time::Instant::now();
+                if application_data {
+                    if should_revalidate(last_verified, now) {
+                        match check_tunnel_access(&revalidator, deadline).await {
+                            TunnelAuthorization::Authorized => {
+                                last_verified = Some(tokio::time::Instant::now());
+                            }
+                            TunnelAuthorization::Revoked => {
+                                close_both(
+                                    &mut client,
+                                    &mut upstream,
+                                    deadline.min(MAXIMUM_AUTHORITY_CHECK),
+                                )
+                                .await;
+                                return Ok(RelayEnd::AccessRevoked);
+                            }
+                            TunnelAuthorization::Unavailable => {
+                                close_both(
+                                    &mut client,
+                                    &mut upstream,
+                                    deadline.min(MAXIMUM_AUTHORITY_CHECK),
+                                )
+                                .await;
+                                return Ok(RelayEnd::AuthorityUnavailable);
+                            }
+                        }
                     }
-                    TunnelAuthorization::Unavailable => {
-                        close_both(
-                            &mut client,
-                            &mut upstream,
-                            deadline.min(MAXIMUM_AUTHORITY_CHECK),
-                        )
-                        .await;
-                        return Ok(RelayEnd::AuthorityUnavailable);
+                } else {
+                    if now.saturating_duration_since(control_window_start) >= CONTROL_FRAME_WINDOW {
+                        control_window_start = now;
+                        control_frames_in_window = 0;
+                    }
+                    control_frames_in_window += 1;
+                    if control_frames_in_window > MAXIMUM_CONTROL_FRAMES_PER_WINDOW {
+                        close_both(&mut client, &mut upstream, deadline).await;
+                        return Ok(RelayEnd::ControlFrameLimit);
                     }
                 }
                 tokio::time::timeout(deadline, upstream.send(message))
@@ -533,25 +569,30 @@ async fn relay(
                     _ => return Err(()),
                 };
                 let (message, application_data) = message;
-                match check_tunnel_access(&revalidator, deadline).await {
-                    TunnelAuthorization::Authorized => {}
-                    TunnelAuthorization::Revoked => {
-                        close_both(
-                            &mut client,
-                            &mut upstream,
-                            deadline.min(MAXIMUM_AUTHORITY_CHECK),
-                        )
-                        .await;
-                        return Ok(RelayEnd::AccessRevoked);
-                    }
-                    TunnelAuthorization::Unavailable => {
-                        close_both(
-                            &mut client,
-                            &mut upstream,
-                            deadline.min(MAXIMUM_AUTHORITY_CHECK),
-                        )
-                        .await;
-                        return Ok(RelayEnd::AuthorityUnavailable);
+                if application_data && should_revalidate(last_verified, tokio::time::Instant::now())
+                {
+                    match check_tunnel_access(&revalidator, deadline).await {
+                        TunnelAuthorization::Authorized => {
+                            last_verified = Some(tokio::time::Instant::now());
+                        }
+                        TunnelAuthorization::Revoked => {
+                            close_both(
+                                &mut client,
+                                &mut upstream,
+                                deadline.min(MAXIMUM_AUTHORITY_CHECK),
+                            )
+                            .await;
+                            return Ok(RelayEnd::AccessRevoked);
+                        }
+                        TunnelAuthorization::Unavailable => {
+                            close_both(
+                                &mut client,
+                                &mut upstream,
+                                deadline.min(MAXIMUM_AUTHORITY_CHECK),
+                            )
+                            .await;
+                            return Ok(RelayEnd::AuthorityUnavailable);
+                        }
                     }
                 }
                 tokio::time::timeout(deadline, client.send(message))
@@ -624,6 +665,7 @@ mod tests {
         placement: Placement,
         room: Room,
         authority: std::sync::Arc<std::sync::atomic::AtomicU8>,
+        revalidation_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     }
 
     struct RelayHarness {
@@ -631,6 +673,7 @@ mod tests {
         outbound: broadcast::Sender<String>,
         events: mpsc::UnboundedReceiver<String>,
         authority: std::sync::Arc<std::sync::atomic::AtomicU8>,
+        revalidation_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
         front_shutdown: Option<oneshot::Sender<()>>,
         upstream_shutdown: Option<oneshot::Sender<()>>,
         front_task: JoinHandle<()>,
@@ -680,6 +723,7 @@ mod tests {
             let front_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = front_listener.local_addr().unwrap();
             let authority = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(AUTHORITY_ACTIVE));
+            let revalidation_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let front_router = Router::new()
                 .route("/tunnel/{seat}", get(front_entry))
                 .with_state(FrontState {
@@ -694,6 +738,7 @@ mod tests {
                         run_identity: "relay-test-run".to_owned(),
                     },
                     authority: std::sync::Arc::clone(&authority),
+                    revalidation_calls: std::sync::Arc::clone(&revalidation_calls),
                 });
             let (front_shutdown, front_shutdown_rx) = oneshot::channel();
             let front_task = tokio::spawn(async move {
@@ -711,6 +756,7 @@ mod tests {
                 outbound,
                 events,
                 authority,
+                revalidation_calls,
                 front_shutdown: Some(front_shutdown),
                 upstream_shutdown: Some(upstream_shutdown),
                 front_task,
@@ -791,10 +837,13 @@ mod tests {
     ) -> Response {
         let member = df_types::MemberId::from_bytes(&[seat + 1; 16]).unwrap();
         let authority = std::sync::Arc::clone(&state.authority);
+        let revalidation_calls = std::sync::Arc::clone(&state.revalidation_calls);
         let (mut parts, body) = request.into_parts();
         parts.extensions.insert(TunnelRevalidator::new(move || {
             let authority = std::sync::Arc::clone(&authority);
+            let revalidation_calls = std::sync::Arc::clone(&revalidation_calls);
             Box::pin(async move {
+                revalidation_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 match authority.load(std::sync::atomic::Ordering::SeqCst) {
                     AUTHORITY_ACTIVE => TunnelAuthorization::Authorized,
                     AUTHORITY_REVOKED => TunnelAuthorization::Revoked,
@@ -1087,13 +1136,15 @@ mod tests {
             tungstenite::Message::Text(text) if text == "private-before-revocation"
         ));
 
+        tokio::time::pause();
         harness
             .authority
             .store(AUTHORITY_REVOKED, std::sync::atomic::Ordering::SeqCst);
-        socket
+        tokio::time::advance(DATA_REVALIDATION_COOLDOWN).await;
+        let _ = socket
             .send(tungstenite::Message::Text("after-revocation".into()))
-            .await
-            .unwrap();
+            .await;
+        tokio::time::resume();
         expect_close(&mut socket).await;
         expect_upstream_closed(&mut harness, "after-revocation").await;
         assert!(
@@ -1175,6 +1226,82 @@ mod tests {
         tokio::time::resume();
         expect_close(&mut socket).await;
         expect_upstream_closed(&mut harness, "").await;
+        drop(socket);
+        harness.close().await;
+    }
+
+    #[tokio::test]
+    async fn revalidation_is_throttled_within_cooldown_and_skipped_for_pings() {
+        let mut harness = RelayHarness::start(RelayConfig::default()).await;
+        let mut socket = harness.connect(1).await;
+        harness.expect_upstream_ready().await;
+
+        for index in 0..10 {
+            let label = format!("burst-{index}");
+            socket
+                .send(tungstenite::Message::Text(label.clone().into()))
+                .await
+                .unwrap();
+            expect_upstream_data(&mut harness, &label).await;
+        }
+        for ping in 0..5_u8 {
+            socket
+                .send(tungstenite::Message::Ping(vec![ping].into()))
+                .await
+                .unwrap();
+            assert!(matches!(
+                socket.next().await.unwrap().unwrap(),
+                tungstenite::Message::Pong(_)
+            ));
+        }
+        assert_eq!(
+            harness
+                .revalidation_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "data frames within cooldown and pings must not amplify store revalidation"
+        );
+
+        tokio::time::pause();
+        tokio::time::advance(DATA_REVALIDATION_COOLDOWN).await;
+        tokio::time::resume();
+        socket
+            .send(tungstenite::Message::Text("after-cooldown".into()))
+            .await
+            .unwrap();
+        expect_upstream_data(&mut harness, "after-cooldown").await;
+        assert!(
+            harness
+                .revalidation_calls
+                .load(std::sync::atomic::Ordering::SeqCst)
+                >= 2
+        );
+        drop(socket);
+        harness.close().await;
+    }
+
+    #[tokio::test]
+    async fn ping_flood_exceeding_control_frame_limit_closes_relay() {
+        let mut harness = RelayHarness::start(RelayConfig::default()).await;
+        let mut socket = harness.connect(1).await;
+        harness.expect_upstream_ready().await;
+
+        for ping in 0..=(MAXIMUM_CONTROL_FRAMES_PER_WINDOW + 4) {
+            let _ = socket
+                .send(tungstenite::Message::Ping(
+                    vec![u8::try_from(ping).unwrap()].into(),
+                ))
+                .await;
+        }
+        expect_close(&mut socket).await;
+        expect_upstream_closed(&mut harness, "").await;
+        assert_eq!(
+            harness
+                .revalidation_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "control frames must not invoke store revalidation"
+        );
         drop(socket);
         harness.close().await;
     }

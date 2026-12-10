@@ -30,6 +30,17 @@ pub(super) struct Stripe {
 /// Maximum number of provider calls one account can have in flight.
 const MAXIMUM_PENDING_CREATES_PER_ACCOUNT: usize = 2;
 
+/// Expires unissued Stripe checkout receipts older than Stripe's 23-hour idempotency window so
+/// abandoned pre-issue rows do not permanently occupy the per-account balance cap or block closure.
+const EXPIRE_UNISSUED_SQL: &str = "UPDATE hosted.stripe_checkout SET expired=true \
+     WHERE operation_id IN (\
+         SELECT operation_id FROM hosted.stripe_checkout \
+          WHERE stripe_session_id IS NULL AND is_test_mode=$1 \
+            AND NOT paid AND NOT taken_back AND NOT expired \
+            AND created_at <= clock_timestamp() - interval '23 hours' \
+          ORDER BY created_at LIMIT $2\
+     )";
+
 /// Tracks the in-process operation claims and per-account pending provider calls.
 #[derive(Default)]
 pub(super) struct CreationState {
@@ -543,12 +554,33 @@ impl Stripe {
     }
 
     /// Reconciles unsettled receipts with Stripe, so a notification that never arrived does not
-    /// strand a payment: each session not yet paid or expired (created within three days) is
-    /// read back, and a paid one is credited exactly as its completed event would, an expired one
-    /// is marked. Each pass takes at most `batch` unpaid and `batch` paid receipts, least recently
-    /// asked first.
+    /// strand a payment or leave abandoned unissued rows occupying the balance cap: unissued
+    /// receipts past Stripe's 23-hour idempotency window are marked expired; each issued session
+    /// not yet paid or expired (created within three days) is read back, and a paid one is
+    /// credited exactly as its completed event would, an expired one is marked. Each pass takes
+    /// at most `batch` unpaid and `batch` paid receipts, least recently asked first.
     pub(super) async fn sweep(&self, finance: &Finance, batch: usize) -> usize {
+        if batch == 0 {
+            return 0;
+        }
         let limit = i64::try_from(batch).unwrap_or(i64::MAX);
+        let expired_unissued = {
+            let connection = self.connection.lock().await;
+            connection
+                .client
+                .execute(EXPIRE_UNISSUED_SQL, &[&self.gateway.is_test_mode(), &limit])
+                .await
+        };
+        let expired_unissued = match expired_unissued {
+            Ok(count) => usize::try_from(count).unwrap_or(usize::MAX),
+            Err(_) => {
+                df_observe::record_audit_line(
+                    "hosted.stripe_sweep_failed",
+                    "SPEND stripe_sweep_failed error=expire_unissued".to_owned(),
+                );
+                0
+            }
+        };
         let rows = {
             let connection = self.connection.lock().await;
             connection
@@ -569,9 +601,9 @@ impl Stripe {
                 "hosted.stripe_sweep_failed",
                 "SPEND stripe_sweep_failed error=query".to_owned(),
             );
-            return 0;
+            return expired_unissued;
         };
-        let mut attempted = 0;
+        let mut attempted = expired_unissued;
         for row in rows {
             let (Ok(operation), Ok(session)) =
                 (row.try_get::<_, Vec<u8>>(0), row.try_get::<_, String>(1))
@@ -1170,5 +1202,18 @@ impl super::processor::CheckoutProcessor for Stripe {
 
     fn routes(&self, checkout: super::Checkout) -> axum::Router {
         super::webhook::router(checkout)
+    }
+}
+
+#[cfg(test)]
+mod sweep_contract_tests {
+    use super::EXPIRE_UNISSUED_SQL;
+
+    #[test]
+    fn stripe_sweep_sql_expires_unissued_receipts_past_twenty_three_hours() {
+        assert!(EXPIRE_UNISSUED_SQL.contains("SET expired=true"));
+        assert!(EXPIRE_UNISSUED_SQL.contains("stripe_session_id IS NULL"));
+        assert!(EXPIRE_UNISSUED_SQL.contains("NOT paid AND NOT taken_back AND NOT expired"));
+        assert!(EXPIRE_UNISSUED_SQL.contains("interval '23 hours'"));
     }
 }

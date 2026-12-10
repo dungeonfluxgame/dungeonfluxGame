@@ -67,6 +67,8 @@ pub struct BattleSettings {
 
 /// What the routes serve: the catalog, each level's floor grid, the battles started on them and
 /// the page's package.
+type CachedBattleView = (u64, Arc<Vec<u8>>);
+
 pub struct BattleHost {
     catalog: LevelCatalog,
     floors: BTreeMap<String, Arc<FloorGrid>>,
@@ -89,7 +91,7 @@ pub struct BattleHost {
     state_version: Arc<tokio::sync::watch::Sender<u64>>,
     /// Per-level cached serialized `BattleView` JSON for the latest gRPC `WatchBattle` version,
     /// avoiding redundant snapshot builds and JSON encoding across concurrent subscribers.
-    battle_view_cache: tokio::sync::Mutex<BTreeMap<String, (u64, Arc<Vec<u8>>)>>,
+    battle_view_cache: tokio::sync::Mutex<BTreeMap<String, CachedBattleView>>,
     /// Active-tunnel permit semaphore capping concurrent live `/battle/grpc` WebSocket sessions.
     grpc_tunnel_slots: Arc<tokio::sync::Semaphore>,
     /// Per-key (peer IP or seat grant bucket) live `/battle/grpc` tunnel counters.
@@ -151,6 +153,8 @@ fn record(line: String) {
 pub enum BattleHostError {
     /// The catalog has no such level, or it has no floor grid.
     UnknownLevel,
+    /// The level exists in the catalog, but no active battle arena has been started for it yet.
+    NotStarted,
     Battle(ArenaError),
 }
 
@@ -158,6 +162,7 @@ impl std::fmt::Display for BattleHostError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::UnknownLevel => formatter.write_str("the level has no battlefield"),
+            Self::NotStarted => formatter.write_str("no active battle is running for this level"),
             Self::Battle(error) => write!(formatter, "{error}"),
         }
     }
@@ -512,6 +517,7 @@ rows={rows}",
         match self.arena(arena.level()).await {
             Ok(_) => Ok(()),
             Err(BattleHostError::UnknownLevel) => Err("the level is gone".to_owned()),
+            Err(BattleHostError::NotStarted) => Err("no active battle is running".to_owned()),
             Err(BattleHostError::Battle(error)) => Err(error.to_string()),
         }
     }
@@ -530,14 +536,17 @@ rows={rows}",
         self.package_directory.join(file)
     }
 
-    /// `level`'s battle for a phone, started now when it is not running yet; `None` (logged) when
-    /// it cannot be reached.
+    /// `level`'s battle for a phone; under signed seats, only an already-started arena is returned
+    /// (preventing non-host clients from lazily spawning arenas), while open dev seats keep lazy
+    /// start. Returns `None` (logged) when the battle is not active or cannot be reached.
     pub(crate) async fn hand_arena(&self, level: &str) -> Option<Arc<Arena>> {
-        match self.arena(level).await {
+        let allow_spawn = self.seats().check_host(&HeaderMap::new()).await.is_ok();
+        match self.arena_for_read(level, allow_spawn).await {
             Ok(arena) => Some(arena),
             Err(refusal) => {
                 let reason = match refusal {
                     BattleHostError::UnknownLevel => "no_level".to_owned(),
+                    BattleHostError::NotStarted => "not_started".to_owned(),
                     BattleHostError::Battle(error) => format!("{:?}", error.to_string()),
                 };
                 record(format!(
@@ -552,6 +561,27 @@ rows={rows}",
     /// The battle assets folder (`assets/battle/`).
     pub(crate) fn assets_directory(&self) -> &FilePath {
         &self.settings.assets_directory
+    }
+
+    /// Returns `level`'s running arena when `allow_spawn` is false (returning
+    /// [`BattleHostError::NotStarted`] if the level exists but has not been started), or lazily
+    /// starts it when `allow_spawn` is true (host-authorized or open dev seats).
+    pub(crate) async fn arena_for_read(
+        &self,
+        level: &str,
+        allow_spawn: bool,
+    ) -> Result<Arc<Arena>, BattleHostError> {
+        if allow_spawn {
+            return self.arena(level).await;
+        }
+        if let Some(arena) = self.running(level).await {
+            return Ok(arena);
+        }
+        if self.floors.contains_key(level) {
+            Err(BattleHostError::NotStarted)
+        } else {
+            Err(BattleHostError::UnknownLevel)
+        }
     }
 
     /// `level`'s battle, started now with the host's party when it is not running yet.
@@ -1057,6 +1087,12 @@ fn refused(level: &str, refusal: BattleHostError) -> Response {
             ));
             StatusCode::NOT_FOUND.into_response()
         }
+        BattleHostError::NotStarted => {
+            record(format!(
+                "BATTLE state_refused level={safe_level} reason=not_started"
+            ));
+            (StatusCode::NOT_FOUND, "no active battle is running").into_response()
+        }
         BattleHostError::Battle(error) => {
             record(format!(
                 "BATTLE state_refused level={safe_level} reason=battle error={:?}",
@@ -1079,8 +1115,9 @@ impl BattleHost {
     pub(crate) async fn build_battle_view(
         &self,
         level: &str,
+        allow_spawn: bool,
     ) -> Result<df_battlefield::wire::BattleView, BattleHostError> {
-        let arena = self.arena(level).await?;
+        let arena = self.arena_for_read(level, allow_spawn).await?;
         let (snapshot, waiting_on) = arena
             .snapshot_and_waiting()
             .await
@@ -1146,7 +1183,16 @@ impl BattleHost {
         &self,
         level: &str,
         version: u64,
+        allow_spawn: bool,
     ) -> Result<Arc<Vec<u8>>, WatchJsonError> {
+        if !allow_spawn && self.running(level).await.is_none() {
+            let err = if self.floors.contains_key(level) {
+                BattleHostError::NotStarted
+            } else {
+                BattleHostError::UnknownLevel
+            };
+            return Err(WatchJsonError::Host(err));
+        }
         let mut cache = self.battle_view_cache.lock().await;
         let previous_capacity = match cache.get(level) {
             Some((cached_version, bytes)) if *cached_version == version => {
@@ -1156,7 +1202,7 @@ impl BattleHost {
             None => 4096,
         };
         let view = self
-            .build_battle_view(level)
+            .build_battle_view(level, allow_spawn)
             .await
             .map_err(WatchJsonError::Host)?;
         let mut encoded = Vec::with_capacity(previous_capacity);
@@ -1172,8 +1218,9 @@ impl BattleHost {
         &self,
         level: &str,
         hero: Option<String>,
+        allow_spawn: bool,
     ) -> Result<df_battle_hand::wire::HandView, BattleHostError> {
-        let arena = self.arena(level).await?;
+        let arena = self.arena_for_read(level, allow_spawn).await?;
         let mut answer = arena
             .hand(hero, None)
             .await
@@ -1188,14 +1235,24 @@ async fn battle_state(
     Path(level): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    if host.seats().check_telemetry(&headers).await.is_err() {
+    if host
+        .seats()
+        .check_telemetry_for_level(&headers, &level)
+        .await
+        .is_err()
+    {
         return (
             StatusCode::FORBIDDEN,
             "seat or display authorization required",
         )
             .into_response();
     }
-    let view = match host.build_battle_view(&level).await {
+    let allow_spawn = host
+        .seats()
+        .check_host_for_level(&headers, &level)
+        .await
+        .is_ok();
+    let view = match host.build_battle_view(&level, allow_spawn).await {
         Ok(view) => view,
         Err(refusal) => return refused(&level, refusal),
     };
@@ -1227,14 +1284,24 @@ async fn inspect(
     Query(query): Query<InspectQuery>,
     headers: HeaderMap,
 ) -> Response {
-    if host.seats().check_telemetry(&headers).await.is_err() {
+    if host
+        .seats()
+        .check_telemetry_for_level(&headers, &level)
+        .await
+        .is_err()
+    {
         return (
             StatusCode::FORBIDDEN,
             "seat or display authorization required",
         )
             .into_response();
     }
-    let arena = match host.arena(&level).await {
+    let allow_spawn = host
+        .seats()
+        .check_host_for_level(&headers, &level)
+        .await
+        .is_ok();
+    let arena = match host.arena_for_read(&level, allow_spawn).await {
         Ok(arena) => arena,
         Err(refusal) => return refused(&level, refusal),
     };
@@ -1414,6 +1481,7 @@ async fn dev_action(
 fn replay_refused(action: &str, level: &str, refusal: BattleHostError) -> Response {
     let (status, reason) = match &refusal {
         BattleHostError::UnknownLevel => (StatusCode::NOT_FOUND, "no level".to_owned()),
+        BattleHostError::NotStarted => (StatusCode::NOT_FOUND, "no active battle".to_owned()),
         BattleHostError::Battle(ArenaError::Replay(
             error @ (ReplayError::Unknown(_) | ReplayError::OtherLevel { .. }),
         )) => (StatusCode::NOT_FOUND, error.to_string()),
@@ -1435,14 +1503,24 @@ async fn timeline_view(
     Path(level): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    if host.seats().check_telemetry(&headers).await.is_err() {
+    if host
+        .seats()
+        .check_telemetry_for_level(&headers, &level)
+        .await
+        .is_err()
+    {
         return (
             StatusCode::FORBIDDEN,
             "seat or display authorization required",
         )
             .into_response();
     }
-    let arena = match host.arena(&level).await {
+    let allow_spawn = host
+        .seats()
+        .check_host_for_level(&headers, &level)
+        .await
+        .is_ok();
+    let arena = match host.arena_for_read(&level, allow_spawn).await {
         Ok(arena) => arena,
         Err(refusal) => return replay_refused("timeline", &level, refusal),
     };
@@ -1601,7 +1679,12 @@ async fn gauntlet_status(
     Path(level): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    if host.seats().check_telemetry(&headers).await.is_err() {
+    if host
+        .seats()
+        .check_telemetry_for_level(&headers, &level)
+        .await
+        .is_err()
+    {
         return (
             StatusCode::FORBIDDEN,
             "seat or display authorization required",
@@ -1669,7 +1752,12 @@ async fn gauntlet_play_next(
     Path(level): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    if host.seats().check_host(&headers).await.is_err() {
+    if host
+        .seats()
+        .check_host_for_level(&headers, &level)
+        .await
+        .is_err()
+    {
         return (StatusCode::FORBIDDEN, "host authorization required").into_response();
     }
     gauntlet_advance(host, level, true).await

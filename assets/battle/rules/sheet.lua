@@ -24,6 +24,21 @@ local M = {}
 
 local SIZES = { tiny = true, small = true, medium = true, large = true, huge = true, gargantuan = true }
 local ATTACK_KINDS = { melee = true, ranged = true, melee_or_thrown = true }
+local DAMAGE_TYPES = {
+    acid = true,
+    bludgeoning = true,
+    cold = true,
+    fire = true,
+    force = true,
+    lightning = true,
+    necrotic = true,
+    piercing = true,
+    poison = true,
+    psychic = true,
+    radiant = true,
+    slashing = true,
+    thunder = true,
+}
 
 -- A sheet id ("guiding-bolt", "light-crossbow") as a rules id ("guiding_bolt").
 local function rules_id(id)
@@ -55,6 +70,10 @@ local function attack_entry(sheet_attack, masteries)
     if not integer(sheet_attack.attack_bonus) or type(sheet_attack.damage_type) ~= "string" then
         return nil, "sheet_attack_" .. sheet_attack.id
     end
+    local damage_type = sheet_attack.damage_type:lower()
+    if not DAMAGE_TYPES[damage_type] then
+        return nil, "sheet_attack_damage_type_" .. sheet_attack.id
+    end
     local count, sides, bonus = parse_damage(sheet_attack.damage)
     if not count then return nil, "sheet_attack_damage_" .. sheet_attack.id end
     local id = rules_id(sheet_attack.id)
@@ -64,7 +83,7 @@ local function attack_entry(sheet_attack, masteries)
     local melee, ranged = kind ~= "ranged", kind ~= "melee"
     local range = weapon and util.copy(weapon.range) or nil
     if ranged and not range then return nil, "sheet_attack_range_" .. sheet_attack.id end
-    local parts = { { dice = { count, sides }, bonus = bonus, type = sheet_attack.damage_type } }
+    local parts = { { dice = { count, sides }, bonus = bonus, type = damage_type } }
     local entry = {
         id = id, name = sheet_attack.name or id, weapon = weapon and id or nil, ability = sheet_attack.ability,
         melee = melee, ranged = ranged, reach = melee and (props.reach and 10 or 5) or nil, range = range,

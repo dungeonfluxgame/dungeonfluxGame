@@ -5,8 +5,8 @@
 # (deploy/config/edge.env.production.example, edge.env.staging.example): DF_PUBLIC_HOST, DF_ACME_EMAIL,
 # DF_TRUSTED_PROXIES. (Caddy, unlike the game binary, is configured through its own placeholders.)
 #
-# HOSTNAMES (LAUNCH.md decision 32). Production is ONE public origin, https://dungeonfluxdnd.com (DF_PUBLIC_HOST); the
-# staging environment runs this same file with DF_PUBLIC_HOST=staging.dungeonfluxdnd.com. The edge serves, on that
+# HOSTNAMES (LAUNCH.md decision 32). Production is ONE public origin, https://dungeonflux.com (DF_PUBLIC_HOST); the
+# staging environment runs this same file with DF_PUBLIC_HOST=staging.dungeonflux.com. The edge serves, on that
 # one origin: the static docs/ site (the default), /app/ (the browser client), the APIs, /sessions/* and the other
 # control-plane routes listed in @always_dynamic. The www host redirects to the apex: that site block lives in
 # deploy/edge/extra/www-redirect.caddy, which the PRODUCTION deploy copies into /etc/caddy/extra/ (the staging
@@ -89,6 +89,9 @@
 
 {$DF_PUBLIC_HOST} {
 	encode zstd gzip
+	request_body {
+		max_size 10MB
+	}
 
 	# Collapse repeated slashes BEFORE any matcher runs: //app/api/join/x must not slip past the path matchers (and so past the rate
 	# limiter and the always-dynamic routing). Checked live by deploy/scripts/check-edge-image.sh. UNVERIFIED until that runs.
@@ -130,7 +133,7 @@
 	}
 
 	handle @always_dynamic {
-		# Per-client limits on the unauthenticated pairing and join-code endpoints (module: github.com/mholt/caddy-ratelimit, built into
+		# Per-client limits on dynamic and unauthenticated endpoints (module: github.com/mholt/caddy-ratelimit, built into
 		# the edge image by xcaddy). The numbers are proposals and variables of the edge environment; the application keeps its own
 		# keyed throttle, this is the outer bound. UNVERIFIED until `caddy validate` runs against the built image.
 		rate_limit {
@@ -148,6 +151,54 @@
 				}
 				key {client_ip}
 				events {$DF_RATE_JOIN_EVENTS:20}
+				window {$DF_RATE_WINDOW:1m}
+			}
+			zone auth {
+				match {
+					path /auth/*
+				}
+				key {client_ip}
+				events {$DF_RATE_AUTH_EVENTS:30}
+				window {$DF_RATE_WINDOW:1m}
+			}
+			zone webhooks {
+				match {
+					path /webhooks/*
+				}
+				key {client_ip}
+				events {$DF_RATE_WEBHOOK_EVENTS:120}
+				window {$DF_RATE_WINDOW:1m}
+			}
+			zone api {
+				match {
+					path /app/api/* /api/*
+				}
+				key {client_ip}
+				events {$DF_RATE_API_EVENTS:120}
+				window {$DF_RATE_WINDOW:1m}
+			}
+			zone sessions_join {
+				match {
+					path /sessions/* /join/*
+				}
+				key {client_ip}
+				events {$DF_RATE_SESSIONS_EVENTS:180}
+				window {$DF_RATE_WINDOW:1m}
+			}
+			zone media {
+				match {
+					path /media/*
+				}
+				key {client_ip}
+				events {$DF_RATE_MEDIA_EVENTS:180}
+				window {$DF_RATE_WINDOW:1m}
+			}
+			zone app_dynamic {
+				match {
+					path /app /app/*
+				}
+				key {client_ip}
+				events {$DF_RATE_APP_EVENTS:180}
 				window {$DF_RATE_WINDOW:1m}
 			}
 		}
@@ -174,6 +225,13 @@
 			}
 		}
 		handle {
+			rate_limit {
+				zone fallback_dynamic {
+					key {client_ip}
+					events {$DF_RATE_DYNAMIC_EVENTS:120}
+					window {$DF_RATE_WINDOW:1m}
+				}
+			}
 			import control_plane
 		}
 	}

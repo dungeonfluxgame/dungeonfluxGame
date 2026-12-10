@@ -26,6 +26,9 @@ pub const BATTLE_ROLE_DISPLAY: &str = "*display";
 /// Role marker in the `<hero>` slot authorizing battle telemetry/read routes only for a seated
 /// phone without an active hero mapping; never display, host, or hero hand control.
 pub const BATTLE_ROLE_SEAT: &str = "*seat";
+/// Wildcard level marker permitted only for role grants (`*host`, `*display`, `*seat`, `*`) when
+/// no concrete battle level is active.
+pub const BATTLE_LEVEL_WILDCARD: &str = "*";
 /// Minimum trimmed byte length required for [`BATTLE_SEAT_SECRET_ENV`].
 pub const MIN_BATTLE_SEAT_SECRET_BYTES: usize = 16;
 
@@ -45,16 +48,43 @@ pub trait HeroSeats: Send + Sync {
         Box::pin(ready(Err(HandError::NotYourHero)))
     }
 
+    /// Decides whether the request carries host-level authorization for `level`.
+    fn check_host_for_level<'a>(
+        &'a self,
+        headers: &'a HeaderMap,
+        _level: &'a str,
+    ) -> SeatCheck<'a> {
+        self.check_host(headers)
+    }
+
     /// Decides whether the request carries TV display or host authorization (e.g. reporting TV
     /// opening-sequence completion or skip). Fails closed by default.
     fn check_display_or_host<'a>(&'a self, _headers: &'a HeaderMap) -> SeatCheck<'a> {
         Box::pin(ready(Err(HandError::NotYourHero)))
     }
 
+    /// Decides whether the request carries TV display or host authorization for `level`.
+    fn check_display_or_host_for_level<'a>(
+        &'a self,
+        headers: &'a HeaderMap,
+        _level: &'a str,
+    ) -> SeatCheck<'a> {
+        self.check_display_or_host(headers)
+    }
+
     /// Decides whether the request carries seated-player or display authorization for battle
     /// telemetry log and read routes. Fails closed by default.
     fn check_telemetry<'a>(&'a self, _headers: &'a HeaderMap) -> SeatCheck<'a> {
         Box::pin(ready(Err(HandError::NotYourHero)))
+    }
+
+    /// Decides whether the request carries seated-player or display authorization for `level`.
+    fn check_telemetry_for_level<'a>(
+        &'a self,
+        headers: &'a HeaderMap,
+        _level: &'a str,
+    ) -> SeatCheck<'a> {
+        self.check_telemetry(headers)
     }
 }
 
@@ -105,22 +135,36 @@ impl SignedBattleSeats {
         Self { secret: key }
     }
 
-    fn verify_grant_token_at<'a>(&self, grant: &'a str, now_ms: u64) -> Result<&'a str, HandError> {
+    fn verify_grant_token_at<'a>(
+        &self,
+        grant: &'a str,
+        now_ms: u64,
+    ) -> Result<(&'a str, &'a str), HandError> {
         let Some(secret) = self.secret.as_deref() else {
             return Err(HandError::NotYourHero);
         };
         let mut parts = grant.trim().split('.');
-        let (Some(version), Some(seat_str), Some(hero_str), Some(exp_str), Some(mac_hex), None) = (
+        let (
+            Some(version),
+            Some(seat_str),
+            Some(hero_str),
+            Some(level_str),
+            Some(exp_str),
+            Some(mac_hex),
+            None,
+        ) = (
             parts.next(),
             parts.next(),
             parts.next(),
             parts.next(),
             parts.next(),
             parts.next(),
-        ) else {
+            parts.next(),
+        )
+        else {
             return Err(HandError::NotYourHero);
         };
-        if version != "v1" || !is_valid_grant_hero(hero_str) {
+        if version != "v2" || !is_valid_grant_hero(hero_str) || !is_valid_grant_level(level_str) {
             return Err(HandError::NotYourHero);
         }
         let Some(seat) = parse_canonical_u64(seat_str) else {
@@ -138,24 +182,55 @@ impl SignedBattleSeats {
         let Some(provided_mac) = decode_lower_hex_32(mac_hex) else {
             return Err(HandError::NotYourHero);
         };
-        let payload = format!("DFBATTLEG1\0{seat}\0{hero_str}\0{exp_ms}");
+        let payload = format!("DFBATTLEG2\0{seat}\0{hero_str}\0{level_str}\0{exp_ms}");
         let expected_mac = hmac_sha256(secret, payload.as_bytes());
         if !ct_eq_32(&expected_mac, &provided_mac) {
             return Err(HandError::NotYourHero);
         }
-        Ok(hero_str)
+        Ok((hero_str, level_str))
     }
 
-    /// Verifies `grant` for hero hand control of `requested_hero` at `now_ms` (Unix epoch
-    /// milliseconds). Role markers (`*host`, `*display`, or any `*`-prefixed token other than
-    /// exact `"*"`) never authorize hero hand control.
+    /// Verifies `grant` for hero hand control of `requested_hero` on `requested_level` at
+    /// `now_ms` (Unix epoch milliseconds). Role markers (`*host`, `*display`, or any `*`-prefixed
+    /// token other than exact `"*"`) never authorize hero hand control. A level-scoped grant must
+    /// match `requested_level` exactly.
+    pub fn verify_grant_for_level_at(
+        &self,
+        grant: &str,
+        requested_level: &str,
+        requested_hero: &str,
+        now_ms: u64,
+    ) -> Result<(), HandError> {
+        if requested_level.is_empty() {
+            return Err(HandError::NotYourHero);
+        }
+        let (hero_str, level_str) = self.verify_grant_token_at(grant, now_ms)?;
+        if !level_matches(level_str, requested_level) {
+            return Err(HandError::NotYourHero);
+        }
+        if hero_str == "*" {
+            return Ok(());
+        }
+        if hero_str.starts_with('*') || requested_hero.is_empty() || requested_hero.starts_with('*')
+        {
+            return Err(HandError::NotYourHero);
+        }
+        if hero_str == requested_hero {
+            Ok(())
+        } else {
+            Err(HandError::NotYourHero)
+        }
+    }
+
+    /// Verifies `grant` for hero hand control of `requested_hero` at `now_ms` without constraining
+    /// level (prefer [`Self::verify_grant_for_level_at`] whenever a level is known).
     pub fn verify_grant_at(
         &self,
         grant: &str,
         requested_hero: &str,
         now_ms: u64,
     ) -> Result<(), HandError> {
-        let hero_str = self.verify_grant_token_at(grant, now_ms)?;
+        let (hero_str, _) = self.verify_grant_token_at(grant, now_ms)?;
         if hero_str == "*" {
             return Ok(());
         }
@@ -172,7 +247,25 @@ impl SignedBattleSeats {
 
     /// Verifies `grant` for host-only routes (such as advancing gauntlet waves) at `now_ms`.
     pub fn verify_host_grant_at(&self, grant: &str, now_ms: u64) -> Result<(), HandError> {
-        let hero_str = self.verify_grant_token_at(grant, now_ms)?;
+        let (hero_str, _) = self.verify_grant_token_at(grant, now_ms)?;
+        if hero_str == BATTLE_ROLE_HOST || hero_str == "*" {
+            Ok(())
+        } else {
+            Err(HandError::NotYourHero)
+        }
+    }
+
+    /// Verifies `grant` for host-only routes on `requested_level` at `now_ms`.
+    pub fn verify_host_grant_for_level_at(
+        &self,
+        grant: &str,
+        requested_level: &str,
+        now_ms: u64,
+    ) -> Result<(), HandError> {
+        let (hero_str, level_str) = self.verify_grant_token_at(grant, now_ms)?;
+        if !level_matches(level_str, requested_level) {
+            return Err(HandError::NotYourHero);
+        }
         if hero_str == BATTLE_ROLE_HOST || hero_str == "*" {
             Ok(())
         } else {
@@ -187,7 +280,25 @@ impl SignedBattleSeats {
         grant: &str,
         now_ms: u64,
     ) -> Result<(), HandError> {
-        let hero_str = self.verify_grant_token_at(grant, now_ms)?;
+        let (hero_str, _) = self.verify_grant_token_at(grant, now_ms)?;
+        if hero_str == BATTLE_ROLE_DISPLAY || hero_str == BATTLE_ROLE_HOST || hero_str == "*" {
+            Ok(())
+        } else {
+            Err(HandError::NotYourHero)
+        }
+    }
+
+    /// Verifies `grant` for TV display or host actions on `requested_level` at `now_ms`.
+    pub fn verify_display_or_host_grant_for_level_at(
+        &self,
+        grant: &str,
+        requested_level: &str,
+        now_ms: u64,
+    ) -> Result<(), HandError> {
+        let (hero_str, level_str) = self.verify_grant_token_at(grant, now_ms)?;
+        if !level_matches(level_str, requested_level) {
+            return Err(HandError::NotYourHero);
+        }
         if hero_str == BATTLE_ROLE_DISPLAY || hero_str == BATTLE_ROLE_HOST || hero_str == "*" {
             Ok(())
         } else {
@@ -198,7 +309,7 @@ impl SignedBattleSeats {
     /// Verifies `grant` for battle telemetry/read routes at `now_ms`. Accepts display, host,
     /// seated-without-hero (`*seat`), wildcard, or any seated hero grant.
     pub fn verify_telemetry_grant_at(&self, grant: &str, now_ms: u64) -> Result<(), HandError> {
-        let hero_str = self.verify_grant_token_at(grant, now_ms)?;
+        let (hero_str, _) = self.verify_grant_token_at(grant, now_ms)?;
         if hero_str == BATTLE_ROLE_DISPLAY
             || hero_str == BATTLE_ROLE_HOST
             || hero_str == BATTLE_ROLE_SEAT
@@ -210,6 +321,34 @@ impl SignedBattleSeats {
             Err(HandError::NotYourHero)
         }
     }
+
+    /// Verifies `grant` for battle telemetry/read routes on `requested_level` at `now_ms`.
+    pub fn verify_telemetry_grant_for_level_at(
+        &self,
+        grant: &str,
+        requested_level: &str,
+        now_ms: u64,
+    ) -> Result<(), HandError> {
+        let (hero_str, level_str) = self.verify_grant_token_at(grant, now_ms)?;
+        if !level_matches(level_str, requested_level) {
+            return Err(HandError::NotYourHero);
+        }
+        if hero_str == BATTLE_ROLE_DISPLAY
+            || hero_str == BATTLE_ROLE_HOST
+            || hero_str == BATTLE_ROLE_SEAT
+            || hero_str == "*"
+            || (!hero_str.is_empty() && !hero_str.starts_with('*'))
+        {
+            Ok(())
+        } else {
+            Err(HandError::NotYourHero)
+        }
+    }
+}
+
+fn level_matches(grant_level: &str, requested_level: &str) -> bool {
+    !requested_level.is_empty()
+        && (grant_level == BATTLE_LEVEL_WILDCARD || grant_level == requested_level)
 }
 
 fn grant_header(headers: &HeaderMap) -> Result<&str, HandError> {
@@ -224,9 +363,9 @@ fn grant_header(headers: &HeaderMap) -> Result<&str, HandError> {
 }
 
 impl HeroSeats for SignedBattleSeats {
-    fn check<'a>(&'a self, headers: &'a HeaderMap, _: &'a str, hero: &'a str) -> SeatCheck<'a> {
+    fn check<'a>(&'a self, headers: &'a HeaderMap, level: &'a str, hero: &'a str) -> SeatCheck<'a> {
         let outcome = grant_header(headers)
-            .and_then(|grant| self.verify_grant_at(grant, hero, now_unix_ms()));
+            .and_then(|grant| self.verify_grant_for_level_at(grant, level, hero, now_unix_ms()));
         Box::pin(ready(outcome))
     }
 
@@ -236,9 +375,26 @@ impl HeroSeats for SignedBattleSeats {
         Box::pin(ready(outcome))
     }
 
+    fn check_host_for_level<'a>(&'a self, headers: &'a HeaderMap, level: &'a str) -> SeatCheck<'a> {
+        let outcome = grant_header(headers)
+            .and_then(|grant| self.verify_host_grant_for_level_at(grant, level, now_unix_ms()));
+        Box::pin(ready(outcome))
+    }
+
     fn check_display_or_host<'a>(&'a self, headers: &'a HeaderMap) -> SeatCheck<'a> {
         let outcome = grant_header(headers)
             .and_then(|grant| self.verify_display_or_host_grant_at(grant, now_unix_ms()));
+        Box::pin(ready(outcome))
+    }
+
+    fn check_display_or_host_for_level<'a>(
+        &'a self,
+        headers: &'a HeaderMap,
+        level: &'a str,
+    ) -> SeatCheck<'a> {
+        let outcome = grant_header(headers).and_then(|grant| {
+            self.verify_display_or_host_grant_for_level_at(grant, level, now_unix_ms())
+        });
         Box::pin(ready(outcome))
     }
 
@@ -247,28 +403,74 @@ impl HeroSeats for SignedBattleSeats {
             .and_then(|grant| self.verify_telemetry_grant_at(grant, now_unix_ms()));
         Box::pin(ready(outcome))
     }
+
+    fn check_telemetry_for_level<'a>(
+        &'a self,
+        headers: &'a HeaderMap,
+        level: &'a str,
+    ) -> SeatCheck<'a> {
+        let outcome = grant_header(headers).and_then(|grant| {
+            self.verify_telemetry_grant_for_level_at(grant, level, now_unix_ms())
+        });
+        Box::pin(ready(outcome))
+    }
 }
 
-/// Signs a `v1.<seat>.<hero>.<exp_ms>.<hex_hmac_sha256>` battle seat grant token using `secret`.
-/// Returns `None` if `secret` is shorter than [`MIN_BATTLE_SEAT_SECRET_BYTES`] bytes after
-/// trimming, if `seat == 0` for any role other than [`BATTLE_ROLE_DISPLAY`], or if `hero` contains
-/// disallowed characters.
-pub fn sign_battle_seat_grant(secret: &str, seat: u64, hero: &str, exp_ms: u64) -> Option<String> {
+fn sign_battle_seat_grant_raw(
+    secret: &str,
+    seat: u64,
+    hero: &str,
+    level: &str,
+    exp_ms: u64,
+) -> Option<String> {
     let key = secret.trim();
     if key.len() < MIN_BATTLE_SEAT_SECRET_BYTES
         || (seat == 0 && hero != BATTLE_ROLE_DISPLAY)
         || !is_valid_grant_hero(hero)
+        || !is_valid_grant_level(level)
     {
         return None;
     }
-    let payload = format!("DFBATTLEG1\0{seat}\0{hero}\0{exp_ms}");
+    let payload = format!("DFBATTLEG2\0{seat}\0{hero}\0{level}\0{exp_ms}");
     let mac = encode_lower_hex_32(&hmac_sha256(key.as_bytes(), payload.as_bytes()));
-    Some(format!("v1.{seat}.{hero}.{exp_ms}.{mac}"))
+    Some(format!("v2.{seat}.{hero}.{level}.{exp_ms}.{mac}"))
+}
+
+/// Signs a level-scoped `v2.<seat>.<hero>.<level>.<exp_ms>.<hex_hmac_sha256>` battle seat grant
+/// token using `secret`. Returns `None` if `secret` is shorter than
+/// [`MIN_BATTLE_SEAT_SECRET_BYTES`] bytes after trimming, if `seat == 0` for any role other than
+/// [`BATTLE_ROLE_DISPLAY`], if `level == "*"` for a player hero (wildcard levels are allowed only
+/// for role grants `*host`, `*display`, `*seat`, `*`), or if `hero`/`level` contain disallowed
+/// characters.
+pub fn sign_battle_seat_grant_for_level(
+    secret: &str,
+    seat: u64,
+    hero: &str,
+    level: &str,
+    exp_ms: u64,
+) -> Option<String> {
+    if level == BATTLE_LEVEL_WILDCARD && !hero.starts_with('*') {
+        return None;
+    }
+    sign_battle_seat_grant_raw(secret, seat, hero, level, exp_ms)
+}
+
+/// Signs a `v2` battle seat grant token with wildcard level (`*`) for legacy/role callers; prefer
+/// [`sign_battle_seat_grant_for_level`] to bind grants to a concrete battle level.
+pub fn sign_battle_seat_grant(secret: &str, seat: u64, hero: &str, exp_ms: u64) -> Option<String> {
+    sign_battle_seat_grant_raw(secret, seat, hero, BATTLE_LEVEL_WILDCARD, exp_ms)
 }
 
 fn is_valid_grant_hero(hero: &str) -> bool {
     !hero.is_empty()
         && !hero
+            .chars()
+            .any(|ch| ch == '.' || ch == '\0' || ch == '\r' || ch == '\n' || ch.is_whitespace())
+}
+
+fn is_valid_grant_level(level: &str) -> bool {
+    !level.is_empty()
+        && !level
             .chars()
             .any(|ch| ch == '.' || ch == '\0' || ch == '\r' || ch == '\n' || ch.is_whitespace())
 }
@@ -336,7 +538,8 @@ fn decode_lower_hex_32(hex: &str) -> Option<[u8; 32]> {
         _ => None,
     };
     let mut out = [0u8; 32];
-    for (slot, pair) in out.iter_mut().zip(bytes.chunks_exact(2)) {
+    let (pairs, _) = bytes.as_chunks::<2>();
+    for (slot, pair) in out.iter_mut().zip(pairs) {
         let hi = nibble(pair[0])?;
         let lo = nibble(pair[1])?;
         *slot = (hi << 4) | lo;
@@ -664,9 +867,9 @@ mod tests {
         // Seat 0 is rejected for every role except `*display` at both sign and verify time.
         for role in ["*", BATTLE_ROLE_HOST, BATTLE_ROLE_SEAT, "hero-1"] {
             assert_eq!(sign_battle_seat_grant(SECRET, 0, role, future_ms), None);
-            let payload = format!("DFBATTLEG1\00\0{role}\0{future_ms}");
+            let payload = format!("DFBATTLEG2\00\0{role}\0church\0{future_ms}");
             let mac = encode_lower_hex_32(&hmac_sha256(SECRET.as_bytes(), payload.as_bytes()));
-            let raw_zero = format!("v1.0.{role}.{future_ms}.{mac}");
+            let raw_zero = format!("v2.0.{role}.church.{future_ms}.{mac}");
             assert_eq!(
                 seats.verify_telemetry_grant_at(&raw_zero, 1_000),
                 Err(HandError::NotYourHero)
@@ -684,5 +887,69 @@ mod tests {
                 Err(HandError::NotYourHero)
             );
         }
+    }
+
+    #[tokio::test]
+    async fn level_scoped_grant_for_level_a_is_rejected_on_level_b() {
+        let seats = SignedBattleSeats::new(Some(SECRET));
+        let future_ms = now_unix_ms().saturating_add(60_000);
+
+        // Player hero grants MUST bind a concrete level (wildcard `*` rejected at mint time).
+        assert_eq!(
+            sign_battle_seat_grant_for_level(SECRET, 1, "hero-1", BATTLE_LEVEL_WILDCARD, future_ms),
+            None
+        );
+
+        let level_a_hero =
+            sign_battle_seat_grant_for_level(SECRET, 1, "hero-1", "level_a", future_ms)
+                .expect("mints level_a hero grant");
+        let level_a_headers = header_with_grant(&level_a_hero);
+
+        assert_eq!(
+            seats.check(&level_a_headers, "level_a", "hero-1").await,
+            Ok(())
+        );
+        assert_eq!(
+            seats.check(&level_a_headers, "level_b", "hero-1").await,
+            Err(HandError::NotYourHero),
+            "grant minted for level_a must be rejected on level_b"
+        );
+        assert_eq!(
+            seats
+                .check_telemetry_for_level(&level_a_headers, "level_a")
+                .await,
+            Ok(())
+        );
+        assert_eq!(
+            seats
+                .check_telemetry_for_level(&level_a_headers, "level_b")
+                .await,
+            Err(HandError::NotYourHero),
+            "level-scoped grant must not read telemetry on another level"
+        );
+
+        let level_a_host =
+            sign_battle_seat_grant_for_level(SECRET, 1, BATTLE_ROLE_HOST, "level_a", future_ms)
+                .expect("mints level_a host grant");
+        let host_headers = header_with_grant(&level_a_host);
+        assert_eq!(
+            seats.check_host_for_level(&host_headers, "level_a").await,
+            Ok(())
+        );
+        assert_eq!(
+            seats.check_host_for_level(&host_headers, "level_b").await,
+            Err(HandError::NotYourHero)
+        );
+
+        // Legacy unscoped v1 tokens are rejected outright.
+        let v1_payload = format!("DFBATTLEG1\01\0hero-1\0{future_ms}");
+        let v1_mac = encode_lower_hex_32(&hmac_sha256(SECRET.as_bytes(), v1_payload.as_bytes()));
+        let v1_token = format!("v1.1.hero-1.{future_ms}.{v1_mac}");
+        assert_eq!(
+            seats
+                .check(&header_with_grant(&v1_token), "level_a", "hero-1")
+                .await,
+            Err(HandError::NotYourHero)
+        );
     }
 }

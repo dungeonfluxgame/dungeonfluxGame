@@ -7,10 +7,11 @@
 //! cancellation, deadline expiry and session drop leave neither helpers nor
 //! stream tasks behind.
 //!
-//! This module never pins a CLI version, model name or tool policy, never
-//! restricts the inherited environment, and never caps the process count:
-//! the job carries only `KILL_ON_JOB_CLOSE`. Prompts and server text may flow
-//! through these pipes, so finished sessions never retain byte content.
+//! This module never pins a CLI version, model name or tool policy, restricts
+//! the child environment to an explicit allowlist via `CREATE_UNICODE_ENVIRONMENT`,
+//! and never caps the process count: the job carries only `KILL_ON_JOB_CLOSE`.
+//! Prompts and server text may flow through these pipes, so finished sessions
+//! never retain byte content.
 
 use std::{
     ffi::{OsStr, OsString},
@@ -45,9 +46,12 @@ use windows_sys::Win32::{
 };
 
 use super::process::{
-    KILL_WAIT_TIMEOUT, ProcessError, ProcessSession, ProcessSpec, StreamLimits,
+    KILL_WAIT_TIMEOUT, ProcessError, ProcessSession, ProcessSpec, StreamLimits, child_env,
     discard_remaining_stdout, discard_stderr, join_drain, read_framed_line,
 };
+
+/// Requests a UTF-16 `lpEnvironment` block in `CreateProcessW`.
+const CREATE_UNICODE_ENVIRONMENT: u32 = 0x0000_0400;
 
 /// How often a finished child is re-polled while draining a session.
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -226,6 +230,44 @@ fn command_line(executable: &Path, args: &[OsString]) -> Result<Vec<u16>, Proces
     Ok(result)
 }
 
+/// Encodes a filtered environment list into a Windows UTF-16 double-NUL-terminated
+/// environment block sorted case-insensitively by variable name, as required by
+/// `CreateProcessW` with `CREATE_UNICODE_ENVIRONMENT`.
+fn encode_windows_env_block(entries: &[(OsString, OsString)]) -> Result<Vec<u16>, ProcessError> {
+    let mut sorted: Vec<(Vec<u16>, Vec<u16>, Vec<u16>)> = Vec::with_capacity(entries.len());
+    for (key, value) in entries {
+        let key_wide = wide(key)?;
+        let value_wide = wide(value)?;
+        if key_wide.is_empty() || key_wide.contains(&(b'=' as u16)) {
+            continue;
+        }
+        let sort_key: Vec<u16> = key_wide
+            .iter()
+            .map(|&unit| {
+                if (u16::from(b'a')..=u16::from(b'z')).contains(&unit) {
+                    unit - 32
+                } else {
+                    unit
+                }
+            })
+            .collect();
+        sorted.push((sort_key, key_wide, value_wide));
+    }
+    sorted.sort_by(|left, right| left.0.cmp(&right.0));
+    let mut block = Vec::new();
+    for (_, key_wide, value_wide) in sorted {
+        block.extend_from_slice(&key_wide);
+        block.push(b'=' as u16);
+        block.extend_from_slice(&value_wide);
+        block.push(0);
+    }
+    if block.is_empty() {
+        block.push(0);
+    }
+    block.push(0);
+    Ok(block)
+}
+
 fn spawn_failed() -> ProcessError {
     // SAFETY: reads the calling thread's last Win32 error.
     let kind = match unsafe { GetLastError() } {
@@ -279,12 +321,14 @@ fn spawn_in_job(
     let mut cwd = wide(directory.as_os_str())?;
     cwd.push(0);
     let mut command = command_line(executable, args)?;
+    let environment = encode_windows_env_block(&child_env())?;
     let mut process = PROCESS_INFORMATION::default();
-    // The child inherits the ambient environment so the CLI keeps its
-    // configured authentication; assignment below is atomic, so a helper
-    // that starts before it cannot exist.
-    // SAFETY: all pointers reference live NUL-terminated inputs, the handle list contains only
-    // our inherited stdio handles, and JOB_LIST assigns the child before its first instruction.
+    // The child receives only the explicit allowlisted UTF-16 environment block so server
+    // secrets never leak into the helper; assignment below is atomic, so a helper that
+    // starts before job attachment cannot exist.
+    // SAFETY: all pointers reference live NUL-terminated inputs (environment is double-NUL
+    // UTF-16 with CREATE_UNICODE_ENVIRONMENT), the handle list contains only our inherited
+    // stdio handles, and JOB_LIST assigns the child before its first instruction.
     if unsafe {
         CreateProcessW(
             program.as_ptr(),
@@ -292,8 +336,8 @@ fn spawn_in_job(
             ptr::null(),
             ptr::null(),
             1,
-            EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW,
-            ptr::null(),
+            EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+            environment.as_ptr().cast(),
             cwd.as_ptr(),
             &startup.StartupInfo,
             &mut process,
@@ -540,5 +584,63 @@ mod tests {
             }
         );
         cleanup_dir(&dir);
+    }
+
+    #[test]
+    fn windows_env_block_strips_secrets_and_preserves_allowlisted_vars() {
+        let filtered = crate::backends::codex_cli::process::filter_child_env(vec![
+            (
+                OsString::from("Path"),
+                OsString::from(r"C:\Windows\System32"),
+            ),
+            (OsString::from("CODEX_HOME"), OsString::from(r"C:\codex")),
+            (OsString::from("SystemRoot"), OsString::from(r"C:\Windows")),
+            (
+                OsString::from("DF_STRIPE_SECRET_KEY"),
+                OsString::from("sk_live_secret"),
+            ),
+            (
+                OsString::from("DATABASE_URL"),
+                OsString::from("postgres://user:pass@localhost/db"),
+            ),
+            (
+                OsString::from("OPENAI_API_KEY"),
+                OsString::from("sk-ambient"),
+            ),
+            (
+                OsString::from("PAYPAL_CLIENT_SECRET"),
+                OsString::from("pp-secret"),
+            ),
+        ]);
+        let block = super::encode_windows_env_block(&filtered).unwrap();
+        assert!(block.ends_with(&[0, 0]));
+        let decoded: Vec<String> = block[..block.len() - 1]
+            .split(|&unit| unit == 0)
+            .filter(|entry| !entry.is_empty())
+            .map(String::from_utf16_lossy)
+            .collect();
+        assert_eq!(
+            decoded,
+            vec![
+                r"CODEX_HOME=C:\codex",
+                r"Path=C:\Windows\System32",
+                r"SystemRoot=C:\Windows",
+            ]
+        );
+        assert!(
+            !decoded
+                .iter()
+                .any(|line| line.contains("DF_STRIPE_SECRET_KEY"))
+        );
+        assert!(!decoded.iter().any(|line| line.contains("DATABASE_URL")));
+        assert!(!decoded.iter().any(|line| line.contains("OPENAI_API_KEY")));
+        assert!(
+            !decoded
+                .iter()
+                .any(|line| line.contains("PAYPAL_CLIENT_SECRET"))
+        );
+
+        let empty = super::encode_windows_env_block(&[]).unwrap();
+        assert_eq!(empty, vec![0, 0]);
     }
 }

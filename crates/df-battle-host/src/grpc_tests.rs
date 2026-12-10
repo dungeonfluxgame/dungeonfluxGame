@@ -364,6 +364,42 @@ async fn watch_hand_enforces_signed_seat_grants_and_blocks_cross_hero_or_empty()
         .metadata_mut()
         .insert(BATTLE_SEAT_GRANT_HEADER, grant.parse().expect("meta"));
     assert!(unauthed.watch_hand(meta_req).await.is_ok());
+
+    // Level-scoped grant for LEVEL is rejected on another level, and non-host WatchBattle /
+    // WatchHand never lazily spawns an unstarted arena.
+    use crate::hand::seats::{BATTLE_ROLE_DISPLAY, sign_battle_seat_grant_for_level};
+    let scoped =
+        sign_battle_seat_grant_for_level(SECRET, 1, "hero", LEVEL, u64::MAX).expect("scoped");
+    let scoped_svc = BattleGrpcService::with_upgrade_seat_grant(
+        Arc::downgrade(&host),
+        Some(HeaderValue::from_str(&scoped).expect("header")),
+    );
+    let cross_level = scoped_svc
+        .watch_hand(Request::new(WatchHandRequest {
+            level: "bbbbbbbb".to_owned(),
+            actor_id: "hero".to_owned(),
+        }))
+        .await
+        .err()
+        .expect("grant for LEVEL must be rejected on bbbbbbbb");
+    assert_eq!(cross_level.code(), tonic::Code::PermissionDenied);
+
+    let disp_other =
+        sign_battle_seat_grant_for_level(SECRET, 0, BATTLE_ROLE_DISPLAY, "bbbbbbbb", u64::MAX)
+            .expect("disp");
+    let disp_svc = BattleGrpcService::with_upgrade_seat_grant(
+        Arc::downgrade(&host),
+        Some(HeaderValue::from_str(&disp_other).expect("header")),
+    );
+    let not_started = disp_svc
+        .watch_battle(Request::new(WatchBattleRequest {
+            level: "bbbbbbbb".to_owned(),
+        }))
+        .await
+        .err()
+        .expect("non-host watch_battle must not lazily spawn unstarted arena");
+    assert_eq!(not_started.code(), tonic::Code::NotFound);
+    assert!(host.running("bbbbbbbb").await.is_none());
 }
 
 #[tokio::test]
@@ -623,7 +659,7 @@ async fn watch_hand_and_watch_battle_enforce_auth_and_recheck_grant_expiry_on_pu
         .expect("hand push arrives")
         .expect("stream yields error");
     assert_eq!(
-        hand_next.err().expect("must fail after expiry").code(),
+        hand_next.expect_err("must fail after expiry").code(),
         tonic::Code::PermissionDenied
     );
     assert!(
@@ -636,7 +672,7 @@ async fn watch_hand_and_watch_battle_enforce_auth_and_recheck_grant_expiry_on_pu
         .expect("battle push arrives")
         .expect("stream yields error");
     assert_eq!(
-        battle_next.err().expect("must fail after expiry").code(),
+        battle_next.expect_err("must fail after expiry").code(),
         tonic::Code::PermissionDenied
     );
     assert!(

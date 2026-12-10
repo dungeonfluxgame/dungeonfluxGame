@@ -32,7 +32,11 @@ exit 0
 EOF
 cat > "$work/bin/psql" <<'EOF'
 #!/bin/sh
-printf 'dungeonflux\ndungeonflux_demo_20261025\n'
+if [ -n "${FAKE_PSQL_DATABASES:-}" ]; then
+  printf '%b' "$FAKE_PSQL_DATABASES"
+else
+  printf 'dungeonflux\ndungeonflux_demo_20261025\ndf_portal_demo\n'
+fi
 EOF
 cat > "$work/bin/pg_dump" <<'EOF'
 #!/bin/sh
@@ -93,7 +97,10 @@ run_backup() {
 : > "$work/log"
 run_backup
 check 'backup enforces root ownership and private directory permissions' bash -c 'grep -q "^chown root:root" "$1" && grep -q "^chmod 0700" "$1"' _ "$root/deploy/demo/backup/backup.sh"
-check 'both DungeonFlux database names are dumped in custom format' bash -c 'grep -q -- "--format=custom" "$1" && grep -q "dungeonflux_demo_20261025" "$1" && grep -q "dungeonflux$" "$1"' _ "$work/log"
+check 'backup query includes df_portal_* databases' grep -Fq 'df\\_portal\\_%' "$root/deploy/demo/backup/backup.sh"
+check 'all DungeonFlux and portal database names are dumped in custom format' bash -c 'grep -q -- "--format=custom" "$1" && grep -q "dungeonflux_demo_20261025" "$1" && grep -q "dungeonflux$" "$1" && grep -q "df_portal_demo$" "$1"' _ "$work/log"
+if FAKE_PSQL_DATABASES='evil_db\n' run_backup 2>/dev/null; then result=0; else result=$?; fi
+check 'unexpected database names are rejected' test "$result" -ne 0
 check 'global roles are dumped alongside database archives' bash -c 'grep -q -- "--globals-only" "$1" && test -s "$2"' _ "$work/log" "$(find "$work/backups" -name globals.sql | head -n 1)"
 check 'dump files are owner-only' grep -q 'find "$stage_dir" -type f -exec chmod 0600' "$root/deploy/demo/backup/backup.sh"
 

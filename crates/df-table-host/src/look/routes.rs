@@ -215,14 +215,17 @@ where
         let caller = seat_of(&state, &headers).await?;
         still_holds(&state, &caller.1, caller.0).await?;
         let seat = caller.0;
-        if matches!(route, "refine" | "details" | "pack" | "lock")
-            && let Err(retry_after_s) = allow_look_generation(Arc::as_ptr(&state) as usize, seat)
-        {
-            state.record_line(format!(
-                "LOOK rate_limited route={route} seat={seat} retry_after_s={retry_after_s}"
-            ));
-            rate_limited = Some(retry_after_s);
-            return Err(LookError::Stopped);
+        if matches!(route, "refine" | "details" | "pack" | "lock") {
+            if let Ok(engine) = state.engine() {
+                crate::seat::table::withheld_gate(engine, seat, false).await?;
+            }
+            if let Err(retry_after_s) = allow_look_generation(Arc::as_ptr(&state) as usize, seat) {
+                state.record_line(format!(
+                    "LOOK rate_limited route={route} seat={seat} retry_after_s={retry_after_s}"
+                ));
+                rate_limited = Some(retry_after_s);
+                return Err(LookError::Stopped);
+            }
         }
         // Only the developer's command line waits for a picture (`DEV_WAIT_HEADER`, refused on
         // the player listener and compiled out of production builds); a phone never does.
@@ -564,4 +567,80 @@ pub fn router_with(
         .route(path::REFERENCE, get(reference))
         .with_state(Arc::clone(&app))
         .merge(player_router(app))
+}
+
+#[cfg(test)]
+mod tests {
+    use df_playground::path::{
+        PLAY_JOIN, PLAY_LOOK_DETAILS, PLAY_LOOK_LOCK, PLAY_LOOK_PACK, PLAY_LOOK_REFINE,
+        PLAY_LOOK_START, SEAT_KEY_HEADER,
+    };
+    use df_playground::seat::wire::hex_digits;
+    use df_table::identity::SeatId;
+
+    use crate::engine::fence::{FenceUpdate, HoldKey};
+    use crate::test_support::{STARTER_FILES, raw_exchange, start};
+
+    async fn post_as(
+        port: u16,
+        path: &str,
+        phone: &str,
+        body: &str,
+    ) -> (String, serde_json::Value) {
+        let req = format!(
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{SEAT_KEY_HEADER}: {phone}\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n\
+             {body}",
+            body.len()
+        );
+        let answer = raw_exchange(port, &req).await;
+        let status = answer.split(' ').nth(1).unwrap_or("").to_owned();
+        let json = answer
+            .split_once("\r\n\r\n")
+            .and_then(|(_, payload)| serde_json::from_str(payload).ok())
+            .unwrap_or(serde_json::Value::Null);
+        (status, json)
+    }
+
+    #[tokio::test]
+    async fn held_seat_is_blocked_before_paid_look_ai_routes() {
+        let running = start(&STARTER_FILES).await;
+        let phone = hex_digits(&[212_u8; 32]);
+        let join = serde_json::json!({
+            "kind": "guest",
+            "name": "Ann",
+            "code": running.state.seats().room_code(),
+        })
+        .to_string();
+        let (status, joined) = post_as(running.port, PLAY_JOIN, &phone, &join).await;
+        assert_eq!(status, "200", "{joined}");
+        let start_body =
+            serde_json::json!({ "name": "Thorin", "species": "dwarf", "class": "fighter" })
+                .to_string();
+        let (status, started) = post_as(running.port, PLAY_LOOK_START, &phone, &start_body).await;
+        assert_eq!(status, "200", "{started}");
+
+        let engine = running.state.engine().expect("dev engine runs");
+        let hold = HoldKey::SeatHeld {
+            seat: SeatId::new(1),
+        };
+        engine
+            .fence(FenceUpdate::Hold { hold })
+            .await
+            .expect("holds seat");
+
+        for (path, body) in [
+            (PLAY_LOOK_DETAILS, r#"{"words":"scarred cheek"}"#),
+            (PLAY_LOOK_REFINE, r#"{"draft":{}}"#),
+            (PLAY_LOOK_PACK, r#"{}"#),
+            (PLAY_LOOK_LOCK, r#"{"draft":{}}"#),
+        ] {
+            let (status, payload) = post_as(running.port, path, &phone, body).await;
+            assert_eq!(status, "503", "path={path} payload={payload}");
+            assert_eq!(
+                payload["error"]["cause"]["error"], "withheld",
+                "paid look route {path} must fail before execution: {payload}"
+            );
+        }
+    }
 }

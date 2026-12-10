@@ -287,7 +287,6 @@ const ALLOWED_PROVIDER_HOSTS: &[&str] = &[
     // Google AI Studio) or Vertex AI; see AGENTS.md legal/commercial provider guardrails.
     "generativelanguage.googleapis.com",
     "api.anthropic.com",
-    "api.groq.com",
     "api.elevenlabs.io",
     "api.worldlabs.ai",
     "api.schemaflux.com",
@@ -370,6 +369,9 @@ fn validate_authority(authority: &str, require_loopback: bool) -> Result<(), Api
         return Ok(());
     }
     if require_loopback {
+        return Err(ApiError::InvalidRequest);
+    }
+    if !matches!(port, None | Some("443")) {
         return Err(ApiError::InvalidRequest);
     }
     validate_dns_host(host)?;
@@ -625,10 +627,13 @@ mod credentialed_origin_tests {
     fn check_endpoint_url_rejects_non_loopback_ips_userinfo_and_unlisted_domains() {
         for allowed in [
             "https://api.openai.com/v1/images/generations",
+            "https://api.openai.com:443/v1/images/generations",
             "https://queue.fal.run/fal-ai/sam-3-1",
+            "https://queue.fal.run:443/fal-ai/sam-3-1",
             "https://fal.run/fal-ai/model",
             "https://api.bfl.ai/v1/get_result",
             "https://api.us1.bfl.ai/v1/get_result",
+            "https://api.us1.bfl.ai:443/v1/get_result",
             "https://generativelanguage.googleapis.com/v1beta/models",
             "http://127.0.0.1:8080/v1",
             "https://127.0.0.1:8443/v1",
@@ -651,6 +656,14 @@ mod credentialed_origin_tests {
             "https://8.8.8.8/v1",
             "https://evil.example/v1",
             "https://api.openai.com.evil.example/v1",
+            "https://api.openai.com:8443/v1/images/generations",
+            "https://api.openai.com:8080/v1/images/generations",
+            "https://api.openai.com:80/v1/images/generations",
+            "https://api.openai.com:0443/v1/images/generations",
+            "https://queue.fal.run:8443/fal-ai/sam-3-1",
+            "https://api.us1.bfl.ai:8443/v1/get_result",
+            "https://api.groq.com/v1",
+            "https://api.groq.com/openai/v1/images/generations",
             "https://api.a.b.bfl.ai/v1/get_result",
             "https://user@api.openai.com/v1",
             "https://@api.openai.com/v1",

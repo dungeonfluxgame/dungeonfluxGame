@@ -144,9 +144,13 @@ async fn compose_and_store(
         provider,
         model
     ));
+    let rate_micro_usd_per_sec = app
+        .audio_cost()
+        .today_report()
+        .music_micro_dollars_per_second;
     let music_supplier = df_commerce::margin::music_supplier_micro_usd(
         u64::from(request.length_seconds),
-        df_commerce::margin::DEFAULT_MUSIC_MICRO_USD_PER_SECOND,
+        rate_micro_usd_per_sec,
     );
     let pool_reservation = match app.spend().reserve_pool(music_supplier) {
         Ok(reservation) => reservation,
@@ -191,14 +195,13 @@ async fn compose_and_store(
             let recorded = app
                 .audio_cost()
                 .record_music_generation(request.length_seconds);
-            let (entry, balance) = app.spend().record_call(crate::spend::SpendCharge {
+            let (entry, balance) = pool_reservation.commit(crate::spend::SpendCharge {
                 kind: df_commerce::margin::ModelKind::Music,
                 provider: provider.to_owned(),
                 model: model.to_owned(),
                 supplier_micro_usd: recorded.cost_micro_dollars,
                 seat: None,
             });
-            pool_reservation.release();
             app.record_line_and_echo(crate::spend::format_spend_audit_line(&entry, balance));
             app.record_line_and_echo(format!(
                 concat!(

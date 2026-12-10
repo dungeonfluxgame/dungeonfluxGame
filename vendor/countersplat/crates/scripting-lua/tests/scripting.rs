@@ -712,3 +712,382 @@ fn r6_warn_is_nil_and_print_is_bounded_silent_noop() {
         "unexpected error: {err}"
     );
 }
+
+#[test]
+fn r7_string_arithmetic_metamethods_reject_huge_strings_and_charge_budget() {
+    let runtime = LuaRuntime::new(NoWorld, ScriptOptions::default()).unwrap();
+
+    // Legitimate numeric-string arithmetic continues to work across all 8 metamethods.
+    runtime
+        .execute(
+            r#"
+            assert("42" + 1 == 43)
+            assert(1 + "42" == 43)
+            assert("10" - "3" == 7)
+            assert("6" * "7" == 42)
+            assert("9" / "2" == 4.5)
+            assert("9" // "2" == 4)
+            assert("10" % "3" == 1)
+            assert("2" ^ "3" == 8)
+            assert(-"5" == -5)
+            "#,
+        )
+        .unwrap();
+
+    // Oversized strings (> 64 bytes, including multi-MiB whitespace padding) are rejected
+    // immediately across all 8 arithmetic metamethods.
+    runtime
+        .execute(
+            r#"
+            pad65 = (" "):rep(65) .. "1"
+            huge_ws = (" "):rep(65536)
+            for i = 1, 5 do
+                huge_ws = huge_ws .. huge_ws
+            end
+            huge_ws = huge_ws .. "1"
+            assert(#huge_ws > 2000000)
+            "#,
+        )
+        .unwrap();
+
+    let start = Instant::now();
+    for script in [
+        "return pad65 + 1",
+        "return 1 + pad65",
+        "return huge_ws + 1",
+        "return huge_ws - 1",
+        "return huge_ws * 2",
+        "return huge_ws / 2",
+        "return huge_ws // 2",
+        "return huge_ws % 2",
+        "return huge_ws ^ 2",
+        "return -huge_ws",
+    ] {
+        let err = runtime
+            .execute(script)
+            .expect_err(&format!("oversized string arithmetic must fail: {script}"));
+        assert!(
+            err.to_string().contains("exceeds maximum size"),
+            "unexpected error for {script}: {err}"
+        );
+    }
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "oversized string arithmetic rejections took too long: {:?}",
+        start.elapsed()
+    );
+
+    // Repeated valid 60-byte string arithmetic charges instruction budget.
+    let tight = LuaRuntime::new(
+        NoWorld,
+        ScriptOptions {
+            instruction_limit: Some(5_000),
+            ..ScriptOptions::default()
+        },
+    )
+    .unwrap();
+    let err = tight
+        .execute(
+            r#"
+            local s = (" "):rep(60) .. "1"
+            local acc = 0
+            for i = 1, 100 do
+                acc = acc + (s + 0)
+            end
+            "#,
+        )
+        .expect_err("repeated 60-byte string arithmetic must exhaust tight budget");
+    assert!(
+        err.to_string().contains("instruction budget exceeded"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn r7_table_sort_rejects_long_strings_and_charges_byte_work() {
+    let runtime = LuaRuntime::new(NoWorld, ScriptOptions::default()).unwrap();
+
+    // Legitimate sorting of short strings keeps working (default and custom comparators).
+    runtime
+        .execute(
+            r#"
+            local names = { "wolf", "archer", "goblin" }
+            table.sort(names)
+            assert(names[1] == "archer" and names[2] == "goblin" and names[3] == "wolf")
+            table.sort(names, function(a, b) return a > b end)
+            assert(names[1] == "wolf" and names[2] == "goblin" and names[3] == "archer")
+            "#,
+        )
+        .unwrap();
+
+    // Strings longer than 64 KiB are rejected immediately in table.sort (default and custom).
+    let start = Instant::now();
+    for script in [
+        r#"
+        local big = ("a"):rep(40000) .. ("b"):rep(40000)
+        table.sort({ big .. "2", big .. "1" })
+        "#,
+        r#"
+        local big = ("a"):rep(40000) .. ("b"):rep(40000)
+        table.sort({ big .. "2", big .. "1" }, function(a, b) return a < b end)
+        "#,
+    ] {
+        let err = runtime
+            .execute(script)
+            .expect_err(&format!("oversized string sort must fail: {script}"));
+        assert!(
+            err.to_string().contains("maximum size"),
+            "unexpected error for {script}: {err}"
+        );
+    }
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "oversized table.sort rejections took too long: {:?}",
+        start.elapsed()
+    );
+
+    // Sorting many long common-prefix strings charges byte work * log2(n) BEFORE raw_sort runs.
+    let tight = LuaRuntime::new(
+        NoWorld,
+        ScriptOptions {
+            instruction_limit: Some(50_000),
+            ..ScriptOptions::default()
+        },
+    )
+    .unwrap();
+    let err = tight
+        .execute(
+            r#"
+            local prefix = ("a"):rep(2000)
+            local list = {}
+            for i = 1, 20 do
+                list[i] = prefix .. tostring(21 - i)
+            end
+            table.sort(list)
+            "#,
+        )
+        .expect_err("sorting long common-prefix strings must exhaust tight budget");
+    assert!(
+        err.to_string().contains("instruction budget exceeded"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn r7_wall_clock_deadline_aborts_long_running_script() {
+    let runtime = LuaRuntime::new(
+        NoWorld,
+        ScriptOptions {
+            instruction_limit: None,
+            wall_clock_limit: Some(Duration::from_millis(50)),
+            ..ScriptOptions::default()
+        },
+    )
+    .unwrap();
+
+    // Zero wall-clock limit is rejected.
+    assert!(runtime.set_wall_clock_limit(Some(Duration::ZERO)).is_err());
+
+    // Infinite VM loop is terminated by wall-clock deadline even with no instruction limit.
+    let start = Instant::now();
+    let err = runtime
+        .execute("while true do end")
+        .expect_err("infinite loop must hit wall-clock deadline");
+    assert!(
+        err.to_string().contains("wall-clock deadline exceeded"),
+        "unexpected error: {err}"
+    );
+    assert!(runtime.is_budget_exhausted());
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "wall-clock abort took too long: {:?}",
+        start.elapsed()
+    );
+
+    // pcall cannot swallow wall-clock deadline exhaustion.
+    let err = runtime
+        .execute("while true do pcall(function() while true do end end) end")
+        .expect_err("pcall loop must hit wall-clock deadline");
+    assert!(
+        err.to_string().contains("wall-clock deadline exceeded"),
+        "unexpected error: {err}"
+    );
+
+    // After resetting via a fresh execute(), normal scripts succeed again.
+    runtime
+        .set_wall_clock_limit(Some(Duration::from_secs(5)))
+        .unwrap();
+    runtime
+        .execute("local sum = 0; for i = 1, 100 do sum = sum + i end; assert(sum == 5050)")
+        .unwrap();
+    assert!(!runtime.is_budget_exhausted());
+
+    // Wall-clock deadline also aborts slow host/ECS callback loops inside BudgetTracker::charge.
+    struct SlowBridge;
+    impl WorldBridge for SlowBridge {
+        fn request(&mut self, _: WorldOperation) -> Result<WorldOutcome, String> {
+            thread::sleep(Duration::from_millis(15));
+            Ok(WorldOutcome::Bool(true))
+        }
+    }
+    let slow_rt = LuaRuntime::new(
+        SlowBridge,
+        ScriptOptions {
+            instruction_limit: None,
+            wall_clock_limit: Some(Duration::from_millis(40)),
+            ..ScriptOptions::default()
+        },
+    )
+    .unwrap();
+    let err = slow_rt
+        .execute(
+            r#"
+            for i = 1, 50 do
+                ecs.has("1:0.0", "Health")
+            end
+            "#,
+        )
+        .expect_err("slow ECS callback loop must hit wall-clock deadline");
+    assert!(
+        err.to_string().contains("wall-clock deadline exceeded"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn r7_pattern_validation_accounts_for_bracket_and_frontier_scan_length() {
+    let runtime = LuaRuntime::new(NoWorld, ScriptOptions::default()).unwrap();
+
+    // Legitimate short bracket and frontier patterns keep working.
+    runtime
+        .execute(
+            r#"
+            assert(("hello world"):match("%f[%a]%a+") == "hello")
+            assert(("abc123"):match("[a-z]+") == "abc")
+            "#,
+        )
+        .unwrap();
+
+    // Large bracket-class and frontier `%f[...]` patterns on large subjects are rejected before
+    // Lua's C matcher runs (~252x-504x scan amplification blocked).
+    let start = Instant::now();
+    for script in [
+        r#"local s = ("b"):rep(65536); local p = "[" .. ("a"):rep(254) .. "]"; return s:find(p)"#,
+        r#"local s = ("b"):rep(65536); local p = "%f[" .. ("a"):rep(252) .. "]"; return s:find(p)"#,
+        r#"local s = ("b"):rep(1000); local p = "%f[" .. ("a"):rep(252) .. "]"; return s:find(p)"#,
+        r#"local s = ("b"):rep(600); local p = "%f[" .. ("a"):rep(252) .. "]"; return s:find(p)"#,
+    ] {
+        let err = runtime.execute(script).expect_err(&format!(
+            "large bracket/frontier pattern must fail: {script}"
+        ));
+        assert!(
+            err.to_string().contains("backtracking work budget"),
+            "unexpected error for {script}: {err}"
+        );
+    }
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "bracket/frontier rejections took too long: {:?}",
+        start.elapsed()
+    );
+
+    // Same-length normal `[...]` on 600 bytes (~152k work) is permitted once, while `%f[...]`
+    // (weighted 2x -> ~305k) was rejected above; repeating the allowed scan charges BudgetTracker.
+    let tight = LuaRuntime::new(
+        NoWorld,
+        ScriptOptions {
+            instruction_limit: Some(250_000),
+            ..ScriptOptions::default()
+        },
+    )
+    .unwrap();
+    let err = tight
+        .execute(
+            r#"
+            local s = ("b"):rep(400)
+            local p = "%f[" .. ("a"):rep(252) .. "]"
+            s:find(p)
+            s:find(p)
+            "#,
+        )
+        .expect_err("repeated frontier bracket scans must exhaust tight budget");
+    assert!(
+        err.to_string().contains("instruction budget exceeded"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn r7_ecs_callbacks_charge_instruction_budget() {
+    struct LocalWorldBridge {
+        world: World,
+    }
+    impl WorldBridge for LocalWorldBridge {
+        fn request(&mut self, operation: WorldOperation) -> Result<WorldOutcome, String> {
+            self.world.apply_operation(operation)
+        }
+    }
+
+    // Populate a world with entities and a sizable resource.
+    let mut world = World::new();
+    for i in 0..40 {
+        let entity = world.spawn();
+        let _ = world.set_dynamic(entity, "Tag", json!({ "idx": i, "label": "combatant" }));
+    }
+    world.set_dynamic_resource("blob", json!("x".repeat(8_192)));
+
+    let runtime = LuaRuntime::new(
+        LocalWorldBridge { world },
+        ScriptOptions {
+            instruction_limit: Some(40_000),
+            ..ScriptOptions::default()
+        },
+    )
+    .unwrap();
+
+    // Repeated ecs.snapshot() charges entity/component/resource payload cost against budget.
+    let err = runtime
+        .execute(
+            r#"
+            for i = 1, 10 do
+                ecs.snapshot()
+            end
+            "#,
+        )
+        .expect_err("repeated ecs.snapshot() must exhaust tight budget");
+    assert!(
+        err.to_string().contains("instruction budget exceeded"),
+        "unexpected error: {err}"
+    );
+
+    // Repeated ecs.set_resource() with a large table charges JSON input byte/node cost.
+    let err = runtime
+        .execute(
+            r#"
+            local s = ("y"):rep(8000)
+            for i = 1, 10 do
+                ecs.set_resource("payload", { a = s, b = s })
+            end
+            "#,
+        )
+        .expect_err("repeated large ecs.set_resource() must exhaust tight budget");
+    assert!(
+        err.to_string().contains("instruction budget exceeded"),
+        "unexpected error: {err}"
+    );
+
+    // Repeated ecs.query() charges result entity count against budget.
+    let err = runtime
+        .execute(
+            r#"
+            for i = 1, 100 do
+                ecs.query({ "Tag" })
+            end
+            "#,
+        )
+        .expect_err("repeated ecs.query() must exhaust tight budget");
+    assert!(
+        err.to_string().contains("instruction budget exceeded"),
+        "unexpected error: {err}"
+    );
+}

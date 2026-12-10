@@ -678,7 +678,8 @@ impl AppState {
     }
 
     /// Whether `headers` authorize reading the shared TV frame stream (`FrameAudience::Shared`)
-    /// on the player listener: either a valid display token or the seated host's seat key.
+    /// on the player listener: either a valid display token or the seated host's non-withheld seat
+    /// key.
     pub(crate) async fn is_shared_display_authorized(&self, headers: &HeaderMap) -> bool {
         if self.has_valid_display_token(headers) {
             return true;
@@ -686,7 +687,17 @@ impl AppState {
         let Some(host_seat) = self.seats().host_seat() else {
             return false;
         };
-        self.seat_of_headers(headers).await == Some(host_seat)
+        if self.seat_of_headers(headers).await != Some(host_seat) {
+            return false;
+        }
+        if let Ok(engine) = self.engine()
+            && crate::seat::table::withheld_gate(engine, host_seat, false)
+                .await
+                .is_err()
+        {
+            return false;
+        }
+        true
     }
 
     pub(crate) fn set_audience_https(&self, https: bool) {
@@ -1351,5 +1362,73 @@ impl AppState {
         if let Some(echo) = &self.echo {
             echo.echo_new(self.log());
         }
+    }
+}
+
+#[cfg(test)]
+mod shared_display_auth_tests {
+    use axum::http::{HeaderMap, HeaderName, HeaderValue};
+    use df_playground::path::SEAT_KEY_HEADER;
+    use df_playground::seat::wire::hex_digits;
+    use df_table::identity::SeatId;
+
+    use crate::engine::fence::{FenceUpdate, HoldKey};
+    use crate::seat::book::{Book, Holder};
+    use crate::seat::key::KeyHash;
+    use crate::state::DISPLAY_TOKEN_HEADER;
+    use crate::test_support::{STARTER_FILES, start};
+
+    #[tokio::test]
+    async fn held_host_seat_cannot_authorize_shared_display_stream() {
+        let running = start(&STARTER_FILES).await;
+        let state = &running.state;
+        let host_phone = hex_digits(&[213_u8; 32]);
+        let host_key = KeyHash::of(&host_phone);
+        {
+            let mut open = state.seats().open().await.expect("opens book");
+            open.books().seat(&host_key, 1, Holder::Guest, "Host", 1);
+            open.save(Book::Seats).await.expect("saves seats");
+        }
+        let _ = state.seats().take_host(1);
+
+        let mut host_headers = HeaderMap::new();
+        host_headers.insert(
+            HeaderName::from_static(SEAT_KEY_HEADER),
+            HeaderValue::from_str(&host_phone).expect("header"),
+        );
+        assert!(
+            state.is_shared_display_authorized(&host_headers).await,
+            "unheld host seat authorizes shared display"
+        );
+
+        let engine = state.engine().expect("dev engine runs");
+        let hold = HoldKey::SeatHeld {
+            seat: SeatId::new(1),
+        };
+        engine
+            .fence(FenceUpdate::Hold { hold })
+            .await
+            .expect("holds host seat");
+        assert!(
+            !state.is_shared_display_authorized(&host_headers).await,
+            "held host seat must NOT authorize shared display"
+        );
+
+        // Display token remains independent of seat holds.
+        let mut display_headers = HeaderMap::new();
+        display_headers.insert(
+            HeaderName::from_static(DISPLAY_TOKEN_HEADER),
+            HeaderValue::from_str(state.display_token()).expect("header"),
+        );
+        assert!(state.is_shared_display_authorized(&display_headers).await);
+
+        engine
+            .fence(FenceUpdate::Clear { hold })
+            .await
+            .expect("clears hold");
+        assert!(
+            state.is_shared_display_authorized(&host_headers).await,
+            "unheld host seat regains shared display authorization"
+        );
     }
 }

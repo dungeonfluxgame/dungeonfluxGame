@@ -407,14 +407,13 @@ impl Speech {
         match heard {
             Ok(heard) => {
                 let port_status = self.port.status();
-                let (entry, balance) = self.app.spend().record_call(crate::spend::SpendCharge {
+                let (entry, balance) = pool_reservation.commit(crate::spend::SpendCharge {
                     kind: df_commerce::margin::ModelKind::Stt,
                     provider: "speech".to_owned(),
                     model: port_status.stt_model.to_owned(),
                     supplier_micro_usd: stt_supplier,
                     seat: None,
                 });
-                pool_reservation.release();
                 self.app
                     .record_line_and_echo(crate::spend::format_spend_audit_line(&entry, balance));
                 self.app.record_line(format!(
@@ -547,14 +546,13 @@ impl Speech {
             made.inspect_err(|error| self.record_failure(SpeechVerb::Speak, error, synthesis_ms))?;
         let recorded = reservation.commit();
         let port_status = self.port.status();
-        let (spend_entry, pool_balance) = self.app.spend().record_call(crate::spend::SpendCharge {
+        let (spend_entry, pool_balance) = pool_reservation.commit(crate::spend::SpendCharge {
             kind: df_commerce::margin::ModelKind::Tts,
             provider: "speech".to_owned(),
             model: port_status.tts_model.to_owned(),
             supplier_micro_usd: recorded.cost_micro_dollars,
             seat: None,
         });
-        pool_reservation.release();
         self.app
             .record_line_and_echo(crate::spend::format_spend_audit_line(
                 &spend_entry,

@@ -77,7 +77,12 @@ def identifiers(node):
 
 def cargo(*args):
     env = os.environ.copy()
-    env.update(CARGO_TARGET_DIR="C:/Users/mreca/Desktop/dungeonfluxGame/artifacts/build/agents", RUSTUP_HOME="C:/Users/mreca/Desktop/dungeonfluxGame/artifacts/cache/rustup", CARGO_HOME="C:/Users/mreca/Desktop/dungeonfluxGame/artifacts/cache/cargo", CARGO_BUILD_JOBS="2")
+    env.update(
+        CARGO_TARGET_DIR=str(ROOT / "artifacts" / "build" / "agents"),
+        RUSTUP_HOME=str(ROOT / "artifacts" / "cache" / "rustup"),
+        CARGO_HOME=str(ROOT / "artifacts" / "cache" / "cargo"),
+        CARGO_BUILD_JOBS="2",
+    )
     result = subprocess.run(["cargo", *args], cwd=ROOT, env=env, text=True, capture_output=True)
     if result.returncode: raise RuntimeError(result.stderr.strip() or result.stdout.strip())
     return result.stdout

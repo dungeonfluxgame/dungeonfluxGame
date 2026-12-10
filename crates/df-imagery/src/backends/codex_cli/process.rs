@@ -12,7 +12,7 @@
 //! Prompts and server text may flow through these pipes, so finished
 //! sessions never retain byte content.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 #[cfg(not(windows))]
 use std::process::Stdio;
@@ -101,6 +101,59 @@ pub(crate) trait ProcessRunner {
     ) -> Result<Self::Session, ProcessError>;
 }
 
+/// Explicit allowlist of ambient environment variables forwarded to the external Codex CLI
+/// subprocess. Server secrets (`DATABASE_URL`, `STRIPE_*`, `PAYPAL_*`, `DF_*`, ambient
+/// provider keys) are never inherited.
+const ALLOWED_CHILD_ENV_VARS: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "CODEX_HOME",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "SYSTEMROOT",
+    "COMSPEC",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "LANG",
+    "LC_ALL",
+];
+
+fn is_allowed_child_env_key(key: &OsStr) -> bool {
+    let Some(name) = key.to_str() else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        ALLOWED_CHILD_ENV_VARS
+            .iter()
+            .any(|allowed| name.eq_ignore_ascii_case(allowed))
+    }
+    #[cfg(not(windows))]
+    {
+        ALLOWED_CHILD_ENV_VARS.contains(&name)
+    }
+}
+
+/// Filters an ambient environment iterator down to [`ALLOWED_CHILD_ENV_VARS`].
+pub(crate) fn filter_child_env<I>(ambient: I) -> Vec<(OsString, OsString)>
+where
+    I: IntoIterator<Item = (OsString, OsString)>,
+{
+    ambient
+        .into_iter()
+        .filter(|(key, _)| is_allowed_child_env_key(key))
+        .collect()
+}
+
+/// Captures the current process environment restricted to [`ALLOWED_CHILD_ENV_VARS`].
+pub(crate) fn child_env() -> Vec<(OsString, OsString)> {
+    filter_child_env(std::env::vars_os())
+}
+
 /// The real runner: an owned child with piped stdio and kill-on-drop.
 pub(crate) struct TokioProcessRunner;
 
@@ -149,6 +202,8 @@ impl ProcessRunner for TokioProcessRunner {
         command
             .args(&spec.args)
             .current_dir(&spec.cwd)
+            .env_clear()
+            .envs(child_env())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -628,3 +683,61 @@ impl ProcessSession for FakeSession {
 #[cfg(test)]
 #[path = "process_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod env_filter_tests {
+    use std::ffi::OsString;
+
+    use super::filter_child_env;
+
+    #[test]
+    fn ambient_secrets_are_stripped_and_allowlisted_vars_are_preserved() {
+        let ambient = vec![
+            (OsString::from("PATH"), OsString::from("/usr/bin")),
+            (OsString::from("CODEX_HOME"), OsString::from("/tmp/codex")),
+            (OsString::from("HOME"), OsString::from("/home/tester")),
+            (OsString::from("TMPDIR"), OsString::from("/tmp")),
+            (OsString::from("LANG"), OsString::from("en_US.UTF-8")),
+            (
+                OsString::from("DATABASE_URL"),
+                OsString::from("postgres://secret:pw@db/prod"),
+            ),
+            (
+                OsString::from("DF_STRIPE_SECRET_KEY"),
+                OsString::from("sk_live_secret"),
+            ),
+            (
+                OsString::from("STRIPE_WEBHOOK_SECRET"),
+                OsString::from("whsec_secret"),
+            ),
+            (
+                OsString::from("PAYPAL_CLIENT_SECRET"),
+                OsString::from("pp_secret"),
+            ),
+            (
+                OsString::from("OPENAI_API_KEY"),
+                OsString::from("sk-ambient-openai"),
+            ),
+            (
+                OsString::from("DF_SESSION_SIGNING_KEY"),
+                OsString::from("df-secret"),
+            ),
+        ];
+        let filtered = filter_child_env(ambient);
+        let keys: Vec<&str> = filtered
+            .iter()
+            .filter_map(|(key, _)| key.to_str())
+            .collect();
+        assert_eq!(keys, vec!["PATH", "CODEX_HOME", "HOME", "TMPDIR", "LANG"]);
+        for secret in [
+            "DATABASE_URL",
+            "DF_STRIPE_SECRET_KEY",
+            "STRIPE_WEBHOOK_SECRET",
+            "PAYPAL_CLIENT_SECRET",
+            "OPENAI_API_KEY",
+            "DF_SESSION_SIGNING_KEY",
+        ] {
+            assert!(!keys.contains(&secret), "secret {secret} must be stripped");
+        }
+    }
+}

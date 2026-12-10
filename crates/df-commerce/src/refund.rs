@@ -121,6 +121,7 @@ pub fn plan_refund_request(
         .filter(|lot| {
             lot.class == LotClass::Purchased
                 && lot.state == LotState::Active
+                && lot.currency == snapshot.currency
                 && lot.available_micro_dollars >= CENT_MICRO_DOLLARS
         })
         .collect();
@@ -709,5 +710,87 @@ mod tests {
             ),
             Err(RefundRefusal::RefundLotNotPayable)
         );
+    }
+
+    #[test]
+    fn refund_request_excludes_foreign_currency_lots() {
+        let base_ms = 1_700_000_000_000_i64;
+        let eur = CurrencyTag::parse("EUR").expect("EUR");
+        let mut eur_lot = sample_lot(20_000_000, 20_000_000, base_ms + 5_000);
+        eur_lot.lot = LotId::from_array([11; 16]);
+        eur_lot.currency = eur;
+        let mut usd_lot = sample_lot(10_000_000, 10_000_000, base_ms);
+        usd_lot.lot = LotId::from_array([12; 16]);
+
+        let snapshot = RefundRequestSnapshot {
+            payer: PayerId::from_array([1; 16]),
+            currency: CurrencyTag::USD,
+            lots: vec![eur_lot.clone(), usd_lot],
+            existing_refund: None,
+        };
+        let mut request = sample_request(
+            30_000_000,
+            RefundPolicy::StandardFourteenDayUntouched,
+            base_ms + 10_000,
+        );
+        request.refund_lot_ids = vec![
+            RefundLotId::from_array([20; 16]),
+            RefundLotId::from_array([21; 16]),
+        ];
+        let plan = plan_refund_request(&snapshot, &request)
+            .expect("USD lot refunds without mixing EUR")
+            .expect("plan emitted");
+        assert_eq!(plan.entries[0].lines.len(), 2);
+        assert_eq!(
+            plan.entries[0].lines[0].amount_micro_dollars.unsigned_abs(),
+            10_000_000
+        );
+        assert!(
+            plan.entries[0]
+                .lines
+                .iter()
+                .all(|line| line.key.currency == CurrencyTag::USD)
+        );
+
+        let only_foreign = RefundRequestSnapshot {
+            payer: PayerId::from_array([1; 16]),
+            currency: CurrencyTag::USD,
+            lots: vec![eur_lot],
+            existing_refund: None,
+        };
+        assert_eq!(
+            plan_refund_request(&only_foreign, &request),
+            Err(RefundRefusal::NothingToRefund)
+        );
+    }
+
+    #[test]
+    fn refund_request_supports_up_to_thirty_two_lots_in_one_entry() {
+        let base_ms = 1_700_000_000_000_i64;
+        let lots: Vec<RefundLotState> = (0_u8..32)
+            .map(|index| {
+                let mut lot = sample_lot(1_000_000, 1_000_000, base_ms + i64::from(index) * 1_000);
+                lot.lot = LotId::from_array([100 + index; 16]);
+                lot
+            })
+            .collect();
+        let snapshot = RefundRequestSnapshot {
+            payer: PayerId::from_array([1; 16]),
+            currency: CurrencyTag::USD,
+            lots,
+            existing_refund: None,
+        };
+        let mut request = sample_request(
+            32_000_000,
+            RefundPolicy::StandardFourteenDayUntouched,
+            base_ms + 60_000,
+        );
+        request.refund_lot_ids = (0_u8..32)
+            .map(|index| RefundLotId::from_array([200 + index; 16]))
+            .collect();
+        let plan = plan_refund_request(&snapshot, &request)
+            .expect("32-lot refund fits within the 64-line journal bound")
+            .expect("plan emitted");
+        assert_eq!(plan.entries[0].lines.len(), 64);
     }
 }

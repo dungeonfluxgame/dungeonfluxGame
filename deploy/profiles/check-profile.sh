@@ -55,21 +55,36 @@ if [[ "$profile" == production ]]; then
   done
 fi
 
-is_on() { [[ ${values[$1]-} == on || ${values[$1]-} == true || ${values[$1]-} == 1 ]]; }
-is_off() { [[ ${values[$1]-} == off || ${values[$1]-} == false || ${values[$1]-} == 0 ]]; }
-if [[ "$profile" == production ]]; then
-  for key in DF_GAMEPLAY_DEV_CONTROL DF_GAMEPLAY_DEV_CONTROL_PUBLIC DF_GAMEPLAY_DEV_OVERRIDES DF_DEV_ACCOUNTS DF_FIXTURE_BUILD DF_DEV_CONTROL DF_DEVCTL_ENABLED; do
+is_on() {
+  local val=${values[$1]-}
+  case "${val,,}" in on|true|1|yes) return 0 ;; *) return 1 ;; esac
+}
+is_off() {
+  local val=${values[$1]-}
+  case "${val,,}" in off|false|0|no) return 0 ;; *) return 1 ;; esac
+}
+if [[ "$profile" == production || "$profile" == demo ]]; then
+  for key in DF_GAMEPLAY_DEV_CONTROL DF_GAMEPLAY_DEV_CONTROL_PUBLIC DF_GAMEPLAY_DEV_OVERRIDES DF_DEV_ACCOUNTS DF_DEV_CONTROL DF_DEVCTL_ENABLED DF_PAYPAL_LIVE; do
     is_on "$key" && fail "$key is enabled"
   done
+  if [[ "$profile" == production ]]; then
+    is_on DF_FIXTURE_BUILD && fail 'DF_FIXTURE_BUILD is enabled'
+  else
+    [[ ${values[DF_FIXTURE_BUILD]-} == demo-exception:* ]] || fail 'demo profile must declare DF_FIXTURE_BUILD=demo-exception:...'
+  fi
   for key in "${!values[@]}"; do
     if [[ "$key" =~ ^DF_.*_QUALIFICATION$ || "$key" == DF_PLAY_* || "$key" == DF_N06_* || "$key" == DF_L01_* ]]; then
       fail "$key is set"
     fi
     if [[ "$key" == DF_GAMEPLAY_DEV_* || "$key" == DF_DEVCTL_* || "$key" == DF_DEV_CONTROL_* || "$key" == DF_GAMEPLAY_TEST_* || "$key" == DF_*_FIXTURE* ]]; then
+      if [[ "$profile" == demo && "$key" == DF_FIXTURE_BUILD && ${values[$key]} == demo-exception:* ]]; then
+        continue
+      fi
       [[ -z ${values[$key]} ]] || is_off "$key" || fail "$key is set to a development value"
     fi
   done
   [[ ${values[DF_GAMEPLAY_PROVIDER_MODE]-} != fake* ]] || fail 'DF_GAMEPLAY_PROVIDER_MODE selects fakes'
+  [[ ${values[DF_GAMEPLAY_PROVIDER_MODE]-} == live ]] || fail 'DF_GAMEPLAY_PROVIDER_MODE must be live'
   [[ ${values[DF_GAMEPLAY_IDENTITY]-} == workos ]] || fail 'DF_GAMEPLAY_IDENTITY must be workos'
   [[ ${values[DF_GAMEPLAY_MAIL_MODE]-} == real ]] || fail 'DF_GAMEPLAY_MAIL_MODE must be real'
   [[ ${values[DF_LOG_LEVEL]-} == info ]] || fail 'DF_LOG_LEVEL must be info'
@@ -77,7 +92,11 @@ if [[ "$profile" == production ]]; then
   [[ ${values[DF_GAMEPLAY_PUBLIC_URL]-} != *localhost* && ${values[DF_GAMEPLAY_PUBLIC_URL]-} != *127.0.0.1* && ${values[DF_GAMEPLAY_PUBLIC_URL]-} != *\[::1\]* ]] || fail 'DF_GAMEPLAY_PUBLIC_URL is loopback-only'
   [[ -n ${values[DF_GAMEPLAY_ALLOWED_ORIGINS]-} ]] || fail 'DF_GAMEPLAY_ALLOWED_ORIGINS is missing'
   [[ ${values[DF_GAMEPLAY_ALLOWED_ORIGINS]} == https://* && ${values[DF_GAMEPLAY_ALLOWED_ORIGINS]} != *http://* ]] || fail 'DF_GAMEPLAY_ALLOWED_ORIGINS must contain HTTPS origins only'
-  [[ ${values[DF_GAMEPLAY_DATABASE_TLS]-} == verify-full ]] || fail 'DF_GAMEPLAY_DATABASE_TLS must be verify-full'
+  if [[ "$profile" == production ]]; then
+    [[ ${values[DF_GAMEPLAY_DATABASE_TLS]-} == verify-full ]] || fail 'DF_GAMEPLAY_DATABASE_TLS must be verify-full'
+  else
+    [[ ${values[DF_GAMEPLAY_DATABASE_TLS]-} == verify-full || ${values[DF_GAMEPLAY_DATABASE_TLS]-} == loopback-plaintext ]] || fail 'DF_GAMEPLAY_DATABASE_TLS must be verify-full or loopback-plaintext on demo'
+  fi
   [[ ${values[DF_GAMEPLAY_LOAD_DOTENV]-} == off ]] || fail 'DF_GAMEPLAY_LOAD_DOTENV must be off'
   [[ ${values[DF_PUBLIC_TLS]-} == enabled ]] || fail 'DF_PUBLIC_TLS must be enabled'
 fi

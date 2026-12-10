@@ -1442,6 +1442,10 @@ impl FakeOrders {
         }
     }
 
+    fn remove(&self, order: &str) {
+        self.orders.lock().unwrap().retain(|fake| fake.id != order);
+    }
+
     fn set_seller_protection(&self, status: Option<&'static str>) {
         *self.seller_protection.lock().unwrap() = status;
     }
@@ -3298,10 +3302,34 @@ async fn balance_cap_collision_at_paypal_settlement_acknowledges_200_and_flags_o
         // Webhook must return terminal 200 OK (not 503 retry storm), grant no excess credit,
         // and mark the checkout closed + on_hold for operator remediation.
         assert_eq!(
-            deliver(&app, event, "verified-fixture").await,
+            deliver(&app, event.clone(), "verified-fixture").await,
             StatusCode::OK
         );
         assert_eq!(fixture.balance().await, (1, 490_000_000));
+        let captures_after_collision = gateway
+            .capture_calls
+            .load(std::sync::atomic::Ordering::SeqCst);
+        let inspects_after_collision = gateway
+            .inspect_calls
+            .load(std::sync::atomic::Ordering::SeqCst);
+        // Replaying the terminal BalanceCapExceeded CHECKOUT.ORDER.APPROVED event must deduplicate
+        // without triggering redundant outbound PayPal capture or inspect calls.
+        assert_eq!(
+            deliver(&app, event, "verified-fixture").await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            gateway
+                .capture_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            captures_after_collision
+        );
+        assert_eq!(
+            gateway
+                .inspect_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            inspects_after_collision
+        );
         let op = CheckoutId::from_hex(&created.checkout_id).unwrap();
         let row = fixture
             .connection()
@@ -3322,6 +3350,184 @@ async fn balance_cap_collision_at_paypal_settlement_acknowledges_200_and_flags_o
             checkout.status(account(), op).await.unwrap().status,
             super::CheckoutStatus::OnHold
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn paypal_capture_completed_balance_cap_collision_deduplicates_replays() {
+    use std::sync::atomic::Ordering;
+
+    with_fixture(async |fixture, fake| {
+        let initial = fixture.checkout(fake).await;
+        let gateway = Arc::new(FakeOrders::default());
+        let checkout = Checkout::configured(
+            Profile::Demo,
+            fixture.connection().await,
+            initial.finance.clone(),
+            None,
+            ORIGIN,
+            policy(),
+        )
+        .await
+        .unwrap()
+        .with_paypal_gateway(fixture.connection().await, gateway.clone());
+        let app = super::router(checkout.clone());
+
+        let created = checkout
+            .create(account(), 2_000, operation(96), None)
+            .await
+            .unwrap();
+        let order = gateway.only_order();
+        {
+            let mut orders = gateway.orders.lock().unwrap();
+            orders[0].approved = true;
+            orders[0].capture = Some(format!("CAP{order}"));
+        }
+        checkout
+            .finance
+            .paypal_purchase(
+                account(),
+                49_000,
+                "seed_490_completed",
+                true,
+                &crate::finance::Facts::default(),
+            )
+            .await
+            .unwrap();
+
+        let event = json!({
+            "id": "WH-CAP-COMPLETED-DEDUP",
+            "event_type": "PAYMENT.CAPTURE.COMPLETED",
+            "resource": {
+                "id": format!("CAP{order}"),
+                "status": "COMPLETED",
+                "amount": {"currency_code": "USD", "value": "20.00"},
+                "supplementary_data": {"related_ids": {"order_id": order}},
+            },
+        });
+        assert_eq!(
+            deliver(&app, event.clone(), "verified-fixture").await,
+            StatusCode::OK
+        );
+        let inspects_after_first = gateway.inspect_calls.load(Ordering::SeqCst);
+        assert!(inspects_after_first > 0);
+
+        // Replaying the same PAYMENT.CAPTURE.COMPLETED event must deduplicate before `inspect`.
+        assert_eq!(
+            deliver(&app, event, "verified-fixture").await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            gateway.inspect_calls.load(Ordering::SeqCst),
+            inspects_after_first
+        );
+        let op = CheckoutId::from_hex(&created.checkout_id).unwrap();
+        assert_eq!(
+            checkout.status(account(), op).await.unwrap().status,
+            super::CheckoutStatus::OnHold
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn sweep_closes_expired_unissued_and_abandoned_or_404_orders_and_settles_old_approved() {
+    with_fixture(async |fixture, fake| {
+        let (checkout, gateway, approved_old_id) = fake_orders_checkout(fixture, fake).await;
+        let (expired_unapproved_id, _expired_order) =
+            another_order(&checkout, &gateway, 97, false).await;
+        let (missing_404_id, missing_404_order) =
+            another_order(&checkout, &gateway, 98, false).await;
+        gateway.remove(&missing_404_order);
+
+        let conn = fixture.connection().await;
+        // Insert an unissued PayPal checkout older than the 5-hour idempotency window.
+        let unissued_op = [99_u8; 16];
+        conn.client
+            .execute(
+                "INSERT INTO hosted.paypal_checkout(\
+                 operation_id,account_id,request_id,amount_cents,currency,is_test_mode,created_at\
+                 ) VALUES($1,$2,$3,50000,'USD',true,clock_timestamp() - interval '6 hours')",
+                &[
+                    &&unissued_op[..],
+                    &&account().as_bytes()[..],
+                    &&[99_u8; 16][..],
+                ],
+            )
+            .await
+            .unwrap();
+        // Backdate issued orders beyond 24 hours: the unapproved ones must close, while the
+        // approved one must still capture and credit.
+        conn.client
+            .execute(
+                "UPDATE hosted.paypal_checkout \
+                 SET created_at = clock_timestamp() - interval '26 hours' \
+                 WHERE paypal_order_id IS NOT NULL",
+                &[],
+            )
+            .await
+            .unwrap();
+
+        assert!(checkout.sweep(10).await >= 4);
+
+        for closed_op in [
+            unissued_op,
+            *CheckoutId::from_hex(&expired_unapproved_id)
+                .unwrap()
+                .as_bytes(),
+            *CheckoutId::from_hex(&missing_404_id).unwrap().as_bytes(),
+        ] {
+            let row = conn
+                .client
+                .query_one(
+                    "SELECT closed, replayable FROM hosted.paypal_checkout WHERE operation_id=$1",
+                    &[&&closed_op[..]],
+                )
+                .await
+                .unwrap();
+            assert!(
+                row.get::<_, bool>(0),
+                "expected expired/404 row to be closed"
+            );
+            assert!(
+                !row.get::<_, bool>(1),
+                "expected expired/404 row to release replayable balance-cap exposure"
+            );
+        }
+        assert_eq!(
+            status_of(&checkout, &approved_old_id).await,
+            super::CheckoutStatus::Paid
+        );
+        assert_eq!(fixture.balance().await, (1, 20_000_000));
+
+        // Unissued Stripe receipts past the 23-hour idempotency window are also expired by sweep.
+        let both = both_processors(fixture, fake).await;
+        let stripe_unissued_op = [100_u8; 16];
+        conn.client
+            .execute(
+                "INSERT INTO hosted.stripe_checkout(\
+                 operation_id,account_id,request_id,amount_cents,currency,is_test_mode,created_at\
+                 ) VALUES($1,$2,$3,50000,'usd',true,clock_timestamp() - interval '24 hours')",
+                &[
+                    &&stripe_unissued_op[..],
+                    &&account().as_bytes()[..],
+                    &&[100_u8; 16][..],
+                ],
+            )
+            .await
+            .unwrap();
+        assert!(both.sweep(10).await >= 1);
+        let stripe_row = conn
+            .client
+            .query_one(
+                "SELECT expired, replayable FROM hosted.stripe_checkout WHERE operation_id=$1",
+                &[&&stripe_unissued_op[..]],
+            )
+            .await
+            .unwrap();
+        assert!(stripe_row.get::<_, bool>(0));
+        assert!(!stripe_row.get::<_, bool>(1));
     })
     .await;
 }

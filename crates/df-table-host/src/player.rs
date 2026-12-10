@@ -298,11 +298,26 @@ pub(crate) fn routes(
             "/healthz",
             get(|| async { axum::Json(serde_json::json!({ "status": "ok" })) }),
         )
-        .route("/readyz", get(player_readyz).with_state(state))
-        .layer(middleware::from_fn(security_headers))
+        .route("/readyz", get(player_readyz).with_state(Arc::clone(&state)))
+        .layer(middleware::from_fn_with_state(state, security_headers))
 }
 
+/// Default gameplay Content-Security-Policy for HTTPS and non-loopback public origins: forbids
+/// cleartext `ws:` WebSocket upgrades.
 pub(crate) const GAMEPLAY_CSP: &str = "default-src 'self'; \
+    script-src 'self' 'wasm-unsafe-eval'; \
+    style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; \
+    font-src 'self' https://fonts.gstatic.com data:; \
+    img-src 'self' data: blob:; \
+    media-src 'self' data: blob:; \
+    connect-src 'self' wss:; \
+    frame-src 'self'; \
+    frame-ancestors 'self'; \
+    object-src 'none'; \
+    base-uri 'self'";
+
+/// Loopback HTTP development gameplay CSP allowing local cleartext `ws:` alongside `wss:`.
+pub(crate) const GAMEPLAY_CSP_LOCAL_HTTP: &str = "default-src 'self'; \
     script-src 'self' 'wasm-unsafe-eval'; \
     style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; \
     font-src 'self' https://fonts.gstatic.com data:; \
@@ -314,10 +329,71 @@ pub(crate) const GAMEPLAY_CSP: &str = "default-src 'self'; \
     object-src 'none'; \
     base-uri 'self'";
 
+fn is_loopback_host_header(host: &str) -> bool {
+    let trimmed = host.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control() || matches!(ch, '/' | '?' | '#' | '@'))
+    {
+        return false;
+    }
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        let Some((addr, after)) = rest.split_once(']') else {
+            return false;
+        };
+        if addr != "::1" {
+            return false;
+        }
+        return after.is_empty()
+            || after
+                .strip_prefix(':')
+                .is_some_and(|p| p.parse::<u16>().is_ok_and(|port| port > 0));
+    }
+    let (name, port_opt) = match trimmed.rsplit_once(':') {
+        Some((name, port)) => (name, Some(port)),
+        None => (trimmed, None),
+    };
+    if !(name.eq_ignore_ascii_case("localhost") || name == "127.0.0.1") {
+        return false;
+    }
+    port_opt.is_none_or(|p| p.parse::<u16>().is_ok_and(|port| port > 0))
+}
+
+/// Selects the gameplay CSP for a request: forbids cleartext `ws:` whenever served over HTTPS
+/// (`audience_is_https` or rightmost `X-Forwarded-Proto: https`) or on any non-loopback / missing
+/// `Host` header, permitting `ws:` only for loopback HTTP development.
+pub(crate) fn gameplay_csp_for_request(
+    headers: &axum::http::HeaderMap,
+    audience_is_https: bool,
+) -> &'static str {
+    if audience_is_https {
+        return GAMEPLAY_CSP;
+    }
+    let forwarded_https = match crate::guard::rightmost_forwarded_proto_https(headers) {
+        Ok(Some(true)) | Err(()) => true,
+        Ok(Some(false) | None) => false,
+    };
+    if forwarded_https {
+        return GAMEPLAY_CSP;
+    }
+    let is_loopback = headers
+        .get(axum::http::header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(is_loopback_host_header);
+    if is_loopback {
+        GAMEPLAY_CSP_LOCAL_HTTP
+    } else {
+        GAMEPLAY_CSP
+    }
+}
+
 async fn security_headers(
+    axum::extract::State(state): axum::extract::State<Arc<AppState>>,
     request: axum::extract::Request,
     next: middleware::Next,
 ) -> axum::response::Response {
+    let csp = gameplay_csp_for_request(request.headers(), state.audience_is_https());
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
     headers
@@ -331,7 +407,7 @@ async fn security_headers(
         .or_insert(axum::http::HeaderValue::from_static("SAMEORIGIN"));
     headers
         .entry(axum::http::header::CONTENT_SECURITY_POLICY)
-        .or_insert(axum::http::HeaderValue::from_static(GAMEPLAY_CSP));
+        .or_insert(axum::http::HeaderValue::from_static(csp));
     response
 }
 
@@ -445,4 +521,73 @@ fn spawn_client_watch(
             state.echo_new_lines();
         }
     })
+}
+
+#[cfg(test)]
+mod csp_tests {
+    use axum::http::{HeaderMap, HeaderValue, header};
+
+    use super::{GAMEPLAY_CSP, GAMEPLAY_CSP_LOCAL_HTTP, gameplay_csp_for_request};
+
+    fn connect_src(csp: &str) -> &str {
+        csp.split(';')
+            .map(str::trim)
+            .find(|directive| directive.starts_with("connect-src "))
+            .expect("CSP must declare connect-src")
+    }
+
+    #[test]
+    fn gameplay_csp_forbids_cleartext_ws_for_https_and_public_hosts_and_allows_loopback_http() {
+        // Default GAMEPLAY_CSP forbids cleartext `ws:` and permits only `'self' wss:`.
+        assert_eq!(connect_src(GAMEPLAY_CSP), "connect-src 'self' wss:");
+        assert_eq!(
+            connect_src(GAMEPLAY_CSP_LOCAL_HTTP),
+            "connect-src 'self' ws: wss:"
+        );
+
+        // Missing Host fails closed to HTTPS/public CSP (no `ws:`).
+        assert_eq!(
+            gameplay_csp_for_request(&HeaderMap::new(), false),
+            GAMEPLAY_CSP
+        );
+
+        // Loopback HTTP dev allows `ws:` alongside `wss:`.
+        for host in [
+            "127.0.0.1:7891",
+            "localhost:7891",
+            "[::1]:7891",
+            "localhost",
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::HOST, HeaderValue::from_static(host));
+            assert_eq!(
+                gameplay_csp_for_request(&headers, false),
+                GAMEPLAY_CSP_LOCAL_HTTP,
+                "loopback HTTP host {host} should allow local ws:"
+            );
+            // Same loopback host over HTTPS audience MUST forbid cleartext `ws:`.
+            assert_eq!(
+                gameplay_csp_for_request(&headers, true),
+                GAMEPLAY_CSP,
+                "HTTPS audience on {host} must forbid ws:"
+            );
+        }
+
+        // Non-loopback public host forbids cleartext `ws:`.
+        for host in ["play.dungeonflux.com", "192.0.2.10:8080"] {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::HOST, HeaderValue::from_static(host));
+            assert_eq!(
+                gameplay_csp_for_request(&headers, false),
+                GAMEPLAY_CSP,
+                "public host {host} must forbid ws:"
+            );
+        }
+
+        // Rightmost X-Forwarded-Proto: https forbids `ws:` even on loopback Host.
+        let mut proxied = HeaderMap::new();
+        proxied.insert(header::HOST, HeaderValue::from_static("127.0.0.1:7891"));
+        proxied.insert("x-forwarded-proto", HeaderValue::from_static("http, https"));
+        assert_eq!(gameplay_csp_for_request(&proxied, false), GAMEPLAY_CSP);
+    }
 }

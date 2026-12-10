@@ -17,6 +17,30 @@ const FOCUS_MASK_FIT_PX: u32 = 768;
 const FEATHER_SIGMA_HEIGHT_SHARE: f32 = 0.005;
 /// Smallest legacy feather sigma, in pixels.
 const MINIMUM_FEATHER_SIGMA_PX: f32 = 0.5;
+/// Hard cap on header probe side length (16-bit container side ceiling; total pixel
+/// budgets are enforced immediately afterward via `Dimensions::new`).
+const MAX_PROBE_SIDE_PX: u32 = 65_535;
+/// Hard cap on decoder allocations during header probing (128 MiB).
+const MAX_PROBE_ALLOC_BYTES: u64 = 128 * 1024 * 1024;
+
+fn header_probe_limits() -> image::Limits {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_PROBE_SIDE_PX);
+    limits.max_image_height = Some(MAX_PROBE_SIDE_PX);
+    limits.max_alloc = Some(MAX_PROBE_ALLOC_BYTES);
+    limits
+}
+
+fn probe_source_dimensions(
+    bytes: &[u8],
+    format: image::ImageFormat,
+) -> Result<(u32, u32), RasterError> {
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
+    reader.limits(header_probe_limits());
+    reader
+        .into_dimensions()
+        .map_err(|_| RasterError::DecodeFailed)
+}
 
 pub(super) fn retained_bytes(result: &ImageAnalysisResult) -> Result<u64, RasterError> {
     let ImageAnalysisResult::Segmentation { masks, .. } = result else {
@@ -95,9 +119,7 @@ pub(super) fn load(
     if decode::has_icc_profile(&bytes, format) {
         return Err(RasterError::UnsupportedColorProfile);
     }
-    let (source_width_px, source_height_px) = ImageReader::with_format(Cursor::new(&bytes), format)
-        .into_dimensions()
-        .map_err(|_| RasterError::DecodeFailed)?;
+    let (source_width_px, source_height_px) = probe_source_dimensions(&bytes, format)?;
     // Source pixels are never allocated: only their intrinsic dimensions enter the recipe.
     crate::Dimensions::new(source_width_px, source_height_px).map_err(|_| {
         RasterError::DecodedTooLarge {
@@ -224,3 +246,59 @@ fn workspace_bytes(width_px: u32, height_px: u32) -> u64 {
 
 #[cfg(test)]
 mod segmentation_tests;
+
+#[cfg(test)]
+mod header_probe_tests {
+    use super::*;
+
+    fn png_crc32(bytes: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffff_u32;
+        for &byte in bytes {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xedb8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
+    fn png_header(width: u32, height: u32) -> Vec<u8> {
+        let mut out = Vec::from(&b"\x89PNG\r\n\x1a\n"[..]);
+        let mut ihdr = Vec::with_capacity(17);
+        ihdr.extend_from_slice(b"IHDR");
+        ihdr.extend_from_slice(&width.to_be_bytes());
+        ihdr.extend_from_slice(&height.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+        out.extend_from_slice(&13u32.to_be_bytes());
+        out.extend_from_slice(&ihdr);
+        out.extend_from_slice(&png_crc32(&ihdr).to_be_bytes());
+        out.extend_from_slice(&0u32.to_be_bytes());
+        out.extend_from_slice(b"IDAT");
+        out.extend_from_slice(&png_crc32(b"IDAT").to_be_bytes());
+        out.extend_from_slice(&[0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82]);
+        out
+    }
+
+    #[test]
+    fn oversized_header_dimensions_are_refused_by_probe_limits() {
+        let wide = png_header(MAX_PROBE_SIDE_PX + 1, 16);
+        assert_eq!(
+            probe_source_dimensions(&wide, image::ImageFormat::Png),
+            Err(RasterError::DecodeFailed)
+        );
+        let tall = png_header(16, MAX_PROBE_SIDE_PX + 1);
+        assert_eq!(
+            probe_source_dimensions(&tall, image::ImageFormat::Png),
+            Err(RasterError::DecodeFailed)
+        );
+        let normal = png_header(64, 32);
+        assert_eq!(
+            probe_source_dimensions(&normal, image::ImageFormat::Png),
+            Ok((64, 32))
+        );
+    }
+}

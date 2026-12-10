@@ -94,16 +94,7 @@ async fn receive(State(checkout): State<Checkout>, headers: HeaderMap, body: Byt
         let Some(object) = event.data.get("object") else {
             return StatusCode::BAD_REQUEST;
         };
-        return match stripe.refresh_from_refund(&checkout.finance, object).await {
-            Ok(()) => StatusCode::OK,
-            Err(error) => {
-                error.audit();
-                match error {
-                    Error::Mismatch => StatusCode::BAD_REQUEST,
-                    _ => StatusCode::SERVICE_UNAVAILABLE,
-                }
-            }
-        };
+        return reversal_status(stripe.refresh_from_refund(&checkout.finance, object).await);
     }
     if !matches!(
         event.kind.as_str(),
@@ -195,7 +186,14 @@ async fn take_back(
         "charge.dispute.created" => "dispute_created",
         _ => "dispute_closed",
     };
-    match stripe.take_back(finance, kind, object).await {
+    reversal_status(stripe.take_back(finance, kind, object).await)
+}
+
+/// Maps a refund or dispute webhook settlement result to an HTTP status: terminal
+/// `BalanceCapExceeded` collisions are audited and acknowledged `200 OK` (already flagged
+/// `on_hold` for operator remediation so Stripe stops infinite 503 retry storms).
+fn reversal_status(result: Result<(), Error>) -> StatusCode {
+    match result {
         Ok(()) => StatusCode::OK,
         Err(Error::BalanceCapExceeded) => {
             Error::BalanceCapExceeded.audit();
@@ -290,5 +288,22 @@ mod tests {
             body,
             1_000
         ));
+    }
+
+    #[test]
+    fn refund_webhook_maps_terminal_balance_cap_exceeded_to_ok() {
+        assert_eq!(reversal_status(Ok(())), StatusCode::OK);
+        assert_eq!(
+            reversal_status(Err(Error::BalanceCapExceeded)),
+            StatusCode::OK
+        );
+        assert_eq!(
+            reversal_status(Err(Error::Mismatch)),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            reversal_status(Err(Error::Unavailable)),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
     }
 }

@@ -124,13 +124,7 @@ async fn serve_entry<P: Ports, G: Guard, D: SessionDirectory, L: RuntimeLauncher
         return concealed();
     }
     let (parts, _) = request.into_parts();
-    if surface == Surface::Tunnel
-        && parts
-            .headers
-            .get(header::ORIGIN)
-            .and_then(|value| value.to_str().ok())
-            != Some(app.origin.as_ref())
-    {
+    if surface == Surface::Tunnel && !check_tunnel_origin(&parts.headers, app.origin.as_ref()) {
         return concealed();
     }
     let audience = match authorize(app, &placement, surface, &parts).await {
@@ -415,6 +409,31 @@ fn waiting() -> Response {
     )
 }
 
+fn single_header(
+    headers: &http::HeaderMap,
+    name: impl http::header::AsHeaderName,
+) -> Result<Option<&str>, ()> {
+    let mut values = headers.get_all(name).iter();
+    let Some(first) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() {
+        return Err(());
+    }
+    first.to_str().map(Some).map_err(|_| ())
+}
+
+/// Validates WebSocket tunnel same-origin headers: `Origin` must appear exactly once and match
+/// `origin`, and `Sec-Fetch-Site`, when present, must appear exactly once and equal
+/// `"same-origin"`.
+fn check_tunnel_origin(headers: &http::HeaderMap, origin: &str) -> bool {
+    matches!(single_header(headers, header::ORIGIN), Ok(Some(value)) if value == origin)
+        && matches!(
+            single_header(headers, "sec-fetch-site"),
+            Ok(None | Some("same-origin"))
+        )
+}
+
 fn private(mut response: Response) -> Response {
     response
         .headers_mut()
@@ -424,4 +443,51 @@ fn private(mut response: Response) -> Response {
         HeaderValue::from_static("no-referrer"),
     );
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use http::{HeaderMap, HeaderValue, header};
+
+    use super::check_tunnel_origin;
+
+    const ORIGIN: &str = "https://table.example.test";
+
+    #[test]
+    fn tunnel_origin_requires_single_exact_origin_and_same_origin_fetch_site() {
+        let mut headers = HeaderMap::new();
+        assert!(!check_tunnel_origin(&headers, ORIGIN));
+
+        headers.insert(header::ORIGIN, HeaderValue::from_static(ORIGIN));
+        assert!(check_tunnel_origin(&headers, ORIGIN));
+
+        headers.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+        assert!(check_tunnel_origin(&headers, ORIGIN));
+
+        let mut dup_origin = headers.clone();
+        dup_origin.append(
+            header::ORIGIN,
+            HeaderValue::from_static("https://evil.example.test"),
+        );
+        assert!(!check_tunnel_origin(&dup_origin, ORIGIN));
+
+        let mut dup_origin_same = headers.clone();
+        dup_origin_same.append(header::ORIGIN, HeaderValue::from_static(ORIGIN));
+        assert!(!check_tunnel_origin(&dup_origin_same, ORIGIN));
+
+        for forbidden_site in ["cross-site", "same-site", "none"] {
+            let mut cross = HeaderMap::new();
+            cross.insert(header::ORIGIN, HeaderValue::from_static(ORIGIN));
+            cross.insert("sec-fetch-site", HeaderValue::from_static(forbidden_site));
+            assert!(!check_tunnel_origin(&cross, ORIGIN), "{forbidden_site}");
+        }
+
+        let mut dup_fetch_site = headers.clone();
+        dup_fetch_site.append("sec-fetch-site", HeaderValue::from_static("cross-site"));
+        assert!(!check_tunnel_origin(&dup_fetch_site, ORIGIN));
+
+        let mut dup_fetch_site_same = headers;
+        dup_fetch_site_same.append("sec-fetch-site", HeaderValue::from_static("same-origin"));
+        assert!(!check_tunnel_origin(&dup_fetch_site_same, ORIGIN));
+    }
 }

@@ -1,5 +1,5 @@
 # Staging mirror edge (docker compose): the same routing, fail-closed logging, admin socket and headers as
-# Caddyfile.production, without public TLS (the staging ENVIRONMENT on DigitalOcean, staging.dungeonfluxdnd.com,
+# Caddyfile.production, without public TLS (the staging ENVIRONMENT on DigitalOcean, staging.dungeonflux.com,
 # runs Caddyfile.production with DF_PUBLIC_HOST set; this file is the local compose mirror). STATUS: UNVERIFIED.
 # Published only on 127.0.0.1 by staging.compose.yml. See Caddyfile.production for the rationale (routing, hostnames,
 # logging); the staging file must keep the same @capability matcher, log filters and header line
@@ -40,6 +40,9 @@
 
 :8080 {
 	encode zstd gzip
+	request_body {
+		max_size 10MB
+	}
 
 	# Collapse repeated slashes BEFORE any matcher runs: //app/api/join/x must not slip past the path matchers (and so past the rate
 	# limiter and the always-dynamic routing). Checked live by deploy/scripts/check-edge-image.sh. UNVERIFIED until that runs.
@@ -69,7 +72,7 @@
 	}
 
 	handle @always_dynamic {
-		# Per-client limits on the unauthenticated pairing and join-code endpoints (module: github.com/mholt/caddy-ratelimit, built into
+		# Per-client limits on dynamic and unauthenticated endpoints (module: github.com/mholt/caddy-ratelimit, built into
 		# the edge image by xcaddy). The numbers are proposals and variables of the edge environment; the application keeps its own
 		# keyed throttle, this is the outer bound. UNVERIFIED until `caddy validate` runs against the built image.
 		rate_limit {
@@ -87,6 +90,54 @@
 				}
 				key {client_ip}
 				events {$DF_RATE_JOIN_EVENTS:20}
+				window {$DF_RATE_WINDOW:1m}
+			}
+			zone auth {
+				match {
+					path /auth/*
+				}
+				key {client_ip}
+				events {$DF_RATE_AUTH_EVENTS:30}
+				window {$DF_RATE_WINDOW:1m}
+			}
+			zone webhooks {
+				match {
+					path /webhooks/*
+				}
+				key {client_ip}
+				events {$DF_RATE_WEBHOOK_EVENTS:120}
+				window {$DF_RATE_WINDOW:1m}
+			}
+			zone api {
+				match {
+					path /app/api/* /api/*
+				}
+				key {client_ip}
+				events {$DF_RATE_API_EVENTS:120}
+				window {$DF_RATE_WINDOW:1m}
+			}
+			zone sessions_join {
+				match {
+					path /sessions/* /join/*
+				}
+				key {client_ip}
+				events {$DF_RATE_SESSIONS_EVENTS:180}
+				window {$DF_RATE_WINDOW:1m}
+			}
+			zone media {
+				match {
+					path /media/*
+				}
+				key {client_ip}
+				events {$DF_RATE_MEDIA_EVENTS:180}
+				window {$DF_RATE_WINDOW:1m}
+			}
+			zone app_dynamic {
+				match {
+					path /app /app/*
+				}
+				key {client_ip}
+				events {$DF_RATE_APP_EVENTS:180}
 				window {$DF_RATE_WINDOW:1m}
 			}
 		}
@@ -113,6 +164,13 @@
 			}
 		}
 		handle {
+			rate_limit {
+				zone fallback_dynamic {
+					key {client_ip}
+					events {$DF_RATE_DYNAMIC_EVENTS:120}
+					window {$DF_RATE_WINDOW:1m}
+				}
+			}
 			import control_plane
 		}
 	}

@@ -55,7 +55,7 @@ fn demo_refuses_missing_real_mail_and_partial_workos_settings() {
     values.insert("DF_PROFILE".to_owned(), "demo".to_owned());
     values.insert(
         "DF_GAMEPLAY_PUBLIC_URL".to_owned(),
-        "https://dungeonfluxdnd.com".to_owned(),
+        "https://dungeonflux.com".to_owned(),
     );
     assert!(matches!(
         parse(&values),
@@ -127,7 +127,7 @@ fn production_requires_verified_tls_and_provider_selections_must_agree() {
     values.extend(
         [
             ("DF_PROFILE", "production"),
-            ("DF_GAMEPLAY_PUBLIC_URL", "https://dungeonfluxdnd.com"),
+            ("DF_GAMEPLAY_PUBLIC_URL", "https://dungeonflux.com"),
             ("DF_WORKOS_CLIENT_ID", "client_fixture"),
             ("DF_WORKOS_API_KEY", "fixture-only"),
             ("DF_RESEND_API_KEY", "fixture-only"),
@@ -182,7 +182,7 @@ fn demo_accepts_test_checkout_settings_with_real_identity_and_mail_configuration
     let mut values = environment();
     for (key, value) in [
         ("DF_PROFILE", "demo"),
-        ("DF_GAMEPLAY_PUBLIC_URL", "https://dungeonfluxdnd.com"),
+        ("DF_GAMEPLAY_PUBLIC_URL", "https://dungeonflux.com"),
         ("DF_WORKOS_CLIENT_ID", "client_fixture"),
         ("DF_WORKOS_API_KEY", "fixture_only"),
         ("DF_RESEND_API_KEY", "fixture_only"),
@@ -255,7 +255,7 @@ fn hosted_profile(profile: &str, accounts_open: Option<&str>) -> HashMap<String,
     values.extend(
         [
             ("DF_PROFILE", profile),
-            ("DF_GAMEPLAY_PUBLIC_URL", "https://dungeonfluxdnd.com"),
+            ("DF_GAMEPLAY_PUBLIC_URL", "https://dungeonflux.com"),
             ("DF_WORKOS_CLIENT_ID", "client_fixture"),
             ("DF_WORKOS_API_KEY", "fixture_only"),
             ("DF_RESEND_API_KEY", "fixture_only"),

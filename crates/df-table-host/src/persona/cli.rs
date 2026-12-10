@@ -1959,7 +1959,7 @@ async fn say(port: u16, request: SayRequest) -> Result<String, DevError> {
 async fn narrate(port: u16, line: NarrateLine) -> Result<String, DevError> {
     let narrated: Narrated = reply_value(post_json(port, path::PERSONA_NARRATE, &line).await?)?;
     let mut lines = vec![format!(
-        "ok (revision {}) the dungeon master says: {}",
+        "ok (revision {}) the storyteller says: {}",
         narrated.revision,
         line.text.trim()
     )];

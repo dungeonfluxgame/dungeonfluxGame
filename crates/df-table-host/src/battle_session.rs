@@ -43,7 +43,10 @@ pub const BATTLE_ROLE_DISPLAY: &str = "*display";
 /// Role marker in the `<hero>` slot authorizing seated phones without an active hero mapping on
 /// telemetry logs and battle read routes (never `*display` privilege to cancel TV opening holds).
 pub const BATTLE_ROLE_SEAT: &str = "*seat";
-const BATTLE_SEAT_GRANT_TAG: &str = "DFBATTLEG1";
+/// Wildcard level marker permitted only for role grants (`*host`, `*display`, `*seat`) when no
+/// specific battle level is active; player hero grants must always bind an exact level id.
+pub const BATTLE_LEVEL_WILDCARD: &str = "*";
+const BATTLE_SEAT_GRANT_TAG: &str = "DFBATTLEG2";
 const MIN_BATTLE_SEAT_SECRET_LEN: usize = 16;
 /// Route to launch a 3D tactical battle from the tabletop.
 pub const BATTLE_LAUNCH_PATH: &str = "/dev/battle/launch";
@@ -175,30 +178,53 @@ fn is_valid_battle_hero(hero: &str) -> bool {
             .any(|ch| ch == '.' || ch == '\0' || ch.is_whitespace() || ch.is_control())
 }
 
-/// Mints a signed battle seat grant token (`v1.<seat>.<hero>.<exp_ms>.<hex_hmac_sha256>`) using
-/// HMAC-SHA256 over `DFBATTLEG1\0{seat}\0{hero}\0{exp_ms}` keyed with `secret.trim().as_bytes()`.
+fn is_valid_battle_level(level: &str) -> bool {
+    !level.is_empty()
+        && !level
+            .chars()
+            .any(|ch| ch == '.' || ch == '\0' || ch.is_whitespace() || ch.is_control())
+}
+
+/// Mints a signed battle seat grant token
+/// (`v2.<seat>.<hero>.<level>.<exp_ms>.<hex_hmac_sha256>`) using HMAC-SHA256 over
+/// `DFBATTLEG2\0{seat}\0{hero}\0{level}\0{exp_ms}` keyed with `secret.trim().as_bytes()`.
 ///
 /// `seat == 0` is permitted only for the unseated display role ([`BATTLE_ROLE_DISPLAY`]).
-pub fn mint_battle_seat_grant(secret: &str, seat: u64, hero: &str, exp_ms: u64) -> Option<String> {
+/// `level == "*"` is permitted only for role markers (`*host`, `*display`, `*seat`); player hero
+/// grants must always bind a concrete battle level id.
+pub fn mint_battle_seat_grant(
+    secret: &str,
+    seat: u64,
+    hero: &str,
+    level: &str,
+    exp_ms: u64,
+) -> Option<String> {
     let key = secret.trim();
     if key.len() < MIN_BATTLE_SEAT_SECRET_LEN
         || (seat == 0 && hero != BATTLE_ROLE_DISPLAY)
         || !is_valid_battle_hero(hero)
+        || !is_valid_battle_level(level)
+        || (level == BATTLE_LEVEL_WILDCARD && !hero.starts_with('*'))
     {
         return None;
     }
-    let payload = format!("{seat}\0{hero}\0{exp_ms}");
+    let payload = format!("{seat}\0{hero}\0{level}\0{exp_ms}");
     let mac = df_campaign::secrets::keyed_digest(
         key.as_bytes(),
         BATTLE_SEAT_GRANT_TAG,
         payload.as_bytes(),
     );
     let sig_hex = df_campaign::secrets::hex(&mac);
-    Some(format!("v1.{seat}.{hero}.{exp_ms}.{sig_hex}"))
+    Some(format!("v2.{seat}.{hero}.{level}.{exp_ms}.{sig_hex}"))
 }
 
-/// Verifies a battle seat grant token against `secret` and `now_ms`.
-pub fn verify_battle_seat_grant(secret: &str, token: &str, now_ms: u64) -> Option<(u64, String)> {
+/// Verifies a `v2` battle seat grant token against `secret` and `now_ms`, returning
+/// `(seat, hero, level)` on success.
+pub fn verify_battle_seat_grant(
+    secret: &str,
+    token: &str,
+    now_ms: u64,
+) -> Option<(u64, String, String)> {
     let key = secret.trim();
     if key.len() < MIN_BATTLE_SEAT_SECRET_LEN {
         return None;
@@ -207,9 +233,15 @@ pub fn verify_battle_seat_grant(secret: &str, token: &str, now_ms: u64) -> Optio
     let version = parts.next()?;
     let seat_str = parts.next()?;
     let hero = parts.next()?;
+    let level = parts.next()?;
     let exp_str = parts.next()?;
     let sig_hex = parts.next()?;
-    if parts.next().is_some() || version != "v1" || !is_valid_battle_hero(hero) {
+    if parts.next().is_some()
+        || version != "v2"
+        || !is_valid_battle_hero(hero)
+        || !is_valid_battle_level(level)
+        || (level == BATTLE_LEVEL_WILDCARD && !hero.starts_with('*'))
+    {
         return None;
     }
     let seat = seat_str
@@ -217,7 +249,7 @@ pub fn verify_battle_seat_grant(secret: &str, token: &str, now_ms: u64) -> Optio
         .ok()
         .filter(|&s| s > 0 || hero == BATTLE_ROLE_DISPLAY)?;
     let exp_ms = exp_str.parse::<u64>().ok()?;
-    let payload = format!("{seat}\0{hero}\0{exp_ms}");
+    let payload = format!("{seat}\0{hero}\0{level}\0{exp_ms}");
     let expected = df_campaign::secrets::keyed_digest(
         key.as_bytes(),
         BATTLE_SEAT_GRANT_TAG,
@@ -230,7 +262,7 @@ pub fn verify_battle_seat_grant(secret: &str, token: &str, now_ms: u64) -> Optio
     if exp_ms < now_ms {
         return None;
     }
-    Some((seat, hero.to_owned()))
+    Some((seat, hero.to_owned(), level.to_owned()))
 }
 
 impl Drop for BattleSession {
@@ -258,10 +290,19 @@ impl BattleSession {
         self.seat_secret.as_str()
     }
 
-    /// Mints a signed `x-dungeonflux-battle-seat-grant` token valid for `ttl_ms` milliseconds.
+    /// Mints a signed `x-dungeonflux-battle-seat-grant` token valid for `ttl_ms` milliseconds,
+    /// bound to the active battle's level (or `*` only for role markers when no battle is active).
     pub fn mint_seat_grant(&self, seat: u64, hero: &str, ttl_ms: u64) -> Option<String> {
+        let level = {
+            let guard = self.inner.lock().ok()?;
+            match guard.active.as_ref() {
+                Some(active) => active.battle.level.clone(),
+                None if hero.starts_with('*') => BATTLE_LEVEL_WILDCARD.to_owned(),
+                None => return None,
+            }
+        };
         let exp_ms = now_epoch_ms().saturating_add(ttl_ms);
-        mint_battle_seat_grant(self.seat_secret.as_str(), seat, hero, exp_ms)
+        mint_battle_seat_grant(self.seat_secret.as_str(), seat, hero, &level, exp_ms)
     }
     /// Returns the active battle tailored for `seat` (with its assigned hero `actor_id`), if any.
     pub fn battle_for_seat(&self, seat: u64) -> Option<ActiveBattle> {
@@ -1091,17 +1132,17 @@ mod tests {
         );
 
         let secret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-        let token = mint_battle_seat_grant(secret, 2, "hero-brannoch", 50_000).unwrap();
-        assert!(token.starts_with("v1.2.hero-brannoch.50000."));
+        let token = mint_battle_seat_grant(secret, 2, "hero-brannoch", "church", 50_000).unwrap();
+        assert!(token.starts_with("v2.2.hero-brannoch.church.50000."));
 
         // Valid before and at expiration.
         assert_eq!(
             verify_battle_seat_grant(secret, &token, 49_999),
-            Some((2, "hero-brannoch".to_owned()))
+            Some((2, "hero-brannoch".to_owned(), "church".to_owned()))
         );
         assert_eq!(
             verify_battle_seat_grant(secret, &token, 50_000),
-            Some((2, "hero-brannoch".to_owned()))
+            Some((2, "hero-brannoch".to_owned(), "church".to_owned()))
         );
         // Expired after exp_ms.
         assert_eq!(verify_battle_seat_grant(secret, &token, 50_001), None);
@@ -1110,40 +1151,83 @@ mod tests {
             verify_battle_seat_grant("ffffffffffffffffffffffffffffffff", &token, 40_000),
             None
         );
-        // Tampered hero rejected.
+        // Tampered hero or tampered level rejected.
         let tampered = token.replace("hero-brannoch", "hero-mira");
         assert_eq!(verify_battle_seat_grant(secret, &tampered, 40_000), None);
-        // Invalid hero with dot rejected at mint.
-        assert_eq!(mint_battle_seat_grant(secret, 1, "bad.hero", 50_000), None);
-        // Role grants: `*host` requires a real seat (>= 1), `*display` permits seat 0 or seated.
-        let host_token = mint_battle_seat_grant(secret, 1, BATTLE_ROLE_HOST, 50_000).unwrap();
+        let tampered_level = token.replace("church", "crypt");
         assert_eq!(
-            verify_battle_seat_grant(secret, &host_token, 40_000),
-            Some((1, BATTLE_ROLE_HOST.to_owned()))
-        );
-        assert_eq!(
-            mint_battle_seat_grant(secret, 0, BATTLE_ROLE_HOST, 50_000),
+            verify_battle_seat_grant(secret, &tampered_level, 40_000),
             None
         );
-        assert_eq!(mint_battle_seat_grant(secret, 0, "hero-1", 50_000), None);
+        // Legacy v1 tokens are rejected (no downgrade).
+        assert_eq!(
+            verify_battle_seat_grant(secret, "v1.2.hero-brannoch.50000.0000", 40_000),
+            None
+        );
+        // Invalid hero/level with dot or wildcard level on player hero rejected at mint.
+        assert_eq!(
+            mint_battle_seat_grant(secret, 1, "bad.hero", "church", 50_000),
+            None
+        );
+        assert_eq!(
+            mint_battle_seat_grant(secret, 1, "hero-1", "bad.level", 50_000),
+            None
+        );
+        assert_eq!(
+            mint_battle_seat_grant(secret, 1, "hero-1", BATTLE_LEVEL_WILDCARD, 50_000),
+            None
+        );
+        // Role grants: `*host` requires a real seat (>= 1), `*display` permits seat 0 or seated.
+        let host_token =
+            mint_battle_seat_grant(secret, 1, BATTLE_ROLE_HOST, BATTLE_LEVEL_WILDCARD, 50_000)
+                .unwrap();
+        assert_eq!(
+            verify_battle_seat_grant(secret, &host_token, 40_000),
+            Some((
+                1,
+                BATTLE_ROLE_HOST.to_owned(),
+                BATTLE_LEVEL_WILDCARD.to_owned()
+            ))
+        );
+        assert_eq!(
+            mint_battle_seat_grant(secret, 0, BATTLE_ROLE_HOST, "church", 50_000),
+            None
+        );
+        assert_eq!(
+            mint_battle_seat_grant(secret, 0, "hero-1", "church", 50_000),
+            None
+        );
 
-        let display_tv = mint_battle_seat_grant(secret, 0, BATTLE_ROLE_DISPLAY, 50_000).unwrap();
+        let display_tv =
+            mint_battle_seat_grant(secret, 0, BATTLE_ROLE_DISPLAY, "church", 50_000).unwrap();
         assert_eq!(
             verify_battle_seat_grant(secret, &display_tv, 40_000),
-            Some((0, BATTLE_ROLE_DISPLAY.to_owned()))
+            Some((0, BATTLE_ROLE_DISPLAY.to_owned(), "church".to_owned()))
         );
-        let display_seat = mint_battle_seat_grant(secret, 2, BATTLE_ROLE_DISPLAY, 50_000).unwrap();
+        let display_seat = mint_battle_seat_grant(
+            secret,
+            2,
+            BATTLE_ROLE_DISPLAY,
+            BATTLE_LEVEL_WILDCARD,
+            50_000,
+        )
+        .unwrap();
         assert_eq!(
             verify_battle_seat_grant(secret, &display_seat, 40_000),
-            Some((2, BATTLE_ROLE_DISPLAY.to_owned()))
+            Some((
+                2,
+                BATTLE_ROLE_DISPLAY.to_owned(),
+                BATTLE_LEVEL_WILDCARD.to_owned()
+            ))
         );
-        let seat_role = mint_battle_seat_grant(secret, 2, BATTLE_ROLE_SEAT, 50_000).unwrap();
+        let seat_role =
+            mint_battle_seat_grant(secret, 2, BATTLE_ROLE_SEAT, "church", 50_000).unwrap();
         assert_eq!(
             verify_battle_seat_grant(secret, &seat_role, 40_000),
-            Some((2, BATTLE_ROLE_SEAT.to_owned()))
+            Some((2, BATTLE_ROLE_SEAT.to_owned(), "church".to_owned()))
         );
         assert_eq!(
-            mint_battle_seat_grant(secret, 0, BATTLE_ROLE_SEAT, 50_000),
+            mint_battle_seat_grant(secret, 0, BATTLE_ROLE_SEAT, "church", 50_000),
             None
         );
     }

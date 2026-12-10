@@ -79,14 +79,18 @@ async fn seat_of(
 }
 
 /// The seat for a step: the request's key, still holding the seat when the step begins
-/// (`seat::routes::still_holds`), so a request let in before the seat changed hands never acts
-/// on its next holder's hero.
+/// (`seat::routes::still_holds`) and not held or revoked under the engine's custody fence
+/// (`seat::table::withheld_gate`), so a held/revoked or superseded phone never triggers hero
+/// mutations or paid AI backstory generation.
 async fn acting_seat(
     app: &AppState,
     headers: &HeaderMap,
 ) -> Result<(u64, KeyHash), CreationRouteError> {
     let (seat, holder) = seat_of(app, headers).await?;
     still_holds(app, &holder, seat).await?;
+    if let Ok(engine) = app.engine() {
+        crate::seat::table::withheld_gate(engine, seat, false).await?;
+    }
     Ok((seat, holder))
 }
 
@@ -323,4 +327,70 @@ pub fn router_with(app: Arc<AppState>) -> Router {
         .route(path::SHEET, get(sheet))
         .route(path::START, post(start))
         .with_state(app)
+}
+
+#[cfg(test)]
+mod tests {
+    use df_playground::path::{PLAY_CREATION_BACKSTORY_GENERATE, SEAT_KEY_HEADER};
+    use df_playground::seat::wire::hex_digits;
+    use df_table::identity::SeatId;
+
+    use crate::engine::fence::{FenceUpdate, HoldKey};
+    use crate::seat::book::{Book, Holder};
+    use crate::seat::key::KeyHash;
+    use crate::test_support::{STARTER_FILES, raw_exchange, start};
+
+    #[tokio::test]
+    async fn held_seat_is_blocked_before_creation_backstory_generation_or_rate_limit() {
+        let running = start(&STARTER_FILES).await;
+        let app = &running.state;
+        let phone = hex_digits(&[211_u8; 32]);
+        let key = KeyHash::of(&phone);
+        {
+            let mut open = app.seats().open().await.expect("opens book");
+            open.books().seat(&key, 1, Holder::Guest, "Kael", 10);
+            let hero_id = open
+                .books()
+                .add_hero(1, "Kael", "human", "fighter")
+                .expect("adds hero")
+                .id;
+            open.books()
+                .lock_hero(hero_id, None, None)
+                .expect("locks hero");
+            open.books()
+                .choose_hero(&key, hero_id)
+                .expect("chooses hero");
+            open.save(Book::Seats).await.expect("saves seats");
+            open.save(Book::Heroes).await.expect("saves heroes");
+        }
+
+        let engine = app.engine().expect("dev engine runs");
+        let hold = HoldKey::SeatHeld {
+            seat: SeatId::new(1),
+        };
+        engine
+            .fence(FenceUpdate::Hold { hold })
+            .await
+            .expect("holds seat");
+
+        let body = r#"{"prompt":"short"}"#;
+        let req = format!(
+            "POST {PLAY_CREATION_BACKSTORY_GENERATE} HTTP/1.1\r\nHost: 127.0.0.1\r\n\
+             {SEAT_KEY_HEADER}: {phone}\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        // Even repeated attempts while held return 503 withheld (never applied_withheld, never
+        // consuming the rate-limit bucket or invoking backstory generation).
+        for _ in 0..12 {
+            let answer = raw_exchange(running.port, &req).await;
+            let status = answer.split(' ').nth(1).unwrap_or("");
+            assert_eq!(status, "503", "{answer}");
+            let json: serde_json::Value = answer
+                .split_once("\r\n\r\n")
+                .and_then(|(_, payload)| serde_json::from_str(payload).ok())
+                .unwrap_or(serde_json::Value::Null);
+            assert_eq!(json["error"]["cause"]["error"], "withheld", "{json}");
+        }
+    }
 }

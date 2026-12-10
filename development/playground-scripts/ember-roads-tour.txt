@@ -23,12 +23,12 @@ wait 1200
 scene seats open 2
 wait 2000
 # The narrator speaks.
-scene narration set "Beneath a crimson sky, the port city of Valemere stirs to life. Caravans from distant lands crowd the docks, rumors travel faster than the ships, and somewhere in the chaos, an opportunity, or a danger, awaits your party." speaker="The Dungeon Master" continue=Continue placement=right
+scene narration set "Beneath a crimson sky, the port city of Valemere stirs to life. Caravans from distant lands crowd the docks, rumors travel faster than the ships, and somewhere in the chaos, an opportunity, or a danger, awaits your party." speaker="The Storyteller" continue=Continue placement=right
 wait 5000
 # Change one field at a time: the speaker, then the line, then the scene progress.
 scene narration edit speaker="Dockmaster" badge=scales
 wait 2500
-scene narration edit text="You want passage to Valemere before the next full moon? I am offering you a favor." badge=none speaker="The Dungeon Master" scene=1/5:Introduction
+scene narration edit text="You want passage to Valemere before the next full moon? I am offering you a favor." badge=none speaker="The Storyteller" scene=1/5:Introduction
 wait 4000
 # A hero is hurt, and one is poisoned.
 scene seat set Kael hp=17

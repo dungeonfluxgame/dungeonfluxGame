@@ -94,6 +94,7 @@ impl BattleGrpcService {
 fn host_error_status(error: BattleHostError) -> Status {
     match error {
         BattleHostError::UnknownLevel => Status::not_found("unknown battle level"),
+        BattleHostError::NotStarted => Status::not_found("no active battle for this level"),
         BattleHostError::Battle(inner) => Status::internal(inner.to_string()),
     }
 }
@@ -161,11 +162,16 @@ impl BattleService for BattleGrpcService {
             ));
         }
         host.seats()
-            .check_telemetry(&headers)
+            .check_telemetry_for_level(&headers, &level)
             .await
             .map_err(hand_error_status)?;
+        let allow_spawn = host
+            .seats()
+            .check_host_for_level(&headers, &level)
+            .await
+            .is_ok();
         let initial_view = host
-            .build_battle_view(&level)
+            .build_battle_view(&level, allow_spawn)
             .await
             .map_err(host_error_status)?;
         let initial_json = serde_json::to_vec(&initial_view)
@@ -234,13 +240,22 @@ impl BattleService for BattleGrpcService {
                 }
                 let version = *rx.borrow_and_update();
                 let host = weak_host.upgrade()?;
-                if let Err(error) = host.seats().check_telemetry(&headers).await {
+                if let Err(error) = host
+                    .seats()
+                    .check_telemetry_for_level(&headers, &level)
+                    .await
+                {
                     return Some((
                         Err(hand_error_status(error)),
                         (None, true, rx, weak_host, level, headers, guard),
                     ));
                 }
-                let item = match host.watch_battle_json(&level, version).await {
+                let allow_spawn = host
+                    .seats()
+                    .check_host_for_level(&headers, &level)
+                    .await
+                    .is_ok();
+                let item = match host.watch_battle_json(&level, version, allow_spawn).await {
                     Ok(shared_json) => {
                         let battle_view_json = shared_json.as_ref().clone();
                         let mut fields = serde_json::Map::new();
@@ -302,11 +317,20 @@ impl BattleService for BattleGrpcService {
         }
         let initial_auth = match hero.as_deref() {
             Some(hero_id) => host.seats().check(&headers, &level, hero_id).await,
-            None => host.seats().check_telemetry(&headers).await,
+            None => {
+                host.seats()
+                    .check_telemetry_for_level(&headers, &level)
+                    .await
+            }
         };
         initial_auth.map_err(hand_error_status)?;
+        let allow_spawn = host
+            .seats()
+            .check_host_for_level(&headers, &level)
+            .await
+            .is_ok();
         let initial_view = host
-            .build_hand_view(&level, hero.clone())
+            .build_hand_view(&level, hero.clone(), allow_spawn)
             .await
             .map_err(host_error_status)?;
         let initial_json = serde_json::to_vec(&initial_view)
@@ -394,7 +418,11 @@ impl BattleService for BattleGrpcService {
                 let host = weak_host.upgrade()?;
                 let auth = match hero.as_deref() {
                     Some(hero_id) => host.seats().check(&headers, &level, hero_id).await,
-                    None => host.seats().check_telemetry(&headers).await,
+                    None => {
+                        host.seats()
+                            .check_telemetry_for_level(&headers, &level)
+                            .await
+                    }
                 };
                 if let Err(error) = auth {
                     return Some((
@@ -404,7 +432,15 @@ impl BattleService for BattleGrpcService {
                         ),
                     ));
                 }
-                let item = match host.build_hand_view(&level, hero.clone()).await {
+                let allow_spawn = host
+                    .seats()
+                    .check_host_for_level(&headers, &level)
+                    .await
+                    .is_ok();
+                let item = match host
+                    .build_hand_view(&level, hero.clone(), allow_spawn)
+                    .await
+                {
                     Ok(view) => {
                         let mut hand_view_json = Vec::with_capacity(last_bytes);
                         match serde_json::to_writer(&mut hand_view_json, &view) {
@@ -888,7 +924,7 @@ mod bucket_tests {
         let verified_bucket = authorize_and_bucket_tunnel(&signed_host, &authed, Some(peer))
             .await
             .expect("verified grant");
-        assert_eq!(verified_bucket, "grant:v1.2.hero-2");
+        assert_eq!(verified_bucket, "grant:v2.2.hero-2");
     }
 
     #[test]

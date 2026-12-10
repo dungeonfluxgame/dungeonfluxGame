@@ -209,7 +209,10 @@ pub fn paint_scene(section: &Element, role: PageRole, media: Option<&str>) -> Re
     if role != PageRole::Phone {
         return Ok(());
     }
-    let (Some(screen), Some(media)) = (section.query_selector(".ph-screen")?, media) else {
+    let (Some(screen), Some(media)) = (
+        section.query_selector(".ph-screen")?,
+        media.and_then(crate::scene_apply::safe_phone_scene_media),
+    ) else {
         return Ok(());
     };
     set_scene(&screen, Some(media))?;
@@ -219,6 +222,9 @@ pub fn paint_scene(section: &Element, role: PageRole, media: Option<&str>) -> Re
 /// Moves a real phone's scene on to `media` when the shared screen has: the old picture is laid
 /// over the new one and faded away, so the scene behind crossfades and nothing reloads.
 pub fn fade_scene(section: &Element, media: &str) -> Result<(), JsValue> {
+    let Some(media) = crate::scene_apply::safe_phone_scene_media(media) else {
+        return Ok(());
+    };
     let Some(screen) = section.query_selector(".ph-live")? else {
         return Ok(());
     };
@@ -229,15 +235,12 @@ pub fn fade_scene(section: &Element, media: &str) -> Result<(), JsValue> {
     if let Some(old) = screen.query_selector(":scope > .ph-scene-was")? {
         old.remove();
     }
-    if let Some(before) = before {
+    if let Some(style) = before
+        .as_deref()
+        .and_then(crate::scene_apply::safe_phone_scene_was_style)
+    {
         let was = element(&crate::dom::document()?, "div", "ph-scene-was")?;
-        was.set_attribute(
-            "style",
-            &format!(
-                "--ph-scene-was:url(\"{}\")",
-                crate::path::media_file(&before)
-            ),
-        )?;
+        was.set_attribute("style", &style)?;
         screen.prepend_with_node_1(&was)?;
     }
     set_scene(&screen, Some(media))?;

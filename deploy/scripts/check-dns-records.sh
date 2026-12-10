@@ -5,7 +5,7 @@
 #   deploy/scripts/check-dns-records.sh
 # Asserts: exactly 9 comma-separated columns on every row (no embedded commas); unique ids; known phases and
 # actions; the apex is never a CNAME; the required first-cutover rows exist (apex A, www CNAME, staging A, mail
-# SPF, DKIM, DMARC); the hostnames in the file are the configured ones (default dungeonfluxdnd.com); no example
+# SPF, DKIM, DMARC); the hostnames in the file are the configured ones (default dungeonflux.com); no example
 # or placeholder host (example.com, REPLACE_ME) appears. Needs bash, awk, grep.
 set -euo pipefail
 
@@ -52,7 +52,8 @@ else
 fi
 
 if grep -Eqi 'example\.(com|org|net)|REPLACE_ME' "$file"; then fail "an example or placeholder host appears in the record list"; else pass "no example or placeholder host"; fi
-if grep -q 'dungeonfluxdnd\.com' "$file"; then pass "the configured domain dungeonfluxdnd.com is named"; else fail "dungeonfluxdnd.com is not mentioned"; fi
+if grep -q 'dungeonfluxdnd\.com' "$file"; then fail "legacy dungeonfluxdnd.com still appears in $file"; else pass "no legacy dungeonfluxdnd.com domain"; fi
+if grep -q 'dungeonflux\.com' "$file"; then pass "the configured domain dungeonflux.com is named"; else fail "dungeonflux.com is not mentioned"; fi
 
 if [ "$failures" -ne 0 ]; then echo "$failures check(s) failed"; exit 1; fi
 echo "dns records ok"

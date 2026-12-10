@@ -14,8 +14,9 @@
 //! fully close a replace-between-check-and-read race, so the service imports
 //! verified bytes into the owned directory and revalidates the digest.
 
+use std::ffi::OsStr;
 use std::fmt;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
@@ -242,9 +243,53 @@ fn windows_starts_with(path: &str, root: &str) -> bool {
     path == root || path.starts_with(&format!("{root}\\"))
 }
 
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+#[cfg(windows)]
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+
+fn is_symlink_or_reparse(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        metadata.file_type().is_symlink()
+            || (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
+}
+
+/// Walks every relative component beneath `root` and refuses any symlink or reparse point.
+fn verify_no_symlink_segments<I, S>(root: &Path, segments: I) -> Result<(), ArtifactError>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut current = root.to_path_buf();
+    let mut saw_any = false;
+    for segment in segments {
+        saw_any = true;
+        current.push(segment.as_ref());
+        let meta = std::fs::symlink_metadata(&current).map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound => ArtifactError::Missing,
+            _ => ArtifactError::Unreadable,
+        })?;
+        if is_symlink_or_reparse(&meta) {
+            return Err(ArtifactError::ForeignPath);
+        }
+    }
+    if !saw_any {
+        return Err(ArtifactError::ForeignPath);
+    }
+    Ok(())
+}
+
 /// Confines a claimed path to the owned output directory: lexical first on
 /// normalized equivalent forms so `C:\...` and `\\?\C:\...` compare equal,
-/// then canonical with the same equivalence so verbatim roots match.
+/// then symlink-free relative component walk beneath the canonical root,
+/// then canonical confinement with the same equivalence so verbatim roots match.
 pub(crate) fn contained_path(raw: &str, root: &Path) -> Result<PathBuf, ArtifactError> {
     if raw.is_empty() {
         return Err(ArtifactError::NotAbsolute);
@@ -271,12 +316,19 @@ pub(crate) fn contained_path(raw: &str, root: &Path) -> Result<PathBuf, Artifact
         {
             return Err(ArtifactError::ForeignPath);
         }
+        let canonical_root = std::fs::canonicalize(root).map_err(|_| ArtifactError::InvalidRoot)?;
+        let suffix = clean_text
+            .get(root_clean_text.len() + 1..)
+            .ok_or(ArtifactError::ForeignPath)?;
+        verify_no_symlink_segments(
+            &canonical_root,
+            suffix.split('\\').filter(|segment| !segment.is_empty()),
+        )?;
         let canonical =
             std::fs::canonicalize(Path::new(raw)).map_err(|error| match error.kind() {
                 std::io::ErrorKind::NotFound => ArtifactError::Missing,
                 _ => ArtifactError::Unreadable,
             })?;
-        let canonical_root = std::fs::canonicalize(root).map_err(|_| ArtifactError::InvalidRoot)?;
         let canonical_text = canonical.to_string_lossy().into_owned();
         let canonical_root_text = canonical_root.to_string_lossy().into_owned();
         if windows_equivalent(&canonical_text, &canonical_root_text)
@@ -291,16 +343,67 @@ pub(crate) fn contained_path(raw: &str, root: &Path) -> Result<PathBuf, Artifact
     if clean == clean_root || !clean.starts_with(&clean_root) {
         return Err(ArtifactError::ForeignPath);
     }
+    let canonical_root =
+        std::fs::canonicalize(&clean_root).map_err(|_| ArtifactError::InvalidRoot)?;
+    let relative = clean
+        .strip_prefix(&clean_root)
+        .map_err(|_| ArtifactError::ForeignPath)?;
+    let mut segments = Vec::new();
+    for component in relative.components() {
+        let Component::Normal(part) = component else {
+            return Err(ArtifactError::ForeignPath);
+        };
+        segments.push(part);
+    }
+    verify_no_symlink_segments(&canonical_root, segments)?;
     let canonical = std::fs::canonicalize(&clean).map_err(|error| match error.kind() {
         std::io::ErrorKind::NotFound => ArtifactError::Missing,
         _ => ArtifactError::Unreadable,
     })?;
-    let canonical_root =
-        std::fs::canonicalize(&clean_root).map_err(|_| ArtifactError::InvalidRoot)?;
     if canonical == canonical_root || !canonical.starts_with(&canonical_root) {
         return Err(ArtifactError::ForeignPath);
     }
     Ok(canonical)
+}
+
+/// Opens a regular file without following symlinks or reparse points, and re-verifies handle
+/// identity and metadata after opening.
+fn open_regular_file_nofollow(path: &Path) -> Result<File, ArtifactError> {
+    let link_meta = std::fs::symlink_metadata(path).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => ArtifactError::Missing,
+        _ => ArtifactError::Unreadable,
+    })?;
+    if !link_meta.is_file() || is_symlink_or_reparse(&link_meta) {
+        return Err(ArtifactError::Unreadable);
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => ArtifactError::Missing,
+        _ => ArtifactError::Unreadable,
+    })?;
+    let metadata = file.metadata().map_err(|_| ArtifactError::Unreadable)?;
+    if !metadata.is_file() || is_symlink_or_reparse(&metadata) {
+        return Err(ArtifactError::Unreadable);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if metadata.dev() != link_meta.dev() || metadata.ino() != link_meta.ino() {
+            return Err(ArtifactError::Unreadable);
+        }
+    }
+    Ok(file)
 }
 
 /// Reads one open regular-file handle under a max-plus-one bound with checked
@@ -308,21 +411,7 @@ pub(crate) fn contained_path(raw: &str, root: &Path) -> Result<PathBuf, Artifact
 /// `TooLarge` therefore reports the observed `max_bytes + 1` prefix length, a
 /// truthful lower bound on the file length, not the full length.
 pub(crate) fn read_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, ArtifactError> {
-    let link_meta = std::fs::symlink_metadata(path).map_err(|error| match error.kind() {
-        std::io::ErrorKind::NotFound => ArtifactError::Missing,
-        _ => ArtifactError::Unreadable,
-    })?;
-    if !link_meta.is_file() {
-        return Err(ArtifactError::Unreadable);
-    }
-    let file = File::open(path).map_err(|error| match error.kind() {
-        std::io::ErrorKind::NotFound => ArtifactError::Missing,
-        _ => ArtifactError::Unreadable,
-    })?;
-    let metadata = file.metadata().map_err(|_| ArtifactError::Unreadable)?;
-    if !metadata.is_file() {
-        return Err(ArtifactError::Unreadable);
-    }
+    let file = open_regular_file_nofollow(path)?;
     let limit = max_bytes.checked_add(1).ok_or(ArtifactError::Unreadable)?;
     // The observed prefix must be addressable before any byte is read.
     usize::try_from(limit).map_err(|_| ArtifactError::Unreadable)?;
@@ -336,6 +425,34 @@ pub(crate) fn read_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, Artif
         return Err(ArtifactError::TooLarge { bytes: len_u64 });
     }
     Ok(bytes)
+}
+
+/// Re-walks all relative path components beneath `root` to verify no intermediate directory
+/// became a symlink before opening `path` with no-follow semantics.
+fn read_bounded_under(root: &Path, path: &Path, max_bytes: u64) -> Result<Vec<u8>, ArtifactError> {
+    let canonical_root = std::fs::canonicalize(root).map_err(|_| ArtifactError::InvalidRoot)?;
+    if let Ok(relative) = path.strip_prefix(&canonical_root) {
+        let mut segments = Vec::new();
+        for component in relative.components() {
+            let Component::Normal(part) = component else {
+                return Err(ArtifactError::ForeignPath);
+            };
+            segments.push(part);
+        }
+        verify_no_symlink_segments(&canonical_root, segments)?;
+    } else {
+        let path_text = normalize_windows(&path.to_string_lossy());
+        let root_text = normalize_windows(&canonical_root.to_string_lossy());
+        if path_text == root_text || !path_text.starts_with(&format!("{root_text}\\")) {
+            return Err(ArtifactError::ForeignPath);
+        }
+        let suffix = &path_text[root_text.len() + 1..];
+        verify_no_symlink_segments(
+            &canonical_root,
+            suffix.split('\\').filter(|segment| !segment.is_empty()),
+        )?;
+    }
+    read_bounded(path, max_bytes)
 }
 
 /// Lowercase hex SHA-256 of complete bytes.
@@ -393,7 +510,7 @@ pub(crate) fn verify_artifact(
     require_alpha: bool,
 ) -> Result<VerifiedArtifact, ArtifactError> {
     let path = contained_path(raw_path, outputs_root)?;
-    let raw_bytes = read_bounded(&path, max_bytes)?;
+    let raw_bytes = read_bounded_under(outputs_root, &path, max_bytes)?;
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -458,3 +575,96 @@ fn decoded_has_transparency(
 #[cfg(test)]
 #[path = "artifact_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod symlink_hardening_tests {
+    use std::fs;
+
+    use super::*;
+
+    fn scratch_dir(tag: &str) -> PathBuf {
+        let base = std::env::var_os("TMPDIR")
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let root = base.join(format!(
+            "df-codex-artifact-sym-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("outputs")).unwrap();
+        fs::create_dir_all(root.join("elsewhere")).unwrap();
+        root
+    }
+
+    #[test]
+    fn symlinked_intermediate_dirs_and_files_are_rejected() {
+        let root = scratch_dir("reject");
+        let outputs = root.join("outputs");
+        let elsewhere = root.join("elsewhere");
+        let real_inside = outputs.join("real.png");
+        let outside_file = elsewhere.join("outside.png");
+        fs::write(&real_inside, b"inside").unwrap();
+        fs::write(&outside_file, b"outside").unwrap();
+
+        // 1. Intermediate symlinked/junctioned directory beneath outputs_root is rejected.
+        let linked_dir = outputs.join("linked-dir");
+        let created_dir_link = {
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(&elsewhere, &linked_dir).is_ok()
+            }
+            #[cfg(windows)]
+            {
+                std::os::windows::fs::symlink_dir(&elsewhere, &linked_dir).is_ok()
+            }
+        };
+        if created_dir_link {
+            let via_dir_link = linked_dir.join("outside.png");
+            assert_eq!(
+                contained_path(&via_dir_link.to_string_lossy(), &outputs),
+                Err(ArtifactError::ForeignPath)
+            );
+            assert_eq!(
+                read_bounded_under(&outputs, &via_dir_link, 1024),
+                Err(ArtifactError::ForeignPath)
+            );
+        }
+
+        // 2. Symlinked artifact file (even pointing inside outputs_root) is rejected.
+        let linked_file = outputs.join("link.png");
+        let created_file_link = {
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(&real_inside, &linked_file).is_ok()
+            }
+            #[cfg(windows)]
+            {
+                std::os::windows::fs::symlink_file(&real_inside, &linked_file).is_ok()
+            }
+        };
+        if created_file_link {
+            assert_eq!(
+                contained_path(&linked_file.to_string_lossy(), &outputs),
+                Err(ArtifactError::ForeignPath)
+            );
+            assert_eq!(
+                read_bounded(&linked_file, 1024),
+                Err(ArtifactError::Unreadable)
+            );
+        }
+
+        // 3. Regular file under real nested directory still succeeds.
+        let nested = outputs.join("sub");
+        fs::create_dir_all(&nested).unwrap();
+        let nested_file = nested.join("ok.png");
+        fs::write(&nested_file, b"ok").unwrap();
+        let confined = contained_path(&nested_file.to_string_lossy(), &outputs).unwrap();
+        assert_eq!(
+            read_bounded_under(&outputs, &confined, 1024).unwrap(),
+            b"ok"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+}

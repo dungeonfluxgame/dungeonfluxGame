@@ -130,8 +130,8 @@ constitute a PostgreSQL memory cap. Measure RSS/cgroup peaks during migrations
 and sign-in on the droplet before claiming the 512 MB host qualified. Running
 the game concurrently requires a separately measured budget or a larger host.
 
-In the Resend dashboard, copy the DNS records for the `mail.dungeonfluxdnd.com` sending domain
+In the Resend dashboard, copy the DNS records for the `mail.dungeonflux.com` sending domain
 into the DNS provider. Add the SPF TXT value using the dashboard-provided `include:` target, the
 DKIM CNAME records using the dashboard-provided names and targets, and the return-path record
-using the dashboard-provided name and target under `mail.dungeonfluxdnd.com`. These values are
+using the dashboard-provided name and target under `mail.dungeonflux.com`. These values are
 account-specific; do not substitute sample values. Wait for Resend to verify the records.

@@ -19,8 +19,8 @@ use df_commerce::hold_back::{
 use df_commerce::ledger::CurrencyTag;
 use df_commerce::plan::{ChangeKind, EventKind, FinancePlan, Row, RowChange};
 use df_commerce::refund::{
-    RefundPaidRequest, RefundPolicy, RefundRefusal, RefundRequest, plan_refund_observed,
-    plan_refund_paid, plan_refund_request, plan_refund_returned,
+    RefundLotSnapshot, RefundPaidRequest, RefundPolicy, RefundRefusal, RefundRequest,
+    plan_refund_observed, plan_refund_paid, plan_refund_request, plan_refund_returned,
 };
 
 use crate::ports::{FencePort, MediaPort, MemberPort, RefundCall, RefundProcessor};
@@ -165,6 +165,18 @@ enum RefundClaim {
     Complete(RefundPayOutcome),
 }
 
+/// Maximum refund lots per single journal entry (2 lines per lot <= 64-line journal bound).
+const MAX_REFUND_LOTS: usize = 32;
+
+/// Computes the total processor refund payout for a refund lot (`principal + tax`), matching the
+/// `ProcessorClearing` credit posted by `plan_refund_paid`.
+fn refund_payout_micro_dollars(snapshot: &RefundLotSnapshot) -> Result<u64, FinanceError> {
+    snapshot
+        .principal_micro_dollars
+        .checked_add(snapshot.tax_micro_dollars)
+        .ok_or(FinanceError::Refund(RefundRefusal::Arithmetic))
+}
+
 impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
     /// 14.1: requests a refund of unspent purchased credit, newest lots first, enforcing the
     /// standard 14-day untouched-pack refund policy.
@@ -197,18 +209,12 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
         policy: RefundPolicy,
     ) -> Result<RefundId, FinanceError> {
         let refund = RefundId::from_array(self.id());
-        let request = RefundRequest {
-            event_id: EventId::from_array(self.id()),
-            entry_id: EntryId::from_array(self.id()),
-            refund,
-            refund_lot_ids: (0..16)
-                .map(|_| RefundLotId::from_array(self.id()))
-                .collect(),
-            operation,
-            amount_micro_dollars,
-            policy,
-            now_ms: self.clock.now_ms(),
-        };
+        let event_id = EventId::from_array(self.id());
+        let entry_id = EntryId::from_array(self.id());
+        let refund_lot_pool: Vec<RefundLotId> = (0..MAX_REFUND_LOTS)
+            .map(|_| RefundLotId::from_array(self.id()))
+            .collect();
+        let now_ms = self.clock.now_ms();
         let args = json!({"payer": payer.hex(), "operation": operation.hex()});
         let mut chosen = refund;
         self.run_flow("refund_request", args, |document| {
@@ -217,6 +223,17 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
                 chosen = existing;
                 return Ok(None);
             }
+            let lot_count = snapshot.lots.len().min(MAX_REFUND_LOTS);
+            let request = RefundRequest {
+                event_id,
+                entry_id,
+                refund,
+                refund_lot_ids: refund_lot_pool[..lot_count].to_vec(),
+                operation,
+                amount_micro_dollars,
+                policy,
+                now_ms,
+            };
             match plan_refund_request(&snapshot, &request) {
                 Ok(Some(plan)) => Ok(Some(plan)),
                 Ok(None) => Ok(None),
@@ -317,7 +334,7 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
             {
                 return Err(FinanceError::Stale);
             }
-            amount_micro_dollars = snapshot.principal_micro_dollars;
+            amount_micro_dollars = refund_payout_micro_dollars(&snapshot)?;
             let mut plan = plan_refund_observed(&snapshot, event_id, true, now_ms)
                 .map_err(FinanceError::Refund)?
                 .unwrap_or_else(|| FinancePlan::new(event_id, EventKind::RefundUnknown));
@@ -1015,4 +1032,72 @@ fn restore_manual_refunds(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use df_commerce::ledger::AccountCode;
+
+    fn taxed_snapshot(principal: u64, tax: u64) -> RefundLotSnapshot {
+        RefundLotSnapshot {
+            payer: PayerId::from_array([1; 16]),
+            currency: CurrencyTag::USD,
+            refund: RefundId::from_array([2; 16]),
+            refund_state: "pending".to_owned(),
+            refund_revision: 1,
+            refund_lot: RefundLotId::from_array([3; 16]),
+            lot: LotId::from_array([4; 16]),
+            lot_state: LotState::Active,
+            lot_original_micro_dollars: principal,
+            lot_refunded_micro_dollars: 0,
+            lot_charged_back_micro_dollars: 0,
+            lot_revision: 1,
+            principal_micro_dollars: principal,
+            tax_micro_dollars: tax,
+            tax_jurisdiction: (tax > 0).then(|| "US-FL".to_owned()),
+            processor: Some("stripe".to_owned()),
+            state: "pending".to_owned(),
+            object_revision: 1,
+            revision: 1,
+            siblings_paid: true,
+            payment_ref: Some("pay_taxed".to_owned()),
+            payment_refunded_total_micro_dollars: 0,
+            payment_object_revision: 1,
+            payment_revision: 1,
+            outbox_attempts: 0,
+            outbox_revision: 1,
+        }
+    }
+
+    #[test]
+    fn taxed_refund_payout_matches_clearing_credit_and_rejects_overflow() {
+        let snapshot = taxed_snapshot(20_000_000, 1_400_000);
+        let payout = refund_payout_micro_dollars(&snapshot).expect("principal + tax");
+        assert_eq!(payout, 21_400_000);
+
+        let plan = plan_refund_paid(
+            &snapshot,
+            &RefundPaidRequest {
+                event_id: EventId::from_array([5; 16]),
+                entry_id: EntryId::from_array([6; 16]),
+                processor_refund_ref: "re_taxed".to_owned(),
+                now_ms: 1_700_000_000_000,
+            },
+        )
+        .expect("taxed refund plan")
+        .expect("plan emitted");
+        let clearing_credit = plan.entries[0]
+            .lines
+            .iter()
+            .find(|line| line.key.code == AccountCode::ProcessorClearing)
+            .expect("clearing credit line");
+        assert_eq!(clearing_credit.amount_micro_dollars.unsigned_abs(), payout);
+
+        let overflow = taxed_snapshot(u64::MAX, 1);
+        assert!(matches!(
+            refund_payout_micro_dollars(&overflow),
+            Err(FinanceError::Refund(RefundRefusal::Arithmetic))
+        ));
+    }
 }

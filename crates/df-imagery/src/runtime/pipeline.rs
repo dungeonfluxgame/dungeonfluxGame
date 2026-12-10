@@ -15,12 +15,41 @@ use crate::publication::{
 };
 use crate::{BackendId, ImageConfig, ImageJob, ImageJournal, JobState, ServiceClock};
 
+/// Hard cap on header probe side length (16-bit container side ceiling; total pixel
+/// budgets are enforced via `MAXIMUM_OUTPUT_PIXELS`).
+const MAX_PROBE_SIDE_PX: u32 = 65_535;
+/// Hard cap on decoder allocations during header probing (128 MiB).
+const MAX_PROBE_ALLOC_BYTES: u64 = 128 * 1024 * 1024;
+
+fn candidate_header_probe_limits() -> image::Limits {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_PROBE_SIDE_PX);
+    limits.max_image_height = Some(MAX_PROBE_SIDE_PX);
+    limits.max_alloc = Some(MAX_PROBE_ALLOC_BYTES);
+    limits
+}
+
+fn candidate_proof_limits(
+    max_output_bytes: u64,
+    max_decoded_bytes: u64,
+    requested_pixels: u64,
+    width_px: u32,
+    height_px: u32,
+) -> Result<ImageProofLimits, RuntimeError> {
+    let maximum_pixels = requested_pixels
+        .max(u64::from(width_px) * u64::from(height_px))
+        .min(crate::output::MAXIMUM_OUTPUT_PIXELS);
+    ImageProofLimits::new(max_output_bytes, maximum_pixels, max_decoded_bytes)
+        .map_err(|_| RuntimeError::InvalidConfiguration)
+}
+
 /// The size a generated candidate is checked against.
 ///
 /// Most backends honour the requested size, so a different picture is refused. The Codex image
 /// tool chooses its own size and the later local transform resizes the picture to the delivered
-/// profile, so its candidate keeps the size it really has. An unreadable header falls back to the
-/// requested size, which the proof then refuses as the corrupt picture it is.
+/// profile, so its candidate keeps the size it really has. An unreadable, unlisted-format, or
+/// over-limit header falls back to the requested size, which the proof then refuses as the
+/// corrupt or oversized picture it is.
 fn candidate_dimensions(
     backend_chooses_size: bool,
     bytes: &[u8],
@@ -29,11 +58,16 @@ fn candidate_dimensions(
     if !backend_chooses_size {
         return requested;
     }
-    image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()
-        .and_then(|reader| reader.into_dimensions().ok())
-        .unwrap_or(requested)
+    let format = match image::guess_format(bytes) {
+        Ok(
+            format
+            @ (image::ImageFormat::Png | image::ImageFormat::Jpeg | image::ImageFormat::WebP),
+        ) => format,
+        _ => return requested,
+    };
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    reader.limits(candidate_header_probe_limits());
+    reader.into_dimensions().unwrap_or(requested)
 }
 
 impl<J, E, S, P, F, C, I, K, B, T, Q, U> NativeImageRuntime<J, E, S, P, F, C, I, K, B, T, Q, U>
@@ -60,31 +94,34 @@ where
         mode: DispatchMode,
     ) -> Result<(), RuntimeError> {
         let bytes = raw.raw_output.clone().ok_or(RuntimeError::InvalidRecord)?;
-        let mime = match image::guess_format(&bytes) {
-            Ok(image::ImageFormat::Png) => "image/png",
-            Ok(image::ImageFormat::Jpeg) => "image/jpeg",
-            Ok(image::ImageFormat::WebP) => "image/webp",
-            _ => return Err(RuntimeError::ProviderRefused),
-        };
         let size = intent
             .output
             .generated()
             .ok_or(RuntimeError::InvalidRecord)?;
-        let (width_px, height_px) = candidate_dimensions(
-            dispatch::backend(config, intent) == BackendId::CodexCli,
-            &bytes,
-            (size.width_px(), size.height_px()),
-        );
+        let backend_chooses_size = dispatch::backend(config, intent) == BackendId::CodexCli;
+        let requested = (size.width_px(), size.height_px());
+        let (bytes, mime, (width_px, height_px)) = tokio::task::spawn_blocking(move || {
+            let mime = match image::guess_format(&bytes) {
+                Ok(image::ImageFormat::Png) => "image/png",
+                Ok(image::ImageFormat::Jpeg) => "image/jpeg",
+                Ok(image::ImageFormat::WebP) => "image/webp",
+                _ => return Err(RuntimeError::ProviderRefused),
+            };
+            let dimensions = candidate_dimensions(backend_chooses_size, &bytes, requested);
+            Ok((bytes, mime, dimensions))
+        })
+        .await
+        .map_err(|_| RuntimeError::WorkerFailed)??;
         let image_intent =
             ImageIntent::new(mime, width_px, height_px, ImageAlphaRequirement::Preserve)
                 .map_err(|_| RuntimeError::InvalidRecord)?;
-        let limits = ImageProofLimits::new(
+        let limits = candidate_proof_limits(
             config.transforms.max_output_bytes,
-            size.pixel_count()
-                .max(u64::from(width_px) * u64::from(height_px)),
             config.transforms.max_decoded_bytes,
-        )
-        .map_err(|_| RuntimeError::InvalidConfiguration)?;
+            size.pixel_count(),
+            width_px,
+            height_px,
+        )?;
         let scope = ExecutionScope {
             owner: context.job.owner.clone(),
             job: context.job.job,
@@ -862,7 +899,7 @@ fn source_value(source: &SourceReceipt) -> serde_json::Value {
 
 #[cfg(test)]
 mod candidate_dimension_tests {
-    use super::candidate_dimensions;
+    use super::{MAX_PROBE_SIDE_PX, candidate_dimensions, candidate_proof_limits};
 
     fn png(width: u32, height: u32) -> Vec<u8> {
         let mut bytes = Vec::new();
@@ -873,6 +910,38 @@ mod candidate_dimension_tests {
             )
             .unwrap();
         bytes
+    }
+
+    fn png_crc32(bytes: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffff_u32;
+        for &byte in bytes {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xedb8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
+    fn png_header(width: u32, height: u32) -> Vec<u8> {
+        let mut out = Vec::from(&b"\x89PNG\r\n\x1a\n"[..]);
+        let mut ihdr = Vec::with_capacity(17);
+        ihdr.extend_from_slice(b"IHDR");
+        ihdr.extend_from_slice(&width.to_be_bytes());
+        ihdr.extend_from_slice(&height.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+        out.extend_from_slice(&13u32.to_be_bytes());
+        out.extend_from_slice(&ihdr);
+        out.extend_from_slice(&png_crc32(&ihdr).to_be_bytes());
+        out.extend_from_slice(&0u32.to_be_bytes());
+        out.extend_from_slice(b"IDAT");
+        out.extend_from_slice(&png_crc32(b"IDAT").to_be_bytes());
+        out.extend_from_slice(&[0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82]);
+        out
     }
 
     #[test]
@@ -899,5 +968,53 @@ mod candidate_dimension_tests {
             (2560, 1440)
         );
         assert_eq!(candidate_dimensions(true, &[], (64, 64)), (64, 64));
+    }
+
+    #[test]
+    fn oversized_and_unlisted_headers_are_refused_during_dimension_probing() {
+        // PNG header exceeding the 65_535 side probe cap must fall back to requested dimensions.
+        let oversized = png_header(MAX_PROBE_SIDE_PX + 1, 16);
+        assert_eq!(
+            candidate_dimensions(true, &oversized, (512, 512)),
+            (512, 512)
+        );
+        let oversized_tall = png_header(16, MAX_PROBE_SIDE_PX + 1);
+        assert_eq!(
+            candidate_dimensions(true, &oversized_tall, (512, 512)),
+            (512, 512)
+        );
+        // Unlisted container formats (e.g., GIF89a) are refused by the format allowlist.
+        let gif_16x16: &[u8] = &[
+            b'G', b'I', b'F', b'8', b'9', b'a', 0x10, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0xff, 0xff, 0xff, b'!', 0xf9, 0x04, 0x01, 0x00, 0x00, 0x00, 0x00, b',',
+            0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x10, 0x00, 0x00, 0x02, 0x02, b'D', 0x01, 0x00,
+            b';',
+        ];
+        assert_eq!(
+            candidate_dimensions(true, gif_16x16, (512, 512)),
+            (512, 512)
+        );
+    }
+
+    #[test]
+    fn codex_cli_candidate_cannot_raise_proof_pixel_limit_above_maximum_output_pixels() {
+        // 5000 x 5000 = 25_000_000 pixels > MAXIMUM_OUTPUT_PIXELS (20_000_000).
+        let huge_png = png_header(5000, 5000);
+        let (width_px, height_px) = candidate_dimensions(true, &huge_png, (1024, 1024));
+        assert_eq!((width_px, height_px), (5000, 5000));
+        let limits = candidate_proof_limits(
+            64 * 1024 * 1024,
+            160 * 1024 * 1024,
+            1024 * 1024,
+            width_px,
+            height_px,
+        )
+        .unwrap();
+        assert_eq!(
+            limits.check_dimensions(width_px, height_px),
+            Err(df_assets::ImageProofError::TooManyPixels)
+        );
+        // A candidate within MAXIMUM_OUTPUT_PIXELS still passes.
+        assert!(limits.check_dimensions(1672, 941).is_ok());
     }
 }
