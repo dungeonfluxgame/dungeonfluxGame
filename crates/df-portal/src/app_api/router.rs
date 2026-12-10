@@ -36,10 +36,7 @@ fn account_routes<S: AccountStore, M: EmailSender, P: Ports>() -> Router<AppApiS
         )
         .route("/app/oauth/error/{reason}", get(oauth::error))
         .route("/app/api/session", get(session::get_session::<S, M, P>))
-        .route(
-            "/app/api/table-token",
-            post(session::mint_table_token::<S, M, P>),
-        )
+        .route("/app/api/table-token", post(session::mint_table_token))
         .route("/app/api/operation", get(session::get_operation::<S, M, P>))
         .route("/app/api/sign-up", post(auth::sign_up::<S, M, P>))
         .route("/app/api/sign-in", post(auth::sign_in::<S, M, P>))

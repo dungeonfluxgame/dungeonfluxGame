@@ -1036,30 +1036,45 @@ fn set_voice(state: &AppState, seat: u64, on: bool) -> SeatStt {
 /// seat= ms= chars=` line, so what talking by voice costs shows.
 const TRANSCRIBE_RATE_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
 const MAX_TRANSCRIBES_PER_WINDOW: usize = 12;
+const SEAT_ACTION_RATE_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
+const MAX_SEAT_ACTIONS_PER_WINDOW: usize = 30;
+const RATE_LIMIT_PRUNE_THRESHOLD: usize = 64;
 
-fn allow_seat_transcribe(seat: u64) -> Result<(), u64> {
-    use std::collections::{HashMap, VecDeque};
-    use std::sync::{LazyLock, Mutex};
-    use std::time::Instant;
-
-    static BUCKETS: LazyLock<Mutex<HashMap<u64, VecDeque<Instant>>>> =
-        LazyLock::new(|| Mutex::new(HashMap::new()));
-
-    let now = Instant::now();
-    let mut guard = BUCKETS.lock().unwrap_or_else(|poison| poison.into_inner());
-    let hits = guard.entry(seat).or_default();
+fn check_sliding_window<K: Eq + std::hash::Hash>(
+    buckets: &std::sync::Mutex<
+        std::collections::HashMap<K, std::collections::VecDeque<std::time::Instant>>,
+    >,
+    key: K,
+    window: std::time::Duration,
+    max_per_window: usize,
+) -> Result<(), u64> {
+    let now = std::time::Instant::now();
+    let mut guard = buckets.lock().unwrap_or_else(|poison| poison.into_inner());
+    if guard.len() > RATE_LIMIT_PRUNE_THRESHOLD {
+        guard.retain(|_, hits| {
+            while let Some(&oldest) = hits.front() {
+                if now.saturating_duration_since(oldest) >= window {
+                    hits.pop_front();
+                } else {
+                    break;
+                }
+            }
+            !hits.is_empty()
+        });
+    }
+    let hits = guard.entry(key).or_default();
     while let Some(&oldest) = hits.front() {
-        if now.saturating_duration_since(oldest) >= TRANSCRIBE_RATE_WINDOW {
+        if now.saturating_duration_since(oldest) >= window {
             hits.pop_front();
         } else {
             break;
         }
     }
-    if hits.len() >= MAX_TRANSCRIBES_PER_WINDOW {
+    if hits.len() >= max_per_window {
         let retry_after = hits
             .front()
             .map(|&oldest| {
-                TRANSCRIBE_RATE_WINDOW
+                window
                     .saturating_sub(now.saturating_duration_since(oldest))
                     .as_secs()
                     .max(1)
@@ -1069,6 +1084,50 @@ fn allow_seat_transcribe(seat: u64) -> Result<(), u64> {
     }
     hits.push_back(now);
     Ok(())
+}
+
+fn allow_seat_transcribe(app_id: usize, seat: u64) -> Result<(), u64> {
+    static BUCKETS: std::sync::LazyLock<
+        std::sync::Mutex<
+            std::collections::HashMap<(usize, u64), std::collections::VecDeque<std::time::Instant>>,
+        >,
+    > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+    check_sliding_window(
+        &BUCKETS,
+        (app_id, seat),
+        TRANSCRIBE_RATE_WINDOW,
+        MAX_TRANSCRIBES_PER_WINDOW,
+    )
+}
+
+fn allow_seat_action(app_id: usize, seat: u64) -> Result<(), u64> {
+    static BUCKETS: std::sync::LazyLock<
+        std::sync::Mutex<
+            std::collections::HashMap<(usize, u64), std::collections::VecDeque<std::time::Instant>>,
+        >,
+    > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+    check_sliding_window(
+        &BUCKETS,
+        (app_id, seat),
+        SEAT_ACTION_RATE_WINDOW,
+        MAX_SEAT_ACTIONS_PER_WINDOW,
+    )
+}
+
+fn rate_limited_response(retry_after_s: u64) -> Response {
+    let mut response = axum::response::IntoResponse::into_response((
+        axum::http::StatusCode::TOO_MANY_REQUESTS,
+        axum::Json(serde_json::json!({
+            "error": "rate_limited",
+            "retry_after_s": retry_after_s,
+        })),
+    ));
+    if let Ok(value) = HeaderValue::from_str(&retry_after_s.to_string()) {
+        response.headers_mut().insert(RETRY_AFTER, value);
+    }
+    response
 }
 
 async fn seat_transcribe(
@@ -1081,23 +1140,11 @@ async fn seat_transcribe(
         Ok(caller) => caller.seat(),
         Err(error) => return answer_phone::<()>(&state, Err(error)),
     };
-    if let Err(retry_after_s) = allow_seat_transcribe(seat) {
+    if let Err(retry_after_s) = allow_seat_transcribe(Arc::as_ptr(&state) as usize, seat) {
         state.record_line(format!(
             "SEAT transcribe_refused seat={seat} error=rate_limited retry_after_s={retry_after_s}"
         ));
-        let mut response = axum::response::IntoResponse::into_response((
-            axum::http::StatusCode::TOO_MANY_REQUESTS,
-            axum::Json(serde_json::json!({
-                "error": "rate_limited",
-                "retry_after_s": retry_after_s,
-            })),
-        ));
-        if let Ok(value) = axum::http::HeaderValue::from_str(&retry_after_s.to_string()) {
-            response
-                .headers_mut()
-                .insert(axum::http::header::RETRY_AFTER, value);
-        }
-        return response;
+        return rate_limited_response(retry_after_s);
     }
     let speech = state.speech().cloned();
     let result = async {
@@ -1234,14 +1281,32 @@ async fn seat_action(
     headers: HeaderMap,
     bytes: Result<Bytes, BytesRejection>,
 ) -> Response {
+    let caller = match SeatCaller::of(&state, &headers).await {
+        // A key that left the table with a Leave is still told that Leave.
+        Err(SeatError::UnknownKey) => {
+            let result = left_again(&state, &headers, bytes).await;
+            if let Err(error) = &result {
+                state.record_line(format!("SEAT refused reason={}", error.key()));
+            }
+            return reply(result);
+        }
+        Err(error) => {
+            let err = SeatActionError::from(error);
+            state.record_line(format!("SEAT refused reason={}", err.key()));
+            return reply::<SeatOutcome, SeatActionError>(Err(err));
+        }
+        Ok(caller) => caller,
+    };
+    let seat = caller.seat();
+    if let Err(retry_after_s) = allow_seat_action(Arc::as_ptr(&state) as usize, seat) {
+        state.record_line(format!(
+            "SEAT action_refused seat={seat} error=rate_limited retry_after_s={retry_after_s}"
+        ));
+        return rate_limited_response(retry_after_s);
+    }
     let result = async {
-        let caller = match SeatCaller::of(&state, &headers).await {
-            // A key that left the table with a Leave is still told that Leave.
-            Err(SeatError::UnknownKey) => return left_again(&state, &headers, bytes).await,
-            caller => caller?,
-        };
         let action: SeatAction = read_body(bytes).map_err(SeatError::from)?;
-        let (seat, holder) = (caller.seat(), caller.record.key.clone());
+        let holder = caller.record.key.clone();
         let (doer, done) = (Arc::clone(&state), action.clone());
         let answer = once(&state, &holder, seat, action, async move {
             act(&doer, &caller, done).await
@@ -2742,3 +2807,37 @@ mod holder_tests;
 mod production_tests;
 #[cfg(all(test, feature = "dev-surfaces"))]
 mod routes_tests;
+
+#[cfg(test)]
+mod rate_limit_tests {
+    use std::collections::{HashMap, VecDeque};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    use super::{RATE_LIMIT_PRUNE_THRESHOLD, check_sliding_window};
+
+    #[test]
+    fn sliding_window_blocks_over_limit_and_prunes_expired_buckets() {
+        let buckets: Mutex<HashMap<u64, VecDeque<Instant>>> = Mutex::new(HashMap::new());
+        let window = Duration::from_secs(60);
+        for _ in 0..3 {
+            assert!(check_sliding_window(&buckets, 1, window, 3).is_ok());
+        }
+        let retry_after = check_sliding_window(&buckets, 1, window, 3).unwrap_err();
+        assert!(retry_after >= 1);
+
+        // Seed more than RATE_LIMIT_PRUNE_THRESHOLD expired buckets and confirm pruning runs.
+        let expired = Instant::now() - Duration::from_secs(120);
+        {
+            let mut guard = buckets.lock().unwrap();
+            for key in 100..(100 + RATE_LIMIT_PRUNE_THRESHOLD as u64 + 10) {
+                guard.insert(key, VecDeque::from([expired]));
+            }
+        }
+        assert!(check_sliding_window(&buckets, 2, window, 3).is_ok());
+        let guard = buckets.lock().unwrap();
+        assert_eq!(guard.len(), 2);
+        assert!(guard.contains_key(&1));
+        assert!(guard.contains_key(&2));
+    }
+}

@@ -7,6 +7,8 @@ on:
       - main
     paths:
       - Cargo.toml
+      - Cargo.lock
+      - assets/**
       - crates/**
       - content/**
       - docs/**
@@ -56,6 +58,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           short_sha="${SHORT_SHA:0:12}"
+          docker buildx build --check --file deploy/demo/Dockerfile .
           docker buildx build \
             --file deploy/demo/Dockerfile \
             --platform linux/amd64 \
@@ -63,11 +66,7 @@ jobs:
             --label "org.opencontainers.image.version=$VERSION" \
             --label "org.opencontainers.image.revision=$SHORT_SHA" \
             --label "org.opencontainers.image.source=https://github.com/dungeonfluxgame/dungeonfluxGame" \
-            --tag "$IMAGE:$VERSION" \
-            --tag "$IMAGE:v$VERSION" \
             --tag "$IMAGE:sha-$short_sha" \
-            --tag "$IMAGE:main" \
-            --tag "$IMAGE:latest" \
             --cache-from type=gha \
             --cache-to type=gha,mode=max \
             --push \
@@ -77,6 +76,13 @@ jobs:
           case "$digest" in sha256:????????????????????????????????????????????????????????????????) ;; *) echo 'Build did not return a SHA-256 image digest.' >&2; exit 1 ;; esac
           docker pull "$IMAGE@$digest"
           bash deploy/profiles/check-profile.sh demo deploy/profiles/demo.env "$IMAGE@$digest"
+          # Promote release tags only after verification succeeds.
+          docker buildx imagetools create \
+            --tag "$IMAGE:$VERSION" \
+            --tag "$IMAGE:v$VERSION" \
+            --tag "$IMAGE:main" \
+            --tag "$IMAGE:latest" \
+            "$IMAGE@$digest"
           printf '%s\n' "$digest" > "$RUNNER_TEMP/demo-digest.txt"
           printf 'Image: `%s:v%s` (`%s@%s`)\n\n' "$IMAGE" "$VERSION" "$IMAGE" "$digest" >> "$GITHUB_STEP_SUMMARY"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
@@ -103,11 +109,7 @@ jobs:
             --label "org.opencontainers.image.version=$VERSION" \
             --label "org.opencontainers.image.revision=$SHORT_SHA" \
             --label "org.opencontainers.image.source=https://github.com/dungeonfluxgame/dungeonfluxGame" \
-            --tag "$IMAGE:$VERSION" \
-            --tag "$IMAGE:v$VERSION" \
             --tag "$IMAGE:sha-$short_sha" \
-            --tag "$IMAGE:main" \
-            --tag "$IMAGE:latest" \
             --cache-from type=gha \
             --cache-to type=gha,mode=max \
             --push \
@@ -133,6 +135,13 @@ jobs:
           test "$(wc -l < "$RUNNER_TEMP/portal-pictures.tsv")" -eq "$(jq '.adventures | length' "$RUNNER_TEMP/portal-adventures.json")"
           docker run --rm --entrypoint sh -v "$RUNNER_TEMP/portal-pictures.tsv:/pictures.tsv:ro" "$IMAGE@$digest" -c \
             'test -s "$DF_ADVENTURE_CATALOG" && test -s "$DF_PORTAL_CONFIG" && test -s "$DF_CUSTOMER_PRICES" && while IFS="$(printf "\t")" read -r id source published; do test -s "$DF_PORTAL_BUNDLE_DIR/$published" || exit 1; done < /pictures.tsv'
+          # Promote release tags only after all portal bundle checks succeed.
+          docker buildx imagetools create \
+            --tag "$IMAGE:$VERSION" \
+            --tag "$IMAGE:v$VERSION" \
+            --tag "$IMAGE:main" \
+            --tag "$IMAGE:latest" \
+            "$IMAGE@$digest"
           printf '%s\n' "$digest" > "$RUNNER_TEMP/portal-digest.txt"
           printf 'Portal image: `%s@%s`\n\n' "$IMAGE" "$digest" >> "$GITHUB_STEP_SUMMARY"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"

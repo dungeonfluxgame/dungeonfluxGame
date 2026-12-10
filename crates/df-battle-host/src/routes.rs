@@ -11,8 +11,9 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::Router;
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde::Deserialize;
@@ -687,6 +688,24 @@ async fn retire(arena: Arc<Arena>) {
     let _ = tokio::task::spawn_blocking(move || drop(arena)).await;
 }
 
+/// Maximum request body size accepted by battle host HTTP routes.
+const BATTLE_ROUTE_BODY_LIMIT_BYTES: usize = 64 * 1024;
+
+async fn security_headers(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers
+        .entry(header::X_CONTENT_TYPE_OPTIONS)
+        .or_insert(HeaderValue::from_static("nosniff"));
+    headers
+        .entry(header::REFERRER_POLICY)
+        .or_insert(HeaderValue::from_static("no-referrer"));
+    headers
+        .entry(header::X_FRAME_OPTIONS)
+        .or_insert(HeaderValue::from_static("SAMEORIGIN"));
+    response
+}
+
 /// The routes a table mounts: the TV page and its package, the levels and their files, the
 /// battle's state, a square's inspection, the effects library and its timing log, the timeline
 /// view, and the phone page with its view, claim, release and act requests (each checked against
@@ -732,6 +751,8 @@ pub fn play_router(host: Arc<BattleHost>) -> Router {
                 }))
             }),
         )
+        .layer(DefaultBodyLimit::max(BATTLE_ROUTE_BODY_LIMIT_BYTES))
+        .layer(middleware::from_fn(security_headers))
         .with_state(host)
 }
 
@@ -754,6 +775,7 @@ pub fn dev_router(host: Arc<BattleHost>) -> Router {
             finisher_path::DEV,
             get(finisher::routes::dev_view).post(finisher::routes::ask),
         )
+        .layer(DefaultBodyLimit::max(BATTLE_ROUTE_BODY_LIMIT_BYTES))
         .with_state(host)
 }
 

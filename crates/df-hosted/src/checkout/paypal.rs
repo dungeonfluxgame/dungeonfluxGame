@@ -82,8 +82,9 @@ impl Paypal {
         cents: u32,
         request: OperationId,
         limit: &CreationLimit,
+        current_balance_micro_usd: u64,
     ) -> PortResult<CheckoutCreated> {
-        self.create_receipt(account, cents, request, limit)
+        self.create_receipt(account, cents, request, limit, current_balance_micro_usd)
             .await
             .map_err(|error| {
                 error.audit_for("paypal");
@@ -91,6 +92,9 @@ impl Paypal {
                     Error::Mismatch => PortError::Forbidden,
                     Error::Ended => {
                         PortError::Refused(df_account_app::wire::Refusal::CheckoutEnded)
+                    }
+                    Error::BalanceCapExceeded => {
+                        PortError::Refused(df_account_app::wire::Refusal::AmountOutOfRange)
                     }
                     Error::InProgress => PortError::Busy,
                     Error::AtCapacity => PortError::Throttled,
@@ -106,6 +110,7 @@ impl Paypal {
         cents: u32,
         request: OperationId,
         limit: &CreationLimit,
+        current_balance_micro_usd: u64,
     ) -> Result<CheckoutCreated, Error> {
         let token = df_customer::SecretToken::generate().map_err(|_| Error::Configuration)?;
         let bytes = df_commerce::finance_ids::unhex(&token.text()).ok_or(Error::Configuration)?;
@@ -140,6 +145,13 @@ impl Paypal {
                     .await?;
                     super::processor::admit(&transaction, account, request, limit).await?;
                     super::processor::require_approved_prices(&transaction).await?;
+                    super::processor::require_within_balance_cap(
+                        &transaction,
+                        account,
+                        current_balance_micro_usd,
+                        cents,
+                    )
+                    .await?;
                     transaction
                         .query_one(
                             "INSERT INTO hosted.paypal_checkout(\
@@ -1111,8 +1123,16 @@ impl super::processor::CheckoutProcessor for Paypal {
         amount_cents: u32,
         request: OperationId,
         limit: &'a CreationLimit,
+        current_balance_micro_usd: u64,
     ) -> super::processor::Boxed<'a, PortResult<CheckoutCreated>> {
-        Box::pin(Paypal::create(self, account, amount_cents, request, limit))
+        Box::pin(Paypal::create(
+            self,
+            account,
+            amount_cents,
+            request,
+            limit,
+            current_balance_micro_usd,
+        ))
     }
 
     fn sweep<'a>(

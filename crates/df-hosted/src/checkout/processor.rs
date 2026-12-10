@@ -47,6 +47,7 @@ pub(super) trait CheckoutProcessor: Send + Sync {
         amount_cents: u32,
         request: OperationId,
         limit: &'a CreationLimit,
+        current_balance_micro_usd: u64,
     ) -> Boxed<'a, PortResult<CheckoutCreated>>;
 
     /// Retries payments the processor approved but the receipt never settled, up to `batch`;
@@ -302,6 +303,60 @@ pub(super) async fn require_approved_prices(
         .map_err(Error::Database)?;
     if proposed {
         return Err(Error::PricesNotApproved);
+    }
+    Ok(())
+}
+
+/// Enforces the closed-loop per-account balance cap (`$500.00` pilot cap, strictly below the
+/// `$2,000.00` FinCEN ceiling) inside the per-account receipt transaction, after [`lookup`] has
+/// serialized concurrent checkout attempts for `account`.
+pub(super) async fn require_within_balance_cap(
+    transaction: &tokio_postgres::Transaction<'_>,
+    account: AccountId,
+    current_balance_micro_usd: u64,
+    amount_cents: u32,
+) -> Result<(), Error> {
+    const _: () = assert!(
+        df_commerce::margin::DEFAULT_PILOT_BALANCE_CAP_MICRO_USD
+            <= df_commerce::margin::FINCEN_CLOSED_LOOP_MAX_MICRO_USD
+    );
+    let addition_micro_usd = u64::from(amount_cents)
+        .checked_mul(df_commerce::margin::MICRO_USD_PER_CENT)
+        .ok_or(Error::BalanceCapExceeded)?;
+    let union_sql = Processor::KNOWN
+        .iter()
+        .map(|processor| {
+            format!(
+                "SELECT amount_cents::bigint AS amount_cents FROM hosted.{} \
+                 WHERE account_id = $1 AND status = 'pending'",
+                processor.table
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ");
+    let query = format!("SELECT coalesce(sum(amount_cents), 0)::bigint FROM ({union_sql}) p");
+    let row = transaction
+        .query_one(&query, &[&&account.as_bytes()[..]])
+        .await
+        .map_err(Error::Database)?;
+    let pending_cents: i64 = row.try_get(0).map_err(Error::Database)?;
+    let pending_micro_usd = u64::try_from(pending_cents)
+        .unwrap_or(0)
+        .saturating_mul(df_commerce::margin::MICRO_USD_PER_CENT);
+    let projected = current_balance_micro_usd
+        .saturating_add(pending_micro_usd)
+        .saturating_add(addition_micro_usd);
+    if projected > df_commerce::margin::DEFAULT_PILOT_BALANCE_CAP_MICRO_USD {
+        df_observe::record_audit_line(
+            "hosted.checkout_balance_cap_exceeded",
+            format!(
+                "SPEND checkout_balance_cap_exceeded current_micro_usd={current_balance_micro_usd} \
+                 pending_micro_usd={pending_micro_usd} addition_micro_usd={addition_micro_usd} \
+                 cap_micro_usd={}",
+                df_commerce::margin::DEFAULT_PILOT_BALANCE_CAP_MICRO_USD,
+            ),
+        );
+        return Err(Error::BalanceCapExceeded);
     }
     Ok(())
 }

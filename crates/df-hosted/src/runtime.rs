@@ -407,15 +407,21 @@ impl Hosted {
                     }),
             );
         }
+        let readiness = ReadinessProbe {
+            database: config.database.clone(),
+            transport: config.transport.clone(),
+            connection: Arc::new(tokio::sync::Mutex::new(Some(
+                Connection::open(&config.database, &config.transport)
+                    .await
+                    .map_err(|_| OpenError::Database)?,
+            ))),
+        };
         app = app
             .route(
                 "/app/healthz",
                 get(|| async { axum::Json(serde_json::json!({ "status": "ok" })) }),
             )
-            .route(
-                "/app/readyz",
-                get(|| async { axum::Json(serde_json::json!({ "status": "ready" })) }),
-            )
+            .route("/app/readyz", get(readyz).with_state(readiness))
             .layer(axum::middleware::from_fn(private_headers))
             .layer(axum::Extension(df_portal::ClientAddressPolicy {
                 proxies: config.proxies,
@@ -764,19 +770,76 @@ fn database_failed_line(number: i32, sqlstate: Option<&str>, message: Option<&st
     line
 }
 
+const READYZ_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Clone)]
+struct ReadinessProbe {
+    database: tokio_postgres::Config,
+    transport: df_persistence::postgres_tls::PostgresTransport,
+    connection: Arc<tokio::sync::Mutex<Option<Connection>>>,
+}
+
+impl ReadinessProbe {
+    async fn check(&self) -> bool {
+        let mut guard = self.connection.lock().await;
+        // Take the cached connection out before awaiting so a timeout cancellation drops any
+        // wedged or half-open socket instead of leaving it cached in the mutex.
+        if let Some(conn) = guard.take()
+            && !conn.client.is_closed()
+            && conn.client.query_one("SELECT 1", &[]).await.is_ok()
+        {
+            *guard = Some(conn);
+            return true;
+        }
+        let Ok(conn) = Connection::open(&self.database, &self.transport).await else {
+            return false;
+        };
+        if conn.client.query_one("SELECT 1", &[]).await.is_ok() {
+            *guard = Some(conn);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+async fn readyz(
+    State(probe): State<ReadinessProbe>,
+) -> (StatusCode, axum::Json<serde_json::Value>) {
+    let healthy = tokio::time::timeout(READYZ_TIMEOUT, probe.check())
+        .await
+        .unwrap_or(false);
+    if healthy {
+        (
+            StatusCode::OK,
+            axum::Json(serde_json::json!({ "status": "ready" })),
+        )
+    } else {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(serde_json::json!({ "status": "not_ready" })),
+        )
+    }
+}
+
 pub(crate) async fn private_headers(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     let mut response = next.run(request).await;
-    response
-        .headers_mut()
+    let headers = response.headers_mut();
+    headers
         .entry(axum::http::header::CACHE_CONTROL)
         .or_insert(axum::http::HeaderValue::from_static("no-store"));
-    response.headers_mut().insert(
-        axum::http::header::REFERRER_POLICY,
-        axum::http::HeaderValue::from_static("no-referrer"),
-    );
+    headers
+        .entry(axum::http::header::X_CONTENT_TYPE_OPTIONS)
+        .or_insert(axum::http::HeaderValue::from_static("nosniff"));
+    headers
+        .entry(axum::http::header::REFERRER_POLICY)
+        .or_insert(axum::http::HeaderValue::from_static("no-referrer"));
+    headers
+        .entry(axum::http::header::X_FRAME_OPTIONS)
+        .or_insert(axum::http::HeaderValue::from_static("DENY"));
     response
 }
 
@@ -821,6 +884,77 @@ mod database_failed_tests {
         assert_eq!(
             database_failed_line(0, None, None),
             "HOSTED database_failed migration=0 sqlstate=connection"
+        );
+    }
+
+    #[tokio::test]
+    async fn private_headers_adds_security_headers_and_preserves_explicit_ones() {
+        use axum::body::Body;
+        use axum::http::{HeaderValue, Request, header};
+        use tower::ServiceExt as _;
+
+        let app = axum::Router::new()
+            .route("/default", axum::routing::get(|| async { "ok" }))
+            .route(
+                "/custom",
+                axum::routing::get(|| async {
+                    let mut headers = axum::http::HeaderMap::new();
+                    headers.insert(
+                        header::X_FRAME_OPTIONS,
+                        HeaderValue::from_static("SAMEORIGIN"),
+                    );
+                    headers.insert(
+                        header::REFERRER_POLICY,
+                        HeaderValue::from_static("strict-origin"),
+                    );
+                    (headers, "ok")
+                }),
+            )
+            .layer(axum::middleware::from_fn(super::private_headers));
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/default")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            response.headers().get(header::X_CONTENT_TYPE_OPTIONS),
+            Some(&HeaderValue::from_static("nosniff"))
+        );
+        assert_eq!(
+            response.headers().get(header::REFERRER_POLICY),
+            Some(&HeaderValue::from_static("no-referrer"))
+        );
+        assert_eq!(
+            response.headers().get(header::X_FRAME_OPTIONS),
+            Some(&HeaderValue::from_static("DENY"))
+        );
+
+        let custom = app
+            .oneshot(
+                Request::builder()
+                    .uri("/custom")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            custom.headers().get(header::X_CONTENT_TYPE_OPTIONS),
+            Some(&HeaderValue::from_static("nosniff"))
+        );
+        assert_eq!(
+            custom.headers().get(header::X_FRAME_OPTIONS),
+            Some(&HeaderValue::from_static("SAMEORIGIN"))
+        );
+        assert_eq!(
+            custom.headers().get(header::REFERRER_POLICY),
+            Some(&HeaderValue::from_static("strict-origin"))
         );
     }
 }

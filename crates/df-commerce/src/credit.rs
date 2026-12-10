@@ -115,6 +115,7 @@ pub enum CreditRefusal {
     WrongRefund,
     StaleRefundObservation,
     UnknownPayment,
+    BalanceCapExceeded,
     RevisionOverflow,
     Money(MoneyError),
 }
@@ -242,6 +243,15 @@ pub fn propose_credit_adjustment(
             require_amount(state, amount)?;
             next_state.topup_principal = state.topup_principal.checked_add(amount)?;
             next_state.deferred_credit = state.deferred_credit.checked_add(amount)?;
+            const _: () = assert!(
+                crate::margin::DEFAULT_PILOT_BALANCE_CAP_MICRO_USD
+                    <= crate::margin::FINCEN_CLOSED_LOOP_MAX_MICRO_USD
+            );
+            if next_state.deferred_credit.micros()
+                > u128::from(crate::margin::DEFAULT_PILOT_BALANCE_CAP_MICRO_USD)
+            {
+                return Err(CreditRefusal::BalanceCapExceeded);
+            }
             CreditAdjustment::TopupDeferred { amount }
         }
         CreditEvent::Consume { amount } => {

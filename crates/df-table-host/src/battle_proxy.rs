@@ -75,11 +75,8 @@ async fn proxy_grpc_websocket(
     };
     let upstream_url = state.battle_session().upstream_url();
     let Ok((host, port)) = parse_http_host_port(&upstream_url) else {
-        return (
-            StatusCode::BAD_GATEWAY,
-            "invalid upstream DF_BATTLE_URL for /battle/grpc",
-        )
-            .into_response();
+        state.record_line("BATTLE proxy_error route=grpc cause=invalid_upstream_url".to_owned());
+        return (StatusCode::BAD_GATEWAY, "battle service unavailable").into_response();
     };
     let addr = format!("{host}:{port}");
     let target = rewrite_target(request.uri().path(), request.uri().query(), false);
@@ -87,18 +84,16 @@ async fn proxy_grpc_websocket(
     let mut upstream = match tokio::time::timeout(PROXY_TIMEOUT, TcpStream::connect(&addr)).await {
         Ok(Ok(stream)) => stream,
         Ok(Err(error)) => {
-            return (
-                StatusCode::BAD_GATEWAY,
-                format!("df-battle unreachable at {addr}: {error}"),
-            )
-                .into_response();
+            state.record_line(format!(
+                "BATTLE proxy_error route=grpc addr={addr} cause=unreachable detail={error}"
+            ));
+            return (StatusCode::BAD_GATEWAY, "battle service unavailable").into_response();
         }
         Err(_) => {
-            return (
-                StatusCode::GATEWAY_TIMEOUT,
-                format!("timed out connecting to df-battle at {addr}"),
-            )
-                .into_response();
+            state.record_line(format!(
+                "BATTLE proxy_error route=grpc addr={addr} cause=connect_timeout"
+            ));
+            return (StatusCode::GATEWAY_TIMEOUT, "battle service timed out").into_response();
         }
     };
 
@@ -132,23 +127,26 @@ async fn proxy_grpc_websocket(
     req_head.push_str("\r\n");
 
     if let Err(error) = upstream.write_all(req_head.as_bytes()).await {
-        return (
-            StatusCode::BAD_GATEWAY,
-            format!("failed writing upgrade to df-battle: {error}"),
-        )
-            .into_response();
+        state.record_line(format!(
+            "BATTLE proxy_error route=grpc addr={addr} cause=upgrade_write detail={error}"
+        ));
+        return (StatusCode::BAD_GATEWAY, "battle service unavailable").into_response();
     }
 
     let (status, resp_headers, leftover) =
         match tokio::time::timeout(PROXY_TIMEOUT, read_response_head(&mut upstream)).await {
             Ok(Ok(parsed)) => parsed,
-            Ok(Err(message)) => return (StatusCode::BAD_GATEWAY, message).into_response(),
+            Ok(Err(message)) => {
+                state.record_line(format!(
+                    "BATTLE proxy_error route=grpc addr={addr} cause=upgrade_read detail={message}"
+                ));
+                return (StatusCode::BAD_GATEWAY, "battle service unavailable").into_response();
+            }
             Err(_) => {
-                return (
-                    StatusCode::GATEWAY_TIMEOUT,
-                    "timed out waiting for df-battle WebSocket upgrade",
-                )
-                    .into_response();
+                state.record_line(format!(
+                    "BATTLE proxy_error route=grpc addr={addr} cause=upgrade_timeout"
+                ));
+                return (StatusCode::GATEWAY_TIMEOUT, "battle service timed out").into_response();
             }
         };
 
@@ -187,7 +185,8 @@ async fn proxy_grpc_websocket(
 async fn forward_http(state: &AppState, request: Request, target: String) -> Response {
     let upstream_url = state.battle_session().upstream_url();
     let Ok((host, port)) = parse_http_host_port(&upstream_url) else {
-        return (StatusCode::BAD_GATEWAY, "invalid upstream DF_BATTLE_URL").into_response();
+        state.record_line("BATTLE proxy_error route=http cause=invalid_upstream_url".to_owned());
+        return (StatusCode::BAD_GATEWAY, "battle service unavailable").into_response();
     };
     let addr = format!("{host}:{port}");
     let method = request.method().clone();
@@ -291,8 +290,18 @@ async fn forward_http(state: &AppState, request: Request, target: String) -> Res
                 .body(Body::from(body))
                 .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
         }
-        Ok(Err(message)) => (StatusCode::BAD_GATEWAY, message).into_response(),
-        Err(_) => (StatusCode::GATEWAY_TIMEOUT, "df-battle proxy timed out").into_response(),
+        Ok(Err(message)) => {
+            state.record_line(format!(
+                "BATTLE proxy_error route=http addr={addr} detail={message}"
+            ));
+            (StatusCode::BAD_GATEWAY, "battle service unavailable").into_response()
+        }
+        Err(_) => {
+            state.record_line(format!(
+                "BATTLE proxy_error route=http addr={addr} cause=timeout"
+            ));
+            (StatusCode::GATEWAY_TIMEOUT, "battle service timed out").into_response()
+        }
     }
 }
 

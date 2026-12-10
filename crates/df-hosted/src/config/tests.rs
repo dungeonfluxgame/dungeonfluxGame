@@ -510,3 +510,34 @@ fn development_requires_no_payment_secrets_and_all_profiles_support_dual_matchin
     assert!(parsed_prod.stripe.as_ref().is_some_and(|s| !s.is_test_mode));
     assert!(parsed_prod.paypal.as_ref().is_some_and(|p| !p.is_test_mode));
 }
+
+#[test]
+fn profit_margin_bps_defaults_to_2000_and_rejects_invalid_or_out_of_range_values() {
+    let mut values = environment();
+    assert_eq!(
+        parse(&values).expect("default margin").profit_margin_bps,
+        df_commerce::margin::DEFAULT_PROFIT_MARGIN_BPS
+    );
+
+    for (raw, expected) in [
+        ("0", 0),
+        ("2000", 2_000),
+        ("3500", 3_500),
+        ("10000", 10_000),
+    ] {
+        values.insert("DF_PROFIT_MARGIN_BPS".to_owned(), raw.to_owned());
+        assert_eq!(
+            parse(&values).expect("valid margin").profit_margin_bps,
+            expected
+        );
+    }
+
+    for invalid in ["abc", "-1", "10001", "999999", "20.5"] {
+        values.insert("DF_PROFIT_MARGIN_BPS".to_owned(), invalid.to_owned());
+        assert_eq!(
+            parse(&values).err(),
+            Some(ConfigError::Invalid("DF_PROFIT_MARGIN_BPS")),
+            "expected invalid for {invalid:?}"
+        );
+    }
+}

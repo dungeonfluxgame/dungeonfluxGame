@@ -107,7 +107,7 @@ pub(super) struct TableTokenReply {
 /// `POST /app/api/table-token`: mints a short-lived HMAC-signed `DFACCT1:...` grant token so a
 /// signed-in host or player can sign straight into a live `df-table-host` room with their
 /// DungeonFlux account and persisted cross-device heroes.
-pub(super) async fn mint_table_token<S: AccountStore, M: EmailSender, P: Ports>(
+pub(super) async fn mint_table_token(
     SignedIn(caller): SignedIn,
     _post: SessionPost,
     ApiBody(body): ApiBody<TableTokenRequest>,

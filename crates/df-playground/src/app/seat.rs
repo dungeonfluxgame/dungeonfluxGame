@@ -613,7 +613,7 @@ pub(super) fn host_restarted() {
         if machine.poll() == Some(SeatPoll::SeatView)
             && let Ok(view) = get::<SeatView>(PLAY_SEAT_VIEW).await
         {
-            machine.apply(SeatEvent::ViewLoaded(view));
+            machine.apply(SeatEvent::ViewLoaded(Box::new(view)));
         }
         change_machine(|kept| *kept = machine);
     });
@@ -1144,7 +1144,9 @@ async fn poll_once() -> bool {
             SeatEvent::HeroesLoaded(reply.heroes)
         }),
         Some(SeatPoll::SeatView) => {
-            let viewed = settle(get::<SeatView>(PLAY_SEAT_VIEW).await, SeatEvent::ViewLoaded);
+            let viewed = settle(get::<SeatView>(PLAY_SEAT_VIEW).await, |v| {
+                SeatEvent::ViewLoaded(Box::new(v))
+            });
             // A seat that plays a character has its live pages beside its view.
             if seat_view().is_some_and(|view| view.story.is_some()) {
                 super::pages::poll().await;
@@ -1201,7 +1203,7 @@ async fn watch_seat_grpc() {
                 let mut stream = response.into_inner();
                 while let Ok(Some(event)) = stream.message().await {
                     if let Ok(view) = serde_json::from_slice::<SeatView>(&event.seat_view_json) {
-                        apply(SeatEvent::ViewLoaded(view));
+                        apply(SeatEvent::ViewLoaded(Box::new(view)));
                     }
                 }
             }
@@ -1565,7 +1567,7 @@ async fn on_tap(tap: SeatTap) {
             {
                 Ok(_) => {
                     if let Ok(view) = get::<SeatView>(PLAY_SEAT_VIEW).await {
-                        apply(SeatEvent::ViewLoaded(view));
+                        apply(SeatEvent::ViewLoaded(Box::new(view)));
                     }
                 }
                 Err(error) => {

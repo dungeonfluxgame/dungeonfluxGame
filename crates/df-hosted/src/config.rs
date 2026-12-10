@@ -63,6 +63,10 @@ pub struct Config {
     /// The staff roles file (`DF_STAFF_ROLES`, default `content/staff-roles.json`;
     /// `planning/admin-controls.md` section 1). Missing or broken: staff features are off.
     pub(crate) staff_roles: PathBuf,
+    /// Initial profit margin in basis points (`DF_PROFIT_MARGIN_BPS`, default `2_000` = 20.00%,
+    /// valid range `0..=10_000`).
+    #[allow(dead_code, reason = "validated at startup for portal AppApiState")]
+    pub(crate) profit_margin_bps: u32,
 }
 
 /// Configuration failures identify names only; they never retain an environment value.
@@ -302,6 +306,17 @@ impl Config {
             None => return Err(ConfigError::Missing("DF_TELEMETRY_DIR")),
         };
         let drafts = crate::draft_composition::Settings::parse(&get, &database, &transport)?;
+        let profit_margin_bps = match present(&get, "DF_PROFIT_MARGIN_BPS") {
+            Some(raw) => {
+                let parsed = raw
+                    .trim()
+                    .parse::<u32>()
+                    .map_err(|_| ConfigError::Invalid("DF_PROFIT_MARGIN_BPS"))?;
+                df_commerce::margin::validate_margin_bps(parsed)
+                    .map_err(|_| ConfigError::Invalid("DF_PROFIT_MARGIN_BPS"))?
+            }
+            None => df_commerce::margin::DEFAULT_PROFIT_MARGIN_BPS,
+        };
         Ok(Self {
             profile,
             accounts_open,
@@ -354,6 +369,7 @@ impl Config {
                 .transpose()?,
             staff_roles: present(&get, "DF_STAFF_ROLES")
                 .map_or_else(|| PathBuf::from("content/staff-roles.json"), PathBuf::from),
+            profit_margin_bps,
         })
     }
 }

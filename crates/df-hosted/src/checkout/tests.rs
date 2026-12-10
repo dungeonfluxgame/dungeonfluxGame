@@ -1658,7 +1658,7 @@ async fn a_proposed_version_taking_effect_mid_request_admits_no_receipt() {
         // Straight to the adapter, past the checkout's own read: the receipt transaction refuses.
         let request = OperationId::from_bytes(&[52; 16]).unwrap();
         let refused = checkout.processors[0]
-            .create(account(), 2000, request, &checkout.creation_limit)
+            .create(account(), 2000, request, &checkout.creation_limit, 0)
             .await;
         assert_eq!(refused, Err(PortError::Forbidden));
         let connection = fixture.connection().await;
@@ -4616,6 +4616,46 @@ async fn development_checkout_completes_without_processor_secrets_and_webhooks_r
             let response = app.clone().oneshot(request).await.unwrap();
             assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn checkout_creation_refuses_when_balance_and_pending_exceed_fincen_cap() {
+    with_fixture(async |fixture, fake| {
+        let checkout = fixture.checkout(fake).await;
+
+        // First checkout for $490.00 (49_000 cents) is under the $500.00 pilot cap.
+        let op1 = OperationId::from_bytes(&[105; 16]).unwrap();
+        let created = checkout.create(account(), 49_000, op1, None).await.unwrap();
+
+        // A second checkout for $15.00 pushes pending + new to $505.00 > $500.00 -> refused.
+        let op2 = OperationId::from_bytes(&[106; 16]).unwrap();
+        assert_eq!(
+            checkout.create(account(), 1_500, op2, None).await,
+            Err(PortError::Refused(
+                df_account_app::wire::Refusal::AmountOutOfRange
+            ))
+        );
+
+        // Exact remaining $10.00 ($490 + $10 = $500.00) is admitted.
+        let op3 = OperationId::from_bytes(&[107; 16]).unwrap();
+        checkout.create(account(), 1_000, op3, None).await.unwrap();
+
+        // Any further new checkout ($5.00) is refused.
+        let op4 = OperationId::from_bytes(&[108; 16]).unwrap();
+        assert_eq!(
+            checkout.create(account(), 500, op4, None).await,
+            Err(PortError::Refused(
+                df_account_app::wire::Refusal::AmountOutOfRange
+            ))
+        );
+
+        // Replaying an already-issued checkout still succeeds without being blocked by the cap.
+        assert_eq!(
+            checkout.create(account(), 49_000, op1, None).await.unwrap(),
+            created
+        );
     })
     .await;
 }

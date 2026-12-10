@@ -147,7 +147,7 @@ fn decode_hex32(hex: &str) -> Option<[u8; 32]> {
         return None;
     }
     let mut out = [0_u8; 32];
-    for (idx, chunk) in hex.as_bytes().chunks_exact(2).enumerate() {
+    for (idx, chunk) in hex.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         let hi = hex_nibble(chunk[0])?;
         let lo = hex_nibble(chunk[1])?;
         out[idx] = (hi << 4) | lo;
@@ -167,15 +167,15 @@ fn hex_nibble(byte: u8) -> Option<u8> {
 const B64_URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 fn encode_base64url(input: &[u8], out: &mut String) {
-    let mut chunks = input.chunks_exact(3);
-    for chunk in chunks.by_ref() {
+    let (chunks, remainder) = input.as_chunks::<3>();
+    for chunk in chunks {
         let n = (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8) | u32::from(chunk[2]);
         out.push(B64_URL[((n >> 18) & 0x3f) as usize] as char);
         out.push(B64_URL[((n >> 12) & 0x3f) as usize] as char);
         out.push(B64_URL[((n >> 6) & 0x3f) as usize] as char);
         out.push(B64_URL[(n & 0x3f) as usize] as char);
     }
-    match chunks.remainder() {
+    match remainder {
         [a] => {
             let n = u32::from(*a) << 16;
             out.push(B64_URL[((n >> 18) & 0x3f) as usize] as char);
@@ -208,8 +208,8 @@ fn decode_base64url(input: &str) -> Option<Vec<u8>> {
         return None;
     }
     let mut out = Vec::with_capacity((bytes.len() * 3) / 4);
-    let mut chunks = bytes.chunks_exact(4);
-    for chunk in chunks.by_ref() {
+    let (chunks, remainder) = bytes.as_chunks::<4>();
+    for chunk in chunks {
         let a = decode_val(chunk[0])?;
         let b = decode_val(chunk[1])?;
         let c = decode_val(chunk[2])?;
@@ -219,7 +219,7 @@ fn decode_base64url(input: &str) -> Option<Vec<u8>> {
         out.push(((n >> 8) & 0xff) as u8);
         out.push((n & 0xff) as u8);
     }
-    match chunks.remainder() {
+    match remainder {
         [a, b] => {
             let n = (decode_val(*a)? << 18) | (decode_val(*b)? << 12);
             out.push(((n >> 16) & 0xff) as u8);

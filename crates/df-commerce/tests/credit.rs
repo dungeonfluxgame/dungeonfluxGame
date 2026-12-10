@@ -608,31 +608,22 @@ fn exact_arithmetic_overflow_underflow_and_zero_events_are_explicit() {
 
 #[test]
 fn maximum_exact_principal_round_trips_through_consumption_and_reversal() {
-    let empty = CreditState {
+    let full = CreditState {
         currency: currency(),
-        revision: 0,
-        topup_principal: money(0),
-        deferred_credit: money(0),
+        revision: 1,
+        topup_principal: money(u128::MAX),
+        deferred_credit: money(u128::MAX),
         earned_credit: money(0),
         refunded_principal: money(0),
         refund_hold: money(0),
     };
-    let topup = propose_credit_adjustment(
-        empty,
-        receipt(CreditEvent::SettledTopup {
-            amount: money(u128::MAX),
-        }),
-        observation(empty),
-    )
-    .unwrap();
     let consumption = CreditReceipt {
         operation: operation(3),
         event: CreditEvent::Consume {
             amount: money(u128::MAX),
         },
     };
-    let earned =
-        propose_credit_adjustment(topup.next, consumption, observation(topup.next)).unwrap();
+    let earned = propose_credit_adjustment(full, consumption, observation(full)).unwrap();
     assert_eq!(earned.next.earned_credit, money(u128::MAX));
     assert_eq!(earned.next.deferred_credit, money(0));
     let reversed = propose_credit_adjustment(
@@ -656,6 +647,58 @@ fn maximum_exact_principal_round_trips_through_consumption_and_reversal() {
     assert_eq!(reversed.next.deferred_credit, money(u128::MAX));
     assert_eq!(reversed.next.earned_credit, money(0));
     conserved(reversed.next);
+}
+
+#[test]
+fn settled_topup_enforces_fincen_closed_loop_balance_cap() {
+    let cap = u128::from(df_commerce::margin::DEFAULT_PILOT_BALANCE_CAP_MICRO_USD);
+    let empty = CreditState {
+        currency: currency(),
+        revision: 0,
+        topup_principal: money(0),
+        deferred_credit: money(0),
+        earned_credit: money(0),
+        refunded_principal: money(0),
+        refund_hold: money(0),
+    };
+
+    // Topping up to exact $500.00 pilot cap succeeds.
+    let at_cap = propose_credit_adjustment(
+        empty,
+        receipt(CreditEvent::SettledTopup { amount: money(cap) }),
+        observation(empty),
+    )
+    .expect("exact $500 cap must succeed");
+    assert_eq!(at_cap.next.deferred_credit, money(cap));
+    conserved(at_cap.next);
+
+    // Any additional top-up pushing deferred_credit over $500.00 is refused.
+    assert_eq!(
+        propose_credit_adjustment(
+            at_cap.next,
+            CreditReceipt {
+                operation: operation(2),
+                event: CreditEvent::SettledTopup { amount: money(1) },
+            },
+            observation(at_cap.next),
+        ),
+        Err(CreditRefusal::BalanceCapExceeded)
+    );
+
+    // A single top-up above $500.00 from zero is also refused.
+    assert_eq!(
+        propose_credit_adjustment(
+            empty,
+            CreditReceipt {
+                operation: operation(3),
+                event: CreditEvent::SettledTopup {
+                    amount: money(cap + 1),
+                },
+            },
+            observation(empty),
+        ),
+        Err(CreditRefusal::BalanceCapExceeded)
+    );
 }
 
 #[test]

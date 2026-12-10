@@ -33,6 +33,8 @@ pub(super) enum Error {
     Ended,
     /// The effective published price version is a proposed pilot: no new purchase is admitted.
     PricesNotApproved,
+    /// The checkout would push the account over the closed-loop credit balance ceiling.
+    BalanceCapExceeded,
 }
 
 impl Error {
@@ -82,6 +84,7 @@ impl Error {
             Self::NotReady => "processor_not_ready",
             Self::Ended => "creation_window_ended",
             Self::PricesNotApproved => "prices_not_approved",
+            Self::BalanceCapExceeded => "balance_cap_exceeded",
         };
         df_observe::record_audit_line(
             if processor == "paypal" {

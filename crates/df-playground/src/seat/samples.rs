@@ -235,7 +235,7 @@ pub fn join_samples() -> Vec<(&'static str, SeatMachine)> {
                     SeatEvent::JoinAnswered(JoinStatus::Seated {
                         seat: seat_with_hero(),
                     }),
-                    SeatEvent::ViewLoaded(seated_view(false)),
+                    SeatEvent::ViewLoaded(Box::new(seated_view(false))),
                 ],
             )),
         ),
@@ -247,7 +247,7 @@ pub fn join_samples() -> Vec<(&'static str, SeatMachine)> {
                     SeatEvent::JoinAnswered(JoinStatus::Seated {
                         seat: seat_with_hero(),
                     }),
-                    SeatEvent::ViewLoaded(seated_view(true)),
+                    SeatEvent::ViewLoaded(Box::new(seated_view(true))),
                 ],
             )),
         ),

@@ -199,7 +199,11 @@ jobs:
             -p df-model \
             -p df-world \
             -p df-assets \
-            -p df-narrative
+            -p df-narrative \
+            -p df-commerce \
+            -p df-campaign \
+            -p df-auth \
+            -p df-account-app
 
   # Skips. Owners are the COORDINATION.md areas that most likely own each module; the coordinator confirms them.
   # libtest applies --exact to every --skip at once, and the adventure suite is 185 tests, so the skips are

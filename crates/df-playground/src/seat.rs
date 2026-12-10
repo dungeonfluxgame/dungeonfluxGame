@@ -181,7 +181,7 @@ pub enum SeatEvent {
     /// The host recorded the hero the player chose for their seat.
     HeroChosen(SeatCard),
     MakeHero,
-    ViewLoaded(SeatView),
+    ViewLoaded(Box<SeatView>),
     IntentAnswered(SeatIntentReply),
     /// The host's Settings choice was taken: its settings show on the host menu, or hide again.
     ShowSettings(bool),
@@ -357,10 +357,10 @@ impl SeatMachine {
                     self.table = None;
                     self.state = SeatState::Seated {
                         seat,
-                        view: Some(Box::new(view)),
+                        view: Some(view),
                     };
                 } else {
-                    self.table = Some(Box::new(view));
+                    self.table = Some(view);
                 }
                 true
             }
@@ -372,7 +372,7 @@ impl SeatMachine {
                 self.is_host = view.is_host;
                 self.state = SeatState::Seated {
                     seat,
-                    view: Some(Box::new(view)),
+                    view: Some(view),
                 };
                 true
             }

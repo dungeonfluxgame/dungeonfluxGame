@@ -48,9 +48,14 @@ elif [[ "$digest" == latest ]]; then
   mkdir -p "$temporary_dir/digest"
   gh run download "$run_id" --name portal-digest --dir "$temporary_dir/digest"
   digest="$(<"$temporary_dir/digest/portal-digest.txt")"
+elif [[ "$digest" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  tag="${digest#v}"
+  printf 'Resolving GHCR portal digest for v%s.\n' "$tag"
+  digest="$(docker buildx imagetools inspect "ghcr.io/dungeonfluxgame/dungeonflux-portal:v$tag" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+  [[ -n "$digest" ]] || fail "Could not resolve portal image digest for v$tag."
 fi
 if [[ "$mode" == deploy ]]; then
-  [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || fail 'Expected a sha256 digest, latest or --rollback.'
+  [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || fail 'Expected a sha256 digest, vX.Y.Z, latest or --rollback.'
 fi
 [[ -r "$ssh_key" ]] || fail "SSH key is missing or unreadable: $ssh_key"
 

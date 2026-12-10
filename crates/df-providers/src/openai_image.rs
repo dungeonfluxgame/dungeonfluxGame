@@ -14,7 +14,8 @@ use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 use serde_json::Value;
 
 use crate::native_http::{
-    CODEX_MODE_VARIABLE, DISABLE_OPENAI_API_VARIABLE, MAXIMUM_BODY_BYTES, is_valid_credential,
+    CODEX_MODE_VARIABLE, DISABLE_OPENAI_API_VARIABLE, MAXIMUM_BODY_BYTES, MAXIMUM_EXCHANGE_TIME,
+    ProviderLimits, hardened_client_builder, is_valid_credential,
 };
 
 /// The backend selector key for `DF_IMAGERY_BACKEND=openai`.
@@ -175,11 +176,22 @@ impl std::error::Error for OpenAiImageError {}
 #[derive(Debug, Clone)]
 pub struct OpenAiImageClient {
     config: OpenAiImageConfig,
+    client: Result<reqwest::Client, String>,
 }
 
 impl OpenAiImageClient {
     pub fn new(config: OpenAiImageConfig) -> Self {
-        Self { config }
+        let limits = ProviderLimits::new(
+            MAXIMUM_EXCHANGE_TIME,
+            MAXIMUM_BODY_BYTES,
+            MAXIMUM_BODY_BYTES,
+        )
+        .build();
+        let https_only = !is_loopback_base_url(&config.base_url);
+        let client = hardened_client_builder(&limits, https_only)
+            .build()
+            .map_err(|error| error.to_string());
+        Self { config, client }
     }
 
     pub fn config(&self) -> &OpenAiImageConfig {
@@ -205,17 +217,12 @@ impl OpenAiImageClient {
                 "image prompt exceeds OpenAI maximum length",
             ));
         }
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(deadline)
-            .build()
-            .map_err(|error| {
-                OpenAiImageError::new(
-                    OpenAiImageCause::Transport,
-                    format!("HTTP client failed: {error}"),
-                )
-            })?;
+        let client = self.client.as_ref().map_err(|error| {
+            OpenAiImageError::new(
+                OpenAiImageCause::Transport,
+                format!("HTTP client failed: {error}"),
+            )
+        })?;
         let auth =
             HeaderValue::from_str(&format!("Bearer {}", self.config.api_key)).map_err(|_| {
                 OpenAiImageError::new(
@@ -269,6 +276,7 @@ impl OpenAiImageClient {
         );
         let response = client
             .post(&url)
+            .timeout(deadline)
             .headers(headers)
             .body(body)
             .send()
@@ -305,12 +313,15 @@ impl OpenAiImageClient {
     }
 }
 
+fn is_loopback_base_url(base_url: &str) -> bool {
+    base_url.starts_with("http://127.0.0.1:")
+        || base_url.starts_with("http://localhost:")
+        || base_url.starts_with("http://[::1]:")
+}
+
 /// Checks the crate's OpenAI kill switches for non-loopback endpoints.
 fn check_openai_policy(base_url: &str) -> Result<(), OpenAiImageError> {
-    let is_loopback = base_url.starts_with("http://127.0.0.1:")
-        || base_url.starts_with("http://localhost:")
-        || base_url.starts_with("http://[::1]:");
-    if is_loopback {
+    if is_loopback_base_url(base_url) {
         return Ok(());
     }
     for variable in [DISABLE_OPENAI_API_VARIABLE, CODEX_MODE_VARIABLE] {

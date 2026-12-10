@@ -159,17 +159,51 @@ impl Drop for InFlight<'_> {
     }
 }
 
+/// Minimum estimated supplier cost in micro-dollars reserved before sending a text request.
+const MIN_TEXT_RESERVATION_SUPPLIER_MICRO_USD: u64 = 100;
+/// Conservative minimum expected output tokens used for pre-call pool reservation.
+const MIN_TEXT_RESERVATION_OUTPUT_TOKENS: u64 = 256;
+
+/// Estimates a conservative minimum supplier cost in micro-dollars for `request` before calling
+/// the model, based on its profile model, instruction length, and serialized facts length.
+fn estimate_text_supplier_micro_usd(request: &TextRequest) -> u64 {
+    let profile = request.profile.as_str();
+    let model = profile
+        .rsplit_once(':')
+        .map_or(profile, |(_, suffix)| suffix);
+    let input_bytes = request
+        .instructions
+        .len()
+        .saturating_add(request.facts.to_string().len());
+    let est_input_tokens = u64::try_from(input_bytes.div_ceil(4)).unwrap_or(u64::MAX);
+    text_supplier_micro_usd(
+        model,
+        est_input_tokens,
+        0,
+        MIN_TEXT_RESERVATION_OUTPUT_TOKENS,
+    )
+    .max(MIN_TEXT_RESERVATION_SUPPLIER_MICRO_USD)
+}
+
 impl TextBackend for HostTextBackend {
     async fn complete(&self, request: &TextRequest) -> TextReceipt {
-        if let Some(spend) = &self.spend
-            && let Err(refusal) = spend.check_pool(1)
-        {
-            (self.record)(format!(
-                "SPEND refused kind=text profile={} reason={refusal:?}",
-                request.profile.as_str()
-            ));
-            return TextReceipt::from(TextOutcome::Unavailable(UnavailableReason::Interrupted));
-        }
+        let _reservation = if let Some(spend) = &self.spend {
+            let estimated = estimate_text_supplier_micro_usd(request);
+            match spend.reserve_pool(estimated) {
+                Ok(reservation) => Some(reservation),
+                Err(refusal) => {
+                    (self.record)(format!(
+                        "SPEND refused kind=text profile={} reason={refusal:?}",
+                        request.profile.as_str()
+                    ));
+                    return TextReceipt::from(TextOutcome::Unavailable(
+                        UnavailableReason::Interrupted,
+                    ));
+                }
+            }
+        } else {
+            None
+        };
         let _counted = InFlight::enter(&self.in_flight);
         match &self.adapter {
             TextAdapter::Responses(backend) => backend.complete(request).await,

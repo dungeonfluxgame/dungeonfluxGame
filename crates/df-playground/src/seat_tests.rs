@@ -455,7 +455,7 @@ mod screens {
                 profit_margin_bps: 2_000,
                 enforced: true,
             });
-            machine.apply(SeatEvent::ViewLoaded(view));
+            machine.apply(SeatEvent::ViewLoaded(Box::new(view)));
             let screen = screen_of(&machine).expect("lobby screen");
             assert!(
                 screen
@@ -496,7 +496,7 @@ mod screens {
             },
             fears_and_scars: vec!["Wary of rising river tides".to_owned()],
         }));
-        machine.apply(SeatEvent::ViewLoaded(view));
+        machine.apply(SeatEvent::ViewLoaded(Box::new(view)));
         let screen = screen_of(&machine).expect("post-run chronicle screen");
         assert_eq!(
             screen.heading.as_deref(),
@@ -516,7 +516,7 @@ mod screens {
     #[test]
     fn lobby_privacy_button_toggles_label_and_tap() {
         let mut machine = seated();
-        machine.apply(SeatEvent::ViewLoaded(lobby_view(false)));
+        machine.apply(SeatEvent::ViewLoaded(Box::new(lobby_view(false))));
         let public_screen = screen_of(&machine).expect("a lobby screen");
         let public_toggle = public_screen.buttons.last().expect("privacy toggle button");
         assert_eq!(public_toggle.label, "Hide join code (streaming)");
@@ -524,7 +524,7 @@ mod screens {
 
         let mut private_view = lobby_view(false);
         private_view.room_private = true;
-        machine.apply(SeatEvent::ViewLoaded(private_view));
+        machine.apply(SeatEvent::ViewLoaded(Box::new(private_view)));
         let private_screen = screen_of(&machine).expect("a lobby screen");
         let private_toggle = private_screen
             .buttons
@@ -548,7 +548,7 @@ mod screens {
         };
         let taps_of = |view: SeatView| {
             let mut machine = seated();
-            machine.apply(SeatEvent::ViewLoaded(view));
+            machine.apply(SeatEvent::ViewLoaded(Box::new(view)));
             let screen = screen_of(&machine).expect("a lobby screen");
             let taps: Vec<SeatTap> = screen.buttons.iter().map(|button| button.tap).collect();
             (taps, screen.lead.unwrap_or_default())
@@ -592,7 +592,7 @@ mod screens {
     #[test]
     fn the_seated_lobby_shows_who_is_here_the_ready_toggle_and_leave() {
         let mut machine = seated();
-        machine.apply(SeatEvent::ViewLoaded(lobby_view(false)));
+        machine.apply(SeatEvent::ViewLoaded(Box::new(lobby_view(false))));
         let screen = screen_of(&machine).expect("the lobby screen");
         let others: Vec<&str> = screen.table.iter().map(|card| card.name.as_str()).collect();
         assert_eq!(
@@ -602,7 +602,7 @@ mod screens {
         );
         assert_eq!(screen.buttons[0].tap, SeatTap::Act(LobbyStep::Ready));
         assert_eq!(screen.buttons[1].kind, ButtonKind::Danger);
-        machine.apply(SeatEvent::ViewLoaded(lobby_view(true)));
+        machine.apply(SeatEvent::ViewLoaded(Box::new(lobby_view(true))));
         let ready = screen_of(&machine).expect("the lobby screen");
         assert_eq!(ready.buttons[0].tap, SeatTap::Act(LobbyStep::Unready));
         assert!(
@@ -620,7 +620,7 @@ mod screens {
         let mut machine = seated();
         let mut view = lobby_view(false);
         view.day_end = Some(DayEnd::Finished);
-        machine.apply(SeatEvent::ViewLoaded(view));
+        machine.apply(SeatEvent::ViewLoaded(Box::new(view)));
         let screen = screen_of(&machine).expect("the lobby screen, not the day-over page");
         let notice = screen.notice.expect("how the day ended").text;
         assert!(notice.starts_with("The day is over."), "{notice}");
@@ -635,7 +635,7 @@ mod screens {
     #[test]
     fn the_lobby_counts_only_who_is_at_the_table_and_marks_the_others_away() {
         let mut machine = seated();
-        machine.apply(SeatEvent::ViewLoaded(lobby_view(true)));
+        machine.apply(SeatEvent::ViewLoaded(Box::new(lobby_view(true))));
         let screen = screen_of(&machine).expect("the lobby screen");
         assert_eq!(
             screen.lead.as_deref(),
@@ -653,7 +653,7 @@ mod screens {
         let mut machine = seated();
         let mut view = lobby_view(true);
         view.players[1].ready = true;
-        machine.apply(SeatEvent::ViewLoaded(view));
+        machine.apply(SeatEvent::ViewLoaded(Box::new(view)));
         let screen = screen_of(&machine).expect("the lobby screen");
         assert_eq!(screen.lead.as_deref(), Some("Everyone is ready."));
         assert_eq!(screen.buttons[0].label, "Start the game");
@@ -671,7 +671,7 @@ mod screens {
         let mut machine = seated();
         let mut view = lobby_view(false);
         view.stage = TableStage::Playing;
-        machine.apply(SeatEvent::ViewLoaded(view));
+        machine.apply(SeatEvent::ViewLoaded(Box::new(view)));
         assert_eq!(screen_of(&machine), None);
     }
 

@@ -162,16 +162,34 @@ impl<S, M, P> Clone for AppApiState<S, M, P> {
     }
 }
 
+/// Environment variable overriding the initial portal profit margin in basis points (`0..=10_000`).
+pub const PROFIT_MARGIN_BPS_VARIABLE: &str = "DF_PROFIT_MARGIN_BPS";
+
+fn initial_profit_margin_bps_from(raw: Option<&str>) -> u32 {
+    raw.and_then(|value| value.trim().parse::<u32>().ok())
+        .and_then(|bps| validate_margin_bps(bps).ok())
+        .unwrap_or(DEFAULT_PROFIT_MARGIN_BPS)
+}
+
 impl<S, M, P> AppApiState<S, M, P> {
     pub fn new(service: CustomerService<S, M>, origin: PortalOrigin, ports: Arc<P>) -> Self {
+        let env_raw = std::env::var(PROFIT_MARGIN_BPS_VARIABLE).ok();
+        let initial_margin = initial_profit_margin_bps_from(env_raw.as_deref());
         Self {
             service,
             origin: Arc::new(origin),
             ports,
             table_origin: Arc::new(TableOrigin::none()),
             table_tasks: Arc::new(TableTasks::default()),
-            profit_margin_bps: Arc::new(AtomicU32::new(DEFAULT_PROFIT_MARGIN_BPS)),
+            profit_margin_bps: Arc::new(AtomicU32::new(initial_margin)),
         }
+    }
+
+    /// Configures the initial profit margin in basis points (`0..=10_000`) at startup.
+    pub fn with_profit_margin_bps(self, margin_bps: u32) -> Result<Self, MarginError> {
+        let validated = validate_margin_bps(margin_bps)?;
+        self.profit_margin_bps.store(validated, Ordering::Relaxed);
+        Ok(self)
     }
 
     /// Current configured profit margin in basis points (default `2_000` = 20.00%).
@@ -210,5 +228,29 @@ impl<S: AccountStore, M: EmailSender, P: Ports> GuardState for AppApiState<S, M,
         session_token: &str,
     ) -> Result<Option<Authenticated>, ServiceError> {
         self.service.authenticate(session_token).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initial_profit_margin_parses_valid_env_and_falls_back_on_invalid() {
+        assert_eq!(
+            initial_profit_margin_bps_from(None),
+            DEFAULT_PROFIT_MARGIN_BPS
+        );
+        assert_eq!(initial_profit_margin_bps_from(Some("0")), 0);
+        assert_eq!(initial_profit_margin_bps_from(Some(" 3500 ")), 3_500);
+        assert_eq!(initial_profit_margin_bps_from(Some("10000")), 10_000);
+        assert_eq!(
+            initial_profit_margin_bps_from(Some("10001")),
+            DEFAULT_PROFIT_MARGIN_BPS
+        );
+        assert_eq!(
+            initial_profit_margin_bps_from(Some("not-a-number")),
+            DEFAULT_PROFIT_MARGIN_BPS
+        );
     }
 }

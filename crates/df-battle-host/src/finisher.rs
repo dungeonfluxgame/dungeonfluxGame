@@ -623,7 +623,25 @@ impl Inner {
         let outcome = match made {
             Err(_) => Err(FinisherReason::Deadline),
             Ok(Err(error)) => Err(self.failed(id, &error)),
-            Ok(Ok(bytes)) => self.store(&clip, bytes).await,
+            Ok(Ok(bytes)) => {
+                let billed = crate::spend::bill_and_log(
+                    "video",
+                    self.video.provider().key(),
+                    self.video.model(),
+                    self.clip_cost(),
+                );
+                record(format!(
+                    "BATTLE finisher billed id={id} level={level} clip={} provider={} model={} \
+supplier_micro_usd={} margin_bps={} billed_micro_usd={}",
+                    short(&clip),
+                    self.video.provider().key(),
+                    self.video.model(),
+                    billed.supplier_micro_usd,
+                    billed.margin_bps,
+                    billed.billed_micro_usd,
+                ));
+                self.store(&clip, bytes).await
+            }
         };
         let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let status = if outcome.is_ok() {
@@ -761,21 +779,13 @@ impl Inner {
             status: LedgerStatus::Requested,
             ms: None,
         });
-        let billed = crate::spend::bill_and_log(
-            "video",
-            self.video.provider().key(),
-            self.video.model(),
-            cost,
-        );
         record(format!(
             "BATTLE finisher request id={id} level={level} clip={} provider={} model={} \
-seconds={} cost_micro_dollars={cost} margin_bps={} billed_micro_usd={}",
+seconds={} cost_micro_dollars={cost}",
             short(clip),
             self.video.provider().key(),
             self.video.model(),
             request.seconds,
-            billed.margin_bps,
-            billed.billed_micro_usd,
         ));
         Admission::Granted
     }
