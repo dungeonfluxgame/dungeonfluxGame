@@ -136,6 +136,7 @@ impl RoomDoor {
         &self.code
     }
 
+    #[cfg(feature = "dev-surfaces")]
     pub(crate) fn host_key(&self) -> &str {
         &self.host_key
     }
@@ -244,6 +245,7 @@ fn join_link(state: &AppState, code: &str) -> String {
 /// The host link: the join link with the host key (`&host=<key>`). A phone that opens it joins and
 /// claims the host seat (`PLAY_SEAT_HOST`). Shown only on the loopback host page and the `players`
 /// report, never on the TV and never logged.
+#[cfg(feature = "dev-surfaces")]
 pub(crate) fn host_link(state: &AppState) -> String {
     let link = join_link(state, &state.seats().room_code());
     format!("{link}&host={}", state.seats().host_key())

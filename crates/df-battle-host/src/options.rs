@@ -6,7 +6,7 @@ use std::path::PathBuf;
 /// The usage of `df-battle`.
 pub const BATTLE_USAGE: &str = "usage: df-battle serve [--bind IP] [--port N] [--levels DIR] \
 [--package DIR] [--assets DIR] [--seed N] [--tick-ms N] [--party PATH] [--preset NAME] \
-[--replays DIR]
+[--replays DIR] [--prod]
 
 Serves the development battlefield on 127.0.0.1 (default port 7890): the page and its package
 (--package, default artifacts/battle/pkg), the levels of the CounterSplat catalog in --levels
@@ -40,6 +40,8 @@ pub const TICK_MS_VARIABLE: &str = "DF_BATTLE_TICK_MS";
 pub const PARTY_VARIABLE: &str = "DF_BATTLE_PARTY";
 /// The environment variable naming the replay folder when `--replays` is not given.
 pub const REPLAYS_DIRECTORY_VARIABLE: &str = "DF_BATTLE_REPLAYS_DIR";
+/// Set to `1` or `true` (or pass `--prod`) to disable `/dev/battle/*` and `/mcp` routes.
+pub const PRODUCTION_VARIABLE: &str = "DF_BATTLE_PRODUCTION";
 
 /// What `df-battle serve` is asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +60,8 @@ pub struct ServeOptions {
     pub preset: Option<String>,
     /// Where every battle's replay is written and saved replays are read from.
     pub replays_directory: PathBuf,
+    /// When true, mounts only player-safe battle routes (no `/dev/battle/*` or `/mcp`).
+    pub production: bool,
 }
 
 /// The settings the binary read from the environment, the defaults of their flags.
@@ -69,6 +73,8 @@ pub struct EnvironmentDefaults {
     pub tick_ms: Option<String>,
     pub party: Option<PathBuf>,
     pub replays_directory: Option<PathBuf>,
+    /// True when `DF_BATTLE_PRODUCTION` is set to `1` or `true`.
+    pub production: bool,
 }
 
 /// Why the command line was refused.
@@ -139,6 +145,7 @@ pub fn parse(
     let mut seed = DEFAULT_SEED;
     let mut party = defaults.party;
     let mut preset = None;
+    let mut production = defaults.production;
     let mut replays_directory = defaults
         .replays_directory
         .unwrap_or_else(|| PathBuf::from(DEFAULT_REPLAYS_DIRECTORY));
@@ -179,6 +186,7 @@ pub fn parse(
             "--party" => party = Some(PathBuf::from(value()?)),
             "--preset" => preset = Some(value()?),
             "--replays" => replays_directory = PathBuf::from(value()?),
+            "--prod" => production = true,
             _ => return Err(OptionError::Unknown(flag.clone())),
         }
     }
@@ -193,6 +201,7 @@ pub fn parse(
         party,
         preset,
         replays_directory,
+        production,
     })
 }
 

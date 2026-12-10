@@ -1017,7 +1017,7 @@ impl WorldDocument {
 /// those files (`world/state.json`, `world/inventory/<owner>.json`, `persona-state/<id>.json`,
 /// `world/memory/owners/<owner>.json`). Answers whether `relative` was one of them. The document
 /// the old layout kept is the document the typed modules keep now, so a test seeds it unchanged.
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 pub(crate) fn seed_from_file(book: &super::book::WorldBook, relative: &str, text: &str) -> bool {
     let current = book.snapshot();
     let delta = if relative == "world/state.json" {
@@ -1043,7 +1043,7 @@ pub(crate) fn seed_from_file(book: &super::book::WorldBook, relative: &str, text
     true
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 fn file_stem<'a>(relative: &'a str, folder: &str) -> Option<&'a str> {
     relative
         .strip_prefix(folder)?

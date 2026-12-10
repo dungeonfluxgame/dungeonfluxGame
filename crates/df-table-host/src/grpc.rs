@@ -53,10 +53,13 @@ impl PlaygroundGrpcService {
     }
 }
 
-fn parse_audience(raw: &str) -> FrameAudience {
+fn parse_audience(raw: &str) -> Result<FrameAudience, Status> {
     match raw {
-        "player" => FrameAudience::Player,
-        _ => FrameAudience::Shared,
+        "player" => Ok(FrameAudience::Player),
+        "shared" => Ok(FrameAudience::Shared),
+        _ => Err(Status::invalid_argument(
+            "audience must be 'player' or 'shared'",
+        )),
     }
 }
 
@@ -100,7 +103,7 @@ impl PlaygroundService for PlaygroundGrpcService {
         request: Request<WatchFrameRequest>,
     ) -> Result<RpcResponse<Self::WatchFrameStream>, Status> {
         let state = self.upgrade()?;
-        let audience = parse_audience(&request.into_inner().audience);
+        let audience = parse_audience(&request.into_inner().audience)?;
         let rx = state.watch_changes();
         let (initial_version, initial_bytes) = build_frame_bytes(&state, audience).await?;
         let initial = FrameSnapshotEvent {

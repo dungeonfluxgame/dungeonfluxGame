@@ -753,14 +753,12 @@
         {
           "id": "way_market_lane",
           "sight": "The market lane narrows into the stone tower stair; daylight falls in slits and the wind hums upward through the empty shaft.",
-          "worth_a_look": "Fresh river mud on the steps",
-          "touches": []
+          "worth_a_look": "Fresh river mud on the steps"
         },
         {
           "id": "way_loft_door",
           "sight": "The winding stair ends before the heavy bell-loft door standing ajar; beyond it, pale light and the rustle of pigeons.",
-          "worth_a_look": null,
-          "touches": []
+          "worth_a_look": null
         }
       ]
     },
@@ -771,14 +769,12 @@
         {
           "id": "way_water_stair",
           "sight": "Below the trapdoor a slick stone stair spirals into river-cold dark, opening under a low arch where green water laps the steps.",
-          "worth_a_look": "Water rocking against the current",
-          "touches": []
+          "worth_a_look": "Water rocking against the current"
         },
         {
           "id": "way_storehouse_threshold",
           "sight": "A plank walk runs along the bank to the storehouse's low river door; lantern light leaks through a seam at the threshold.",
-          "worth_a_look": "Silent gulls facing upstream",
-          "touches": []
+          "worth_a_look": "Silent gulls facing upstream"
         }
       ]
     },
@@ -789,14 +785,12 @@
         {
           "id": "way_reed_walk",
           "sight": "A reed-fringed bank path climbs toward the gatehouse in long gold dusk light as townsfolk hurry the same way in twos and threes.",
-          "worth_a_look": "Reeds leaning against the wind",
-          "touches": []
+          "worth_a_look": "Reeds leaning against the wind"
         },
         {
           "id": "way_gate_threshold",
           "sight": "The road enters the shadow of the gatehouse arch; torchlight flickers beyond, and a steady low groan travels through the stones underfoot.",
-          "worth_a_look": null,
-          "touches": []
+          "worth_a_look": null
         }
       ]
     }

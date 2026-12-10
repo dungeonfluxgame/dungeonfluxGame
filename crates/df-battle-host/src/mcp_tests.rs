@@ -11,7 +11,8 @@ use crate::catalog::LevelCatalog;
 use crate::catalog_tests::catalog_directory;
 use crate::hand::seats::OpenSeats;
 use crate::mcp::{LogSink, MAX_LOG_ENTRIES, MCP_PATH};
-use crate::routes::{BattleHost, BattleSettings, play_router};
+use crate::routes::{BattleHost, BattleSettings};
+use crate::serve::dev_server_router;
 
 const ENCOUNTER: &str = r#"return {
     { id = "hero", name = "Hero", side = "heroes", col = 0, row = 0 },
@@ -73,7 +74,7 @@ async fn start_mcp_server() -> (Arc<BattleHost>, SocketAddr, [tempfile::TempDir;
     ));
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let address = listener.local_addr().expect("local addr");
-    let router = play_router(Arc::clone(&host));
+    let router = dev_server_router(Arc::clone(&host));
     tokio::spawn(async move {
         let _ = axum::serve(listener, router).await;
     });

@@ -87,6 +87,7 @@ pub mod path {
     /// POST a `SeatRemove`: the seat leaves the table and the book.
     pub const SEAT_REMOVE: &str = "/dev/players/seats/remove";
     /// POST: seeds 6 ready-to-play shared starter heroes for instant 1-6 player onboarding.
+    #[cfg(feature = "dev-surfaces")]
     pub const SEED_STARTERS: &str = "/dev/players/seed-starters";
     /// POST a `HostSeatTarget`: host phone skips an AFK seat's open ask/roll.
     pub const PLAY_SEAT_HOST_SKIP: &str = "/play/seat/host/skip";
@@ -270,12 +271,42 @@ fn join_code(request: &JoinRequest) -> Option<&str> {
 }
 
 /// Where a request came from, for counting a run of wrong room codes: the phone's address on the
-/// player listener; the loopback listener says none.
-fn caller_address(connection: Option<Extension<ConnectInfo<SocketAddr>>>) -> String {
-    connection.map_or_else(
-        || "loopback".to_owned(),
-        |Extension(ConnectInfo(address))| address.ip().to_string(),
-    )
+/// player listener; the loopback listener says none. When behind a local reverse proxy (loopback
+/// peer), respects the rightmost valid IP in `X-Forwarded-For` (falling back to `X-Real-Ip`) so
+/// one mistyped room code does not lock out every player sharing the proxy.
+fn caller_address(
+    connection: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: &HeaderMap,
+) -> String {
+    let peer_ip = connection.map(|Extension(ConnectInfo(address))| address.ip());
+    if peer_ip.is_none_or(|ip| ip.is_loopback())
+        && let Some(forwarded) = forwarded_client_ip(headers)
+    {
+        return forwarded;
+    }
+    peer_ip.map_or_else(|| "loopback".to_owned(), |ip| ip.to_string())
+}
+
+fn forwarded_client_ip(headers: &HeaderMap) -> Option<String> {
+    // Prefer the rightmost valid IP in `X-Forwarded-For` (appended by the trusted local reverse
+    // proxy hop) so a client cannot spoof rate-limit buckets with forged leftmost entries.
+    for value in headers.get_all("x-forwarded-for").iter().rev() {
+        if let Ok(raw) = value.to_str() {
+            for part in raw.split(',').rev() {
+                if let Ok(ip) = part.trim().parse::<std::net::IpAddr>() {
+                    return Some(ip.to_string());
+                }
+            }
+        }
+    }
+    if let Some(raw) = headers
+        .get("x-real-ip")
+        .and_then(|value| value.to_str().ok())
+        && let Ok(ip) = raw.trim().parse::<std::net::IpAddr>()
+    {
+        return Some(ip.to_string());
+    }
+    None
 }
 
 /// Whether `code`, from `address`, is the room's (`room::RoomDoor::check`), answered at once: a
@@ -346,9 +377,10 @@ fn answer_code_route<T: serde::Serialize>(
 async fn join_code_check(
     State(state): State<Arc<AppState>>,
     connection: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
     bytes: Result<Bytes, BytesRejection>,
 ) -> Response {
-    let address = caller_address(connection);
+    let address = caller_address(connection, &headers);
     let result = read_body::<CodeCheck>(bytes)
         .map_err(SeatError::from)
         .and_then(|CodeCheck { code }| admit_code(&state, "code", &address, &code))
@@ -367,7 +399,7 @@ async fn join(
     headers: HeaderMap,
     bytes: Result<Bytes, BytesRejection>,
 ) -> Response {
-    let address = caller_address(connection);
+    let address = caller_address(connection, &headers);
     let result = async {
         let key = KeyHash::from_headers(&headers)?;
         let request: JoinRequest = read_body(bytes)?;
@@ -918,6 +950,43 @@ fn set_voice(state: &AppState, seat: u64, on: bool) -> SeatStt {
 /// STT switch is on too (`Speech::transcribe`, the one gate of a paid transcription: nothing is
 /// spent while the dev bar's switch is off). Each one is a `SEAT transcribed
 /// seat= ms= chars=` line, so what talking by voice costs shows.
+const TRANSCRIBE_RATE_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
+const MAX_TRANSCRIBES_PER_WINDOW: usize = 12;
+
+fn allow_seat_transcribe(seat: u64) -> Result<(), u64> {
+    use std::collections::{HashMap, VecDeque};
+    use std::sync::{LazyLock, Mutex};
+    use std::time::Instant;
+
+    static BUCKETS: LazyLock<Mutex<HashMap<u64, VecDeque<Instant>>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    let now = Instant::now();
+    let mut guard = BUCKETS.lock().unwrap_or_else(|poison| poison.into_inner());
+    let hits = guard.entry(seat).or_default();
+    while let Some(&oldest) = hits.front() {
+        if now.saturating_duration_since(oldest) >= TRANSCRIBE_RATE_WINDOW {
+            hits.pop_front();
+        } else {
+            break;
+        }
+    }
+    if hits.len() >= MAX_TRANSCRIBES_PER_WINDOW {
+        let retry_after = hits
+            .front()
+            .map(|&oldest| {
+                TRANSCRIBE_RATE_WINDOW
+                    .saturating_sub(now.saturating_duration_since(oldest))
+                    .as_secs()
+                    .max(1)
+            })
+            .unwrap_or(1);
+        return Err(retry_after);
+    }
+    hits.push_back(now);
+    Ok(())
+}
+
 async fn seat_transcribe(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -928,6 +997,24 @@ async fn seat_transcribe(
         Ok(caller) => caller.seat(),
         Err(error) => return answer_phone::<()>(&state, Err(error)),
     };
+    if let Err(retry_after_s) = allow_seat_transcribe(seat) {
+        state.record_line(format!(
+            "SEAT transcribe_refused seat={seat} error=rate_limited retry_after_s={retry_after_s}"
+        ));
+        let mut response = axum::response::IntoResponse::into_response((
+            axum::http::StatusCode::TOO_MANY_REQUESTS,
+            axum::Json(serde_json::json!({
+                "error": "rate_limited",
+                "retry_after_s": retry_after_s,
+            })),
+        ));
+        if let Ok(value) = axum::http::HeaderValue::from_str(&retry_after_s.to_string()) {
+            response
+                .headers_mut()
+                .insert(axum::http::header::RETRY_AFTER, value);
+        }
+        return response;
+    }
     let speech = state.speech().cloned();
     let result = async {
         if !state.seats().talk().stt_on(seat) {
@@ -2135,7 +2222,7 @@ async fn host_claim(
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    let address = caller_address(connection);
+    let address = caller_address(connection, &headers);
     let result = async {
         let SeatCaller { record } = SeatCaller::of(&state, &headers).await?;
         let HostClaimRequest { key } = read_body(body).map_err(SeatError::from)?;

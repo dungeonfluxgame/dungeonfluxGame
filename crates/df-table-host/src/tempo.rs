@@ -60,7 +60,7 @@ pub use self::cli::{TempoCommand, parse};
 pub(crate) use self::cli::{TempoCommand, parse};
 pub use self::request::TempoError;
 #[cfg(not(feature = "dev-surfaces"))]
-pub(crate) use self::routes::{LobbySignal, TempoDirector};
+pub(crate) use self::routes::{LobbySignal, TempoDirector, TempoSignal};
 #[cfg(feature = "dev-surfaces")]
 pub use self::routes::{LobbySignal, TempoDirector, TempoSignal};
 

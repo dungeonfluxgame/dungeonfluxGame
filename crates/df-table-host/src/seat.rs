@@ -244,6 +244,7 @@ impl SeatDesk {
     }
 
     /// The host key of the host link. Never shown on the TV, never logged.
+    #[cfg(feature = "dev-surfaces")]
     pub(crate) fn host_key(&self) -> String {
         self.door().host_key().to_owned()
     }

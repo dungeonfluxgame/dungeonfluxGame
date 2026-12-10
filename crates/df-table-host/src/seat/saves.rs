@@ -47,6 +47,10 @@ pub(crate) const MAXIMUM_REWIND_STEPS: usize = 25;
 const SAVES_DIRECTORY: &str = "saves";
 
 /// Summary of one historical turn snapshot available for dev rewind.
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, reason = "dev-only rewind")
+)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RewindPoint {
@@ -341,6 +345,10 @@ pub(crate) fn delete_save(directory: &Path, id: &str) -> Result<bool, SeatError>
 }
 
 /// Lists all rewind snapshots kept for `id`, oldest step first.
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, reason = "dev-only rewind")
+)]
 pub(crate) fn list_rewind_points(
     directory: &Path,
     id: &str,
@@ -378,6 +386,10 @@ pub(crate) fn list_rewind_points(
 /// Rewinds saved adventure `id` to `target` (`StepsBack(n)` or exact `Step(s)`), promotes that
 /// snapshot to `<id>.json`, removes snapshots newer than the target step, and returns the
 /// restored [`SavedAdventure`].
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, reason = "dev-only rewind")
+)]
 pub(crate) fn rewind_save(
     directory: &Path,
     id: &str,

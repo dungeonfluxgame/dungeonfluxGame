@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use df_battle_host::options::{
     ASSETS_DIRECTORY_VARIABLE, BATTLE_USAGE, EnvironmentDefaults, LEVELS_DIRECTORY_VARIABLE,
-    PARTY_VARIABLE, REPLAYS_DIRECTORY_VARIABLE, TICK_MS_VARIABLE, parse,
+    PARTY_VARIABLE, PRODUCTION_VARIABLE, REPLAYS_DIRECTORY_VARIABLE, TICK_MS_VARIABLE, parse,
 };
 use df_battle_host::serve::run_serve;
 
@@ -31,6 +31,9 @@ fn main() -> ExitCode {
             .filter(|value| !value.is_empty()),
         party: environment_path(PARTY_VARIABLE),
         replays_directory: environment_path(REPLAYS_DIRECTORY_VARIABLE),
+        production: std::env::var(PRODUCTION_VARIABLE)
+            .ok()
+            .is_some_and(|value| matches!(value.trim(), "1" | "true" | "TRUE" | "yes")),
     };
     let options = match parse(&arguments, defaults) {
         Ok(options) => options,

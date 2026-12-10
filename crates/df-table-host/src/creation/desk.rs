@@ -1114,9 +1114,12 @@ pub(crate) async fn generate_backstory(
             "details": { "type": "string" }
         }
     });
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_millis());
     let key = crate::text::TextRuntime::key(
         BACKSTORY_SCOPE,
-        &format!("backstory:{}:{}", hero.hero, crate::fixture_host::now_ms()),
+        &format!("backstory:{}:{now_ms}", hero.hero),
     )
     .ok_or_else(|| CreationRouteError::BackstoryFailed {
         reason: "invalid operation key".to_owned(),

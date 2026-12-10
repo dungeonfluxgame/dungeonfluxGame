@@ -2,9 +2,7 @@ use std::collections::BTreeMap;
 
 use df_playground::controls::Controls;
 
-use crate::mcp::{
-    DeleteAction, MAX_RUNTIME_LOG_ENTRIES, RuntimeLogBuffer, ToggleError, ToggleRegistry,
-};
+use crate::mcp::{DeleteAction, RuntimeLogBuffer, ToggleError, ToggleRegistry};
 
 #[test]
 fn runtime_log_buffer_enforces_bound_and_filters() {
@@ -100,9 +98,8 @@ mod router_tests {
     use axum::http::StatusCode;
     use serde_json::{Value, json};
 
-    use super::*;
     use crate::client::post_json;
-    use crate::mcp::MCP_PATH;
+    use crate::mcp::{MAX_RUNTIME_LOG_ENTRIES, MCP_PATH};
     use crate::observe::EventLevel;
     use crate::test_support::{Running, STARTER_FILES, start};
 

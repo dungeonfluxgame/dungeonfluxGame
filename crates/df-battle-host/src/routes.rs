@@ -719,14 +719,27 @@ pub fn play_router(host: Arc<BattleHost>) -> Router {
         .route("/battle/gauntlet/{level}", get(gauntlet_status))
         .route(hand_path::NEXT_WAVE, post(gauntlet_play_next))
         .route(crate::grpc::GRPC_PATH, get(crate::grpc::ws_upgrade))
-        .route(crate::mcp::MCP_PATH, post(crate::mcp::handle_mcp))
+        .route(
+            "/healthz",
+            get(|| async { axum::Json(serde_json::json!({ "status": "ok" })) }),
+        )
+        .route(
+            "/readyz",
+            get(|State(host): State<Arc<BattleHost>>| async move {
+                axum::Json(serde_json::json!({
+                    "status": "ready",
+                    "levels": host.catalog().levels().len(),
+                }))
+            }),
+        )
         .with_state(host)
 }
 
 /// The development controls a table does not mount: restart, one turn, pause, the replay list,
-/// seeking, resuming and loading a saved replay.
+/// seeking, resuming, loading a saved replay, and the MCP control endpoint.
 pub fn dev_router(host: Arc<BattleHost>) -> Router {
     Router::new()
+        .route(crate::mcp::MCP_PATH, post(crate::mcp::handle_mcp))
         .route(path::RESET, post(dev_reset))
         .route(path::STEP, post(dev_step))
         .route(path::PAUSE, post(dev_pause))

@@ -6,7 +6,7 @@
 //! battlefield, its WASM package (`/pkg/*`), assets (`/battle/*`), and live gRPC-over-WebSocket
 //! stream (`/battle/grpc`) without ever reaching out to `127.0.0.1:7892`.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use axum::Router;
@@ -18,6 +18,7 @@ use axum::routing::{any, get};
 use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::sync::Semaphore;
 
 use crate::battle_session::parse_http_host_port;
 use crate::state::AppState;
@@ -26,6 +27,10 @@ const PROXY_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REQUEST_BODY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_RESPONSE_BODY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_UPGRADE_HEAD_BYTES: usize = 16 * 1024;
+const MAX_WS_PROXY_CONNECTIONS: usize = 64;
+
+static WS_PROXY_PERMITS: LazyLock<Arc<Semaphore>> =
+    LazyLock::new(|| Arc::new(Semaphore::new(MAX_WS_PROXY_CONNECTIONS)));
 
 /// Routes mounted on both the dev and player listeners to proxy `df-battle` on the same origin.
 pub(crate) fn router(state: Arc<AppState>) -> Router {
@@ -61,6 +66,13 @@ async fn proxy_grpc_websocket(
     State(state): State<Arc<AppState>>,
     mut request: Request,
 ) -> Response {
+    let Ok(permit) = Arc::clone(&*WS_PROXY_PERMITS).try_acquire_owned() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "too many active battle websocket streams",
+        )
+            .into_response();
+    };
     let upstream_url = state.battle_session().upstream_url();
     let Ok((host, port)) = parse_http_host_port(&upstream_url) else {
         return (
@@ -152,6 +164,7 @@ async fn proxy_grpc_websocket(
 
     let on_upgrade = hyper::upgrade::on(&mut request);
     tokio::spawn(async move {
+        let _permit = permit;
         let Ok(upgraded) = on_upgrade.await else {
             return;
         };
@@ -181,6 +194,9 @@ async fn forward_http(state: &AppState, request: Request, target: String) -> Res
     if !matches!(method, Method::GET | Method::POST | Method::HEAD) {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
+    if has_dot_dot_segment(&target) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
 
     let headers = request.headers().clone();
     let body_bytes = match to_bytes(request.into_body(), MAX_REQUEST_BODY_BYTES).await {
@@ -188,13 +204,18 @@ async fn forward_http(state: &AppState, request: Request, target: String) -> Res
         Err(_) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
     };
 
-    // Enforce per-seat hero ownership on mutating battle hand requests when a phone sends its
-    // seat key: Seat N may only claim, release, act, or roll for Seat N's assigned battle hero.
-    if method == Method::POST
-        && is_hand_action_path(&target)
-        && let Err(response) = enforce_seat_hero_ownership(state, &headers, &body_bytes).await
-    {
-        return response;
+    // Enforce seat authorization on every mutating battle POST except client telemetry logs:
+    // hand actions verify per-seat hero ownership; other mutating POSTs (such as gauntlet wave
+    // advancement) require a seated player (and the host seat when one is assigned).
+    if method == Method::POST && !is_telemetry_log_path(&target) {
+        let check = if is_hand_action_path(&target) {
+            enforce_seat_hero_ownership(state, &headers, &body_bytes).await
+        } else {
+            enforce_seated_battle_post(state, &headers, is_gauntlet_action_path(&target)).await
+        };
+        if let Err(response) = check {
+            return response;
+        }
     }
 
     let mut head = format!("{method} {target} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
@@ -381,6 +402,11 @@ fn decode_chunked_bytes(mut data: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+fn has_dot_dot_segment(target: &str) -> bool {
+    let path = target.split('?').next().unwrap_or(target);
+    path.split('/').any(|segment| segment == "..")
+}
+
 fn is_hand_action_path(target: &str) -> bool {
     let path = target.split('?').next().unwrap_or(target);
     path.starts_with("/battle/hand/")
@@ -390,43 +416,107 @@ fn is_hand_action_path(target: &str) -> bool {
             || path.ends_with("/roll"))
 }
 
-async fn enforce_seat_hero_ownership(
+fn is_telemetry_log_path(target: &str) -> bool {
+    let path = target.split('?').next().unwrap_or(target);
+    path.starts_with("/battle/vfx-log/")
+        || path.starts_with("/battle/audio-log/")
+        || path.starts_with("/battle/finisher-log/")
+}
+
+fn is_gauntlet_action_path(target: &str) -> bool {
+    let path = target.split('?').next().unwrap_or(target);
+    path.starts_with("/battle/gauntlet/")
+}
+
+async fn enforce_seated_battle_post(
     state: &AppState,
     headers: &HeaderMap,
-    body_bytes: &[u8],
+    require_host: bool,
 ) -> Result<(), Response> {
-    let status = state.battle_session().status();
-    if !status.active || status.seat_actors.is_empty() {
-        return Ok(());
-    }
-    let reject = |message: String| -> Response {
+    let reject = |code: &str, message: String| -> Response {
         let payload = serde_json::json!({
             "outcome": "rejected",
-            "error": "not_your_hero",
+            "error": code,
             "message": message,
         });
         (StatusCode::FORBIDDEN, axum::Json(payload)).into_response()
     };
     let Ok(key) = crate::seat::key::KeyHash::from_headers(headers) else {
         return Err(reject(
-            "Join a seat on your phone to control a battle hero.".to_owned(),
+            "seat_required",
+            "Join a seat on your phone before changing battle state.".to_owned(),
         ));
     };
     let seat = {
         let Ok(mut open) = state.seats().open().await else {
-            return Err(reject("Could not verify your seat.".to_owned()));
+            return Err(reject(
+                "seat_check_failed",
+                "Could not verify your seat.".to_owned(),
+            ));
         };
         open.books().seat_of(&key).map(|record| record.seat)
     };
     let Some(seat) = seat else {
         return Err(reject(
+            "seat_required",
             "Your phone does not hold a seat at this table.".to_owned(),
         ));
     };
+    if require_host
+        && let Some(host_seat) = state.seats().host_seat()
+        && host_seat != seat
+    {
+        return Err(reject(
+            "host_only",
+            "Only the host seat can advance the battle gauntlet.".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+async fn enforce_seat_hero_ownership(
+    state: &AppState,
+    headers: &HeaderMap,
+    body_bytes: &[u8],
+) -> Result<(), Response> {
+    let reject = |code: &str, message: String| -> Response {
+        let payload = serde_json::json!({
+            "outcome": "rejected",
+            "error": code,
+            "message": message,
+        });
+        (StatusCode::FORBIDDEN, axum::Json(payload)).into_response()
+    };
+    let Ok(key) = crate::seat::key::KeyHash::from_headers(headers) else {
+        return Err(reject(
+            "seat_required",
+            "Join a seat on your phone to control a battle hero.".to_owned(),
+        ));
+    };
+    let seat = {
+        let Ok(mut open) = state.seats().open().await else {
+            return Err(reject(
+                "seat_check_failed",
+                "Could not verify your seat.".to_owned(),
+            ));
+        };
+        open.books().seat_of(&key).map(|record| record.seat)
+    };
+    let Some(seat) = seat else {
+        return Err(reject(
+            "seat_required",
+            "Your phone does not hold a seat at this table.".to_owned(),
+        ));
+    };
+    let status = state.battle_session().status();
+    if !status.active || status.seat_actors.is_empty() {
+        return Ok(());
+    }
     let Some(expected_hero) = status.seat_actors.get(&seat) else {
-        return Err(reject(format!(
-            "Seat {seat} does not control a hero in this battle."
-        )));
+        return Err(reject(
+            "not_your_hero",
+            format!("Seat {seat} does not control a hero in this battle."),
+        ));
     };
     let requested_hero = serde_json::from_slice::<serde_json::Value>(body_bytes)
         .ok()
@@ -438,9 +528,10 @@ async fn enforce_seat_hero_ownership(
         });
     if requested_hero.as_deref() != Some(expected_hero.as_str()) {
         let requested = requested_hero.as_deref().unwrap_or("none");
-        return Err(reject(format!(
-            "Seat {seat} plays {expected_hero}, not {requested}."
-        )));
+        return Err(reject(
+            "not_your_hero",
+            format!("Seat {seat} plays {expected_hero}, not {requested}."),
+        ));
     }
     Ok(())
 }
@@ -494,5 +585,21 @@ mod tests {
         let (status, _, body) = parse_upstream_response(chunked, false).unwrap();
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body, b"hello");
+    }
+
+    #[test]
+    fn battle_post_path_classification_gates_mutations() {
+        assert!(is_hand_action_path("/battle/hand/church/act"));
+        assert!(is_hand_action_path("/battle/hand/church/claim?foo=1"));
+        assert!(!is_hand_action_path("/battle/gauntlet/church/next"));
+        assert!(is_gauntlet_action_path("/battle/gauntlet/church/next"));
+        assert!(is_telemetry_log_path("/battle/vfx-log/church"));
+        assert!(is_telemetry_log_path("/battle/audio-log/church"));
+        assert!(is_telemetry_log_path("/battle/finisher-log/church"));
+        assert!(!is_telemetry_log_path("/battle/gauntlet/church/next"));
+        assert!(has_dot_dot_segment(
+            "/battle/vfx-log/../gauntlet/church/next"
+        ));
+        assert!(!has_dot_dot_segment("/battle/hand/church/act"));
     }
 }

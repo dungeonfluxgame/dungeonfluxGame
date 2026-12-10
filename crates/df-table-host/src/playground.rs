@@ -65,10 +65,8 @@ pub use self::clients::{ClientNameError, ClientTimelineReply, ClientsError, chec
 pub use self::controls_state::{
     ControlsChangeError, ControlsRefusal, PlaygroundState, SceneChangeError,
 };
-#[cfg(feature = "dev-surfaces")]
-use self::files::current_fixture_names;
 pub(crate) use self::files::spawn_files_watch;
-use self::files::{FIXTURE_DIRECTORY, FIXTURE_EXTENSIONS};
+use self::files::{FIXTURE_DIRECTORY, FIXTURE_EXTENSIONS, current_fixture_names};
 pub use self::files::{
     FileError, PlaygroundFiles, ServedFileKind, content_type, fixture_names, is_plain_file_name,
     read_file, revision,

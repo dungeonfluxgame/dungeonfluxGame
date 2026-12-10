@@ -142,6 +142,43 @@ where
     .await
 }
 
+const LOOK_RATE_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
+const MAX_LOOK_GENERATIONS_PER_WINDOW: usize = 10;
+
+fn allow_look_generation(app_id: usize, seat: u64) -> Result<(), u64> {
+    use std::collections::{HashMap, VecDeque};
+    use std::sync::{LazyLock, Mutex};
+    use std::time::Instant;
+
+    static BUCKETS: LazyLock<Mutex<HashMap<(usize, u64), VecDeque<Instant>>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    let now = Instant::now();
+    let mut guard = BUCKETS.lock().unwrap_or_else(|poison| poison.into_inner());
+    let hits = guard.entry((app_id, seat)).or_default();
+    while let Some(&oldest) = hits.front() {
+        if now.saturating_duration_since(oldest) >= LOOK_RATE_WINDOW {
+            hits.pop_front();
+        } else {
+            break;
+        }
+    }
+    if hits.len() >= MAX_LOOK_GENERATIONS_PER_WINDOW {
+        let retry_after = hits
+            .front()
+            .map(|&oldest| {
+                LOOK_RATE_WINDOW
+                    .saturating_sub(now.saturating_duration_since(oldest))
+                    .as_secs()
+                    .max(1)
+            })
+            .unwrap_or(1);
+        return Err(retry_after);
+    }
+    hits.push_back(now);
+    Ok(())
+}
+
 /// A phone's POST: the seat from its key, the body as `T`.
 async fn phone<T, R, Work, Done>(
     state: Arc<AppState>,
@@ -156,6 +193,7 @@ where
     Work: FnOnce(Arc<LookStudio>, Arc<AppState>, u64, T, bool) -> Done + Send + 'static,
     Done: Future<Output = Result<R, LookError>> + Send + 'static,
 {
+    let mut rate_limited: Option<u64> = None;
     let result = async {
         let ask: T = parse_body(&bytes)?;
         // The key still holds the seat when the work begins (`seat::routes::still_holds`): a
@@ -163,12 +201,36 @@ where
         let caller = seat_of(&state, &headers).await?;
         still_holds(&state, &caller.1, caller.0).await?;
         let seat = caller.0;
+        if matches!(route, "refine" | "details" | "pack" | "lock")
+            && let Err(retry_after_s) = allow_look_generation(Arc::as_ptr(&state) as usize, seat)
+        {
+            state.record_line(format!(
+                "LOOK rate_limited route={route} seat={seat} retry_after_s={retry_after_s}"
+            ));
+            rate_limited = Some(retry_after_s);
+            return Err(LookError::Stopped);
+        }
         // Only the developer's command line waits for a picture (`DEV_WAIT_HEADER`, refused on
         // the player listener); a phone never does.
         let done = run(Arc::clone(&state), seat, ask, dev_wait(&headers), work).await;
         delivered(&state, caller, true, done).await
     }
     .await;
+    if let Some(retry_after_s) = rate_limited {
+        let mut response = axum::response::IntoResponse::into_response((
+            axum::http::StatusCode::TOO_MANY_REQUESTS,
+            axum::Json(serde_json::json!({
+                "error": "rate_limited",
+                "retry_after_s": retry_after_s,
+            })),
+        ));
+        if let Ok(value) = axum::http::HeaderValue::from_str(&retry_after_s.to_string()) {
+            response
+                .headers_mut()
+                .insert(axum::http::header::RETRY_AFTER, value);
+        }
+        return response;
+    }
     answer(&state, route, result)
 }
 

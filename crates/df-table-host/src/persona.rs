@@ -296,7 +296,7 @@ mod story_clues_tests;
 mod story_items_tests;
 #[cfg(all(test, feature = "dev-surfaces"))]
 mod story_narrate_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod story_next_tests;
 #[cfg(all(test, feature = "dev-surfaces"))]
 mod story_tests;

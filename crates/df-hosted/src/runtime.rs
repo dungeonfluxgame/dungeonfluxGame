@@ -408,7 +408,14 @@ impl Hosted {
             );
         }
         app = app
-            .route("/app/healthz", get(|| async { "ok" }))
+            .route(
+                "/app/healthz",
+                get(|| async { axum::Json(serde_json::json!({ "status": "ok" })) }),
+            )
+            .route(
+                "/app/readyz",
+                get(|| async { axum::Json(serde_json::json!({ "status": "ready" })) }),
+            )
             .layer(axum::middleware::from_fn(private_headers))
             .layer(axum::Extension(df_portal::ClientAddressPolicy {
                 proxies: config.proxies,

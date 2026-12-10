@@ -286,6 +286,35 @@ pub(crate) fn routes(
         // A route layer: an address no player route has answers 404, whatever its method and
         // headers, so a developer address is never told apart by the guard's refusal.
         .route_layer(middleware::from_fn_with_state(guard, guard_requests))
+        // Health and readiness probes stay reachable by load balancers and container orchestrators
+        // without browser Origin/Sec-Fetch headers.
+        .route(
+            "/healthz",
+            get(|| async { axum::Json(serde_json::json!({ "status": "ok" })) }),
+        )
+        .route("/readyz", get(player_readyz).with_state(state))
+}
+
+async fn player_readyz(
+    axum::extract::State(state): axum::extract::State<Arc<AppState>>,
+) -> (axum::http::StatusCode, axum::Json<serde_json::Value>) {
+    let seats_ok = state.seats().open().await.is_ok();
+    if seats_ok {
+        (
+            axum::http::StatusCode::OK,
+            axum::Json(serde_json::json!({
+                "status": "ready",
+                "playground_revision": state.playground().revision(),
+            })),
+        )
+    } else {
+        (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(serde_json::json!({
+                "status": "not_ready",
+            })),
+        )
+    }
 }
 
 #[cfg(feature = "dev-surfaces")]

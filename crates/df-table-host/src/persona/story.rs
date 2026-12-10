@@ -381,6 +381,7 @@ pub struct StoryCharacter {
     pub id: String,
     pub name: String,
     /// Whether the plot added them (a persona is generated for them when they enter a scene).
+    #[serde(default)]
     pub new: bool,
     pub part: String,
     /// Who they are, for writing their persona.

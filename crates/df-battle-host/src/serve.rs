@@ -57,7 +57,35 @@ pub fn dev_server_router(host: Arc<BattleHost>) -> axum::Router {
     play_router(Arc::clone(&host)).merge(dev_router(host))
 }
 
-/// Serves until Ctrl-C.
+/// Production-safe routes only: play routes, gRPC stream, and health/readiness probes (no
+/// `/dev/battle/*` and no `/mcp`).
+pub fn prod_server_router(host: Arc<BattleHost>) -> axum::Router {
+    play_router(host)
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut signal) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            signal.recv().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        () = ctrl_c => {}
+        () = terminate => {}
+    }
+}
+
+/// Serves until Ctrl-C or SIGTERM.
 pub async fn run_serve(options: ServeOptions) -> Result<(), ServeError> {
     let ServeOptions {
         bind,
@@ -70,6 +98,7 @@ pub async fn run_serve(options: ServeOptions) -> Result<(), ServeError> {
         party,
         replays_directory,
         preset,
+        production,
     } = options;
     let heroes = match &party {
         Some(path) => read_party(path).map_err(ServeError::Party)?,
@@ -124,16 +153,19 @@ pub async fn run_serve(options: ServeOptions) -> Result<(), ServeError> {
     df_observe::record_audit_line(
         "BATTLE",
         format!(
-            "BATTLE serve port={port} levels={} seed={seed} tick_ms={tick_ms} replays={:?}",
+            "BATTLE serve port={port} mode={} levels={} seed={seed} tick_ms={tick_ms} replays={:?}",
+            if production { "prod" } else { "dev" },
             host.catalog().levels().len(),
             replays_directory.display().to_string()
         ),
     );
-    axum::serve(listener, dev_server_router(Arc::new(host)))
-        .with_graceful_shutdown(async {
-            // A failed signal registration ends the wait at once, which stops the host.
-            let _ = tokio::signal::ctrl_c().await;
-        })
+    let router = if production {
+        prod_server_router(Arc::new(host))
+    } else {
+        dev_server_router(Arc::new(host))
+    };
+    axum::serve(listener, router)
+        .with_graceful_shutdown(shutdown_signal())
         .await
         .map_err(ServeError::Listen)?;
     df_observe::record_audit_line("BATTLE", "BATTLE stopped".to_owned());
