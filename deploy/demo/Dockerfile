@@ -72,7 +72,12 @@ ENV MALLOC_ARENA_MAX=2 \
     DF_GAMEPLAY_VOICE_CACHE=/tmp/voice \
     DF_GAMEPLAY_TEXT_CACHE=/tmp/text
 
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && \
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates \
+      curl \
+      libgcc-s1 \
+      libstdc++6 \
+      tzdata && \
     rm -rf /var/lib/apt/lists/* && \
     groupadd --system --gid 10001 dungeonflux && \
     useradd --system --uid 10001 --gid dungeonflux --no-create-home \
@@ -86,6 +91,10 @@ COPY --from=build --chown=10001:10001 /opt/dungeonflux/assets /opt/dungeonflux/a
 COPY --from=build --chown=10001:10001 /opt/dungeonflux/site /opt/dungeonflux/site
 COPY --from=build --chown=10001:10001 /opt/dungeonflux/app /opt/dungeonflux/app
 COPY --from=build --chown=10001:10001 /src/content /opt/dungeonflux/content
+
+# Fail the image build if any dynamic shared library required by the binary is missing.
+RUN ldd /usr/local/bin/df-transport-fixture && \
+    ! ldd /usr/local/bin/df-transport-fixture | grep -q 'not found'
 
 USER 10001:10001
 WORKDIR /opt/dungeonflux
