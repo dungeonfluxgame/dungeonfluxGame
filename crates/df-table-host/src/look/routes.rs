@@ -155,6 +155,18 @@ fn allow_look_generation(app_id: usize, seat: u64) -> Result<(), u64> {
 
     let now = Instant::now();
     let mut guard = BUCKETS.lock().unwrap_or_else(|poison| poison.into_inner());
+    if guard.len() > 64 {
+        guard.retain(|_, hits| {
+            while let Some(&oldest) = hits.front() {
+                if now.saturating_duration_since(oldest) >= LOOK_RATE_WINDOW {
+                    hits.pop_front();
+                } else {
+                    break;
+                }
+            }
+            !hits.is_empty()
+        });
+    }
     let hits = guard.entry((app_id, seat)).or_default();
     while let Some(&oldest) = hits.front() {
         if now.saturating_duration_since(oldest) >= LOOK_RATE_WINDOW {

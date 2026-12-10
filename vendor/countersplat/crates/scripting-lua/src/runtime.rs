@@ -78,6 +78,37 @@ impl LuaRuntime {
         // These base-library functions can access the host filesystem.
         globals.set("dofile", Value::Nil)?;
         globals.set("loadfile", Value::Nil)?;
+        // Restrict global `load` to text chunks ("t") so untrusted scripts cannot
+        // load crafted Lua binary bytecode, which can bypass VM safety checks.
+        let raw_load: Function = globals.get("load")?;
+        globals.set(
+            "load",
+            lua.create_function(move |lua, args: mlua::MultiValue| {
+                let mut iter = args.into_iter();
+                let chunk = iter.next().unwrap_or(Value::Nil);
+                let chunkname = iter.next().unwrap_or(Value::Nil);
+                let mode = iter.next();
+                let env = iter.next();
+                match mode {
+                    None | Some(Value::Nil) => {}
+                    Some(Value::String(ref text)) if text.as_bytes().as_ref() == b"t" => {}
+                    Some(_) => {
+                        return Ok(mlua::MultiValue::from_vec(vec![
+                            Value::Nil,
+                            Value::String(
+                                lua.create_string("binary bytecode loading is disabled")?,
+                            ),
+                        ]));
+                    }
+                }
+                let text_mode = Value::String(lua.create_string("t")?);
+                if let Some(env_val) = env {
+                    raw_load.call::<mlua::MultiValue>((chunk, chunkname, text_mode, env_val))
+                } else {
+                    raw_load.call::<mlua::MultiValue>((chunk, chunkname, text_mode))
+                }
+            })?,
+        )?;
         lua.set_named_registry_value(SYSTEMS, lua.create_table()?)?;
         lua.set_named_registry_value(HANDLERS, lua.create_table()?)?;
         let order = Rc::new(RefCell::new(Rc::new(Vec::new())));
@@ -1149,5 +1180,39 @@ mod system_schedule_tests {
                 samples[0][4], samples[1][4]
             );
         }
+    }
+
+    #[test]
+    fn load_rejects_binary_bytecode_and_allows_text_chunks() {
+        let runtime = LuaRuntime::new(Sink, ScriptOptions::default()).unwrap();
+        // Text chunks work with default mode, explicit "t", and custom environments.
+        runtime
+            .execute(
+                r#"
+                local f, err = load("return 20 + 22")
+                assert(f ~= nil and err == nil, "text chunk should load")
+                assert(f() == 42, "text chunk should evaluate")
+
+                local g, err2 = load("return x + 1", "env_chunk", "t", { x = 9 })
+                assert(g ~= nil and err2 == nil, "text chunk with env should load")
+                assert(g() == 10, "custom env should apply")
+
+                -- Raw Lua 5.4 binary bytecode signature must be rejected in default mode.
+                local b1, berr1 = load("\x1bLua\x54\x00\x19\x93\r\n\x1a\n")
+                assert(b1 == nil and type(berr1) == "string", "binary signature must be rejected")
+
+                -- Explicit "b" and "bt" modes must be rejected even for text or dumped bytecode.
+                local dumped = string.dump(function() return 1 end)
+                local b2, berr2 = load(dumped)
+                assert(b2 == nil and type(berr2) == "string", "dumped bytecode must be rejected")
+
+                local b3, berr3 = load(dumped, "bin", "b")
+                assert(b3 == nil and type(berr3) == "string", "mode 'b' must be rejected")
+
+                local b4, berr4 = load("return 1", "both", "bt")
+                assert(b4 == nil and type(berr4) == "string", "mode 'bt' must be rejected")
+                "#,
+            )
+            .unwrap();
     }
 }

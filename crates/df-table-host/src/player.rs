@@ -296,6 +296,18 @@ pub(crate) fn routes(
         .layer(middleware::from_fn(security_headers))
 }
 
+const GAMEPLAY_CSP: &str = "default-src 'self'; \
+    script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline'; \
+    style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; \
+    font-src 'self' https://fonts.gstatic.com data:; \
+    img-src 'self' data: blob:; \
+    media-src 'self' data: blob:; \
+    connect-src 'self' ws: wss:; \
+    frame-src 'self'; \
+    frame-ancestors 'self'; \
+    object-src 'none'; \
+    base-uri 'self'";
+
 async fn security_headers(
     request: axum::extract::Request,
     next: middleware::Next,
@@ -311,6 +323,9 @@ async fn security_headers(
     headers
         .entry(axum::http::header::X_FRAME_OPTIONS)
         .or_insert(axum::http::HeaderValue::from_static("SAMEORIGIN"));
+    headers
+        .entry(axum::http::header::CONTENT_SECURITY_POLICY)
+        .or_insert(axum::http::HeaderValue::from_static(GAMEPLAY_CSP));
     response
 }
 

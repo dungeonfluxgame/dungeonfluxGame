@@ -16,13 +16,15 @@
 //! check= reason=` when the judge calls no roll; a refusal is `PERSONA refused verb=seat_roll
 //! error=<key>`.
 
-use std::sync::Arc;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::HeaderMap;
-use axum::response::Response;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 
 use df_playground::fixture::{DieRole, RollView};
@@ -184,11 +186,58 @@ async fn seat_sheet(app: &AppState, seat: u64) -> Result<CheckSheet, CheckRouteE
     read_sheet(&file.to_string()).map_err(|detail| refused(CheckError::SheetUnreadable { detail }))
 }
 
+const SEAT_ROLL_RATE_WINDOW: Duration = Duration::from_secs(60);
+const MAX_SEAT_ROLLS_PER_WINDOW: usize = 20;
+const SEAT_ROLL_BUCKET_PRUNE_THRESHOLD: usize = 64;
+
+fn allow_seat_roll(app_id: usize, seat: u64) -> Result<(), u64> {
+    static BUCKETS: LazyLock<Mutex<HashMap<(usize, u64), VecDeque<Instant>>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    let now = Instant::now();
+    let mut guard = BUCKETS.lock().unwrap_or_else(|poison| poison.into_inner());
+    if guard.len() > SEAT_ROLL_BUCKET_PRUNE_THRESHOLD {
+        guard.retain(|_, hits| {
+            while let Some(&oldest) = hits.front() {
+                if now.saturating_duration_since(oldest) >= SEAT_ROLL_RATE_WINDOW {
+                    hits.pop_front();
+                } else {
+                    break;
+                }
+            }
+            !hits.is_empty()
+        });
+    }
+    let hits = guard.entry((app_id, seat)).or_default();
+    while let Some(&oldest) = hits.front() {
+        if now.saturating_duration_since(oldest) >= SEAT_ROLL_RATE_WINDOW {
+            hits.pop_front();
+        } else {
+            break;
+        }
+    }
+    if hits.len() >= MAX_SEAT_ROLLS_PER_WINDOW {
+        let retry_after = hits
+            .front()
+            .map(|&oldest| {
+                SEAT_ROLL_RATE_WINDOW
+                    .saturating_sub(now.saturating_duration_since(oldest))
+                    .as_secs()
+                    .max(1)
+            })
+            .unwrap_or(1);
+        return Err(retry_after);
+    }
+    hits.push_back(now);
+    Ok(())
+}
+
 async fn post_seat_roll(
     State(app): State<Arc<AppState>>,
     headers: HeaderMap,
     bytes: Bytes,
 ) -> Response {
+    let mut rate_limited: Option<u64> = None;
     let result = async {
         let routes = app
             .check_rolls()
@@ -198,6 +247,13 @@ async fn post_seat_roll(
             .await
             .map_err(|error| refused(CheckError::Seat(error)))?
             .seat();
+        if let Err(retry_after_s) = allow_seat_roll(Arc::as_ptr(&app) as usize, seat) {
+            app.record_line(format!(
+                "SEAT rate_limited route=seat_roll seat={seat} retry_after_s={retry_after_s}"
+            ));
+            rate_limited = Some(retry_after_s);
+            return Err(CheckRouteError::Stopped);
+        }
         let ask: SeatRoll = parse_body(&bytes).map_err(CheckRouteError::InvalidBody)?;
         let sheet = seat_sheet(&app, seat).await?;
         run_owned(
@@ -207,6 +263,20 @@ async fn post_seat_roll(
         .await
     }
     .await;
+    if let Some(retry_after_s) = rate_limited {
+        let mut response = (
+            StatusCode::TOO_MANY_REQUESTS,
+            axum::Json(serde_json::json!({
+                "error": "rate_limited",
+                "retry_after_s": retry_after_s,
+            })),
+        )
+            .into_response();
+        if let Ok(value) = HeaderValue::from_str(&retry_after_s.to_string()) {
+            response.headers_mut().insert(header::RETRY_AFTER, value);
+        }
+        return response;
+    }
     if let Err(error) = &result {
         app.record_line(format!(
             "PERSONA refused verb=seat_roll error={}",
@@ -221,4 +291,21 @@ pub(crate) fn seat_router(app: Arc<AppState>) -> Router {
     Router::new()
         .route(PLAY_SEAT_ROLL, post(post_seat_roll))
         .with_state(app)
+}
+
+#[cfg(test)]
+mod rate_limit_tests {
+    use super::*;
+
+    #[test]
+    fn seat_roll_rate_limiter_enforces_per_seat_window() {
+        let app_id = 0x5EA7_0001_usize;
+        for _ in 0..MAX_SEAT_ROLLS_PER_WINDOW {
+            assert!(allow_seat_roll(app_id, 1).is_ok());
+        }
+        let retry_after = allow_seat_roll(app_id, 1).unwrap_err();
+        assert!(retry_after >= 1);
+        // Another seat on the same app has its own independent bucket.
+        assert!(allow_seat_roll(app_id, 2).is_ok());
+    }
 }

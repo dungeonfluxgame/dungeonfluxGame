@@ -1010,6 +1010,7 @@ const BACKSTORY_SCOPE: &str = "creation";
 const BACKSTORY_OUTPUT: &str = "hero_backstory";
 const MAX_QUICK_CHARS: usize = 1_500;
 const MAX_DETAILS_CHARS: usize = 4_000;
+pub(crate) const MAX_BACKSTORY_PROMPT_CHARS: usize = 1_000;
 const BACKSTORY_INSTRUCTION: &str = concat!(
     "Write a flavour-only D&D 5e character backstory in two parts as JSON: ",
     "`quick` (a punchy 2-3 sentence quick-hit summary) and `details` (a richer 1-2 paragraph ",
@@ -1061,6 +1062,22 @@ pub(crate) async fn generate_backstory(
     seat: u64,
     ask: df_playground::pages::creation::BackstoryGenerate,
 ) -> Result<CreationView, CreationRouteError> {
+    let steering = match ask.prompt.as_deref().map(str::trim) {
+        Some(text) if text.chars().count() > MAX_BACKSTORY_PROMPT_CHARS => {
+            return Err(CreationRouteError::InvalidBody(
+                crate::dev_http::BodyError {
+                    cause: crate::dev_http::BodyCause::Data,
+                    line: 0,
+                    column: 0,
+                    detail: format!(
+                        "prompt must be at most {MAX_BACKSTORY_PROMPT_CHARS} characters"
+                    ),
+                },
+            ));
+        }
+        Some(text) if !text.is_empty() => trim_chars(text, MAX_BACKSTORY_PROMPT_CHARS),
+        _ => String::new(),
+    };
     let hero = locked_hero_of(app, seat).await?;
     let current = view(app, seat).await?;
     let look = app
@@ -1091,12 +1108,6 @@ pub(crate) async fn generate_backstory(
         .map(|sheet| sheet.alignment.clone())
         .or_else(|| current.picks.get("alignment").cloned())
         .unwrap_or_default();
-    let steering = ask
-        .prompt
-        .as_deref()
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .unwrap_or("");
     let facts = serde_json::json!({
         "name": hero.name,
         "species": hero.species,
@@ -1232,16 +1243,31 @@ pub(crate) async fn reset_hero_to_base(
     view(app, seat).await
 }
 
-/// Ties the saved hero to a DungeonFlux account identifier.
+/// Ties the saved hero to a server-verified DungeonFlux account identifier (established via the
+/// seat's authenticated account or a signed `DFACCT1:` grant token).
 pub(crate) async fn link_account(
     app: &AppState,
     seat: u64,
     ask: df_playground::pages::creation::AccountLinkAsk,
 ) -> Result<CreationView, CreationRouteError> {
     let hero = locked_hero_of(app, seat).await?;
+    let secret = df_campaign::account_grant::secret_from_env();
     {
         let mut open = app.seats().open().await?;
-        open.books().link_hero_account(hero.hero, ask.account_id)?;
+        let seat_account_id = open
+            .books()
+            .record_at(seat)
+            .ok_or(SeatError::UnknownSeat { seat })?
+            .account_id
+            .clone();
+        let verified = crate::seat::book::VerifiedAccountId::resolve(
+            seat_account_id.as_deref(),
+            &ask.account_id,
+            secret.as_deref(),
+            clock_ms(),
+        )?;
+        open.books().link_hero_account(seat, hero.hero, &verified)?;
+        open.save(crate::seat::book::Book::Seats).await?;
         open.save(crate::seat::book::Book::Heroes).await?;
     }
     view(app, seat).await

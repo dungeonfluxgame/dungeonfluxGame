@@ -26,8 +26,6 @@
 //! `refused reason= seat= choice=`), `SEAT lobby closed tv=closed|<error>`.
 
 use std::collections::BTreeMap;
-use std::collections::hash_map::RandomState;
-use std::hash::{BuildHasher, Hasher};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -83,42 +81,48 @@ pub(crate) struct RoomDoor {
     misses: BTreeMap<String, Misses>,
 }
 
-/// A new host key: `HOST_KEY_CHARACTERS` of the room code's alphabet, each from its own
-/// operating-system seed.
+/// Samples `count` characters uniformly from `ROOM_CODE_ALPHABET` using the OS CSPRNG with
+/// rejection sampling to avoid modulo bias.
+fn random_alphabet_chars(count: usize) -> String {
+    let alphabet: Vec<char> = ROOM_CODE_ALPHABET.chars().collect();
+    let alphabet_len = alphabet.len();
+    let limit = (256 / alphabet_len) * alphabet_len;
+    let mut out = String::with_capacity(count);
+    while out.len() < count {
+        let bytes = df_campaign::secrets::random_bytes::<32>()
+            .expect("operating system CSPRNG must be available");
+        for byte in bytes {
+            if usize::from(byte) < limit {
+                out.push(alphabet[usize::from(byte) % alphabet_len]);
+                if out.len() == count {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A new host key: `HOST_KEY_CHARACTERS` of the room code's alphabet from the OS CSPRNG.
 fn new_host_key() -> String {
-    let alphabet: Vec<char> = ROOM_CODE_ALPHABET.chars().collect();
-    let base = alphabet.len() as u64;
-    (0..HOST_KEY_CHARACTERS)
-        .map(|index| {
-            // The index is below the alphabet's length, so it fits.
-            alphabet[(random_u64(0x4057 + index as u64) % base) as usize]
-        })
-        .collect()
+    random_alphabet_chars(HOST_KEY_CHARACTERS)
 }
 
-/// A new room code: `ROOM_CODE_CHARACTERS` of the alphabet, from the operating system's seed of
-/// `RandomState` (new for every call), so no new dependency is needed. It only has to be hard to
-/// guess at the slowed pace of a miss, not secret.
+/// A new room code: `ROOM_CODE_CHARACTERS` of the alphabet from the OS CSPRNG.
 fn new_code() -> String {
-    let alphabet: Vec<char> = ROOM_CODE_ALPHABET.chars().collect();
-    let mut bits = random_u64(0x5EA7);
-    let base = alphabet.len() as u64;
-    (0..ROOM_CODE_CHARACTERS)
-        .map(|_| {
-            // The index is below the alphabet's length, so it fits.
-            let character = alphabet[(bits % base) as usize];
-            bits /= base;
-            character
-        })
-        .collect()
+    random_alphabet_chars(ROOM_CODE_CHARACTERS)
 }
 
-/// 64 random bits from the operating system's seed of `RandomState` (new for every call), mixed
-/// with `salt`: the room code's and a run's token's.
-pub(crate) fn random_u64(salt: u64) -> u64 {
-    let mut hasher = RandomState::new().build_hasher();
-    hasher.write_u64(salt);
-    hasher.finish()
+/// Constant-time byte-slice equality over equal-length slices without early return.
+pub(crate) fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut diff = 0_u8;
+    for (&a, &b) in left.iter().zip(right.iter()) {
+        diff |= a ^ b;
+    }
+    std::hint::black_box(diff) == 0
 }
 
 impl RoomDoor {
@@ -160,7 +164,9 @@ impl RoomDoor {
     /// wait is `TooSoon`, unchecked; a miss is counted for the address and opens its next wait; a
     /// match forgets the address's misses.
     pub(crate) fn check(&mut self, address: &str, typed: &str, now_ms: u64) -> Result<(), Missed> {
-        let matches = room_code(typed).as_deref() == Some(self.code.as_str());
+        let matches = room_code(typed)
+            .as_deref()
+            .is_some_and(|code| constant_time_eq(code.as_bytes(), self.code.as_bytes()));
         self.attempt(address, matches, now_ms)
     }
 
@@ -172,7 +178,8 @@ impl RoomDoor {
         typed: &str,
         now_ms: u64,
     ) -> Result<(), Missed> {
-        let matches = typed.trim().to_ascii_uppercase() == self.host_key;
+        let candidate = typed.trim().to_ascii_uppercase();
+        let matches = constant_time_eq(candidate.as_bytes(), self.host_key.as_bytes());
         self.attempt(address, matches, now_ms)
     }
 
@@ -308,4 +315,38 @@ pub(crate) async fn close_lobby(state: &AppState) {
 
 fn yes(value: bool) -> &'static str {
     if value { "yes" } else { "no" }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn csprng_codes_and_host_keys_use_alphabet_and_vary() {
+        let first = RoomDoor::new();
+        let second = RoomDoor::new();
+        assert_eq!(first.code().len(), ROOM_CODE_CHARACTERS);
+        assert!(
+            first
+                .code()
+                .chars()
+                .all(|ch| ROOM_CODE_ALPHABET.contains(ch))
+        );
+        assert_eq!(first.host_key.len(), HOST_KEY_CHARACTERS);
+        assert!(
+            first
+                .host_key
+                .chars()
+                .all(|ch| ROOM_CODE_ALPHABET.contains(ch))
+        );
+        assert_ne!(first.host_key, second.host_key);
+    }
+
+    #[test]
+    fn constant_time_eq_checks_exact_equality() {
+        assert!(constant_time_eq(b"ABCDEF", b"ABCDEF"));
+        assert!(!constant_time_eq(b"ABCDEF", b"ABCDEG"));
+        assert!(!constant_time_eq(b"ABCDEF", b"ABCDE"));
+        assert!(constant_time_eq(b"", b""));
+    }
 }

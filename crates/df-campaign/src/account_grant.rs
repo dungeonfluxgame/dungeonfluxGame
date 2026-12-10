@@ -10,6 +10,8 @@ use sha2::Sha256;
 
 /// Environment variable holding the shared secret between `df-hosted` and `df-table-host`.
 pub const TABLE_ACCOUNT_SECRET_ENV: &str = "DF_TABLE_ACCOUNT_SECRET";
+/// Environment variable naming this table host's audience identifier for host-scoped grants.
+pub const TABLE_ID_ENV: &str = "DF_TABLE_ID";
 /// Token prefix for version-1 signed account grants.
 pub const GRANT_PREFIX: &str = "DFACCT1:";
 /// Default grant lifetime (15 minutes).
@@ -36,6 +38,9 @@ pub struct AccountGrantClaims {
     pub account_id: String,
     pub display_name: String,
     pub role: AccountRole,
+    /// Optional audience binding to a single table/session identifier (required for host grants).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_id: Option<String>,
     pub issued_at_ms: u64,
     pub expires_at_ms: u64,
 }
@@ -76,6 +81,10 @@ pub fn mint(secret: &[u8], claims: &AccountGrantClaims) -> Result<String, Accoun
     }
     if claims.account_id.trim().is_empty()
         || claims.display_name.trim().is_empty()
+        || claims
+            .table_id
+            .as_deref()
+            .is_some_and(|id| id.trim().is_empty())
         || claims.expires_at_ms <= claims.issued_at_ms
     {
         return Err(AccountGrantError::Malformed);
@@ -120,6 +129,13 @@ pub fn verify(
         serde_json::from_slice(&json).map_err(|_| AccountGrantError::Malformed)?;
     claims.account_id = claims.account_id.trim().to_owned();
     claims.display_name = claims.display_name.trim().to_owned();
+    if let Some(table_id) = claims.table_id.take() {
+        let trimmed_id = table_id.trim().to_owned();
+        if trimmed_id.is_empty() {
+            return Err(AccountGrantError::Malformed);
+        }
+        claims.table_id = Some(trimmed_id);
+    }
     if claims.account_id.is_empty() || claims.display_name.is_empty() {
         return Err(AccountGrantError::Malformed);
     }
@@ -246,6 +262,7 @@ mod tests {
             account_id: "acct_host_42".to_owned(),
             display_name: "Mara".to_owned(),
             role: AccountRole::Host,
+            table_id: Some("table-42".to_owned()),
             issued_at_ms: 1_000,
             expires_at_ms: 10_000,
         };
@@ -267,6 +284,30 @@ mod tests {
         assert_eq!(
             verify(SECRET, &tampered, 5_000),
             Err(AccountGrantError::InvalidSignature)
+        );
+    }
+
+    #[test]
+    fn optional_table_id_round_trips_and_rejects_blank_audience() {
+        let player = AccountGrantClaims {
+            account_id: "acct_player_7".to_owned(),
+            display_name: "Bram".to_owned(),
+            role: AccountRole::Player,
+            table_id: None,
+            issued_at_ms: 1_000,
+            expires_at_ms: 10_000,
+        };
+        let token = mint(SECRET, &player).expect("mints unscoped player token");
+        let verified = verify(SECRET, &token, 5_000).expect("verifies player token");
+        assert_eq!(verified.table_id, None);
+
+        let blank_table = AccountGrantClaims {
+            table_id: Some("   ".to_owned()),
+            ..player
+        };
+        assert_eq!(
+            mint(SECRET, &blank_table),
+            Err(AccountGrantError::Malformed)
         );
     }
 }

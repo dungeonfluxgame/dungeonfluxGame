@@ -76,7 +76,9 @@ async fn check_run(
         None => None,
     };
     let current = match (sent, &running) {
-        (Some(sent), Some((token, _))) => sent == token,
+        (Some(sent), Some((token, _))) => {
+            crate::seat::room::constant_time_eq(sent.as_bytes(), token.as_bytes())
+        }
         (Some(_), None) => false,
         (None, Some((_, party))) => !seats.iter().any(|seat| party.contains(seat)),
         (None, None) => true,

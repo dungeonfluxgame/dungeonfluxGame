@@ -1157,3 +1157,73 @@ async fn a_ready_given_after_a_catalog_migration_is_never_taken_back_by_its_reco
         after.lobby_pending()
     );
 }
+
+#[tokio::test]
+async fn creation_backstory_generate_caps_prompt_and_rate_limits_per_seat() {
+    use df_playground::path::{
+        PLAY_CREATION_ACCOUNT, PLAY_CREATION_BACKSTORY_GENERATE, SEAT_KEY_HEADER,
+    };
+    use df_playground::seat::wire::hex_digits;
+
+    use crate::seat::book::Holder;
+    use crate::seat::key::KeyHash;
+    use crate::test_support::{STARTER_FILES, raw_exchange, start};
+
+    let running = start(&STARTER_FILES).await;
+    let app = &running.state;
+    let phone = hex_digits(&[201_u8; 32]);
+    let key = KeyHash::of(&phone);
+    {
+        let mut open = app.seats().open().await.expect("opens book");
+        open.books().seat(&key, 1, Holder::Guest, "Kael", 10);
+        let hero_id = open
+            .books()
+            .add_hero(1, "Kael", "human", "fighter")
+            .unwrap()
+            .id;
+        open.books().lock_hero(hero_id, None, None).unwrap();
+        open.books().choose_hero(&key, hero_id).unwrap();
+        open.save(crate::seat::book::Book::Seats).await.unwrap();
+        open.save(crate::seat::book::Book::Heroes).await.unwrap();
+    }
+
+    let port = running.port;
+    let post = |path: &str, body: &str| {
+        let req = format!(
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{SEAT_KEY_HEADER}: {phone}\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n\
+             {body}",
+            body.len()
+        );
+        async move { raw_exchange(port, &req).await }
+    };
+
+    // 1. Creation account link rejects arbitrary unauthenticated raw account_id with 403.
+    let link_resp = post(PLAY_CREATION_ACCOUNT, r#"{"account_id":"victim_acct"}"#).await;
+    let link_status = link_resp.split(' ').nth(1).unwrap_or("");
+    assert_eq!(link_status, "403", "{link_resp}");
+
+    // 2. Oversized prompt (> 1000 chars) is rejected with 400 Bad Request.
+    let oversized_body = serde_json::json!({
+        "prompt": "a".repeat(super::desk::MAX_BACKSTORY_PROMPT_CHARS + 1)
+    })
+    .to_string();
+    let oversized_resp = post(PLAY_CREATION_BACKSTORY_GENERATE, &oversized_body).await;
+    let oversized_status = oversized_resp.split(' ').nth(1).unwrap_or("");
+    assert_eq!(oversized_status, "400", "{oversized_resp}");
+
+    // 3. Remaining 9 calls within the 10/min budget pass the rate limiter; the 11th returns 429
+    // with a Retry-After header.
+    for _ in 0..9 {
+        let resp = post(PLAY_CREATION_BACKSTORY_GENERATE, r#"{"prompt":"short"}"#).await;
+        let status = resp.split(' ').nth(1).unwrap_or("");
+        assert_ne!(status, "429", "{resp}");
+    }
+    let throttled = post(PLAY_CREATION_BACKSTORY_GENERATE, r#"{"prompt":"short"}"#).await;
+    let throttled_status = throttled.split(' ').nth(1).unwrap_or("");
+    assert_eq!(throttled_status, "429", "{throttled}");
+    assert!(
+        throttled.to_ascii_lowercase().contains("retry-after:"),
+        "{throttled}"
+    );
+}

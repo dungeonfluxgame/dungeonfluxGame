@@ -2043,3 +2043,104 @@ async fn a_full_cancellation_queue_refuses_more_and_never_discards_one() {
         "{view}"
     );
 }
+
+#[tokio::test]
+async fn table_token_refuses_unscoped_or_unowned_host_and_scopes_verified_host() {
+    use df_account_app::wire::ErrorCode;
+    use df_campaign::account_grant::{AccountRole, verify};
+
+    use crate::{
+        PortalOrigin,
+        app_api::{
+            AppApiState,
+            session::{TableTokenRequest, mint_table_token_with_secret},
+        },
+    };
+
+    const SECRET: &[u8] = b"portal-table-token-test-secret-0123456789";
+
+    let harness = Harness::new().await;
+    let (t, people) = table(&harness).await;
+    let state = AppApiState::new(
+        harness.service.clone(),
+        PortalOrigin::parse(super::fixtures::ORIGIN).unwrap(),
+        std::sync::Arc::clone(&harness.ports),
+    );
+    let auth = |browser: &Browser<'_>| {
+        let token = browser
+            .cookie(crate::SESSION_COOKIE)
+            .expect("signed-in cookie")
+            .to_owned();
+        let service = harness.service.clone();
+        async move { service.authenticate(&token).await.unwrap().unwrap() }
+    };
+    let host = auth(&people.host).await;
+    let player = auth(&people.player).await;
+    let stranger = auth(&people.stranger).await;
+
+    // 1. Unscoped Host request (no session_id) is forbidden even for a verified host.
+    let unscoped = mint_table_token_with_secret(
+        &state,
+        &host,
+        TableTokenRequest {
+            role: Some(AccountRole::Host),
+            session_id: None,
+        },
+        SECRET,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(unscoped.error.code, ErrorCode::Forbidden);
+
+    // 2. Non-host player and stranger cannot mint Host for someone else's session.
+    for caller in [&player, &stranger] {
+        let refused = mint_table_token_with_secret(
+            &state,
+            caller,
+            TableTokenRequest {
+                role: Some(AccountRole::Host),
+                session_id: Some(t.hex.clone()),
+            },
+            SECRET,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.error.code, ErrorCode::Forbidden);
+    }
+
+    // 3. Default / Player request succeeds and never elevates to Host.
+    let player_reply = mint_table_token_with_secret(
+        &state,
+        &player,
+        TableTokenRequest {
+            role: None,
+            session_id: None,
+        },
+        SECRET,
+    )
+    .await
+    .expect("player token mints");
+    assert_eq!(player_reply.role, AccountRole::Player);
+    assert_eq!(player_reply.table_id, None);
+    let player_claims = verify(SECRET, &player_reply.token, 0).expect("verifies");
+    assert_eq!(player_claims.role, AccountRole::Player);
+    assert_eq!(player_claims.table_id, None);
+
+    // 4. Verified host of the live session mints a table-scoped Host token.
+    let host_reply = mint_table_token_with_secret(
+        &state,
+        &host,
+        TableTokenRequest {
+            role: Some(AccountRole::Host),
+            session_id: Some(t.hex.clone()),
+        },
+        SECRET,
+    )
+    .await
+    .expect("verified host mints scoped host token");
+    assert_eq!(host_reply.role, AccountRole::Host);
+    assert_eq!(host_reply.table_id.as_deref(), Some(t.hex.as_str()));
+    let host_claims = verify(SECRET, &host_reply.token, 0).expect("verifies");
+    assert_eq!(host_claims.role, AccountRole::Host);
+    assert_eq!(host_claims.table_id.as_deref(), Some(t.hex.as_str()));
+}

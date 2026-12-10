@@ -148,14 +148,17 @@ async fn compose_and_store(
         u64::from(request.length_seconds),
         df_commerce::margin::DEFAULT_MUSIC_MICRO_USD_PER_SECOND,
     );
-    if let Err(refusal) = app.spend().check_pool(music_supplier) {
-        app.record_line_and_echo(format!(
-            "SPEND refused kind=music provider={provider} model={model} reason={refusal:?}"
-        ));
-        return Err(MusicError::Provider {
-            cause: MusicProviderCause::Capacity,
-        });
-    }
+    let pool_reservation = match app.spend().reserve_pool(music_supplier) {
+        Ok(reservation) => reservation,
+        Err(refusal) => {
+            app.record_line_and_echo(format!(
+                "SPEND refused kind=music provider={provider} model={model} reason={refusal:?}"
+            ));
+            return Err(MusicError::Provider {
+                cause: MusicProviderCause::Capacity,
+            });
+        }
+    };
     let started = tokio::time::Instant::now();
     let composed = tokio::time::timeout(
         deadline,
@@ -195,6 +198,7 @@ async fn compose_and_store(
                 supplier_micro_usd: recorded.cost_micro_dollars,
                 seat: None,
             });
+            pool_reservation.release();
             app.record_line_and_echo(crate::spend::format_spend_audit_line(&entry, balance));
             app.record_line_and_echo(format!(
                 concat!(
@@ -220,6 +224,7 @@ async fn compose_and_store(
             })
         }
         Err(error) => {
+            pool_reservation.release();
             let cause = match &error {
                 MusicError::Provider { cause } => cause.key(),
                 MusicError::Unstored { cause } => cause.key(),

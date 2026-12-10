@@ -5,7 +5,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Weak};
 
 use axum::extract::{State, WebSocketUpgrade};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures::Stream;
 use tonic::{Request, Response as RpcResponse, Status};
@@ -371,11 +371,83 @@ pub fn serve_grpc(
         .serve_with_incoming(incoming)
 }
 
+/// Validates that a browser WebSocket upgrade's `Origin` header matches the request `Host`
+/// (same-origin CSWSH protection). Non-browser clients omitting `Origin` are allowed.
+pub(crate) fn ws_origin_allowed(headers: &HeaderMap) -> bool {
+    let Some(origin_header) = headers.get(header::ORIGIN) else {
+        return true;
+    };
+    let Ok(origin) = origin_header.to_str() else {
+        return false;
+    };
+    let Some((scheme, rest)) = origin.trim().split_once("://") else {
+        return false;
+    };
+    let default_port = if scheme.eq_ignore_ascii_case("https") {
+        443_u16
+    } else if scheme.eq_ignore_ascii_case("http") {
+        80_u16
+    } else {
+        return false;
+    };
+    let origin_authority = rest.split('/').next().unwrap_or("");
+    if origin_authority.is_empty() {
+        return false;
+    }
+    let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    same_authority(origin_authority, host.trim(), default_port)
+}
+
+fn same_authority(origin: &str, host: &str, default_port: u16) -> bool {
+    let Some((o_host, o_port)) = split_authority(origin, default_port) else {
+        return false;
+    };
+    let Some((h_host, h_port)) = split_authority(host, default_port) else {
+        return false;
+    };
+    o_host.eq_ignore_ascii_case(h_host) && o_port == h_port
+}
+
+fn split_authority(authority: &str, default_port: u16) -> Option<(&str, u16)> {
+    if let Some(rest) = authority.strip_prefix('[') {
+        let (addr, after) = rest.split_once(']')?;
+        if addr.is_empty() {
+            return None;
+        }
+        let port = match after {
+            "" => default_port,
+            _ => after.strip_prefix(':')?.parse::<u16>().ok()?,
+        };
+        return Some((addr, port));
+    }
+    if let Some((host, port_str)) = authority.rsplit_once(':') {
+        if host.is_empty() {
+            return None;
+        }
+        let port = port_str.parse::<u16>().ok()?;
+        Some((host, port))
+    } else if !authority.is_empty() {
+        Some((authority, default_port))
+    } else {
+        None
+    }
+}
+
 /// Axum WebSocket upgrade handler for `GET /battle/grpc`.
 pub async fn ws_upgrade(
     State(host): State<Arc<BattleHost>>,
+    headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
+    if !ws_origin_allowed(&headers) {
+        return (
+            StatusCode::FORBIDDEN,
+            "cross-origin websocket upgrade refused",
+        )
+            .into_response();
+    }
     if let Some(incoming) = host.take_grpc_incoming() {
         let service = BattleGrpcService::new(Arc::downgrade(&host));
         tokio::spawn(async move {

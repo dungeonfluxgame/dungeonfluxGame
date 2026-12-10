@@ -22,6 +22,8 @@ pub(crate) const MAX_PASSPORT_CODE_BYTES: usize = 32 * 1024;
 pub(crate) const MAX_CARRIED_ITEMS: usize = 64;
 /// Maximum number of persistent fears/scars retained per hero.
 pub(crate) const MAX_HERO_FEARS: usize = 16;
+/// Maximum character length accepted for passport name, species, and class labels.
+pub(crate) const MAX_PASSPORT_LABEL_CHARS: usize = 64;
 
 /// Version-1 serialized hero passport payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +92,21 @@ pub(crate) fn decode(code: &str) -> Result<HeroPassportV1, String> {
     passport.class = passport.class.trim().to_owned();
     if passport.name.is_empty() || passport.species.is_empty() || passport.class.is_empty() {
         return Err("hero passport must include name, species, and class".to_owned());
+    }
+    if !df_rules::local_journey::valid_character_name(&passport.name)
+        || passport.name.chars().count() > MAX_PASSPORT_LABEL_CHARS
+    {
+        return Err("hero passport name is invalid".to_owned());
+    }
+    if passport.species.chars().count() > MAX_PASSPORT_LABEL_CHARS
+        || passport.species.chars().any(char::is_control)
+    {
+        return Err("hero passport species is invalid".to_owned());
+    }
+    if passport.class.chars().count() > MAX_PASSPORT_LABEL_CHARS
+        || passport.class.chars().any(char::is_control)
+    {
+        return Err("hero passport class is invalid".to_owned());
     }
     if passport.chronicle.len() > MAX_HERO_CHRONICLE_ENTRIES {
         let keep_from = passport.chronicle.len() - MAX_HERO_CHRONICLE_ENTRIES;
@@ -343,11 +360,31 @@ mod tests {
         assert_eq!(imported.chronicle.len(), MAX_HERO_CHRONICLE_ENTRIES);
         assert_eq!(imported.carry_over.gold_cp, 5_000);
 
-        // 4. Cross-account linking: Alice links her hero to "acct_shared", then a new device
-        // signing in with the same account_id immediately sees and can choose that hero with its
-        // persisted chronicle, gear, and fears/scars.
+        // 4. Cross-account linking: an unauthenticated guest cannot claim an arbitrary raw
+        // account_id, while a signed DFACCT1 grant verifies and links Alice's hero so a second
+        // device signed into the same account immediately sees and can choose that hero.
+        const SECRET: &[u8] = b"passport-test-account-secret-0123456789";
+        assert!(
+            crate::seat::book::VerifiedAccountId::resolve(None, "acct_shared", Some(SECRET), 5_000)
+                .is_err()
+        );
+        let grant_token = df_campaign::account_grant::mint(
+            SECRET,
+            &df_campaign::account_grant::AccountGrantClaims {
+                account_id: "acct_shared".to_owned(),
+                display_name: "Alice".to_owned(),
+                role: df_campaign::account_grant::AccountRole::Player,
+                table_id: None,
+                issued_at_ms: 1_000,
+                expires_at_ms: 10_000,
+            },
+        )
+        .expect("mints grant");
+        let verified =
+            crate::seat::book::VerifiedAccountId::resolve(None, &grant_token, Some(SECRET), 5_000)
+                .expect("verifies grant");
         let linked = books
-            .link_seat_hero_account(&alice, hero.id, "acct_shared".to_owned())
+            .link_seat_hero_account(&alice, hero.id, &verified)
             .expect("links account");
         assert_eq!(linked.account_id.as_deref(), Some("acct_shared"));
         let alice_phone_2 = KeyHash::of("alice-second-phone");
@@ -369,6 +406,87 @@ mod tests {
             .delete_hero(&alice, hero.id)
             .expect("deletes own hero");
         assert!(books.heroes_of(&alice).expect("lists").is_empty());
+    }
+
+    #[test]
+    fn import_strips_untrusted_media_and_account_id_and_decode_validates_labels() {
+        use df_playground::look::wire::{HeroPack, PackStatus};
+
+        let forged = HeroPassportV1 {
+            version: 1,
+            name: "Lyra Dawn".to_owned(),
+            species: "Elf".to_owned(),
+            class: "Wizard".to_owned(),
+            portrait: Some("../secret-portrait.png".to_owned()),
+            pack: HeroPack {
+                sheet: PackStatus::Ready {
+                    picture: "other-player-sheet.png".to_owned(),
+                },
+                headshot: PackStatus::Ready {
+                    picture: "other-player-headshot.png".to_owned(),
+                },
+                portrait: PackStatus::Ready {
+                    picture: "other-player-portrait.png".to_owned(),
+                },
+                ready: PackStatus::Ready {
+                    picture: "other-player-ready.png".to_owned(),
+                },
+            },
+            locked: true,
+            look: None,
+            backstory: Default::default(),
+            base_backstory: Default::default(),
+            base_picks: Default::default(),
+            chronicle: Vec::new(),
+            carry_over: Default::default(),
+            account_id: Some("victim_acct".to_owned()),
+            fears_and_scars: Vec::new(),
+        };
+        let code = encode(&forged).expect("encodes forged passport");
+
+        let mut books = Books::default();
+        let guest = KeyHash::of("guest-phone");
+        let signed_in = KeyHash::of("signed-in-phone");
+        books.seat(&guest, 1, Holder::Guest, "Guest", 10);
+        books.seat_with_account(&signed_in, 2, "SignedIn", "acct_caller".to_owned(), 20);
+
+        // Guest import strips portrait, pack, and forged account_id.
+        let guest_hero = books
+            .import_hero(&guest, &code, 100)
+            .expect("guest imports");
+        assert_eq!(guest_hero.portrait, None);
+        assert_eq!(guest_hero.pack, HeroPack::default());
+        assert_eq!(guest_hero.account_id, None);
+
+        // Authenticated import binds strictly to caller's account_id, never decoded.account_id.
+        let acct_hero = books
+            .import_hero(&signed_in, &code, 200)
+            .expect("signed-in imports");
+        assert_eq!(acct_hero.portrait, None);
+        assert_eq!(acct_hero.pack, HeroPack::default());
+        assert_eq!(acct_hero.account_id.as_deref(), Some("acct_caller"));
+
+        // Invalid name, oversized species, and oversized class are rejected by decode().
+        let bad_name = encode(&HeroPassportV1 {
+            name: "<script>alert(1)</script>".to_owned(),
+            ..forged.clone()
+        })
+        .expect("encodes");
+        assert!(decode(&bad_name).is_err());
+
+        let long_species = encode(&HeroPassportV1 {
+            species: "E".repeat(65),
+            ..forged.clone()
+        })
+        .expect("encodes");
+        assert!(decode(&long_species).is_err());
+
+        let long_class = encode(&HeroPassportV1 {
+            class: "W".repeat(65),
+            ..forged
+        })
+        .expect("encodes");
+        assert!(decode(&long_class).is_err());
     }
 
     #[test]

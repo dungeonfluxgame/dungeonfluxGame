@@ -2827,3 +2827,140 @@ async fn start_of_a_story_that_was_not_written_is_refused_and_never_starts_free_
             .is_ok()
     );
 }
+
+#[tokio::test]
+async fn hero_account_link_rejects_raw_impersonation_and_allows_authenticated_owner() {
+    use df_playground::path::PLAY_HERO_ACCOUNT;
+
+    let running = start(&STARTER_FILES).await;
+    let guest_phone = key(190);
+    let (status, _) = join_as_guest(&running, &guest_phone, "Guest One").await;
+    assert_eq!(status, "200");
+
+    // Seed a hero for the guest seat.
+    let (_, added) = call(
+        &running,
+        "POST",
+        path::HERO_ADD,
+        None,
+        Some(r#"{"seat":1,"name":"Vex","species":"elf","class":"rogue"}"#),
+    )
+    .await;
+    let hero_id = added["value"]["hero"]["id"].as_u64().expect("hero id");
+
+    // Unauthenticated guest attempting to hijack another account via raw account_id is 403.
+    let body = serde_json::json!({"hero": hero_id, "account_id": "victim_account"}).to_string();
+    let (status, refused) = call(
+        &running,
+        "POST",
+        PLAY_HERO_ACCOUNT,
+        Some(&guest_phone),
+        Some(&body),
+    )
+    .await;
+    assert_eq!(status, "403", "{refused}");
+    assert_eq!(refused["error"]["error"], "not_applied", "{refused}");
+
+    // Seat an authenticated account caller and add a hero for them.
+    let acct_phone = key(191);
+    let acct_key = KeyHash::of(&acct_phone);
+    let acct_hero_id = {
+        let mut open = running.state.seats().open().await.expect("opens");
+        open.books()
+            .seat_with_account(&acct_key, 2, "Mara", "acct_mara".to_owned(), 100);
+        let hero = open
+            .books()
+            .add_hero(2, "Mara", "human", "fighter")
+            .expect("adds hero");
+        open.save(crate::seat::book::Book::Seats).await.unwrap();
+        open.save(crate::seat::book::Book::Heroes).await.unwrap();
+        hero.id
+    };
+
+    // Authenticated seat trying to link to a DIFFERENT raw account_id is also 403.
+    let mismatch =
+        serde_json::json!({"hero": acct_hero_id, "account_id": "acct_other"}).to_string();
+    let (status, refused) = call(
+        &running,
+        "POST",
+        PLAY_HERO_ACCOUNT,
+        Some(&acct_phone),
+        Some(&mismatch),
+    )
+    .await;
+    assert_eq!(status, "403", "{refused}");
+
+    // Authenticated seat confirming its own account_id succeeds.
+    let own = serde_json::json!({"hero": acct_hero_id, "account_id": "acct_mara"}).to_string();
+    let (status, linked) = call(
+        &running,
+        "POST",
+        PLAY_HERO_ACCOUNT,
+        Some(&acct_phone),
+        Some(&own),
+    )
+    .await;
+    assert_eq!(status, "200", "{linked}");
+    assert_eq!(linked["value"]["account_id"], "acct_mara", "{linked}");
+}
+
+#[tokio::test]
+async fn hero_import_route_strips_untrusted_media_and_account_id() {
+    use df_playground::look::wire::{HeroPack, PackStatus};
+    use df_playground::path::PLAY_HERO_IMPORT;
+
+    use crate::seat::passport::{HeroPassportV1, encode};
+
+    let running = start(&STARTER_FILES).await;
+    let guest_phone = key(192);
+    let (status, _) = join_as_guest(&running, &guest_phone, "Importer").await;
+    assert_eq!(status, "200");
+
+    let forged = HeroPassportV1 {
+        version: 1,
+        name: "Bram Stone".to_owned(),
+        species: "Dwarf".to_owned(),
+        class: "Cleric".to_owned(),
+        portrait: Some("stolen-portrait.png".to_owned()),
+        pack: HeroPack {
+            sheet: PackStatus::Ready {
+                picture: "stolen-sheet.png".to_owned(),
+            },
+            headshot: PackStatus::Ready {
+                picture: "stolen-head.png".to_owned(),
+            },
+            portrait: PackStatus::Ready {
+                picture: "stolen-port.png".to_owned(),
+            },
+            ready: PackStatus::Ready {
+                picture: "stolen-ready.png".to_owned(),
+            },
+        },
+        locked: true,
+        look: None,
+        backstory: Default::default(),
+        base_backstory: Default::default(),
+        base_picks: Default::default(),
+        chronicle: Vec::new(),
+        carry_over: Default::default(),
+        account_id: Some("victim_acct".to_owned()),
+        fears_and_scars: Vec::new(),
+    };
+    let code = encode(&forged).expect("encodes passport");
+    let body = serde_json::json!({ "code": code }).to_string();
+    let (status, imported) = call(
+        &running,
+        "POST",
+        PLAY_HERO_IMPORT,
+        Some(&guest_phone),
+        Some(&body),
+    )
+    .await;
+    assert_eq!(status, "200", "{imported}");
+    assert_eq!(imported["value"]["portrait"], Value::Null, "{imported}");
+    assert_eq!(imported["value"]["account_id"], Value::Null, "{imported}");
+    assert_eq!(
+        imported["value"]["pack"]["sheet"]["state"], "missing",
+        "{imported}"
+    );
+}

@@ -92,14 +92,11 @@ struct Running {
     token: String,
 }
 
-/// A new run token: 128 random bits as hexadecimal digits. It tells this run's runner from one an
-/// earlier host left behind; it is not a secret.
+/// A new run token: 128 cryptographically random bits from the OS CSPRNG as hexadecimal digits.
 fn new_run_token() -> String {
-    let bits = [
-        super::room::random_u64(0x5255_4E31),
-        super::room::random_u64(0x5255_4E32),
-    ];
-    bits.iter().map(|part| format!("{part:016x}")).collect()
+    let bytes = df_campaign::secrets::random_bytes::<16>()
+        .expect("operating system CSPRNG must be available");
+    df_campaign::secrets::hex(&bytes)
 }
 
 /// How the last day ended, and for which seats, each with the persona it played (none when it

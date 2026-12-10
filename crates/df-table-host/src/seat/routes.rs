@@ -12,7 +12,7 @@ use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
 use axum::extract::{ConnectInfo, State};
 use axum::http::header::RETRY_AFTER;
-use axum::http::{HeaderMap, HeaderValue};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Extension, Router};
@@ -43,7 +43,7 @@ use df_table::lobby::LobbyAction;
 use df_table::ports::Clock;
 
 use super::HostTake;
-use super::book::{Book, Books, Holder, SeatRecord};
+use super::book::{Book, Books, Holder, SeatRecord, VerifiedAccountId};
 use super::key::{KeyHash, SeatCaller};
 use super::request::{SeatActionError, SeatError};
 use super::room::Missed;
@@ -428,7 +428,15 @@ async fn join(
                 let claims = df_campaign::account_grant::verify(&secret, &raw_token, now_ms())
                     .map_err(|_| SeatError::NotApplied)?;
                 let name = checked_name(&claims.display_name)?;
-                seat_account(&state, &key, name, claims.account_id, claims.role).await
+                seat_account(
+                    &state,
+                    &key,
+                    name,
+                    claims.account_id,
+                    claims.role,
+                    claims.table_id.as_deref(),
+                )
+                .await
             }
             JoinRequest::Returning => rejoin(&state, &key).await,
             JoinRequest::Guest { name, .. } => seat_guest(&state, &key, checked_name(&name)?).await,
@@ -495,15 +503,45 @@ async fn seat_guest(state: &AppState, key: &KeyHash, name: &str) -> Result<JoinS
     Ok(JoinStatus::Seated { seat: card })
 }
 
+/// Returns this table's configured audience identifier (`DF_TABLE_ID`), if non-empty.
+fn local_table_id() -> Option<String> {
+    std::env::var(df_campaign::account_grant::TABLE_ID_ENV)
+        .ok()
+        .map(|raw| raw.trim().to_owned())
+        .filter(|id| !id.is_empty())
+}
+
+/// Whether a verified account grant authorizes taking the host seat on this table: fails closed
+/// unless `role == Host` AND the grant carries a non-empty `table_id` matching this table's
+/// `DF_TABLE_ID`.
+fn is_host_grant_authorized(
+    role: df_campaign::account_grant::AccountRole,
+    token_table_id: Option<&str>,
+    expected_table_id: Option<&str>,
+) -> bool {
+    if role != df_campaign::account_grant::AccountRole::Host {
+        return false;
+    }
+    let Some(expected) = expected_table_id.map(str::trim).filter(|id| !id.is_empty()) else {
+        return false;
+    };
+    let Some(claimed) = token_table_id.map(str::trim).filter(|id| !id.is_empty()) else {
+        return false;
+    };
+    super::room::constant_time_eq(expected.as_bytes(), claimed.as_bytes())
+}
+
 /// An authenticated DungeonFlux account caller (Host or Player): binds `account_id` to their
 /// seat so all heroes saved under that account across devices are immediately visible, and
-/// automatically claims the host seat when `role == AccountRole::Host` and no host is seated yet.
+/// automatically claims the host seat ONLY when `role == AccountRole::Host`, `token_table_id`
+/// matches this table's `DF_TABLE_ID`, and no host is seated yet.
 async fn seat_account(
     state: &AppState,
     key: &KeyHash,
     name: &str,
     account_id: String,
     role: df_campaign::account_grant::AccountRole,
+    token_table_id: Option<&str>,
 ) -> Result<JoinStatus, SeatError> {
     let mut open = state.seats().open().await?;
     let engine = state.engine()?;
@@ -526,17 +564,15 @@ async fn seat_account(
     open.save(Book::Seats).await?;
     drop(open);
     record_seated(state, &card);
-    if role == df_campaign::account_grant::AccountRole::Host && state.seats().host_seat().is_none()
-    {
+    let host_authorized =
+        is_host_grant_authorized(role, token_table_id, local_table_id().as_deref());
+    if host_authorized && state.seats().host_seat().is_none() {
         let _ = state.seats().take_host(card.seat);
     }
     state.record_line(format!(
         "SEAT account_seated seat={} role={}",
         card.seat,
-        match role {
-            df_campaign::account_grant::AccountRole::Host => "host",
-            df_campaign::account_grant::AccountRole::Player => "player",
-        }
+        if host_authorized { "host" } else { "player" }
     ));
     super::lobby::show(state).await;
     table::withheld_gate(engine, seat, true).await?;
@@ -1040,7 +1076,7 @@ const SEAT_ACTION_RATE_WINDOW: std::time::Duration = std::time::Duration::from_s
 const MAX_SEAT_ACTIONS_PER_WINDOW: usize = 30;
 const RATE_LIMIT_PRUNE_THRESHOLD: usize = 64;
 
-fn check_sliding_window<K: Eq + std::hash::Hash>(
+pub(crate) fn check_sliding_window<K: Eq + std::hash::Hash>(
     buckets: &std::sync::Mutex<
         std::collections::HashMap<K, std::collections::VecDeque<std::time::Instant>>,
     >,
@@ -1116,7 +1152,7 @@ fn allow_seat_action(app_id: usize, seat: u64) -> Result<(), u64> {
     )
 }
 
-fn rate_limited_response(retry_after_s: u64) -> Response {
+pub(crate) fn rate_limited_response(retry_after_s: u64) -> Response {
     let mut response = axum::response::IntoResponse::into_response((
         axum::http::StatusCode::TOO_MANY_REQUESTS,
         axum::Json(serde_json::json!({
@@ -2669,8 +2705,9 @@ async fn hero_import(
     answer_phone(&state, result)
 }
 
-/// `POST PLAY_HERO_ACCOUNT`: links an owned hero and the caller's seat to a DungeonFlux account
-/// identifier for cross-device / cross-seat hero library sharing.
+/// `POST PLAY_HERO_ACCOUNT`: links an owned hero (and the caller's seat, when upgrading from a
+/// guest seat via a signed `DFACCT1:` grant) to a server-verified DungeonFlux account identifier.
+/// Arbitrary unverified raw `account_id` strings are refused with `403 Forbidden`.
 async fn hero_account_link(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -2679,10 +2716,17 @@ async fn hero_account_link(
     let result = async {
         let SeatCaller { record } = SeatCaller::of(&state, &headers).await?;
         let HeroAccountLinkRequest { hero, account_id } = read_body(bytes)?;
+        let secret = df_campaign::account_grant::secret_from_env();
+        let verified = VerifiedAccountId::resolve(
+            record.account_id.as_deref(),
+            &account_id,
+            secret.as_deref(),
+            now_ms(),
+        )?;
         let mut open = state.seats().open().await?;
         let card = open
             .books()
-            .link_seat_hero_account(&record.key, hero, account_id)?;
+            .link_seat_hero_account(&record.key, hero, &verified)?;
         open.save(Book::Seats).await?;
         open.save(Book::Heroes).await?;
         drop(open);
@@ -2693,7 +2737,12 @@ async fn hero_account_link(
         Ok::<_, SeatError>(card)
     }
     .await;
-    answer_phone(&state, result)
+    let forbidden = matches!(result, Err(SeatError::NotApplied));
+    let mut response = answer_phone(&state, result);
+    if forbidden {
+        *response.status_mut() = StatusCode::FORBIDDEN;
+    }
+    response
 }
 
 fn pool_view_for(snapshot: &crate::spend::SessionPoolSnapshot, payer_id: &str) -> SessionPoolView {
@@ -2839,5 +2888,113 @@ mod rate_limit_tests {
         assert_eq!(guard.len(), 2);
         assert!(guard.contains_key(&1));
         assert!(guard.contains_key(&2));
+    }
+
+    #[test]
+    fn host_grant_requires_matching_table_id_and_fails_closed() {
+        use df_campaign::account_grant::AccountRole;
+
+        use super::is_host_grant_authorized;
+
+        assert!(is_host_grant_authorized(
+            AccountRole::Host,
+            Some("table-alpha"),
+            Some("table-alpha")
+        ));
+        assert!(!is_host_grant_authorized(
+            AccountRole::Host,
+            None,
+            Some("table-alpha")
+        ));
+        assert!(!is_host_grant_authorized(
+            AccountRole::Host,
+            Some("table-alpha"),
+            None
+        ));
+        assert!(!is_host_grant_authorized(
+            AccountRole::Host,
+            Some("table-alpha"),
+            Some("table-beta")
+        ));
+        assert!(!is_host_grant_authorized(
+            AccountRole::Host,
+            Some("   "),
+            Some("   ")
+        ));
+        assert!(!is_host_grant_authorized(
+            AccountRole::Player,
+            Some("table-alpha"),
+            Some("table-alpha")
+        ));
+    }
+
+    #[test]
+    fn verified_account_id_rejects_raw_impersonation_and_accepts_signed_grant_or_own_seat() {
+        use df_campaign::account_grant::{AccountGrantClaims, AccountRole, mint};
+
+        use crate::seat::book::VerifiedAccountId;
+        use crate::seat::request::SeatError;
+
+        const SECRET: &[u8] = b"routes-test-account-secret-0123456789";
+
+        // Unauthenticated seat cannot pass raw account_id or empty string.
+        assert_eq!(
+            VerifiedAccountId::resolve(None, "victim_acct", Some(SECRET), 5_000),
+            Err(SeatError::NotApplied)
+        );
+        assert_eq!(
+            VerifiedAccountId::resolve(None, "", Some(SECRET), 5_000),
+            Err(SeatError::NotApplied)
+        );
+
+        // Authenticated seat can link with empty string or matching own account_id, never another.
+        assert_eq!(
+            VerifiedAccountId::resolve(Some("acct_alice"), "", Some(SECRET), 5_000)
+                .unwrap()
+                .as_str(),
+            "acct_alice"
+        );
+        assert_eq!(
+            VerifiedAccountId::resolve(Some("acct_alice"), "acct_alice", Some(SECRET), 5_000)
+                .unwrap()
+                .as_str(),
+            "acct_alice"
+        );
+        assert_eq!(
+            VerifiedAccountId::resolve(Some("acct_alice"), "acct_victim", Some(SECRET), 5_000),
+            Err(SeatError::NotApplied)
+        );
+
+        // Signed DFACCT1 grant upgrades an unauthenticated seat, and rejects tampered/mismatched.
+        let token = mint(
+            SECRET,
+            &AccountGrantClaims {
+                account_id: "acct_alice".to_owned(),
+                display_name: "Alice".to_owned(),
+                role: AccountRole::Player,
+                table_id: None,
+                issued_at_ms: 1_000,
+                expires_at_ms: 10_000,
+            },
+        )
+        .expect("mints token");
+        assert_eq!(
+            VerifiedAccountId::resolve(None, &token, Some(SECRET), 5_000)
+                .unwrap()
+                .as_str(),
+            "acct_alice"
+        );
+        assert_eq!(
+            VerifiedAccountId::resolve(None, &token, None, 5_000),
+            Err(SeatError::AccountsNotAvailable)
+        );
+        assert_eq!(
+            VerifiedAccountId::resolve(None, &format!("{token}0"), Some(SECRET), 5_000),
+            Err(SeatError::NotApplied)
+        );
+        assert_eq!(
+            VerifiedAccountId::resolve(Some("acct_bob"), &token, Some(SECRET), 5_000),
+            Err(SeatError::NotApplied)
+        );
     }
 }

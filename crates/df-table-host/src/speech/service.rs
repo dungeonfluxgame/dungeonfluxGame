@@ -372,23 +372,26 @@ impl Speech {
             audio_ms,
             df_commerce::margin::DEFAULT_STT_MICRO_USD_PER_SECOND,
         );
-        if let Err(refusal) = self.app.spend().check_pool(stt_supplier) {
-            let (balance_micro_usd, required_micro_usd) = match refusal {
-                crate::spend::SpendRefusal::InsufficientPool {
-                    balance_micro_usd,
-                    required_micro_usd,
-                } => (balance_micro_usd, required_micro_usd),
-                crate::spend::SpendRefusal::InvalidMargin(_) => (0, stt_supplier),
-            };
-            self.app.record_line_and_echo(format!(
-                "SPEND refused kind=stt audio_ms={audio_ms} reason={refusal:?}"
-            ));
-            return Err(SpeechError::BudgetExceeded {
-                spent_micro_dollars: 0,
-                budget_micro_dollars: balance_micro_usd,
-                requested_micro_dollars: required_micro_usd,
-            });
-        }
+        let pool_reservation = match self.app.spend().reserve_pool(stt_supplier) {
+            Ok(reservation) => reservation,
+            Err(refusal) => {
+                let (balance_micro_usd, required_micro_usd) = match refusal {
+                    crate::spend::SpendRefusal::InsufficientPool {
+                        balance_micro_usd,
+                        required_micro_usd,
+                    } => (balance_micro_usd, required_micro_usd),
+                    crate::spend::SpendRefusal::InvalidMargin(_) => (0, stt_supplier),
+                };
+                self.app.record_line_and_echo(format!(
+                    "SPEND refused kind=stt audio_ms={audio_ms} reason={refusal:?}"
+                ));
+                return Err(SpeechError::BudgetExceeded {
+                    spent_micro_dollars: 0,
+                    budget_micro_dollars: balance_micro_usd,
+                    requested_micro_dollars: required_micro_usd,
+                });
+            }
+        };
         let key_terms = if terms.is_empty() {
             self.scene_terms().await
         } else {
@@ -411,6 +414,7 @@ impl Speech {
                     supplier_micro_usd: stt_supplier,
                     seat: None,
                 });
+                pool_reservation.release();
                 self.app
                     .record_line_and_echo(crate::spend::format_spend_audit_line(&entry, balance));
                 self.app.record_line(format!(
@@ -426,6 +430,7 @@ impl Speech {
                 })
             }
             Err(error) => {
+                pool_reservation.release();
                 self.record_failure(SpeechVerb::Transcribe, &error, duration_ms);
                 Err(error)
             }
@@ -485,23 +490,26 @@ impl Speech {
             .today_report()
             .tts_micro_dollars_per_char;
         let tts_supplier = df_commerce::margin::tts_supplier_micro_usd(characters, tts_rate);
-        if let Err(refusal) = self.app.spend().check_pool(tts_supplier) {
-            let (balance_micro_usd, required_micro_usd) = match refusal {
-                crate::spend::SpendRefusal::InsufficientPool {
-                    balance_micro_usd,
-                    required_micro_usd,
-                } => (balance_micro_usd, required_micro_usd),
-                crate::spend::SpendRefusal::InvalidMargin(_) => (0, tts_supplier),
-            };
-            self.app.record_line_and_echo(format!(
-                "SPEND refused kind=tts chars={characters} reason={refusal:?}"
-            ));
-            return Err(SpeechError::BudgetExceeded {
-                spent_micro_dollars: 0,
-                budget_micro_dollars: balance_micro_usd,
-                requested_micro_dollars: required_micro_usd,
-            });
-        }
+        let pool_reservation = match self.app.spend().reserve_pool(tts_supplier) {
+            Ok(reservation) => reservation,
+            Err(refusal) => {
+                let (balance_micro_usd, required_micro_usd) = match refusal {
+                    crate::spend::SpendRefusal::InsufficientPool {
+                        balance_micro_usd,
+                        required_micro_usd,
+                    } => (balance_micro_usd, required_micro_usd),
+                    crate::spend::SpendRefusal::InvalidMargin(_) => (0, tts_supplier),
+                };
+                self.app.record_line_and_echo(format!(
+                    "SPEND refused kind=tts chars={characters} reason={refusal:?}"
+                ));
+                return Err(SpeechError::BudgetExceeded {
+                    spent_micro_dollars: 0,
+                    budget_micro_dollars: balance_micro_usd,
+                    requested_micro_dollars: required_micro_usd,
+                });
+            }
+        };
         let reservation = match self.app.audio_cost().reserve_tts(characters) {
             Ok(reservation) => reservation,
             Err(exceeded) => {
@@ -546,6 +554,7 @@ impl Speech {
             supplier_micro_usd: recorded.cost_micro_dollars,
             seat: None,
         });
+        pool_reservation.release();
         self.app
             .record_line_and_echo(crate::spend::format_spend_audit_line(
                 &spend_entry,

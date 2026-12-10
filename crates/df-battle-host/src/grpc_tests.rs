@@ -203,3 +203,44 @@ async fn grpc_websocket_route_is_mounted_on_play_router() {
     let (status, _, _) = crate::routes_tests::request(address, "GET", GRPC_PATH).await;
     assert_ne!(status, 404, "{GRPC_PATH} must be mounted on play_router");
 }
+
+#[test]
+fn grpc_websocket_origin_guard_blocks_cswsh_and_allows_same_origin() {
+    use axum::http::{HeaderMap, HeaderValue, header};
+
+    // Native / non-browser client omitting Origin is allowed.
+    assert!(crate::grpc::ws_origin_allowed(&HeaderMap::new()));
+
+    // Same-origin HTTP with explicit port.
+    let mut same = HeaderMap::new();
+    same.insert(header::HOST, HeaderValue::from_static("127.0.0.1:7892"));
+    same.insert(
+        header::ORIGIN,
+        HeaderValue::from_static("http://127.0.0.1:7892"),
+    );
+    assert!(crate::grpc::ws_origin_allowed(&same));
+
+    // Same-origin HTTPS with implicit default port 443.
+    let mut https_same = HeaderMap::new();
+    https_same.insert(header::HOST, HeaderValue::from_static("dungeonflux.com"));
+    https_same.insert(
+        header::ORIGIN,
+        HeaderValue::from_static("https://dungeonflux.com"),
+    );
+    assert!(crate::grpc::ws_origin_allowed(&https_same));
+
+    // Cross-origin browser attempt is refused.
+    let mut cross = HeaderMap::new();
+    cross.insert(header::HOST, HeaderValue::from_static("127.0.0.1:7892"));
+    cross.insert(
+        header::ORIGIN,
+        HeaderValue::from_static("https://evil.example"),
+    );
+    assert!(!crate::grpc::ws_origin_allowed(&cross));
+
+    // Null origin is refused.
+    let mut null_origin = HeaderMap::new();
+    null_origin.insert(header::HOST, HeaderValue::from_static("127.0.0.1:7892"));
+    null_origin.insert(header::ORIGIN, HeaderValue::from_static("null"));
+    assert!(!crate::grpc::ws_origin_allowed(&null_origin));
+}

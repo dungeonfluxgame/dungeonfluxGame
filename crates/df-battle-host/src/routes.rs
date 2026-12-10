@@ -691,6 +691,18 @@ async fn retire(arena: Arc<Arena>) {
 /// Maximum request body size accepted by battle host HTTP routes.
 const BATTLE_ROUTE_BODY_LIMIT_BYTES: usize = 64 * 1024;
 
+const BATTLE_CSP: &str = "default-src 'self'; \
+    script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline'; \
+    style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; \
+    font-src 'self' https://fonts.gstatic.com data:; \
+    img-src 'self' data: blob:; \
+    media-src 'self' data: blob:; \
+    connect-src 'self' ws: wss:; \
+    frame-src 'self'; \
+    frame-ancestors 'self'; \
+    object-src 'none'; \
+    base-uri 'self'";
+
 async fn security_headers(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
@@ -703,6 +715,9 @@ async fn security_headers(request: Request, next: Next) -> Response {
     headers
         .entry(header::X_FRAME_OPTIONS)
         .or_insert(HeaderValue::from_static("SAMEORIGIN"));
+    headers
+        .entry(header::CONTENT_SECURITY_POLICY)
+        .or_insert(HeaderValue::from_static(BATTLE_CSP));
     response
 }
 

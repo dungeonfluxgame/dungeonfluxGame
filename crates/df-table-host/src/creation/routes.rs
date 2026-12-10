@@ -12,7 +12,7 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, State};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post};
 use serde::Serialize;
@@ -177,10 +177,39 @@ async fn save_backstory(State(app): AppRoutes, headers: HeaderMap, bytes: Bytes)
     answer(&app, "backstory", result)
 }
 
+const BACKSTORY_GENERATE_RATE_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
+const MAX_BACKSTORY_GENERATES_PER_WINDOW: usize = 10;
+
+fn allow_backstory_generate(app_id: usize, seat: u64) -> Result<(), u64> {
+    static BUCKETS: std::sync::LazyLock<
+        std::sync::Mutex<
+            std::collections::HashMap<(usize, u64), std::collections::VecDeque<std::time::Instant>>,
+        >,
+    > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+    crate::seat::routes::check_sliding_window(
+        &BUCKETS,
+        (app_id, seat),
+        BACKSTORY_GENERATE_RATE_WINDOW,
+        MAX_BACKSTORY_GENERATES_PER_WINDOW,
+    )
+}
+
 async fn generate_backstory(State(app): AppRoutes, headers: HeaderMap, bytes: Bytes) -> Response {
+    let caller = match acting_seat(&app, &headers).await {
+        Ok(caller) => caller,
+        Err(error) => return answer::<()>(&app, "backstory_generate", Err(error)),
+    };
+    if let Err(retry_after_s) = allow_backstory_generate(Arc::as_ptr(&app) as usize, caller.0) {
+        app.record_line(format!(
+            "CREATION refused route=backstory_generate seat={} error=rate_limited \
+             retry_after_s={retry_after_s}",
+            caller.0
+        ));
+        return crate::seat::routes::rate_limited_response(retry_after_s);
+    }
     let result = async {
         let ask: BackstoryGenerate = body(&bytes)?;
-        let caller = acting_seat(&app, &headers).await?;
         let generated = desk::generate_backstory(&app, caller.0, ask).await;
         delivered(&app, caller, true, generated).await
     }
@@ -229,7 +258,17 @@ async fn link_account(State(app): AppRoutes, headers: HeaderMap, bytes: Bytes) -
         delivered(&app, caller, true, linked).await
     }
     .await;
-    answer(&app, "account", result)
+    let forbidden = matches!(
+        result,
+        Err(CreationRouteError::Seat(
+            crate::seat::request::SeatError::NotApplied
+        ))
+    );
+    let mut response = answer(&app, "account", result);
+    if forbidden {
+        *response.status_mut() = StatusCode::FORBIDDEN;
+    }
+    response
 }
 
 async fn offers() -> Response {

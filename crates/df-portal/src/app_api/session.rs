@@ -11,6 +11,7 @@ use df_campaign::account_grant::{
     AccountGrantClaims, AccountRole, DEFAULT_GRANT_TTL_MS, mint, secret_from_env,
 };
 use df_customer::{AccountStore, Authenticated, EmailSender};
+use df_types::SessionId;
 
 use super::{
     guard::{
@@ -18,7 +19,7 @@ use super::{
         presession_for_visitor, reply,
     },
     ids::hex,
-    ports::{OperatorDirectory, Ports},
+    ports::{OperatorDirectory, PortError, Ports, TablePhase, TablePlacement},
     state::AppApiState,
 };
 
@@ -93,6 +94,8 @@ pub(super) async fn get_operation<S: AccountStore, M: EmailSender, P: Ports>(
 pub(super) struct TableTokenRequest {
     #[serde(default)]
     pub(super) role: Option<AccountRole>,
+    #[serde(default)]
+    pub(super) session_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -101,13 +104,20 @@ pub(super) struct TableTokenReply {
     pub(super) account_id: String,
     pub(super) display_name: String,
     pub(super) role: AccountRole,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) table_id: Option<String>,
     pub(super) expires_at_ms: u64,
 }
 
 /// `POST /app/api/table-token`: mints a short-lived HMAC-signed `DFACCT1:...` grant token so a
 /// signed-in host or player can sign straight into a live `df-table-host` room with their
 /// DungeonFlux account and persisted cross-device heroes.
-pub(super) async fn mint_table_token(
+///
+/// `AccountRole::Host` is only minted when the caller is verified and the placement store proves
+/// they currently host/manage the requested live `session_id`; unscoped or unverified host
+/// requests are always rejected with `Forbidden`.
+pub(super) async fn mint_table_token<S: AccountStore, M: EmailSender, P: Ports>(
+    State(state): State<AppApiState<S, M, P>>,
     SignedIn(caller): SignedIn,
     _post: SessionPost,
     ApiBody(body): ApiBody<TableTokenRequest>,
@@ -115,10 +125,56 @@ pub(super) async fn mint_table_token(
     let Some(secret) = secret_from_env() else {
         return Err(ApiFailure::of(ErrorCode::Unavailable));
     };
+    reply(mint_table_token_with_secret(&state, &caller, body, &secret).await?)
+}
+
+pub(super) async fn mint_table_token_with_secret<S: AccountStore, M: EmailSender, P: Ports>(
+    state: &AppApiState<S, M, P>,
+    caller: &Authenticated,
+    body: TableTokenRequest,
+    secret: &[u8],
+) -> Result<TableTokenReply, ApiFailure> {
     let role = body.role.unwrap_or(AccountRole::Player);
-    if role == AccountRole::Host && !caller.account.is_verified {
-        return Err(ApiFailure::of(ErrorCode::Forbidden));
-    }
+    let table_id = match role {
+        AccountRole::Host => {
+            if !caller.account.is_verified {
+                return Err(ApiFailure::of(ErrorCode::Forbidden));
+            }
+            let raw_session = body
+                .session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| ApiFailure::of(ErrorCode::Forbidden))?;
+            let session = SessionId::from_hex(raw_session)
+                .map_err(|_| ApiFailure::of(ErrorCode::Forbidden))?;
+            let actor = super::campaign::actor(caller);
+            let snapshot = match state.ports.placement().table(&actor, session).await {
+                Ok(snapshot) => snapshot,
+                Err(error @ (PortError::Unavailable | PortError::Busy)) => {
+                    return Err(ApiFailure::from(error));
+                }
+                Err(_) => return Err(ApiFailure::of(ErrorCode::Forbidden)),
+            };
+            if !snapshot.scope.can_manage || snapshot.scope.phase == TablePhase::Ended {
+                return Err(ApiFailure::of(ErrorCode::Forbidden));
+            }
+            Some(hex(session.as_bytes()))
+        }
+        AccountRole::Player => match body
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            Some(raw_session) => {
+                let session = SessionId::from_hex(raw_session)
+                    .map_err(|_| ApiFailure::of(ErrorCode::Invalid))?;
+                Some(hex(session.as_bytes()))
+            }
+            None => None,
+        },
+    };
     let account_id = super::ids::account_text(caller.account.id);
     let display_name = caller
         .account
@@ -135,15 +191,17 @@ pub(super) async fn mint_table_token(
         account_id: account_id.clone(),
         display_name: display_name.clone(),
         role,
+        table_id: table_id.clone(),
         issued_at_ms,
         expires_at_ms,
     };
-    let token = mint(&secret, &claims).map_err(|_| ApiFailure::of(ErrorCode::Unavailable))?;
-    reply(TableTokenReply {
+    let token = mint(secret, &claims).map_err(|_| ApiFailure::of(ErrorCode::Unavailable))?;
+    Ok(TableTokenReply {
         token,
         account_id,
         display_name,
         role,
+        table_id,
         expires_at_ms,
     })
 }

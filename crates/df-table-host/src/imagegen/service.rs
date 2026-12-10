@@ -424,19 +424,72 @@ impl ImageGenerator {
         let (width_px, height_px) = asked_size(&request, backend.as_ref());
         let estimated_supplier =
             df_commerce::margin::image_supplier_micro_usd(backend.name(), width_px, height_px);
-        if let Err(refusal) = app.spend().check_pool(estimated_supplier) {
-            app.record_line_and_echo(format!(
-                "SPEND refused kind=image backend={} reason={refusal:?}",
-                backend.name()
-            ));
-            return Err(GenerateError::Backend {
-                job: None,
-                backend: BackendError::Unaccepted {
-                    detail: refusal.to_string(),
-                },
-            });
+        // Reserve pool capacity atomically inside the job's spawned task so the RAII hold stays
+        // active across the entire async generation call and releases on completion, failure, or
+        // cancellation. Wait for admission before opening a job record.
+        let (admit_tx, admit_rx) = oneshot::channel();
+        let (go_tx, go_rx) = oneshot::channel::<(
+            u64,
+            ImageRequest,
+            oneshot::Sender<Result<JobView, GenerateError>>,
+        )>();
+        let generator = Arc::clone(self);
+        let task_app = Arc::clone(app);
+        let task_backend = Arc::clone(&backend);
+        let task = tokio::spawn(async move {
+            let reservation = match task_app.spend().reserve_pool(estimated_supplier) {
+                Ok(reservation) => {
+                    let _ = admit_tx.send(Ok(()));
+                    reservation
+                }
+                Err(refusal) => {
+                    let _ = admit_tx.send(Err(refusal));
+                    return;
+                }
+            };
+            let Ok((job, request, end)) = go_rx.await else {
+                // `open_job` failed or caller dropped; `reservation` drops here and releases.
+                return;
+            };
+            let wait_ms = generator.clock.now_ms().saturating_sub(asked_ms);
+            task_app.record_line_and_echo(
+                ImageGenEvent::Started {
+                    job,
+                    wait: Duration::from_millis(wait_ms),
+                }
+                .line(),
+            );
+            let outcome = generator
+                .run(&task_app, job, request, task_backend.as_ref())
+                .await;
+            reservation.release();
+            // A waiter that went away stopped only waiting; the record holds the job's end.
+            let _ = end.send(outcome);
+        });
+        match admit_rx.await {
+            Ok(Ok(())) => {}
+            Ok(Err(refusal)) => {
+                app.record_line_and_echo(format!(
+                    "SPEND refused kind=image backend={} reason={refusal:?}",
+                    backend.name()
+                ));
+                return Err(GenerateError::Backend {
+                    job: None,
+                    backend: BackendError::Unaccepted {
+                        detail: refusal.to_string(),
+                    },
+                });
+            }
+            Err(_) => return Err(GenerateError::Stopped { job: None }),
         }
-        let (view, running) = self.open_job(request.name())?;
+        let (view, running) = match self.open_job(request.name()) {
+            Ok(opened) => opened,
+            Err(error) => {
+                drop(go_tx);
+                let _ = task.await;
+                return Err(error);
+            }
+        };
         app.record_line(
             ImageGenEvent::Requested {
                 job: view.job,
@@ -482,23 +535,9 @@ impl ImageGenerator {
                 .line(),
             );
         }
-        let generator = Arc::clone(self);
-        let app = Arc::clone(app);
         let job = view.job;
         let (end, finished) = oneshot::channel();
-        let task = tokio::spawn(async move {
-            let wait_ms = generator.clock.now_ms().saturating_sub(asked_ms);
-            app.record_line_and_echo(
-                ImageGenEvent::Started {
-                    job,
-                    wait: Duration::from_millis(wait_ms),
-                }
-                .line(),
-            );
-            let outcome = generator.run(&app, job, request, backend.as_ref()).await;
-            // A waiter that went away stopped only waiting; the record holds the job's end.
-            let _ = end.send(outcome);
-        });
+        let _ = go_tx.send((job, request, end));
         self.keep_task(job, task);
         Ok(Started { view, finished })
     }

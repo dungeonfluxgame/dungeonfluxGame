@@ -62,10 +62,81 @@ pub(crate) fn rewrite_target(path: &str, query: Option<&str>, map_root: bool) ->
     }
 }
 
+pub(crate) fn ws_origin_allowed(headers: &HeaderMap) -> bool {
+    let Some(origin_header) = headers.get(header::ORIGIN) else {
+        return true;
+    };
+    let Ok(origin) = origin_header.to_str() else {
+        return false;
+    };
+    let Some((scheme, rest)) = origin.trim().split_once("://") else {
+        return false;
+    };
+    let default_port = if scheme.eq_ignore_ascii_case("https") {
+        443_u16
+    } else if scheme.eq_ignore_ascii_case("http") {
+        80_u16
+    } else {
+        return false;
+    };
+    let origin_authority = rest.split('/').next().unwrap_or("");
+    if origin_authority.is_empty() {
+        return false;
+    }
+    let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    same_authority(origin_authority, host.trim(), default_port)
+}
+
+fn same_authority(origin: &str, host: &str, default_port: u16) -> bool {
+    let Some((o_host, o_port)) = split_authority(origin, default_port) else {
+        return false;
+    };
+    let Some((h_host, h_port)) = split_authority(host, default_port) else {
+        return false;
+    };
+    o_host.eq_ignore_ascii_case(h_host) && o_port == h_port
+}
+
+fn split_authority(authority: &str, default_port: u16) -> Option<(&str, u16)> {
+    if let Some(rest) = authority.strip_prefix('[') {
+        let (addr, after) = rest.split_once(']')?;
+        if addr.is_empty() {
+            return None;
+        }
+        let port = match after {
+            "" => default_port,
+            _ => after.strip_prefix(':')?.parse::<u16>().ok()?,
+        };
+        return Some((addr, port));
+    }
+    if let Some((host, port_str)) = authority.rsplit_once(':') {
+        if host.is_empty() {
+            return None;
+        }
+        let port = port_str.parse::<u16>().ok()?;
+        Some((host, port))
+    } else if !authority.is_empty() {
+        Some((authority, default_port))
+    } else {
+        None
+    }
+}
+
 async fn proxy_grpc_websocket(
     State(state): State<Arc<AppState>>,
     mut request: Request,
 ) -> Response {
+    if !ws_origin_allowed(request.headers()) {
+        state
+            .record_line("BATTLE proxy_refused route=grpc cause=cross_origin_websocket".to_owned());
+        return (
+            StatusCode::FORBIDDEN,
+            "cross-origin websocket upgrade refused",
+        )
+            .into_response();
+    }
     let Ok(permit) = Arc::clone(&*WS_PROXY_PERMITS).try_acquire_owned() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -97,7 +168,8 @@ async fn proxy_grpc_websocket(
         }
     };
 
-    let mut req_head = format!("GET {target} HTTP/1.1\r\nHost: {addr}\r\n");
+    let mut req_head =
+        format!("GET {target} HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\n");
     for name in [
         header::CONNECTION,
         header::UPGRADE,
@@ -105,7 +177,6 @@ async fn proxy_grpc_websocket(
         header::SEC_WEBSOCKET_VERSION,
         header::SEC_WEBSOCKET_PROTOCOL,
         header::SEC_WEBSOCKET_EXTENSIONS,
-        header::ORIGIN,
     ] {
         if let Some(value) = request.headers().get(&name)
             && let Ok(text) = value.to_str()
@@ -202,6 +273,24 @@ async fn forward_http(state: &AppState, request: Request, target: String) -> Res
         Ok(bytes) => bytes,
         Err(_) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
     };
+
+    // Enforce seat-to-hero ownership on read-only hand views when a specific `?hero=<id>` is
+    // requested so another seat or unauthenticated caller cannot read a hero's tactical hand.
+    if matches!(method, Method::GET | Method::HEAD)
+        && let Some(hero_param) = hand_view_hero_query(&target)
+    {
+        let requested_hero = match hero_param {
+            Ok(hero) => hero,
+            Err(()) => {
+                return (StatusCode::BAD_REQUEST, "invalid hero query parameter").into_response();
+            }
+        };
+        if let Err(response) =
+            enforce_seat_hero_ownership_for(state, &headers, Some(&requested_hero)).await
+        {
+            return response;
+        }
+    }
 
     // Enforce seat authorization on every mutating battle POST except client telemetry logs:
     // hand actions verify per-seat hero ownership; other mutating POSTs (such as gauntlet wave
@@ -425,6 +514,79 @@ fn is_hand_action_path(target: &str) -> bool {
             || path.ends_with("/roll"))
 }
 
+fn is_hand_view_path(target: &str) -> bool {
+    let path = target.split('?').next().unwrap_or(target);
+    let Some(rest) = path.strip_prefix("/battle/hand/") else {
+        return false;
+    };
+    let trimmed = rest.trim_end_matches('/');
+    !trimmed.is_empty() && !trimmed.contains('/')
+}
+
+fn percent_decode_query_component(raw: &str) -> Result<String, ()> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' => {
+                out.push(b' ');
+                index += 1;
+            }
+            b'%' => {
+                if index + 2 >= bytes.len() {
+                    return Err(());
+                }
+                let hi = (bytes[index + 1] as char).to_digit(16).ok_or(())?;
+                let lo = (bytes[index + 2] as char).to_digit(16).ok_or(())?;
+                out.push(((hi << 4) | lo) as u8);
+                index += 3;
+            }
+            byte => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8(out).map_err(|_| ())
+}
+
+/// Extracts the single non-empty `hero` query value from a `GET /battle/hand/{level}` target.
+///
+/// Returns `None` when the path is not a hand view or no non-empty `hero` parameter is present,
+/// `Some(Ok(hero))` for a single decoded `hero`, and `Some(Err(()))` on malformed percent-encoding
+/// or duplicate `hero` parameters (parameter pollution).
+fn hand_view_hero_query(target: &str) -> Option<Result<String, ()>> {
+    if !is_hand_view_path(target) {
+        return None;
+    }
+    let query = target.split_once('?')?.1;
+    let mut found: Option<String> = None;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
+        let Ok(key) = percent_decode_query_component(raw_key) else {
+            return Some(Err(()));
+        };
+        if key != "hero" {
+            continue;
+        }
+        let Ok(value) = percent_decode_query_component(raw_value) else {
+            return Some(Err(()));
+        };
+        if value.is_empty() {
+            continue;
+        }
+        if found.is_some() {
+            return Some(Err(()));
+        }
+        found = Some(value);
+    }
+    found.map(Ok)
+}
+
 fn is_telemetry_log_path(target: &str) -> bool {
     let path = target.split('?').next().unwrap_or(target);
     path.starts_with("/battle/vfx-log/")
@@ -488,6 +650,22 @@ async fn enforce_seat_hero_ownership(
     headers: &HeaderMap,
     body_bytes: &[u8],
 ) -> Result<(), Response> {
+    let requested_hero = serde_json::from_slice::<serde_json::Value>(body_bytes)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("hero")
+                .and_then(serde_json::Value::as_str)
+                .map(ToOwned::to_owned)
+        });
+    enforce_seat_hero_ownership_for(state, headers, requested_hero.as_deref()).await
+}
+
+async fn enforce_seat_hero_ownership_for(
+    state: &AppState,
+    headers: &HeaderMap,
+    requested_hero: Option<&str>,
+) -> Result<(), Response> {
     let reject = |code: &str, message: String| -> Response {
         let payload = serde_json::json!({
             "outcome": "rejected",
@@ -518,8 +696,11 @@ async fn enforce_seat_hero_ownership(
         ));
     };
     let status = state.battle_session().status();
-    if !status.active || status.seat_actors.is_empty() {
-        return Ok(());
+    if !status.active {
+        return Err(reject(
+            "battle_inactive",
+            "No active battle session is running.".to_owned(),
+        ));
     }
     let Some(expected_hero) = status.seat_actors.get(&seat) else {
         return Err(reject(
@@ -527,16 +708,8 @@ async fn enforce_seat_hero_ownership(
             format!("Seat {seat} does not control a hero in this battle."),
         ));
     };
-    let requested_hero = serde_json::from_slice::<serde_json::Value>(body_bytes)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("hero")
-                .and_then(serde_json::Value::as_str)
-                .map(ToOwned::to_owned)
-        });
-    if requested_hero.as_deref() != Some(expected_hero.as_str()) {
-        let requested = requested_hero.as_deref().unwrap_or("none");
+    if requested_hero != Some(expected_hero.as_str()) {
+        let requested = requested_hero.unwrap_or("none");
         return Err(reject(
             "not_your_hero",
             format!("Seat {seat} plays {expected_hero}, not {requested}."),
@@ -610,5 +783,134 @@ mod tests {
             "/battle/vfx-log/../gauntlet/church/next"
         ));
         assert!(!has_dot_dot_segment("/battle/hand/church/act"));
+    }
+
+    #[test]
+    fn ws_origin_guard_rejects_cross_origin_and_allows_same_origin() {
+        assert!(ws_origin_allowed(&HeaderMap::new()));
+
+        let mut same = HeaderMap::new();
+        same.insert(header::HOST, HeaderValue::from_static("127.0.0.1:7979"));
+        same.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://127.0.0.1:7979"),
+        );
+        assert!(ws_origin_allowed(&same));
+
+        let mut cross = HeaderMap::new();
+        cross.insert(header::HOST, HeaderValue::from_static("127.0.0.1:7979"));
+        cross.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://attacker.example"),
+        );
+        assert!(!ws_origin_allowed(&cross));
+
+        let mut null_origin = HeaderMap::new();
+        null_origin.insert(header::HOST, HeaderValue::from_static("127.0.0.1:7979"));
+        null_origin.insert(header::ORIGIN, HeaderValue::from_static("null"));
+        assert!(!ws_origin_allowed(&null_origin));
+    }
+
+    #[test]
+    fn hand_view_hero_query_extracts_single_hero_and_rejects_pollution() {
+        assert_eq!(
+            hand_view_hero_query("/battle/hand/church?hero=hero-1"),
+            Some(Ok("hero-1".to_owned()))
+        );
+        assert_eq!(
+            hand_view_hero_query("/battle/hand/church?foo=bar&hero=brannoch%2D1"),
+            Some(Ok("brannoch-1".to_owned()))
+        );
+        assert_eq!(hand_view_hero_query("/battle/hand/church"), None);
+        assert_eq!(hand_view_hero_query("/battle/hand/church?hero="), None);
+        assert_eq!(
+            hand_view_hero_query("/battle/hand/church/act?hero=hero-1"),
+            None
+        );
+        assert_eq!(
+            hand_view_hero_query("/battle/hand/church?hero=hero-1&hero=hero-2"),
+            Some(Err(()))
+        );
+    }
+
+    #[tokio::test]
+    async fn seat_hero_ownership_fails_closed_when_battle_inactive_or_unmapped() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = crate::playground::PlaygroundFiles::new(
+            dir.path().join("assets"),
+            dir.path().join("pkg"),
+        );
+        let log = Arc::new(crate::event_log::EventLog::default());
+        let state = Arc::new(AppState::new(
+            df_table::canvas::Canvas::new(df_table::testkit::registry_from(&[
+                df_table::testkit::MARKER_KIND,
+            ])),
+            crate::observe::HostEventSink::new(log, Arc::new(crate::observe::WallClock)),
+            None,
+            dir.path().to_path_buf(),
+            files,
+        ));
+        let raw_key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let mut seat_headers = HeaderMap::new();
+        seat_headers.insert(
+            df_playground::path::SEAT_KEY_HEADER,
+            HeaderValue::from_static(raw_key),
+        );
+        let key_hash = crate::seat::key::KeyHash::from_headers(&seat_headers).unwrap();
+        {
+            let mut open = state.seats().open().await.unwrap();
+            open.books()
+                .seat(&key_hash, 1, crate::seat::book::Holder::Guest, "Alice", 1);
+            open.save(crate::seat::book::Book::Seats).await.unwrap();
+        }
+        let body = br#"{"hero":"hero-1"}"#;
+
+        // Inactive battle must fail closed with 403 Forbidden.
+        let inactive = enforce_seat_hero_ownership(&state, &seat_headers, body)
+            .await
+            .unwrap_err();
+        assert_eq!(inactive.status(), StatusCode::FORBIDDEN);
+
+        // Active battle with empty seat_actors must fail closed with 403 Forbidden.
+        state
+            .battle_session()
+            .set_test_active(std::collections::BTreeMap::new());
+        let unmapped = enforce_seat_hero_ownership(&state, &seat_headers, body)
+            .await
+            .unwrap_err();
+        assert_eq!(unmapped.status(), StatusCode::FORBIDDEN);
+
+        // Active battle mapping seat 1 -> hero-1 allows hero-1 and refuses hero-2.
+        let mut mapping = std::collections::BTreeMap::new();
+        mapping.insert(1, "hero-1".to_owned());
+        state.battle_session().set_test_active(mapping);
+        assert!(
+            enforce_seat_hero_ownership(&state, &seat_headers, body)
+                .await
+                .is_ok()
+        );
+        let wrong_hero =
+            enforce_seat_hero_ownership(&state, &seat_headers, br#"{"hero":"hero-2"}"#)
+                .await
+                .unwrap_err();
+        assert_eq!(wrong_hero.status(), StatusCode::FORBIDDEN);
+
+        // Read-only GET /battle/hand/{level}?hero=<id> refuses unauthenticated
+        // and cross-seat reads.
+        let unauth_hand =
+            enforce_seat_hero_ownership_for(&state, &HeaderMap::new(), Some("hero-1"))
+                .await
+                .unwrap_err();
+        assert_eq!(unauth_hand.status(), StatusCode::FORBIDDEN);
+        let cross_seat_hand =
+            enforce_seat_hero_ownership_for(&state, &seat_headers, Some("hero-2"))
+                .await
+                .unwrap_err();
+        assert_eq!(cross_seat_hand.status(), StatusCode::FORBIDDEN);
+        assert!(
+            enforce_seat_hero_ownership_for(&state, &seat_headers, Some("hero-1"))
+                .await
+                .is_ok()
+        );
     }
 }

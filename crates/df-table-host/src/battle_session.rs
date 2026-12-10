@@ -177,17 +177,41 @@ impl BattleSession {
             last_result: guard.last_result.clone(),
         }
     }
+
+    /// Installs an active battle session with `seat_actors` for unit tests.
+    #[cfg(test)]
+    pub(crate) fn set_test_active(&self, seat_actors: BTreeMap<u64, String>) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.active = Some(ActiveSession {
+            battle: ActiveBattle {
+                level: "church".to_owned(),
+                title: "Church".to_owned(),
+                battle_url: String::new(),
+                actor_id: None,
+                encounter_id: None,
+            },
+            upstream_url: DEFAULT_BATTLE_URL.to_owned(),
+            seat_actors,
+        });
+    }
 }
 
-/// Resolves the `df-battle` base URL from the request, `DF_BATTLE_URL`, or default.
+/// Resolves the `df-battle` base URL from `override_url`, `DF_BATTLE_URL`, or default.
+///
+/// Only loopback `http://` URLs without whitespace or control characters are accepted; invalid or
+/// non-loopback values fall back to [`DEFAULT_BATTLE_URL`].
 pub fn resolve_battle_url(override_url: Option<&str>) -> String {
-    if let Some(url) = override_url.map(str::trim).filter(|s| !s.is_empty()) {
-        return url.trim_end_matches('/').to_owned();
+    if let Some(url) = override_url.filter(|s| !s.is_empty()) {
+        if parse_http_host_port(url).is_ok() {
+            return url.trim_end_matches('/').to_owned();
+        }
+        return DEFAULT_BATTLE_URL.to_owned();
     }
     std::env::var("DF_BATTLE_URL")
         .ok()
-        .map(|s| s.trim().trim_end_matches('/').to_owned())
         .filter(|s| !s.is_empty())
+        .filter(|s| parse_http_host_port(s).is_ok())
+        .map(|s| s.trim_end_matches('/').to_owned())
         .unwrap_or_else(|| DEFAULT_BATTLE_URL.to_owned())
 }
 
@@ -201,7 +225,17 @@ pub async fn launch_battle(
     if level.is_empty() {
         return Err(BattleSessionError::EmptyLevel);
     }
-    let battle_url = resolve_battle_url(request.battle_url.as_deref());
+    let battle_url = match request.battle_url.as_deref() {
+        Some(override_url) if !override_url.is_empty() => {
+            parse_http_host_port(override_url)?;
+            override_url.trim_end_matches('/').to_owned()
+        }
+        _ => {
+            let resolved = resolve_battle_url(None);
+            parse_http_host_port(&resolved)?;
+            resolved
+        }
+    };
     let title = request
         .title
         .as_deref()
@@ -497,11 +531,19 @@ async fn post_launch(
 ) -> Response {
     match launch_battle(&app, request).await {
         Ok(reply) => (StatusCode::OK, Json(reply)).into_response(),
-        Err(error) => (
-            StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({ "error": error.to_string() })),
-        )
-            .into_response(),
+        Err(error) => {
+            let status = match &error {
+                BattleSessionError::EmptyLevel | BattleSessionError::InvalidUrl(_) => {
+                    StatusCode::BAD_REQUEST
+                }
+                _ => StatusCode::BAD_GATEWAY,
+            };
+            (
+                status,
+                Json(serde_json::json!({ "error": error.to_string() })),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -587,22 +629,58 @@ fn now_epoch_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
+fn is_loopback_host(host: &str) -> bool {
+    host == "127.0.0.1"
+        || host.eq_ignore_ascii_case("localhost")
+        || host == "::1"
+        || host == "[::1]"
+}
+
 pub(crate) fn parse_http_host_port(base_url: &str) -> Result<(String, u16), BattleSessionError> {
-    let rest = base_url
-        .strip_prefix("http://")
-        .ok_or_else(|| BattleSessionError::InvalidUrl(base_url.to_owned()))?;
-    let authority = rest.split('/').next().unwrap_or("");
-    if authority.is_empty() {
-        return Err(BattleSessionError::InvalidUrl(base_url.to_owned()));
+    let invalid = || BattleSessionError::InvalidUrl(base_url.to_owned());
+    if base_url
+        .chars()
+        .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return Err(invalid());
     }
-    if let Some((host, port_str)) = authority.rsplit_once(':') {
+    let rest = base_url.strip_prefix("http://").ok_or_else(invalid)?;
+    let authority = rest.trim_end_matches('/');
+    if authority.is_empty() || authority.contains(['/', '?', '#', '@']) {
+        return Err(invalid());
+    }
+    if let Some(after_open) = authority.strip_prefix('[') {
+        let (bracketed, after_close) = after_open.split_once(']').ok_or_else(invalid)?;
+        if bracketed != "::1" {
+            return Err(invalid());
+        }
+        let port = match after_close {
+            "" => 80_u16,
+            _ => after_close
+                .strip_prefix(':')
+                .and_then(|port_str| port_str.parse::<u16>().ok())
+                .filter(|&port| port > 0)
+                .ok_or_else(invalid)?,
+        };
+        return Ok(("[::1]".to_owned(), port));
+    }
+    if authority == "::1" {
+        return Ok(("[::1]".to_owned(), 80));
+    }
+    let (host, port) = if let Some((host, port_str)) = authority.rsplit_once(':') {
         let port = port_str
             .parse::<u16>()
-            .map_err(|_| BattleSessionError::InvalidUrl(base_url.to_owned()))?;
-        Ok((host.to_owned(), port))
+            .ok()
+            .filter(|&port| port > 0)
+            .ok_or_else(invalid)?;
+        (host, port)
     } else {
-        Ok((authority.to_owned(), 80))
+        (authority, 80_u16)
+    };
+    if !is_loopback_host(host) {
+        return Err(invalid());
     }
+    Ok((host.to_ascii_lowercase(), port))
 }
 
 async fn http_request(
@@ -748,9 +826,101 @@ mod tests {
             ("127.0.0.1".to_owned(), 7892)
         );
         assert_eq!(
+            parse_http_host_port("http://localhost:7892/").unwrap(),
+            ("localhost".to_owned(), 7892)
+        );
+        assert_eq!(
+            parse_http_host_port("http://LOCALHOST").unwrap(),
+            ("localhost".to_owned(), 80)
+        );
+        assert_eq!(
+            parse_http_host_port("http://[::1]:7892").unwrap(),
+            ("[::1]".to_owned(), 7892)
+        );
+        assert_eq!(
+            parse_http_host_port("http://[::1]").unwrap(),
+            ("[::1]".to_owned(), 80)
+        );
+        assert_eq!(
+            parse_http_host_port("http://::1").unwrap(),
+            ("[::1]".to_owned(), 80)
+        );
+        assert_eq!(
             humanize_level("bell_before_dusk_gate"),
             "Bell Before Dusk Gate"
         );
+    }
+
+    #[test]
+    fn rejects_non_loopback_and_crlf_battle_urls() {
+        for bad in [
+            "http://169.254.169.254/latest/meta-data/",
+            "http://169.254.169.254:80",
+            "http://evil.example:7892",
+            "http://10.0.0.1:7892",
+            "http://0.0.0.0:7892",
+            "http://[::2]:7892",
+            "http://127.0.0.1@evil.example:7892",
+            "http://127.0.0.1:7892\r\nX-Injected: 1",
+            "http://127.0.0.1:7892\nGET /admin HTTP/1.1",
+            "http://127.0.0.1:7892 /evil",
+            " http://127.0.0.1:7892",
+            "https://127.0.0.1:7892",
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:7892/extra",
+        ] {
+            assert!(
+                matches!(
+                    parse_http_host_port(bad),
+                    Err(BattleSessionError::InvalidUrl(_))
+                ),
+                "expected InvalidUrl for {bad:?}"
+            );
+            assert_eq!(
+                resolve_battle_url(Some(bad)),
+                DEFAULT_BATTLE_URL,
+                "resolve_battle_url must ignore {bad:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn launch_battle_rejects_non_loopback_and_crlf_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = crate::playground::PlaygroundFiles::new(
+            dir.path().join("assets"),
+            dir.path().join("pkg"),
+        );
+        let log = Arc::new(crate::event_log::EventLog::default());
+        let state = Arc::new(AppState::new(
+            df_table::canvas::Canvas::new(df_table::testkit::registry_from(&[
+                df_table::testkit::MARKER_KIND,
+            ])),
+            crate::observe::HostEventSink::new(log, Arc::new(crate::observe::WallClock)),
+            None,
+            dir.path().to_path_buf(),
+            files,
+        ));
+        for bad in [
+            "http://169.254.169.254:80",
+            "http://127.0.0.1:7892\r\nEvil: 1",
+        ] {
+            let err = launch_battle(
+                &state,
+                LaunchBattleRequest {
+                    level: "church".to_owned(),
+                    title: None,
+                    encounter_id: None,
+                    battle_url: Some(bad.to_owned()),
+                },
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                matches!(err, BattleSessionError::InvalidUrl(_)),
+                "expected InvalidUrl for {bad:?}, got {err:?}"
+            );
+        }
     }
 
     #[test]

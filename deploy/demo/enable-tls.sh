@@ -124,13 +124,8 @@ if not any(line.strip() == 'server_name 157.230.52.8;' for line in updated):
             '        default_type text/plain;',
             '        return 200 "ok\\n";',
             '    }',
-            '    location ^~ /app/ {',
-            '        alias /opt/dungeonflux/app/;',
-            '        index index.html;',
-            '        try_files $uri $uri/ /app/index.html;',
-            '    }',
-            '    location = /app {',
-            '        return 301 /app/;',
+            '    location ^~ /app {',
+            '        return 301 https://dungeonfluxdnd.com$request_uri;',
             '    }',
             '    location / {',
             '        try_files $uri $uri/ $uri/index.html =404;',
@@ -143,7 +138,34 @@ config_path.write_text('\n'.join(updated) + '\n', encoding='utf-8')
 PY
 
 install -d -m 0755 /etc/nginx/snippets
-printf '%s\n' 'add_header Strict-Transport-Security "max-age=31536000" always;' > /etc/nginx/snippets/dungeonflux-hsts.conf
+# Enable HTTP/2 on TLS listeners and HTTP/3 (QUIC) when supported by the installed Nginx build.
+if nginx -V 2>&1 | grep -q 'http_v3_module'; then
+  python3 - <<'PY'
+from pathlib import Path
+config_path = Path('/etc/nginx/sites-available/dungeonflux')
+text = config_path.read_text(encoding='utf-8')
+if 'quic reuseport' not in text:
+    text = text.replace(
+        'listen [::]:443 ssl ipv6only=on; # managed by Certbot',
+        'listen [::]:443 ssl ipv6only=on; # managed by Certbot\n'
+        '    listen [::]:443 quic reuseport;\n'
+        '    listen 443 quic reuseport;\n'
+        '    http2 on;\n'
+        '    http3 on;',
+        1,
+    )
+    config_path.write_text(text, encoding='utf-8')
+PY
+  if command -v ufw >/dev/null 2>&1; then
+    ufw allow 443/udp >/dev/null 2>&1 || true
+  fi
+  printf '%s\n%s\n' \
+    'add_header Strict-Transport-Security "max-age=31536000" always;' \
+    'add_header Alt-Svc '\''h3=":443"; ma=86400'\'' always;' \
+    > /etc/nginx/snippets/dungeonflux-hsts.conf
+else
+  printf '%s\n' 'add_header Strict-Transport-Security "max-age=31536000" always;' > /etc/nginx/snippets/dungeonflux-hsts.conf
+fi
 nginx -t
 systemctl reload nginx
 

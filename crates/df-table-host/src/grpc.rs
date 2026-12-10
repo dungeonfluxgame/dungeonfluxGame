@@ -212,7 +212,18 @@ pub fn serve_grpc(
 }
 
 /// Axum WebSocket upgrade handler for `GET /playground/grpc`.
-pub async fn ws_upgrade(State(state): State<Arc<AppState>>, upgrade: WebSocketUpgrade) -> Response {
+pub async fn ws_upgrade(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    if !crate::battle_proxy::ws_origin_allowed(&headers) {
+        return (
+            StatusCode::FORBIDDEN,
+            "cross-origin websocket upgrade refused",
+        )
+            .into_response();
+    }
     if let Some(incoming) = state.take_grpc_incoming() {
         let service = PlaygroundGrpcService::new(Arc::downgrade(&state));
         tokio::spawn(async move {
@@ -236,4 +247,51 @@ pub async fn ws_upgrade(State(state): State<Arc<AppState>>, upgrade: WebSocketUp
                 .accept_websocket_measured(socket, Arc::new(ConnectionMetrics::new(false)))
                 .await;
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::http::{HeaderMap, HeaderValue, header};
+
+    #[test]
+    fn playground_grpc_origin_guard_enforces_same_origin() {
+        // Non-browser clients omitting Origin are allowed.
+        assert!(crate::battle_proxy::ws_origin_allowed(&HeaderMap::new()));
+
+        // Same-origin (exact, case-insensitive, and default-port normalized) are allowed.
+        for (host, origin) in [
+            ("127.0.0.1:7979", "http://127.0.0.1:7979"),
+            ("Example.COM:80", "http://example.com"),
+            ("example.com", "https://EXAMPLE.COM:443"),
+            ("[::1]:7979", "http://[::1]:7979"),
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::HOST, HeaderValue::from_str(host).unwrap());
+            headers.insert(header::ORIGIN, HeaderValue::from_str(origin).unwrap());
+            assert!(
+                crate::battle_proxy::ws_origin_allowed(&headers),
+                "expected same-origin allowed for host={host} origin={origin}"
+            );
+        }
+
+        // Cross-origin, null, malformed, non-HTTP schemes, and missing Host are refused.
+        for (host, origin) in [
+            (Some("127.0.0.1:7979"), "https://attacker.example"),
+            (Some("127.0.0.1:7979"), "http://127.0.0.1:9999"),
+            (Some("127.0.0.1:7979"), "null"),
+            (Some("127.0.0.1:7979"), "file://127.0.0.1:7979"),
+            (Some("127.0.0.1:7979"), "not-a-url"),
+            (None, "http://127.0.0.1:7979"),
+        ] {
+            let mut headers = HeaderMap::new();
+            if let Some(host) = host {
+                headers.insert(header::HOST, HeaderValue::from_str(host).unwrap());
+            }
+            headers.insert(header::ORIGIN, HeaderValue::from_str(origin).unwrap());
+            assert!(
+                !crate::battle_proxy::ws_origin_allowed(&headers),
+                "expected refused for host={host:?} origin={origin}"
+            );
+        }
+    }
 }

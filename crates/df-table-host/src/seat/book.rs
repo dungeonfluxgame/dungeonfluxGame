@@ -28,6 +28,48 @@ use crate::limits::MAXIMUM_HEROES;
 #[cfg(feature = "dev-surfaces")]
 use crate::limits::{MAXIMUM_FRIEND_PROFILES, MAXIMUM_PENDING_APPROVALS};
 
+/// Server-verified account identifier established either by the seat's already-authenticated
+/// `account_id` or by verifying a signed `DFACCT1:` account grant token. Never constructed from
+/// an arbitrary raw string supplied by a client.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct VerifiedAccountId(String);
+
+impl VerifiedAccountId {
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Resolves a client-supplied `account_id` field (either a signed `DFACCT1:` grant token or an
+    /// empty/matching confirmation of the seat's already-authenticated `seat_account_id`). Rejects
+    /// any unauthenticated or mismatched raw account identifier.
+    pub(crate) fn resolve(
+        seat_account_id: Option<&str>,
+        input: &str,
+        secret: Option<&[u8]>,
+        now_ms: u64,
+    ) -> Result<Self, SeatError> {
+        let trimmed = input.trim();
+        let existing = seat_account_id.map(str::trim).filter(|id| !id.is_empty());
+        if trimmed.starts_with(df_campaign::account_grant::GRANT_PREFIX) {
+            let secret = secret.ok_or(SeatError::AccountsNotAvailable)?;
+            let claims = df_campaign::account_grant::verify(secret, trimmed, now_ms)
+                .map_err(|_| SeatError::NotApplied)?;
+            if existing.is_some_and(|bound| bound != claims.account_id) {
+                return Err(SeatError::NotApplied);
+            }
+            return Ok(Self(claims.account_id));
+        }
+        let Some(authenticated) = existing else {
+            return Err(SeatError::NotApplied);
+        };
+        if trimmed.is_empty() || trimmed == authenticated {
+            Ok(Self(authenticated.to_owned()))
+        } else {
+            Err(SeatError::NotApplied)
+        }
+    }
+}
+
 /// The directory of the players books, under the playground's directory.
 pub(crate) const PLAYERS_DIRECTORY: &str = "players";
 const SEAT_BOOK_FILE: &str = "seat-book.json";
@@ -731,15 +773,34 @@ impl Books {
         Ok(())
     }
 
-    /// Ties a saved hero to a DungeonFlux account identifier.
+    /// Ties an owned saved hero (and its seat, if not already bound) to a server-verified
+    /// DungeonFlux account identifier.
     pub(crate) fn link_hero_account(
         &mut self,
+        seat: u64,
         hero: u64,
-        account_id: String,
+        account: &VerifiedAccountId,
     ) -> Result<(), SeatError> {
+        let caller = self
+            .record_at(seat)
+            .ok_or(SeatError::UnknownSeat { seat })?
+            .clone();
+        if caller
+            .account_id
+            .as_deref()
+            .is_some_and(|existing| existing != account.as_str())
+        {
+            return Err(SeatError::NotApplied);
+        }
         let record = self.hero_mut(hero)?;
-        let trimmed = account_id.trim().to_owned();
-        record.account_id = (!trimmed.is_empty()).then_some(trimmed);
+        if !Self::seat_owns_hero(&caller, record) {
+            return Err(SeatError::UnknownHero { hero });
+        }
+        record.account_id = Some(account.as_str().to_owned());
+        record.revision = record.revision.saturating_add(1);
+        if let Some(seat_record) = self.seats.iter_mut().find(|entry| entry.seat == seat) {
+            seat_record.account_id = Some(account.as_str().to_owned());
+        }
         Ok(())
     }
 
@@ -854,17 +915,23 @@ impl Books {
         Ok(())
     }
 
-    /// Links an owned hero AND the caller's seat to a DungeonFlux account ID so heroes tied to
-    /// that account are visible across devices/seats.
+    /// Links an owned hero (and the caller's seat, if not already bound) to a server-verified
+    /// DungeonFlux account ID so heroes tied to that account are visible across devices/seats.
     pub(crate) fn link_seat_hero_account(
         &mut self,
         key: &KeyHash,
         hero: u64,
-        account_id: String,
+        account: &VerifiedAccountId,
     ) -> Result<HeroCard, SeatError> {
         let caller = self.seat_of(key).ok_or(SeatError::UnknownKey)?.clone();
-        let trimmed = account_id.trim().to_owned();
-        let linked = (!trimmed.is_empty()).then_some(trimmed);
+        if caller
+            .account_id
+            .as_deref()
+            .is_some_and(|existing| existing != account.as_str())
+        {
+            return Err(SeatError::NotApplied);
+        }
+        let linked = Some(account.as_str().to_owned());
         let card = {
             let record = self.hero_mut(hero)?;
             if !Self::seat_owns_hero(&caller, record) {
@@ -927,15 +994,17 @@ impl Books {
             .max()
             .unwrap_or(0)
             .saturating_add(1);
-        let account_id = decoded.account_id.or(caller.account_id.clone());
+        // Unsigned passports are untrusted: bind strictly to the caller's authenticated account
+        // and strip any media filenames so an import can never forge signed media links.
+        let account_id = caller.account_id.clone();
         let hero = HeroRecord {
             id,
             owner: Self::hero_owner(&caller),
             name: decoded.name,
             species: decoded.species,
             class: decoded.class,
-            portrait: decoded.portrait,
-            pack: decoded.pack,
+            portrait: None,
+            pack: HeroPack::default(),
             locked: decoded.locked,
             look: decoded.look,
             backstory: decoded.backstory,
