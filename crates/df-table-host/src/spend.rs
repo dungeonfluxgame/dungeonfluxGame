@@ -1,0 +1,763 @@
+//! Unified, thread-safe, persistent Session Spend & Pool Ledger for `df-table-host`.
+//!
+//! Ties every model call (text, image, TTS, STT, music, video) to exact integer micro-dollar
+//! supplier cost, applies the live configurable profit margin (default 20.00% = `2_000` bps from
+//! `df_commerce::margin`), deducts the billed amount from the shared session pool, and tracks
+//! per-player account balances and contributions. Persisted atomically to
+//! `<assets>/players/session-pool.json`.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+use df_commerce::margin::{
+    BilledCost, DEFAULT_PILOT_BALANCE_CAP_MICRO_USD, DEFAULT_PROFIT_MARGIN_BPS,
+    FINCEN_CLOSED_LOOP_MAX_MICRO_USD, MICRO_USD_PER_CENT, MarginError, ModelKind,
+    apply_profit_margin, validate_margin_bps,
+};
+
+use crate::atomic_file::write_atomically;
+
+/// File name persisted inside `<assets>/players/`.
+pub const SESSION_POOL_FILE_NAME: &str = "session-pool.json";
+
+/// Optional env var overriding the initial profit margin in basis points (`0..=10_000`).
+pub const PROFIT_MARGIN_BPS_VARIABLE: &str = "DF_PROFIT_MARGIN_BPS";
+
+/// Maximum itemized spend entries retained in the persisted ledger (FIFO eviction).
+pub const MAX_SPEND_ENTRIES: usize = 500;
+
+/// Maximum single player pool contribution in cents (`$500.00`).
+pub const MAX_CONTRIBUTION_CENTS: u64 = 50_000;
+
+/// Hard closed-loop balance ceiling for a session pool or player account (`$500.00` pilot cap,
+/// strictly below the `$1,999.00` FinCEN closed-loop prepaid ceiling).
+pub const MAX_SESSION_POOL_MICRO_USD: u64 = DEFAULT_PILOT_BALANCE_CAP_MICRO_USD;
+
+const _: () = assert!(MAX_SESSION_POOL_MICRO_USD <= FINCEN_CLOSED_LOOP_MAX_MICRO_USD);
+
+/// One itemized model call billed against the session pool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpendEntry {
+    pub kind: ModelKind,
+    pub provider: String,
+    pub model: String,
+    pub supplier_micro_usd: u64,
+    pub margin_bps: u32,
+    pub margin_micro_usd: u64,
+    pub billed_micro_usd: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat: Option<String>,
+    pub timestamp_ms: u64,
+}
+
+/// Input describing one completed (or estimated) model call to bill.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpendCharge {
+    pub kind: ModelKind,
+    pub provider: String,
+    pub model: String,
+    pub supplier_micro_usd: u64,
+    pub seat: Option<String>,
+}
+
+/// Refusal when a paid model call cannot be admitted against the session pool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpendRefusal {
+    InsufficientPool {
+        balance_micro_usd: u64,
+        required_micro_usd: u64,
+    },
+    InvalidMargin(MarginError),
+}
+
+impl std::fmt::Display for SpendRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InsufficientPool {
+                balance_micro_usd,
+                required_micro_usd,
+            } => write!(
+                f,
+                "insufficient session pool balance: have {balance_micro_usd} micro-USD, \
+                 need {required_micro_usd} micro-USD"
+            ),
+            Self::InvalidMargin(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for SpendRefusal {}
+
+/// Refusal when a player's contribution to the session pool is rejected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PoolContributeError {
+    ZeroAmount,
+    AmountTooLarge {
+        max_cents: u64,
+    },
+    InsufficientAccountBalance {
+        available_micro_usd: u64,
+        requested_micro_usd: u64,
+    },
+    BalanceCapExceeded {
+        resulting_micro_usd: u64,
+        max_micro_usd: u64,
+    },
+    Overflow,
+}
+
+impl std::fmt::Display for PoolContributeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ZeroAmount => f.write_str("contribution amount must be greater than zero"),
+            Self::AmountTooLarge { max_cents } => {
+                write!(f, "contribution exceeds maximum of {max_cents} cents")
+            }
+            Self::InsufficientAccountBalance {
+                available_micro_usd,
+                requested_micro_usd,
+            } => write!(
+                f,
+                "insufficient account balance: have {available_micro_usd} micro-USD, \
+                 requested {requested_micro_usd} micro-USD"
+            ),
+            Self::BalanceCapExceeded {
+                resulting_micro_usd,
+                max_micro_usd,
+            } => write!(
+                f,
+                "session pool balance {resulting_micro_usd} micro-USD exceeds \
+                 closed-loop cap of {max_micro_usd} micro-USD"
+            ),
+            Self::Overflow => f.write_str("contribution amount overflowed"),
+        }
+    }
+}
+
+impl std::error::Error for PoolContributeError {}
+
+/// Full snapshot of the session spend & pool ledger, persisted to JSON and exposed to APIs/MCP.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionPoolSnapshot {
+    pub profit_margin_bps: u32,
+    pub pool_balance_micro_usd: u64,
+    pub total_contributed_micro_usd: u64,
+    pub total_supplier_micro_usd: u64,
+    pub total_margin_micro_usd: u64,
+    pub total_billed_micro_usd: u64,
+    pub enforced: bool,
+    pub contributions: BTreeMap<String, u64>,
+    pub account_balances: BTreeMap<String, u64>,
+    pub entries: Vec<SpendEntry>,
+}
+
+impl Default for SessionPoolSnapshot {
+    fn default() -> Self {
+        Self {
+            profit_margin_bps: DEFAULT_PROFIT_MARGIN_BPS,
+            pool_balance_micro_usd: 0,
+            total_contributed_micro_usd: 0,
+            total_supplier_micro_usd: 0,
+            total_margin_micro_usd: 0,
+            total_billed_micro_usd: 0,
+            enforced: false,
+            contributions: BTreeMap::new(),
+            account_balances: BTreeMap::new(),
+            entries: Vec::new(),
+        }
+    }
+}
+
+/// Thread-safe, disk-persisted unified spend and session pool ledger.
+pub struct SessionSpendLedger {
+    path: PathBuf,
+    state: Mutex<SessionPoolSnapshot>,
+}
+
+impl SessionSpendLedger {
+    /// Opens (or creates) the ledger at `<players_dir>/session-pool.json`, applying
+    /// `DF_PROFIT_MARGIN_BPS` when explicitly configured in the environment.
+    pub fn from_environment(players_dir: &Path) -> Self {
+        let path = players_dir.join(SESSION_POOL_FILE_NAME);
+        let mut persisted = load_pool(&path).unwrap_or_default();
+        if let Some(raw) = crate::environment::text(PROFIT_MARGIN_BPS_VARIABLE)
+            && let Ok(parsed) = raw.trim().parse::<u32>()
+            && validate_margin_bps(parsed).is_ok()
+        {
+            persisted.profit_margin_bps = parsed;
+        }
+        Self {
+            path,
+            state: Mutex::new(persisted),
+        }
+    }
+
+    /// Opens (or initializes) a ledger at an explicit `path`.
+    pub fn open(path: PathBuf) -> Self {
+        let persisted = load_pool(&path).unwrap_or_default();
+        Self {
+            path,
+            state: Mutex::new(persisted),
+        }
+    }
+
+    /// Path on disk where this ledger persists.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Current live profit margin in basis points (default `2_000` = 20.00%).
+    pub fn profit_margin_bps(&self) -> u32 {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .profit_margin_bps
+    }
+
+    /// Dynamically updates the live profit margin (`0..=10_000` bps), persists atomically,
+    /// and returns the previous margin in basis points.
+    pub fn set_profit_margin_bps(&self, margin_bps: u32) -> Result<u32, MarginError> {
+        let validated = validate_margin_bps(margin_bps)?;
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let previous = guard.profit_margin_bps;
+        guard.profit_margin_bps = validated;
+        let _ = save_pool(&self.path, &guard);
+        Ok(previous)
+    }
+
+    /// Whether pool balance enforcement is enabled (blocking paid calls when balance is too low).
+    pub fn enforced(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .enforced
+    }
+
+    /// Enables or disables strict session pool balance enforcement and persists.
+    pub fn set_enforced(&self, enforced: bool) {
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.enforced = enforced;
+        let _ = save_pool(&self.path, &guard);
+    }
+
+    /// Current remaining session pool balance in micro-dollars.
+    pub fn pool_balance_micro_usd(&self) -> u64 {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pool_balance_micro_usd
+    }
+
+    /// Sets or seeds a player/account's available balance in micro-dollars (clamped to the
+    /// closed-loop pilot cap [`MAX_SESSION_POOL_MICRO_USD`]) and persists.
+    pub fn set_account_balance(&self, payer_id: &str, balance_micro_usd: u64) {
+        let capped = balance_micro_usd.min(MAX_SESSION_POOL_MICRO_USD);
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.account_balances.insert(payer_id.to_owned(), capped);
+        let _ = save_pool(&self.path, &guard);
+    }
+
+    /// Returns a player/account's tracked balance in micro-dollars, if tracked.
+    pub fn account_balance(&self, payer_id: &str) -> Option<u64> {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .account_balances
+            .get(payer_id)
+            .copied()
+    }
+
+    /// Contributes `amount_cents` from `payer_id` into the shared session pool.
+    ///
+    /// If `payer_id` has a tracked account balance in `account_balances`, the contribution is
+    /// deducted from that account balance (and refused if insufficient). Persists atomically.
+    pub fn contribute(
+        &self,
+        payer_id: &str,
+        amount_cents: u64,
+    ) -> Result<SessionPoolSnapshot, PoolContributeError> {
+        if amount_cents == 0 {
+            return Err(PoolContributeError::ZeroAmount);
+        }
+        if amount_cents > MAX_CONTRIBUTION_CENTS {
+            return Err(PoolContributeError::AmountTooLarge {
+                max_cents: MAX_CONTRIBUTION_CENTS,
+            });
+        }
+        let amount_micro_usd = amount_cents
+            .checked_mul(MICRO_USD_PER_CENT)
+            .ok_or(PoolContributeError::Overflow)?;
+
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let resulting_pool = guard
+            .pool_balance_micro_usd
+            .checked_add(amount_micro_usd)
+            .ok_or(PoolContributeError::Overflow)?;
+        if resulting_pool > MAX_SESSION_POOL_MICRO_USD {
+            return Err(PoolContributeError::BalanceCapExceeded {
+                resulting_micro_usd: resulting_pool,
+                max_micro_usd: MAX_SESSION_POOL_MICRO_USD,
+            });
+        }
+        if let Some(available) = guard.account_balances.get(payer_id).copied() {
+            if available < amount_micro_usd {
+                return Err(PoolContributeError::InsufficientAccountBalance {
+                    available_micro_usd: available,
+                    requested_micro_usd: amount_micro_usd,
+                });
+            }
+            guard
+                .account_balances
+                .insert(payer_id.to_owned(), available - amount_micro_usd);
+        } else if guard.enforced {
+            return Err(PoolContributeError::InsufficientAccountBalance {
+                available_micro_usd: 0,
+                requested_micro_usd: amount_micro_usd,
+            });
+        }
+
+        guard.pool_balance_micro_usd = resulting_pool;
+        guard.total_contributed_micro_usd = guard
+            .total_contributed_micro_usd
+            .saturating_add(amount_micro_usd);
+        let contributed = guard.contributions.entry(payer_id.to_owned()).or_insert(0);
+        *contributed = contributed.saturating_add(amount_micro_usd);
+
+        let snapshot = guard.clone();
+        let _ = save_pool(&self.path, &guard);
+        Ok(snapshot)
+    }
+
+    /// Checks whether the session pool can cover a call with `estimated_supplier_micro_usd` at
+    /// the current live profit margin. Always returns the computed [`BilledCost`] when admitted.
+    pub fn check_pool(
+        &self,
+        estimated_supplier_micro_usd: u64,
+    ) -> Result<BilledCost, SpendRefusal> {
+        let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let billed = apply_profit_margin(estimated_supplier_micro_usd, guard.profit_margin_bps)
+            .map_err(SpendRefusal::InvalidMargin)?;
+        if guard.enforced && guard.pool_balance_micro_usd < billed.billed_micro_usd {
+            return Err(SpendRefusal::InsufficientPool {
+                balance_micro_usd: guard.pool_balance_micro_usd,
+                required_micro_usd: billed.billed_micro_usd,
+            });
+        }
+        Ok(billed)
+    }
+
+    /// Records a completed model call, applies the live profit margin, deducts the billed amount
+    /// from the session pool, appends an itemized entry, and persists atomically.
+    ///
+    /// Returns the recorded [`SpendEntry`] and the updated `pool_balance_micro_usd`.
+    pub fn record_call(&self, charge: SpendCharge) -> (SpendEntry, u64) {
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let billed = apply_profit_margin(charge.supplier_micro_usd, guard.profit_margin_bps)
+            .unwrap_or(BilledCost {
+                supplier_micro_usd: charge.supplier_micro_usd,
+                margin_bps: guard.profit_margin_bps,
+                margin_micro_usd: 0,
+                billed_micro_usd: charge.supplier_micro_usd,
+            });
+        guard.pool_balance_micro_usd = guard
+            .pool_balance_micro_usd
+            .saturating_sub(billed.billed_micro_usd);
+        guard.total_supplier_micro_usd = guard
+            .total_supplier_micro_usd
+            .saturating_add(billed.supplier_micro_usd);
+        guard.total_margin_micro_usd = guard
+            .total_margin_micro_usd
+            .saturating_add(billed.margin_micro_usd);
+        guard.total_billed_micro_usd = guard
+            .total_billed_micro_usd
+            .saturating_add(billed.billed_micro_usd);
+
+        let entry = SpendEntry {
+            kind: charge.kind,
+            provider: charge.provider,
+            model: charge.model,
+            supplier_micro_usd: billed.supplier_micro_usd,
+            margin_bps: billed.margin_bps,
+            margin_micro_usd: billed.margin_micro_usd,
+            billed_micro_usd: billed.billed_micro_usd,
+            seat: charge.seat,
+            timestamp_ms: now_unix_ms(),
+        };
+        if guard.entries.len() >= MAX_SPEND_ENTRIES {
+            let excess = guard.entries.len() + 1 - MAX_SPEND_ENTRIES;
+            guard.entries.drain(0..excess);
+        }
+        guard.entries.push(entry.clone());
+        let balance = guard.pool_balance_micro_usd;
+        let _ = save_pool(&self.path, &guard);
+        (entry, balance)
+    }
+
+    /// Returns a consistent clone of the full session spend & pool snapshot.
+    pub fn snapshot(&self) -> SessionPoolSnapshot {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+/// Formats a canonical `SPEND` audit line for one billed model call.
+pub fn format_spend_audit_line(entry: &SpendEntry, pool_balance_micro_usd: u64) -> String {
+    let mut line = format!(
+        "SPEND kind={} provider={} model={} supplier_micro_usd={} margin_bps={} \
+         margin_micro_usd={} billed_micro_usd={} pool_balance_micro_usd={}",
+        entry.kind.key(),
+        entry.provider,
+        entry.model,
+        entry.supplier_micro_usd,
+        entry.margin_bps,
+        entry.margin_micro_usd,
+        entry.billed_micro_usd,
+        pool_balance_micro_usd,
+    );
+    if let Some(seat) = &entry.seat {
+        line.push_str(&format!(" seat={seat}"));
+    }
+    line
+}
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+fn load_pool(path: &Path) -> Option<SessionPoolSnapshot> {
+    let bytes = std::fs::read(path).ok()?;
+    let mut snapshot: SessionPoolSnapshot = serde_json::from_slice(&bytes).ok()?;
+    if validate_margin_bps(snapshot.profit_margin_bps).is_err() {
+        snapshot.profit_margin_bps = DEFAULT_PROFIT_MARGIN_BPS;
+    }
+    Some(snapshot)
+}
+
+fn save_pool(path: &Path, snapshot: &SessionPoolSnapshot) -> std::io::Result<()> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(SESSION_POOL_FILE_NAME);
+    let bytes = serde_json::to_vec_pretty(snapshot)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    write_atomically(parent, file_name, &bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[test]
+    fn defaults_to_twenty_percent_margin_and_persists_dynamic_updates() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join(SESSION_POOL_FILE_NAME);
+        let ledger = SessionSpendLedger::open(path.clone());
+        assert_eq!(ledger.profit_margin_bps(), 2_000);
+        assert!(!ledger.enforced());
+
+        // Dynamic update to 35% (3500 bps) immediately affects next call.
+        assert_eq!(ledger.set_profit_margin_bps(3_500), Ok(2_000));
+        let (entry, _) = ledger.record_call(SpendCharge {
+            kind: ModelKind::Image,
+            provider: "openai".into(),
+            model: "gpt-image-2.5".into(),
+            supplier_micro_usd: 40_000,
+            seat: Some("seat-1".into()),
+        });
+        assert_eq!(entry.margin_bps, 3_500);
+        assert_eq!(entry.margin_micro_usd, 14_000);
+        assert_eq!(entry.billed_micro_usd, 54_000);
+
+        // Reject out-of-range margin.
+        assert!(ledger.set_profit_margin_bps(10_001).is_err());
+        assert_eq!(ledger.profit_margin_bps(), 3_500);
+
+        // Persists across reload.
+        let reloaded = SessionSpendLedger::open(path);
+        assert_eq!(reloaded.profit_margin_bps(), 3_500);
+        assert_eq!(reloaded.snapshot().total_billed_micro_usd, 54_000);
+        assert_eq!(reloaded.snapshot().entries.len(), 1);
+    }
+
+    #[test]
+    fn multi_player_contributions_deduct_from_accounts_and_recover_exhausted_pool() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join(SESSION_POOL_FILE_NAME);
+        let ledger = SessionSpendLedger::open(path);
+        ledger.set_enforced(true);
+
+        // Seed 3 players' account balances ($10 each = 10_000_000 micro-USD).
+        ledger.set_account_balance("seat-1", 10_000_000);
+        ledger.set_account_balance("seat-2", 10_000_000);
+        ledger.set_account_balance("seat-3", 10_000_000);
+
+        // Pool starts empty -> enforced check refuses paid call.
+        assert!(matches!(
+            ledger.check_pool(40_000),
+            Err(SpendRefusal::InsufficientPool {
+                balance_micro_usd: 0,
+                required_micro_usd: 48_000,
+            })
+        ));
+
+        // Seat 1 (Host) adds $0.05 (5 cents = 50_000 micro-USD) -> covers 48_000 billed!
+        let snap1 = ledger.contribute("seat-1", 5).expect("seat 1 topup");
+        assert_eq!(snap1.pool_balance_micro_usd, 50_000);
+        assert_eq!(ledger.account_balance("seat-1"), Some(9_950_000));
+        assert!(ledger.check_pool(40_000).is_ok());
+
+        // Charge the image call -> pool drops to 2_000 micro-USD.
+        let (entry, bal) = ledger.record_call(SpendCharge {
+            kind: ModelKind::Image,
+            provider: "openai".into(),
+            model: "gpt-image-2.5".into(),
+            supplier_micro_usd: 40_000,
+            seat: Some("seat-1".into()),
+        });
+        assert_eq!(entry.billed_micro_usd, 48_000);
+        assert_eq!(bal, 2_000);
+
+        // Next call refused again because 2_000 < 48_000.
+        assert!(ledger.check_pool(40_000).is_err());
+
+        // Seat 2 (non-host player) and Seat 3 (non-host player) contribute $5 each!
+        ledger.contribute("seat-2", 500).expect("seat 2 topup");
+        let snap3 = ledger.contribute("seat-3", 500).expect("seat 3 topup");
+        assert_eq!(snap3.pool_balance_micro_usd, 10_002_000);
+        assert_eq!(snap3.total_contributed_micro_usd, 10_050_000);
+        assert_eq!(ledger.account_balance("seat-2"), Some(5_000_000));
+        assert_eq!(ledger.account_balance("seat-3"), Some(5_000_000));
+        assert_eq!(snap3.contributions.get("seat-1"), Some(&50_000));
+        assert_eq!(snap3.contributions.get("seat-2"), Some(&5_000_000));
+        assert_eq!(snap3.contributions.get("seat-3"), Some(&5_000_000));
+
+        // Pool is recovered -> paid call admitted again.
+        assert!(ledger.check_pool(40_000).is_ok());
+
+        // Over-contributing past remaining account balance ($5.00 = 500 cents) is refused.
+        assert!(matches!(
+            ledger.contribute("seat-2", 501),
+            Err(PoolContributeError::InsufficientAccountBalance { .. })
+        ));
+        assert_eq!(
+            ledger.contribute("seat-2", 0),
+            Err(PoolContributeError::ZeroAmount)
+        );
+        assert!(matches!(
+            ledger.contribute("seat-2", MAX_CONTRIBUTION_CENTS + 1),
+            Err(PoolContributeError::AmountTooLarge { .. })
+        ));
+    }
+
+    #[test]
+    fn enforces_closed_loop_fincen_pilot_balance_cap() {
+        let dir = TempDir::new().unwrap();
+        let ledger = SessionSpendLedger::open(dir.path().join(SESSION_POOL_FILE_NAME));
+
+        // Account balances above the pilot cap are clamped to MAX_SESSION_POOL_MICRO_USD ($500).
+        ledger.set_account_balance("seat-1", FINCEN_CLOSED_LOOP_MAX_MICRO_USD + 1);
+        assert_eq!(
+            ledger.account_balance("seat-1"),
+            Some(MAX_SESSION_POOL_MICRO_USD)
+        );
+
+        // Contributing $499.00 succeeds; adding another $2.00 exceeds the $500.00 closed-loop cap
+        // without touching seat-1's remaining $1.00 account balance.
+        ledger.contribute("seat-1", 49_900).expect("under cap");
+        assert_eq!(ledger.pool_balance_micro_usd(), 499_000_000);
+        assert_eq!(
+            ledger.contribute("seat-2", 200),
+            Err(PoolContributeError::BalanceCapExceeded {
+                resulting_micro_usd: 501_000_000,
+                max_micro_usd: MAX_SESSION_POOL_MICRO_USD,
+            })
+        );
+        assert_eq!(ledger.pool_balance_micro_usd(), 499_000_000);
+    }
+
+    #[test]
+    fn bills_all_model_kinds_and_formats_spend_audit_line() {
+        let dir = TempDir::new().unwrap();
+        let ledger = SessionSpendLedger::open(dir.path().join(SESSION_POOL_FILE_NAME));
+        ledger.contribute("seat-1", 1_000).unwrap(); // $10.00 = 10_000_000 micro-USD
+
+        let cases = [
+            (
+                ModelKind::Text,
+                "openai",
+                "gpt-6-luna",
+                10_000_u64,
+                12_000_u64,
+            ),
+            (ModelKind::Image, "openai", "gpt-image-2.5", 40_000, 48_000),
+            (
+                ModelKind::Tts,
+                "elevenlabs",
+                "eleven_flash_v2_5",
+                15_000,
+                18_000,
+            ),
+            (ModelKind::Stt, "elevenlabs", "scribe_v2", 500, 600),
+            (ModelKind::Music, "elevenlabs", "music_v2", 300_000, 360_000),
+            (ModelKind::Video, "fal", "seedance-2", 500_000, 600_000),
+        ];
+        for (kind, provider, model, supplier, expected_billed) in cases {
+            let (entry, bal) = ledger.record_call(SpendCharge {
+                kind,
+                provider: provider.into(),
+                model: model.into(),
+                supplier_micro_usd: supplier,
+                seat: None,
+            });
+            assert_eq!(entry.billed_micro_usd, expected_billed);
+            let line = format_spend_audit_line(&entry, bal);
+            assert!(line.starts_with(&format!("SPEND kind={} ", kind.key())));
+            assert!(line.contains(&format!("billed_micro_usd={expected_billed}")));
+        }
+        let snap = ledger.snapshot();
+        assert_eq!(snap.total_supplier_micro_usd, 865_500);
+        assert_eq!(snap.total_billed_micro_usd, 1_038_600);
+        assert_eq!(snap.total_margin_micro_usd, 173_100);
+        assert_eq!(snap.pool_balance_micro_usd, 10_000_000 - 1_038_600);
+    }
+
+    #[tokio::test]
+    async fn text_runtime_bills_tokens_with_live_margin_and_enforces_pool() {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicUsize;
+        use std::time::Duration;
+
+        use df_ai::text::{TextOutcome, TextPurpose, TextReceipt, TextRequest, TextUsage};
+        use df_ai::text_attempts::Submission;
+        use df_ai::text_fixture::ScriptedBackend;
+        use serde_json::json;
+
+        use crate::text::{BackendChoice, TextRuntime};
+
+        let dir = TempDir::new().unwrap();
+        let ledger = Arc::new(SessionSpendLedger::open(
+            dir.path().join(SESSION_POOL_FILE_NAME),
+        ));
+        ledger.contribute("seat-1", 100).unwrap(); // $1.00 = 1_000_000 micro-USD
+
+        let receipt = |input: u64, output: u64| TextReceipt {
+            outcome: TextOutcome::Answered(json!({ "ok": true })),
+            usage: Some(TextUsage {
+                total_tokens: input + output,
+                input_tokens: Some(input),
+                output_tokens: Some(output),
+                cached_input_tokens: Some(0),
+                cache_write_tokens: None,
+                reasoning_output_tokens: None,
+            }),
+        };
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let script = Arc::new(ScriptedBackend::new(
+            vec![
+                // gpt-6-luna: 10_000 + 5_000 = 15_000 supplier -> 18_000 @ 20%
+                receipt(100_000, 10_000),
+                receipt(100_000, 10_000), // same tokens @ 50% -> 22_500 billed
+                receipt(100_000, 10_000), // after topup recovery
+            ],
+            calls,
+        ));
+        let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+        let lines_sink = Arc::clone(&lines);
+        let runtime = TextRuntime::new(
+            BackendChoice::Scripted(script, Some("gpt-6-luna".to_owned())),
+            Arc::new(move |line| {
+                lines_sink
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(line);
+            }),
+        )
+        .with_spend(Arc::clone(&ledger));
+
+        let make_req = || TextRequest {
+            purpose: TextPurpose::CharacterIdentity,
+            profile: runtime.identity_profile().clone(),
+            instructions: "reply ok".to_owned(),
+            facts: json!({ "k": 1 }),
+            output_name: "ok_shape".to_owned(),
+            output_schema: json!({ "type": "object" }),
+            deadline: Duration::from_secs(30),
+            images: Vec::new(),
+        };
+
+        // Call 1: billed at default 20% (15_000 supplier -> 18_000 billed).
+        let k1 = TextRuntime::key("spend-test", "call-1").unwrap();
+        let r1 = runtime.submit(&k1, &make_req()).await.unwrap();
+        assert!(matches!(r1, Submission::Candidate { .. }));
+        assert_eq!(ledger.snapshot().total_supplier_micro_usd, 15_000);
+        assert_eq!(ledger.snapshot().total_billed_micro_usd, 18_000);
+        assert_eq!(ledger.pool_balance_micro_usd(), 1_000_000 - 18_000);
+
+        // Dynamic margin change to 50% (5_000 bps) immediately applies to Call 2.
+        ledger.set_profit_margin_bps(5_000).unwrap();
+        let k2 = TextRuntime::key("spend-test", "call-2").unwrap();
+        let r2 = runtime.submit(&k2, &make_req()).await.unwrap();
+        assert!(matches!(r2, Submission::Candidate { .. }));
+        assert_eq!(ledger.snapshot().total_billed_micro_usd, 18_000 + 22_500);
+
+        // Drain pool and enforce -> Call 3 is refused before hitting provider.
+        let remaining = ledger.pool_balance_micro_usd();
+        ledger.record_call(SpendCharge {
+            kind: ModelKind::Video,
+            provider: "fal".into(),
+            model: "seedance-2".into(),
+            supplier_micro_usd: remaining,
+            seat: None,
+        });
+        assert_eq!(ledger.pool_balance_micro_usd(), 0);
+        ledger.set_enforced(true);
+
+        let k3 = TextRuntime::key("spend-test", "call-3-blocked").unwrap();
+        let r3 = runtime.submit(&k3, &make_req()).await.unwrap();
+        assert!(matches!(
+            r3,
+            Submission::Settled {
+                outcome: TextOutcome::Unavailable(_),
+                ..
+            }
+        ));
+
+        // Unseeded payer cannot mint pool credits when enforcement is active.
+        assert_eq!(
+            ledger.contribute("seat-2", 500),
+            Err(PoolContributeError::InsufficientAccountBalance {
+                available_micro_usd: 0,
+                requested_micro_usd: 5_000_000,
+            })
+        );
+
+        // Non-host player (seat-2) has a funded balance and tops up $5 -> Call 4 succeeds!
+        ledger.set_account_balance("seat-2", 10_000_000);
+        ledger.contribute("seat-2", 500).unwrap();
+        assert_eq!(ledger.account_balance("seat-2"), Some(5_000_000));
+        let k4 = TextRuntime::key("spend-test", "call-4-recovered").unwrap();
+        let r4 = runtime.submit(&k4, &make_req()).await.unwrap();
+        assert!(matches!(r4, Submission::Candidate { .. }));
+
+        let recorded = lines.lock().unwrap();
+        assert!(recorded.iter().any(|l| l.starts_with("SPEND kind=text ")));
+        assert!(
+            recorded
+                .iter()
+                .any(|l| l.starts_with("SPEND refused kind=text "))
+        );
+    }
+}

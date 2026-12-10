@@ -22,7 +22,7 @@ fn segment(text: &str, highlight: bool) -> LineSegment {
 #[test]
 fn a_minimal_box_is_the_spoken_gold_centre_box_of_the_dungeon_master() {
     let narration = minimal();
-    assert_eq!(narration.speaker(), "Dungeon Master");
+    assert_eq!(narration.speaker(), "Storyteller");
     assert!(narration.voice);
     assert_eq!(narration.placement, NarrationPlace::Center);
     assert_eq!(narration.tone, PanelTone::Gold);

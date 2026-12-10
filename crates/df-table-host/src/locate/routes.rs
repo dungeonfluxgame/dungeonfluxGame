@@ -351,9 +351,12 @@ async fn relabel_stored(
 /// request was answered, so its lines are echoed as they come.
 pub fn text_runtime(app: &Arc<AppState>) -> Arc<TextRuntime> {
     let recorder = Arc::clone(app);
-    Arc::new(TextRuntime::from_environment(Arc::new(move |line| {
-        recorder.record_line_and_echo(line);
-    })))
+    Arc::new(
+        TextRuntime::from_environment(Arc::new(move |line| {
+            recorder.record_line_and_echo(line);
+        }))
+        .with_spend(Arc::clone(app.spend())),
+    )
 }
 
 /// The locate routes, with a text surface of their own built from the environment.

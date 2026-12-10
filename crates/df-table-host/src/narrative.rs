@@ -340,7 +340,7 @@ impl NarrativeDirector {
             },
             SceneChange::Narration {
                 text: Some(opening_intro.clone()),
-                speaker: Edit::Set("Dungeon Master".to_owned()),
+                speaker: Edit::Set("Storyteller".to_owned()),
                 badge: Edit::Set(Glyph::Star),
                 continue_label: Edit::Keep,
                 voice: None,

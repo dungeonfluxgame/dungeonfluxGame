@@ -39,6 +39,7 @@ pub mod routes;
 pub mod scene;
 pub mod serve;
 pub mod sight;
+pub mod spend;
 pub mod tempo;
 pub mod vfx;
 pub mod view;

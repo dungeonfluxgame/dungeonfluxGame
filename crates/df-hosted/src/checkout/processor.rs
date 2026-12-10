@@ -2,8 +2,9 @@
 //!
 //! `CheckoutProcessor` is what `Checkout` calls to start and recover a credit purchase and to
 //! mount a processor's routes; claims, replays and status are neutral reads over the claim row and
-//! the receipts. `Stripe` and `Paypal` are its adapters, chosen by configuration
-//! (`DF_CHECKOUT_PROCESSOR`). Processor wire types stay inside the adapters.
+//! the receipts. `Stripe` and `Paypal` are its adapters, enabled by `DF_STRIPE_*` and
+//! `DF_PAYPAL_*` (either or both may be configured at once). Processor wire types stay inside the
+//! adapters.
 
 use std::{future::Future, pin::Pin};
 

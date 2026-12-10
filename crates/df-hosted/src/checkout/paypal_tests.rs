@@ -2585,6 +2585,24 @@ async fn with_no_processor_configured_checkout_offers_nothing_and_refuses_to_cre
             none.create(account(), 2000, operation(63), None).await,
             Err(PortError::Unavailable)
         );
+        let app = super::router(none);
+        for request in [
+            Request::post("/app/api/payments/stripe/webhook")
+                .body(Body::from("{}"))
+                .unwrap(),
+            Request::post("/app/api/payments/paypal/webhook")
+                .body(Body::from("{}"))
+                .unwrap(),
+            Request::get(format!(
+                "/app/api/payments/paypal/return?checkout={}&token=O1",
+                "aa".repeat(16)
+            ))
+            .body(Body::empty())
+            .unwrap(),
+        ] {
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        }
     })
     .await;
 }

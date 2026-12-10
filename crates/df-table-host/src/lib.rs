@@ -170,6 +170,7 @@ pub mod services;
 pub mod shown_scene;
 pub mod sink;
 pub mod speech;
+pub mod spend;
 #[cfg_attr(
     not(feature = "dev-surfaces"),
     allow(dead_code, unused_imports, reason = "dev-only")

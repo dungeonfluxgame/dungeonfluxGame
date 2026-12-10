@@ -421,6 +421,21 @@ impl ImageGenerator {
                 None => Ok(()),
             })
             .map_err(|backend| GenerateError::Backend { job: None, backend })?;
+        let (width_px, height_px) = asked_size(&request, backend.as_ref());
+        let estimated_supplier =
+            df_commerce::margin::image_supplier_micro_usd(backend.name(), width_px, height_px);
+        if let Err(refusal) = app.spend().check_pool(estimated_supplier) {
+            app.record_line_and_echo(format!(
+                "SPEND refused kind=image backend={} reason={refusal:?}",
+                backend.name()
+            ));
+            return Err(GenerateError::Backend {
+                job: None,
+                backend: BackendError::Unaccepted {
+                    detail: refusal.to_string(),
+                },
+            });
+        }
         let (view, running) = self.open_job(request.name())?;
         app.record_line(
             ImageGenEvent::Requested {
@@ -724,6 +739,22 @@ impl ImageGenerator {
             }
             .line(),
         );
+        let supplier_micro_usd = df_commerce::margin::image_supplier_micro_usd(
+            backend.name(),
+            image.width_px,
+            image.height_px,
+        );
+        let (spend_entry, pool_balance) = app.spend().record_call(crate::spend::SpendCharge {
+            kind: df_commerce::margin::ModelKind::Image,
+            provider: backend.name().to_owned(),
+            model: backend.name().to_owned(),
+            supplier_micro_usd,
+            seat: None,
+        });
+        app.record_line_and_echo(crate::spend::format_spend_audit_line(
+            &spend_entry,
+            pool_balance,
+        ));
         let sidecar = self.write_provenance(request.name(), &provenance).await;
         Ok((provenance, sidecar))
     }

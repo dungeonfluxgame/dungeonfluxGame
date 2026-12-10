@@ -445,12 +445,29 @@ impl MusicComposer {
             ));
             let started = Instant::now();
             match this.run(job.clone(), now).await {
-                Ok(track) => record(format!(
-                    "BATTLE music composed level={level} id={} profile={} ms={}",
-                    track.id,
-                    track.profile,
-                    started.elapsed().as_millis()
-                )),
+                Ok(track) => {
+                    let length_seconds = u64::from(track.length_ms).div_ceil(1_000);
+                    let supplier_micro_usd = df_commerce::margin::music_supplier_micro_usd(
+                        length_seconds,
+                        df_commerce::margin::DEFAULT_MUSIC_MICRO_USD_PER_SECOND,
+                    );
+                    let billed = crate::spend::bill_and_log(
+                        "music",
+                        "elevenlabs",
+                        "music_v2",
+                        supplier_micro_usd,
+                    );
+                    record(format!(
+                        "BATTLE music composed level={level} id={} profile={} ms={} \
+                         supplier_micro_usd={} margin_bps={} billed_micro_usd={}",
+                        track.id,
+                        track.profile,
+                        started.elapsed().as_millis(),
+                        billed.supplier_micro_usd,
+                        billed.margin_bps,
+                        billed.billed_micro_usd,
+                    ));
+                }
                 Err(error) => record(format!(
                     "BATTLE music compose failed level={level} id={} cause={} ms={}",
                     job.id,

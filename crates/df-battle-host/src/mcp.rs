@@ -623,6 +623,27 @@ fn tool_definitions() -> Value {
                 },
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "pricing_margin_get",
+            "description": "Read the live battle-host profit margin in basis points.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "pricing_margin_set",
+            "description": "Update the live battle-host profit margin in basis points (0..=10000).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "profit_margin_bps": { "type": "integer", "minimum": 0, "maximum": 10000 }
+                },
+                "required": ["profit_margin_bps"],
+                "additionalProperties": false
+            }
         }
     ])
 }
@@ -674,6 +695,12 @@ struct LogsQueryArgs {
     level: Option<String>,
     #[serde(default)]
     limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PricingMarginSetArgs {
+    profit_margin_bps: u32,
 }
 
 fn tool_ok(payload: Value) -> Value {
@@ -823,6 +850,39 @@ async fn dispatch_tool_call(
                 let count = entries.len();
                 tool_ok(json!({ "count": count, "entries": entries }))
             }
+            Err(error) => tool_error(error),
+        },
+        "pricing_margin_get" => tool_ok(json!({
+            "profit_margin_bps": crate::spend::profit_margin_bps(),
+            "default_margin_bps": df_commerce::margin::DEFAULT_PROFIT_MARGIN_BPS,
+            "max_margin_bps": df_commerce::margin::MAX_PROFIT_MARGIN_BPS,
+        })),
+        "pricing_margin_set" => match parse_args::<PricingMarginSetArgs>(call.arguments) {
+            Ok(args) => match crate::spend::set_profit_margin_bps(args.profit_margin_bps) {
+                Ok(previous) => {
+                    let mut fields = Map::new();
+                    fields.insert("previous_bps".to_owned(), json!(previous));
+                    fields.insert(
+                        "profit_margin_bps".to_owned(),
+                        json!(args.profit_margin_bps),
+                    );
+                    host.log_structured(
+                        "admin",
+                        "info",
+                        "margin_updated",
+                        format!(
+                            "updated profit margin from {previous} bps to {} bps",
+                            args.profit_margin_bps
+                        ),
+                        fields,
+                    );
+                    tool_ok(json!({
+                        "previous_margin_bps": previous,
+                        "profit_margin_bps": crate::spend::profit_margin_bps(),
+                    }))
+                }
+                Err(error) => tool_error(error.to_string()),
+            },
             Err(error) => tool_error(error),
         },
         other => {

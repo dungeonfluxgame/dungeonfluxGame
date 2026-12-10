@@ -34,7 +34,7 @@ pub(super) fn landing() -> Node {
                 .child(
                     el("div")
                         .class("hero-inner")
-                        .child(el("p").class("subtitle-who").text("Your Dungeon Master"))
+                        .child(el("p").class("subtitle-who").text("Your Storyteller"))
                         .child(
                             heading("Get $10 of free play")
                                 .attr("id", "landing-title")

@@ -31,18 +31,22 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use df_ai::text::{
-    TextBackend, TextEvent, TextObserver, TextProfile, TextReceipt, TextRequest, TextService,
-    TextUsage,
+    TextBackend, TextEvent, TextEventKind, TextObserver, TextOutcome, TextProfile, TextReceipt,
+    TextRequest, TextService, TextUsage, UnavailableReason,
 };
 use df_ai::text_attempts::{
     AttemptOwner, AttemptScope, Basis, DurableTextService, OperationKey, TextAuthority,
 };
 use df_ai::text_fixture::MemoryAttemptStore;
 use df_campaign::table_link::descriptor::ProviderCapability;
+use df_commerce::margin::{
+    DEFAULT_PROFIT_MARGIN_BPS, ModelKind, apply_profit_margin, text_supplier_micro_usd,
+};
 
 use self::codex_text::{CodexRoute, CodexTextBackend};
 use self::responses_text::{ResponsesRoute, ResponsesTextBackend};
 use crate::environment;
+use crate::spend::{SessionSpendLedger, SpendCharge, format_spend_audit_line};
 
 pub use self::ask::{Asked, TextAskError};
 pub use self::cause::{ServiceReason, TextServiceCause};
@@ -133,6 +137,8 @@ enum TextAdapter {
 pub struct HostTextBackend {
     adapter: TextAdapter,
     in_flight: Arc<AtomicUsize>,
+    spend: Option<Arc<SessionSpendLedger>>,
+    record: Arc<dyn Fn(String) + Send + Sync>,
 }
 
 /// Counts one backend call while it lasts; dropping it (the call ended or was dropped) uncounts
@@ -155,6 +161,15 @@ impl Drop for InFlight<'_> {
 
 impl TextBackend for HostTextBackend {
     async fn complete(&self, request: &TextRequest) -> TextReceipt {
+        if let Some(spend) = &self.spend
+            && let Err(refusal) = spend.check_pool(1)
+        {
+            (self.record)(format!(
+                "SPEND refused kind=text profile={} reason={refusal:?}",
+                request.profile.as_str()
+            ));
+            return TextReceipt::from(TextOutcome::Unavailable(UnavailableReason::Interrupted));
+        }
         let _counted = InFlight::enter(&self.in_flight);
         match &self.adapter {
             TextAdapter::Responses(backend) => backend.complete(request).await,
@@ -337,10 +352,13 @@ impl BackendChoice {
         self,
         record: Arc<dyn Fn(String) + Send + Sync>,
         in_flight: Arc<AtomicUsize>,
+        spend: Option<Arc<SessionSpendLedger>>,
     ) -> HostTextBackend {
         let adapter = match self {
             Self::Responses(route) => TextAdapter::Responses(ResponsesTextBackend::new(route)),
-            Self::Codex(route) => TextAdapter::Codex(CodexTextBackend::new(route, record)),
+            Self::Codex(route) => {
+                TextAdapter::Codex(CodexTextBackend::new(route, Arc::clone(&record)))
+            }
             #[cfg(feature = "dev-surfaces")]
             Self::Fixture(host) => {
                 TextAdapter::Fixture(crate::fixture_host::judge::FixtureJudge::new(host))
@@ -348,7 +366,12 @@ impl BackendChoice {
             #[cfg(test)]
             Self::Scripted(script, _) => TextAdapter::Scripted(script),
         };
-        HostTextBackend { adapter, in_flight }
+        HostTextBackend {
+            adapter,
+            in_flight,
+            spend,
+            record,
+        }
     }
 }
 
@@ -363,9 +386,11 @@ impl TextAuthority for ProcessAuthority {
     }
 }
 
-/// Turns each text event into one audit line.
+/// Turns each text event into one audit line and bills completed model calls through the
+/// session spend ledger.
 pub struct LineObserver {
     record: Arc<dyn Fn(String) + Send + Sync>,
+    spend: Option<Arc<SessionSpendLedger>>,
 }
 
 /// A token count as a line writes it: the number, or `-` when the supplier did not report it.
@@ -404,6 +429,38 @@ pub(crate) fn event_line(event: &TextEvent) -> String {
 impl TextObserver for LineObserver {
     fn observe(&self, event: &TextEvent) {
         (self.record)(event_line(event));
+        if matches!(event.kind, TextEventKind::Answered | TextEventKind::Invalid)
+            && let Some(usage) = &event.usage
+        {
+            let profile = event.profile.as_str();
+            let (provider, model) = profile.split_once(':').unwrap_or((profile, profile));
+            let input_tokens = usage.input_tokens.unwrap_or(usage.total_tokens);
+            let cached_tokens = usage.cached_input_tokens.unwrap_or(0);
+            let output_tokens = usage.output_tokens.unwrap_or(0);
+            let supplier_micro_usd =
+                text_supplier_micro_usd(model, input_tokens, cached_tokens, output_tokens);
+            if let Some(spend) = &self.spend {
+                let (entry, balance) = spend.record_call(SpendCharge {
+                    kind: ModelKind::Text,
+                    provider: provider.to_owned(),
+                    model: model.to_owned(),
+                    supplier_micro_usd,
+                    seat: None,
+                });
+                (self.record)(format_spend_audit_line(&entry, balance));
+            } else if let Ok(billed) =
+                apply_profit_margin(supplier_micro_usd, DEFAULT_PROFIT_MARGIN_BPS)
+            {
+                (self.record)(format!(
+                    "SPEND kind=text provider={provider} model={model} supplier_micro_usd={} \
+                     margin_bps={} margin_micro_usd={} billed_micro_usd={}",
+                    billed.supplier_micro_usd,
+                    billed.margin_bps,
+                    billed.margin_micro_usd,
+                    billed.billed_micro_usd,
+                ));
+            }
+        }
     }
 }
 
@@ -446,14 +503,20 @@ struct RouteParts {
     store: Arc<MemoryAttemptStore>,
     authority: Arc<ProcessAuthority>,
     owner: AttemptOwner,
+    spend: Option<Arc<SessionSpendLedger>>,
 }
 
 impl RouteParts {
     fn route(&self, choice: BackendChoice, profile: TextProfile) -> TextRoute {
-        let backend = choice.into_backend(Arc::clone(&self.record), Arc::clone(&self.in_flight));
+        let backend = choice.into_backend(
+            Arc::clone(&self.record),
+            Arc::clone(&self.in_flight),
+            self.spend.clone(),
+        );
         let service = DurableTextService::new(
             TextService::new(backend).with_observer(LineObserver {
                 record: Arc::clone(&self.record),
+                spend: self.spend.clone(),
             }),
             Arc::clone(&self.store),
             Arc::clone(&self.authority),
@@ -545,6 +608,7 @@ impl TextRuntime {
             store: Arc::new(MemoryAttemptStore::default()),
             authority: Arc::new(ProcessAuthority { basis }),
             owner,
+            spend: None,
         };
         let default_route = Arc::new(parts.route(choice.clone(), profile));
         Self {
@@ -564,6 +628,20 @@ impl TextRuntime {
     #[must_use]
     pub fn with_persona_model(mut self, model: Option<String>) -> Self {
         self.persona_model = model;
+        self
+    }
+
+    /// Attaches the shared [`SessionSpendLedger`] so every text call deducts billed cost
+    /// (supplier + live profit margin) from the session pool and respects enforcement.
+    #[must_use]
+    pub fn with_spend(mut self, spend: Arc<SessionSpendLedger>) -> Self {
+        self.parts.spend = Some(spend);
+        let profile = self.default_route.profile.clone();
+        self.default_route = Arc::new(self.parts.route(self.choice.clone(), profile));
+        self.other_routes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
         self
     }
 

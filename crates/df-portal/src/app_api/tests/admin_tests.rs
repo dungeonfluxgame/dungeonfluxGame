@@ -503,3 +503,97 @@ async fn account_reviews_are_listed_and_searched_for_any_account_not_only_recent
         .await;
     assert_eq!(bad_cursor.code(), "invalid");
 }
+
+#[tokio::test]
+async fn pricing_margin_requires_operator_authorization_and_updates_dynamically() {
+    let harness = Harness::new().await;
+    let mut console = console(&harness).await;
+
+    // Non-admin customer is refused with 403 Forbidden on both GET and POST.
+    let mut customer = harness.browser();
+    customer.sign_up_verified("player@example.test").await;
+    let denied_get = customer.get("/app/api/admin/pricing/margin").await;
+    assert_eq!(denied_get.status, StatusCode::FORBIDDEN);
+    let denied_post = customer
+        .post(
+            "/app/api/admin/pricing/margin",
+            &json!({"profit_margin_bps": 2500}),
+        )
+        .await;
+    assert_eq!(denied_post.status, StatusCode::FORBIDDEN);
+
+    // Operator without ProviderControl can read, but cannot update.
+    let mut read_only_op = harness.browser();
+    read_only_op.sign_up_verified("readonly@example.test").await;
+    let read_only_id = read_only_op.account_id().await;
+    harness.ports.operators.set_grant(
+        read_only_id,
+        OperatorGrant {
+            capabilities: vec![OperatorCapability::SupportInspect],
+            has_second_factor: true,
+        },
+    );
+    let initial = read_only_op
+        .get("/app/api/admin/pricing/margin")
+        .await
+        .json();
+    assert_eq!(initial["profit_margin_bps"], json!(2_000));
+    assert_eq!(initial["default_margin_bps"], json!(2_000));
+    assert_eq!(initial["max_margin_bps"], json!(10_000));
+    let denied_write = read_only_op
+        .post(
+            "/app/api/admin/pricing/margin",
+            &json!({"profit_margin_bps": 3_000}),
+        )
+        .await;
+    assert_eq!(denied_write.status, StatusCode::FORBIDDEN);
+
+    // Full operator updates margin dynamically and sees the new value immediately.
+    let updated = console
+        .operator
+        .post(
+            "/app/api/admin/pricing/margin",
+            &json!({"profit_margin_bps": 3_500, "reason": "holiday promotion adjustment"}),
+        )
+        .await
+        .json();
+    assert_eq!(updated["profit_margin_bps"], json!(3_500));
+
+    let confirmed = console
+        .operator
+        .get("/app/api/admin/pricing/margin")
+        .await
+        .json();
+    assert_eq!(confirmed["profit_margin_bps"], json!(3_500));
+
+    // Boundary values 0 and 10_000 succeed; 10_001 is rejected.
+    let zero = console
+        .operator
+        .post(
+            "/app/api/admin/pricing/margin",
+            &json!({"profit_margin_bps": 0}),
+        )
+        .await
+        .json();
+    assert_eq!(zero["profit_margin_bps"], json!(0));
+
+    let max = console
+        .operator
+        .post(
+            "/app/api/admin/pricing/margin",
+            &json!({"profit_margin_bps": 10_000}),
+        )
+        .await
+        .json();
+    assert_eq!(max["profit_margin_bps"], json!(10_000));
+
+    let too_high = console
+        .operator
+        .post(
+            "/app/api/admin/pricing/margin",
+            &json!({"profit_margin_bps": 10_001}),
+        )
+        .await;
+    assert_eq!(too_high.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(too_high.code(), "invalid");
+}

@@ -1884,3 +1884,65 @@ pub(super) async fn close_table<S: AccountStore, M: EmailSender, P: Ports>(
 ) -> ApiResult<AdminActionView> {
     run_table_action(&state, caller, session_id, TableAction::Close, body).await
 }
+
+/// Admin view of the configured profit margin in basis points (`2_000` = 20.00%).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PricingMarginView {
+    pub profit_margin_bps: u32,
+    pub default_margin_bps: u32,
+    pub max_margin_bps: u32,
+}
+
+/// Request body for `POST /app/api/admin/pricing/margin`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct UpdatePricingMarginRequest {
+    profit_margin_bps: u32,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+/// `GET /app/api/admin/pricing/margin`: reads the current profit margin (operators only).
+pub(super) async fn pricing_margin<S: AccountStore, M: EmailSender, P: Ports>(
+    State(state): State<AppApiState<S, M, P>>,
+    SignedIn(caller): SignedIn,
+) -> ApiResult<PricingMarginView> {
+    let _operator = operator(&state, &caller, OperatorCapability::SupportInspect).await?;
+    reply(PricingMarginView {
+        profit_margin_bps: state.profit_margin_bps(),
+        default_margin_bps: df_commerce::margin::DEFAULT_PROFIT_MARGIN_BPS,
+        max_margin_bps: df_commerce::margin::MAX_PROFIT_MARGIN_BPS,
+    })
+}
+
+/// `POST /app/api/admin/pricing/margin`: dynamically updates the profit margin (`0..=10_000` bps).
+pub(super) async fn set_pricing_margin<S: AccountStore, M: EmailSender, P: Ports>(
+    State(state): State<AppApiState<S, M, P>>,
+    SessionPost(caller): SessionPost,
+    ApiBody(body): ApiBody<UpdatePricingMarginRequest>,
+) -> ApiResult<PricingMarginView> {
+    let operator = operator(&state, &caller, OperatorCapability::ProviderControl).await?;
+    let previous = state
+        .set_profit_margin_bps(body.profit_margin_bps)
+        .map_err(|_| ApiFailure::of(ErrorCode::Invalid))?;
+    let reason = body
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .unwrap_or("admin_update");
+    df_observe::record_audit_line(
+        "app_api.admin",
+        format!(
+            "ADMIN margin_updated operator={} previous_bps={previous} profit_margin_bps={} \
+             reason={reason:?}",
+            ids::account_text(operator.account),
+            body.profit_margin_bps
+        ),
+    );
+    reply(PricingMarginView {
+        profit_margin_bps: state.profit_margin_bps(),
+        default_margin_bps: df_commerce::margin::DEFAULT_PROFIT_MARGIN_BPS,
+        max_margin_bps: df_commerce::margin::MAX_PROFIT_MARGIN_BPS,
+    })
+}

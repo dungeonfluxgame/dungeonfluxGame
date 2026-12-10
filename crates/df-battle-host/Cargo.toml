@@ -23,6 +23,7 @@ df-rpc-bridge = { path = "../df-rpc-bridge" }
 df-rig = { path = "../df-rig" }
 df-observe = { path = "../df-observe" }
 df-ai = { path = "../df-ai" }
+df-commerce = { path = "../df-commerce" }
 # The main game's text surface and speech port, reused for the DM's narration (`narration`).
 df-narrative = { path = "../df-narrative" }
 df-table-host = { path = "../df-table-host" }

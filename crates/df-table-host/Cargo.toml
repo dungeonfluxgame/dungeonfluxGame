@@ -29,6 +29,7 @@ df-rpc-bridge = { path = "../df-rpc-bridge" }
 df-observe = { path = "../df-observe" }
 df-rules = { path = "../df-rules" }
 df-campaign = { path = "../df-campaign" }
+df-commerce = { path = "../df-commerce" }
 df-imagery = { path = "../df-imagery" }
 df-ai = { path = "../df-ai" }
 df-providers = { path = "../df-providers" }

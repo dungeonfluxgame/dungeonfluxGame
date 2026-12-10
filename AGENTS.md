@@ -32,6 +32,52 @@ version impact and release steps are in [planning/versioning-policy.md](planning
   [.github/workflows/rollback.yml](.github/workflows/rollback.yml) (`target_version: vX.Y.Z`) or on
   the host with `deploy/demo/deploy.sh <vX.Y.Z|--rollback>`.
 
+### Mandatory Legal, IP, FinTech & Privacy Guardrails
+
+All code, prompts, assets, pricing, payments, and public copy MUST obey the Florida LLC legal and
+compliance constraints documented in
+[planning/florida-llc-legal-and-business-plan.md](planning/florida-llc-legal-and-business-plan.md):
+
+- **SRD 5.2.1 (CC-BY-4.0) & Zero WotC Product Identity:**
+  - Rely exclusively on the System Reference Document 5.2.1 (`SRD 5.2.1`, Creative Commons Attribution
+    4.0 International) and original content. Never include Wizards of the Coast Product Identity
+    creatures, spells, settings, or non-SRD 2024 PHB/MM/DMG exclusives (e.g., Beholder, Mind Flayer
+    / Illithid, Displacer Beast, Carrion Crawler, Githyanki, Umber Hulk, Yuan-ti, Forgotten Realms,
+    Waterdeep, Baldur's Gate, Eberron, Ravenloft, Planescape, Strahd, Vecna, Mordenkainen, Tasha,
+    Xanathar) in `df-content`, seed adventures, or AI prompts.
+  - Preserve the exact verbatim SRD 5.2.1 CC-BY-4.0 attribution notice in public legal footers and
+    in-app credits.
+  - **Brand & Trademark hygiene:** Never embed `"dnd"` or `"d&d"` in new domains, trademarks, or
+    product descriptors (`DUNGEONFLUX` is the brand; migrate legacy `dungeonfluxdnd.com` references
+    before commercial launch). Do not use `"Dungeon Master"` in user-facing UI or marketing copy;
+    use `"Storyteller"` or `"Game Master"`.
+- **Closed-Loop Prepaid Compute Credits (FinCEN / Florida Ch. 560):**
+  - Service credits are strictly closed-loop, non-transferable, and non-cashable (no P2P transfers,
+    no cash-out wallets, no redemption outside DungeonFlux).
+  - Enforce a hard per-account and session-pool credit balance ceiling strictly below `$2,000`
+    (`<= $1,999`, default pilot cap `$500` / `500_000_000` micro-USD in `df-commerce` and
+    `df-table-host`). Reject any top-up or contribution that would push a balance or pool over the
+    configured cap.
+  - Frame multi-player funding in user-facing and legal copy as a **Shared Session Compute
+    Authorization** (not a "pot" or pooled cash wallet).
+  - Purchased credits never expire (Fla. Stat. § 501.95 / § 717.1045); promotional credits may carry
+    a clearly disclosed 30-day expiration and have zero cash value. Refunds follow a narrow 14-day
+    untouched-pack window plus defect/shutdown remedies (never an on-demand cash-out wallet).
+- **Payment Processors & Dev Safety:**
+  - Launch live commercial billing **Stripe-only** (`DF_PAYPAL_LIVE=false`) until PayPal Compliance
+    explicitly approves prepaid compute credits in writing.
+  - Never enforce live Stripe/PayPal keys or block local play in `Profile::Development`.
+- **AI Provider Commercial Licenses, Biometric Privacy (BIPA) & Content Safety:**
+  - Never self-host non-commercial model weights (e.g., `FLUX.1 [dev]` requires a commercial license;
+    use commercial APIs or Apache-2.0 weights such as `FLUX.1 [schnell]`).
+  - Never use Free-tier Google AI Studio APIs for commercial traffic (use paid API / Vertex AI).
+  - Pass `mip_opt_out=true` on Deepgram STT calls and enable Zero Data Retention (ZDR) on Groq.
+  - **No voiceprints / Illinois BIPA:** Never extract, derive, or store biometric voiceprints or
+    speaker-identification embeddings from player audio. Discard raw STT audio immediately after
+    transcription unless explicit opt-in diagnostic consent is recorded.
+  - **Content safety & jurisdiction:** Enforce an explicit NSFW / sexually explicit content ban in
+    AI system prompts (Stripe AUP compliance) and restrict the commercial pilot to US 18+ adults.
+
 Behavioral guidelines to reduce common LLM coding mistakes. Merge with project-specific instructions as needed.
 
 **Tradeoff:** These guidelines bias toward caution over speed. For trivial tasks, use judgment.

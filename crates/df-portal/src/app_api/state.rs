@@ -1,7 +1,9 @@
 //! What every handler shares: the account service, the configured origin and the ports.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
+use df_commerce::margin::{DEFAULT_PROFIT_MARGIN_BPS, MarginError, validate_margin_bps};
 use df_customer::{AccountStore, Authenticated, CustomerService, EmailSender, ServiceError};
 
 use super::table_origin::TableOrigin;
@@ -14,6 +16,7 @@ pub struct AppApiState<S, M, P> {
     pub(super) ports: Arc<P>,
     pub(super) table_origin: Arc<TableOrigin>,
     pub(super) table_tasks: Arc<TableTasks>,
+    pub(super) profit_margin_bps: Arc<AtomicU32>,
 }
 
 /// The most table actions in flight at once; another is refused as busy.
@@ -154,6 +157,7 @@ impl<S, M, P> Clone for AppApiState<S, M, P> {
             ports: Arc::clone(&self.ports),
             table_origin: Arc::clone(&self.table_origin),
             table_tasks: Arc::clone(&self.table_tasks),
+            profit_margin_bps: Arc::clone(&self.profit_margin_bps),
         }
     }
 }
@@ -166,7 +170,20 @@ impl<S, M, P> AppApiState<S, M, P> {
             ports,
             table_origin: Arc::new(TableOrigin::none()),
             table_tasks: Arc::new(TableTasks::default()),
+            profit_margin_bps: Arc::new(AtomicU32::new(DEFAULT_PROFIT_MARGIN_BPS)),
         }
+    }
+
+    /// Current configured profit margin in basis points (default `2_000` = 20.00%).
+    pub fn profit_margin_bps(&self) -> u32 {
+        self.profit_margin_bps.load(Ordering::Relaxed)
+    }
+
+    /// Dynamically updates the configured profit margin in basis points (`0..=10_000`),
+    /// returning the previous value.
+    pub fn set_profit_margin_bps(&self, margin_bps: u32) -> Result<u32, MarginError> {
+        let validated = validate_margin_bps(margin_bps)?;
+        Ok(self.profit_margin_bps.swap(validated, Ordering::Relaxed))
     }
 
     /// The table work this state runs, for the composition to end at shutdown

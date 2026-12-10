@@ -48,7 +48,7 @@ use crate::path::{
     PLAY_HELLO, PLAY_HERO_ACCOUNT, PLAY_HERO_CHRONICLE, PLAY_HERO_DELETE, PLAY_HERO_EXPORT,
     PLAY_HERO_IMPORT, PLAY_HERO_RENAME, PLAY_HEROES, PLAY_JOIN, PLAY_JOIN_CODE, PLAY_JOIN_STATUS,
     PLAY_ROOM, PLAY_SEAT_ACTION, PLAY_SEAT_HOST, PLAY_SEAT_HOST_KICK, PLAY_SEAT_HOST_SKIP,
-    PLAY_SEAT_PRIVACY, PLAY_SEAT_VIEW, query_value,
+    PLAY_SEAT_POOL_CONTRIBUTE, PLAY_SEAT_PRIVACY, PLAY_SEAT_VIEW, query_value,
 };
 use crate::phone_kit::shell::PhoneHeader;
 use crate::seat::play::{RollSeen, play_of};
@@ -1554,6 +1554,24 @@ async fn on_tap(tap: SeatTap) {
                     log_error(
                         ErrorSource::Net,
                         &format!("could not link hero account: {}", player_words(&error)),
+                    );
+                }
+            }
+        }
+        SeatTap::ContributePool(amount_cents) => {
+            let body = crate::seat::wire::PoolContributeRequest { amount_cents };
+            match post::<_, crate::seat::wire::SessionPoolView>(PLAY_SEAT_POOL_CONTRIBUTE, &body)
+                .await
+            {
+                Ok(_) => {
+                    if let Ok(view) = get::<SeatView>(PLAY_SEAT_VIEW).await {
+                        apply(SeatEvent::ViewLoaded(view));
+                    }
+                }
+                Err(error) => {
+                    log_error(
+                        ErrorSource::Net,
+                        &format!("could not add to session pool: {}", player_words(&error)),
                     );
                 }
             }

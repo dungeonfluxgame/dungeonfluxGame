@@ -816,6 +816,37 @@ fn tool_definitions() -> Value {
                 },
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "pricing_margin_get",
+            "description": "Read live profit margin (bps) and session pool enforcement state.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "pricing_margin_set",
+            "description": "Update live profit margin (0..=10000 bps) and pool enforcement.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "profit_margin_bps": { "type": "integer", "minimum": 0, "maximum": 10000 },
+                    "enforced": { "type": "boolean" }
+                },
+                "required": ["profit_margin_bps"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "session_pool_status",
+            "description": "Read the session spend and pool ledger snapshot.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }
         }
     ])
 }
@@ -890,6 +921,14 @@ struct LogsQueryArgs {
     level: Option<String>,
     #[serde(default)]
     limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PricingMarginSetArgs {
+    profit_margin_bps: u32,
+    #[serde(default)]
+    enforced: Option<bool>,
 }
 
 fn dispatch_tool_call(state: &AppState, id: Value, params: &Value) -> JsonRpcResponse {
@@ -1060,6 +1099,62 @@ fn dispatch_tool_call(state: &AppState, id: Value, params: &Value) -> JsonRpcRes
                     "entries": entries
                 })),
             )
+        }
+        "pricing_margin_get" => JsonRpcResponse::ok(
+            id,
+            tool_ok(json!({
+                "profit_margin_bps": state.spend().profit_margin_bps(),
+                "default_margin_bps": df_commerce::margin::DEFAULT_PROFIT_MARGIN_BPS,
+                "max_margin_bps": df_commerce::margin::MAX_PROFIT_MARGIN_BPS,
+                "enforced": state.spend().enforced(),
+                "pool_balance_micro_usd": state.spend().pool_balance_micro_usd(),
+            })),
+        ),
+        "pricing_margin_set" => {
+            let args: PricingMarginSetArgs = match serde_json::from_value(arguments) {
+                Ok(args) => args,
+                Err(error) => {
+                    return JsonRpcResponse::ok(
+                        id,
+                        tool_error("invalid_argument", error.to_string()),
+                    );
+                }
+            };
+            match state.spend().set_profit_margin_bps(args.profit_margin_bps) {
+                Ok(previous) => {
+                    if let Some(enforced) = args.enforced {
+                        state.spend().set_enforced(enforced);
+                    }
+                    state.emit_structured_log(
+                        "info",
+                        "ADMIN",
+                        "margin_updated",
+                        BTreeMap::from([
+                            ("previous_bps".to_owned(), previous.to_string()),
+                            (
+                                "profit_margin_bps".to_owned(),
+                                args.profit_margin_bps.to_string(),
+                            ),
+                            ("enforced".to_owned(), state.spend().enforced().to_string()),
+                        ]),
+                    );
+                    JsonRpcResponse::ok(
+                        id,
+                        tool_ok(json!({
+                            "previous_margin_bps": previous,
+                            "profit_margin_bps": state.spend().profit_margin_bps(),
+                            "enforced": state.spend().enforced(),
+                        })),
+                    )
+                }
+                Err(error) => {
+                    JsonRpcResponse::ok(id, tool_error("margin_out_of_range", error.to_string()))
+                }
+            }
+        }
+        "session_pool_status" => {
+            let snapshot = state.spend().snapshot();
+            JsonRpcResponse::ok(id, tool_ok(json!(snapshot)))
         }
         other => JsonRpcResponse::err(id, -32602, format!("unknown tool: {other}")),
     }

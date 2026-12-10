@@ -129,6 +129,7 @@ fn seated_view(ready: bool) -> SeatView {
         saved_adventures: Vec::new(),
         active_battle: None,
         pending_chronicle: None,
+        session_pool: None,
     }
 }
 

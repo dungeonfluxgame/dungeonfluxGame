@@ -761,13 +761,21 @@ impl Inner {
             status: LedgerStatus::Requested,
             ms: None,
         });
+        let billed = crate::spend::bill_and_log(
+            "video",
+            self.video.provider().key(),
+            self.video.model(),
+            cost,
+        );
         record(format!(
             "BATTLE finisher request id={id} level={level} clip={} provider={} model={} \
-seconds={} cost_micro_dollars={cost}",
+seconds={} cost_micro_dollars={cost} margin_bps={} billed_micro_usd={}",
             short(clip),
             self.video.provider().key(),
             self.video.model(),
             request.seconds,
+            billed.margin_bps,
+            billed.billed_micro_usd,
         ));
         Admission::Granted
     }

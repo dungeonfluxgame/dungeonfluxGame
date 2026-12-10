@@ -247,6 +247,10 @@ fn admin_routes<S: AccountStore, M: EmailSender, P: Ports>() -> Router<AppApiSta
             "/app/api/admin/tables/{session_id}/close",
             post(admin::close_table::<S, M, P>),
         )
+        .route(
+            "/app/api/admin/pricing/margin",
+            get(admin::pricing_margin::<S, M, P>).post(admin::set_pricing_margin::<S, M, P>),
+        )
 }
 
 fn campaign_routes<S: AccountStore, M: EmailSender, P: Ports>() -> Router<AppApiState<S, M, P>> {

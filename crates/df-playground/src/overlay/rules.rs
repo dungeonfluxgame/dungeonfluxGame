@@ -10,7 +10,7 @@ use crate::limits::{HEALTH_AMBER_PERCENT, HEALTH_RED_PERCENT};
 use crate::overlay::{NarrationBox, PartyLook, Progress, SeatStrip};
 
 /// What the narrator is called when a narration box does not say.
-pub const DEFAULT_NARRATOR_LABEL: &str = "Dungeon Master";
+pub const DEFAULT_NARRATOR_LABEL: &str = "Storyteller";
 /// The word on an open seat's card.
 pub const OPEN_SEAT_WORD: &str = "Open Seat";
 

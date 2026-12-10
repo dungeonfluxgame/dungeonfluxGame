@@ -397,6 +397,7 @@ mod screens {
             saved_adventures: Vec::new(),
             active_battle: None,
             pending_chronicle: None,
+            session_pool: None,
         }
     }
 
@@ -434,10 +435,44 @@ mod screens {
             SeatTap::RenameHero(4),
             SeatTap::DeleteHero(4),
             SeatTap::LinkHeroAccount(4),
+            SeatTap::ContributePool(500),
         ] {
             assert_eq!(SeatTap::from_action(&tap.action()), Some(tap), "{tap:?}");
         }
         assert_eq!(SeatTap::from_action("toggle:sound"), None);
+    }
+
+    #[test]
+    fn lobby_shows_session_pool_balance_and_contribute_button_for_every_player() {
+        for is_host in [true, false] {
+            let mut machine = seated();
+            let mut view = lobby_view(false);
+            view.is_host = is_host;
+            view.session_pool = Some(crate::seat::wire::SessionPoolSummary {
+                balance_micro_usd: 12_500_000,
+                total_contributed_micro_usd: 15_000_000,
+                total_billed_micro_usd: 2_500_000,
+                profit_margin_bps: 2_000,
+                enforced: true,
+            });
+            machine.apply(SeatEvent::ViewLoaded(view));
+            let screen = screen_of(&machine).expect("lobby screen");
+            assert!(
+                screen
+                    .lead
+                    .as_deref()
+                    .is_some_and(|lead| lead.contains("Session pool: $12.50.")),
+                "expected session pool balance in lead, got {:?}",
+                screen.lead
+            );
+            assert!(
+                screen
+                    .buttons
+                    .iter()
+                    .any(|b| b.tap == SeatTap::ContributePool(500)),
+                "every player (is_host={is_host}) must have the Add $5 to session pool button"
+            );
+        }
     }
 
     #[test]
@@ -748,6 +783,7 @@ mod play {
             saved_adventures: Vec::new(),
             active_battle: None,
             pending_chronicle: None,
+            session_pool: None,
         }
     }
 
@@ -1023,6 +1059,7 @@ mod hero_header {
             saved_adventures: Vec::new(),
             active_battle: None,
             pending_chronicle: None,
+            session_pool: None,
         }
     }
 

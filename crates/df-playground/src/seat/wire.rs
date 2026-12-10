@@ -462,6 +462,49 @@ pub struct SeatView {
     /// End-of-run backstory/loot carry-over offer waiting for this player's decision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_chronicle: Option<Box<PendingChronicleOffer>>,
+    /// Shared session pool balance and spend summary visible to every seated player.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_pool: Option<SessionPoolSummary>,
+}
+
+/// Compact summary of the shared session pool carried on [`SeatView`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionPoolSummary {
+    pub balance_micro_usd: u64,
+    pub total_contributed_micro_usd: u64,
+    pub total_billed_micro_usd: u64,
+    pub profit_margin_bps: u32,
+    pub enforced: bool,
+}
+
+/// One player's cumulative contribution to the shared session pool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PoolContributor {
+    pub seat: String,
+    pub contributed_micro_usd: u64,
+}
+
+/// `path::PLAY_SEAT_POOL` and `path::PLAY_SEAT_POOL_CONTRIBUTE` reply: full session pool status
+/// for a seated player (host or non-host).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionPoolView {
+    pub balance_micro_usd: u64,
+    pub total_contributed_micro_usd: u64,
+    pub total_billed_micro_usd: u64,
+    pub profit_margin_bps: u32,
+    pub enforced: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub your_account_balance_micro_usd: Option<u64>,
+    pub your_contributed_micro_usd: u64,
+    #[serde(default)]
+    pub contributors: Vec<PoolContributor>,
+}
+
+/// `path::PLAY_SEAT_POOL_CONTRIBUTE` request body: amount in whole US cents to add to the pool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PoolContributeRequest {
+    pub amount_cents: u64,
 }
 
 /// Summary of one saved adventure shown on the host's Continue screen.

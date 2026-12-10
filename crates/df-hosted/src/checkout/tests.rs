@@ -4534,3 +4534,88 @@ async fn total_of(fixture: &Fixture) -> i64 {
         .unwrap()
         .get::<_, i64>(0)
 }
+
+#[tokio::test]
+async fn development_checkout_completes_without_processor_secrets_and_webhooks_return_503() {
+    with_fixture(async |fixture, fake| {
+        let initial = fixture.checkout(fake).await;
+        let dev = Checkout::configured(
+            Profile::Development,
+            fixture.connection().await,
+            initial.finance.clone(),
+            None,
+            ORIGIN,
+            df_customer::Tunables::default().policy(df_customer::ThrottleScope::CheckoutPerAccount),
+        )
+        .await
+        .unwrap()
+        .with_paypal(fixture.connection().await, None, ORIGIN)
+        .unwrap();
+
+        // Development profile offers dev checkout in test mode with zero processor secrets.
+        let offers = dev.offers();
+        assert!(offers.is_test_mode);
+        assert_eq!(offers.methods.len(), 1);
+        assert_eq!(offers.methods[0].id, Processor::DEVELOPMENT.name());
+
+        // Creating and completing a development checkout credits once and replays idempotently.
+        let created = dev
+            .create(
+                account(),
+                2_000,
+                OperationId::from_bytes(&[104; 16]).unwrap(),
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(created.redirect_url.starts_with("/app/dev/checkouts/"));
+        let checkout_id = CheckoutId::from_hex(&created.checkout_id).unwrap();
+        assert_eq!(
+            dev.status(account(), checkout_id).await.unwrap().status,
+            CheckoutStatus::Pending
+        );
+        dev.complete(account(), checkout_id).await.unwrap();
+        assert_eq!(
+            dev.status(account(), checkout_id).await.unwrap().status,
+            CheckoutStatus::Paid
+        );
+        // Replaying completion must not double-credit the account.
+        dev.complete(account(), checkout_id).await.unwrap();
+        let row = fixture
+            .connection()
+            .await
+            .client
+            .query_one(
+                "SELECT count(*), coalesce(sum(original_micro_dollars), 0)::bigint \
+                 FROM finance.funding_lot WHERE processor = 'development'",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            (row.get::<_, i64>(0), row.get::<_, i64>(1)),
+            (1, 20_000_000)
+        );
+
+        // Payment webhook and return routes stay mounted and fail closed with 503 in dev mode.
+        let app = super::router(dev);
+        for request in [
+            Request::post("/app/api/payments/stripe/webhook")
+                .body(Body::from("{}"))
+                .unwrap(),
+            Request::post("/app/api/payments/paypal/webhook")
+                .body(Body::from("{}"))
+                .unwrap(),
+            Request::get(format!(
+                "/app/api/payments/paypal/return?checkout={}&token=O1",
+                created.checkout_id
+            ))
+            .body(Body::empty())
+            .unwrap(),
+        ] {
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        }
+    })
+    .await;
+}

@@ -8,6 +8,7 @@ publish = false
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 df-assets = { path = "../df-assets" }
+df-commerce = { path = "../df-commerce" }
 df-customer = { path = "../df-customer" }
 df-campaign = { path = "../df-campaign" }
 df-account-app = { path = "../df-account-app" }

@@ -28,6 +28,7 @@ pub mod hold_back;
 pub mod keys;
 pub mod ledger;
 pub mod lifecycle;
+pub mod margin;
 pub mod plan;
 pub mod pot;
 pub mod price_schedule;

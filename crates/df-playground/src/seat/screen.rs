@@ -63,6 +63,9 @@ pub enum SeatTap {
     DeleteHero(u64),
     /// Link an owned hero and seat to a DungeonFlux account ID (`PLAY_HERO_ACCOUNT`).
     LinkHeroAccount(u64),
+    /// Contribute `amount_cents` from this player's account balance to the shared session pool
+    /// (`PLAY_SEAT_POOL_CONTRIBUTE`). Available to every seated player (host and non-host).
+    ContributePool(u64),
 }
 
 const TAP_PREFIX: &str = "seat:";
@@ -100,6 +103,7 @@ impl SeatTap {
             Self::RenameHero(id) => format!("hero-rename-{id}"),
             Self::DeleteHero(id) => format!("hero-delete-{id}"),
             Self::LinkHeroAccount(id) => format!("hero-account-{id}"),
+            Self::ContributePool(cents) => format!("pool-add-{cents}"),
         };
         format!("{TAP_PREFIX}{word}")
     }
@@ -131,6 +135,7 @@ impl SeatTap {
                 .or_else(|| numbered("hero-rename-").map(Self::RenameHero))
                 .or_else(|| numbered("hero-delete-").map(Self::DeleteHero))
                 .or_else(|| numbered("hero-account-").map(Self::LinkHeroAccount))
+                .or_else(|| numbered("pool-add-").map(Self::ContributePool))
                 .or_else(|| numbered("hero-").map(Self::PlayHero))
                 .or_else(|| {
                     numbered("say-")
@@ -1057,6 +1062,11 @@ fn seated(machine: &SeatMachine, seat: &SeatCard, view: Option<&SeatView>) -> Op
         ButtonKind::Danger,
         SeatTap::Act(LobbyStep::Leave),
     ));
+    buttons.push(button(
+        "Add $5 to session pool",
+        ButtonKind::Secondary,
+        SeatTap::ContributePool(500),
+    ));
     if view.is_host {
         buttons.push(button(
             HostChoice::Home.label(),
@@ -1071,6 +1081,21 @@ fn seated(machine: &SeatMachine, seat: &SeatCard, view: Option<&SeatView>) -> Op
                 SeatTap::HostKick(other.seat),
             ));
         }
+    }
+    let mut lead = if view.is_host && view.story_state == StoryState::Plotting {
+        format!(
+            "{} The story is still being written.",
+            lobby_lead(&view.players)
+        )
+    } else if view.is_host {
+        lobby_lead(&view.players)
+    } else {
+        format!("{} {}.", lobby_lead(&view.players), waiting_for_host(view))
+    };
+    if let Some(pool) = &view.session_pool {
+        let dollars = pool.balance_micro_usd / 1_000_000;
+        let cents = (pool.balance_micro_usd % 1_000_000) / 10_000;
+        lead.push_str(&format!(" Session pool: ${dollars}.{cents:02}."));
     }
     Some(JoinScreen {
         header: Some(seat_header(machine, seat)),
@@ -1088,18 +1113,7 @@ fn seated(machine: &SeatMachine, seat: &SeatCard, view: Option<&SeatView>) -> Op
             }
         }),
         heading: Some("At the table".to_owned()),
-        lead: Some(
-            if view.is_host && view.story_state == StoryState::Plotting {
-                format!(
-                    "{} The story is still being written.",
-                    lobby_lead(&view.players)
-                )
-            } else if view.is_host {
-                lobby_lead(&view.players)
-            } else {
-                format!("{} {}.", lobby_lead(&view.players), waiting_for_host(view))
-            },
-        ),
+        lead: Some(lead),
         showcase: showcase(view),
         table: table_cards(view),
         // How the last day ended stays in view at the table until the next day starts; a start

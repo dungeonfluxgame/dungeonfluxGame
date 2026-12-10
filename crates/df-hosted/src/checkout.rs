@@ -1,9 +1,9 @@
 //! Hosted checkout persists receipts; only verified processor webhooks settle Stripe purchases.
 //!
 //! Owned boundary: `CheckoutPort` (df-portal) is the port for buying credit; `Stripe` and
-//! `Paypal` here
-//! are its private adapters, chosen by `DF_CHECKOUT_PROCESSOR`.
-//! `df_commerce::ports::PaymentGateway`
+//! `Paypal` here are its private adapters, enabled by `DF_STRIPE_*` and `DF_PAYPAL_*` (either or
+//! both may be active simultaneously; `Profile::Development` falls back to dev checkout when both
+//! are unset). `df_commerce::ports::PaymentGateway`
 //! is the subscription-billing gateway (subscriptions, invoices) and does not model one-time credit
 //! top-ups, so it is not used here.
 
@@ -68,7 +68,7 @@ impl Processor {
     /// reading receipts of a processor that is no longer configured.
     const KNOWN: &'static [Self] = &[Self::STRIPE, Self::PAYPAL, Self::DEVELOPMENT];
 
-    /// The name stored in claim rows and accepted by `DF_CHECKOUT_PROCESSOR`.
+    /// The name stored in claim rows and offered to the customer as a payment method id.
     pub(crate) fn name(self) -> &'static str {
         self.name
     }
@@ -128,14 +128,23 @@ impl Checkout {
     }
 }
 
-/// The routes of every configured processor.
+/// The inbound payment routes of every processor. Configured processors serve their full
+/// webhook/return flows; unconfigured processors stay mounted and fail closed with
+/// `503 Service Unavailable` so callbacks never fall through to 404 or the SPA shell.
 pub(crate) fn router(checkout: Checkout) -> axum::Router {
-    checkout
+    let mut router = checkout
         .processors
         .iter()
         .fold(axum::Router::new(), |router, adapter| {
             router.merge(adapter.routes(checkout.clone()))
-        })
+        });
+    if checkout.stripe.is_none() {
+        router = router.merge(webhook::router(checkout.clone()));
+    }
+    if checkout.paypal.is_none() {
+        router = router.merge(paypal_webhook::router(checkout));
+    }
+    router
 }
 
 #[derive(Clone)]

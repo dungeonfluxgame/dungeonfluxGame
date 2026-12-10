@@ -257,6 +257,8 @@ pub struct AppState {
     narrative: crate::narrative::NarrativeDirector,
     /// Persistent daily cost ledger for TTS and music generation (with daily TTS budget cap).
     audio_cost: Arc<crate::audio_cost::AudioCostLedger>,
+    /// Unified persistent session spend & pool ledger (all model calls + dynamic profit margin).
+    spend: Arc<crate::spend::SessionSpendLedger>,
     /// Bounded ring buffer of structured runtime log events for live inspection via MCP.
     runtime_logs: Arc<crate::mcp::RuntimeLogBuffer>,
     /// Thread-safe registry of built-in and custom runtime toggles exposed via MCP.
@@ -283,9 +285,13 @@ impl AppState {
         kind_directory: PathBuf,
         playground_files: PlaygroundFiles,
     ) -> Self {
-        let seats = SeatDesk::new(playground_files.assets().join(PLAYERS_DIRECTORY));
+        let players_dir = playground_files.assets().join(PLAYERS_DIRECTORY);
+        let seats = SeatDesk::new(players_dir.clone());
         let audio_cost = Arc::new(crate::audio_cost::AudioCostLedger::from_environment(
             playground_files.assets(),
+        ));
+        let spend = Arc::new(crate::spend::SessionSpendLedger::from_environment(
+            &players_dir,
         ));
         let playground = PlaygroundState::new(playground_files, new_boot_id());
         let runtime_logs = Arc::new(crate::mcp::RuntimeLogBuffer::default());
@@ -338,6 +344,7 @@ impl AppState {
             text: OnceLock::new(),
             narrative: crate::narrative::NarrativeDirector::new(),
             audio_cost,
+            spend,
             runtime_logs,
             toggles,
             battle_session: crate::battle_session::BattleSession::default(),
@@ -464,6 +471,11 @@ impl AppState {
     /// Persistent daily cost ledger for TTS and music generation.
     pub fn audio_cost(&self) -> &Arc<crate::audio_cost::AudioCostLedger> {
         &self.audio_cost
+    }
+
+    /// Unified persistent session spend & pool ledger for all model calls.
+    pub fn spend(&self) -> &Arc<crate::spend::SessionSpendLedger> {
+        &self.spend
     }
 
     /// Bounded ring buffer of structured runtime log events for live inspection via MCP.

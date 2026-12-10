@@ -25,18 +25,18 @@ use df_playground::pages::wire::{BuyDone, PagesErrorKind};
 use df_playground::path::{
     PLAY_HELLO, PLAY_HERO_ACCOUNT, PLAY_HERO_CHRONICLE, PLAY_HERO_DELETE, PLAY_HERO_EXPORT,
     PLAY_HERO_IMPORT, PLAY_HERO_RENAME, PLAY_HEROES, PLAY_JOIN, PLAY_JOIN_CODE, PLAY_JOIN_STATUS,
-    PLAY_ROOM, PLAY_SEAT_ACTION, PLAY_SEAT_HOST, PLAY_SEAT_PRIVACY, PLAY_SEAT_TRANSCRIBE,
-    PLAY_SEAT_VIEW,
+    PLAY_ROOM, PLAY_SEAT_ACTION, PLAY_SEAT_HOST, PLAY_SEAT_POOL, PLAY_SEAT_POOL_CONTRIBUTE,
+    PLAY_SEAT_PRIVACY, PLAY_SEAT_TRANSCRIBE, PLAY_SEAT_VIEW,
 };
 use df_playground::scene::SceneChange;
 use df_playground::seat::wire::{
     AnsweredBy, CastDone, ChronicleDecision, CodeCheck, CodeTaken, HelloReply,
     HeroAccountLinkRequest, HeroChronicleEntry, HeroDeleteRequest, HeroExportRequest,
     HeroImportRequest, HeroPassportReply, HeroRenameRequest, HeroesReply, HostChoice,
-    HostClaimReply, HostClaimRequest, JoinRequest, JoinStatus, LobbyStep, RoomPrivacyReply,
-    RoomPrivacyRequest, RoomReply, RoomState, SayKind, SeatAction, SeatCard, SeatIntentReply,
-    SeatOutcome, SeatStory, SeatStt, SeatView, StoryLine, TableHero, TablePlayer, TableStage,
-    TvScreen,
+    HostClaimReply, HostClaimRequest, JoinRequest, JoinStatus, LobbyStep, PoolContributeRequest,
+    RoomPrivacyReply, RoomPrivacyRequest, RoomReply, RoomState, SayKind, SeatAction, SeatCard,
+    SeatIntentReply, SeatOutcome, SeatStory, SeatStt, SeatView, SessionPoolSummary,
+    SessionPoolView, StoryLine, TableHero, TablePlayer, TableStage, TvScreen,
 };
 use df_rules::local_journey::valid_character_name;
 use df_table::lobby::LobbyAction;
@@ -778,6 +778,16 @@ pub(crate) async fn build_seat_view(
                 .scenario()
                 .and_then(|scenario| scenario.pending_chronicle(seat))
                 .map(Box::new),
+            session_pool: Some({
+                let snap = state.spend().snapshot();
+                SessionPoolSummary {
+                    balance_micro_usd: snap.pool_balance_micro_usd,
+                    total_contributed_micro_usd: snap.total_contributed_micro_usd,
+                    total_billed_micro_usd: snap.total_billed_micro_usd,
+                    profit_margin_bps: snap.profit_margin_bps,
+                    enforced: snap.enforced,
+                }
+            }),
         })
     }
     .await;
@@ -2621,6 +2631,73 @@ async fn hero_account_link(
     answer_phone(&state, result)
 }
 
+fn pool_view_for(snapshot: &crate::spend::SessionPoolSnapshot, payer_id: &str) -> SessionPoolView {
+    // Privacy guardrail: never expose other players' raw account_ids or individual contribution
+    // amounts to other seats by default.
+    SessionPoolView {
+        balance_micro_usd: snapshot.pool_balance_micro_usd,
+        total_contributed_micro_usd: snapshot.total_contributed_micro_usd,
+        total_billed_micro_usd: snapshot.total_billed_micro_usd,
+        profit_margin_bps: snapshot.profit_margin_bps,
+        enforced: snapshot.enforced,
+        your_account_balance_micro_usd: snapshot.account_balances.get(payer_id).copied(),
+        your_contributed_micro_usd: snapshot.contributions.get(payer_id).copied().unwrap_or(0),
+        contributors: Vec::new(),
+    }
+}
+
+/// `GET PLAY_SEAT_POOL`: returns the shared session pool status for any seated player (host or
+/// non-host).
+async fn seat_pool(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let result = async {
+        let SeatCaller { record } = SeatCaller::of(&state, &headers).await?;
+        let payer_id = record
+            .account_id
+            .clone()
+            .unwrap_or_else(|| format!("seat-{}", record.seat));
+        let snapshot = state.spend().snapshot();
+        Ok::<_, SeatError>(pool_view_for(&snapshot, &payer_id))
+    }
+    .await;
+    answer_phone(&state, result)
+}
+
+/// `POST PLAY_SEAT_POOL_CONTRIBUTE`: lets any seated player (host or non-host) contribute funds
+/// from their player account balance into the shared session pool.
+async fn seat_pool_contribute(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    bytes: Result<Bytes, BytesRejection>,
+) -> Response {
+    let result = async {
+        let SeatCaller { record } = SeatCaller::of(&state, &headers).await?;
+        let PoolContributeRequest { amount_cents } = read_body(bytes)?;
+        let payer_id = record
+            .account_id
+            .clone()
+            .unwrap_or_else(|| format!("seat-{}", record.seat));
+        let snapshot = match state.spend().contribute(&payer_id, amount_cents) {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                state.record_line(format!(
+                    "SEAT pool_contribute_refused seat={} payer={payer_id} \
+                     amount_cents={amount_cents} reason={error:?}",
+                    record.seat
+                ));
+                return Err(SeatError::NotApplied);
+            }
+        };
+        state.record_line_and_echo(format!(
+            "SEAT pool_contributed seat={} payer={payer_id} amount_cents={amount_cents} \
+             pool_balance_micro_usd={}",
+            record.seat, snapshot.pool_balance_micro_usd
+        ));
+        Ok::<_, SeatError>(pool_view_for(&snapshot, &payer_id))
+    }
+    .await;
+    answer_phone(&state, result)
+}
+
 /// The phone's seat routes, for the player listener and the loopback listener.
 pub(crate) fn player_router(state: Arc<AppState>) -> Router {
     Router::new()
@@ -2638,6 +2715,8 @@ pub(crate) fn player_router(state: Arc<AppState>) -> Router {
         .route(PLAY_HERO_ACCOUNT, post(hero_account_link))
         .route(PLAY_SEAT_VIEW, get(seat_view))
         .route(PLAY_SEAT_ACTION, post(seat_action))
+        .route(PLAY_SEAT_POOL, get(seat_pool))
+        .route(PLAY_SEAT_POOL_CONTRIBUTE, post(seat_pool_contribute))
         .route(PLAY_SEAT_PRIVACY, post(room_privacy))
         .route(PLAY_SEAT_HOST, post(host_claim))
         .route(path::PLAY_SEAT_HOST_SKIP, post(host_skip_seat))

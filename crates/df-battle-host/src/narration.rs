@@ -743,8 +743,20 @@ impl Narration {
         .await
         .map_err(|_| Skip::Cache("the write stopped".to_owned()))?
         .map_err(|error| Skip::Cache(error.to_string()))?;
+        let characters = text.line.chars().count();
+        let tts_supplier = df_commerce::margin::tts_supplier_micro_usd(
+            u64::try_from(characters).unwrap_or(u64::MAX),
+            df_commerce::margin::DEFAULT_TTS_MICRO_USD_PER_CHAR,
+        );
+        let speech_status = self.speech.status();
+        let _ = crate::spend::bill_and_log(
+            "narration",
+            "speech",
+            speech_status.tts_model,
+            tts_supplier,
+        );
         Ok(Voiced {
-            characters: text.line.chars().count(),
+            characters,
             text: text.line,
             clip,
             duration_ms,

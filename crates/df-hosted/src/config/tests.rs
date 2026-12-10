@@ -467,3 +467,46 @@ fn the_price_catalog_is_chosen_on_its_own_and_defaults_beside_the_portal_config(
     );
     assert_eq!(parsed.portal_config, PathBuf::from("/etc/df/portal.json"));
 }
+
+#[test]
+fn development_requires_no_payment_secrets_and_all_profiles_support_dual_matching_processors() {
+    // Development boots with zero Stripe/PayPal env vars and keeps accounts open.
+    let dev = parse(&environment()).expect("zero-config development");
+    assert_eq!(dev.profile, Profile::Development);
+    assert!(dev.accounts_open);
+    assert!(dev.stripe.is_none());
+    assert!(dev.paypal.is_none());
+
+    // Demo accepts Stripe test + PayPal sandbox simultaneously.
+    let mut demo_dual = hosted_profile("demo", Some("true"));
+    for (key, value) in [
+        ("DF_STRIPE_SECRET_KEY", "sk_test_dual_fixture"),
+        ("DF_STRIPE_WEBHOOK_SECRET", "whsec_dual_fixture"),
+        ("DF_PAYPAL_CLIENT_ID", "sandbox-client"),
+        ("DF_PAYPAL_CLIENT_SECRET", "sandbox-secret"),
+        ("DF_PAYPAL_WEBHOOK_ID", "sandbox-webhook"),
+    ] {
+        demo_dual.insert(key.to_owned(), value.to_owned());
+    }
+    let parsed_demo = parse(&demo_dual).expect("demo dual test/sandbox");
+    assert!(parsed_demo.stripe.as_ref().is_some_and(|s| s.is_test_mode));
+    assert!(parsed_demo.paypal.as_ref().is_some_and(|p| p.is_test_mode));
+
+    // Production accepts Stripe live + PayPal live simultaneously when both opt in.
+    let mut prod_dual = hosted_profile("production", Some("true"));
+    for (key, value) in [
+        ("DF_STRIPE_SECRET_KEY", "sk_live_dual_fixture"),
+        ("DF_STRIPE_WEBHOOK_SECRET", "whsec_dual_fixture"),
+        ("DF_STRIPE_LIVE", "true"),
+        ("DF_PAYPAL_CLIENT_ID", "live-client"),
+        ("DF_PAYPAL_CLIENT_SECRET", "live-secret"),
+        ("DF_PAYPAL_WEBHOOK_ID", "live-webhook"),
+        ("DF_PAYPAL_ENV", "live"),
+        ("DF_PAYPAL_LIVE", "true"),
+    ] {
+        prod_dual.insert(key.to_owned(), value.to_owned());
+    }
+    let parsed_prod = parse(&prod_dual).expect("production dual live");
+    assert!(parsed_prod.stripe.as_ref().is_some_and(|s| !s.is_test_mode));
+    assert!(parsed_prod.paypal.as_ref().is_some_and(|p| !p.is_test_mode));
+}
