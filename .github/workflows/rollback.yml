@@ -1,0 +1,89 @@
+# Instant Docker image rollback in GHCR by SemVer version (e.g. 0.1.0, v0.1.0) or sha-<12hex>.
+# Re-tags :latest and :main atomically to the verified immutable @sha256:<digest> of the target
+# version with zero rebuild, and prints the exact host rollback commands.
+name: rollback
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_version:
+        description: "SemVer tag or sha tag to roll back to (e.g. 0.1.0, v0.1.0, or sha-2511b3c1abcd)"
+        required: true
+        type: string
+      image:
+        description: "Which GHCR image(s) to roll back"
+        required: true
+        default: both
+        type: choice
+        options:
+          - both
+          - demo
+          - portal
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: demo-release
+  cancel-in-progress: false
+
+jobs:
+  rollback:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      - name: Log in to GHCR
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_ACTOR: ${{ github.actor }}
+        run: printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+      - name: Roll back GHCR image tags to target version
+        env:
+          TARGET_VERSION: ${{ inputs.target_version }}
+          TARGET_IMAGE: ${{ inputs.image }}
+        run: |
+          set -euo pipefail
+          tag="${TARGET_VERSION# }"
+          tag="${tag% }"
+          if [[ ! "$tag" =~ ^(v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta|rc)\.[1-9][0-9]*)?|sha-[0-9a-f]{12})$ ]]; then
+            echo "Invalid target_version: $tag" >&2
+            exit 1
+          fi
+
+          rollback_one() {
+            local image="$1"
+            local source_ref="${image}:${tag}"
+            local digest
+            digest="$(docker buildx imagetools inspect "$source_ref" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+            case "$digest" in
+              sha256:????????????????????????????????????????????????????????????????) ;;
+              *) echo "Could not resolve immutable digest for $source_ref" >&2; exit 1 ;;
+            esac
+            local pinned="${image}@${digest}"
+            docker buildx imagetools create --tag "${image}:latest" --tag "${image}:main" "$pinned"
+            local verified
+            verified="$(docker buildx imagetools inspect "${image}:latest" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+            test "$verified" = "$digest"
+            {
+              printf '### Rolled back `%s`\n' "$image"
+              printf -- '- Target tag: `%s`\n' "$tag"
+              printf -- '- Immutable digest: `%s`\n' "$pinned"
+              printf -- '- Updated `:latest` and `:main` to `%s`\n\n' "$digest"
+            } >> "$GITHUB_STEP_SUMMARY"
+          }
+
+          if [[ "$TARGET_IMAGE" == "both" || "$TARGET_IMAGE" == "demo" ]]; then
+            rollback_one "ghcr.io/dungeonfluxgame/dungeonflux-demo"
+          fi
+          if [[ "$TARGET_IMAGE" == "both" || "$TARGET_IMAGE" == "portal" ]]; then
+            rollback_one "ghcr.io/dungeonfluxgame/dungeonflux-portal"
+          fi
+
+      - name: Log out of GHCR
+        if: always()
+        run: docker logout ghcr.io

@@ -6,6 +6,7 @@ on:
     branches:
       - main
     paths:
+      - Cargo.toml
       - crates/**
       - content/**
       - docs/**
@@ -40,19 +41,33 @@ jobs:
           GITHUB_ACTOR: ${{ github.actor }}
         run: printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
 
+      - name: Read workspace SemVer version
+        id: version
+        run: |
+          version="$(bash development/scripts/version.sh show)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          printf 'Release version: `v%s` (`%s`)\n\n' "$version" "${GITHUB_SHA:0:12}" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Build and push the demo image
         id: image
         env:
           IMAGE: ghcr.io/dungeonfluxgame/dungeonflux-demo
           SHORT_SHA: ${{ github.sha }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           short_sha="${SHORT_SHA:0:12}"
           docker buildx build \
             --file deploy/demo/Dockerfile \
             --platform linux/amd64 \
             --target runtime \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --label "org.opencontainers.image.revision=$SHORT_SHA" \
+            --label "org.opencontainers.image.source=https://github.com/dungeonfluxgame/dungeonfluxGame" \
+            --tag "$IMAGE:$VERSION" \
+            --tag "$IMAGE:v$VERSION" \
             --tag "$IMAGE:sha-$short_sha" \
             --tag "$IMAGE:main" \
+            --tag "$IMAGE:latest" \
             --cache-from type=gha \
             --cache-to type=gha,mode=max \
             --push \
@@ -63,7 +78,7 @@ jobs:
           docker pull "$IMAGE@$digest"
           bash deploy/profiles/check-profile.sh demo deploy/profiles/demo.env "$IMAGE@$digest"
           printf '%s\n' "$digest" > "$RUNNER_TEMP/demo-digest.txt"
-          printf 'Image: `%s@%s`\n\n' "$IMAGE" "$digest" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Image: `%s:v%s` (`%s@%s`)\n\n' "$IMAGE" "$VERSION" "$IMAGE" "$digest" >> "$GITHUB_STEP_SUMMARY"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
       # Second image, not a second target in the game image: the portal has its
@@ -75,6 +90,7 @@ jobs:
         env:
           IMAGE: ghcr.io/dungeonfluxgame/dungeonflux-portal
           SHORT_SHA: ${{ github.sha }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           short_sha="${SHORT_SHA:0:12}"
           bash deploy/scripts/tests/test-demo-deploy-remote-syntax.sh
@@ -84,8 +100,14 @@ jobs:
             --file deploy/demo/Dockerfile.portal \
             --platform linux/amd64 \
             --target runtime \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --label "org.opencontainers.image.revision=$SHORT_SHA" \
+            --label "org.opencontainers.image.source=https://github.com/dungeonfluxgame/dungeonfluxGame" \
+            --tag "$IMAGE:$VERSION" \
+            --tag "$IMAGE:v$VERSION" \
             --tag "$IMAGE:sha-$short_sha" \
             --tag "$IMAGE:main" \
+            --tag "$IMAGE:latest" \
             --cache-from type=gha \
             --cache-to type=gha,mode=max \
             --push \
@@ -151,6 +173,35 @@ jobs:
           path: ${{ runner.temp }}/demo-web.tar.gz
           if-no-files-found: error
           retention-days: 30
+
+      - name: Write release manifest
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          DEMO_DIGEST: ${{ steps.image.outputs.digest }}
+          PORTAL_DIGEST: ${{ steps.portal-image.outputs.digest }}
+          GIT_SHA: ${{ github.sha }}
+        run: |
+          jq -n \
+            --arg version "$VERSION" \
+            --arg sha "$GIT_SHA" \
+            --arg demo_digest "$DEMO_DIGEST" \
+            --arg portal_digest "$PORTAL_DIGEST" \
+            '{
+              version: $version,
+              git_sha: $sha,
+              demo_image: ("ghcr.io/dungeonfluxgame/dungeonflux-demo@" + $demo_digest),
+              demo_digest: $demo_digest,
+              portal_image: ("ghcr.io/dungeonfluxgame/dungeonflux-portal@" + $portal_digest),
+              portal_digest: $portal_digest
+            }' > "$RUNNER_TEMP/release-manifest.json"
+
+      - name: Upload the release manifest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-manifest
+          path: ${{ runner.temp }}/release-manifest.json
+          if-no-files-found: error
+          retention-days: 90
 
       - name: Log out of GHCR
         if: always()

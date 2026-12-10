@@ -38,6 +38,33 @@ jobs:
         shell: bash
         run: cargo fmt --all -- --check
 
+  # SemVer enforcement: every feature or fix touching shippable code/assets/deploy must bump
+  # [workspace.package] version in root Cargo.toml (starting from 0.1.0).
+  semver:
+    name: semver bump guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - name: Test the SemVer guard
+        shell: bash
+        run: python3 -m unittest discover -s development/tests -p "test_check_semver.py"
+      - name: Verify SemVer bump on shippable changes
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            base="$PR_BASE"
+          else
+            base="$PUSH_BEFORE"
+          fi
+          python3 -I development/check-semver.py --range "${base}..${HEAD_SHA}"
+
   # Text and image generation reach a provider only through their services. Both guards read the
   # sources and call nothing; the text guard's own adversarial tests run alongside it.
   generation-boundary:

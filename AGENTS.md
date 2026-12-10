@@ -9,6 +9,29 @@ Use [development/tooling.md](development/tooling.md) for the shared local comman
 review. The coordinator owns integration, commits, and `CHANGELOG.md`. Product
 version impact and release steps are in [planning/versioning-policy.md](planning/versioning-policy.md).
 
+### Mandatory SemVer, Pre-Commit Hook & Docker CI/CD
+
+- **Single version source:** Root [Cargo.toml](Cargo.toml) (`[workspace.package] version`, baseline
+  `0.1.0`) is the single source of truth for the product version.
+- **Every feature and fix must bump SemVer:** Any commit changing shippable application code,
+  assets, content, or container definitions (`crates/`, `assets/`, `content/`,
+  `deploy/demo/Dockerfile*`, `deploy/demo/compose.yml`) MUST bump `[workspace.package] version`
+  before committing:
+  - Bug fixes / security fixes / compatible refinements: `bash development/scripts/version.sh bump patch`
+  - New features / breaking 0.x changes: `bash development/scripts/version.sh bump minor`
+  - Docs-only, planning-only, or CI/hook-only commits do not require a bump.
+- **Pre-commit & CI enforcement:** Enable the repository hook once per clone with
+  `git config core.hooksPath .githooks`. Both [.githooks/pre-commit](.githooks/pre-commit) and the
+  `semver` job in [.github/workflows/ci.yml](.github/workflows/ci.yml) run
+  [development/check-semver.py](development/check-semver.py) to block unbumped shippable commits.
+- **Continuous GHCR Docker publishing & rollback:** Every push to `main` runs
+  [.github/workflows/demo-release.yml](.github/workflows/demo-release.yml), which builds, verifies,
+  and pushes `ghcr.io/dungeonfluxgame/dungeonflux-demo` and `dungeonflux-portal` tagged with
+  `:<VERSION>`, `:v<VERSION>`, `:sha-<12hex>`, `:main`, and `:latest` plus a `release-manifest.json`
+  artifact with immutable `@sha256:<digest>` pins. Roll back instantly via GitHub Actions
+  [.github/workflows/rollback.yml](.github/workflows/rollback.yml) (`target_version: vX.Y.Z`) or on
+  the host with `deploy/demo/deploy.sh <vX.Y.Z|--rollback>`.
+
 Behavioral guidelines to reduce common LLM coding mistakes. Merge with project-specific instructions as needed.
 
 **Tradeoff:** These guidelines bias toward caution over speed. For trivial tasks, use judgment.

@@ -1,0 +1,16 @@
+#!/usr/bin/env sh
+# DungeonFlux pre-commit hook: enforce SemVer bump in Cargo.toml on feature/fix changes.
+# Install once per clone: git config core.hooksPath .githooks
+set -eu
+
+repo_root="$(git rev-parse --show-toplevel)"
+if command -v py >/dev/null 2>&1 && py -3 -c 'import sys' >/dev/null 2>&1; then
+    exec py -3 -I "$repo_root/development/check-semver.py" --staged
+elif command -v python3 >/dev/null 2>&1; then
+    exec python3 -I "$repo_root/development/check-semver.py" --staged
+elif command -v python >/dev/null 2>&1; then
+    exec python -I "$repo_root/development/check-semver.py" --staged
+else
+    echo "pre-commit: Python 3 is required for development/check-semver.py" >&2
+    exit 1
+fi

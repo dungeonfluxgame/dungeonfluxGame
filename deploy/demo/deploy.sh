@@ -23,7 +23,7 @@ trap cleanup EXIT
 
 fail() { printf 'deploy: %s\n' "$1" >&2; exit 1; }
 if [[ $# -ne 1 ]]; then
-  printf '%s\n' 'usage: deploy/demo/deploy.sh <sha256:digest|latest|--rollback>' >&2
+  printf '%s\n' 'usage: deploy/demo/deploy.sh <sha256:digest|vX.Y.Z|latest|--rollback>' >&2
   exit 2
 fi
 [[ -r "$ssh_key" ]] || fail "SSH key is missing or unreadable: $ssh_key"
@@ -40,9 +40,12 @@ elif [[ "$digest" == latest ]]; then
   mkdir -p "$temporary_dir/digest"
   gh run download "$run_id" --name demo-digest --dir "$temporary_dir/digest"
   digest="$(<"$temporary_dir/digest/demo-digest.txt")"
+elif [[ "$digest" =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta|rc)\.[1-9][0-9]*)?$ ]]; then
+  printf 'Resolving immutable digest for ghcr.io/dungeonfluxgame/dungeonflux-demo:%s.\n' "$digest"
+  digest="$(docker buildx imagetools inspect "ghcr.io/dungeonfluxgame/dungeonflux-demo:${digest}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
 fi
 if [[ "$mode" == deploy ]]; then
-  [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || fail 'Expected a sha256 digest or latest.'
+  [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || fail 'Expected a sha256 digest, SemVer tag (vX.Y.Z), or latest.'
 
   public_dir="$temporary_dir/public"
   mkdir -p "$public_dir"
