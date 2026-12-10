@@ -75,8 +75,8 @@ fn valid_body() -> Value {
                 "/run/dungeonflux/runtime/slot1/secrets:/run/secrets:ro"
             ],
             "Tmpfs": {
-                "/tmp": "size=512m,uid=20001,gid=10002,mode=1777",
-                "/var/lib/dungeonflux/spool": "size=256m,uid=20001,gid=10002"
+                "/tmp": "noexec,nosuid,nodev,size=512m,uid=20001,gid=10002,mode=1777",
+                "/var/lib/dungeonflux/spool": "noexec,nosuid,nodev,size=256m,uid=20001,gid=10002"
             },
             "NetworkMode": "df-slot-1",
             "Privileged": false,
@@ -624,8 +624,8 @@ fn runner_body(with_additions: bool) -> Value {
             "NanoCpus": 1000000000u64,
             "PidsLimit": 256,
             "Tmpfs": {
-                "/tmp": "rw,noexec,nosuid,size=536870912",
-                "/var/lib/dungeonflux/spool": "rw,noexec,nosuid,size=268435456"
+                "/tmp": "rw,noexec,nosuid,nodev,size=536870912",
+                "/var/lib/dungeonflux/spool": "rw,noexec,nosuid,nodev,size=268435456"
             }
         }
     });
@@ -893,7 +893,7 @@ fn the_spool_is_a_sized_per_container_tmpfs_and_never_a_bind() {
     for size in ["268435456", "256m", "262144k", "1g"] {
         let ok = mutated(|b| {
             b["HostConfig"]["Tmpfs"]["/var/lib/dungeonflux/spool"] =
-                json!(format!("rw,noexec,nosuid,size={size}"));
+                json!(format!("rw,noexec,nosuid,nodev,size={size}"));
         });
         assert_eq!(ok, Ok(()), "size={size}");
     }

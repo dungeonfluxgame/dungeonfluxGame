@@ -57,23 +57,36 @@ fn tmpfs_size(value: &str) -> Option<u64> {
 }
 
 /// Every option is one of rw, size, uid, gid, mode, noexec, nosuid, nodev with this slot's ids,
-/// and a size of at most 1 GiB is present.
+/// and a size of at most 1 GiB plus noexec, nosuid, and nodev are all present.
 fn tmpfs_options_allowed(options: &str, uid: u32) -> bool {
     let mut sized = false;
+    let mut noexec = false;
+    let mut nosuid = false;
+    let mut nodev = false;
     for option in options.split(',') {
-        let (key, value) = option.split_once('=').unwrap_or((option, ""));
-        match key {
-            "size" if tmpfs_size(value).is_some_and(|b| b > 0 && b <= MAXIMUM_TMPFS_BYTES) => {
+        match option.split_once('=') {
+            Some(("size", value))
+                if tmpfs_size(value).is_some_and(|b| b > 0 && b <= MAXIMUM_TMPFS_BYTES) =>
+            {
                 sized = true;
             }
-            "uid" if value == uid.to_string() => {}
-            "gid" if value == RUNTIME_GID.to_string() => {}
-            "mode" if value.len() <= 4 && value.bytes().all(|b| (b'0'..=b'7').contains(&b)) => {}
-            "rw" | "noexec" | "nosuid" | "nodev" if value.is_empty() => {}
+            Some(("uid", value)) if value == uid.to_string() => {}
+            Some(("gid", value)) if value == RUNTIME_GID.to_string() => {}
+            Some(("mode", value))
+                if !value.is_empty()
+                    && value.len() <= 4
+                    && value.bytes().all(|b| (b'0'..=b'7').contains(&b)) => {}
+            None => match option {
+                "rw" => {}
+                "noexec" => noexec = true,
+                "nosuid" => nosuid = true,
+                "nodev" => nodev = true,
+                _ => return false,
+            },
             _ => return false,
         }
     }
-    sized
+    sized && noexec && nosuid && nodev
 }
 
 impl FakeDockerProxy {

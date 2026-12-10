@@ -34,6 +34,12 @@ pub const DEFAULT_BATTLE_URL: &str = "http://127.0.0.1:7892";
 pub const BATTLE_SEAT_SECRET_ENV: &str = "DF_BATTLE_SEAT_SECRET";
 /// Header carrying a server-minted HMAC-SHA256 battle seat grant to upstream `df-battle-host`.
 pub const BATTLE_SEAT_GRANT_HEADER: &str = "x-dungeonflux-battle-seat-grant";
+/// Role marker in the `<hero>` slot authorizing host-only routes (such as gauntlet wave advance)
+/// and telemetry routes on `df-battle-host`, never hero hand control.
+pub const BATTLE_ROLE_HOST: &str = "*host";
+/// Role marker in the `<hero>` slot authorizing battle telemetry log routes only on
+/// `df-battle-host`, never host routes or hero hand control.
+pub const BATTLE_ROLE_DISPLAY: &str = "*display";
 const BATTLE_SEAT_GRANT_TAG: &str = "DFBATTLEG1";
 const MIN_BATTLE_SEAT_SECRET_LEN: usize = 16;
 /// Route to launch a 3D tactical battle from the tabletop.
@@ -168,9 +174,14 @@ fn is_valid_battle_hero(hero: &str) -> bool {
 
 /// Mints a signed battle seat grant token (`v1.<seat>.<hero>.<exp_ms>.<hex_hmac_sha256>`) using
 /// HMAC-SHA256 over `DFBATTLEG1\0{seat}\0{hero}\0{exp_ms}` keyed with `secret.trim().as_bytes()`.
+///
+/// `seat == 0` is permitted only for the unseated display role ([`BATTLE_ROLE_DISPLAY`]).
 pub fn mint_battle_seat_grant(secret: &str, seat: u64, hero: &str, exp_ms: u64) -> Option<String> {
     let key = secret.trim();
-    if key.len() < MIN_BATTLE_SEAT_SECRET_LEN || seat == 0 || !is_valid_battle_hero(hero) {
+    if key.len() < MIN_BATTLE_SEAT_SECRET_LEN
+        || (seat == 0 && hero != BATTLE_ROLE_DISPLAY)
+        || !is_valid_battle_hero(hero)
+    {
         return None;
     }
     let payload = format!("{seat}\0{hero}\0{exp_ms}");
@@ -198,7 +209,10 @@ pub fn verify_battle_seat_grant(secret: &str, token: &str, now_ms: u64) -> Optio
     if parts.next().is_some() || version != "v1" || !is_valid_battle_hero(hero) {
         return None;
     }
-    let seat = seat_str.parse::<u64>().ok().filter(|&s| s > 0)?;
+    let seat = seat_str
+        .parse::<u64>()
+        .ok()
+        .filter(|&s| s > 0 || hero == BATTLE_ROLE_DISPLAY)?;
     let exp_ms = exp_str.parse::<u64>().ok()?;
     let payload = format!("{seat}\0{hero}\0{exp_ms}");
     let expected = df_campaign::secrets::keyed_digest(
@@ -283,6 +297,16 @@ impl BattleSession {
     /// Installs an active battle session with `seat_actors` for unit tests.
     #[cfg(test)]
     pub(crate) fn set_test_active(&self, seat_actors: BTreeMap<u64, String>) {
+        self.set_test_active_url(DEFAULT_BATTLE_URL.to_owned(), seat_actors);
+    }
+
+    /// Installs an active battle session with a custom loopback `upstream_url` for unit tests.
+    #[cfg(test)]
+    pub(crate) fn set_test_active_url(
+        &self,
+        upstream_url: String,
+        seat_actors: BTreeMap<u64, String>,
+    ) {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         guard.active = Some(ActiveSession {
             battle: ActiveBattle {
@@ -292,7 +316,7 @@ impl BattleSession {
                 actor_id: None,
                 encounter_id: None,
             },
-            upstream_url: DEFAULT_BATTLE_URL.to_owned(),
+            upstream_url,
             seat_actors,
         });
     }
@@ -1078,5 +1102,27 @@ mod tests {
         assert_eq!(verify_battle_seat_grant(secret, &tampered, 40_000), None);
         // Invalid hero with dot rejected at mint.
         assert_eq!(mint_battle_seat_grant(secret, 1, "bad.hero", 50_000), None);
+        // Role grants: `*host` requires a real seat (>= 1), `*display` permits seat 0 or seated.
+        let host_token = mint_battle_seat_grant(secret, 1, BATTLE_ROLE_HOST, 50_000).unwrap();
+        assert_eq!(
+            verify_battle_seat_grant(secret, &host_token, 40_000),
+            Some((1, BATTLE_ROLE_HOST.to_owned()))
+        );
+        assert_eq!(
+            mint_battle_seat_grant(secret, 0, BATTLE_ROLE_HOST, 50_000),
+            None
+        );
+        assert_eq!(mint_battle_seat_grant(secret, 0, "hero-1", 50_000), None);
+
+        let display_tv = mint_battle_seat_grant(secret, 0, BATTLE_ROLE_DISPLAY, 50_000).unwrap();
+        assert_eq!(
+            verify_battle_seat_grant(secret, &display_tv, 40_000),
+            Some((0, BATTLE_ROLE_DISPLAY.to_owned()))
+        );
+        let display_seat = mint_battle_seat_grant(secret, 2, BATTLE_ROLE_DISPLAY, 50_000).unwrap();
+        assert_eq!(
+            verify_battle_seat_grant(secret, &display_seat, 40_000),
+            Some((2, BATTLE_ROLE_DISPLAY.to_owned()))
+        );
     }
 }

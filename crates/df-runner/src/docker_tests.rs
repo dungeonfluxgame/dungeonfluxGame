@@ -137,7 +137,7 @@ async fn the_spool_is_a_sized_tmpfs_owned_by_the_slot_and_never_a_bind() {
     assert_eq!(
         spool.1,
         format!(
-            "rw,noexec,nosuid,size={},uid=20003,gid=10002,mode=0700",
+            "rw,noexec,nosuid,nodev,size={},uid=20003,gid=10002,mode=0700",
             256 * 1024 * 1024
         )
     );

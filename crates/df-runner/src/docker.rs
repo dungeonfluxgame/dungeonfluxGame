@@ -275,12 +275,12 @@ impl ContainerConfig {
                 tmpfs: vec![
                     (
                         "/tmp".to_string(),
-                        format!("rw,noexec,nosuid,size={tmp_bytes}"),
+                        format!("rw,noexec,nosuid,nodev,size={tmp_bytes}"),
                     ),
                     (
                         SPOOL_MOUNT.to_string(),
                         format!(
-                            "rw,noexec,nosuid,size={spool_bytes},\
+                            "rw,noexec,nosuid,nodev,size={spool_bytes},\
                              uid={uid},gid={RUNTIME_GID},mode=0700"
                         ),
                     ),
@@ -395,5 +395,51 @@ impl<P: DockerProxy + Sync> RuntimeLauncher for DockerProxyLauncher<P> {
             ),
         );
         Ok(report)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+
+    #[test]
+    fn generated_tmpfs_options_include_noexec_nosuid_and_nodev() {
+        let image = ImageReference::new(&format!(
+            "ghcr.io/example/df-runtime:release@sha256:{}",
+            "a".repeat(64)
+        ))
+        .expect("valid image reference");
+        let config = ContainerConfig::new(image.clone(), vec![image]).expect("allowed image");
+        let spec = RuntimeSpec {
+            placement_id: PlacementId::new([7; 16]),
+            slot: 3,
+            descriptor_path: PathBuf::from("/run/dungeonflux/runtime/slot3/descriptor.toml"),
+            limits: RuntimeLimits::default(),
+        };
+
+        let body = config.create_body(&spec);
+        assert_eq!(body.host_config.tmpfs.len(), 2);
+
+        for required_path in ["/tmp", SPOOL_MOUNT] {
+            let (_, options) = body
+                .host_config
+                .tmpfs
+                .iter()
+                .find(|(path, _)| path == required_path)
+                .unwrap_or_else(|| panic!("missing tmpfs mount for {required_path}"));
+            let flags: Vec<&str> = options.split(',').collect();
+            for flag in ["noexec", "nosuid", "nodev"] {
+                assert!(
+                    flags.contains(&flag),
+                    "tmpfs mount {required_path} must include {flag}: {options}"
+                );
+            }
+            assert!(
+                flags.iter().any(|flag| flag.starts_with("size=")),
+                "tmpfs mount {required_path} must include size=: {options}"
+            );
+        }
     }
 }

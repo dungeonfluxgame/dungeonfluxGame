@@ -246,12 +246,15 @@ fn no_body(body: &[u8]) -> Result<(), Refusal> {
 }
 
 fn parse_query(query: &str) -> Result<Vec<(String, String)>, Refusal> {
-    let mut pairs = Vec::new();
+    let mut pairs: Vec<(String, String)> = Vec::new();
     if query.is_empty() {
         return Ok(pairs);
     }
     for part in query.split('&') {
         let (key, value) = part.split_once('=').unwrap_or((part, ""));
+        if pairs.iter().any(|(seen, _)| seen == key) {
+            return refuse(format!("duplicate query parameter {key}"));
+        }
         let decoded = percent_decode(value)?;
         pairs.push((key.to_string(), decoded));
     }
@@ -761,22 +764,39 @@ fn parse_tmpfs_size(value: &str) -> Option<u64> {
 
 fn tmpfs_options_ok(options: &str, uid: u32, gid: u32) -> Result<(), Refusal> {
     let mut sized = false;
+    let mut noexec = false;
+    let mut nosuid = false;
+    let mut nodev = false;
     for option in options.split(',') {
-        let (key, value) = option.split_once('=').unwrap_or((option, ""));
-        match key {
-            "size"
+        match option.split_once('=') {
+            Some(("size", value))
                 if parse_tmpfs_size(value)
                     .is_some_and(|bytes| bytes > 0 && bytes <= MAX_TMPFS_BYTES) =>
             {
                 sized = true;
             }
-            "uid" if value == uid.to_string() => {}
-            "gid" if value == gid.to_string() => {}
-            "mode" if value.len() <= 4 && value.bytes().all(|b| (b'0'..=b'7').contains(&b)) => {}
-            "rw" | "noexec" | "nosuid" | "nodev" if value.is_empty() => {}
+            Some(("uid", value)) if value == uid.to_string() => {}
+            Some(("gid", value)) if value == gid.to_string() => {}
+            Some(("mode", value))
+                if !value.is_empty()
+                    && value.len() <= 4
+                    && value.bytes().all(|b| (b'0'..=b'7').contains(&b)) => {}
+            None => match option {
+                "rw" => {}
+                "noexec" => noexec = true,
+                "nosuid" => nosuid = true,
+                "nodev" => nodev = true,
+                _ => {
+                    return refuse(
+                        "a tmpfs option is not one of rw, size, uid, gid, mode, noexec, \
+                         nosuid, nodev with this slot's ids",
+                    );
+                }
+            },
             _ => {
                 return refuse(
-                    "a tmpfs option is not one of rw, size, uid, gid, mode, noexec, nosuid, nodev with this slot's ids",
+                    "a tmpfs option is not one of rw, size, uid, gid, mode, noexec, \
+                     nosuid, nodev with this slot's ids",
                 );
             }
         }
@@ -784,6 +804,9 @@ fn tmpfs_options_ok(options: &str, uid: u32, gid: u32) -> Result<(), Refusal> {
     // Every tmpfs carries a size: an unsized one would default to half the host's memory.
     if !sized {
         return refuse("a tmpfs mount must carry a size of at most 1 GiB");
+    }
+    if !(noexec && nosuid && nodev) {
+        return refuse("a tmpfs mount must set noexec, nosuid, and nodev");
     }
     Ok(())
 }
@@ -848,4 +871,97 @@ pub fn canonical_body(
     let value = crate::strict::parse(body)
         .map_err(|why| Refusal(format!("the body is not strict JSON: {why}")))?;
     Ok(crate::strict::canonical(&value))
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[derive(Debug)]
+    struct NoopProbe;
+
+    impl Probe for NoopProbe {
+        fn symlink_metadata(&self, _path: &str) -> Result<Meta, String> {
+            Err("unused".to_string())
+        }
+    }
+
+    #[test]
+    fn tmpfs_options_require_noexec_nosuid_nodev_and_size() {
+        assert_eq!(
+            tmpfs_options_ok("rw,noexec,nosuid,nodev,size=64m", 20_001, 10_002),
+            Ok(())
+        );
+        assert_eq!(
+            tmpfs_options_ok(
+                "rw,noexec,nosuid,nodev,size=256m,uid=20001,gid=10002,mode=0700",
+                20_001,
+                10_002,
+            ),
+            Ok(())
+        );
+        for missing in [
+            "rw,nosuid,nodev,size=64m",
+            "rw,noexec,nodev,size=64m",
+            "rw,noexec,nosuid,size=64m",
+            "rw,noexec,nosuid,nodev",
+            "size=64m",
+            "rw,noexec=,nosuid,nodev,size=64m",
+        ] {
+            assert!(
+                tmpfs_options_ok(missing, 20_001, 10_002).is_err(),
+                "{missing} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn duplicate_query_parameters_are_rejected() {
+        assert!(parse_query("force=1&v=1").is_ok());
+        for duplicated in [
+            "force=0&force=1",
+            "v=0&v=1",
+            "stream=false&stream=true",
+            "t=10&t=999",
+            "name=df-rt-abc-slot1&name=control-plane",
+        ] {
+            let err = parse_query(duplicated).unwrap_err();
+            assert!(
+                err.0.contains("duplicate"),
+                "{duplicated} failed with unexpected reason: {}",
+                err.0
+            );
+        }
+
+        let policy = Policy::standard(Vec::new(), Arc::new(NoopProbe));
+        assert_eq!(
+            check(
+                &policy,
+                "DELETE",
+                "/containers/df-rt-abc-slot1?force=1&v=1",
+                b""
+            ),
+            Ok(())
+        );
+        for (method, target) in [
+            ("DELETE", "/containers/df-rt-abc-slot1?force=0&force=1"),
+            ("DELETE", "/containers/df-rt-abc-slot1?v=0&v=1"),
+            (
+                "GET",
+                "/containers/df-rt-abc-slot1/stats?stream=false&stream=true",
+            ),
+            ("POST", "/containers/df-rt-abc-slot1/stop?t=10&t=999"),
+            (
+                "POST",
+                "/containers/create?name=df-rt-abc-slot1&name=control-plane",
+            ),
+        ] {
+            let err = check(&policy, method, target, b"").unwrap_err();
+            assert!(
+                err.0.contains("duplicate"),
+                "{method} {target} failed with unexpected reason: {}",
+                err.0
+            );
+        }
+    }
 }

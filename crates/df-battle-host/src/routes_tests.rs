@@ -9,7 +9,10 @@ use df_battlefield::wire::{BattleView, DevReply, GridSource, LevelList};
 
 use crate::catalog::LevelCatalog;
 use crate::catalog_tests::catalog_directory;
-use crate::hand::seats::OpenSeats;
+use crate::hand::seats::{
+    BATTLE_ROLE_DISPLAY, BATTLE_ROLE_HOST, BATTLE_SEAT_GRANT_HEADER, HeroSeats, OpenSeats,
+    SignedBattleSeats, sign_battle_seat_grant,
+};
 use crate::routes::{BattleHost, BattleHostError, BattleOutcome, BattleSettings, play_router};
 use crate::serve::dev_server_router;
 
@@ -76,6 +79,15 @@ async fn listen(router: axum::Router) -> std::net::SocketAddr {
 
 /// A host over the test catalog with `turns` as its turn script; ticks every `tick`.
 fn host(tick: Duration, turns: &str) -> (BattleHost, [tempfile::TempDir; 3]) {
+    host_with_seats(tick, turns, Arc::new(OpenSeats))
+}
+
+/// A host over the test catalog with custom `seats` and `turns` script; ticks every `tick`.
+fn host_with_seats(
+    tick: Duration,
+    turns: &str,
+    seats: Arc<dyn HeroSeats>,
+) -> (BattleHost, [tempfile::TempDir; 3]) {
     let levels = catalog_directory();
     let package = tempfile::tempdir().expect("temporary folder");
     write(package.path(), "index.html", "<!doctype html>page");
@@ -97,7 +109,7 @@ fn host(tick: Duration, turns: &str) -> (BattleHost, [tempfile::TempDir; 3]) {
         settings,
         package.path().to_owned(),
         Vec::new(),
-        Arc::new(OpenSeats),
+        seats,
     );
     (host, [levels, package, assets])
 }
@@ -404,4 +416,189 @@ fn battle_csp_omits_unsafe_inline_in_script_src_and_sanitizes_log_tokens() {
     assert!(!safe.contains(' '));
     assert!(!safe.contains('='));
     assert_eq!(safe, "lvl__FAKE_op_999_seat_1_ms_0");
+}
+
+async fn request_with_grant(
+    address: std::net::SocketAddr,
+    method: &str,
+    path: &str,
+    body: &str,
+    grant: Option<&str>,
+) -> u16 {
+    let mut stream = TcpStream::connect(address).await.expect("connected");
+    let grant_line = grant.map_or_else(String::new, |token| {
+        format!("{BATTLE_SEAT_GRANT_HEADER}: {token}\r\n")
+    });
+    let content_type = if body.is_empty() {
+        ""
+    } else {
+        "Content-Type: application/json\r\n"
+    };
+    let raw = format!(
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\n{content_type}{grant_line}\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(raw.as_bytes()).await.expect("sent");
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.expect("read");
+    String::from_utf8_lossy(&response[9..12])
+        .parse()
+        .expect("status")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signed_seats_gate_gauntlet_and_telemetry_post_routes() {
+    const SECRET: &str = "0123456789abcdef-battle-route-auth-secret";
+    let seats: Arc<dyn HeroSeats> = Arc::new(SignedBattleSeats::new(Some(SECRET)));
+    let (host, _folders) = host_with_seats(Duration::from_secs(3600), TURNS, seats);
+    let address = listen(play_router(Arc::new(host))).await;
+
+    let future_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .saturating_add(60_000);
+    let display_grant = sign_battle_seat_grant(SECRET, 0, BATTLE_ROLE_DISPLAY, future_ms).unwrap();
+    let host_grant = sign_battle_seat_grant(SECRET, 1, BATTLE_ROLE_HOST, future_ms).unwrap();
+    let hero_grant = sign_battle_seat_grant(SECRET, 2, "hero", future_ms).unwrap();
+    let empty_log = r#"{"entries":[]}"#;
+
+    // Unauthenticated POSTs to all 4 mutating routes MUST return 403 Forbidden.
+    assert_eq!(
+        request_with_grant(address, "POST", "/battle/gauntlet/aaaaaaaa/next", "", None).await,
+        403
+    );
+    assert_eq!(
+        request_with_grant(address, "POST", "/battle/vfx-log/aaaaaaaa", empty_log, None).await,
+        403
+    );
+    assert_eq!(
+        request_with_grant(
+            address,
+            "POST",
+            "/battle/audio-log/aaaaaaaa",
+            empty_log,
+            None
+        )
+        .await,
+        403
+    );
+    assert_eq!(
+        request_with_grant(
+            address,
+            "POST",
+            "/battle/finisher-log/aaaaaaaa",
+            empty_log,
+            None
+        )
+        .await,
+        403
+    );
+
+    // `*display` is rejected (403) on gauntlet advance, accepted on all 3 telemetry log routes.
+    assert_eq!(
+        request_with_grant(
+            address,
+            "POST",
+            "/battle/gauntlet/aaaaaaaa/next",
+            "",
+            Some(&display_grant),
+        )
+        .await,
+        403
+    );
+    assert_eq!(
+        request_with_grant(
+            address,
+            "POST",
+            "/battle/vfx-log/aaaaaaaa",
+            empty_log,
+            Some(&display_grant),
+        )
+        .await,
+        204
+    );
+    assert_eq!(
+        request_with_grant(
+            address,
+            "POST",
+            "/battle/audio-log/aaaaaaaa",
+            empty_log,
+            Some(&display_grant),
+        )
+        .await,
+        204
+    );
+    // Finisher director is off in this test host, so passing auth reaches 404 (not 403).
+    assert_eq!(
+        request_with_grant(
+            address,
+            "POST",
+            "/battle/finisher-log/aaaaaaaa",
+            empty_log,
+            Some(&display_grant),
+        )
+        .await,
+        404
+    );
+
+    // Seated hero grant is rejected (403) on gauntlet advance, accepted on telemetry logs.
+    assert_eq!(
+        request_with_grant(
+            address,
+            "POST",
+            "/battle/gauntlet/aaaaaaaa/next",
+            "",
+            Some(&hero_grant),
+        )
+        .await,
+        403
+    );
+    assert_eq!(
+        request_with_grant(
+            address,
+            "POST",
+            "/battle/vfx-log/aaaaaaaa",
+            empty_log,
+            Some(&hero_grant),
+        )
+        .await,
+        204
+    );
+
+    // `*host` is accepted on gauntlet advance (reaches 404 since no battle is running, not 403)
+    // and on telemetry logs, while still refused (403) on hero hand routes.
+    assert_eq!(
+        request_with_grant(
+            address,
+            "POST",
+            "/battle/gauntlet/aaaaaaaa/next",
+            "",
+            Some(&host_grant),
+        )
+        .await,
+        404
+    );
+    assert_eq!(
+        request_with_grant(
+            address,
+            "POST",
+            "/battle/vfx-log/aaaaaaaa",
+            empty_log,
+            Some(&host_grant),
+        )
+        .await,
+        204
+    );
+    assert_eq!(
+        request_with_grant(
+            address,
+            "GET",
+            "/battle/hand/aaaaaaaa?hero=hero",
+            "",
+            Some(&host_grant),
+        )
+        .await,
+        403
+    );
 }

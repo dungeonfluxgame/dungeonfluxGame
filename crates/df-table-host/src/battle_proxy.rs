@@ -20,7 +20,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::Semaphore;
 
-use crate::battle_session::{BATTLE_SEAT_GRANT_HEADER, parse_http_host_port};
+use crate::battle_session::{
+    BATTLE_ROLE_DISPLAY, BATTLE_ROLE_HOST, BATTLE_SEAT_GRANT_HEADER, parse_http_host_port,
+};
 use crate::state::AppState;
 
 const PROXY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -457,13 +459,20 @@ async fn forward_http(state: &AppState, request: Request, target: String) -> Res
                 Err(response) => return response,
             }
         } else if is_telemetry_log_path(&target) {
-            if let Err(response) = enforce_seat_or_display_auth(state, &headers).await {
-                return response;
+            match enforce_seat_or_display_auth(state, &headers).await {
+                Ok(pair) => authorized_seat_hero = Some(pair),
+                Err(response) => return response,
             }
-        } else if let Err(response) =
-            enforce_seated_battle_post(state, &headers, is_gauntlet_action_path(&target)).await
-        {
-            return response;
+        } else {
+            let is_gauntlet = is_gauntlet_action_path(&target);
+            match enforce_seated_battle_post(state, &headers, is_gauntlet).await {
+                Ok(seat) => {
+                    if is_gauntlet {
+                        authorized_seat_hero = Some((seat, BATTLE_ROLE_HOST.to_owned()));
+                    }
+                }
+                Err(response) => return response,
+            }
         }
     }
 
@@ -761,9 +770,12 @@ fn battle_reject(code: &str, message: String) -> Response {
 async fn enforce_seat_or_display_auth(
     state: &AppState,
     headers: &HeaderMap,
-) -> Result<(), Response> {
-    if state.has_valid_display_token(headers) || state.seat_of_headers(headers).await.is_some() {
-        return Ok(());
+) -> Result<(u64, String), Response> {
+    if let Some(seat) = state.seat_of_headers(headers).await {
+        return Ok((seat, BATTLE_ROLE_DISPLAY.to_owned()));
+    }
+    if state.has_valid_display_token(headers) {
+        return Ok((0, BATTLE_ROLE_DISPLAY.to_owned()));
     }
     Err(battle_reject(
         "auth_required",
@@ -775,7 +787,7 @@ async fn enforce_seated_battle_post(
     state: &AppState,
     headers: &HeaderMap,
     require_host: bool,
-) -> Result<(), Response> {
+) -> Result<u64, Response> {
     let Some(seat) = state.seat_of_headers(headers).await else {
         return Err(battle_reject(
             "seat_required",
@@ -788,7 +800,7 @@ async fn enforce_seated_battle_post(
             "Only the host seat can advance the battle gauntlet.".to_owned(),
         ));
     }
-    Ok(())
+    Ok(seat)
 }
 
 async fn enforce_seat_hero_ownership(
@@ -1248,5 +1260,189 @@ mod tests {
                 "expected Sec-Fetch-Site={bad_site} to be rejected"
             );
         }
+    }
+
+    async fn spawn_capture_upstream() -> (
+        std::net::SocketAddr,
+        tokio::sync::mpsc::Receiver<String>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = tokio::sync::mpsc::channel(16);
+        let task = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::with_capacity(1024);
+                    let mut chunk = [0_u8; 1024];
+                    loop {
+                        let Ok(n) = socket.read(&mut chunk).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let head_str = String::from_utf8_lossy(&buf[..pos]);
+                            let content_len = head_str
+                                .lines()
+                                .find_map(|line| {
+                                    let (name, val) = line.split_once(':')?;
+                                    name.trim()
+                                        .eq_ignore_ascii_case("content-length")
+                                        .then(|| val.trim().parse::<usize>().ok())
+                                        .flatten()
+                                })
+                                .unwrap_or(0);
+                            if buf.len() >= pos + 4 + content_len {
+                                break;
+                            }
+                        }
+                    }
+                    let raw = String::from_utf8_lossy(&buf).into_owned();
+                    let _ = tx.send(raw).await;
+                    let _ = socket
+                        .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
+                        .await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+        (addr, rx, task)
+    }
+
+    fn extract_grant_header(raw_http: &str) -> Option<String> {
+        let head = raw_http.split("\r\n\r\n").next().unwrap_or(raw_http);
+        head.lines().find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case(BATTLE_SEAT_GRANT_HEADER)
+                .then(|| value.trim().to_owned())
+        })
+    }
+
+    #[tokio::test]
+    async fn proxy_mints_host_grant_for_gauntlet_and_display_grant_for_telemetry_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = crate::playground::PlaygroundFiles::new(
+            dir.path().join("assets"),
+            dir.path().join("pkg"),
+        );
+        let log = Arc::new(crate::event_log::EventLog::default());
+        let state = Arc::new(AppState::new(
+            df_table::canvas::Canvas::new(df_table::kind::KindRegistry::default()),
+            crate::observe::HostEventSink::new(log, Arc::new(crate::observe::WallClock)),
+            None,
+            dir.path().to_path_buf(),
+            files,
+        ));
+        let (upstream_addr, mut captured, upstream_task) = spawn_capture_upstream().await;
+        let mut mapping = std::collections::BTreeMap::new();
+        mapping.insert(1, "hero-1".to_owned());
+        state
+            .battle_session()
+            .set_test_active_url(format!("http://{upstream_addr}"), mapping);
+
+        let host_key = "3333333333333333333333333333333333333333333333333333333333333333";
+        let guest_key = "4444444444444444444444444444444444444444444444444444444444444444";
+        {
+            let mut open = state.seats().open().await.unwrap();
+            open.books().seat(
+                &crate::seat::key::KeyHash::of(host_key),
+                1,
+                crate::seat::book::Holder::Guest,
+                "Host",
+                1,
+            );
+            open.books().seat(
+                &crate::seat::key::KeyHash::of(guest_key),
+                2,
+                crate::seat::book::Holder::Guest,
+                "Guest",
+                2,
+            );
+            open.save(crate::seat::book::Book::Seats).await.unwrap();
+        }
+        let _ = state.seats().take_host(1);
+        let secret = state.battle_session().seat_secret().to_owned();
+
+        // Host seat advancing gauntlet gets a minted `(1, "*host")` grant; spoofed grant stripped.
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/battle/gauntlet/church/next")
+            .header(df_playground::path::SEAT_KEY_HEADER, host_key)
+            .header(
+                BATTLE_SEAT_GRANT_HEADER,
+                "v1.9.spoofed.9999999999999.deadbeef",
+            )
+            .body(Body::empty())
+            .unwrap();
+        let resp = forward_http(&state, req, "/battle/gauntlet/church/next".to_owned()).await;
+        assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+        let raw = captured.recv().await.expect("upstream captured gauntlet");
+        let grant = extract_grant_header(&raw).expect("minted host grant header");
+        assert!(!raw.contains("spoofed"));
+        assert_eq!(
+            crate::battle_session::verify_battle_seat_grant(&secret, &grant, 1),
+            Some((1, BATTLE_ROLE_HOST.to_owned()))
+        );
+
+        // Non-host seat advancing gauntlet is rejected with 403 before reaching upstream.
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/battle/gauntlet/church/next")
+            .header(df_playground::path::SEAT_KEY_HEADER, guest_key)
+            .body(Body::empty())
+            .unwrap();
+        let resp = forward_http(&state, req, "/battle/gauntlet/church/next".to_owned()).await;
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+        // Display-authenticated telemetry POSTs mint `(0, "*display")` for all 3 log routes.
+        for path in [
+            "/battle/vfx-log/church",
+            "/battle/audio-log/church",
+            "/battle/finisher-log/church",
+        ] {
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri(path)
+                .header(crate::state::DISPLAY_TOKEN_HEADER, state.display_token())
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"entries":[]}"#))
+                .unwrap();
+            let resp = forward_http(&state, req, path.to_owned()).await;
+            assert_eq!(resp.status(), StatusCode::NO_CONTENT, "path={path}");
+            let raw = captured.recv().await.expect("upstream captured telemetry");
+            let grant = extract_grant_header(&raw).expect("minted display grant header");
+            assert_eq!(
+                crate::battle_session::verify_battle_seat_grant(&secret, &grant, 1),
+                Some((0, BATTLE_ROLE_DISPLAY.to_owned())),
+                "path={path}"
+            );
+        }
+
+        // Seated phone telemetry POST mints `(1, "*display")` (least privilege, not hero grant).
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/battle/vfx-log/church")
+            .header(df_playground::path::SEAT_KEY_HEADER, host_key)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"entries":[]}"#))
+            .unwrap();
+        let resp = forward_http(&state, req, "/battle/vfx-log/church".to_owned()).await;
+        assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+        let raw = captured
+            .recv()
+            .await
+            .expect("upstream captured seated telemetry");
+        let grant = extract_grant_header(&raw).expect("minted seated display grant header");
+        assert_eq!(
+            crate::battle_session::verify_battle_seat_grant(&secret, &grant, 1),
+            Some((1, BATTLE_ROLE_DISPLAY.to_owned()))
+        );
+
+        upstream_task.abort();
     }
 }

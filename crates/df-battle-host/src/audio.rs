@@ -10,7 +10,7 @@ use std::path::{Path as FilePath, PathBuf};
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::Value;
 
@@ -130,8 +130,16 @@ pub async fn file(State(host): State<Arc<BattleHost>>, Path(file): Path<String>)
 pub async fn log(
     State(host): State<Arc<BattleHost>>,
     Path(level): Path<String>,
+    headers: HeaderMap,
     body: String,
 ) -> Response {
+    if host.seats().check_telemetry(&headers).await.is_err() {
+        return (
+            StatusCode::FORBIDDEN,
+            "seat or display authorization required",
+        )
+            .into_response();
+    }
     if host.catalog().level(&level).is_none() {
         return StatusCode::NOT_FOUND.into_response();
     }

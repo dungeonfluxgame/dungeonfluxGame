@@ -1499,7 +1499,11 @@ async fn gauntlet_status(
 async fn gauntlet_play_next(
     State(host): State<Arc<BattleHost>>,
     Path(level): Path<String>,
+    headers: HeaderMap,
 ) -> Response {
+    if host.seats().check_host(&headers).await.is_err() {
+        return (StatusCode::FORBIDDEN, "host authorization required").into_response();
+    }
     let Some(arena) = host.running(&level).await else {
         return (StatusCode::NOT_FOUND, "no battle running for this gauntlet").into_response();
     };

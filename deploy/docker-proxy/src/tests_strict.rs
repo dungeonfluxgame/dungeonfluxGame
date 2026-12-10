@@ -61,7 +61,11 @@ fn body_text(host: &str, extra: &str) -> String {
     )
 }
 
-const COMPLIANT_HOST: &str = r#"{"CapDrop":["ALL"],"NetworkMode":"df-slot-1","ReadonlyRootfs":true,"SecurityOpt":["no-new-privileges:true"],"Memory":1610612736,"NanoCpus":1000000000,"PidsLimit":256,"Tmpfs":{"/tmp":"size=64m"}}"#;
+const COMPLIANT_HOST: &str = concat!(
+    r#"{"CapDrop":["ALL"],"NetworkMode":"df-slot-1","ReadonlyRootfs":true,"#,
+    r#""SecurityOpt":["no-new-privileges:true"],"Memory":1610612736,"NanoCpus":1000000000,"#,
+    r#""PidsLimit":256,"Tmpfs":{"/tmp":"rw,noexec,nosuid,nodev,size=64m"}}"#,
+);
 const BAD_HOST: &str = r#"{"Privileged":true,"CapAdd":["SYS_ADMIN"]}"#;
 
 fn run(text: &str) -> Result<(), String> {
@@ -104,8 +108,11 @@ fn repeated_keys_are_refused_at_every_depth() {
     );
     // A key repeated INSIDE Tmpfs.
     let inner = COMPLIANT_HOST.replace(
-        r#""/tmp":"size=64m""#,
-        r#""/tmp":"size=64m","/tmp":"size=64m""#,
+        r#""/tmp":"rw,noexec,nosuid,nodev,size=64m""#,
+        concat!(
+            r#""/tmp":"rw,noexec,nosuid,nodev,size=64m","#,
+            r#""/tmp":"rw,noexec,nosuid,nodev,size=64m""#,
+        ),
     );
     assert!(
         run(&body_text(&inner, ""))
@@ -175,7 +182,10 @@ fn trailing_data_after_the_object_is_refused() {
 
 #[test]
 fn the_forwarded_body_is_the_canonical_form_of_what_was_checked() {
-    let spaced = format!(" {}  ", body_text(COMPLIANT_HOST, "").replace(',', " ,\n "));
+    let spaced = format!(
+        " {}  ",
+        body_text(COMPLIANT_HOST, "").replace(",\"", " ,\n \"")
+    );
     let forwarded = canonical_body(&policy(), "POST", TARGET, spaced.as_bytes()).unwrap();
     let text = String::from_utf8(forwarded.clone()).unwrap();
     assert!(!text.contains(' ') || text.contains("size=64m"), "{text}");

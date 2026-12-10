@@ -23,8 +23,10 @@ const MAX_PATTERN_SUBJECT_BYTES: usize = 65_536;
 const MAX_PATTERN_BYTES: usize = 256;
 const MAX_PATTERN_QUANTIFIERS: usize = 4;
 const MAX_PATTERN_UNBOUNDED_QUANTIFIERS: usize = 3;
-const MAX_THREE_UNBOUNDED_SUBJECT_BYTES: usize = 1_024;
+const MAX_PATTERN_BACKTRACK_WORK: u64 = 250_000;
 const MAX_PATTERN_CAPTURES: usize = 16;
+const MAX_JSON_INPUT_BYTES: usize = 262_144;
+const JSON_NODE_OVERHEAD_BYTES: usize = 16;
 const MAX_REGISTERED_SYSTEMS: usize = 2_048;
 const MAX_EVENT_HANDLER_CHANNELS: usize = 1_024;
 const MAX_EVENT_HANDLERS_PER_CHANNEL: usize = 1_024;
@@ -267,30 +269,72 @@ fn validate_dt(dt: f64) -> mlua::Result<()> {
 }
 
 /// Wraps global `pcall` and `xpcall` so Lua code cannot catch or suppress instruction budget
-/// exhaustion errors raised by the instruction hook.
+/// exhaustion errors raised by the instruction hook, and `xpcall` message handlers never run
+/// after the instruction budget has been exhausted.
 fn wrap_pcall_budget_guard(
     lua: &Lua,
     globals: &Table,
     exhausted: &Arc<AtomicBool>,
 ) -> mlua::Result<()> {
-    for name in ["pcall", "xpcall"] {
-        let raw: Function = globals.get(name)?;
-        let flag = Arc::clone(exhausted);
-        globals.set(
-            name,
-            lua.create_function(move |_, args: mlua::MultiValue| {
-                if flag.load(Ordering::Acquire) {
-                    return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
-                }
-                let result = raw.call::<mlua::MultiValue>(args)?;
-                if flag.load(Ordering::Acquire) {
-                    return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
-                }
-                Ok(result)
-            })?,
-        )?;
-    }
+    let raw_pcall: Function = globals.get("pcall")?;
+    let pcall_flag = Arc::clone(exhausted);
+    globals.set(
+        "pcall",
+        lua.create_function(move |_, args: mlua::MultiValue| {
+            if pcall_flag.load(Ordering::Acquire) {
+                return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
+            }
+            let result = raw_pcall.call::<mlua::MultiValue>(args)?;
+            if pcall_flag.load(Ordering::Acquire) {
+                return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
+            }
+            Ok(result)
+        })?,
+    )?;
+
+    let raw_xpcall: Function = globals.get("xpcall")?;
+    let xpcall_flag = Arc::clone(exhausted);
+    globals.set(
+        "xpcall",
+        lua.create_function(move |lua, args: mlua::MultiValue| {
+            if xpcall_flag.load(Ordering::Acquire) {
+                return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
+            }
+            let mut values: Vec<Value> = args.into_iter().collect();
+            if let Some(Value::Function(original_msgh)) = values.get(1).cloned() {
+                let msgh_flag = Arc::clone(&xpcall_flag);
+                let guarded_msgh = lua.create_function(move |_, err_args: mlua::MultiValue| {
+                    if msgh_flag.load(Ordering::Acquire) {
+                        return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
+                    }
+                    let result = original_msgh.call::<mlua::MultiValue>(err_args)?;
+                    if msgh_flag.load(Ordering::Acquire) {
+                        return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
+                    }
+                    Ok(result)
+                })?;
+                values[1] = Value::Function(guarded_msgh);
+            }
+            let result = raw_xpcall.call::<mlua::MultiValue>(mlua::MultiValue::from_vec(values))?;
+            if xpcall_flag.load(Ordering::Acquire) {
+                return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
+            }
+            Ok(result)
+        })?,
+    )?;
     Ok(())
+}
+
+fn saturating_binomial(n: u64, k: u32) -> u64 {
+    let mut acc: u128 = 1;
+    for step in 1..=u128::from(k) {
+        let factor = u128::from(n).saturating_sub(u128::from(k) - step);
+        acc = acc.saturating_mul(factor) / step;
+        if acc > u128::from(u64::MAX) {
+            return u64::MAX;
+        }
+    }
+    acc as u64
 }
 
 fn lua_str_len(value: &Value) -> Option<usize> {
@@ -312,7 +356,12 @@ fn lua_str_bytes(value: &Value) -> Option<Vec<u8>> {
 
 /// Rejects oversized subjects/patterns and pathological backtracking patterns before calling
 /// Lua's C-level `lstrlib` pattern matcher (which runs outside the Lua instruction hook).
-fn validate_lua_pattern(subject_len: usize, pattern: &[u8], plain: bool) -> mlua::Result<()> {
+fn validate_lua_pattern(
+    subject_len: usize,
+    pattern: &[u8],
+    plain: bool,
+    honors_anchor: bool,
+) -> mlua::Result<()> {
     if subject_len > MAX_PATTERN_SUBJECT_BYTES {
         return Err(mlua::Error::runtime(
             "Lua string pattern subject exceeds maximum byte length",
@@ -331,8 +380,10 @@ fn validate_lua_pattern(subject_len: usize, pattern: &[u8], plain: bool) -> mlua
             "Lua string pattern exceeds maximum byte length",
         ));
     }
+    let anchored = honors_anchor && pattern.starts_with(b"^");
     let mut i = 0;
     let mut total_quantifiers = 0usize;
+    let mut optional_quantifiers = 0usize;
     let mut unbounded_quantifiers = 0usize;
     let mut wildcard_unbounded = 0usize;
     let mut total_captures = 0usize;
@@ -340,7 +391,7 @@ fn validate_lua_pattern(subject_len: usize, pattern: &[u8], plain: bool) -> mlua
 
     while i < pattern.len() {
         let byte = pattern[i];
-        if byte == b'^' && i == 0 {
+        if honors_anchor && byte == b'^' && i == 0 {
             i += 1;
             continue;
         }
@@ -454,7 +505,9 @@ fn validate_lua_pattern(subject_len: usize, pattern: &[u8], plain: bool) -> mlua
                     "Lua string pattern exceeds maximum quantifier count",
                 ));
             }
-            if quantifier != b'?' {
+            if quantifier == b'?' {
+                optional_quantifiers += 1;
+            } else {
                 unbounded_quantifiers += 1;
                 if unbounded_quantifiers > MAX_PATTERN_UNBOUNDED_QUANTIFIERS {
                     return Err(mlua::Error::runtime(
@@ -481,9 +534,21 @@ fn validate_lua_pattern(subject_len: usize, pattern: &[u8], plain: bool) -> mlua
         }
     }
 
-    if unbounded_quantifiers >= 3 && subject_len > MAX_THREE_UNBOUNDED_SUBJECT_BYTES {
+    // Treat every unbounded quantifier as potentially overlapping with all others and with any
+    // unanchored scan offset. Worst-case C-level backtracking states are bounded by
+    // 2^optional_quantifiers * C(subject_len + eff_k, eff_k).
+    let effective_unbounded = unbounded_quantifiers as u32 + u32::from(!anchored);
+    let combinations = saturating_binomial(
+        (subject_len as u64).saturating_add(u64::from(effective_unbounded)),
+        effective_unbounded,
+    );
+    let optional_factor = 1u64
+        .checked_shl(optional_quantifiers as u32)
+        .unwrap_or(u64::MAX);
+    let worst_case_work = combinations.saturating_mul(optional_factor);
+    if worst_case_work > MAX_PATTERN_BACKTRACK_WORK {
         return Err(mlua::Error::runtime(
-            "Lua string pattern subject too large for multi-quantifier pattern",
+            "Lua string pattern exceeds backtracking work budget for subject length",
         ));
     }
     Ok(())
@@ -504,11 +569,11 @@ fn harden_string_patterns(lua: &Lua, globals: &Table) -> mlua::Result<()> {
         }
     }
 
-    for (name, has_plain_arg) in [
-        ("find", true),
-        ("match", false),
-        ("gsub", false),
-        ("gmatch", false),
+    for (name, has_plain_arg, honors_anchor) in [
+        ("find", true, true),
+        ("match", false, true),
+        ("gsub", false, true),
+        ("gmatch", false, false),
     ] {
         let raw: Function = string_table.get(name)?;
         let wrapped = lua.create_function(move |_, args: mlua::MultiValue| {
@@ -524,7 +589,7 @@ fn harden_string_patterns(lua: &Lua, globals: &Table) -> mlua::Result<()> {
                 );
             if let (Some(subj), Some(pat)) = (subject, pattern) {
                 if let (Some(subj_len), Some(pat_bytes)) = (lua_str_len(subj), lua_str_bytes(pat)) {
-                    validate_lua_pattern(subj_len, &pat_bytes, plain)?;
+                    validate_lua_pattern(subj_len, &pat_bytes, plain, honors_anchor)?;
                 }
             }
             raw.call::<mlua::MultiValue>(args)
@@ -579,9 +644,19 @@ fn maybe_value(lua: &Lua, outcome: WorldOutcome) -> mlua::Result<Value> {
         _ => Err(unexpected()),
     }
 }
+fn account_json_bytes(total_bytes: &mut usize, add: usize) -> mlua::Result<()> {
+    *total_bytes = total_bytes.saturating_add(add);
+    if *total_bytes > MAX_JSON_INPUT_BYTES {
+        return Err(mlua::Error::runtime(format!(
+            "JSON value exceeds maximum size ({MAX_JSON_INPUT_BYTES} bytes)"
+        )));
+    }
+    Ok(())
+}
+
 // serde_json maps NaN and infinity to null. Reject them before conversion so a
-// script cannot silently corrupt a component or resource. Limit nested tables
-// and detect cycles before recursive deserialization.
+// script cannot silently corrupt a component or resource. Limit nested tables,
+// total materialized bytes, and detect cycles before recursive deserialization.
 fn json_input(lua: &Lua, value: Value) -> mlua::Result<JsonValue> {
     // Primitive values cannot contain cycles or exceed the nesting/node limits.
     // Preserve the general decoder for binary strings and every compound value.
@@ -596,8 +671,14 @@ fn json_input(lua: &Lua, value: Value) -> mlua::Result<JsonValue> {
                 .ok_or_else(|| mlua::Error::runtime("JSON values must use finite numbers"));
         }
         Value::String(value) => {
-            if let Ok(text) = value.to_str() {
-                return Ok(JsonValue::String(String::from(&*text)));
+            let bytes = value.as_bytes();
+            if bytes.len().saturating_add(JSON_NODE_OVERHEAD_BYTES) > MAX_JSON_INPUT_BYTES {
+                return Err(mlua::Error::runtime(format!(
+                    "JSON value exceeds maximum size ({MAX_JSON_INPUT_BYTES} bytes)"
+                )));
+            }
+            if let Ok(text) = std::str::from_utf8(bytes.as_ref()) {
+                return Ok(JsonValue::String(text.to_owned()));
             }
         }
         _ => {}
@@ -657,6 +738,7 @@ fn json_input_general(lua: &Lua, value: Value) -> mlua::Result<JsonValue> {
         active: &mut ActiveTables,
         depth: usize,
         visited: &mut usize,
+        total_bytes: &mut usize,
     ) -> mlua::Result<()> {
         *visited += 1;
         if *visited > 100_000 {
@@ -673,7 +755,16 @@ fn json_input_general(lua: &Lua, value: Value) -> mlua::Result<JsonValue> {
             Value::Number(number) if !number.is_finite() => {
                 return Err(mlua::Error::runtime("JSON values must use finite numbers"));
             }
+            Value::String(text) => {
+                account_json_bytes(
+                    total_bytes,
+                    text.as_bytes()
+                        .len()
+                        .saturating_add(JSON_NODE_OVERHEAD_BYTES),
+                )?;
+            }
             Value::Table(table) => {
+                account_json_bytes(total_bytes, JSON_NODE_OVERHEAD_BYTES)?;
                 let address = table.to_pointer() as usize;
                 if !active.insert(address) {
                     return Err(mlua::Error::runtime(
@@ -681,17 +772,48 @@ fn json_input_general(lua: &Lua, value: Value) -> mlua::Result<JsonValue> {
                     ));
                 }
                 for entry in table.clone().pairs::<Value, Value>() {
-                    let (_, item) = entry?;
-                    validate(&item, active, depth + 1, visited)?;
+                    let (key, item) = match entry {
+                        Ok(pair) => pair,
+                        Err(error) => {
+                            active.remove(address);
+                            return Err(error);
+                        }
+                    };
+                    if let Value::String(ref key_str) = key {
+                        let key_cost = key_str
+                            .as_bytes()
+                            .len()
+                            .saturating_add(JSON_NODE_OVERHEAD_BYTES);
+                        if let Err(error) = account_json_bytes(total_bytes, key_cost) {
+                            active.remove(address);
+                            return Err(error);
+                        }
+                    } else if matches!(key, Value::Number(number) if !number.is_finite()) {
+                        active.remove(address);
+                        return Err(mlua::Error::runtime("JSON values must use finite numbers"));
+                    }
+                    if let Err(error) = validate(&item, active, depth + 1, visited, total_bytes) {
+                        active.remove(address);
+                        return Err(error);
+                    }
                 }
                 active.remove(address);
             }
-            _ => {}
+            _ => {
+                account_json_bytes(total_bytes, JSON_NODE_OVERHEAD_BYTES)?;
+            }
         }
         Ok(())
     }
     let mut visited = 0;
-    validate(&value, &mut ActiveTables::new(), 0, &mut visited)?;
+    let mut total_bytes = 0;
+    validate(
+        &value,
+        &mut ActiveTables::new(),
+        0,
+        &mut visited,
+        &mut total_bytes,
+    )?;
     lua.from_value(value)
 }
 fn entity_strings(entities: Vec<Entity>) -> Vec<String> {
@@ -1198,6 +1320,7 @@ mod scalar_input_tests {
             active: &mut HashSet<usize>,
             depth: usize,
             visited: &mut usize,
+            total_bytes: &mut usize,
         ) -> mlua::Result<()> {
             *visited += 1;
             if *visited > 100_000 {
@@ -1214,7 +1337,16 @@ mod scalar_input_tests {
                 Value::Number(number) if !number.is_finite() => {
                     return Err(mlua::Error::runtime("JSON values must use finite numbers"));
                 }
+                Value::String(text) => {
+                    account_json_bytes(
+                        total_bytes,
+                        text.as_bytes()
+                            .len()
+                            .saturating_add(JSON_NODE_OVERHEAD_BYTES),
+                    )?;
+                }
                 Value::Table(table) => {
+                    account_json_bytes(total_bytes, JSON_NODE_OVERHEAD_BYTES)?;
                     let address = table.to_pointer() as usize;
                     if !active.insert(address) {
                         return Err(mlua::Error::runtime(
@@ -1222,17 +1354,51 @@ mod scalar_input_tests {
                         ));
                     }
                     for entry in table.clone().pairs::<Value, Value>() {
-                        let (_, item) = entry?;
-                        validate(&item, active, depth + 1, visited)?;
+                        let (key, item) = match entry {
+                            Ok(pair) => pair,
+                            Err(error) => {
+                                active.remove(&address);
+                                return Err(error);
+                            }
+                        };
+                        if let Value::String(ref key_str) = key {
+                            let key_cost = key_str
+                                .as_bytes()
+                                .len()
+                                .saturating_add(JSON_NODE_OVERHEAD_BYTES);
+                            if let Err(error) = account_json_bytes(total_bytes, key_cost) {
+                                active.remove(&address);
+                                return Err(error);
+                            }
+                        } else if matches!(key, Value::Number(number) if !number.is_finite()) {
+                            active.remove(&address);
+                            return Err(mlua::Error::runtime(
+                                "JSON values must use finite numbers",
+                            ));
+                        }
+                        if let Err(error) = validate(&item, active, depth + 1, visited, total_bytes)
+                        {
+                            active.remove(&address);
+                            return Err(error);
+                        }
                     }
                     active.remove(&address);
                 }
-                _ => {}
+                _ => {
+                    account_json_bytes(total_bytes, JSON_NODE_OVERHEAD_BYTES)?;
+                }
             }
             Ok(())
         }
         let mut visited = 0;
-        validate(&value, &mut HashSet::new(), 0, &mut visited)?;
+        let mut total_bytes = 0;
+        validate(
+            &value,
+            &mut HashSet::new(),
+            0,
+            &mut visited,
+            &mut total_bytes,
+        )?;
         lua.from_value(value)
     }
 
@@ -1631,5 +1797,168 @@ mod system_schedule_tests {
             err.to_string().contains("pattern"),
             "unexpected error: {err}"
         );
+
+        // R3-01: Overlapping multi-class quantifiers on large subjects are rejected.
+        for script in [
+            r#"return ("a"):rep(65536):find(".*%a+b")"#,
+            r#"return ("a"):rep(1024):find("%w*%a+%l*b")"#,
+            r#"return ("a"):rep(65536):find("%a+b")"#,
+            r#"return ("a"):rep(1000):find("^.*%a+b")"#,
+            r#"return ("a"):rep(200):find("^%w*%a+%l*b")"#,
+            r#"return ("a"):rep(1000):gmatch("^%a+b")"#,
+        ] {
+            let err = runtime
+                .execute(script)
+                .expect_err(&format!("ReDoS pattern must be rejected: {script}"));
+            assert!(
+                err.to_string().contains("backtracking work budget"),
+                "unexpected error for {script}: {err}"
+            );
+        }
+
+        // Additional legitimate battle-script patterns continue to pass.
+        runtime
+            .execute(
+                r#"
+                local parts = 0
+                for sign, n, sides in ("+1d4"):gmatch("([+-]?)%s*(%d*)d(%d+)") do
+                    assert(sign == "+" and n == "1" and sides == "4")
+                    parts = parts + 1
+                end
+                assert(parts == 1)
+                local where = "assets/battle/rules/features/druid.lua:43: boom"
+                assert(where:match("^(.-):%d+:") == "assets/battle/rules/features/druid.lua")
+                local titled = ("fire_bolt"):gsub("_", " "):gsub("(%a)([%w']*)", function(a, b)
+                    return a:upper() .. b
+                end)
+                assert(titled == "Fire Bolt")
+                local filled = ("{who} hits {target!}"):gsub("{([%w_]+)(!?)}", "%1")
+                assert(filled == "who hits target")
+                "#,
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn json_input_rejects_dag_string_amplification_and_oversized_strings() {
+        let runtime = LuaRuntime::new(Sink, ScriptOptions::default()).unwrap();
+
+        let err = runtime
+            .execute(
+                r#"
+                local s = string.rep("x", 65536)
+                local t = { s, s, s, s, s }
+                ecs.set_resource("amp", t)
+                "#,
+            )
+            .expect_err("DAG string amplification to set_resource must be rejected");
+        assert!(
+            err.to_string().contains("maximum size"),
+            "unexpected error: {err}"
+        );
+
+        let err = runtime
+            .execute(
+                r#"
+                local s = string.rep("x", 65536)
+                local t = { s, s, s, s, s }
+                ecs.emit("amp", t)
+                "#,
+            )
+            .expect_err("DAG string amplification to emit must be rejected");
+        assert!(
+            err.to_string().contains("maximum size"),
+            "unexpected error: {err}"
+        );
+
+        let err = runtime
+            .execute(r#"ecs.set_resource("big", string.rep("x", 300000))"#)
+            .expect_err("oversized direct string must be rejected");
+        assert!(
+            err.to_string().contains("maximum size"),
+            "unexpected error: {err}"
+        );
+
+        let err = runtime
+            .execute(
+                r#"
+                local t = {}
+                t[string.rep("k", 150000)] = 1
+                t[string.rep("m", 150000)] = 2
+                ecs.set_resource("keys", t)
+                "#,
+            )
+            .expect_err("oversized string keys must be rejected");
+        assert!(
+            err.to_string().contains("maximum size"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn xpcall_message_handler_does_not_run_after_budget_exhaustion() {
+        struct RecordingBridge {
+            writes: Arc<AtomicBool>,
+        }
+        impl WorldBridge for RecordingBridge {
+            fn request(&mut self, operation: WorldOperation) -> Result<WorldOutcome, String> {
+                if matches!(operation, WorldOperation::WriteResource { .. }) {
+                    self.writes.store(true, Ordering::SeqCst);
+                }
+                Ok(WorldOutcome::Applied)
+            }
+        }
+
+        let wrote_resource = Arc::new(AtomicBool::new(false));
+        let runtime = LuaRuntime::new(
+            RecordingBridge {
+                writes: Arc::clone(&wrote_resource),
+            },
+            ScriptOptions {
+                instruction_limit: Some(5_000),
+                ..ScriptOptions::default()
+            },
+        )
+        .unwrap();
+
+        let err = runtime
+            .execute(
+                r#"
+                handler_ran = false
+                xpcall(
+                    function()
+                        while true do end
+                    end,
+                    function(e)
+                        handler_ran = true
+                        ecs.set_resource("pwned", true)
+                        return e
+                    end
+                )
+                "#,
+            )
+            .expect_err("xpcall body exhausting budget must fail");
+        assert!(
+            err.to_string().contains("instruction budget exceeded"),
+            "unexpected error: {err}"
+        );
+        assert!(
+            !wrote_resource.load(Ordering::SeqCst),
+            "xpcall message handler must not write resources after budget exhaustion"
+        );
+
+        // Verify the global flag remained false and ordinary xpcall still invokes its handler.
+        runtime
+            .execute(
+                r#"
+                assert(handler_ran == false, "xpcall handler must not have executed")
+                local ok, msg = xpcall(
+                    function() error("boom") end,
+                    function(e) return "handled:" .. tostring(e) end
+                )
+                assert(not ok and string.find(msg, "handled:", 1, true) == 1)
+                "#,
+            )
+            .unwrap();
     }
 }

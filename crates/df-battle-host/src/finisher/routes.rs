@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 
@@ -41,8 +41,16 @@ pub async fn clip(State(host): State<Arc<BattleHost>>, Path(clip): Path<String>)
 pub async fn log(
     State(host): State<Arc<BattleHost>>,
     Path(level): Path<String>,
+    headers: HeaderMap,
     body: String,
 ) -> Response {
+    if host.seats().check_telemetry(&headers).await.is_err() {
+        return (
+            StatusCode::FORBIDDEN,
+            "seat or display authorization required",
+        )
+            .into_response();
+    }
     let Some(finisher) = host.finisher() else {
         return StatusCode::NOT_FOUND.into_response();
     };

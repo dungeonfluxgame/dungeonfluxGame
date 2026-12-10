@@ -2,7 +2,7 @@
 //! dice, dice the player will roll, grid queries, log lines and the battle feed.
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, VecDeque},
     fmt::Write as _,
     rc::Rc,
     sync::Arc,
@@ -244,11 +244,35 @@ impl SightLines {
     }
 }
 
+/// Maximum answered draw records retained in memory per battle runtime.
+pub(crate) const MAX_ANSWERED_DRAWS: usize = 4_096;
+
 /// Dice the player rolls themselves; the dev runtime answers each at once from the seeded dice.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub(crate) struct Draws {
     answered: BTreeMap<String, Vec<u32>>,
+    #[serde(default)]
+    order: VecDeque<String>,
     last_id: u64,
+}
+
+impl Draws {
+    /// Stores an answered draw and evicts the oldest entries beyond [`MAX_ANSWERED_DRAWS`].
+    fn record(&mut self, id: String, faces: Vec<u32>) {
+        if !self.answered.contains_key(&id) {
+            self.order.push_back(id.clone());
+        }
+        self.answered.insert(id, faces);
+        while self.answered.len() > MAX_ANSWERED_DRAWS {
+            if let Some(oldest) = self.order.pop_front() {
+                self.answered.remove(&oldest);
+            } else if let Some(first_key) = self.answered.keys().next().cloned() {
+                self.answered.remove(&first_key);
+            } else {
+                break;
+            }
+        }
+    }
 }
 
 pub(crate) fn install_host_api(lua: &Lua, state: &Rc<HostState>) -> mlua::Result<()> {
@@ -367,7 +391,7 @@ fn request_draw(state: &HostState, kind: &str, who: &str, spec: &Table) -> mlua:
     draws.last_id += 1;
     let id = format!("draw-{}", draws.last_id);
     let fields = serde_json::json!({ "id": id, "kind": kind, "who": who, "faces": faces });
-    draws.answered.insert(id.clone(), faces);
+    draws.record(id.clone(), faces);
     drop(draws);
     record_line(state, "draw", &fields)?;
     Ok(id)
@@ -749,5 +773,35 @@ mod bounded_json_tests {
             byte_err.to_string().contains("byte limit"),
             "got: {byte_err}"
         );
+    }
+
+    #[test]
+    fn draws_answered_is_bounded_at_max_answered_draws_with_fifo_eviction() {
+        let lua = Lua::new();
+        let state = test_state();
+        install_host_api(&lua, &state).expect("install host api");
+
+        let total = MAX_ANSWERED_DRAWS + 50;
+        lua.load(format!(
+            r#"
+            for i = 1, {total} do
+                local id = host.request_draw("attack", "hero", {{ count = 1, sides = 20 }})
+                assert(id == "draw-" .. i)
+            end
+            assert(host.draw_result("draw-1") == nil, "oldest draw must be evicted")
+            assert(host.draw_result("draw-50") == nil, "50th oldest draw must be evicted")
+            local kept = host.draw_result("draw-51")
+            assert(type(kept) == "table" and #kept == 1, "first retained draw must remain")
+            local newest = host.draw_result("draw-{total}")
+            assert(type(newest) == "table" and #newest == 1, "newest draw must remain")
+            "#
+        ))
+        .exec()
+        .expect("bounded draws script must succeed");
+
+        let draws = state.draws.borrow();
+        assert_eq!(draws.answered.len(), MAX_ANSWERED_DRAWS);
+        assert_eq!(draws.order.len(), MAX_ANSWERED_DRAWS);
+        assert_eq!(draws.last_id, total as u64);
     }
 }

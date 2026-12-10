@@ -28,6 +28,10 @@ pub const MAX_DYNAMIC_RESOURCES: usize = 4_096;
 pub const MAX_EVENT_CHANNELS: usize = 1_024;
 /// Maximum queued events per channel allowed through script/bridge emissions.
 pub const MAX_EVENTS_PER_CHANNEL: usize = 4_096;
+/// Maximum cumulative JSON payload bytes retained across dynamic components, dynamic resources,
+/// and queued events in a single world.
+pub const MAX_WORLD_PAYLOAD_BYTES: usize = 32 * 1024 * 1024;
+const JSON_NODE_OVERHEAD_BYTES: usize = 16;
 
 /// Optional lifecycle notifications. Tracking is disabled until explicitly enabled on a world.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -353,6 +357,49 @@ fn next_dynamic_revision(sequence: &mut u64) -> u64 {
     *sequence
 }
 
+fn approx_json_bytes(value: &Value) -> usize {
+    let mut total = 0usize;
+    let mut stack = vec![value];
+    while let Some(current) = stack.pop() {
+        total = total.saturating_add(JSON_NODE_OVERHEAD_BYTES);
+        match current {
+            Value::String(text) => {
+                total = total.saturating_add(text.len());
+            }
+            Value::Array(items) => {
+                for item in items {
+                    stack.push(item);
+                }
+            }
+            Value::Object(map) => {
+                for (key, item) in map {
+                    total = total
+                        .saturating_add(key.len())
+                        .saturating_add(JSON_NODE_OVERHEAD_BYTES);
+                    stack.push(item);
+                }
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        }
+    }
+    total
+}
+
+fn next_payload_bytes(current: usize, old_bytes: usize, new_bytes: usize) -> Result<usize, String> {
+    let next = current
+        .saturating_sub(old_bytes)
+        .checked_add(new_bytes)
+        .ok_or_else(|| {
+            format!("world payload memory limit reached ({MAX_WORLD_PAYLOAD_BYTES} bytes)")
+        })?;
+    if next > MAX_WORLD_PAYLOAD_BYTES {
+        return Err(format!(
+            "world payload memory limit reached ({MAX_WORLD_PAYLOAD_BYTES} bytes)"
+        ));
+    }
+    Ok(next)
+}
+
 /// An ECS world owned by a single simulation worker. It is `Send` so ownership may move to that worker.
 pub struct World {
     id: u64,
@@ -369,6 +416,7 @@ pub struct World {
     dynamic_resources: BTreeMap<String, Value>,
     adapters: BTreeMap<String, Arc<dyn ComponentAdapter>>,
     events: BTreeMap<String, VecDeque<Value>>,
+    payload_bytes: usize,
     parents: BTreeMap<Entity, Entity>,
     children: BTreeMap<Entity, BTreeSet<Entity>>,
     lifecycle: Option<VecDeque<LifecycleEvent>>,
@@ -399,6 +447,7 @@ impl World {
             dynamic_resources: BTreeMap::new(),
             adapters: BTreeMap::new(),
             events: BTreeMap::new(),
+            payload_bytes: 0,
             parents: BTreeMap::new(),
             children: BTreeMap::new(),
             lifecycle: None,
@@ -470,7 +519,10 @@ impl World {
             store.remove(entity);
         }
         for store in self.dynamic_components.values_mut() {
-            if store.values.remove(&entity).is_some() {
+            if let Some(removed) = store.values.remove(&entity) {
+                self.payload_bytes = self
+                    .payload_bytes
+                    .saturating_sub(approx_json_bytes(&removed));
                 store.revision = next_dynamic_revision(&mut self.dynamic_revision);
             }
         }
@@ -758,6 +810,13 @@ impl World {
                 "dynamic component store limit reached ({MAX_DYNAMIC_COMPONENTS})"
             ));
         }
+        let new_bytes = approx_json_bytes(&value);
+        let old_bytes = self
+            .dynamic_components
+            .get(name)
+            .and_then(|store| store.values.get(&entity))
+            .map_or(0, approx_json_bytes);
+        let next_payload = next_payload_bytes(self.payload_bytes, old_bytes, new_bytes)?;
         let revision = next_dynamic_revision(&mut self.dynamic_revision);
         let inserted = if let Some(store) = self.dynamic_components.get_mut(name) {
             let inserted = store.values.insert(entity, value).is_none();
@@ -770,6 +829,7 @@ impl World {
                 .insert(name.to_owned(), DynamicStore { values, revision });
             true
         };
+        self.payload_bytes = next_payload;
         if inserted {
             self.structure_changed();
         }
@@ -789,7 +849,10 @@ impl World {
         }
         let store = self.dynamic_components.get_mut(name)?;
         let value = store.values.remove(&entity);
-        if value.is_some() {
+        if let Some(ref removed) = value {
+            self.payload_bytes = self
+                .payload_bytes
+                .saturating_sub(approx_json_bytes(removed));
             store.revision = next_dynamic_revision(&mut self.dynamic_revision);
         }
         if store.is_empty() {
@@ -1056,7 +1119,20 @@ impl World {
                 .ok_or("component is missing")?
                 .as_object_mut()
                 .ok_or("component is not an object")?;
+            let (old_bytes, new_bytes) = if let Some(existing) = object.get(field) {
+                (approx_json_bytes(existing), approx_json_bytes(&value))
+            } else {
+                (
+                    0,
+                    field
+                        .len()
+                        .saturating_add(JSON_NODE_OVERHEAD_BYTES)
+                        .saturating_add(approx_json_bytes(&value)),
+                )
+            };
+            let next_payload = next_payload_bytes(self.payload_bytes, old_bytes, new_bytes)?;
             object.insert(field.to_owned(), value);
+            self.payload_bytes = next_payload;
             store.revision = next_dynamic_revision(&mut self.dynamic_revision);
             Ok(())
         }
@@ -1085,7 +1161,22 @@ impl World {
                 .ok_or("component is missing")?
                 .as_object_mut()
                 .ok_or("component is not an object")?;
+            let mut old_bytes = 0usize;
+            let mut new_bytes = 0usize;
+            for (key, val) in &fields {
+                if let Some(existing) = object.get(key) {
+                    old_bytes = old_bytes.saturating_add(approx_json_bytes(existing));
+                    new_bytes = new_bytes.saturating_add(approx_json_bytes(val));
+                } else {
+                    new_bytes = new_bytes
+                        .saturating_add(key.len())
+                        .saturating_add(JSON_NODE_OVERHEAD_BYTES)
+                        .saturating_add(approx_json_bytes(val));
+                }
+            }
+            let next_payload = next_payload_bytes(self.payload_bytes, old_bytes, new_bytes)?;
             object.extend(fields);
+            self.payload_bytes = next_payload;
             store.revision = next_dynamic_revision(&mut self.dynamic_revision);
             Ok(())
         }
@@ -1256,22 +1347,43 @@ impl World {
 
     /// Dynamic resources are separate from typed Rust resources; applications explicitly choose what scripts see.
     pub fn set_dynamic_resource(&mut self, name: &str, value: Value) {
+        let new_bytes = approx_json_bytes(&value);
         if let Some(existing) = self.dynamic_resources.get_mut(name) {
+            let old_bytes = approx_json_bytes(existing);
             *existing = value;
+            self.payload_bytes = self
+                .payload_bytes
+                .saturating_sub(old_bytes)
+                .saturating_add(new_bytes);
         } else {
             self.dynamic_resources.insert(name.to_owned(), value);
+            self.payload_bytes = self
+                .payload_bytes
+                .saturating_add(name.len())
+                .saturating_add(new_bytes);
         }
     }
-    /// Sets a dynamic resource while enforcing [`MAX_DYNAMIC_RESOURCES`].
+    /// Sets a dynamic resource while enforcing [`MAX_DYNAMIC_RESOURCES`] and
+    /// [`MAX_WORLD_PAYLOAD_BYTES`].
     pub fn try_set_dynamic_resource(&mut self, name: &str, value: Value) -> Result<(), String> {
-        if !self.dynamic_resources.contains_key(name)
-            && self.dynamic_resources.len() >= MAX_DYNAMIC_RESOURCES
-        {
+        let existing = self.dynamic_resources.get(name);
+        if existing.is_none() && self.dynamic_resources.len() >= MAX_DYNAMIC_RESOURCES {
             return Err(format!(
                 "dynamic resource limit reached ({MAX_DYNAMIC_RESOURCES})"
             ));
         }
-        self.set_dynamic_resource(name, value);
+        let (old_bytes, new_bytes) = if let Some(current) = existing {
+            (approx_json_bytes(current), approx_json_bytes(&value))
+        } else {
+            (0, name.len().saturating_add(approx_json_bytes(&value)))
+        };
+        let next_payload = next_payload_bytes(self.payload_bytes, old_bytes, new_bytes)?;
+        if let Some(slot) = self.dynamic_resources.get_mut(name) {
+            *slot = value;
+        } else {
+            self.dynamic_resources.insert(name.to_owned(), value);
+        }
+        self.payload_bytes = next_payload;
         Ok(())
     }
     /// Borrows a script-visible dynamic resource.
@@ -1280,7 +1392,10 @@ impl World {
     }
     /// Removes a dynamic resource and returns its previous value.
     pub fn remove_dynamic_resource(&mut self, name: &str) -> Option<Value> {
-        self.dynamic_resources.remove(name)
+        let removed = self.dynamic_resources.remove(name)?;
+        let freed = name.len().saturating_add(approx_json_bytes(&removed));
+        self.payload_bytes = self.payload_bytes.saturating_sub(freed);
+        Some(removed)
     }
     /// Lists dynamic resource names in sorted order.
     pub fn dynamic_resource_names(&self) -> Vec<String> {
@@ -1289,6 +1404,41 @@ impl World {
 
     /// Queues an owned event for the world thread; consumers explicitly drain each channel.
     pub fn emit_event(&mut self, name: &str, value: Value) {
+        let value_bytes = approx_json_bytes(&value);
+        if let Some(events) = self.events.get_mut(name) {
+            events.push_back(value);
+            self.payload_bytes = self.payload_bytes.saturating_add(value_bytes);
+        } else {
+            let mut events = VecDeque::new();
+            events.push_back(value);
+            self.events.insert(name.to_owned(), events);
+            self.payload_bytes = self
+                .payload_bytes
+                .saturating_add(name.len())
+                .saturating_add(value_bytes);
+        }
+    }
+    /// Queues an event while enforcing [`MAX_EVENT_CHANNELS`], [`MAX_EVENTS_PER_CHANNEL`],
+    /// and [`MAX_WORLD_PAYLOAD_BYTES`].
+    pub fn try_emit_event(&mut self, name: &str, value: Value) -> Result<(), String> {
+        let is_new_channel = if let Some(events) = self.events.get(name) {
+            if events.len() >= MAX_EVENTS_PER_CHANNEL {
+                return Err(format!(
+                    "event queue limit reached ({MAX_EVENTS_PER_CHANNEL})"
+                ));
+            }
+            false
+        } else {
+            if self.events.len() >= MAX_EVENT_CHANNELS {
+                return Err(format!(
+                    "event channel limit reached ({MAX_EVENT_CHANNELS})"
+                ));
+            }
+            true
+        };
+        let added =
+            approx_json_bytes(&value).saturating_add(if is_new_channel { name.len() } else { 0 });
+        let next_payload = next_payload_bytes(self.payload_bytes, 0, added)?;
         if let Some(events) = self.events.get_mut(name) {
             events.push_back(value);
         } else {
@@ -1296,26 +1446,21 @@ impl World {
             events.push_back(value);
             self.events.insert(name.to_owned(), events);
         }
-    }
-    /// Queues an event while enforcing [`MAX_EVENT_CHANNELS`] and [`MAX_EVENTS_PER_CHANNEL`].
-    pub fn try_emit_event(&mut self, name: &str, value: Value) -> Result<(), String> {
-        if let Some(events) = self.events.get(name) {
-            if events.len() >= MAX_EVENTS_PER_CHANNEL {
-                return Err(format!(
-                    "event queue limit reached ({MAX_EVENTS_PER_CHANNEL})"
-                ));
-            }
-        } else if self.events.len() >= MAX_EVENT_CHANNELS {
-            return Err(format!(
-                "event channel limit reached ({MAX_EVENT_CHANNELS})"
-            ));
-        }
-        self.emit_event(name, value);
+        self.payload_bytes = next_payload;
         Ok(())
+    }
+    fn take_event_channel(&mut self, name: &str) -> Option<Vec<Value>> {
+        let events = self.events.remove(name)?;
+        let mut freed = name.len();
+        for event in &events {
+            freed = freed.saturating_add(approx_json_bytes(event));
+        }
+        self.payload_bytes = self.payload_bytes.saturating_sub(freed);
+        Some(Vec::from(events))
     }
     /// Removes and returns every queued event for a channel in emission order.
     pub fn drain_events(&mut self, name: &str) -> Vec<Value> {
-        self.events.remove(name).map_or_else(Vec::new, Vec::from)
+        self.take_event_channel(name).unwrap_or_default()
     }
     /// Drains the first nonempty channel at or after start in caller-supplied
     /// order. Other channels remain queued, so callers can dispatch this batch
@@ -1343,19 +1488,16 @@ impl World {
                     (name == first || second.is_some_and(|other| name == other)).then_some(index)
                 })?;
             return self
-                .events
-                .remove(names[index].as_ref())
-                .map(|events| (index, Vec::from(events)));
+                .take_event_channel(names[index].as_ref())
+                .map(|events| (index, events));
         }
-        names
+        let index = names
             .iter()
             .enumerate()
             .skip(start)
-            .find_map(|(index, name)| {
-                self.events
-                    .remove(name.as_ref())
-                    .map(|events| (index, Vec::from(events)))
-            })
+            .find_map(|(index, name)| self.events.contains_key(name.as_ref()).then_some(index))?;
+        self.take_event_channel(names[index].as_ref())
+            .map(|events| (index, events))
     }
 
     /// Number of events awaiting consumption on a channel.
@@ -1814,5 +1956,91 @@ mod event_poll_tests {
             assert!(world.try_emit_event("ch", Value::Null).is_ok());
         }
         assert!(world.try_emit_event("ch", Value::Null).is_err());
+    }
+
+    #[test]
+    fn world_payload_budget_bounds_cumulative_growth_and_reclaims_freed_storage() {
+        let mut world = World::new();
+        let chunk_len = 256 * 1024;
+        let chunk = Value::String("x".repeat(chunk_len));
+
+        // Fill near the 32 MiB ceiling across resources, components, and events.
+        let e1 = world.spawn();
+        let obj_entity = world.spawn();
+        world
+            .set_dynamic(obj_entity, "Bag", serde_json::json!({}))
+            .expect("tiny object fits");
+        let mut written = 0usize;
+        for i in 0..40 {
+            world
+                .try_set_dynamic_resource(&format!("res_{i}"), chunk.clone())
+                .expect("resource within budget");
+            written += 1;
+        }
+        for i in 0..40 {
+            world
+                .set_dynamic(e1, &format!("comp_{i}"), chunk.clone())
+                .expect("component within budget");
+            written += 1;
+        }
+        let mut emitted = 0usize;
+        while world.try_emit_event("burst", chunk.clone()).is_ok() {
+            emitted += 1;
+            assert!(
+                emitted < 128,
+                "payload budget must stop unbounded emissions"
+            );
+        }
+        assert!(written == 80 && emitted > 0);
+        assert!(world.payload_bytes <= MAX_WORLD_PAYLOAD_BYTES);
+
+        // Further component, field, resource, and event growth must be rejected.
+        assert!(
+            world
+                .try_set_dynamic_resource("overflow", chunk.clone())
+                .is_err()
+        );
+        assert!(world.set_dynamic(e1, "overflow", chunk.clone()).is_err());
+        assert!(
+            world
+                .write_component_field(obj_entity, "Bag", "blob", chunk.clone())
+                .is_err()
+        );
+        let mut fields = ComponentFields::new();
+        fields.insert("blob".to_owned(), chunk.clone());
+        assert!(
+            world
+                .write_component_fields(obj_entity, "Bag", fields)
+                .is_err()
+        );
+
+        // Draining events frees budget so new writes and field updates succeed.
+        let drained = world.drain_events("burst");
+        assert_eq!(drained.len(), emitted);
+        assert!(
+            world
+                .try_set_dynamic_resource("after_drain", chunk.clone())
+                .is_ok()
+        );
+        assert!(
+            world
+                .write_component_field(obj_entity, "Bag", "blob", chunk.clone())
+                .is_ok()
+        );
+        assert!(world.try_emit_event("next_ch", chunk).is_ok());
+        let (_, next_drained) = world
+            .drain_next_events(&["next_ch"], 0)
+            .expect("drain_next_events should find queued channel");
+        assert_eq!(next_drained.len(), 1);
+
+        // Removing dynamic components, despawning entities, and removing resources reclaims all
+        // payload bytes back to zero.
+        assert!(world.remove_dynamic(e1, "comp_0").is_some());
+        assert!(world.despawn(e1));
+        assert!(world.despawn(obj_entity));
+        for name in world.dynamic_resource_names() {
+            world.remove_dynamic_resource(&name);
+        }
+        assert_eq!(world.payload_bytes, 0);
     }
 }
