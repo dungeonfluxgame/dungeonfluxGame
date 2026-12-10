@@ -1012,11 +1012,14 @@ const MAX_QUICK_CHARS: usize = 1_500;
 const MAX_DETAILS_CHARS: usize = 4_000;
 pub(crate) const MAX_BACKSTORY_PROMPT_CHARS: usize = 1_000;
 const BACKSTORY_INSTRUCTION: &str = concat!(
-    "Write a flavour-only D&D 5e character backstory in two parts as JSON: ",
+    "Write a flavour-only SRD 5.2.1 tabletop fantasy character backstory in two parts as JSON: ",
     "`quick` (a punchy 2-3 sentence quick-hit summary) and `details` (a richer 1-2 paragraph ",
     "manual backstory covering origin, personality quirk, and a personal goal or bond). ",
     "Use the hero's name, species, class, background, alignment, and any player steering prompt. ",
-    "Flavour only: do not invent mechanical bonuses, magic items, or world-altering secrets."
+    "Flavour only: do not invent mechanical bonuses, magic items, or world-altering secrets. ",
+    "Keep all content strictly free of NSFW or sexually explicit material. Rely exclusively on ",
+    "SRD 5.2.1 and original fantasy content; never reference Wizards of the Coast Product ",
+    "Identity creatures, spells, characters, or settings."
 );
 
 fn trim_chars(text: &str, max: usize) -> String {
@@ -1335,4 +1338,18 @@ pub(super) fn summary_of(table: &CreationTable, character: &str) -> Option<HeroS
             size: sheet.size.and_then(SpeciesSize::from_key),
         })
     })
+}
+
+#[cfg(test)]
+mod prompt_guardrail_tests {
+    use super::BACKSTORY_INSTRUCTION;
+
+    #[test]
+    fn backstory_instruction_bans_nsfw_and_legacy_trademarks() {
+        let lower = BACKSTORY_INSTRUCTION.to_ascii_lowercase();
+        assert!(lower.contains("nsfw") && lower.contains("sexually explicit"));
+        assert!(lower.contains("srd 5.2.1"));
+        assert!(!lower.contains("dungeon master"));
+        assert!(!lower.contains("d&d"));
+    }
 }

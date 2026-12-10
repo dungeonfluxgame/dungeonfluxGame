@@ -12,7 +12,7 @@ use std::{
 
 use axum::extract::ws::{Message, WebSocket};
 use bytes::{BufMut, Bytes, BytesMut};
-use futures::{SinkExt, Stream, StreamExt};
+use futures::{Sink, SinkExt, Stream, StreamExt};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf},
     sync::mpsc,
@@ -28,11 +28,17 @@ use crate::{ConnectionMetrics, FRAME_BYTES, MESSAGE_BYTES, RECEIVE_BYTES};
 pub(crate) struct KeepAlive {
     pub(crate) interval: Duration,
     pub(crate) idle_limit: Duration,
+    pub(crate) write_timeout: Duration,
 }
+
+/// Maximum duration allowed for a single outgoing WebSocket binary or ping write before tearing
+/// down a stalled tunnel so backpressured sockets cannot bypass idle eviction.
+pub(crate) const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub(crate) const KEEP_ALIVE: KeepAlive = KeepAlive {
     interval: Duration::from_secs(15),
     idle_limit: Duration::from_secs(45),
+    write_timeout: WRITE_TIMEOUT,
 };
 
 /// Failure to reserve a bounded incoming slot before a WebSocket upgrade.
@@ -312,6 +318,22 @@ async fn pump_websocket(
     keep_alive: KeepAlive,
     admit: impl FnOnce(TunnelStream) -> io::Result<()>,
 ) -> io::Result<()> {
+    let (outgoing, incoming_socket) = socket.split();
+    pump_tunnel(outgoing, incoming_socket, metrics, keep_alive, admit).await
+}
+
+async fn pump_tunnel<Outgoing, Incoming, E>(
+    mut outgoing: Outgoing,
+    mut incoming_socket: Incoming,
+    metrics: Arc<ConnectionMetrics>,
+    keep_alive: KeepAlive,
+    admit: impl FnOnce(TunnelStream) -> io::Result<()>,
+) -> io::Result<()>
+where
+    Outgoing: Sink<Message, Error = E> + Unpin,
+    Incoming: Stream<Item = Result<Message, E>> + Unpin,
+    E: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
     let _scope = ConnectionScope(metrics.clone());
     let (grpc, tunnel) = tokio::io::duplex(RECEIVE_BYTES);
     let grpc = PipeIo {
@@ -328,7 +350,6 @@ async fn pump_websocket(
         metrics.reject();
         return Err(error);
     }
-    let (mut outgoing, mut incoming_socket) = socket.split();
     let (mut reader, mut writer) = tokio::io::split(tunnel);
     // Milliseconds after `opened` at which the last frame (of any kind) was heard.
     let opened = Instant::now();
@@ -387,10 +408,18 @@ async fn pump_websocket(
                     let frame = buffer.split().freeze();
                     metrics.observe(false, &frame)?;
                     metrics.backlog(count)?;
-                    outgoing
-                        .send(Message::Binary(frame))
-                        .await
-                        .map_err(io::Error::other)?;
+                    tokio::time::timeout(
+                        keep_alive.write_timeout,
+                        outgoing.send(Message::Binary(frame)),
+                    )
+                    .await
+                    .map_err(|_| {
+                        io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "websocket tunnel write stalled",
+                        )
+                    })?
+                    .map_err(io::Error::other)?;
                     metrics.backlog(0)?;
                 }
                 _ = ticker.tick() => {
@@ -403,10 +432,18 @@ async fn pump_websocket(
                             "websocket tunnel idle: no frame or pong heard",
                         ));
                     }
-                    outgoing
-                        .send(Message::Ping(Bytes::new()))
-                        .await
-                        .map_err(io::Error::other)?;
+                    tokio::time::timeout(
+                        keep_alive.write_timeout,
+                        outgoing.send(Message::Ping(Bytes::new())),
+                    )
+                    .await
+                    .map_err(|_| {
+                        io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "websocket tunnel ping write stalled",
+                        )
+                    })?
+                    .map_err(io::Error::other)?;
                 }
             }
         }
@@ -486,6 +523,7 @@ mod tests {
         let keep_alive = KeepAlive {
             interval: Duration::from_millis(40),
             idle_limit: Duration::from_millis(250),
+            write_timeout: WRITE_TIMEOUT,
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -1144,5 +1182,107 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn stalled_websocket_write_times_out_and_tears_down_tunnel() {
+        struct StalledSink;
+
+        impl Sink<Message> for StalledSink {
+            type Error = io::Error;
+
+            fn poll_ready(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<Result<(), Self::Error>> {
+                Poll::Pending
+            }
+
+            fn start_send(self: Pin<&mut Self>, _item: Message) -> Result<(), Self::Error> {
+                Ok(())
+            }
+
+            fn poll_flush(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<Result<(), Self::Error>> {
+                Poll::Pending
+            }
+
+            fn poll_close(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<Result<(), Self::Error>> {
+                Poll::Ready(Ok(()))
+            }
+        }
+
+        // 1. Stalled binary frame write must time out via write_timeout well before idle_limit.
+        let (incoming_tx, mut incoming_rx) = mpsc::channel(1);
+        let metrics = Arc::new(ConnectionMetrics::new(false));
+        let keep_alive = KeepAlive {
+            interval: Duration::from_secs(60),
+            idle_limit: Duration::from_secs(60),
+            write_timeout: Duration::from_millis(80),
+        };
+        let pump_metrics = metrics.clone();
+        let pump = tokio::spawn(async move {
+            pump_tunnel(
+                StalledSink,
+                futures::stream::pending::<Result<Message, io::Error>>(),
+                pump_metrics,
+                keep_alive,
+                |conn| {
+                    incoming_tx
+                        .try_send(conn)
+                        .map_err(|_| io::Error::other("admit failed"))
+                },
+            )
+            .await
+        });
+        let mut tunnel = incoming_rx.recv().await.unwrap();
+        // Valid 9-byte HTTP/2 empty SETTINGS frame triggers outgoing.send(Message::Binary(...)).
+        let h2_settings_frame = [0u8, 0, 0, 4, 0, 0, 0, 0, 0];
+        tunnel.write_all(&h2_settings_frame).await.unwrap();
+        let err = tokio::time::timeout(Duration::from_secs(2), pump)
+            .await
+            .expect("stalled binary write must not hang")
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(metrics.snapshot().unwrap().rejected);
+        drop(tunnel);
+
+        // 2. Stalled keep-alive ping write must also time out via write_timeout.
+        let (ping_tx, mut ping_rx) = mpsc::channel(1);
+        let ping_metrics = Arc::new(ConnectionMetrics::new(false));
+        let ping_keep_alive = KeepAlive {
+            interval: Duration::from_millis(30),
+            idle_limit: Duration::from_secs(60),
+            write_timeout: Duration::from_millis(80),
+        };
+        let ping_pump_metrics = ping_metrics.clone();
+        let ping_pump = tokio::spawn(async move {
+            pump_tunnel(
+                StalledSink,
+                futures::stream::pending::<Result<Message, io::Error>>(),
+                ping_pump_metrics,
+                ping_keep_alive,
+                |conn| {
+                    ping_tx
+                        .try_send(conn)
+                        .map_err(|_| io::Error::other("admit failed"))
+                },
+            )
+            .await
+        });
+        let _ping_tunnel = ping_rx.recv().await.unwrap();
+        let ping_err = tokio::time::timeout(Duration::from_secs(2), ping_pump)
+            .await
+            .expect("stalled ping write must not hang")
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(ping_err.kind(), io::ErrorKind::TimedOut);
+        assert!(ping_metrics.snapshot().unwrap().rejected);
     }
 }

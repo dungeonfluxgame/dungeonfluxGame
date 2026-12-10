@@ -40,6 +40,8 @@ pub enum TransportRefusal {
     NoHost,
     /// The CA file could not be read or held no certificate.
     CaUnreadable,
+    /// The configured TLS verification server name is not a valid DNS name or IP address.
+    InvalidServerName,
 }
 
 fn is_loopback(host: &Host) -> bool {
@@ -83,10 +85,27 @@ pub fn check_transport(
 #[derive(Clone)]
 pub struct VerifiedTlsConnector {
     config: Arc<ClientConfig>,
+    server_name: Option<ServerName<'static>>,
 }
 
 impl VerifiedTlsConnector {
     pub fn from_ca_file(ca_file: &Path) -> Result<Self, TransportRefusal> {
+        Self::from_ca_file_with_server_name(ca_file, None)
+    }
+
+    /// Loads the CA bundle and optionally overrides the TLS server name verified against the
+    /// server's certificate (used when the TCP host differs from the certificate's SAN).
+    pub fn from_ca_file_with_server_name(
+        ca_file: &Path,
+        server_name: Option<&str>,
+    ) -> Result<Self, TransportRefusal> {
+        let server_name = match server_name {
+            Some(name) => Some(
+                ServerName::try_from(name.to_owned())
+                    .map_err(|_| TransportRefusal::InvalidServerName)?,
+            ),
+            None => None,
+        };
         let mut roots = RootCertStore::empty();
         for certificate in
             CertificateDer::pem_file_iter(ca_file).map_err(|_| TransportRefusal::CaUnreadable)?
@@ -104,6 +123,7 @@ impl VerifiedTlsConnector {
             .with_no_client_auth();
         Ok(Self {
             config: Arc::new(config),
+            server_name,
         })
     }
 }
@@ -173,8 +193,11 @@ impl MakeTlsConnect<Socket> for VerifiedTlsConnector {
     type Error = io::Error;
 
     fn make_tls_connect(&mut self, domain: &str) -> io::Result<VerifiedTlsConnect> {
-        let server_name = ServerName::try_from(domain.to_owned())
-            .map_err(|_| io::Error::other("invalid PostgreSQL host name"))?;
+        let server_name = match &self.server_name {
+            Some(name) => name.clone(),
+            None => ServerName::try_from(domain.to_owned())
+                .map_err(|_| io::Error::other("invalid PostgreSQL host name"))?,
+        };
         Ok(VerifiedTlsConnect {
             config: Arc::clone(&self.config),
             server_name,
@@ -204,6 +227,16 @@ pub async fn connect(
     config: &Config,
     transport: &PostgresTransport,
 ) -> Result<(Client, Driver), ConnectError> {
+    connect_with_server_name(config, transport, None).await
+}
+
+/// Like [`connect`], but verifies the server certificate against `server_name` when provided
+/// instead of the TCP host name in `config`.
+pub async fn connect_with_server_name(
+    config: &Config,
+    transport: &PostgresTransport,
+    server_name: Option<&str>,
+) -> Result<(Client, Driver), ConnectError> {
     check_transport(config, transport).map_err(ConnectError::Refused)?;
     let mut stamped = config.clone();
     if stamped.get_application_name().is_none() {
@@ -213,7 +246,8 @@ pub async fn connect(
     match transport {
         PostgresTransport::VerifiedTls { ca_file } => {
             let connector =
-                VerifiedTlsConnector::from_ca_file(ca_file).map_err(ConnectError::Refused)?;
+                VerifiedTlsConnector::from_ca_file_with_server_name(ca_file, server_name)
+                    .map_err(ConnectError::Refused)?;
             let mut config = config.clone();
             config.ssl_mode(SslMode::Require);
             let (client, connection) = config
@@ -285,6 +319,50 @@ mod tests {
             VerifiedTlsConnector::from_ca_file(Path::new("does-not-exist.pem")),
             Err(TransportRefusal::CaUnreadable)
         ));
+    }
+
+    #[test]
+    fn verified_tls_connector_uses_server_name_override_and_falls_back_to_domain() {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let mut params = rcgen::CertificateParams::new(Vec::new()).unwrap();
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let cert = params.self_signed(&key).unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "df-tls-sni-test-{}-{}.pem",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::write(&path, cert.pem()).unwrap();
+
+        let mut with_override = VerifiedTlsConnector::from_ca_file_with_server_name(
+            &path,
+            Some("override.db.internal"),
+        )
+        .unwrap();
+        let connect_override = with_override.make_tls_connect("127.0.0.1").unwrap();
+        assert_eq!(
+            connect_override.server_name,
+            ServerName::try_from("override.db.internal".to_owned()).unwrap()
+        );
+
+        let mut default_connector = VerifiedTlsConnector::from_ca_file(&path).unwrap();
+        let connect_default = default_connector
+            .make_tls_connect("db.example.test")
+            .unwrap();
+        assert_eq!(
+            connect_default.server_name,
+            ServerName::try_from("db.example.test".to_owned()).unwrap()
+        );
+
+        assert!(matches!(
+            VerifiedTlsConnector::from_ca_file_with_server_name(&path, Some("bad host!")),
+            Err(TransportRefusal::InvalidServerName)
+        ));
+
+        let _removed = std::fs::remove_file(&path);
     }
 }
 

@@ -278,6 +278,7 @@ pub(crate) struct Books {
         expect(dead_code, reason = "only a dev friend request takes a number")
     )]
     next_request: u64,
+    passport_key: passport::PassportKey,
 }
 
 fn read_book<T: DeserializeOwned + Default>(directory: &Path, name: &str) -> Result<T, SeatError> {
@@ -309,6 +310,7 @@ impl Books {
             heroes,
             pending: Vec::new(),
             next_request: 1,
+            passport_key: passport::PassportKey::from_env_or_random(),
         })
     }
 
@@ -971,7 +973,7 @@ impl Books {
         Ok(card)
     }
 
-    /// Exports an owned hero as a portable `DFHERO1:<base64url>` passport code.
+    /// Exports an owned hero as a server-signed `DFHERO1:<base64url>.<mac>` passport code.
     pub(crate) fn export_hero(&self, key: &KeyHash, hero: u64) -> Result<String, SeatError> {
         let caller = self.seat_of(key).ok_or(SeatError::UnknownKey)?;
         let record = self
@@ -996,10 +998,14 @@ impl Books {
             account_id: record.account_id.clone(),
             fears_and_scars: record.fears_and_scars.clone(),
         };
-        passport::encode(&payload).map_err(|_| SeatError::NotApplied)
+        passport::encode_signed(&payload, &self.passport_key).map_err(|_| SeatError::NotApplied)
     }
 
-    /// Imports a portable `DFHERO1:<base64url>` passport into the caller's hero library.
+    /// Imports a portable `DFHERO1:<base64url>[.<mac>]` passport into the caller's hero library.
+    ///
+    /// Passports that do not carry a valid server HMAC-SHA256 tag for this host's signing key have
+    /// `carry_over` stripped and `locked` reset to `false` so untrusted clients can never forge
+    /// gold, XP, items, or lock state.
     pub(crate) fn import_hero(
         &mut self,
         key: &KeyHash,
@@ -1012,7 +1018,10 @@ impl Books {
         {
             return Err(SeatError::HeroesFull);
         }
-        let decoded = passport::decode(code).map_err(|_| SeatError::NotApplied)?;
+        let decoded = passport::decode_verified(code, &self.passport_key)
+            .map_err(|_| SeatError::NotApplied)?;
+        let authentic = decoded.authentic;
+        let decoded = decoded.passport;
         let id = self
             .heroes
             .iter()
@@ -1020,9 +1029,16 @@ impl Books {
             .max()
             .unwrap_or(0)
             .saturating_add(1);
-        // Unsigned passports are untrusted: bind strictly to the caller's authenticated account
-        // and strip any media filenames so an import can never forge signed media links.
+        // Bind strictly to the caller's authenticated account and strip media filenames so an
+        // import can never forge signed media links. Only server-authenticated passports preserve
+        // `locked` and `carry_over` (gold, XP, items).
         let account_id = caller.account_id.clone();
+        let locked = authentic && decoded.locked;
+        let carry_over = if authentic {
+            decoded.carry_over
+        } else {
+            HeroCarryOver::default()
+        };
         let hero = HeroRecord {
             id,
             owner: Self::hero_owner(&caller),
@@ -1031,7 +1047,7 @@ impl Books {
             class: decoded.class,
             portrait: None,
             pack: HeroPack::default(),
-            locked: decoded.locked,
+            locked,
             look: decoded.look,
             backstory: decoded.backstory,
             base_backstory: decoded.base_backstory,
@@ -1039,7 +1055,7 @@ impl Books {
             revision: 1,
             account_id,
             chronicle: decoded.chronicle,
-            carry_over: decoded.carry_over,
+            carry_over,
             fears_and_scars: decoded.fears_and_scars,
             legacy_sheet: None,
             legacy_ready: None,

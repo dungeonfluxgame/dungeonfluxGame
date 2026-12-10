@@ -3,7 +3,12 @@ use countersplat_scripting_lua::{
     ChannelBridge, LuaRuntime, ScriptOptions, ScriptWorker, WorldBridge, WorldRequest,
 };
 use serde_json::json;
-use std::{str::FromStr, sync::mpsc, thread, time::Duration};
+use std::{
+    str::FromStr,
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
 
 struct NoWorld;
 impl WorldBridge for NoWorld {
@@ -385,4 +390,325 @@ fn worker_queue_reports_backpressure() {
     finish(running);
     finish(queued);
     worker.shutdown().unwrap();
+}
+
+#[test]
+fn r6_table_unpack_and_pack_are_bounded_raw_and_budget_charged() {
+    let runtime = LuaRuntime::new(NoWorld, ScriptOptions::default()).unwrap();
+
+    // Legitimate unpack/pack semantics (slices, empty ranges, nil holes, n field) and raw access
+    // that never invokes custom `__len` or `__index` metamethods.
+    runtime
+        .execute(
+            r##"
+            local a, b, c = table.unpack({ 10, 20, 30 })
+            assert(a == 10 and b == 20 and c == 30)
+            local x, y = table.unpack({ 10, 20, 30, 40 }, 2, 3)
+            assert(x == 20 and y == 30)
+            assert(select("#", table.unpack({ 1, 2 }, 3, 2)) == 0)
+            assert(select("#", table.unpack({})) == 0)
+            assert(select("#", table.unpack({}, math.maxinteger, math.maxinteger)) == 1)
+            assert(table.unpack({}, math.maxinteger, math.maxinteger) == nil)
+
+            local len_called = false
+            local index_called = false
+            local proxy = setmetatable({ 7, 8 }, {
+                __len = function()
+                    len_called = true
+                    return 900000
+                end,
+                __index = function()
+                    index_called = true
+                    return 999
+                end,
+            })
+            local p1, p2 = table.unpack(proxy)
+            assert(p1 == 7 and p2 == 8)
+            assert(not len_called, "table.unpack must not invoke custom __len")
+            assert(not index_called, "table.unpack must use raw_get and not invoke __index")
+
+            local empty_proxy = setmetatable({}, {
+                __len = function()
+                    len_called = true
+                    return math.maxinteger
+                end,
+            })
+            assert(select("#", table.unpack(empty_proxy)) == 0)
+            assert(not len_called, "table.unpack on empty proxy must not invoke custom __len")
+
+            local packed_empty = table.pack()
+            assert(packed_empty.n == 0)
+            local packed = table.pack("a", nil, "c", nil)
+            assert(packed.n == 4 and packed[1] == "a" and packed[2] == nil)
+            assert(packed[3] == "c" and packed[4] == nil)
+            "##,
+        )
+        .unwrap();
+
+    // Huge spans and integer-overflow bounds in table.unpack are rejected immediately.
+    let start = Instant::now();
+    for script in [
+        "return table.unpack({}, 1, 900000)",
+        "return table.unpack({}, 1, 1025)",
+        "return table.unpack({}, -10, math.maxinteger)",
+        "return table.unpack({}, math.mininteger, math.maxinteger)",
+        "local t = {}; for i = 1, 1025 do t[i] = i end; return table.unpack(t)",
+    ] {
+        let err = runtime
+            .execute(script)
+            .expect_err(&format!("oversized table.unpack must fail: {script}"));
+        assert!(
+            err.to_string().contains("maximum"),
+            "unexpected error for {script}: {err}"
+        );
+    }
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "table.unpack rejections took too long: {:?}",
+        start.elapsed()
+    );
+
+    // table.pack rejects argument counts above MAX_TABLE_PACK_ARGS (1024).
+    let err = runtime
+        .execute(
+            r#"
+            local t = {}
+            for i = 1, 1024 do t[i] = i end
+            return table.pack(1, table.unpack(t))
+            "#,
+        )
+        .expect_err("oversized table.pack must fail");
+    assert!(
+        err.to_string().contains("table.pack exceeds maximum"),
+        "unexpected error: {err}"
+    );
+
+    // Both table.unpack and table.pack charge instruction budget proportional to size.
+    let tight = LuaRuntime::new(
+        NoWorld,
+        ScriptOptions {
+            instruction_limit: Some(15_000),
+            ..ScriptOptions::default()
+        },
+    )
+    .unwrap();
+    let err = tight
+        .execute(
+            r#"
+            local t = {}
+            for i = 1, 500 do t[i] = i end
+            for i = 1, 40 do
+                table.unpack(t)
+            end
+            "#,
+        )
+        .expect_err("repeated large table.unpack must exhaust budget");
+    assert!(
+        err.to_string().contains("instruction budget exceeded"),
+        "unexpected error: {err}"
+    );
+
+    let err = tight
+        .execute(
+            r#"
+            local function run(...)
+                for i = 1, 40 do
+                    table.pack(...)
+                end
+            end
+            local t = {}
+            for i = 1, 500 do t[i] = i end
+            run(table.unpack(t))
+            "#,
+        )
+        .expect_err("repeated large table.pack must exhaust budget");
+    assert!(
+        err.to_string().contains("instruction budget exceeded"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn r6_huge_lua_strings_fail_fast_before_host_heap_copy() {
+    let runtime = LuaRuntime::new(NoWorld, ScriptOptions::default()).unwrap();
+
+    // Build a 2 MiB Lua string inside the VM (well within the 64 MiB Lua heap limit, far above
+    // MAX_PATTERN_SUBJECT_BYTES = 65536).
+    runtime
+        .execute(
+            r#"
+            huge = ("a"):rep(65536)
+            for i = 1, 5 do
+                huge = huge .. huge
+            end
+            assert(#huge == 2097152)
+            "#,
+        )
+        .unwrap();
+
+    let start = Instant::now();
+    for script in [
+        r#"return string.find(huge, "a", 1, true)"#,
+        r#"return string.find("abc", huge, 1, true)"#,
+        r#"return string.find(huge, "a")"#,
+        r#"return string.find("abc", huge)"#,
+        r#"return string.match(huge, "a")"#,
+        r#"return string.match("abc", huge)"#,
+        r#"return string.gmatch(huge, "a")"#,
+        r#"return string.gmatch("abc", huge)"#,
+        r#"return string.gsub(huge, "a", "b")"#,
+        r#"return string.gsub("abc", huge, "b")"#,
+        r#"return string.gsub("abc", "a", huge)"#,
+        r#"return string.rep(huge, 1)"#,
+        r#"return string.rep("a", 2, huge)"#,
+        r#"return string.format(huge)"#,
+        r#"return string.format("%s", huge)"#,
+        r#"return string.format("%d", huge)"#,
+        r#"return string.reverse(huge)"#,
+        r#"return string.upper(huge)"#,
+        r#"return string.lower(huge)"#,
+        r#"return string.sub(huge, 1, 2)"#,
+        r#"return string.byte(huge, 1, 2)"#,
+        r#"return utf8.len(huge)"#,
+        r#"return utf8.offset(huge, 1)"#,
+        r#"return utf8.codepoint(huge, 1, 2)"#,
+        r#"return utf8.codes(huge)"#,
+        r#"return table.concat({ huge })"#,
+        r#"return table.concat({ "a", "b" }, huge)"#,
+        r#"return tonumber(huge)"#,
+    ] {
+        let err = runtime
+            .execute(script)
+            .expect_err(&format!("oversized Lua string must fail fast: {script}"));
+        let msg = err.to_string();
+        assert!(
+            msg.contains("maximum") || msg.contains("pattern"),
+            "unexpected error for {script}: {msg}"
+        );
+    }
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "huge-string rejections took too long: {:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn r6_string_format_bounds_tostring_amplification_and_calls_metamethod_once() {
+    let runtime = LuaRuntime::new(NoWorld, ScriptOptions::default()).unwrap();
+
+    // Normal tables with small __tostring work, __tostring is invoked exactly once, and normal
+    // format/tonumber edge cases keep working.
+    runtime
+        .execute(
+            r#"
+            local calls = 0
+            local obj = setmetatable({}, {
+                __tostring = function()
+                    calls = calls + 1
+                    return "hero-1"
+                end,
+            })
+            assert(string.format("[%s] %.4s %s %s %d", obj, obj, nil, true, 42)
+                == "[hero-1] hero nil true 42")
+            assert(calls == 2, "each %s slot must invoke __tostring exactly once")
+            assert(tonumber("42") == 42)
+            assert(tonumber("ff", 16) == 255)
+            "#,
+        )
+        .unwrap();
+
+    // Single __tostring returning > 64 KiB and cumulative %s expansion are rejected cleanly.
+    for script in [
+        r#"
+        local big = ("x"):rep(40000) .. ("y"):rep(40000)
+        local t = setmetatable({}, { __tostring = function() return big end })
+        return string.format("%s", t)
+        "#,
+        r#"
+        local half = ("x"):rep(40000)
+        local t = setmetatable({}, { __tostring = function() return half end })
+        return string.format("%s%s", t, t)
+        "#,
+        r#"return string.format("%70000s", "a")"#,
+        r#"return string.format("%.70000f", 1.0)"#,
+        r#"return string.format("%35000d%35000d", 1, 2)"#,
+    ] {
+        let err = runtime
+            .execute(script)
+            .expect_err(&format!("string.format amplification must fail: {script}"));
+        assert!(
+            err.to_string().contains("maximum size"),
+            "unexpected error for {script}: {err}"
+        );
+    }
+
+    // Infinite loop inside __tostring called from string.format obeys instruction budget.
+    let tight = LuaRuntime::new(
+        NoWorld,
+        ScriptOptions {
+            instruction_limit: Some(5_000),
+            ..ScriptOptions::default()
+        },
+    )
+    .unwrap();
+    let err = tight
+        .execute(
+            r#"
+            local t = setmetatable({}, { __tostring = function() while true do end end })
+            return string.format("%s", t)
+            "#,
+        )
+        .expect_err("non-terminating __tostring in string.format must exhaust budget");
+    assert!(
+        err.to_string().contains("instruction budget exceeded"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn r6_warn_is_nil_and_print_is_bounded_silent_noop() {
+    let runtime = LuaRuntime::new(NoWorld, ScriptOptions::default()).unwrap();
+
+    runtime
+        .execute(
+            r##"
+            assert(warn == nil, "warn global must be disabled")
+            assert(select("#", print("hello", 1, 2, 3)) == 0)
+
+            local tostring_called = false
+            local t = setmetatable({}, {
+                __tostring = function()
+                    tostring_called = true
+                    return "should-not-run"
+                end,
+            })
+            print(t)
+            assert(not tostring_called, "sandbox print stub must not invoke __tostring")
+            "##,
+        )
+        .unwrap();
+
+    // Tight loop calling print charges instruction budget and terminates cleanly.
+    let tight = LuaRuntime::new(
+        NoWorld,
+        ScriptOptions {
+            instruction_limit: Some(5_000),
+            ..ScriptOptions::default()
+        },
+    )
+    .unwrap();
+    let err = tight
+        .execute(
+            r#"
+            while true do
+                print("spam", "spam", "spam")
+            end
+            "#,
+        )
+        .expect_err("print loop must exhaust budget");
+    assert!(
+        err.to_string().contains("instruction budget exceeded"),
+        "unexpected error: {err}"
+    );
 }

@@ -283,6 +283,8 @@ const ALLOWED_PROVIDER_HOSTS: &[&str] = &[
     "fal.run",
     "api.fal.ai",
     "api.bfl.ai",
+    // Commercial traffic on this host must use a paid billing-enabled API key (never Free-tier
+    // Google AI Studio) or Vertex AI; see AGENTS.md legal/commercial provider guardrails.
     "generativelanguage.googleapis.com",
     "api.anthropic.com",
     "api.groq.com",

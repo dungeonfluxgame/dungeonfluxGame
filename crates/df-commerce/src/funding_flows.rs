@@ -19,6 +19,7 @@ use crate::ledger::{
 };
 use crate::plan::{ChangeKind, EventKind, FinancePlan, PlanRefusal, Row, RowChange};
 use crate::price_schedule::PriceVersion;
+use crate::returns::AllocationStatus;
 use crate::snapshot::{AllocationState, SessionState};
 
 /// Why a funding flow refused.
@@ -29,6 +30,8 @@ pub enum FundingRefusal {
     AlreadyApplied,
     PayerRestricted,
     SessionNotOpen,
+    /// The payer's existing allocation is closing or closed and cannot accept new funds.
+    AllocationNotActive,
     NothingToAllocate,
     /// Crediting this purchase would push the payer's total credit liability balance above the
     /// closed-loop balance ceiling (FinCEN / Florida Ch. 560).
@@ -432,7 +435,9 @@ pub struct PayerLot {
     pub lot: LotId,
     pub class: LotClass,
     pub state: LotState,
+    pub currency: CurrencyTag,
     pub created_at_ms: i64,
+    pub expires_at_ms: Option<i64>,
     pub available_micro_dollars: u64,
 }
 
@@ -440,6 +445,7 @@ pub struct PayerLot {
 #[derive(Debug, Clone)]
 pub struct ExistingAllocation {
     pub allocation: AllocationId,
+    pub status: AllocationStatus,
     pub authorized_micro_dollars: u64,
     pub drawn_micro_dollars: u64,
     pub consent_revision: i64,
@@ -655,6 +661,12 @@ fn allocation_target(
             consent_revision_after: 1,
         });
     };
+    if matches!(
+        existing.status,
+        AllocationStatus::Closing | AllocationStatus::Closed
+    ) {
+        return Err(FundingRefusal::AllocationNotActive);
+    }
     let authorized_after = existing
         .authorized_micro_dollars
         .checked_add(amount)
@@ -664,13 +676,17 @@ fn allocation_target(
         .checked_add(amount)
         .ok_or(FundingRefusal::AmountOverflow)?;
     let consent_revision_after = existing.consent_revision + 1;
+    let mut row = Row::new()
+        .bytes("allocation_id", existing.allocation.as_bytes())
+        .uint("authorized_micro_dollars", authorized_after)
+        .uint("drawn_micro_dollars", drawn_after)
+        .int("consent_revision", consent_revision_after);
+    if existing.status != AllocationStatus::Active {
+        row = row.text("status", AllocationStatus::Active.label());
+    }
     plan.changes.push(RowChange::update(
         ChangeKind::AllocationUpdate,
-        Row::new()
-            .bytes("allocation_id", existing.allocation.as_bytes())
-            .uint("authorized_micro_dollars", authorized_after)
-            .uint("drawn_micro_dollars", drawn_after)
-            .int("consent_revision", consent_revision_after),
+        row,
         existing.revision,
     ));
     Ok(AllocationTarget {
@@ -818,6 +834,14 @@ pub fn plan_allocation(
     if !snapshot.session.open {
         return Err(FundingRefusal::SessionNotOpen);
     }
+    if let Some(existing) = &snapshot.existing
+        && matches!(
+            existing.status,
+            AllocationStatus::Closing | AllocationStatus::Closed
+        )
+    {
+        return Err(FundingRefusal::AllocationNotActive);
+    }
     if request.amount_micro_dollars == 0 {
         return Err(FundingRefusal::NothingToAllocate);
     }
@@ -834,6 +858,10 @@ pub fn plan_allocation(
     let drawable: Vec<DrawableLot> = snapshot
         .payer_lots
         .iter()
+        .filter(|lot| {
+            lot.currency == snapshot.session.currency
+                && lot.expires_at_ms.is_none_or(|end| end > request.now_ms)
+        })
         .map(|lot| DrawableLot {
             lot: lot.lot,
             class: lot.class,
@@ -924,7 +952,9 @@ mod tests {
                 lot: LotId::from_array([20; 16]),
                 class: LotClass::Purchased,
                 state: LotState::Active,
+                currency: CurrencyTag::USD,
                 created_at_ms: 1_700_000_000_000,
+                expires_at_ms: None,
                 available_micro_dollars: payer_available,
             }],
             other_allocations: Vec::new(),
@@ -1154,5 +1184,127 @@ mod tests {
             plan_allocation(&snapshot, &req),
             Err(FundingRefusal::AmountOverflow)
         );
+    }
+
+    #[test]
+    fn plan_allocation_refuses_expired_promo_lots_and_wrong_currency_lots() {
+        let mut snapshot = allocate_snapshot(0, 0, DEFAULT_PILOT_BALANCE_CAP_MICRO_USD);
+        let req = allocate_request(1, 5 * MICRO_USD_PER_DOLLAR);
+        snapshot.payer_lots = vec![
+            // Expired exactly at now_ms (<= now_ms must be excluded).
+            PayerLot {
+                lot: LotId::from_array([31; 16]),
+                class: LotClass::Promotional,
+                state: LotState::Active,
+                currency: CurrencyTag::USD,
+                created_at_ms: req.now_ms - 10_000,
+                expires_at_ms: Some(req.now_ms),
+                available_micro_dollars: 10 * MICRO_USD_PER_DOLLAR,
+            },
+            // Already expired before now_ms.
+            PayerLot {
+                lot: LotId::from_array([32; 16]),
+                class: LotClass::Promotional,
+                state: LotState::Active,
+                currency: CurrencyTag::USD,
+                created_at_ms: req.now_ms - 20_000,
+                expires_at_ms: Some(req.now_ms - 1),
+                available_micro_dollars: 10 * MICRO_USD_PER_DOLLAR,
+            },
+            // Wrong currency (EUR against a USD session).
+            PayerLot {
+                lot: LotId::from_array([33; 16]),
+                class: LotClass::Purchased,
+                state: LotState::Active,
+                currency: CurrencyTag::parse("EUR").expect("valid EUR tag"),
+                created_at_ms: req.now_ms - 5_000,
+                expires_at_ms: None,
+                available_micro_dollars: 10 * MICRO_USD_PER_DOLLAR,
+            },
+        ];
+        assert!(matches!(
+            plan_allocation(&snapshot, &req),
+            Err(FundingRefusal::Draw(DrawRefusal::InsufficientCredit {
+                available: 0,
+                ..
+            }))
+        ));
+
+        // Adding an unexpired USD promotional lot succeeds and draws strictly from that lot.
+        let valid_lot = LotId::from_array([34; 16]);
+        snapshot.payer_lots.push(PayerLot {
+            lot: valid_lot,
+            class: LotClass::Promotional,
+            state: LotState::Active,
+            currency: CurrencyTag::USD,
+            created_at_ms: req.now_ms - 1_000,
+            expires_at_ms: Some(req.now_ms + 1),
+            available_micro_dollars: 5 * MICRO_USD_PER_DOLLAR,
+        });
+        let plan = plan_allocation(&snapshot, &req).expect("unexpired USD lot should allocate");
+        assert!(plan.entries[0].lines.iter().all(|line| {
+            line.key.dims.lot == Some(valid_lot) && line.key.currency == CurrencyTag::USD
+        }));
+    }
+
+    #[test]
+    fn plan_allocation_reactivates_withdrawn_or_departed_and_refuses_closed_allocations() {
+        use crate::plan::Value as RowValue;
+
+        let req = allocate_request(9, 5 * MICRO_USD_PER_DOLLAR);
+        for status in [
+            AllocationStatus::Withdrawn,
+            AllocationStatus::PausedDeparted,
+            AllocationStatus::ConsentIncompatible,
+        ] {
+            let mut snapshot = allocate_snapshot(
+                10 * MICRO_USD_PER_DOLLAR,
+                0,
+                DEFAULT_PILOT_BALANCE_CAP_MICRO_USD,
+            );
+            snapshot.existing = Some(ExistingAllocation {
+                allocation: AllocationId::from_array([40; 16]),
+                status,
+                authorized_micro_dollars: 0,
+                drawn_micro_dollars: 5 * MICRO_USD_PER_DOLLAR,
+                consent_revision: 1,
+                revision: 2,
+                lots_registered: Vec::new(),
+            });
+            let plan = plan_allocation(&snapshot, &req)
+                .expect("fresh consent should reactivate withdrawn/departed allocation");
+            let update = plan
+                .changes
+                .iter()
+                .find(|change| change.kind == ChangeKind::AllocationUpdate)
+                .expect("allocation update change");
+            assert_eq!(
+                update.row.0.get("status"),
+                Some(&RowValue::Text("active".into())),
+                "non-active status {status:?} must be reactivated to active"
+            );
+        }
+
+        for terminal in [AllocationStatus::Closing, AllocationStatus::Closed] {
+            let mut snapshot = allocate_snapshot(
+                10 * MICRO_USD_PER_DOLLAR,
+                0,
+                DEFAULT_PILOT_BALANCE_CAP_MICRO_USD,
+            );
+            snapshot.existing = Some(ExistingAllocation {
+                allocation: AllocationId::from_array([41; 16]),
+                status: terminal,
+                authorized_micro_dollars: 0,
+                drawn_micro_dollars: 5 * MICRO_USD_PER_DOLLAR,
+                consent_revision: 1,
+                revision: 3,
+                lots_registered: Vec::new(),
+            });
+            assert_eq!(
+                plan_allocation(&snapshot, &req),
+                Err(FundingRefusal::AllocationNotActive),
+                "terminal status {terminal:?} must never accept new funds"
+            );
+        }
     }
 }

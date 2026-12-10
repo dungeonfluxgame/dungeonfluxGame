@@ -93,6 +93,7 @@ impl Google {
         key_source: Arc<dyn KeySource>,
     ) -> Result<Self, ConfigError> {
         let client = Client::builder()
+            .no_proxy()
             .redirect(Policy::none())
             .retry(reqwest::retry::never())
             .connect_timeout(Duration::from_secs(3))

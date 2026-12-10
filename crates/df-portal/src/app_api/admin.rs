@@ -1956,11 +1956,7 @@ pub(super) async fn set_pricing_margin<S: AccountStore, M: EmailSender, P: Ports
     if body.profit_margin_bps > df_commerce::margin::MAX_PROFIT_MARGIN_BPS {
         return Err(ApiFailure::of(ErrorCode::Invalid));
     }
-    let previous = state.profit_margin_bps();
-    let target = reference(&format!(
-        "pricing_margin:{previous}->{}",
-        body.profit_margin_bps
-    ))?;
+    let target = reference(&format!("pricing_margin:{}", body.profit_margin_bps))?;
     let recorded = state
         .ports
         .operators()
@@ -1975,6 +1971,7 @@ pub(super) async fn set_pricing_margin<S: AccountStore, M: EmailSender, P: Ports
         .await
         .map_err(audit_failure)?;
     if matches!(recorded, AuditAppendOutcome::Recorded(_)) {
+        let previous = state.profit_margin_bps();
         let _ = state
             .set_profit_margin_bps(body.profit_margin_bps)
             .map_err(|_| ApiFailure::of(ErrorCode::Invalid))?;

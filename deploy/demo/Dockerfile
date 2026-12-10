@@ -60,8 +60,8 @@ COPY --from=build /opt/dungeonflux/app /app
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
 ENV MALLOC_ARENA_MAX=2 \
     DF_GAMEPLAY_LISTEN=0.0.0.0:63309 \
-    DF_GAMEPLAY_PUBLIC_URL=https://dungeonfluxdnd.com \
-    DF_GAMEPLAY_ALLOWED_ORIGINS=https://dungeonfluxdnd.com,https://www.dungeonfluxdnd.com \
+    DF_GAMEPLAY_PUBLIC_URL=https://dungeonflux.com \
+    DF_GAMEPLAY_ALLOWED_ORIGINS=https://dungeonflux.com,https://www.dungeonflux.com \
     DF_GAMEPLAY_DATABASE_PORT=5432 \
     DF_GAMEPLAY_PACK_DIR=/opt/dungeonflux/content/harbor-journey \
     DF_GAMEPLAY_ADVENTURE_TABLES=/opt/dungeonflux/content/adventure-tables \

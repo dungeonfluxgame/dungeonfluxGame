@@ -219,3 +219,21 @@ fn the_gallery_fixture_is_a_quiet_stage() {
     assert!(fixture.tv.roleplay.is_none());
     assert!(fixture.tv.narration.is_none());
 }
+
+#[test]
+fn gallery_uses_storyteller_and_avoids_legacy_trademarks() {
+    let lower = include_str!("gallery.json").to_ascii_lowercase();
+    assert!(!lower.contains("dungeon master"));
+    assert!(!lower.contains("d&d"));
+    assert!(
+        gallery().boards.iter().any(|board| {
+            board
+                .panels
+                .narration
+                .as_ref()
+                .and_then(|narration| narration.speaker.as_deref())
+                == Some("The Storyteller")
+        }),
+        "gallery narration should label the narrator as The Storyteller"
+    );
+}

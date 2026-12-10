@@ -101,6 +101,71 @@ pub(crate) async fn query_session_pool_balance_micro_dollars(
     u64::try_from(total).map_err(|_| bad_sql("negative session pool balance"))
 }
 
+/// Authoritative closure-blocking ledger snapshot for payer `$1` (`bytea`, 16 bytes):
+/// 1. Total live purchased credit liability across all purchased liability accounts (`2110`
+///    available, `2120` allocated, `2140` frozen/disputed, `2150` account-reserved, `2160`
+///    held-back, `2500` pending refund payable), in micro-dollars.
+/// 2. Total active hold balances (`2130` purchased reserved, `2150` account-reserved, `2230`
+///    promotional reserved), in micro-dollars.
+/// 3. Whether any dispute on one of the payer's funding lots is still open.
+pub const CLOSURE_MONEY_SUMMARY_SQL: &str = "\
+    WITH owned AS (\
+        SELECT k.code, b.natural_micro_dollars \
+          FROM finance.account_balance b \
+          JOIN finance.account_key k USING (key_id) \
+          LEFT JOIN finance.allocation a ON a.allocation_id = k.allocation_id \
+          LEFT JOIN finance.funding_lot l ON l.lot_id = k.lot_id \
+         WHERE k.payer_account_id = $1 \
+            OR a.payer_account_id = $1 \
+            OR l.payer_account_id = $1\
+    ) \
+    SELECT \
+        (SELECT coalesce(sum(natural_micro_dollars) \
+            FILTER (WHERE code IN (2110, 2120, 2140, 2150, 2160, 2500)), 0) \
+           FROM owned)::bigint, \
+        (SELECT coalesce(sum(natural_micro_dollars) \
+            FILTER (WHERE code IN (2130, 2150, 2230)), 0) \
+           FROM owned)::bigint, \
+        EXISTS (\
+            SELECT 1 FROM finance.dispute d \
+              JOIN finance.funding_lot l ON l.lot_id = d.lot_id \
+             WHERE l.payer_account_id = $1 AND d.status = 'open'\
+        )";
+
+/// Advisory transaction lock key matching `finance.lock_flow_payer` and checkout lookup so
+/// account-closure reads serialize with concurrent purchases, trials, credits, disputes, and
+/// hosted checkout creation.
+const PAYER_ADVISORY_LOCK_SQL: &str = "\
+    SELECT pg_advisory_xact_lock(\
+        hashtextextended('finance.payer:' || encode($1::bytea, 'hex'), 0)\
+    )";
+
+/// Authoritative money blockers for closing or purging a payer account
+/// ([`FinanceService::closure_money_summary`]).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ClosureMoneySummary {
+    /// Live purchased credit liability across accounts `2110`, `2120`, `2140`, `2150`, `2160`,
+    /// and `2500`, in micro-dollars.
+    pub purchased_liability_micro_dollars: u64,
+    /// Live active holds across accounts `2130`, `2150`, and `2230`, in micro-dollars.
+    pub active_holds_micro_dollars: u64,
+    /// Whether any dispute on one of the payer's funding lots is still open.
+    pub has_open_dispute: bool,
+    /// Unclosed (`replayable`) checkout exposure across hosted processors, in micro-dollars.
+    pub pending_checkouts_micro_dollars: u64,
+}
+
+impl ClosureMoneySummary {
+    /// Whether any live purchased liability, active hold, open dispute, or open replayable
+    /// checkout blocks closing or purging the payer's account.
+    pub const fn is_blocked(&self) -> bool {
+        self.purchased_liability_micro_dollars > 0
+            || self.active_holds_micro_dollars > 0
+            || self.has_open_dispute
+            || self.pending_checkouts_micro_dollars > 0
+    }
+}
+
 /// A payer's trial credit lot.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TrialLot {
@@ -385,6 +450,50 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
             reserved_micro_dollars: amount(3)?,
             consumed_this_month_micro_dollars: amount(4)?,
             trial_lot,
+        })
+    }
+
+    /// Reads all closure-blocking money state for `payer` in a single transaction serialized on
+    /// `finance.payer:<hex>`: purchased liability (`2110`, `2120`, `2140`, `2150`, `2160`,
+    /// `2500`), active holds (`2130`, `2150`, `2230`), and open disputes.
+    pub async fn closure_money_summary(
+        &mut self,
+        payer: PayerId,
+    ) -> Result<ClosureMoneySummary, FinanceError> {
+        self.closure_money_summary_with_pending_checkouts(payer, None)
+            .await
+    }
+
+    /// Like [`Self::closure_money_summary`], and also evaluates an optional caller-supplied
+    /// pending-checkouts query (`$1` = payer `bytea`, returning micro-dollars `bigint`) inside
+    /// the same `finance.payer:<hex>`-locked transaction.
+    pub async fn closure_money_summary_with_pending_checkouts(
+        &mut self,
+        payer: PayerId,
+        pending_checkouts_sql: Option<&str>,
+    ) -> Result<ClosureMoneySummary, FinanceError> {
+        let transaction = self.begin().await?;
+        let payer_bytes = &payer.as_bytes()[..];
+        transaction
+            .execute(PAYER_ADVISORY_LOCK_SQL, &[&payer_bytes])
+            .await?;
+        let row = transaction
+            .query_one(CLOSURE_MONEY_SUMMARY_SQL, &[&payer_bytes])
+            .await?;
+        let purchased: i64 = row.try_get(0)?;
+        let holds: i64 = row.try_get(1)?;
+        let has_open_dispute: bool = row.try_get(2)?;
+        let purchased_liability_micro_dollars =
+            u64::try_from(purchased).map_err(|_| FinanceError::Stale)?;
+        let active_holds_micro_dollars = u64::try_from(holds).map_err(|_| FinanceError::Stale)?;
+        let pending_checkouts_micro_dollars =
+            query_reserved_micro_dollars(&transaction, payer, pending_checkouts_sql).await?;
+        transaction.commit().await?;
+        Ok(ClosureMoneySummary {
+            purchased_liability_micro_dollars,
+            active_holds_micro_dollars,
+            has_open_dispute,
+            pending_checkouts_micro_dollars,
         })
     }
 
@@ -708,7 +817,11 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
             now_ms: self.clock.now_ms(),
         };
         let pool_cap = self.config.session_pool_cap_micro_dollars;
-        let args = json!({"payer": payer.hex(), "session": session.hex()});
+        let args = json!({
+            "payer": payer.hex(),
+            "session": session.hex(),
+            "now_ms": request.now_ms,
+        });
         let transaction = self.begin().await?;
         let snapshot = Self::lock(&transaction, "allocate", args).await?;
         let mut parsed = parse_allocate_snapshot(&snapshot)?;
@@ -744,5 +857,65 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
                 .map_err(FinanceError::Withdrawal)
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closure_money_summary_sql_checks_all_purchased_liability_and_hold_accounts() {
+        for code in ["2110", "2120", "2140", "2150", "2160", "2500"] {
+            assert!(
+                CLOSURE_MONEY_SUMMARY_SQL.contains(code),
+                "closure summary SQL must include purchased liability account {code}"
+            );
+        }
+        for code in ["2130", "2150", "2230"] {
+            assert!(
+                CLOSURE_MONEY_SUMMARY_SQL.contains(code),
+                "closure summary SQL must include active hold account {code}"
+            );
+        }
+        assert!(CLOSURE_MONEY_SUMMARY_SQL.contains("finance.funding_lot"));
+        assert!(CLOSURE_MONEY_SUMMARY_SQL.contains("finance.dispute"));
+        assert!(PAYER_ADVISORY_LOCK_SQL.contains("pg_advisory_xact_lock"));
+        assert!(PAYER_ADVISORY_LOCK_SQL.contains("finance.payer:"));
+    }
+
+    #[test]
+    fn closure_money_summary_blocks_on_any_liability_hold_dispute_or_open_checkout() {
+        let empty = ClosureMoneySummary::default();
+        assert!(!empty.is_blocked());
+
+        assert!(
+            ClosureMoneySummary {
+                purchased_liability_micro_dollars: 1,
+                ..empty
+            }
+            .is_blocked()
+        );
+        assert!(
+            ClosureMoneySummary {
+                active_holds_micro_dollars: 1,
+                ..empty
+            }
+            .is_blocked()
+        );
+        assert!(
+            ClosureMoneySummary {
+                has_open_dispute: true,
+                ..empty
+            }
+            .is_blocked()
+        );
+        assert!(
+            ClosureMoneySummary {
+                pending_checkouts_micro_dollars: 5_000_000,
+                ..empty
+            }
+            .is_blocked()
+        );
     }
 }

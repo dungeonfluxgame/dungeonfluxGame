@@ -871,17 +871,33 @@ impl AccountStore for PostgresAccountStore {
         with_client!(self, client => {
             let transaction = begin_transaction(client).await.map_err(unavailable)?;
             let account = &change.account.as_bytes()[..];
-            let current: Option<i64> = transaction
+            let locked = transaction
                 .query_opt(
-                    "SELECT credential_generation FROM account WHERE account_id = $1 FOR UPDATE",
+                    "SELECT credential_generation, status FROM account \
+                     WHERE account_id = $1 FOR UPDATE",
+                    &[&account],
+                )
+                .await
+                .map_err(unavailable)?;
+            let Some(row) = locked else {
+                return Ok(PasswordChangeOutcome::StaleGeneration);
+            };
+            let current: i64 = row.try_get(0).map_err(unavailable)?;
+            let status: String = row.try_get(1).map_err(unavailable)?;
+            let is_suspended: bool = transaction
+                .query_one(
+                    "SELECT EXISTS (SELECT 1 FROM account_suspension s \
+                     WHERE s.account_id = $1 AND s.ended_at_ms IS NULL)",
                     &[&account],
                 )
                 .await
                 .map_err(unavailable)?
-                .map(|row| row.try_get(0))
-                .transpose()
+                .try_get(0)
                 .map_err(unavailable)?;
-            if current != Some(to_i64(change.expected_generation)?) {
+            if status != "active"
+                || is_suspended
+                || current != to_i64(change.expected_generation)?
+            {
                 return Ok(PasswordChangeOutcome::StaleGeneration);
             }
             transaction

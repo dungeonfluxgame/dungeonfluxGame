@@ -4,11 +4,25 @@ set -Eeuo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)
 config="$root/deploy/demo/nginx/dungeonflux.conf"
 tls_script="$root/deploy/demo/enable-tls.sh"
-[[ $(grep -Fc 'error_page 502 503 504 = @accounts_closed;' "$config") -eq 2 ]]
+# L9: /app/api/ intercepts only 502/504 (preserving backend 503 for webhooks/API retries), while /app/ intercepts 502/503/504.
+app_api=$(awk '/location \^~ \/app\/api\/ \{/,/^\s*\}/' "$config")
+grep -Fq 'error_page 502 504 = @accounts_closed;' <<< "$app_api" || {
+  printf '%s\n' '/app/api/ must intercept only 502 504 into @accounts_closed' >&2; exit 1
+}
+! grep -Eq 'error_page[^;]*\b503\b' <<< "$app_api" || {
+  printf '%s\n' '/app/api/ must not intercept upstream 503 responses' >&2; exit 1
+}
+app_html=$(awk '/location \^~ \/app\/ \{/,/^\s*\}/' "$config")
+grep -Fq 'error_page 502 503 504 = @accounts_closed;' <<< "$app_html" || {
+  printf '%s\n' '/app/ must intercept 502 503 504 into @accounts_closed' >&2; exit 1
+}
 [[ $(grep -Fc 'location @accounts_closed {' "$config") -eq 1 ]]
 [[ $(grep -Fc 'root /opt/dungeonflux/site;' "$config") -ge 2 ]]
 [[ $(grep -Fc 'try_files $uri $uri/ $uri/index.html /app/index.html;' "$config") -eq 1 ]]
-grep -Fq 'return 301 https://dungeonfluxdnd.com$request_uri;' "$config"
+grep -Fq 'return 301 https://dungeonflux.com$request_uri;' "$config"
+! grep -Fq 'dungeonfluxdnd.com' "$config" || {
+  printf '%s\n' 'legacy dungeonfluxdnd.com domain still present in dungeonflux.conf' >&2; exit 1
+}
 
 # R2-20: @accounts_closed repeats all 4 security headers + HSTS; @session_waiting includes HSTS.
 accounts_closed=$(awk '/location @accounts_closed \{/,/^\s*\}/' "$config")

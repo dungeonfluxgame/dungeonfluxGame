@@ -904,13 +904,7 @@ pub trait OperatorDirectory: Send + Sync + 'static {
     fn append_audit_outcome(
         &self,
         entry: AuditEntry,
-    ) -> impl Future<Output = PortResult<AuditAppendOutcome>> + Send {
-        async move {
-            self.append_audit(entry)
-                .await
-                .map(AuditAppendOutcome::Recorded)
-        }
-    }
+    ) -> impl Future<Output = PortResult<AuditAppendOutcome>> + Send;
 
     /// The newest audit rows, newest first.
     fn audit(&self) -> impl Future<Output = PortResult<Vec<AuditRow>>> + Send;

@@ -366,6 +366,33 @@ impl BoundedTcpListener {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct BattlePeerAddr(SocketAddr);
+
+impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, BoundedTcpListener>>
+    for BattlePeerAddr
+{
+    fn connect_info(stream: axum::serve::IncomingStream<'_, BoundedTcpListener>) -> Self {
+        Self(*stream.remote_addr())
+    }
+}
+
+fn with_battle_peer_connect_info(router: axum::Router) -> axum::Router {
+    router.layer(axum::middleware::from_fn(
+        |mut req: axum::http::Request<axum::body::Body>, next: axum::middleware::Next| async move {
+            if let Some(axum::extract::ConnectInfo(BattlePeerAddr(addr))) = req
+                .extensions()
+                .get::<axum::extract::ConnectInfo<BattlePeerAddr>>()
+                .copied()
+            {
+                req.extensions_mut()
+                    .insert(axum::extract::ConnectInfo(addr));
+            }
+            next.run(req).await
+        },
+    ))
+}
+
 impl axum::serve::Listener for BoundedTcpListener {
     type Io = PermittedStream;
     type Addr = SocketAddr;
@@ -563,15 +590,18 @@ pub async fn run_serve(options: ServeOptions) -> Result<(), ServeError> {
             replays_directory.display().to_string()
         ),
     );
-    let router = if production {
+    let router = with_battle_peer_connect_info(if production {
         prod_server_router(Arc::new(host))
     } else {
         dev_server_router(Arc::new(host))
-    };
-    axum::serve(listener, router)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .map_err(ServeError::Listen)?;
+    });
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<BattlePeerAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    .map_err(ServeError::Listen)?;
     df_observe::record_audit_line("BATTLE", "BATTLE stopped".to_owned());
     Ok(())
 }

@@ -2,4 +2,4 @@ User-agent: *
 Allow: /
 Disallow: /app/
 
-Sitemap: https://dungeonfluxdnd.com/sitemap.xml
+Sitemap: https://dungeonflux.com/sitemap.xml

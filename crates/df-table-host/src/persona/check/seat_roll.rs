@@ -238,6 +238,7 @@ async fn post_seat_roll(
     bytes: Bytes,
 ) -> Response {
     let mut rate_limited: Option<u64> = None;
+    let mut withheld_refusal: Option<crate::seat::request::SeatError> = None;
     let result = async {
         let routes = app
             .check_rolls()
@@ -247,6 +248,12 @@ async fn post_seat_roll(
             .await
             .map_err(|error| refused(CheckError::Seat(error)))?
             .seat();
+        if let Ok(engine) = app.engine()
+            && let Err(error) = crate::seat::table::withheld_gate(engine, seat, false).await
+        {
+            withheld_refusal = Some(error);
+            return Err(CheckRouteError::Stopped);
+        }
         if let Err(retry_after_s) = allow_seat_roll(Arc::as_ptr(&app) as usize, seat) {
             app.record_line(format!(
                 "SEAT rate_limited route=seat_roll seat={seat} retry_after_s={retry_after_s}"
@@ -263,6 +270,13 @@ async fn post_seat_roll(
         .await
     }
     .await;
+    if let Some(error) = withheld_refusal {
+        app.record_line(format!(
+            "PERSONA refused verb=seat_roll error={}",
+            error.key()
+        ));
+        return reply::<SeatRolled, crate::seat::request::SeatError>(Err(error));
+    }
     if let Some(retry_after_s) = rate_limited {
         let mut response = (
             StatusCode::TOO_MANY_REQUESTS,
@@ -307,5 +321,65 @@ mod rate_limit_tests {
         assert!(retry_after >= 1);
         // Another seat on the same app has its own independent bucket.
         assert!(allow_seat_roll(app_id, 2).is_ok());
+    }
+
+    #[cfg(feature = "dev-surfaces")]
+    #[tokio::test]
+    async fn withheld_seat_is_rejected_on_seat_roll() {
+        use serde_json::Value;
+
+        use df_playground::path::SEAT_KEY_HEADER;
+        use df_playground::seat::wire::hex_digits;
+        use df_table::identity::SeatId;
+
+        use crate::engine::fence::{FenceUpdate, HoldKey};
+        use crate::seat::book::{Book, Holder};
+        use crate::seat::key::KeyHash;
+        use crate::test_support::{STARTER_FILES, start};
+
+        let running = start(&STARTER_FILES).await;
+        let state = &running.state;
+        let phone = hex_digits(&[42; 32]);
+        let key_hash = KeyHash::of(&phone);
+        {
+            let mut open = state.seats().open().await.expect("opens books");
+            open.books().seat(&key_hash, 1, Holder::Guest, "Bram", 1);
+            open.save(Book::Seats).await.expect("saves seats");
+        }
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            SEAT_KEY_HEADER,
+            HeaderValue::from_str(&phone).expect("header"),
+        );
+
+        let engine = {
+            let mut found = None;
+            for _ in 0..1_000 {
+                if let Ok(engine) = state.engine()
+                    && state.check_rolls().is_some()
+                {
+                    found = Some(engine);
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+            found.expect("dev engine and check_rolls run")
+        };
+        let hold = HoldKey::SeatHeld {
+            seat: SeatId::new(1),
+        };
+        engine
+            .fence(FenceUpdate::Hold { hold })
+            .await
+            .expect("holds seat 1");
+
+        let body = Bytes::from_static(br#"{"check":{"kind":"skill","skill":"athletics"}}"#);
+        let response = post_seat_roll(State(Arc::clone(state)), headers, body).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("reads body");
+        let json: Value = serde_json::from_slice(&bytes).expect("json");
+        assert_eq!(json["error"]["cause"]["error"], "withheld", "{json}");
     }
 }

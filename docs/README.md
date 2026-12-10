@@ -1,6 +1,6 @@
 # Project site
 
-The public project site is live at [dungeonfluxdnd.com](https://dungeonfluxdnd.com).
+The public project site is live at [dungeonflux.com](https://dungeonflux.com).
 It has English, German, Spanish and French pages. The static HTML is rendered at
 deployment time by `deploy/scripts/render-site.sh` and published to the project droplet
 with `deploy/demo/deploy.sh`. It is separate from the Rust game client.

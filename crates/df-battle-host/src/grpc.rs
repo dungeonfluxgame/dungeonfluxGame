@@ -1,7 +1,7 @@
 //! gRPC-over-WebSocket streaming for live battle views (`BattleService.WatchBattle`) and phone
 //! hand views (`BattleService.WatchHand`) served over `df-rpc-bridge`.
 use std::future::Future;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::{Arc, Weak};
@@ -602,21 +602,76 @@ pub(crate) fn ws_origin_allowed(headers: &HeaderMap) -> bool {
     origin_matches_host(headers)
 }
 
-fn tunnel_bucket_key(headers: &HeaderMap, peer: Option<SocketAddr>) -> String {
-    let mut grants = headers.get_all(BATTLE_SEAT_GRANT_HEADER).iter();
-    if let (Some(first), None) = (grants.next(), grants.next())
-        && let Ok(token) = first.to_str()
-    {
-        let mut parts = token.trim().split('.');
-        if let (Some(ver), Some(seat), Some(hero)) = (parts.next(), parts.next(), parts.next()) {
-            return format!("grant:{ver}.{seat}.{hero}");
+fn rightmost_forwarded_ip(headers: &HeaderMap) -> Option<IpAddr> {
+    for value in headers.get_all("x-forwarded-for").iter().rev() {
+        if let Ok(raw) = value.to_str() {
+            for part in raw.split(',').rev() {
+                if let Ok(ip) = part.trim().parse::<IpAddr>() {
+                    return Some(ip);
+                }
+            }
         }
-        return format!("grant:{}", token.trim());
     }
-    if let Some(addr) = peer {
-        return format!("ip:{}", addr.ip());
+    if let Some(raw) = headers
+        .get("x-real-ip")
+        .and_then(|value| value.to_str().ok())
+        && let Ok(ip) = raw.trim().parse::<IpAddr>()
+    {
+        return Some(ip);
+    }
+    None
+}
+
+fn validated_peer_ip(headers: &HeaderMap, peer: Option<SocketAddr>) -> Option<IpAddr> {
+    let peer_ip = peer?.ip();
+    if peer_ip.is_loopback()
+        && let Some(forwarded) = rightmost_forwarded_ip(headers)
+    {
+        return Some(forwarded);
+    }
+    Some(peer_ip)
+}
+
+fn tunnel_bucket_key(
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+    grant_verified: bool,
+) -> String {
+    if grant_verified {
+        let mut grants = headers.get_all(BATTLE_SEAT_GRANT_HEADER).iter();
+        if let (Some(first), None) = (grants.next(), grants.next())
+            && let Ok(token) = first.to_str()
+        {
+            let mut parts = token.trim().split('.');
+            if let (Some(ver), Some(seat), Some(hero)) = (parts.next(), parts.next(), parts.next())
+            {
+                return format!("grant:{ver}.{seat}.{hero}");
+            }
+        }
+    }
+    if let Some(ip) = validated_peer_ip(headers, peer) {
+        return format!("ip:{ip}");
     }
     "anonymous".to_owned()
+}
+
+async fn authorize_and_bucket_tunnel(
+    host: &BattleHost,
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+) -> Result<String, ()> {
+    if host.seats().check_telemetry(headers).await.is_err() {
+        return Err(());
+    }
+    // Derive a grant-scoped bucket ONLY when `host.seats()` cryptographically enforces grants
+    // (rejects empty headers). Unverified client headers (e.g. under `OpenSeats`) must never
+    // partition rate-limit/concurrency buckets.
+    let grant_verified = host
+        .seats()
+        .check_telemetry(&HeaderMap::new())
+        .await
+        .is_err();
+    Ok(tunnel_bucket_key(headers, peer, grant_verified))
 }
 
 fn same_authority_with_ports(
@@ -673,14 +728,14 @@ pub async fn ws_upgrade(
         )
             .into_response();
     }
-    if host.seats().check_telemetry(&headers).await.is_err() {
+    let peer_addr = peer.map(|Extension(ConnectInfo(addr))| addr);
+    let Ok(bucket_key) = authorize_and_bucket_tunnel(&host, &headers, peer_addr).await else {
         return (
             StatusCode::FORBIDDEN,
             "seat or display authorization required",
         )
             .into_response();
-    }
-    let bucket_key = tunnel_bucket_key(&headers, peer.map(|Extension(ConnectInfo(addr))| addr));
+    };
     let Some(tunnel_permit) = host.try_acquire_grpc_tunnel_for(&bucket_key) else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -726,4 +781,129 @@ pub async fn ws_upgrade(
             server_task.abort();
             let _ = server_task.await;
         })
+}
+
+#[cfg(test)]
+mod bucket_tests {
+    use std::net::SocketAddr;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use axum::http::{HeaderMap, HeaderValue};
+
+    use super::{MAX_ACTIVE_GRPC_TUNNELS_PER_KEY, authorize_and_bucket_tunnel, tunnel_bucket_key};
+    use crate::catalog::LevelCatalog;
+    use crate::hand::seats::{
+        BATTLE_SEAT_GRANT_HEADER, HeroSeats, OpenSeats, SignedBattleSeats, sign_battle_seat_grant,
+    };
+    use crate::routes::{BattleHost, BattleSettings};
+
+    fn empty_host(seats: Arc<dyn HeroSeats>) -> (Arc<BattleHost>, tempfile::TempDir) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("catalog.json"),
+            r#"{"version":1,"levels":[]}"#,
+        )
+        .expect("writes catalog");
+        let catalog = LevelCatalog::load(dir.path()).expect("loads catalog");
+        let settings = BattleSettings {
+            assets_directory: dir.path().to_owned(),
+            seed: 1,
+            tick: Duration::from_secs(60),
+            preset: None,
+            party: None,
+            replays_directory: dir.path().join("replays"),
+        };
+        let host = Arc::new(BattleHost::new(
+            catalog,
+            settings,
+            dir.path().to_owned(),
+            Vec::new(),
+            seats,
+        ));
+        (host, dir)
+    }
+
+    #[tokio::test]
+    async fn rotating_forged_grants_from_same_peer_cannot_bypass_per_peer_cap() {
+        let (open_host, _dir_open) = empty_host(Arc::new(OpenSeats));
+        let peer: SocketAddr = "198.51.100.25:44321".parse().expect("addr");
+
+        let mut permits = Vec::new();
+        for idx in 0..MAX_ACTIVE_GRPC_TUNNELS_PER_KEY {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                BATTLE_SEAT_GRANT_HEADER,
+                HeaderValue::from_str(&format!("v1.{idx}.forged-{idx}.9999999999.deadbeef"))
+                    .expect("header"),
+            );
+            headers.insert(
+                "x-forwarded-for",
+                HeaderValue::from_str(&format!("203.0.113.{idx}")).expect("xff"),
+            );
+            let bucket = authorize_and_bucket_tunnel(&open_host, &headers, Some(peer))
+                .await
+                .expect("open seats allow");
+            assert_eq!(bucket, "ip:198.51.100.25");
+            permits.push(
+                open_host
+                    .try_acquire_grpc_tunnel_for(&bucket)
+                    .expect("within per-peer limit"),
+            );
+        }
+
+        // One more attempt with yet another forged grant and spoofed XFF still hits the same IP.
+        let mut overflow = HeaderMap::new();
+        overflow.insert(
+            BATTLE_SEAT_GRANT_HEADER,
+            HeaderValue::from_static("v1.999.forged-overflow.9999999999.deadbeef"),
+        );
+        overflow.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.200"));
+        let bucket = authorize_and_bucket_tunnel(&open_host, &overflow, Some(peer))
+            .await
+            .expect("open seats allow");
+        assert_eq!(bucket, "ip:198.51.100.25");
+        assert!(
+            open_host.try_acquire_grpc_tunnel_for(&bucket).is_none(),
+            "rotating forged grants must not bypass per-IP tunnel cap"
+        );
+        drop(permits);
+
+        // Under SignedBattleSeats, forged grants fail closed before bucketing, while verified
+        // grants derive grant-scoped buckets.
+        const SECRET: &str = "0123456789abcdef-grpc-bucket-secret";
+        let (signed_host, _dir_signed) = empty_host(Arc::new(SignedBattleSeats::new(Some(SECRET))));
+        assert!(
+            authorize_and_bucket_tunnel(&signed_host, &overflow, Some(peer))
+                .await
+                .is_err()
+        );
+        let valid_grant =
+            sign_battle_seat_grant(SECRET, 2, "hero-2", u64::MAX).expect("mints grant");
+        let mut authed = HeaderMap::new();
+        authed.insert(
+            BATTLE_SEAT_GRANT_HEADER,
+            HeaderValue::from_str(&valid_grant).expect("header"),
+        );
+        let verified_bucket = authorize_and_bucket_tunnel(&signed_host, &authed, Some(peer))
+            .await
+            .expect("verified grant");
+        assert_eq!(verified_bucket, "grant:v1.2.hero-2");
+    }
+
+    #[test]
+    fn tunnel_bucket_key_honors_forwarded_ip_only_for_loopback_peers() {
+        let loopback: SocketAddr = "127.0.0.1:50000".parse().expect("addr");
+        let mut xff = HeaderMap::new();
+        xff.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("10.0.0.1, 203.0.113.77"),
+        );
+        assert_eq!(
+            tunnel_bucket_key(&xff, Some(loopback), false),
+            "ip:203.0.113.77"
+        );
+        // Without a peer SocketAddr, forwarded headers are untrusted and ignored.
+        assert_eq!(tunnel_bucket_key(&xff, None, false), "anonymous");
+    }
 }

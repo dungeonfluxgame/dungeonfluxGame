@@ -612,7 +612,7 @@ async fn pricing_margin_requires_operator_authorization_and_updates_dynamically(
     let audit = console.operator.get("/app/api/admin/audit").await.json();
     assert!(
         audit.as_array().unwrap().iter().any(|row| {
-            row["target"] == json!("pricing_margin:2000->3500")
+            row["target"] == json!("pricing_margin:3500")
                 && row["reason"] == json!("holiday promotion adjustment")
         }),
         "expected durable pricing margin audit entry: {audit}"
@@ -782,6 +782,84 @@ async fn pricing_margin_rejects_operation_reuse_with_different_payload_without_m
         .unwrap()
         .len();
     assert_eq!(audit_before, audit_after);
+}
+
+#[tokio::test]
+async fn pricing_margin_replay_is_idempotent_immediately_and_never_rolls_back_newer_changes() {
+    let harness = Harness::new().await;
+    let mut console = console(&harness).await;
+
+    // 1. op1 updates margin from default 2_000 -> 3_500.
+    let op1 = console.operator.operation().await;
+    let op1_body = json!({
+        "profit_margin_bps": 3_500,
+        "reason": "holiday promotion adjustment",
+        "operation": op1,
+    });
+    let first = console
+        .operator
+        .post("/app/api/admin/pricing/margin", &op1_body)
+        .await;
+    assert_eq!(first.status, StatusCode::OK);
+    assert_eq!(first.json()["profit_margin_bps"], json!(3_500));
+
+    let audit_after_op1 = console
+        .operator
+        .get("/app/api/admin/audit")
+        .await
+        .json()
+        .as_array()
+        .unwrap()
+        .len();
+
+    // 2. Immediate retry of op1 succeeds as a replay (not 409) without adding another audit row.
+    let immediate_replay = console
+        .operator
+        .post("/app/api/admin/pricing/margin", &op1_body)
+        .await;
+    assert_eq!(immediate_replay.status, StatusCode::OK);
+    assert_eq!(immediate_replay.json()["profit_margin_bps"], json!(3_500));
+    let audit_after_replay = console
+        .operator
+        .get("/app/api/admin/audit")
+        .await
+        .json()
+        .as_array()
+        .unwrap()
+        .len();
+    assert_eq!(audit_after_op1, audit_after_replay);
+
+    // 3. op2 changes margin back to 2_000 (the original margin before op1).
+    let op2 = console.operator.operation().await;
+    let second = console
+        .operator
+        .post(
+            "/app/api/admin/pricing/margin",
+            &json!({
+                "profit_margin_bps": 2_000,
+                "reason": "restore baseline margin",
+                "operation": op2,
+            }),
+        )
+        .await;
+    assert_eq!(second.status, StatusCode::OK);
+    assert_eq!(second.json()["profit_margin_bps"], json!(2_000));
+
+    // 4. Replaying op1 after op2 must NOT overwrite op2's margin back to 3_500.
+    let late_replay = console
+        .operator
+        .post("/app/api/admin/pricing/margin", &op1_body)
+        .await;
+    assert_eq!(late_replay.status, StatusCode::OK);
+    assert_eq!(late_replay.json()["profit_margin_bps"], json!(2_000));
+    assert_eq!(
+        console
+            .operator
+            .get("/app/api/admin/pricing/margin")
+            .await
+            .json()["profit_margin_bps"],
+        json!(2_000)
+    );
 }
 
 #[tokio::test]

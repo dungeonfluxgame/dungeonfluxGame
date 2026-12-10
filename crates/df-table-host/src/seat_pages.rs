@@ -177,10 +177,14 @@ impl From<MemoryError> for PagesError {
     }
 }
 
-/// The seat the key holds and the character it plays.
+/// The seat the key holds and the character it plays, gated by the engine's seat custody fence.
 async fn seat_character(state: &AppState, headers: &HeaderMap) -> Result<(u64, String), SeatError> {
     let caller = SeatCaller::of(state, headers).await?;
-    Ok((caller.seat(), caller.character()?.to_owned()))
+    let seat = caller.seat();
+    if let Ok(engine) = state.engine() {
+        crate::seat::table::withheld_gate(engine, seat, false).await?;
+    }
+    Ok((seat, caller.character()?.to_owned()))
 }
 
 /// The backdrop the shared screen shows now, when it shows one.
@@ -693,6 +697,9 @@ async fn pages(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respon
                 picture: item.picture,
             })
             .collect();
+        if let Ok(engine) = state.engine() {
+            crate::seat::table::withheld_gate(engine, seat, false).await?;
+        }
         Ok::<_, PagesError>(SeatPages {
             place,
             items,
@@ -1036,3 +1043,77 @@ pub(crate) fn player_router(state: Arc<AppState>) -> Router {
 
 #[cfg(all(test, feature = "dev-surfaces"))]
 mod snapshot_tests;
+
+#[cfg(all(test, feature = "dev-surfaces"))]
+mod custody_tests {
+    use std::sync::Arc;
+
+    use axum::extract::State;
+    use axum::http::{HeaderMap, HeaderValue, StatusCode};
+    use serde_json::Value;
+
+    use df_playground::path::SEAT_KEY_HEADER;
+    use df_playground::seat::wire::hex_digits;
+    use df_table::identity::SeatId;
+
+    use super::pages;
+    use crate::engine::fence::{FenceUpdate, HoldKey};
+    use crate::seat::book::{Book, Holder};
+    use crate::seat::key::KeyHash;
+    use crate::test_support::{STARTER_FILES, start};
+
+    #[tokio::test]
+    async fn withheld_seat_is_rejected_on_seat_pages() {
+        let running = start(&STARTER_FILES).await;
+        let state = &running.state;
+        let phone = hex_digits(&[41; 32]);
+        let key_hash = KeyHash::of(&phone);
+        {
+            let mut open = state.seats().open().await.expect("opens books");
+            open.books().seat(&key_hash, 1, Holder::Guest, "Ada", 1);
+            open.books()
+                .bind_persona(1, Some("hero-1"))
+                .expect("binds persona");
+            open.save(Book::Seats).await.expect("saves seats");
+        }
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            SEAT_KEY_HEADER,
+            HeaderValue::from_str(&phone).expect("header"),
+        );
+
+        let engine = {
+            let mut found = None;
+            for _ in 0..1_000 {
+                if let Ok(engine) = state.engine() {
+                    found = Some(engine);
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+            found.expect("dev engine runs")
+        };
+        let hold = HoldKey::SeatHeld {
+            seat: SeatId::new(1),
+        };
+        engine
+            .fence(FenceUpdate::Hold { hold })
+            .await
+            .expect("holds seat 1");
+
+        let response = pages(State(Arc::clone(state)), headers.clone()).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("reads body");
+        let json: Value = serde_json::from_slice(&bytes).expect("json");
+        assert_eq!(json["error"]["cause"]["error"], "withheld", "{json}");
+
+        engine
+            .fence(FenceUpdate::Clear { hold })
+            .await
+            .expect("clears hold");
+        let after = pages(State(Arc::clone(state)), headers).await;
+        assert_eq!(after.status(), StatusCode::OK);
+    }
+}

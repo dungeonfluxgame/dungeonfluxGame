@@ -34,6 +34,8 @@ const MAX_REGISTERED_SYSTEMS: usize = 2_048;
 const MAX_EVENT_HANDLER_CHANNELS: usize = 1_024;
 const MAX_EVENT_HANDLERS_PER_CHANNEL: usize = 1_024;
 const MAX_TABLE_OP_LEN: i64 = 65_536;
+const MAX_TABLE_UNPACK_LEN: i64 = 1_024;
+const MAX_TABLE_PACK_ARGS: usize = 1_024;
 const MAX_CHAR_ARGS: usize = 4_096;
 const MAX_FORMAT_ARGS: usize = 256;
 type Bridge = Rc<RefCell<Box<dyn WorldBridge>>>;
@@ -135,10 +137,12 @@ impl LuaRuntime {
             lua.set_memory_limit(limit)?;
         }
         let globals = lua.globals();
-        // These base-library functions can access the host filesystem or trigger finalizers.
+        // These base-library functions can access the host filesystem, write to stderr, or
+        // trigger finalizers.
         globals.set("dofile", Value::Nil)?;
         globals.set("loadfile", Value::Nil)?;
         globals.set("collectgarbage", Value::Nil)?;
+        globals.set("warn", Value::Nil)?;
         lua.set_named_registry_value(SYSTEMS, lua.create_table()?)?;
         lua.set_named_registry_value(HANDLERS, lua.create_table()?)?;
         let budget_remaining = options
@@ -153,6 +157,7 @@ impl LuaRuntime {
             exhausted: budget_exhausted.clone(),
             hook_tightened: hook_tightened.clone(),
         };
+        harden_base_globals(&lua, &globals, &tracker)?;
         wrap_load_sandbox(&lua, &globals, &tracker)?;
         wrap_metatable_sandbox(&lua, &globals, &budget_exhausted)?;
         if let Some(ref exhausted) = budget_exhausted {
@@ -376,6 +381,44 @@ fn install_exhausted_hook(lua: &Lua, exhausted: Arc<AtomicBool>) -> mlua::Result
         }
         Ok(VmState::Continue)
     })
+}
+
+/// Replaces `print` with a bounded silent no-op (preventing stdout flooding and uncharged
+/// `__tostring` side effects while keeping test harnesses that wrap `print` functional) and wraps
+/// `tonumber` to reject oversized string scans and charge instruction budget.
+fn harden_base_globals(lua: &Lua, globals: &Table, budget: &BudgetTracker) -> mlua::Result<()> {
+    let print_budget = budget.clone();
+    globals.set(
+        "print",
+        lua.create_function(move |lua, args: mlua::MultiValue| {
+            print_budget.charge(lua, (args.len() as u64).max(1))?;
+            Ok(())
+        })?,
+    )?;
+
+    let raw_tonumber: Function = globals.get("tonumber")?;
+    let tonumber_budget = budget.clone();
+    globals.set(
+        "tonumber",
+        lua.create_function(move |lua, args: mlua::MultiValue| {
+            tonumber_budget.check()?;
+            if let Some(Value::String(text)) = args.front() {
+                let len = text.as_bytes().len();
+                if len > MAX_PATTERN_SUBJECT_BYTES {
+                    return Err(mlua::Error::runtime(format!(
+                        "tonumber input exceeds maximum size ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
+                    )));
+                }
+                tonumber_budget.charge(lua, (len as u64).max(1))?;
+            } else {
+                tonumber_budget.charge(lua, 1)?;
+            }
+            let result = raw_tonumber.call::<mlua::MultiValue>(args);
+            tonumber_budget.check()?;
+            result
+        })?,
+    )?;
+    Ok(())
 }
 
 /// Restricts global `load` to bounded text chunks ("t"), rejects reader functions (which execute
@@ -664,11 +707,48 @@ fn lua_str_len(value: &Value) -> Option<usize> {
     }
 }
 
-fn lua_str_bytes(value: &Value) -> mlua::Result<Option<Vec<u8>>> {
+fn lua_str_exact_len(value: &Value) -> mlua::Result<Option<usize>> {
     match value {
-        Value::String(text) => Ok(Some(text.as_bytes().to_vec())),
-        Value::Integer(number) => Ok(Some(number.to_string().into_bytes())),
-        Value::Number(_) => Ok(Some(value.to_string()?.into_bytes())),
+        Value::String(text) => Ok(Some(text.as_bytes().len())),
+        Value::Integer(number) => Ok(Some(number.to_string().len())),
+        Value::Number(_) => Ok(Some(value.to_string()?.len())),
+        _ => Ok(None),
+    }
+}
+
+fn lua_str_bytes_bounded(
+    value: &Value,
+    max_bytes: usize,
+    context: &str,
+) -> mlua::Result<Option<Vec<u8>>> {
+    match value {
+        Value::String(text) => {
+            let bytes = text.as_bytes();
+            if bytes.len() > max_bytes {
+                return Err(mlua::Error::runtime(format!(
+                    "{context} exceeds maximum size ({max_bytes} bytes)"
+                )));
+            }
+            Ok(Some(bytes.to_vec()))
+        }
+        Value::Integer(number) => {
+            let bytes = number.to_string().into_bytes();
+            if bytes.len() > max_bytes {
+                return Err(mlua::Error::runtime(format!(
+                    "{context} exceeds maximum size ({max_bytes} bytes)"
+                )));
+            }
+            Ok(Some(bytes))
+        }
+        Value::Number(_) => {
+            let bytes = value.to_string()?.into_bytes();
+            if bytes.len() > max_bytes {
+                return Err(mlua::Error::runtime(format!(
+                    "{context} exceeds maximum size ({max_bytes} bytes)"
+                )));
+            }
+            Ok(Some(bytes))
+        }
         _ => Ok(None),
     }
 }
@@ -684,11 +764,16 @@ fn lua_to_int(value: &Value) -> mlua::Result<i64> {
                 Err(mlua::Error::runtime("number has no integer representation"))
             }
         }
-        Value::String(text) => text
-            .to_str()
-            .ok()
-            .and_then(|s| s.trim().parse::<i64>().ok())
-            .ok_or_else(|| mlua::Error::runtime("expected integer argument")),
+        Value::String(text) => {
+            let bytes = text.as_bytes();
+            if bytes.len() > 64 {
+                return Err(mlua::Error::runtime("expected integer argument"));
+            }
+            std::str::from_utf8(bytes.as_ref())
+                .ok()
+                .and_then(|s| s.trim().parse::<i64>().ok())
+                .ok_or_else(|| mlua::Error::runtime("expected integer argument"))
+        }
         _ => Err(mlua::Error::runtime("expected integer argument")),
     }
 }
@@ -1021,16 +1106,29 @@ fn lua_clamped_slice_range(len: usize, start_i: i64, end_j: i64) -> Option<(usiz
     Some((start_0, end_0_excl))
 }
 
-fn estimate_format_output(fmt: &[u8], args: &[Value]) -> mlua::Result<usize> {
+fn prepare_format_args(
+    lua: &Lua,
+    fmt: &[u8],
+    args: &mut [Value],
+    raw_tostring: &Function,
+    budget: &BudgetTracker,
+) -> mlua::Result<usize> {
     let max_estimate = MAX_PATTERN_SUBJECT_BYTES
         .saturating_mul(4)
         .saturating_add(16);
-    let mut total = 0usize;
+    let mut min_total = 0usize;
+    let mut max_total = 0usize;
     let mut arg_idx = 0usize;
     let mut i = 0usize;
     while i < fmt.len() {
         if fmt[i] != b'%' {
-            total = total.saturating_add(1);
+            min_total = min_total.saturating_add(1);
+            max_total = max_total.saturating_add(1);
+            if min_total > MAX_PATTERN_SUBJECT_BYTES || max_total > max_estimate {
+                return Err(mlua::Error::runtime(format!(
+                    "string.format output exceeds maximum size ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
+                )));
+            }
             i += 1;
             continue;
         }
@@ -1039,7 +1137,13 @@ fn estimate_format_output(fmt: &[u8], args: &[Value]) -> mlua::Result<usize> {
             break;
         }
         if fmt[i] == b'%' {
-            total = total.saturating_add(1);
+            min_total = min_total.saturating_add(1);
+            max_total = max_total.saturating_add(1);
+            if min_total > MAX_PATTERN_SUBJECT_BYTES || max_total > max_estimate {
+                return Err(mlua::Error::runtime(format!(
+                    "string.format output exceeds maximum size ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
+                )));
+            }
             i += 1;
             continue;
         }
@@ -1058,14 +1162,15 @@ fn estimate_format_output(fmt: &[u8], args: &[Value]) -> mlua::Result<usize> {
             }
             i += 1;
         }
-        let mut prec = 0usize;
+        let mut prec: Option<usize> = None;
         if i < fmt.len() && fmt[i] == b'.' {
             i += 1;
+            let mut p = 0usize;
             while i < fmt.len() && fmt[i].is_ascii_digit() {
-                prec = prec
+                p = p
                     .saturating_mul(10)
                     .saturating_add(usize::from(fmt[i] - b'0'));
-                if prec > MAX_PATTERN_SUBJECT_BYTES {
+                if p > MAX_PATTERN_SUBJECT_BYTES {
                     return Err(mlua::Error::runtime(format!(
                         "string.format precision exceeds maximum size \
                          ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
@@ -1073,45 +1178,138 @@ fn estimate_format_output(fmt: &[u8], args: &[Value]) -> mlua::Result<usize> {
                 }
                 i += 1;
             }
+            prec = Some(p);
         }
         if i >= fmt.len() {
             break;
         }
         let spec = fmt[i];
         i += 1;
-        let arg = args.get(arg_idx);
+        if !matches!(
+            spec,
+            b'c' | b'd'
+                | b'i'
+                | b'o'
+                | b'u'
+                | b'x'
+                | b'X'
+                | b'a'
+                | b'A'
+                | b'e'
+                | b'E'
+                | b'f'
+                | b'g'
+                | b'G'
+                | b'q'
+                | b's'
+                | b'p'
+        ) {
+            // Invalid specifier: let native string.format raise its standard conversion error.
+            break;
+        }
+        let cur_idx = arg_idx;
         arg_idx += 1;
-        let piece = match spec {
-            b's' | b'q' => {
-                let arg_len = match arg {
-                    Some(Value::String(s)) => {
-                        let len = s.as_bytes().len();
-                        if len > MAX_PATTERN_SUBJECT_BYTES {
-                            return Err(mlua::Error::runtime(format!(
-                                "string.format argument exceeds maximum size \
-                                 ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
-                            )));
-                        }
-                        if spec == b'q' {
-                            len.saturating_mul(4).saturating_add(2)
-                        } else {
+        let (min_piece, max_piece) = match spec {
+            b's' => {
+                let arg_len = if let Some(slot) = args.get_mut(cur_idx) {
+                    let len = match slot {
+                        Value::String(s) => {
+                            let len = s.as_bytes().len();
+                            if len > MAX_PATTERN_SUBJECT_BYTES {
+                                return Err(mlua::Error::runtime(format!(
+                                    "string.format argument exceeds maximum size \
+                                     ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
+                                )));
+                            }
+                            if prec.is_some() {
+                                budget.charge(lua, (len as u64).max(1))?;
+                            }
                             len
                         }
+                        _ => {
+                            budget.check()?;
+                            let coerced_val: Value = raw_tostring.call(slot.clone())?;
+                            budget.check()?;
+                            let coerced = match coerced_val {
+                                Value::String(s) => s,
+                                other => {
+                                    return Err(mlua::Error::runtime(format!(
+                                        "'__tostring' must return a string (got {})",
+                                        other.type_name()
+                                    )));
+                                }
+                            };
+                            let len = coerced.as_bytes().len();
+                            if len > MAX_PATTERN_SUBJECT_BYTES {
+                                return Err(mlua::Error::runtime(format!(
+                                    "string.format argument exceeds maximum size \
+                                     ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
+                                )));
+                            }
+                            budget.charge(lua, (len as u64).max(1))?;
+                            *slot = Value::String(coerced);
+                            len
+                        }
+                    };
+                    match prec {
+                        Some(p) => len.min(p),
+                        None => len,
                     }
-                    _ => 64,
+                } else {
+                    0
                 };
-                width.max(arg_len)
+                let piece = width.max(arg_len);
+                (piece, piece)
             }
-            _ => width.max(prec).saturating_add(350),
+            b'q' => match args.get(cur_idx) {
+                Some(Value::String(s)) => {
+                    let len = s.as_bytes().len();
+                    if len > MAX_PATTERN_SUBJECT_BYTES {
+                        return Err(mlua::Error::runtime(format!(
+                            "string.format argument exceeds maximum size \
+                             ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
+                        )));
+                    }
+                    (
+                        width.max(len.saturating_add(2)),
+                        width.max(len.saturating_mul(4).saturating_add(2)),
+                    )
+                }
+                _ => (width, width.max(64)),
+            },
+            _ => {
+                if let Some(Value::String(s)) = args.get(cur_idx) {
+                    let len = s.as_bytes().len();
+                    if len > MAX_PATTERN_SUBJECT_BYTES {
+                        return Err(mlua::Error::runtime(format!(
+                            "string.format argument exceeds maximum size \
+                             ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
+                        )));
+                    }
+                    budget.charge(lua, (len as u64).max(1))?;
+                }
+                let prec_val = prec.unwrap_or(0);
+                let min_p = if matches!(
+                    spec,
+                    b'd' | b'i' | b'o' | b'u' | b'x' | b'X' | b'e' | b'E' | b'f'
+                ) {
+                    width.max(prec_val)
+                } else {
+                    width
+                };
+                let max_p = width.max(prec_val).saturating_add(350);
+                (min_p, max_p)
+            }
         };
-        total = total.saturating_add(piece);
-        if total > max_estimate {
+        min_total = min_total.saturating_add(min_piece);
+        max_total = max_total.saturating_add(max_piece);
+        if min_total > MAX_PATTERN_SUBJECT_BYTES || max_total > max_estimate {
             return Err(mlua::Error::runtime(format!(
                 "string.format output exceeds maximum size ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
             )));
         }
     }
-    Ok(total)
+    Ok(max_total)
 }
 
 fn wrap_string_gsub(
@@ -1124,7 +1322,7 @@ fn wrap_string_gsub(
         let mut values: Vec<Value> = args.into_iter().collect();
         let subj_len = values.first().and_then(lua_str_len);
         let pat_bytes = match values.get(1) {
-            Some(val) => lua_str_bytes(val)?,
+            Some(val) => lua_str_bytes_bounded(val, MAX_PATTERN_BYTES, "Lua string pattern")?,
             None => None,
         };
         if let (Some(slen), Some(pbytes)) = (subj_len, pat_bytes) {
@@ -1144,13 +1342,11 @@ fn wrap_string_gsub(
             match values.get(2).cloned() {
                 Some(Value::String(_)) | Some(Value::Integer(_)) | Some(Value::Number(_)) => {
                     if let Some(repl_val) = values.get(2) {
-                        if let Some(repl_bytes) = lua_str_bytes(repl_val)? {
-                            if repl_bytes.len() > MAX_PATTERN_SUBJECT_BYTES {
-                                return Err(mlua::Error::runtime(format!(
-                                    "string.gsub replacement exceeds maximum size \
-                                     ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
-                                )));
-                            }
+                        if let Some(repl_bytes) = lua_str_bytes_bounded(
+                            repl_val,
+                            MAX_PATTERN_SUBJECT_BYTES,
+                            "string.gsub replacement",
+                        )? {
                             if n_cap > 0 {
                                 let (lit_len, cap_refs) = count_gsub_repl_parts(&repl_bytes);
                                 let max_expansion =
@@ -1288,9 +1484,18 @@ fn harden_string_patterns(lua: &Lua, globals: &Table, budget: &BudgetTracker) ->
             let mut pattern_cost = 1u64;
             if let (Some(subj), Some(pat)) = (subject, pattern) {
                 if plain {
-                    if let (Some(subj_bytes), Some(pat_bytes)) =
-                        (lua_str_bytes(subj)?, lua_str_bytes(pat)?)
-                    {
+                    if let (Some(subj_bytes), Some(pat_bytes)) = (
+                        lua_str_bytes_bounded(
+                            subj,
+                            MAX_PATTERN_SUBJECT_BYTES,
+                            "Lua string pattern subject",
+                        )?,
+                        lua_str_bytes_bounded(
+                            pat,
+                            MAX_PATTERN_SUBJECT_BYTES,
+                            "Lua plain search pattern",
+                        )?,
+                    ) {
                         let cost = validate_lua_pattern(
                             subj_bytes.len(),
                             &pat_bytes,
@@ -1317,9 +1522,10 @@ fn harden_string_patterns(lua: &Lua, globals: &Table, budget: &BudgetTracker) ->
                             None => Ok(mlua::MultiValue::from_vec(vec![Value::Nil])),
                         };
                     }
-                } else if let (Some(subj_len), Some(pat_bytes)) =
-                    (lua_str_len(subj), lua_str_bytes(pat)?)
-                {
+                } else if let (Some(subj_len), Some(pat_bytes)) = (
+                    lua_str_len(subj),
+                    lua_str_bytes_bounded(pat, MAX_PATTERN_BYTES, "Lua string pattern")?,
+                ) {
                     pattern_cost =
                         validate_lua_pattern(subj_len, &pat_bytes, false, honors_anchor)?;
                     fn_budget.charge(lua, pattern_cost)?;
@@ -1368,7 +1574,7 @@ fn harden_string_patterns(lua: &Lua, globals: &Table, budget: &BudgetTracker) ->
         table.set("gsub", wrapped_gsub.clone())?;
     }
 
-    // Wrap `string.rep` to bound output bytes and charge C-level output allocation.
+    // Wrap `string.rep` to bound input/output bytes and charge C-level output allocation.
     let raw_rep: Function = string_table.get("rep")?;
     let rep_budget = budget.clone();
     let wrapped_rep = lua.create_function(move |lua, args: mlua::MultiValue| {
@@ -1378,24 +1584,38 @@ fn harden_string_patterns(lua: &Lua, globals: &Table, budget: &BudgetTracker) ->
         let count = iter.next();
         let sep = iter.next();
         if let (Some(text_val), Some(count_val)) = (text, count) {
-            if let Some(text_bytes) = lua_str_bytes(text_val)? {
+            if let Some(text_len) = lua_str_exact_len(text_val)? {
+                if text_len > MAX_PATTERN_SUBJECT_BYTES {
+                    return Err(mlua::Error::runtime(format!(
+                        "string.rep input exceeds maximum size ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
+                    )));
+                }
                 let n = lua_to_int(count_val)?;
-                let sep_bytes = match sep {
-                    None | Some(Value::Nil) => Vec::new(),
-                    Some(val) => lua_str_bytes(val)?.ok_or_else(|| {
-                        mlua::Error::runtime("bad argument #3 to 'rep' (string expected)")
-                    })?,
+                let sep_len = match sep {
+                    None | Some(Value::Nil) => 0usize,
+                    Some(val) => {
+                        let len = lua_str_exact_len(val)?.ok_or_else(|| {
+                            mlua::Error::runtime("bad argument #3 to 'rep' (string expected)")
+                        })?;
+                        if len > MAX_PATTERN_SUBJECT_BYTES {
+                            return Err(mlua::Error::runtime(format!(
+                                "string.rep separator exceeds maximum size \
+                                 ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
+                            )));
+                        }
+                        len
+                    }
                 };
-                if n <= 0 || (text_bytes.is_empty() && sep_bytes.is_empty()) {
+                if n <= 0 || (text_len == 0 && sep_len == 0) {
                     rep_budget.charge(lua, 1)?;
                     return Ok(mlua::MultiValue::from_vec(vec![Value::String(
                         lua.create_string("")?,
                     )]));
                 }
                 let n_u128 = n as u128;
-                let out_len = (text_bytes.len() as u128)
+                let out_len = (text_len as u128)
                     .saturating_mul(n_u128)
-                    .saturating_add((sep_bytes.len() as u128).saturating_mul(n_u128 - 1));
+                    .saturating_add((sep_len as u128).saturating_mul(n_u128 - 1));
                 if out_len > MAX_PATTERN_SUBJECT_BYTES as u128 {
                     return Err(mlua::Error::runtime(format!(
                         "string.rep output exceeds maximum size ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
@@ -1419,29 +1639,35 @@ fn harden_string_patterns(lua: &Lua, globals: &Table, budget: &BudgetTracker) ->
         }
     }
 
-    // Wrap `string.format` to cap input/output bytes and charge C work.
+    // Wrap `string.format` to cap input/output bytes, bound `%s` `__tostring` expansion, and
+    // charge C work.
     let raw_format: Function = string_table.get("format")?;
+    let raw_tostring: Function = globals.get("tostring")?;
     let fmt_budget = budget.clone();
     let wrapped_format = lua.create_function(move |lua, args: mlua::MultiValue| {
         fmt_budget.check()?;
-        let values: Vec<Value> = args.into_iter().collect();
+        let mut values: Vec<Value> = args.into_iter().collect();
         if values.len() > MAX_FORMAT_ARGS {
             return Err(mlua::Error::runtime(format!(
                 "string.format exceeds maximum argument count ({MAX_FORMAT_ARGS})"
             )));
         }
-        if let Some(fmt_val) = values.first() {
-            if let Some(fmt_bytes) = lua_str_bytes(fmt_val)? {
-                if fmt_bytes.len() > MAX_PATTERN_SUBJECT_BYTES {
-                    return Err(mlua::Error::runtime(format!(
-                        "string.format template exceeds maximum size \
-                         ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
-                    )));
-                }
-                let est = estimate_format_output(&fmt_bytes, &values[1..])?;
-                let charge = fmt_bytes.len().max(est.min(MAX_PATTERN_SUBJECT_BYTES)) as u64;
-                fmt_budget.charge(lua, charge.max(1))?;
+        let fmt_bytes = match values.first() {
+            Some(fmt_val) => {
+                lua_str_bytes_bounded(fmt_val, MAX_PATTERN_SUBJECT_BYTES, "string.format template")?
             }
+            None => None,
+        };
+        if let Some(fmt_bytes) = fmt_bytes {
+            let est = prepare_format_args(
+                lua,
+                &fmt_bytes,
+                &mut values[1..],
+                &raw_tostring,
+                &fmt_budget,
+            )?;
+            let charge = fmt_bytes.len().max(est.min(MAX_PATTERN_SUBJECT_BYTES)) as u64;
+            fmt_budget.charge(lua, charge.max(1))?;
         } else {
             fmt_budget.charge(lua, 1)?;
         }
@@ -1619,9 +1845,9 @@ fn checked_table_len(list: &Table, budget: &BudgetTracker) -> mlua::Result<i64> 
     Ok(raw)
 }
 
-/// Hardens `table.concat`, `table.move`, `table.insert`, `table.remove`, and `table.sort`
-/// against unbounded C-level loops, pathological `__len` metamethods, oversized allocations,
-/// and uncharged C CPU work.
+/// Hardens `table.concat`, `table.move`, `table.insert`, `table.remove`, `table.sort`,
+/// `table.unpack`, and `table.pack` against unbounded C-level loops, pathological `__len`
+/// metamethods, oversized allocations, and uncharged C CPU work.
 fn harden_table_ops(lua: &Lua, globals: &Table, budget: &BudgetTracker) -> mlua::Result<()> {
     let table_lib: Table = globals.get("table")?;
 
@@ -1642,7 +1868,12 @@ fn harden_table_ops(lua: &Lua, globals: &Table, budget: &BudgetTracker) -> mlua:
             };
             let sep = match iter.next() {
                 None | Some(Value::Nil) => Vec::new(),
-                Some(val) => lua_str_bytes(&val)?.ok_or_else(|| {
+                Some(val) => lua_str_bytes_bounded(
+                    &val,
+                    MAX_PATTERN_SUBJECT_BYTES,
+                    "table.concat separator",
+                )?
+                .ok_or_else(|| {
                     mlua::Error::runtime("bad argument #2 to 'concat' (string expected)")
                 })?,
             };
@@ -1671,26 +1902,52 @@ fn harden_table_ops(lua: &Lua, globals: &Table, budget: &BudgetTracker) -> mlua:
                 }
                 let item: Value = list.get(idx)?;
                 concat_budget.check()?;
-                let item_bytes = lua_str_bytes(&item)?.ok_or_else(|| {
-                    mlua::Error::runtime(format!(
-                        "invalid value ({}) at index {idx} in table for 'concat'",
-                        item.type_name()
-                    ))
-                })?;
                 let sep_add = if count > 0 { sep.len() } else { 0 };
-                let added = sep_add.saturating_add(item_bytes.len());
-                let next_len = out.len().saturating_add(added);
-                if next_len > MAX_PATTERN_SUBJECT_BYTES {
-                    return Err(mlua::Error::runtime(format!(
-                        "table.concat output exceeds maximum size \
-                         ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
-                    )));
+                match &item {
+                    Value::String(text) => {
+                        let bytes = text.as_bytes();
+                        let added = sep_add.saturating_add(bytes.len());
+                        let next_len = out.len().saturating_add(added);
+                        if next_len > MAX_PATTERN_SUBJECT_BYTES {
+                            return Err(mlua::Error::runtime(format!(
+                                "table.concat output exceeds maximum size \
+                                 ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
+                            )));
+                        }
+                        concat_budget.charge(lua, (added as u64).max(1))?;
+                        if count > 0 {
+                            out.extend_from_slice(&sep);
+                        }
+                        out.extend_from_slice(bytes.as_ref());
+                    }
+                    Value::Integer(_) | Value::Number(_) => {
+                        let item_bytes = lua_str_bytes_bounded(
+                            &item,
+                            MAX_PATTERN_SUBJECT_BYTES,
+                            "table.concat output",
+                        )?
+                        .unwrap_or_default();
+                        let added = sep_add.saturating_add(item_bytes.len());
+                        let next_len = out.len().saturating_add(added);
+                        if next_len > MAX_PATTERN_SUBJECT_BYTES {
+                            return Err(mlua::Error::runtime(format!(
+                                "table.concat output exceeds maximum size \
+                                 ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
+                            )));
+                        }
+                        concat_budget.charge(lua, (added as u64).max(1))?;
+                        if count > 0 {
+                            out.extend_from_slice(&sep);
+                        }
+                        out.extend_from_slice(&item_bytes);
+                    }
+                    _ => {
+                        return Err(mlua::Error::runtime(format!(
+                            "invalid value ({}) at index {idx} in table for 'concat'",
+                            item.type_name()
+                        )));
+                    }
                 }
-                concat_budget.charge(lua, (added as u64).max(1))?;
-                if count > 0 {
-                    out.extend_from_slice(&sep);
-                }
-                out.extend_from_slice(&item_bytes);
                 count += 1;
                 if idx == end {
                     break;
@@ -1886,6 +2143,74 @@ fn harden_table_ops(lua: &Lua, globals: &Table, budget: &BudgetTracker) -> mlua:
             result
         })?,
     )?;
+
+    // Wrap `table.unpack(list [, i [, j]])` to cap returned span, avoid custom `__len` /
+    // `__index` metamethods, and charge instruction budget proportional to the span.
+    let unpack_budget = budget.clone();
+    table_lib.set(
+        "unpack",
+        lua.create_function(move |lua, args: mlua::MultiValue| {
+            unpack_budget.check()?;
+            let mut iter = args.into_iter();
+            let list = match iter.next() {
+                Some(Value::Table(table)) => table,
+                _ => {
+                    return Err(mlua::Error::runtime(
+                        "bad argument #1 to 'unpack' (table expected)",
+                    ));
+                }
+            };
+            let start = match iter.next() {
+                None | Some(Value::Nil) => 1,
+                Some(val) => lua_to_int(&val)?,
+            };
+            let end = match iter.next() {
+                None | Some(Value::Nil) => i64::try_from(list.raw_len()).unwrap_or(i64::MAX),
+                Some(val) => lua_to_int(&val)?,
+            };
+            if start > end {
+                unpack_budget.charge(lua, 1)?;
+                return Ok(mlua::MultiValue::from_vec(Vec::new()));
+            }
+            let span = end.checked_sub(start).and_then(|d| d.checked_add(1));
+            let span = match span {
+                Some(s) if s <= MAX_TABLE_UNPACK_LEN => s,
+                _ => {
+                    return Err(mlua::Error::runtime(format!(
+                        "table.unpack span exceeds maximum ({MAX_TABLE_UNPACK_LEN})"
+                    )));
+                }
+            };
+            unpack_budget.charge(lua, (span as u64).max(1))?;
+            let mut out = Vec::with_capacity(span as usize);
+            for offset in 0..span {
+                out.push(list.raw_get::<Value>(start + offset)?);
+            }
+            Ok(mlua::MultiValue::from_vec(out))
+        })?,
+    )?;
+
+    // Wrap `table.pack(...)` to cap argument count, charge budget, and populate via `raw_set`.
+    let pack_budget = budget.clone();
+    table_lib.set(
+        "pack",
+        lua.create_function(move |lua, args: mlua::MultiValue| {
+            pack_budget.check()?;
+            let count = args.len();
+            if count > MAX_TABLE_PACK_ARGS {
+                return Err(mlua::Error::runtime(format!(
+                    "table.pack exceeds maximum argument count ({MAX_TABLE_PACK_ARGS})"
+                )));
+            }
+            pack_budget.charge(lua, (count as u64).max(1))?;
+            let table = lua.create_table()?;
+            for (idx, value) in args.into_iter().enumerate() {
+                table.raw_set((idx + 1) as i64, value)?;
+            }
+            table.raw_set("n", count as i64)?;
+            Ok(table)
+        })?,
+    )?;
     Ok(())
 }
 
@@ -1935,13 +2260,11 @@ fn harden_utf8_ops(lua: &Lua, globals: &Table, budget: &BudgetTracker) -> mlua::
             let start_arg = iter.next();
             let end_arg = iter.next();
             if let Some(text_val) = text {
-                if let Some(bytes) = lua_str_bytes(text_val)? {
-                    if bytes.len() > MAX_PATTERN_SUBJECT_BYTES {
-                        return Err(mlua::Error::runtime(format!(
-                            "utf8.codepoint input exceeds maximum size \
-                             ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
-                        )));
-                    }
+                if let Some(bytes) = lua_str_bytes_bounded(
+                    text_val,
+                    MAX_PATTERN_SUBJECT_BYTES,
+                    "utf8.codepoint input",
+                )? {
                     let start_i = match start_arg {
                         None | Some(Value::Nil) => 1,
                         Some(val) => lua_to_int(val)?,

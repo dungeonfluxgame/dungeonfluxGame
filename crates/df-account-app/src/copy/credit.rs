@@ -425,10 +425,10 @@ pub const FUNDING_REQUIRED: Tr = Tr::new([
     "Financement requis",
 ]);
 pub const AVAILABLE_IN_POT: Tr = Tr::new([
-    "Available in the pot",
-    "Disponible en el bote",
-    "Im gemeinsamen Topf verfügbar",
-    "Disponible dans la cagnotte",
+    "Available in session compute authorization",
+    "Disponible en la autorización compartida de cómputo",
+    "In der gemeinsamen Sitzungs-Rechenautorisierung verfügbar",
+    "Disponible dans l'autorisation partagée de calcul",
 ]);
 pub const HELD_FOR_PENDING: Tr = Tr::new([
     "Held for pending work",
@@ -443,10 +443,10 @@ pub const SPENT_SO_FAR: Tr = Tr::new([
     "Dépensé jusqu'ici",
 ]);
 pub const YOUR_SHARE_OF_POT: Tr = Tr::new([
-    "Your share of the pot",
-    "Tu parte del bote",
-    "Dein Anteil am Topf",
-    "Votre part de la cagnotte",
+    "Your share of session compute authorization",
+    "Tu parte de la autorización compartida de cómputo",
+    "Dein Anteil an der gemeinsamen Sitzungs-Rechenautorisierung",
+    "Votre part de l'autorisation partagée de calcul",
 ]);
 pub const LEFT_OF_YOUR_SHARE: Tr = Tr::new([
     "Left of your share",

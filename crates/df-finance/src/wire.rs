@@ -191,6 +191,13 @@ fn int_field(value: &Value, key: &str) -> Wire<i64> {
         .ok_or_else(|| WireError(format!("{key} is not an integer")))
 }
 
+fn opt_int_field(value: &Value, key: &str) -> Wire<Option<i64>> {
+    match value.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => int_field(value, key).map(Some),
+    }
+}
+
 fn uint_field(value: &Value, key: &str) -> Wire<u64> {
     field(value, key)?
         .as_u64()
@@ -786,6 +793,8 @@ pub fn parse_allocate_snapshot(value: &Value) -> Wire<AllocateSnapshot> {
         None | Some(Value::Null) => None,
         Some(row) => Some(ExistingAllocation {
             allocation: id_field(row, "allocation_id", AllocationId::from_slice)?,
+            status: AllocationStatus::from_label(text_field(row, "status")?)
+                .ok_or_else(|| WireError("bad allocation status".into()))?,
             authorized_micro_dollars: uint_field(row, "authorized_micro_dollars")?,
             drawn_micro_dollars: uint_field(row, "drawn_micro_dollars")?,
             consent_revision: int_field(row, "consent_revision")?,
@@ -808,7 +817,9 @@ pub fn parse_allocate_snapshot(value: &Value) -> Wire<AllocateSnapshot> {
                 lot: id_field(lot, "lot_id", LotId::from_slice)?,
                 class: lot_class(lot)?,
                 state: lot_state(lot)?,
+                currency: currency(lot, "currency")?,
                 created_at_ms: int_field(lot, "created_at_ms")?,
+                expires_at_ms: opt_int_field(lot, "expires_at_ms")?,
                 available_micro_dollars: uint_field(entry, "available")?,
             })
         })
@@ -880,4 +891,106 @@ pub fn parse_withdrawal_snapshot(value: &Value) -> Wire<WithdrawalSnapshot> {
         lots,
         receipt_exists: value.get("receipt_exists").and_then(Value::as_bool) == Some(true),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use df_commerce::finance_ids::{EntryId, EventId, OperationKey};
+    use df_commerce::funding::DrawRefusal;
+    use df_commerce::funding_flows::{AllocateRequest, Consent, FundingRefusal, plan_allocation};
+
+    fn hex16(byte: u8) -> String {
+        format!("\\x{}", hex(&[byte; 16]))
+    }
+
+    #[test]
+    fn parse_allocate_snapshot_preserves_allocation_status_lot_currency_and_expiry() {
+        let now_ms = 1_700_000_000_000_i64;
+        let doc = json!({
+            "payer": {"standing": "active"},
+            "session": {
+                "session_id": hex16(1),
+                "tenant_id": hex16(2),
+                "campaign_id": hex16(3),
+                "price_version_id": hex16(4),
+                "currency": "USD",
+                "status": "open",
+                "current_epoch": 1,
+                "charged_total_micro_dollars": 0,
+                "hourly_ceiling_micro_dollars": 3_000_000,
+                "session_ceiling_micro_dollars": 50_000_000,
+                "per_request_threshold_micro_dollars": 50_000_000,
+                "revision": 1
+            },
+            "allocation": {
+                "allocation_id": hex16(5),
+                "status": "withdrawn",
+                "authorized_micro_dollars": 0,
+                "drawn_micro_dollars": 5_000_000,
+                "consent_revision": 1,
+                "revision": 2
+            },
+            "allocation_lots": [],
+            "session_allocations": [],
+            "lots": [
+                {
+                    "lot": {
+                        "lot_id": hex16(10),
+                        "class": "promotional",
+                        "state": "active",
+                        "currency": "USD",
+                        "created_at_ms": now_ms - 10_000,
+                        "expires_at_ms": now_ms - 1
+                    },
+                    "available": 10_000_000
+                },
+                {
+                    "lot": {
+                        "lot_id": hex16(11),
+                        "class": "purchased",
+                        "state": "active",
+                        "currency": "EUR",
+                        "created_at_ms": now_ms - 5_000,
+                        "expires_at_ms": null
+                    },
+                    "available": 10_000_000
+                }
+            ]
+        });
+        let snapshot = parse_allocate_snapshot(&doc).expect("valid allocate snapshot");
+        assert_eq!(
+            snapshot.existing.as_ref().map(|a| a.status),
+            Some(AllocationStatus::Withdrawn)
+        );
+        assert_eq!(snapshot.payer_lots[0].expires_at_ms, Some(now_ms - 1));
+        assert_eq!(
+            snapshot.payer_lots[1].currency,
+            CurrencyTag::parse("EUR").expect("EUR")
+        );
+
+        let req = AllocateRequest {
+            event_id: EventId::from_array([20; 16]),
+            entry_id: EntryId::from_array([21; 16]),
+            new_allocation: AllocationId::from_array([22; 16]),
+            operation: OperationKey::from_array([23; 16]),
+            payer: PayerId::from_array([24; 16]),
+            amount_micro_dollars: 5_000_000,
+            consent: Consent {
+                approved_hourly_ceiling_micro_dollars: 3_000_000,
+                approved_session_ceiling_micro_dollars: Some(50_000_000),
+                approval_threshold_micro_dollars: 50_000_000,
+                terms_version: 1,
+            },
+            now_ms,
+        };
+        // Both expired USD promo lot and EUR purchased lot must be filtered out.
+        assert!(matches!(
+            plan_allocation(&snapshot, &req),
+            Err(FundingRefusal::Draw(DrawRefusal::InsufficientCredit {
+                available: 0,
+                ..
+            }))
+        ));
+    }
 }

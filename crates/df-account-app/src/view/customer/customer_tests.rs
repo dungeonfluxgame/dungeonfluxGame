@@ -1457,10 +1457,10 @@ fn funding_shows_the_session_funding_facts_in_words() {
     )])));
     let words = text_of(&node);
     assert!(words.contains("Funding Low"));
-    assert!(words.contains("Available in the pot $24.80"));
+    assert!(words.contains("Available in session compute authorization $24.80"));
     assert!(words.contains("Held for pending work $0.70"));
     assert!(words.contains("Spent so far $1.24"));
-    assert!(words.contains("Your share of the pot $10.00"));
+    assert!(words.contains("Your share of session compute authorization $10.00"));
     assert!(words.contains("Left of your share $9.99"));
     assert!(words.contains("Lasts at the pace maximum About 3 hours 15 minutes"));
     assert!(words.contains("Lasts at the recent rate About 45 minutes"));

@@ -284,14 +284,14 @@ pub const INVITE_PEOPLE: Tr = Tr::new([
     "Inviter des personnes",
 ]);
 pub const PLAYER_TAKES_SEAT: Tr = Tr::new([
-    "A player takes a seat. A contributor joins without a seat, sees the pot totals and can add \
-        credit.",
-    "Un jugador ocupa un asiento. Un colaborador se une sin asiento, ve los totales del bote y \
-        puede añadir crédito.",
+    "A player takes a seat. A contributor joins without a seat, sees the shared session compute \
+        authorization totals and can add credit.",
+    "Un jugador ocupa un asiento. Un colaborador se une sin asiento, ve los totales de la \
+        autorización compartida de cómputo y puede añadir crédito.",
     "Ein Spieler nimmt einen Platz ein. Ein Unterstützer tritt ohne Platz bei, sieht die Summen \
-        des Topfs und kann Guthaben hinzufügen.",
-    "Un joueur prend une place. Un contributeur rejoint sans place, voit les totaux de la \
-        cagnotte et peut ajouter du crédit.",
+        der gemeinsamen Sitzungs-Rechenautorisierung und kann Guthaben hinzufügen.",
+    "Un joueur prend une place. Un contributeur rejoint sans place, voit les totaux de \
+        l'autorisation partagée de calcul et peut ajouter du crédit.",
 ]);
 pub const CREATE_PLAYER_INVITATION: Tr = Tr::new([
     "Create player invitation",

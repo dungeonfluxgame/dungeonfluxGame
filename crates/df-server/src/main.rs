@@ -33,9 +33,9 @@ mod native {
             Command::Healthcheck {
                 address,
                 signal,
-                ca_file: _,
-                server_name: _,
-            } => healthcheck(address, signal),
+                ca_file,
+                server_name,
+            } => healthcheck(address, signal, ca_file, server_name),
             Command::Migrate { action, config } => migrate(&action, config),
         }
     }
@@ -123,7 +123,19 @@ mod native {
         }
     }
 
-    fn healthcheck(address: Option<std::net::SocketAddr>, signal: Option<String>) -> ExitCode {
+    fn healthcheck(
+        address: Option<std::net::SocketAddr>,
+        signal: Option<String>,
+        ca_file: Option<std::path::PathBuf>,
+        server_name: Option<String>,
+    ) -> ExitCode {
+        if ca_file.is_some() || server_name.is_some() {
+            eprintln!(
+                "healthcheck refused: TLS (--ca-file/--server-name) is not supported; \
+                 refusing plaintext downgrade"
+            );
+            return ExitCode::from(2);
+        }
         let (Some(address), Some(signal)) = (address, signal) else {
             eprintln!("healthcheck needs --address <addr> --signal <name>");
             return ExitCode::from(2);
@@ -139,9 +151,18 @@ mod native {
             Ok(runtime) => runtime,
             Err(_) => return ExitCode::FAILURE,
         };
-        match runtime.block_on(serving::check_health(address, signal)) {
+        match runtime.block_on(serving::check_health_with_tls(
+            address,
+            signal,
+            ca_file.as_deref(),
+            server_name.as_deref(),
+        )) {
             Ok(true) => ExitCode::SUCCESS,
-            _ => ExitCode::FAILURE,
+            Ok(false) => ExitCode::FAILURE,
+            Err(error) => {
+                eprintln!("healthcheck failed: {error}");
+                ExitCode::FAILURE
+            }
         }
     }
 

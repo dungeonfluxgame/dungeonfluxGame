@@ -871,7 +871,11 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
         let snapshot = Self::lock(
             &transaction,
             "allocate",
-            json!({"payer": payer.hex(), "session": session.hex()}),
+            json!({
+                "payer": payer.hex(),
+                "session": session.hex(),
+                "now_ms": now_ms,
+            }),
         )
         .await
         .map_err(not_committed)?;

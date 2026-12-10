@@ -222,19 +222,23 @@ impl ImageProof {
         {
             return Err(ImageProofError::InvalidImage);
         }
-        let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
-        let mut limits = Limits::default();
-        limits.max_image_width = Some(intent.width_px());
-        limits.max_image_height = Some(intent.height_px());
-        limits.max_alloc = Some(bounds.maximum_decoded_bytes);
-        reader.limits(limits);
-        let (width, height) = ImageReader::with_format(Cursor::new(bytes), format)
+        let mut probe_limits = Limits::default();
+        probe_limits.max_alloc = Some(bounds.maximum_decoded_bytes);
+        let mut probe = ImageReader::with_format(Cursor::new(bytes), format);
+        probe.limits(probe_limits);
+        let (width, height) = probe
             .into_dimensions()
             .map_err(|_| ImageProofError::InvalidImage)?;
         bounds.check_dimensions(width, height)?;
         if width != intent.width_px() || height != intent.height_px() || mime != intent.mime() {
             return Err(ImageProofError::IntentMismatch);
         }
+        let mut limits = Limits::default();
+        limits.max_image_width = Some(intent.width_px());
+        limits.max_image_height = Some(intent.height_px());
+        limits.max_alloc = Some(bounds.maximum_decoded_bytes);
+        let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
+        reader.limits(limits);
         let decoded = reader.decode().map_err(|_| ImageProofError::InvalidImage)?;
         let alpha = measured_alpha(&decoded)?;
         let actual = ImageIntent::new(mime, decoded.width(), decoded.height(), alpha)?;
@@ -276,4 +280,67 @@ fn measured_alpha(image: &image::DynamicImage) -> Result<ImageAlpha, ImageProofE
     } else {
         ImageAlpha::Opaque
     })
+}
+
+#[cfg(test)]
+mod bounded_probe_tests {
+    use image::{DynamicImage, Rgba, RgbaImage};
+
+    use super::*;
+
+    fn png_crc32(bytes: &[u8]) -> u32 {
+        let mut crc = !0_u32;
+        for byte in bytes {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xedb8_8320 & (0_u32.wrapping_sub(crc & 1)));
+            }
+        }
+        !crc
+    }
+
+    fn png_with_pre_idat_text_chunk(payload_len: usize) -> Vec<u8> {
+        let mut buffer = Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(RgbaImage::from_pixel(2, 3, Rgba([10, 20, 30, 255])))
+            .write_to(&mut buffer, ImageFormat::Png)
+            .unwrap();
+        let base = buffer.into_inner();
+        // Signature (8) + IHDR chunk (4 len + 4 type + 13 data + 4 crc = 25) = 33 bytes.
+        let mut chunk_data = b"Comment\0".to_vec();
+        chunk_data.resize(chunk_data.len() + payload_len, b'A');
+        let mut chunk = Vec::with_capacity(12 + chunk_data.len());
+        chunk.extend_from_slice(&(chunk_data.len() as u32).to_be_bytes());
+        chunk.extend_from_slice(b"tEXt");
+        chunk.extend_from_slice(&chunk_data);
+        let crc = png_crc32(&chunk[4..]);
+        chunk.extend_from_slice(&crc.to_be_bytes());
+
+        let mut out = Vec::with_capacity(base.len() + chunk.len());
+        out.extend_from_slice(&base[..33]);
+        out.extend_from_slice(&chunk);
+        out.extend_from_slice(&base[33..]);
+        out
+    }
+
+    #[test]
+    fn header_probe_enforces_max_alloc_before_dimensions_or_decode() {
+        let bytes = png_with_pre_idat_text_chunk(4096);
+        let wrong_size = ImageIntent::new("image/png", 3, 2, ImageAlpha::Opaque).unwrap();
+
+        // With an alloc cap smaller than the pre-IDAT tEXt chunk, the bounded header probe
+        // fails immediately as InvalidImage instead of reading the chunk unboundedly.
+        let tight = ImageProofLimits::new(64 * 1024, 1024, 512).unwrap();
+        assert_eq!(
+            ImageProof::inspect_encoded(&bytes, wrong_size, tight),
+            Err(ImageProofError::InvalidImage)
+        );
+
+        // With enough alloc headroom for the pre-IDAT chunk, the probe reads dimensions and
+        // reports the expected IntentMismatch (proving the PNG itself is valid).
+        let roomy = ImageProofLimits::new(64 * 1024, 1024, 64 * 1024).unwrap();
+        assert_eq!(
+            ImageProof::inspect_encoded(&bytes, wrong_size, roomy),
+            Err(ImageProofError::IntentMismatch)
+        );
+    }
 }

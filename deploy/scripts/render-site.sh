@@ -245,7 +245,7 @@ s{<link\b[^>]*data-df-font="stylesheet"[^>]*>}{
   my $href = $site->{fonts}{stylesheet} // '';
   $href ne '' ? qq{<link href="$href" rel="stylesheet">} : '';
 }gse;
-s/support\@dungeonfluxdnd\.com/$ENV{DF_SUPPORT_HTML}/g;
+s/support\@dungeonflux(?:dnd)?\.com/$ENV{DF_SUPPORT_HTML}/g;
 die "unresolved configuration marker in $file\n" if /data-df-(?:money|asset|srcset|font|catalog)=/;
 open my $out, '>', $file or die "cannot write $file\n";
 print {$out} $_;

@@ -199,8 +199,10 @@ impl KeyedFiles {
     }
 
     fn head(&self, key: &ObjectKey) -> Result<Option<StoredObject>, ObjectStoreError> {
-        let ceiling = self.max_object_bytes.max(MAXIMUM_HEAD_BYTES);
-        self.head_with_limit(key, ceiling)
+        // `max_object_bytes` is the future-write cap (retained objects written under a higher cap
+        // or `put_new_with_bound` must stay readable); `MAXIMUM_HEAD_BYTES` is a hard ceiling that
+        // `head` never exceeds even if `max_object_bytes` is configured higher.
+        self.head_with_limit(key, MAXIMUM_HEAD_BYTES)
     }
 
     fn head_with_limit(
@@ -261,8 +263,10 @@ impl KeyedFiles {
     }
 
     fn read(&self, object: &StoredObject) -> Result<Vec<u8>, ObjectStoreError> {
-        let ceiling = self.max_object_bytes.max(MAXIMUM_HEAD_BYTES);
-        self.read_with_limit(object, ceiling)
+        // Retained objects written under an earlier higher cap or `put_new_with_bound` must stay
+        // readable after lowering `max_object_bytes`, while `MAXIMUM_HEAD_BYTES` remains a hard
+        // ceiling that a larger `max_object_bytes` can never bypass.
+        self.read_with_limit(object, MAXIMUM_HEAD_BYTES)
     }
 
     fn read_with_limit(
@@ -732,6 +736,43 @@ mod head_stream_tests {
             };
             assert_eq!(files.read(&link_object), Err(ObjectStoreError::Denied));
         }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hard_head_and_read_ceiling_cannot_be_raised_by_large_max_object_bytes() {
+        let root = temp_root("hard-ceiling");
+        let files = KeyedFiles {
+            root: root.clone(),
+            max_object_bytes: MAXIMUM_HEAD_BYTES + 4096,
+        };
+        let key = ObjectKey::from_stored(StorageDomain::PublicStatic, "sprites/hero").unwrap();
+        let body = b"small-retained-object".to_vec();
+        let stored = files.put(&key, None, &body, manifest_of(&body)).unwrap();
+
+        // A manifest exceeding MAXIMUM_HEAD_BYTES is still rejected even when max_object_bytes
+        // was configured above MAXIMUM_HEAD_BYTES.
+        let mut over_cap = stored.clone();
+        over_cap.manifest.byte_len = MAXIMUM_HEAD_BYTES + 1;
+        assert_eq!(files.read(&over_cap), Err(ObjectStoreError::TooLarge));
+
+        // Lowering max_object_bytes for future writes still keeps previously retained objects
+        // readable via head/read, while tighter explicit bounds reject them.
+        let lowered = KeyedFiles {
+            root: root.clone(),
+            max_object_bytes: 1,
+        };
+        assert_eq!(lowered.head(&key).unwrap(), Some(stored.clone()));
+        assert_eq!(lowered.read(&stored).unwrap(), body);
+        assert_eq!(
+            lowered.head_with_limit(&key, 1),
+            Err(ObjectStoreError::TooLarge)
+        );
+        assert_eq!(
+            lowered.read_with_limit(&stored, 1),
+            Err(ObjectStoreError::TooLarge)
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

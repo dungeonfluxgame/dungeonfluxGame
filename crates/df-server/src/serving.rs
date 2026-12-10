@@ -410,9 +410,13 @@ async fn finance_maintenance(
             df_persistence::postgres_tls::PostgresTransport::PlaintextLoopbackOnly
         }
     };
-    let (client, driver) = df_persistence::postgres_tls::connect(&pg, &transport)
-        .await
-        .map_err(|_| ServingError::MaintenanceUnavailable)?;
+    let (client, driver) = df_persistence::postgres_tls::connect_with_server_name(
+        &pg,
+        &transport,
+        database.tls.server_name.as_deref(),
+    )
+    .await
+    .map_err(|_| ServingError::MaintenanceUnavailable)?;
     let driver_handle = tokio::spawn(async move {
         let _ = driver.await;
     });
@@ -536,15 +540,136 @@ pub(crate) fn fake_maintenance_starter(
     move || -> MaintenanceStarter { Box::pin(async move { Ok(Some(worker)) }) }
 }
 
+/// Overall deadline for one healthcheck probe (connect, write and bounded read).
+const HEALTHCHECK_TIMEOUT: Duration = Duration::from_secs(5);
+/// Hard cap on response bytes read during a healthcheck probe (16 KiB).
+const MAX_HEALTH_RESPONSE_BYTES: u64 = 16 * 1024;
+
 /// One healthcheck probe (`df-server healthcheck --address <a> --signal <name>`).
 pub async fn check_health(address: SocketAddr, signal: Signal) -> std::io::Result<bool> {
-    let mut stream = TcpStream::connect(address).await?;
-    let request = format!(
-        "GET /healthz/{} HTTP/1.1\r\nHost: healthcheck\r\n\r\n",
-        signal.name()
-    );
-    stream.write_all(request.as_bytes()).await?;
-    let mut response = String::new();
-    stream.read_to_string(&mut response).await?;
-    Ok(response.starts_with("HTTP/1.1 200"))
+    check_health_with_timeout(address, signal, HEALTHCHECK_TIMEOUT).await
+}
+
+/// One healthcheck probe with optional TLS flags; fails closed rather than silently downgrading
+/// `--ca-file` or `--server-name` to plaintext HTTP.
+pub async fn check_health_with_tls(
+    address: SocketAddr,
+    signal: Signal,
+    ca_file: Option<&std::path::Path>,
+    server_name: Option<&str>,
+) -> std::io::Result<bool> {
+    if ca_file.is_some() || server_name.is_some() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "TLS healthcheck (--ca-file/--server-name) is not supported; \
+             refusing plaintext downgrade",
+        ));
+    }
+    check_health(address, signal).await
+}
+
+async fn check_health_with_timeout(
+    address: SocketAddr,
+    signal: Signal,
+    timeout: Duration,
+) -> std::io::Result<bool> {
+    tokio::time::timeout(timeout, async move {
+        let mut stream = TcpStream::connect(address).await?;
+        let request = format!(
+            "GET /healthz/{} HTTP/1.1\r\nHost: healthcheck\r\nConnection: close\r\n\r\n",
+            signal.name()
+        );
+        stream.write_all(request.as_bytes()).await?;
+        let mut response = Vec::new();
+        stream
+            .take(MAX_HEALTH_RESPONSE_BYTES + 1)
+            .read_to_end(&mut response)
+            .await?;
+        if response.len() as u64 > MAX_HEALTH_RESPONSE_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "healthcheck response exceeded maximum allowed bytes",
+            ));
+        }
+        Ok(response.starts_with(b"HTTP/1.1 200"))
+    })
+    .await
+    .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "healthcheck timed out"))?
+}
+
+#[cfg(test)]
+mod healthcheck_tests {
+    use std::io::ErrorKind;
+    use std::path::Path;
+
+    use super::*;
+
+    fn run<T>(future: impl Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime")
+            .block_on(future)
+    }
+
+    #[test]
+    fn healthcheck_refuses_tls_flags_instead_of_silently_downgrading_to_plaintext() {
+        run(async {
+            let address: SocketAddr = "127.0.0.1:9".parse().expect("addr");
+            let with_ca = check_health_with_tls(
+                address,
+                Signal::Ready,
+                Some(Path::new("/etc/ssl/ca.pem")),
+                None,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(with_ca.kind(), ErrorKind::Unsupported);
+
+            let with_name =
+                check_health_with_tls(address, Signal::Ready, None, Some("health.internal"))
+                    .await
+                    .unwrap_err();
+            assert_eq!(with_name.kind(), ErrorKind::Unsupported);
+        });
+    }
+
+    #[test]
+    fn healthcheck_rejects_oversized_response_without_unbounded_read() {
+        run(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let address = listener.local_addr().expect("addr");
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let mut req = [0u8; 256];
+                let _ = socket.read(&mut req).await;
+                let mut payload = b"HTTP/1.1 200 OK\r\nContent-Length: 65536\r\n\r\n".to_vec();
+                payload.resize(payload.len() + 65_536, b'x');
+                let _ = socket.write_all(&payload).await;
+            });
+
+            let error = check_health(address, Signal::Ready).await.unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::InvalidData);
+            let _ = server.await;
+        });
+    }
+
+    #[test]
+    fn healthcheck_times_out_when_server_stalls() {
+        run(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let address = listener.local_addr().expect("addr");
+            let server = tokio::spawn(async move {
+                let (_socket, _) = listener.accept().await.expect("accept");
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            });
+
+            let error =
+                check_health_with_timeout(address, Signal::Ready, Duration::from_millis(50))
+                    .await
+                    .unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::TimedOut);
+            server.abort();
+        });
+    }
 }

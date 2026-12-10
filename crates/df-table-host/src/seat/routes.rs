@@ -277,19 +277,15 @@ fn join_code(request: &JoinRequest) -> Option<&str> {
 /// Where a request came from, for counting a run of wrong room codes: the phone's address on the
 /// player listener; the loopback listener says none. When behind a local reverse proxy (loopback
 /// peer), respects the rightmost valid IP in `X-Forwarded-For` (falling back to `X-Real-Ip`) so
-/// one mistyped room code does not lock out every player sharing the proxy.
+/// one mistyped room code does not lock out every player sharing the proxy. When peer address info
+/// is absent, forwarded headers are untrusted and ignored.
 fn caller_address(
     connection: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: &HeaderMap,
 ) -> String {
     let peer_ip = connection.map(|Extension(ConnectInfo(address))| address.ip());
-    if let Some(ip) = crate::guard::client_ip_for_peer(peer_ip, headers) {
-        return ip.to_string();
-    }
-    if let Some(forwarded) = crate::guard::rightmost_forwarded_ip(headers) {
-        return forwarded.to_string();
-    }
-    "loopback".to_owned()
+    crate::guard::client_ip_for_peer(peer_ip, headers)
+        .map_or_else(|| "loopback".to_owned(), |ip| ip.to_string())
 }
 
 /// Whether `code`, from `address`, is the room's (`room::RoomDoor::check`), answered at once: a
@@ -583,11 +579,27 @@ async fn join_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
     reply(result)
 }
 
+/// Enforces the engine's seat custody fence (`table::withheld_gate`) when an engine is running.
+async fn check_seat_custody(state: &AppState, seat: u64) -> Result<(), SeatError> {
+    if let Ok(engine) = state.engine() {
+        table::withheld_gate(engine, seat, false).await?;
+    }
+    Ok(())
+}
+
 /// `GET PLAY_HEROES`.
 async fn heroes(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let result = async {
         let key = KeyHash::from_headers(&headers)?;
-        let heroes = state.seats().open().await?.books().heroes_of(&key)?;
+        let mut open = state.seats().open().await?;
+        let seat = open
+            .books()
+            .seat_of(&key)
+            .ok_or(SeatError::UnknownKey)?
+            .seat;
+        let heroes = open.books().heroes_of(&key)?;
+        drop(open);
+        check_seat_custody(&state, seat).await?;
         Ok::<_, SeatError>(HeroesReply { heroes })
     }
     .await;
@@ -1169,6 +1181,9 @@ async fn seat_transcribe(
         Ok(caller) => caller.seat(),
         Err(error) => return answer_phone::<()>(&state, Err(error)),
     };
+    if let Err(error) = check_seat_custody(&state, seat).await {
+        return answer_phone::<()>(&state, Err(error));
+    }
     if let Err(retry_after_s) = allow_seat_transcribe(Arc::as_ptr(&state) as usize, seat) {
         state.record_line(format!(
             "SEAT transcribe_refused seat={seat} error=rate_limited retry_after_s={retry_after_s}"
@@ -2223,6 +2238,7 @@ async fn room_privacy(
 ) -> Response {
     let result = async {
         let SeatCaller { record } = SeatCaller::of(&state, &headers).await?;
+        check_seat_custody(&state, record.seat).await?;
         let ask: RoomPrivacyRequest = read_body(body).map_err(SeatError::from)?;
         require_host(&state, "privacy", record.seat)?;
         let private = state.seats().set_room_private(ask.private);
@@ -2403,6 +2419,7 @@ async fn host_claim(
     let address = caller_address(connection, &headers);
     let result = async {
         let SeatCaller { record } = SeatCaller::of(&state, &headers).await?;
+        check_seat_custody(&state, record.seat).await?;
         let HostClaimRequest { key } = read_body(body).map_err(SeatError::from)?;
         admit(
             &state,
@@ -2453,6 +2470,7 @@ async fn host_skip_seat(
 ) -> Response {
     let result = async {
         let SeatCaller { record } = SeatCaller::of(&state, &headers).await?;
+        check_seat_custody(&state, record.seat).await?;
         if state.seats().host_seat() != Some(record.seat) {
             return Err(SeatError::NotHost);
         }
@@ -2507,6 +2525,7 @@ async fn host_kick_seat(
 ) -> Response {
     let result = async {
         let SeatCaller { record } = SeatCaller::of(&state, &headers).await?;
+        check_seat_custody(&state, record.seat).await?;
         if state.seats().host_seat() != Some(record.seat) {
             return Err(SeatError::NotHost);
         }
@@ -2567,6 +2586,7 @@ async fn hero_chronicle(
 ) -> Response {
     let result = async {
         let SeatCaller { record } = SeatCaller::of(&state, &headers).await?;
+        check_seat_custody(&state, record.seat).await?;
         let decision: ChronicleDecision = read_body(bytes)?;
         let offer = state
             .seats()
@@ -2616,6 +2636,7 @@ async fn hero_rename(
 ) -> Response {
     let result = async {
         let SeatCaller { record } = SeatCaller::of(&state, &headers).await?;
+        check_seat_custody(&state, record.seat).await?;
         let HeroRenameRequest { hero, name } = read_body(bytes)?;
         let name = checked_name(&name)?;
         let mut open = state.seats().open().await?;
@@ -2642,6 +2663,7 @@ async fn hero_delete(
 ) -> Response {
     let result = async {
         let SeatCaller { record } = SeatCaller::of(&state, &headers).await?;
+        check_seat_custody(&state, record.seat).await?;
         let HeroDeleteRequest { hero } = read_body(bytes)?;
         let gathering = match state.engine() {
             Ok(engine) => match engine.intent_view(AudienceSpec::Tv).await {
@@ -2677,6 +2699,7 @@ async fn hero_export(
 ) -> Response {
     let result = async {
         let SeatCaller { record } = SeatCaller::of(&state, &headers).await?;
+        check_seat_custody(&state, record.seat).await?;
         let HeroExportRequest { hero } = read_body(bytes)?;
         let mut open = state.seats().open().await?;
         let code = open.books().export_hero(&record.key, hero)?;
@@ -2703,6 +2726,9 @@ async fn hero_import(
             return answer_phone::<df_playground::seat::wire::HeroCard>(&state, Err(error));
         }
     };
+    if let Err(error) = check_seat_custody(&state, record.seat).await {
+        return answer_phone::<df_playground::seat::wire::HeroCard>(&state, Err(error));
+    }
     if let Err(retry_after_s) = allow_hero_import(Arc::as_ptr(&state) as usize, record.seat) {
         state.record_line(format!(
             "SEAT hero_import_refused seat={} error=rate_limited retry_after_s={retry_after_s}",
@@ -2736,6 +2762,7 @@ async fn hero_account_link(
 ) -> Response {
     let result = async {
         let SeatCaller { record } = SeatCaller::of(&state, &headers).await?;
+        check_seat_custody(&state, record.seat).await?;
         let HeroAccountLinkRequest { hero, account_id } = read_body(bytes)?;
         let secret = df_campaign::account_grant::secret_from_env();
         let verified = VerifiedAccountId::resolve(
@@ -2786,6 +2813,7 @@ fn pool_view_for(snapshot: &crate::spend::SessionPoolSnapshot, payer_id: &str) -
 async fn seat_pool(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let result = async {
         let SeatCaller { record } = SeatCaller::of(&state, &headers).await?;
+        check_seat_custody(&state, record.seat).await?;
         let payer_id = record
             .account_id
             .clone()
@@ -2806,6 +2834,7 @@ async fn seat_pool_contribute(
 ) -> Response {
     let result = async {
         let SeatCaller { record } = SeatCaller::of(&state, &headers).await?;
+        check_seat_custody(&state, record.seat).await?;
         let PoolContributeRequest {
             amount_cents,
             operation_id,
@@ -3364,5 +3393,107 @@ mod rate_limit_tests {
                 .as_deref(),
             Some("hero-1")
         );
+    }
+
+    #[test]
+    fn caller_address_ignores_forwarded_headers_when_peer_ip_absent() {
+        use std::net::SocketAddr;
+
+        use axum::Extension;
+        use axum::extract::ConnectInfo;
+        use axum::http::{HeaderMap, HeaderValue};
+
+        use super::caller_address;
+
+        let mut spoofed = HeaderMap::new();
+        spoofed.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("10.0.0.1, 203.0.113.44"),
+        );
+        spoofed.insert("x-real-ip", HeaderValue::from_static("203.0.113.55"));
+
+        // Absent ConnectInfo must NEVER trust X-Forwarded-For or X-Real-IP.
+        assert_eq!(caller_address(None, &spoofed), "loopback");
+
+        // Non-loopback peer ignores forwarded headers and uses the actual socket peer IP.
+        let direct: SocketAddr = "198.51.100.9:51234".parse().unwrap();
+        assert_eq!(
+            caller_address(Some(Extension(ConnectInfo(direct))), &spoofed),
+            "198.51.100.9"
+        );
+
+        // Loopback reverse proxy uses the rightmost valid X-Forwarded-For address.
+        let proxy: SocketAddr = "127.0.0.1:51234".parse().unwrap();
+        assert_eq!(
+            caller_address(Some(Extension(ConnectInfo(proxy))), &spoofed),
+            "203.0.113.44"
+        );
+    }
+
+    #[cfg(feature = "dev-surfaces")]
+    #[tokio::test]
+    async fn withheld_seat_is_rejected_on_seat_transcribe() {
+        use std::sync::Arc;
+
+        use axum::body::Bytes;
+        use axum::extract::State;
+        use axum::http::{HeaderMap, HeaderValue, StatusCode};
+        use serde_json::Value;
+
+        use df_playground::path::SEAT_KEY_HEADER;
+        use df_playground::seat::wire::hex_digits;
+        use df_table::identity::SeatId;
+
+        use crate::engine::fence::{FenceUpdate, HoldKey};
+        use crate::seat::book::{Book, Holder};
+        use crate::seat::key::KeyHash;
+        use crate::test_support::{STARTER_FILES, start};
+
+        let running = start(&STARTER_FILES).await;
+        let state = &running.state;
+        let phone = hex_digits(&[43; 32]);
+        let key_hash = KeyHash::of(&phone);
+        {
+            let mut open = state.seats().open().await.expect("opens books");
+            open.books().seat(&key_hash, 1, Holder::Guest, "Cora", 1);
+            open.save(Book::Seats).await.expect("saves seats");
+        }
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            SEAT_KEY_HEADER,
+            HeaderValue::from_str(&phone).expect("header"),
+        );
+
+        let engine = {
+            let mut found = None;
+            for _ in 0..1_000 {
+                if let Ok(engine) = state.engine() {
+                    found = Some(engine);
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+            found.expect("dev engine runs")
+        };
+        let hold = HoldKey::SeatHeld {
+            seat: SeatId::new(1),
+        };
+        engine
+            .fence(FenceUpdate::Hold { hold })
+            .await
+            .expect("holds seat 1");
+
+        let response = super::seat_transcribe(
+            State(Arc::clone(state)),
+            headers,
+            Bytes::from_static(b"\0\0\0\0"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("reads body");
+        let json: Value = serde_json::from_slice(&bytes).expect("json");
+        assert_eq!(json["error"]["cause"]["error"], "withheld", "{json}");
     }
 }

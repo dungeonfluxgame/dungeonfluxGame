@@ -106,7 +106,7 @@ pub enum Notice {
 }
 
 /// What the person asked for by clicking or submitting.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Intent {
     Integration(IntegrationIntent),
     Go(Route),
@@ -201,6 +201,138 @@ pub enum Intent {
     RefreshTables,
     /// Open a staff action confirm step on a live table.
     OpenTableAction(crate::wire::TableAction),
+}
+
+impl std::fmt::Debug for Intent {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Integration(inner) => formatter.debug_tuple("Integration").field(inner).finish(),
+            Self::Go(route) => formatter.debug_tuple("Go").field(route).finish(),
+            Self::Retry => formatter.write_str("Retry"),
+            Self::Submit(form) => formatter.debug_tuple("Submit").field(form).finish(),
+            Self::SignOut => formatter.write_str("SignOut"),
+            Self::UseDevSignIn(index) => {
+                formatter.debug_tuple("UseDevSignIn").field(index).finish()
+            }
+            Self::ResendVerification => formatter.write_str("ResendVerification"),
+            Self::ChooseAmount(cents) => {
+                formatter.debug_tuple("ChooseAmount").field(cents).finish()
+            }
+            Self::ChooseMethod(method) => {
+                formatter.debug_tuple("ChooseMethod").field(method).finish()
+            }
+            Self::StartOver => formatter.write_str("StartOver"),
+            Self::ChooseCustomAmount => formatter.write_str("ChooseCustomAmount"),
+            Self::EditPace { campaign_id } => formatter
+                .debug_struct("EditPace")
+                .field("campaign_id", campaign_id)
+                .finish(),
+            Self::EditAllocation { session_id } => formatter
+                .debug_struct("EditAllocation")
+                .field("session_id", session_id)
+                .finish(),
+            Self::CancelEdit => formatter.write_str("CancelEdit"),
+            Self::LoadOlderStatements => formatter.write_str("LoadOlderStatements"),
+            Self::LoadOlderPlaySessions => formatter.write_str("LoadOlderPlaySessions"),
+            Self::LoadOlderAssets => formatter.write_str("LoadOlderAssets"),
+            Self::RevokeOtherSessions => formatter.write_str("RevokeOtherSessions"),
+            Self::RevokeAllSessions => formatter.write_str("RevokeAllSessions"),
+            Self::RevokeSession { session_id } => formatter
+                .debug_struct("RevokeSession")
+                .field("session_id", session_id)
+                .finish(),
+            Self::DownloadStatementsCsv => formatter.write_str("DownloadStatementsCsv"),
+            Self::SetStatementFilter(filter) => formatter
+                .debug_tuple("SetStatementFilter")
+                .field(filter)
+                .finish(),
+            Self::ClearStatementFilters => formatter.write_str("ClearStatementFilters"),
+            Self::SetAssetKind(kind) => formatter.debug_tuple("SetAssetKind").field(kind).finish(),
+            Self::SelectAdminTab(tab) => {
+                formatter.debug_tuple("SelectAdminTab").field(tab).finish()
+            }
+            Self::SetAdminStanding(val) => formatter
+                .debug_tuple("SetAdminStanding")
+                .field(val)
+                .finish(),
+            Self::SetAdminVerified(val) => formatter
+                .debug_tuple("SetAdminVerified")
+                .field(val)
+                .finish(),
+            Self::SetAdminHasBalance(val) => formatter
+                .debug_tuple("SetAdminHasBalance")
+                .field(val)
+                .finish(),
+            Self::SetAdminSort(val) => formatter.debug_tuple("SetAdminSort").field(val).finish(),
+            Self::ChooseLot { lot_id } => formatter
+                .debug_struct("ChooseLot")
+                .field("lot_id", lot_id)
+                .finish(),
+            Self::OpenAction(target) => formatter.debug_tuple("OpenAction").field(target).finish(),
+            Self::OpenStaffAction(kind) => formatter
+                .debug_tuple("OpenStaffAction")
+                .field(kind)
+                .finish(),
+            Self::OpenReverse(id) => formatter.debug_tuple("OpenReverse").field(id).finish(),
+            Self::AcceptPendingInvitation => formatter.write_str("AcceptPendingInvitation"),
+            Self::AcceptInvitation => formatter.write_str("AcceptInvitation"),
+            Self::HoldInvitation { then } => formatter
+                .debug_struct("HoldInvitation")
+                .field("then", then)
+                .finish(),
+            Self::AskToJoin => formatter.write_str("AskToJoin"),
+            Self::ClearCodeLookup => formatter.write_str("ClearCodeLookup"),
+            Self::CreateInvitation(kind) => formatter
+                .debug_tuple("CreateInvitation")
+                .field(kind)
+                .finish(),
+            Self::RevokeInvitation { invitation_id } => formatter
+                .debug_struct("RevokeInvitation")
+                .field("invitation_id", invitation_id)
+                .finish(),
+            Self::RotateCode => formatter.write_str("RotateCode"),
+            Self::DecideRequest {
+                request_id,
+                decision,
+            } => formatter
+                .debug_struct("DecideRequest")
+                .field("request_id", request_id)
+                .field("decision", decision)
+                .finish(),
+            Self::AskLeave => formatter.write_str("AskLeave"),
+            Self::LeaveCampaign => formatter.write_str("LeaveCampaign"),
+            Self::OpenLobby => formatter.write_str("OpenLobby"),
+            Self::PlayNow => formatter.write_str("PlayNow"),
+            Self::PlayAdventure(id) => formatter.debug_tuple("PlayAdventure").field(id).finish(),
+            Self::ReplaceTableWith(id) => {
+                formatter.debug_tuple("ReplaceTableWith").field(id).finish()
+            }
+            Self::CancelLobby => formatter.write_str("CancelLobby"),
+            Self::CopyText(_) => formatter
+                .debug_tuple("CopyText")
+                .field(&"[redacted]")
+                .finish(),
+            Self::OpenTable => formatter.write_str("OpenTable"),
+            Self::RestartTable => formatter.write_str("RestartTable"),
+            Self::CheckAgain => formatter.write_str("CheckAgain"),
+            Self::DismissOtherAccountAction => formatter.write_str("DismissOtherAccountAction"),
+            Self::LauncherOpened(key) => {
+                formatter.debug_tuple("LauncherOpened").field(key).finish()
+            }
+            Self::ChooseLanguage(lang) => {
+                formatter.debug_tuple("ChooseLanguage").field(lang).finish()
+            }
+            Self::ChooseTableHealth(health) => formatter
+                .debug_tuple("ChooseTableHealth")
+                .field(health)
+                .finish(),
+            Self::RefreshTables => formatter.write_str("RefreshTables"),
+            Self::OpenTableAction(action) => formatter
+                .debug_tuple("OpenTableAction")
+                .field(action)
+                .finish(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -577,7 +709,7 @@ pub struct PendingCheckout {
     pub account: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Effect {
     Api {
         generation: u64,
@@ -667,6 +799,116 @@ pub enum Effect {
         filename: String,
         content: String,
     },
+}
+
+impl std::fmt::Debug for Effect {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Api { generation, call } => formatter
+                .debug_struct("Api")
+                .field("generation", generation)
+                .field("call", call)
+                .finish(),
+            Self::IssueOperation { generation, slot } => formatter
+                .debug_struct("IssueOperation")
+                .field("generation", generation)
+                .field("slot", slot)
+                .finish(),
+            Self::PushUrl(url) => formatter.debug_tuple("PushUrl").field(url).finish(),
+            Self::ReplaceUrl(url) => formatter.debug_tuple("ReplaceUrl").field(url).finish(),
+            Self::Leave(url) => formatter.debug_tuple("Leave").field(url).finish(),
+            Self::CancelPending => formatter.write_str("CancelPending"),
+            Self::Remember { attempt } => formatter
+                .debug_struct("Remember")
+                .field("attempt", attempt)
+                .finish(),
+            Self::Forget { checkout } => formatter
+                .debug_struct("Forget")
+                .field("checkout", checkout)
+                .finish(),
+            Self::Bind { checkout } => formatter
+                .debug_struct("Bind")
+                .field("checkout", checkout)
+                .finish(),
+            Self::Recall { checkout } => formatter
+                .debug_struct("Recall")
+                .field("checkout", checkout)
+                .finish(),
+            Self::RememberTableAction {
+                session_id,
+                pending,
+            } => formatter
+                .debug_struct("RememberTableAction")
+                .field("session_id", session_id)
+                .field("pending", pending)
+                .finish(),
+            Self::PollAfter {
+                generation,
+                delay_ms,
+            } => formatter
+                .debug_struct("PollAfter")
+                .field("generation", generation)
+                .field("delay_ms", delay_ms)
+                .finish(),
+            Self::CancelPoll => formatter.write_str("CancelPoll"),
+            Self::ForgetTableAction {
+                session_id,
+                account,
+            } => formatter
+                .debug_struct("ForgetTableAction")
+                .field("session_id", session_id)
+                .field("account", account)
+                .finish(),
+            Self::ForgetOtherAccountActions {
+                session_id,
+                keep_account,
+            } => formatter
+                .debug_struct("ForgetOtherAccountActions")
+                .field("session_id", session_id)
+                .field("keep_account", keep_account)
+                .finish(),
+            Self::RecallTableAction {
+                session_id,
+                account,
+            } => formatter
+                .debug_struct("RecallTableAction")
+                .field("session_id", session_id)
+                .field("account", account)
+                .finish(),
+            Self::KeepLauncherKey(key) => {
+                formatter.debug_tuple("KeepLauncherKey").field(key).finish()
+            }
+            Self::CheckLauncherKey(key) => formatter
+                .debug_tuple("CheckLauncherKey")
+                .field(key)
+                .finish(),
+            Self::After {
+                generation,
+                delay_ms,
+            } => formatter
+                .debug_struct("After")
+                .field("generation", generation)
+                .field("delay_ms", delay_ms)
+                .finish(),
+            Self::Focus(target) => formatter.debug_tuple("Focus").field(target).finish(),
+            Self::Title(title) => formatter.debug_tuple("Title").field(title).finish(),
+            Self::CopyText(_) => formatter
+                .debug_tuple("CopyText")
+                .field(&"[redacted]")
+                .finish(),
+            Self::CopySecret(secret) => formatter.debug_tuple("CopySecret").field(secret).finish(),
+            Self::SetLanguage(lang) => formatter.debug_tuple("SetLanguage").field(lang).finish(),
+            Self::RememberLanguage(lang) => formatter
+                .debug_tuple("RememberLanguage")
+                .field(lang)
+                .finish(),
+            Self::DownloadFile { filename, content } => formatter
+                .debug_struct("DownloadFile")
+                .field("filename", filename)
+                .field("content_bytes", &content.len())
+                .finish(),
+        }
+    }
 }
 
 // One screen at a time in the model; boxing each screen would ripple through all state
@@ -1325,3 +1567,21 @@ fn reply_error(reply: &Reply) -> Option<ApiError> {
 
 #[cfg(test)]
 mod state_tests;
+
+#[cfg(test)]
+mod debug_redaction_tests {
+    use super::{Effect, Intent};
+
+    #[test]
+    fn copy_text_intent_and_effect_redact_payload_in_debug() {
+        let secret = "JBSWY3DPEHPK3PXP-SUPER-SECRET-TOTP";
+        let intent = Intent::CopyText(secret.to_owned());
+        let effect = Effect::CopyText(secret.to_owned());
+        let intent_dbg = format!("{intent:?}");
+        let effect_dbg = format!("{effect:?}");
+        assert!(!intent_dbg.contains(secret), "leaked secret: {intent_dbg}");
+        assert!(!effect_dbg.contains(secret), "leaked secret: {effect_dbg}");
+        assert!(intent_dbg.contains("[redacted]"), "got: {intent_dbg}");
+        assert!(effect_dbg.contains("[redacted]"), "got: {effect_dbg}");
+    }
+}

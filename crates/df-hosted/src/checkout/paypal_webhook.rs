@@ -83,27 +83,6 @@ impl WindowLimiter {
         self.global.push_back(now_ms);
         true
     }
-
-    fn admit(
-        &mut self,
-        ip: Option<IpAddr>,
-        now_ms: u64,
-        per_ip_limit: usize,
-        global_limit: usize,
-    ) -> bool {
-        let cutoff = now_ms.saturating_sub(RATE_WINDOW_MS);
-        while self.global.front().is_some_and(|&ts| ts <= cutoff) {
-            self.global.pop_front();
-        }
-        if self.global.len() >= global_limit {
-            return false;
-        }
-        if !self.admit_per_ip(ip, now_ms, per_ip_limit) {
-            return false;
-        }
-        self.global.push_back(now_ms);
-        true
-    }
 }
 
 struct VerifyPermit {
@@ -189,31 +168,40 @@ impl PaypalRouteGuard {
         })
     }
 
-    fn admit_return(&self, ip: Option<IpAddr>, now_ms: u64) -> bool {
+    /// Pre-lookup `/return` rate limit: strictly per-IP only, never charging the shared global
+    /// budget until the checkout `(operation_id, paypal_order_id)` is confirmed unsettled in the
+    /// database.
+    fn admit_return_pre_lookup(&self, ip: Option<IpAddr>, now_ms: u64) -> bool {
         self.return_limits
             .lock()
-            .map(|mut limiter| {
-                limiter.admit(
-                    ip,
-                    now_ms,
-                    RETURN_PER_IP_PER_MINUTE,
-                    RETURN_GLOBAL_PER_MINUTE,
-                )
-            })
+            .map(|mut limiter| limiter.admit_per_ip(ip, now_ms, RETURN_PER_IP_PER_MINUTE))
             .unwrap_or(false)
     }
 
-    fn admit_cancel(&self, ip: Option<IpAddr>, now_ms: u64) -> bool {
+    /// Global `/return` budget charged only for valid, unsettled checkouts before acquiring an
+    /// outbound PayPal concurrency slot.
+    fn admit_return_global(&self, now_ms: u64) -> bool {
+        self.return_limits
+            .lock()
+            .map(|mut limiter| limiter.admit_global(now_ms, RETURN_GLOBAL_PER_MINUTE))
+            .unwrap_or(false)
+    }
+
+    /// Pre-lookup `/cancel` rate limit: strictly per-IP only, never charging the shared global
+    /// budget until the checkout `operation_id` is confirmed unsettled in the database.
+    fn admit_cancel_pre_lookup(&self, ip: Option<IpAddr>, now_ms: u64) -> bool {
         self.cancel_limits
             .lock()
-            .map(|mut limiter| {
-                limiter.admit(
-                    ip,
-                    now_ms,
-                    CANCEL_PER_IP_PER_MINUTE,
-                    CANCEL_GLOBAL_PER_MINUTE,
-                )
-            })
+            .map(|mut limiter| limiter.admit_per_ip(ip, now_ms, CANCEL_PER_IP_PER_MINUTE))
+            .unwrap_or(false)
+    }
+
+    /// Global `/cancel` budget charged only for valid, unsettled checkouts before acquiring an
+    /// outbound PayPal concurrency slot.
+    fn admit_cancel_global(&self, now_ms: u64) -> bool {
+        self.cancel_limits
+            .lock()
+            .map(|mut limiter| limiter.admit_global(now_ms, CANCEL_GLOBAL_PER_MINUTE))
             .unwrap_or(false)
     }
 }
@@ -279,6 +267,80 @@ fn refusal(error: &Error) -> StatusCode {
     }
 }
 
+/// Result of the lightweight pre-global-budget database check for `/return` and `/cancel`.
+enum CheckoutLookup {
+    /// No matching checkout (or terminal capture mismatch): refuse 400 without charging global
+    /// outbound budgets.
+    Mismatch,
+    /// Already paid, closed, reversed, or capture-started: redirect to the status page without
+    /// charging global outbound budgets or calling PayPal.
+    Settled,
+    /// Valid unsettled checkout that legitimately needs outbound PayPal completion/inspection.
+    Unsettled,
+}
+
+async fn lookup_return_checkout(
+    paypal: &Paypal,
+    operation: df_types::CheckoutId,
+    order_id: &str,
+) -> Result<CheckoutLookup, Error> {
+    let connection = paypal.connection.lock().await;
+    let Some(row) = connection
+        .client
+        .query_opt(
+            "SELECT paid, closed, capture_marker FROM hosted.paypal_checkout \
+             WHERE operation_id=$1 AND paypal_order_id=$2 AND is_test_mode=$3",
+            &[
+                &&operation.as_bytes()[..],
+                &order_id,
+                &paypal.provider.is_test_mode(),
+            ],
+        )
+        .await
+        .map_err(Error::Database)?
+    else {
+        return Ok(CheckoutLookup::Mismatch);
+    };
+    let paid: bool = row.try_get(0).map_err(Error::Database)?;
+    let closed: bool = row.try_get(1).map_err(Error::Database)?;
+    let capture_marker: Option<String> = row.try_get(2).map_err(Error::Database)?;
+    if paid || closed || capture_marker.as_deref() == Some("REVERSED") {
+        Ok(CheckoutLookup::Settled)
+    } else if capture_marker.is_some() {
+        Ok(CheckoutLookup::Mismatch)
+    } else {
+        Ok(CheckoutLookup::Unsettled)
+    }
+}
+
+async fn lookup_cancel_checkout(
+    paypal: &Paypal,
+    operation: df_types::CheckoutId,
+) -> Result<CheckoutLookup, Error> {
+    let connection = paypal.connection.lock().await;
+    let Some(row) = connection
+        .client
+        .query_opt(
+            "SELECT paypal_order_id, paid, closed, capture_started_at IS NOT NULL \
+             FROM hosted.paypal_checkout WHERE operation_id=$1",
+            &[&&operation.as_bytes()[..]],
+        )
+        .await
+        .map_err(Error::Database)?
+    else {
+        return Ok(CheckoutLookup::Mismatch);
+    };
+    let order: Option<String> = row.try_get(0).map_err(Error::Database)?;
+    let paid: bool = row.try_get(1).map_err(Error::Database)?;
+    let closed: bool = row.try_get(2).map_err(Error::Database)?;
+    let capture_started: bool = row.try_get(3).map_err(Error::Database)?;
+    if order.is_none() || paid || closed || capture_started {
+        Ok(CheckoutLookup::Settled)
+    } else {
+        Ok(CheckoutLookup::Unsettled)
+    }
+}
+
 async fn return_page(
     State(state): State<PaypalRouteState>,
     df_portal::ClientInfo(client): df_portal::ClientInfo,
@@ -292,7 +354,19 @@ async fn return_page(
     let (operation, order) = query(&uri)?;
     let order = order.ok_or(StatusCode::BAD_REQUEST)?;
     let now_ms = df_customer::Clock::now_ms(&df_customer::SystemClock);
-    if !state.guard.admit_return(client.ip, now_ms) {
+    if !state.guard.admit_return_pre_lookup(client.ip, now_ms) {
+        return Err(StatusCode::TOO_MANY_REQUESTS);
+    }
+    match lookup_return_checkout(paypal, operation, &order).await {
+        Ok(CheckoutLookup::Mismatch) => return Err(StatusCode::BAD_REQUEST),
+        Ok(CheckoutLookup::Settled) => return Ok(destination(operation)),
+        Err(error) => {
+            error.audit_for("paypal");
+            return Ok(destination(operation));
+        }
+        Ok(CheckoutLookup::Unsettled) => {}
+    }
+    if !state.guard.admit_return_global(now_ms) {
         return Err(StatusCode::TOO_MANY_REQUESTS);
     }
     let Ok(_permit) = state.guard.return_slots.clone().try_acquire_owned() else {
@@ -325,7 +399,19 @@ async fn cancel_page(
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let (operation, _) = query(&uri)?;
     let now_ms = df_customer::Clock::now_ms(&df_customer::SystemClock);
-    if !state.guard.admit_cancel(client.ip, now_ms) {
+    if !state.guard.admit_cancel_pre_lookup(client.ip, now_ms) {
+        return Err(StatusCode::TOO_MANY_REQUESTS);
+    }
+    match lookup_cancel_checkout(paypal, operation).await {
+        Ok(CheckoutLookup::Mismatch) => return Err(StatusCode::BAD_REQUEST),
+        Ok(CheckoutLookup::Settled) => return Ok(destination(operation)),
+        Err(error) => {
+            error.audit_for("paypal");
+            return Ok(destination(operation));
+        }
+        Ok(CheckoutLookup::Unsettled) => {}
+    }
+    if !state.guard.admit_cancel_global(now_ms) {
         return Err(StatusCode::TOO_MANY_REQUESTS);
     }
     let Ok(_permit) = state.guard.cancel_slots.clone().try_acquire_owned() else {
@@ -795,23 +881,56 @@ mod tests {
         let guard = PaypalRouteGuard::new();
         let ip = Some(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 7)));
         for _ in 0..CANCEL_PER_IP_PER_MINUTE {
-            assert!(guard.admit_cancel(ip, 10_000));
+            assert!(guard.admit_cancel_pre_lookup(ip, 10_000));
         }
-        assert!(!guard.admit_cancel(ip, 10_000));
+        assert!(!guard.admit_cancel_pre_lookup(ip, 10_000));
         // Recovers once the 60s window passes.
-        assert!(guard.admit_cancel(ip, 70_001));
+        assert!(guard.admit_cancel_pre_lookup(ip, 70_001));
 
         for _ in 0..RETURN_PER_IP_PER_MINUTE {
-            assert!(guard.admit_return(ip, 10_000));
+            assert!(guard.admit_return_pre_lookup(ip, 10_000));
         }
-        assert!(!guard.admit_return(ip, 10_000));
-        assert!(guard.admit_return(ip, 70_001));
+        assert!(!guard.admit_return_pre_lookup(ip, 10_000));
+        assert!(guard.admit_return_pre_lookup(ip, 70_001));
 
         for _ in 0..WEBHOOK_PER_IP_PER_MINUTE {
             assert!(guard.admit_webhook_pre_auth(ip, 10_000));
         }
         assert!(!guard.admit_webhook_pre_auth(ip, 10_000));
         assert!(guard.admit_webhook_pre_auth(ip, 70_001));
+    }
+
+    #[test]
+    fn invalid_return_and_cancel_flood_from_multiple_ips_cannot_exhaust_global_budget() {
+        let guard = PaypalRouteGuard::new();
+        let now_ms = 30_000;
+        let legit_ip = Some(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 99)));
+
+        // Ten distinct attacker IPs flood random invalid checkout IDs up to their per-IP caps
+        // (200 total requests each, exceeding both RETURN_GLOBAL_PER_MINUTE = 120 and
+        // CANCEL_GLOBAL_PER_MINUTE = 120). Because invalid checkouts fail pre-lookup before
+        // charging global limits, the shared global budgets remain untouched.
+        for octet in 1..=10_u8 {
+            let attacker = Some(IpAddr::V4(Ipv4Addr::new(203, 0, 113, octet)));
+            for _ in 0..RETURN_PER_IP_PER_MINUTE {
+                assert!(guard.admit_return_pre_lookup(attacker, now_ms));
+            }
+            assert!(!guard.admit_return_pre_lookup(attacker, now_ms));
+            for _ in 0..CANCEL_PER_IP_PER_MINUTE {
+                assert!(guard.admit_cancel_pre_lookup(attacker, now_ms));
+            }
+            assert!(!guard.admit_cancel_pre_lookup(attacker, now_ms));
+        }
+
+        // Legitimate customer returning/cancelling an unsettled checkout still passes per-IP and
+        // global admission and acquires concurrency permits without starvation.
+        assert!(guard.admit_return_pre_lookup(legit_ip, now_ms));
+        assert!(guard.admit_return_global(now_ms));
+        assert!(guard.return_slots.clone().try_acquire_owned().is_ok());
+
+        assert!(guard.admit_cancel_pre_lookup(legit_ip, now_ms));
+        assert!(guard.admit_cancel_global(now_ms));
+        assert!(guard.cancel_slots.clone().try_acquire_owned().is_ok());
     }
 
     #[test]

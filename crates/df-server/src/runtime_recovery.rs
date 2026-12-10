@@ -237,9 +237,13 @@ impl PostgresRecoveryStore {
             },
             crate::config::TlsMode::LoopbackPlaintext => PostgresTransport::PlaintextLoopbackOnly,
         };
-        let (client, driver) = postgres_tls::connect(&config, &transport)
-            .await
-            .map_err(|_| RecoveryFailure::DatabaseUnavailable)?;
+        let (client, driver) = postgres_tls::connect_with_server_name(
+            &config,
+            &transport,
+            database.tls.server_name.as_deref(),
+        )
+        .await
+        .map_err(|_| RecoveryFailure::DatabaseUnavailable)?;
         Ok((Self { client }, driver))
     }
 }

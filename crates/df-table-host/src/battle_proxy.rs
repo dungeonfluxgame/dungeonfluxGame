@@ -634,17 +634,25 @@ async fn forward_http(state: &AppState, request: Request, target: String) -> Res
     // Authenticate headers BEFORE buffering the request body so unauthenticated callers can never
     // force memory allocation on POST/GET routes.
     if matches!(method, Method::GET | Method::HEAD) {
-        if let Some(hero_param) = hand_view_hero_query(&target) {
-            let requested_hero = match hero_param {
-                Ok(hero) => hero,
-                Err(()) => {
-                    return (StatusCode::BAD_REQUEST, "invalid hero query parameter")
-                        .into_response();
+        if is_hand_path(&target) {
+            if let Some(hero_param) = hand_view_hero_query(&target) {
+                let requested_hero = match hero_param {
+                    Ok(hero) => hero,
+                    Err(()) => {
+                        return (StatusCode::BAD_REQUEST, "invalid hero query parameter")
+                            .into_response();
+                    }
+                };
+                match enforce_seat_hero_ownership_for(state, &headers, Some(&requested_hero)).await
+                {
+                    Ok(pair) => authorized_seat_hero = Some(pair),
+                    Err(response) => return response,
                 }
-            };
-            match enforce_seat_hero_ownership_for(state, &headers, Some(&requested_hero)).await {
-                Ok(pair) => authorized_seat_hero = Some(pair),
-                Err(response) => return response,
+            } else {
+                match enforce_hand_unscoped_auth(state, &headers).await {
+                    Ok(pair) => authorized_seat_hero = Some(pair),
+                    Err(response) => return response,
+                }
             }
         } else if is_battle_state_read_path(&target) {
             match enforce_battle_read_auth(state, &headers).await {
@@ -1043,6 +1051,11 @@ fn has_dot_dot_segment(target: &str) -> bool {
     path.split('/').any(|segment| segment == "..")
 }
 
+fn is_hand_path(target: &str) -> bool {
+    let path = target.split('?').next().unwrap_or(target);
+    path == "/battle/hand" || path.starts_with("/battle/hand/")
+}
+
 fn is_hand_action_path(target: &str) -> bool {
     let path = target.split('?').next().unwrap_or(target);
     path.starts_with("/battle/hand/")
@@ -1163,6 +1176,27 @@ fn battle_reject(code: &str, message: String) -> Response {
         "message": message,
     });
     (StatusCode::FORBIDDEN, axum::Json(payload)).into_response()
+}
+
+async fn enforce_hand_unscoped_auth(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(u64, String), Response> {
+    let Some(seat) = state.seat_of_headers(headers).await else {
+        return Err(battle_reject(
+            "auth_required",
+            "A valid seat key is required to view battle hands.".to_owned(),
+        ));
+    };
+    if state.seats().host_seat() != Some(seat) {
+        return Err(battle_reject(
+            "hero_required",
+            "A non-empty hero query parameter or host seat authorization is required for battle \
+             hand routes."
+                .to_owned(),
+        ));
+    }
+    Ok((seat, BATTLE_ROLE_HOST.to_owned()))
 }
 
 async fn enforce_battle_read_auth(
@@ -2325,5 +2359,96 @@ mod tests {
             .await
             .expect("direct display");
         assert_eq!(key_direct, "display:198.51.100.77");
+    }
+
+    #[tokio::test]
+    async fn hand_view_without_hero_query_requires_host_auth_before_upstream() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = crate::playground::PlaygroundFiles::new(
+            dir.path().join("assets"),
+            dir.path().join("pkg"),
+        );
+        let log = Arc::new(crate::event_log::EventLog::default());
+        let state = Arc::new(AppState::new(
+            df_table::canvas::Canvas::new(df_table::kind::KindRegistry::default()),
+            crate::observe::HostEventSink::new(log, Arc::new(crate::observe::WallClock)),
+            None,
+            dir.path().to_path_buf(),
+            files,
+        ));
+
+        // Reuse the capture upstream listener to prove refused requests never hit upstream.
+        let (upstream_addr, mut captured, upstream) = spawn_capture_upstream().await;
+        let mut mapping = std::collections::BTreeMap::new();
+        mapping.insert(1, "hero-1".to_owned());
+        mapping.insert(2, "hero-2".to_owned());
+        state
+            .battle_session()
+            .set_test_active_url(format!("http://{upstream_addr}"), mapping);
+
+        let host_key = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let guest_key = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        {
+            let mut open = state.seats().open().await.unwrap();
+            open.books().seat(
+                &crate::seat::key::KeyHash::of(host_key),
+                1,
+                crate::seat::book::Holder::Guest,
+                "Host",
+                1,
+            );
+            open.books().seat(
+                &crate::seat::key::KeyHash::of(guest_key),
+                2,
+                crate::seat::book::Holder::Guest,
+                "Guest",
+                2,
+            );
+            open.save(crate::seat::book::Book::Seats).await.unwrap();
+        }
+        let _ = state.seats().take_host(1);
+
+        // Unauthenticated and non-host requests without a valid `?hero=` MUST be refused before
+        // touching upstream.
+        for path in [
+            "/battle/hand/tavern",
+            "/battle/hand/tavern?hero=",
+            "/battle/hand/tavern?foo=bar",
+            "/battle/hand/tavern/extra",
+        ] {
+            let unauth_req = Request::builder()
+                .method(Method::GET)
+                .uri(path)
+                .body(Body::empty())
+                .unwrap();
+            let unauth_resp = forward_http(&state, unauth_req, path.to_owned()).await;
+            assert_eq!(unauth_resp.status(), StatusCode::FORBIDDEN, "path={path}");
+
+            let guest_req = Request::builder()
+                .method(Method::GET)
+                .uri(path)
+                .header(df_playground::path::SEAT_KEY_HEADER, guest_key)
+                .body(Body::empty())
+                .unwrap();
+            let guest_resp = forward_http(&state, guest_req, path.to_owned()).await;
+            assert_eq!(guest_resp.status(), StatusCode::FORBIDDEN, "path={path}");
+        }
+        assert!(
+            captured.try_recv().is_err(),
+            "refused /battle/hand/ requests must never reach upstream"
+        );
+
+        // Authorized host seat may query `/battle/hand/tavern` without `?hero=`.
+        let host_req = Request::builder()
+            .method(Method::GET)
+            .uri("/battle/hand/tavern")
+            .header(df_playground::path::SEAT_KEY_HEADER, host_key)
+            .body(Body::empty())
+            .unwrap();
+        let host_resp = forward_http(&state, host_req, "/battle/hand/tavern".to_owned()).await;
+        assert_eq!(host_resp.status(), StatusCode::NO_CONTENT);
+        assert!(captured.recv().await.is_some());
+
+        upstream.abort();
     }
 }

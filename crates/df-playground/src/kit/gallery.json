@@ -136,7 +136,7 @@
           }
         ],
         "narration": {
-          "speaker": "The Dungeon Master",
+          "speaker": "The Storyteller",
           "text": "Beneath a crimson sky, the port city of Valemere stirs to life. Caravans from distant lands crowd the docks, rumors travel faster than the ships, and somewhere in the chaos, an opportunity — or a danger — awaits your party.",
           "segments": [
             {
@@ -303,7 +303,7 @@
           }
         ],
         "narration": {
-          "speaker": "The Dungeon Master",
+          "speaker": "The Storyteller",
           "text": "The dockmaster studies your faces, weighing ambition against coin. The map before you could get you to Valemere... or into deep trouble.",
           "placement": "left"
         },
@@ -1233,7 +1233,7 @@
           }
         ],
         "narration": {
-          "speaker": "The Dungeon Master",
+          "speaker": "The Storyteller",
           "text": "Garrick spreads his wares across the counter, but his eyes keep drifting to the door, as if he expects someone else to walk through it before you decide.",
           "placement": "left"
         },

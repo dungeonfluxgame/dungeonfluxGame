@@ -206,9 +206,9 @@ impl Config {
             MailIdentity::new(
                 "DungeonFlux",
                 &present(&get, "DF_MAIL_FROM")
-                    .unwrap_or_else(|| "accounts@mail.dungeonfluxdnd.com".to_owned()),
+                    .unwrap_or_else(|| "accounts@mail.dungeonflux.com".to_owned()),
                 &present(&get, "DF_MAIL_REPLY_TO")
-                    .unwrap_or_else(|| "support@dungeonfluxdnd.com".to_owned()),
+                    .unwrap_or_else(|| "support@dungeonflux.com".to_owned()),
             )
             .map_err(|_| ConfigError::Invalid("DF_MAIL_FROM/DF_MAIL_REPLY_TO"))?,
             LinkStyle::App,

@@ -41,7 +41,7 @@ make_docs() {
 <p data-df-money="Immersive" class="sum-big">$8</p>
 <p>Three hours at Immersive costs at most <span data-df-money="Immersive*3">$24</span>.</p>
 <img data-df-asset="hero" src="assets/hero.webp">
-<a href="mailto:support@dungeonfluxdnd.com">support@dungeonfluxdnd.com</a>
+<a href="mailto:support@dungeonflux.com">support@dungeonflux.com</a>
 HTML
   printf '<p data-df-money="Story" class="sum-big">3 USD</p>\n<span data-df-money="Immersive*3">24 USD</span>\n' > "$docs/de/pricing/index.html"
 }
@@ -135,7 +135,7 @@ if grep -Fq 'Most you can be charged' "$work/real-closed/fr/pricing/index.html";
 grep -Fq 'Seite <a' "$work/real-closed/de/pricing/index.html" || die 'German page wording'
 if grep -Fq '</a> Seite.' "$work/real-closed/de/pricing/index.html"; then die 'German page still repeats Seite'; fi
 grep -Fq 'roll results to everyone, except secret checks' "$work/real-closed/rules/index.html" || die 'the rules page omits the secret-roll exception'
-grep -Fq '"logo": "https://dungeonfluxdnd.com/assets/icon-512.png"' "$work/real-closed/index.html" || die 'the real structured-data logo is missing'
+grep -Fq '"logo": "https://dungeonflux.com/assets/icon-512.png"' "$work/real-closed/index.html" || die 'the real structured-data logo is missing'
 grep -Fq 'srcset="/assets/scene-tavern-barkeep-talk-rain-828.webp 828w, /assets/scene-tavern-barkeep-talk-rain.webp 1672w"' "$work/real-closed/index.html" || die 'the hero has no responsive sources from the manifest'
 [[ -s "$work/real-closed/assets/scene-tavern-barkeep-talk-rain-828.webp" ]] || die 'the smaller hero is not in the published tree'
 grep -Fq 'href="/assets/fonts/fonts.css"' "$work/real-closed/index.html" || die 'the site does not load its local fonts stylesheet'

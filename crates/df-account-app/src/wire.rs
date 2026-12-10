@@ -187,7 +187,7 @@ impl ApiError {
 }
 
 /// Who is signed in, and the CSRF token for this session or anonymous visit.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionView {
     #[serde(default)]
     pub google_enabled: bool,
@@ -197,12 +197,35 @@ pub struct SessionView {
     pub dev_sign_in: Option<Vec<DevSignIn>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+impl std::fmt::Debug for SessionView {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SessionView")
+            .field("google_enabled", &self.google_enabled)
+            .field("csrf", &"[redacted]")
+            .field("account", &self.account)
+            .field("dev_sign_in", &self.dev_sign_in)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DevSignIn {
     pub label: String,
     pub email: String,
     pub password: String,
+}
+
+impl std::fmt::Debug for DevSignIn {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DevSignIn")
+            .field("label", &self.label)
+            .field("email", &self.email)
+            .field("password", &"[redacted]")
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1431,10 +1454,19 @@ pub enum AuditAction {
 }
 
 /// `POST staff/enrolment`: the set-up link's token (from the address fragment).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StaffEnrolmentRequest {
     pub token: String,
+}
+
+impl std::fmt::Debug for StaffEnrolmentRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("StaffEnrolmentRequest")
+            .field("token", &"[redacted]")
+            .finish()
+    }
 }
 
 /// The pending authenticator secret, shown on the set-up page until it is confirmed. `Debug`
@@ -1456,18 +1488,37 @@ impl std::fmt::Debug for StaffEnrolmentView {
 }
 
 /// `POST staff/enrolment/confirm`: the token and the first code.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StaffConfirmRequest {
     pub token: String,
     pub code: String,
 }
 
+impl std::fmt::Debug for StaffConfirmRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("StaffConfirmRequest")
+            .field("token", &"[redacted]")
+            .field("code", &"[redacted]")
+            .finish()
+    }
+}
+
 /// `POST staff/second-step`: this sign-in's code.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StaffCodeRequest {
     pub code: String,
+}
+
+impl std::fmt::Debug for StaffCodeRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("StaffCodeRequest")
+            .field("code", &"[redacted]")
+            .finish()
+    }
 }
 
 /// Where a staff member's authenticator stands.
@@ -1675,4 +1726,64 @@ pub struct TableActionRequest {
     pub operation: String,
     #[serde(default)]
     pub code: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wire_secret_types_redact_sensitive_fields_in_debug() {
+        let csrf = "csrf-secret-value-999";
+        let password = "dev-password-secret-888";
+        let token = "staff-enrol-token-777";
+        let code = "654321";
+
+        let session = SessionView {
+            google_enabled: false,
+            csrf: csrf.to_owned(),
+            account: None,
+            dev_sign_in: Some(vec![DevSignIn {
+                label: "Dev".to_owned(),
+                email: "dev@example.test".to_owned(),
+                password: password.to_owned(),
+            }]),
+        };
+        let session_dbg = format!("{session:?}");
+        assert!(!session_dbg.contains(csrf), "leaked csrf: {session_dbg}");
+        assert!(
+            !session_dbg.contains(password),
+            "leaked password: {session_dbg}"
+        );
+        assert!(session_dbg.contains("[redacted]"), "got: {session_dbg}");
+
+        let enrol = StaffEnrolmentRequest {
+            token: token.to_owned(),
+        };
+        let enrol_dbg = format!("{enrol:?}");
+        assert!(!enrol_dbg.contains(token), "leaked token: {enrol_dbg}");
+        assert!(enrol_dbg.contains("[redacted]"), "got: {enrol_dbg}");
+
+        let confirm = StaffConfirmRequest {
+            token: token.to_owned(),
+            code: code.to_owned(),
+        };
+        let confirm_dbg = format!("{confirm:?}");
+        assert!(!confirm_dbg.contains(token), "leaked token: {confirm_dbg}");
+        assert!(!confirm_dbg.contains(code), "leaked code: {confirm_dbg}");
+        assert!(confirm_dbg.contains("[redacted]"), "got: {confirm_dbg}");
+
+        let second_step = StaffCodeRequest {
+            code: code.to_owned(),
+        };
+        let second_step_dbg = format!("{second_step:?}");
+        assert!(
+            !second_step_dbg.contains(code),
+            "leaked code: {second_step_dbg}"
+        );
+        assert!(
+            second_step_dbg.contains("[redacted]"),
+            "got: {second_step_dbg}"
+        );
+    }
 }

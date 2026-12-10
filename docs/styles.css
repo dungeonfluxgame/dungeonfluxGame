@@ -803,7 +803,7 @@ strong, b {
   width: 100%;
 }
 
-/* What your Dungeon Master does: half-bleed stills, alternating, with one full-bleed band. */
+/* What your Storyteller does: half-bleed stills, alternating, with one full-bleed band. */
 .features-head {
   margin-bottom: clamp(32px, 4vw, 56px);
 }

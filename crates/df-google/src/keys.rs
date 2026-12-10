@@ -408,6 +408,7 @@ impl CertsEndpoint {
     pub(super) fn new() -> Result<Self, super::ConfigError> {
         Ok(Self {
             client: Client::builder()
+                .no_proxy()
                 .redirect(Policy::none())
                 .retry(reqwest::retry::never())
                 .connect_timeout(Duration::from_secs(3))

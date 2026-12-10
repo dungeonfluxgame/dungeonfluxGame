@@ -313,36 +313,24 @@ impl Finance {
         })
     }
 
-    /// What the money side requires before the account can close.
+    /// What the money side requires before the account can close: all live purchased liability
+    /// (`2110`, `2120`, `2140`, `2150`, `2160`, `2500`), all active holds (`2130`, `2150`,
+    /// `2230`), open disputes, and any open replayable Stripe/PayPal/development checkouts,
+    /// read in one `finance.payer:<hex>`-locked transaction.
     pub(super) async fn money_closure_blockers(
         &self,
         account: AccountId,
     ) -> PortResult<Vec<ClosureBlocker>> {
         self.ensure_connected().await?;
-        let service = self.inner.service.lock().await;
-        let overview = service
-            .account_overview(payer(account))
+        let mut service = self.inner.service.lock().await;
+        let summary = service
+            .closure_money_summary_with_pending_checkouts(
+                payer(account),
+                Some(super::PENDING_CHECKOUTS_MICRO_USD_SQL),
+            )
             .await
             .map_err(overview_failed)?;
-        let has_dispute = service
-            .has_open_dispute(payer(account))
-            .await
-            .map_err(read_failed)?;
-        let mut blockers = Vec::new();
-        if overview.purchased_available_micro_dollars > 0 {
-            blockers.push(ClosureBlocker::PurchasedBalance {
-                amount_micro_dollars: overview.purchased_available_micro_dollars,
-            });
-        }
-        if overview.reserved_micro_dollars > 0 {
-            blockers.push(ClosureBlocker::PendingHolds {
-                amount_micro_dollars: overview.reserved_micro_dollars,
-            });
-        }
-        if has_dispute {
-            blockers.push(ClosureBlocker::OpenDispute);
-        }
-        Ok(blockers)
+        Ok(closure_blockers_from_summary(summary))
     }
 
     /// The published preset prices, each campaign's pace and the pot of each live table, within
@@ -651,9 +639,96 @@ fn session_funding(
     }
 }
 
+/// Maps the authoritative closure money snapshot into the portal's closure blockers.
+fn closure_blockers_from_summary(
+    summary: df_finance::service::ClosureMoneySummary,
+) -> Vec<ClosureBlocker> {
+    let mut blockers = Vec::new();
+    if summary.purchased_liability_micro_dollars > 0 {
+        blockers.push(ClosureBlocker::PurchasedBalance {
+            amount_micro_dollars: summary.purchased_liability_micro_dollars,
+        });
+    }
+    let pending_holds = summary
+        .active_holds_micro_dollars
+        .saturating_add(summary.pending_checkouts_micro_dollars);
+    if pending_holds > 0 {
+        blockers.push(ClosureBlocker::PendingHolds {
+            amount_micro_dollars: pending_holds,
+        });
+    }
+    if summary.has_open_dispute {
+        blockers.push(ClosureBlocker::OpenDispute);
+    }
+    blockers
+}
+
 /// The largest hourly maximum a host may set for a custom pace, in cents, as the campaign owner
 /// accepts it.
 fn custom_maximum_cents() -> PortResult<u32> {
     u32::try_from(df_campaign::draft::MAXIMUM_CUSTOM_HOURLY_MICRO_DOLLARS / MICRO_DOLLARS_PER_CENT)
         .map_err(|_| PortError::Unavailable)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use df_finance::service::ClosureMoneySummary;
+
+    #[test]
+    fn closure_blockers_cover_all_purchased_liability_holds_disputes_and_open_checkouts() {
+        assert!(closure_blockers_from_summary(ClosureMoneySummary::default()).is_empty());
+
+        // Purchased liability in 2120/2150/2160/2500 surfaces as PurchasedBalance.
+        let purchased_only = closure_blockers_from_summary(ClosureMoneySummary {
+            purchased_liability_micro_dollars: 15_000_000,
+            ..ClosureMoneySummary::default()
+        });
+        assert_eq!(
+            purchased_only,
+            vec![ClosureBlocker::PurchasedBalance {
+                amount_micro_dollars: 15_000_000,
+            }]
+        );
+
+        // Open replayable checkout with zero ledger balance still blocks closure.
+        let open_checkout = closure_blockers_from_summary(ClosureMoneySummary {
+            pending_checkouts_micro_dollars: 10_000_000,
+            ..ClosureMoneySummary::default()
+        });
+        assert_eq!(
+            open_checkout,
+            vec![ClosureBlocker::PendingHolds {
+                amount_micro_dollars: 10_000_000,
+            }]
+        );
+
+        // Active holds + open checkout + open dispute emit all applicable blockers.
+        let combined = closure_blockers_from_summary(ClosureMoneySummary {
+            purchased_liability_micro_dollars: 5_000_000,
+            active_holds_micro_dollars: 2_000_000,
+            has_open_dispute: true,
+            pending_checkouts_micro_dollars: 5_000_000,
+        });
+        assert_eq!(
+            combined,
+            vec![
+                ClosureBlocker::PurchasedBalance {
+                    amount_micro_dollars: 5_000_000,
+                },
+                ClosureBlocker::PendingHolds {
+                    amount_micro_dollars: 7_000_000,
+                },
+                ClosureBlocker::OpenDispute,
+            ]
+        );
+
+        // Pending-checkouts SQL inspects both Stripe and PayPal replayable rows.
+        assert!(super::super::PENDING_CHECKOUTS_MICRO_USD_SQL.contains("hosted.stripe_checkout"));
+        assert!(super::super::PENDING_CHECKOUTS_MICRO_USD_SQL.contains("hosted.paypal_checkout"));
+        assert!(
+            super::super::PENDING_CHECKOUTS_MICRO_USD_SQL
+                .contains("WHERE account_id = $1 AND replayable")
+        );
+    }
 }

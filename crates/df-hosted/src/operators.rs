@@ -17,12 +17,12 @@ use df_customer::staff_actions::{ActionTicket, StaffActionRequest};
 use df_persistence::account_store::PostgresAccountStore;
 use df_persistence::operator_store::PostgresOperatorStore;
 use df_portal::app_api::ports::{
-    ActionAdmission, AuditEntry, OperatorDirectory, OperatorGrant, PortResult,
+    ActionAdmission, AuditAppendOutcome, AuditEntry, OperatorDirectory, OperatorGrant, PortResult,
 };
 use df_portal::app_api::staff::{
-    append_console_audit, audit_entry_of, begin_staff_action, console_audit_rows, enrolment_view,
-    finish_staff_action, kept_reason, parse_token, session_operator_grant, staff_port_error,
-    staff_view,
+    append_console_audit, append_console_audit_outcome, audit_entry_of, begin_staff_action,
+    console_audit_rows, enrolment_view, finish_staff_action, kept_reason, parse_token,
+    session_operator_grant, staff_port_error, staff_view,
 };
 use df_types::OperationId;
 
@@ -132,6 +132,10 @@ impl OperatorDirectory for HostedOperators {
 
     async fn append_audit(&self, entry: AuditEntry) -> PortResult<String> {
         append_console_audit(&self.service, entry).await
+    }
+
+    async fn append_audit_outcome(&self, entry: AuditEntry) -> PortResult<AuditAppendOutcome> {
+        append_console_audit_outcome(&self.service, entry).await
     }
 
     async fn audit(&self) -> PortResult<Vec<AuditRow>> {

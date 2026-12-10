@@ -10,7 +10,14 @@
 
 use std::io::Cursor;
 
-use image::{ImageFormat, imageops};
+use image::{DynamicImage, ImageFormat, ImageReader, Limits, imageops};
+
+use crate::output::MAXIMUM_OUTPUT_PIXELS;
+
+/// Largest width or height admitted for a sheet image, in pixels.
+const MAX_IMAGE_DIMENSION_PX: u32 = 16_384;
+/// Hard cap on decoder allocations when reading a sheet image (128 MiB).
+const MAX_DECODE_ALLOC_BYTES: u64 = 128 * 1024 * 1024;
 
 /// How many views a sheet holds, side by side.
 pub const SHEET_VIEWS: u32 = 3;
@@ -69,10 +76,44 @@ impl std::fmt::Display for SheetViewError {
 
 impl std::error::Error for SheetViewError {}
 
+fn decode_bounded(bytes: &[u8]) -> Result<DynamicImage, SheetViewError> {
+    let format = match image::guess_format(bytes).map_err(|_| SheetViewError::Picture)? {
+        format @ (ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP) => format,
+        _ => return Err(SheetViewError::Picture),
+    };
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_IMAGE_DIMENSION_PX);
+    limits.max_image_height = Some(MAX_IMAGE_DIMENSION_PX);
+    limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
+
+    let mut probe = ImageReader::with_format(Cursor::new(bytes), format);
+    probe.limits(limits.clone());
+    let (width, height) = probe
+        .into_dimensions()
+        .map_err(|_| SheetViewError::Picture)?;
+    if width == 0
+        || height == 0
+        || width > MAX_IMAGE_DIMENSION_PX
+        || height > MAX_IMAGE_DIMENSION_PX
+    {
+        return Err(SheetViewError::Picture);
+    }
+    let pixels = u64::from(width)
+        .checked_mul(u64::from(height))
+        .ok_or(SheetViewError::Picture)?;
+    if pixels > MAXIMUM_OUTPUT_PIXELS {
+        return Err(SheetViewError::Picture);
+    }
+
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
+    reader.limits(limits);
+    reader.decode().map_err(|_| SheetViewError::Picture)
+}
+
 /// The `view` of the multi-view sheet `bytes`, as a PNG; `None` when the picture is not wide enough
 /// to be one (it has a single view, which is used whole).
 pub fn sheet_view(bytes: &[u8], view: SheetView) -> Result<Option<Vec<u8>>, SheetViewError> {
-    let picture = image::load_from_memory(bytes).map_err(|_| SheetViewError::Picture)?;
+    let picture = decode_bounded(bytes)?;
     let (width, height) = (picture.width(), picture.height());
     let (over, under) = MINIMUM_WIDTH_OVER_HEIGHT;
     if width.saturating_mul(under) < height.saturating_mul(over) || width < SHEET_VIEWS {
@@ -88,7 +129,7 @@ pub fn sheet_view(bytes: &[u8], view: SheetView) -> Result<Option<Vec<u8>>, Shee
     };
     let cropped = imageops::crop_imm(&picture.to_rgba8(), left, 0, taken, height).to_image();
     let mut out = Cursor::new(Vec::new());
-    image::DynamicImage::ImageRgba8(cropped)
+    DynamicImage::ImageRgba8(cropped)
         .write_to(&mut out, ImageFormat::Png)
         .map_err(|_| SheetViewError::Encode)?;
     Ok(Some(out.into_inner()))
@@ -160,6 +201,42 @@ mod tests {
     fn bytes_that_are_not_a_picture_are_refused() {
         assert_eq!(
             sheet_view(b"not a picture", SheetView::Front),
+            Err(SheetViewError::Picture)
+        );
+    }
+
+    fn png_crc32(bytes: &[u8]) -> u32 {
+        let mut crc = !0_u32;
+        for byte in bytes {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xedb8_8320 & (0_u32.wrapping_sub(crc & 1)));
+            }
+        }
+        !crc
+    }
+
+    fn spoofed_png_dimensions(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = sheet(3, 1);
+        bytes[16..20].copy_from_slice(&width.to_be_bytes());
+        bytes[20..24].copy_from_slice(&height.to_be_bytes());
+        let crc = png_crc32(&bytes[12..29]);
+        bytes[29..33].copy_from_slice(&crc.to_be_bytes());
+        bytes
+    }
+
+    #[test]
+    fn sheet_view_rejects_bomb_headers_and_unlisted_formats_before_decode() {
+        assert_eq!(
+            sheet_view(&spoofed_png_dimensions(10_000, 10_000), SheetView::Front),
+            Err(SheetViewError::Picture)
+        );
+        assert_eq!(
+            sheet_view(&spoofed_png_dimensions(20_000, 1), SheetView::Front),
+            Err(SheetViewError::Picture)
+        );
+        assert_eq!(
+            sheet_view(b"GIF89a\x01\x00\x01\x00\x00\x00\x00;", SheetView::Front),
             Err(SheetViewError::Picture)
         );
     }

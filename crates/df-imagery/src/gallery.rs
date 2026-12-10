@@ -14,7 +14,7 @@ use std::cmp::Ordering;
 use std::io::Cursor;
 
 use image::imageops::FilterType;
-use image::{DynamicImage, GenericImageView, ImageFormat, Rgb, RgbImage};
+use image::{DynamicImage, ImageFormat, ImageReader, Limits, Rgb, RgbImage};
 use serde::{Deserialize, Serialize};
 
 use crate::output::MAXIMUM_OUTPUT_PIXELS;
@@ -23,6 +23,10 @@ use crate::output::MAXIMUM_OUTPUT_PIXELS;
 pub const MAXIMUM_GALLERY_PICTURES: usize = 256;
 /// The widest or tallest a tile or the gap may be, in pixels.
 pub const MAXIMUM_TILE_SIDE_PX: u32 = 4_096;
+/// Largest width or height admitted for any gallery input image, in pixels.
+const MAX_INPUT_DIMENSION_PX: u32 = 16_384;
+/// Hard cap on decoder allocations for one gallery input image (128 MiB).
+const MAX_DECODE_ALLOC_BYTES: u64 = 128 * 1024 * 1024;
 
 /// How big and what shape each tile of a gallery is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -203,6 +207,57 @@ pub fn gallery_layout(
     })
 }
 
+fn decode_limits() -> Limits {
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_INPUT_DIMENSION_PX);
+    limits.max_image_height = Some(MAX_INPUT_DIMENSION_PX);
+    limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
+    limits
+}
+
+fn probe_picture(bytes: &[u8], index: usize) -> Result<(ImageFormat, (u32, u32)), GalleryError> {
+    let format = match image::guess_format(bytes).map_err(|_| GalleryError::Picture { index })? {
+        format @ (ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP) => format,
+        _ => return Err(GalleryError::Picture { index }),
+    };
+    let mut probe = ImageReader::with_format(Cursor::new(bytes), format);
+    probe.limits(decode_limits());
+    let (width, height) = probe
+        .into_dimensions()
+        .map_err(|_| GalleryError::Picture { index })?;
+    if width == 0
+        || height == 0
+        || width > MAX_INPUT_DIMENSION_PX
+        || height > MAX_INPUT_DIMENSION_PX
+    {
+        return Err(GalleryError::Picture { index });
+    }
+    let pixels = u64::from(width)
+        .checked_mul(u64::from(height))
+        .ok_or(GalleryError::Picture { index })?;
+    if pixels > MAXIMUM_OUTPUT_PIXELS {
+        return Err(GalleryError::Picture { index });
+    }
+    Ok((format, (width, height)))
+}
+
+fn decode_picture(
+    bytes: &[u8],
+    format: ImageFormat,
+    expected: (u32, u32),
+    index: usize,
+) -> Result<DynamicImage, GalleryError> {
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
+    reader.limits(decode_limits());
+    let picture = reader
+        .decode()
+        .map_err(|_| GalleryError::Picture { index })?;
+    if (picture.width(), picture.height()) != expected {
+        return Err(GalleryError::Picture { index });
+    }
+    Ok(picture)
+}
+
 /// One PNG that tiles `pictures` (encoded PNG, JPEG or WebP bytes) in order, and the grid it was
 /// laid out in. Nothing is drawn but the pictures: no labels, no text.
 pub fn compose_gallery<P: AsRef<[u8]>>(
@@ -217,17 +272,16 @@ pub fn compose_gallery<P: AsRef<[u8]>>(
             count: pictures.len(),
         });
     }
-    let decoded = pictures
+    let probed = pictures
         .iter()
         .enumerate()
-        .map(|(index, bytes)| {
-            image::load_from_memory(bytes.as_ref()).map_err(|_| GalleryError::Picture { index })
-        })
+        .map(|(index, bytes)| probe_picture(bytes.as_ref(), index))
         .collect::<Result<Vec<_>, _>>()?;
-    let shapes: Vec<(u32, u32)> = decoded.iter().map(GenericImageView::dimensions).collect();
+    let shapes: Vec<(u32, u32)> = probed.iter().map(|&(_, shape)| shape).collect();
     let layout = gallery_layout(&shapes, spec)?;
     let mut sheet = RgbImage::from_pixel(layout.width_px, layout.height_px, Rgb(spec.background));
-    for (index, picture) in decoded.iter().enumerate() {
+    for (index, (bytes, &(format, shape))) in pictures.iter().zip(probed.iter()).enumerate() {
+        let picture = decode_picture(bytes.as_ref(), format, shape, index)?;
         let fitted = picture
             .resize(
                 layout.tile_width_px,
@@ -254,4 +308,53 @@ pub fn compose_gallery<P: AsRef<[u8]>>(
         png: out.into_inner(),
         layout,
     })
+}
+
+#[cfg(test)]
+mod bounded_decode_tests {
+    use super::*;
+
+    fn png_crc32(bytes: &[u8]) -> u32 {
+        let mut crc = !0_u32;
+        for byte in bytes {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xedb8_8320 & (0_u32.wrapping_sub(crc & 1)));
+            }
+        }
+        !crc
+    }
+
+    fn spoofed_png_dimensions(width: u32, height: u32) -> Vec<u8> {
+        let mut out = Cursor::new(Vec::new());
+        DynamicImage::ImageRgb8(RgbImage::from_pixel(1, 1, Rgb([0, 0, 0])))
+            .write_to(&mut out, ImageFormat::Png)
+            .unwrap();
+        let mut bytes = out.into_inner();
+        bytes[16..20].copy_from_slice(&width.to_be_bytes());
+        bytes[20..24].copy_from_slice(&height.to_be_bytes());
+        let crc = png_crc32(&bytes[12..29]);
+        bytes[29..33].copy_from_slice(&crc.to_be_bytes());
+        bytes
+    }
+
+    #[test]
+    fn compose_gallery_rejects_bomb_headers_and_unlisted_formats_before_decode() {
+        let spec = GallerySpec::default();
+        // 10_000 x 10_000 = 100M pixels (> MAXIMUM_OUTPUT_PIXELS) rejected from header.
+        assert_eq!(
+            compose_gallery(&[spoofed_png_dimensions(10_000, 10_000)], &spec),
+            Err(GalleryError::Picture { index: 0 })
+        );
+        // 20_000 x 1 exceeds MAX_INPUT_DIMENSION_PX (16_384).
+        assert_eq!(
+            compose_gallery(&[spoofed_png_dimensions(20_000, 1)], &spec),
+            Err(GalleryError::Picture { index: 0 })
+        );
+        // Non-allowlisted format (GIF header) is rejected before decoding.
+        assert_eq!(
+            compose_gallery(&[b"GIF89a\x01\x00\x01\x00\x00\x00\x00;".to_vec()], &spec),
+            Err(GalleryError::Picture { index: 0 })
+        );
+    }
 }
