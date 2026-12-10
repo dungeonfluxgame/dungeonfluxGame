@@ -23,12 +23,16 @@ use df_playground::look::wire::PackStatus;
 use df_playground::overlay::Edit;
 use df_playground::pages::wire::{BuyDone, PagesErrorKind};
 use df_playground::path::{
-    PLAY_HELLO, PLAY_HEROES, PLAY_JOIN, PLAY_JOIN_CODE, PLAY_JOIN_STATUS, PLAY_ROOM,
-    PLAY_SEAT_ACTION, PLAY_SEAT_HOST, PLAY_SEAT_PRIVACY, PLAY_SEAT_TRANSCRIBE, PLAY_SEAT_VIEW,
+    PLAY_HELLO, PLAY_HERO_ACCOUNT, PLAY_HERO_CHRONICLE, PLAY_HERO_DELETE, PLAY_HERO_EXPORT,
+    PLAY_HERO_IMPORT, PLAY_HERO_RENAME, PLAY_HEROES, PLAY_JOIN, PLAY_JOIN_CODE, PLAY_JOIN_STATUS,
+    PLAY_ROOM, PLAY_SEAT_ACTION, PLAY_SEAT_HOST, PLAY_SEAT_PRIVACY, PLAY_SEAT_TRANSCRIBE,
+    PLAY_SEAT_VIEW,
 };
 use df_playground::scene::SceneChange;
 use df_playground::seat::wire::{
-    AnsweredBy, CastDone, CodeCheck, CodeTaken, HelloReply, HeroesReply, HostChoice,
+    AnsweredBy, CastDone, ChronicleDecision, CodeCheck, CodeTaken, HelloReply,
+    HeroAccountLinkRequest, HeroChronicleEntry, HeroDeleteRequest, HeroExportRequest,
+    HeroImportRequest, HeroPassportReply, HeroRenameRequest, HeroesReply, HostChoice,
     HostClaimReply, HostClaimRequest, JoinRequest, JoinStatus, LobbyStep, RoomPrivacyReply,
     RoomPrivacyRequest, RoomReply, RoomState, SayKind, SeatAction, SeatCard, SeatIntentReply,
     SeatOutcome, SeatStory, SeatStt, SeatView, StoryLine, TableHero, TablePlayer, TableStage,
@@ -704,6 +708,11 @@ pub(crate) async fn build_seat_view(
                 Vec::new()
             },
             active_battle: state.battle_session().battle_for_seat(seat),
+            pending_chronicle: state
+                .seats()
+                .scenario()
+                .and_then(|scenario| scenario.pending_chronicle(seat))
+                .map(Box::new),
         })
     }
     .await;
@@ -2363,6 +2372,189 @@ async fn host_kick_seat(
     answer_phone(&state, result)
 }
 
+/// `POST PLAY_HERO_CHRONICLE`: player's end-of-run choice to keep the adventure's story (and
+/// optionally earned loot/progression) in their saved hero's backstory, or discard it ("it never
+/// happened").
+async fn hero_chronicle(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    bytes: Result<Bytes, BytesRejection>,
+) -> Response {
+    let result = async {
+        let SeatCaller { record } = SeatCaller::of(&state, &headers).await?;
+        let decision: ChronicleDecision = read_body(bytes)?;
+        let offer = state
+            .seats()
+            .scenario()
+            .and_then(|scenario| scenario.take_pending_chronicle(record.seat))
+            .ok_or(SeatError::NotApplied)?;
+        let mut open = state.seats().open().await?;
+        let card = if decision.keep_story {
+            let entry = HeroChronicleEntry {
+                adventure_id: offer.adventure_id,
+                title: offer.title,
+                summary: offer.summary,
+                recorded_at_ms: now_ms(),
+            };
+            let carry = decision.keep_items.then_some(offer.earned_carry_over);
+            let card = open
+                .books()
+                .append_chronicle(&record.key, offer.hero_id, entry, carry)?;
+            open.save(Book::Heroes).await?;
+            card
+        } else {
+            open.books()
+                .heroes_of(&record.key)?
+                .into_iter()
+                .find(|hero| hero.id == offer.hero_id)
+                .ok_or(SeatError::UnknownHero {
+                    hero: offer.hero_id,
+                })?
+        };
+        drop(open);
+        state.record_line(format!(
+            "SEAT hero_chronicle seat={} hero={} kept={} items={}",
+            record.seat, offer.hero_id, decision.keep_story, decision.keep_items
+        ));
+        Ok::<_, SeatError>(card)
+    }
+    .await;
+    answer_phone(&state, result)
+}
+
+/// `POST PLAY_HERO_RENAME`: renames an owned saved hero.
+async fn hero_rename(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    bytes: Result<Bytes, BytesRejection>,
+) -> Response {
+    let result = async {
+        let SeatCaller { record } = SeatCaller::of(&state, &headers).await?;
+        let HeroRenameRequest { hero, name } = read_body(bytes)?;
+        let name = checked_name(&name)?;
+        let mut open = state.seats().open().await?;
+        let card = open
+            .books()
+            .rename_hero(&record.key, hero, name.to_owned())?;
+        open.save(Book::Heroes).await?;
+        drop(open);
+        state.record_line(format!(
+            "SEAT hero_renamed seat={} hero={hero}",
+            record.seat
+        ));
+        Ok::<_, SeatError>(card)
+    }
+    .await;
+    answer_phone(&state, result)
+}
+
+/// `POST PLAY_HERO_DELETE`: deletes an owned saved hero (refused while in active play).
+async fn hero_delete(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    bytes: Result<Bytes, BytesRejection>,
+) -> Response {
+    let result = async {
+        let SeatCaller { record } = SeatCaller::of(&state, &headers).await?;
+        let HeroDeleteRequest { hero } = read_body(bytes)?;
+        let gathering = match state.engine() {
+            Ok(engine) => match engine.intent_view(AudienceSpec::Tv).await {
+                Ok(view) => table::is_gathering(&view),
+                Err(_) => false,
+            },
+            Err(_) => true,
+        };
+        if !gathering && record.hero == Some(hero) {
+            return Err(SeatError::NotApplied);
+        }
+        let mut open = state.seats().open().await?;
+        open.books().delete_hero(&record.key, hero)?;
+        open.save(Book::Seats).await?;
+        open.save(Book::Heroes).await?;
+        let heroes = open.books().heroes_of(&record.key)?;
+        drop(open);
+        state.record_line(format!(
+            "SEAT hero_deleted seat={} hero={hero}",
+            record.seat
+        ));
+        Ok::<_, SeatError>(HeroesReply { heroes })
+    }
+    .await;
+    answer_phone(&state, result)
+}
+
+/// `POST PLAY_HERO_EXPORT`: exports an owned hero as a portable `DFHERO1:...` passport code.
+async fn hero_export(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    bytes: Result<Bytes, BytesRejection>,
+) -> Response {
+    let result = async {
+        let SeatCaller { record } = SeatCaller::of(&state, &headers).await?;
+        let HeroExportRequest { hero } = read_body(bytes)?;
+        let mut open = state.seats().open().await?;
+        let code = open.books().export_hero(&record.key, hero)?;
+        drop(open);
+        state.record_line(format!(
+            "SEAT hero_exported seat={} hero={hero}",
+            record.seat
+        ));
+        Ok::<_, SeatError>(HeroPassportReply { hero, code })
+    }
+    .await;
+    answer_phone(&state, result)
+}
+
+/// `POST PLAY_HERO_IMPORT`: imports a portable `DFHERO1:...` passport into the caller's library.
+async fn hero_import(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    bytes: Result<Bytes, BytesRejection>,
+) -> Response {
+    let result = async {
+        let SeatCaller { record } = SeatCaller::of(&state, &headers).await?;
+        let HeroImportRequest { code } = read_body(bytes)?;
+        let mut open = state.seats().open().await?;
+        let card = open.books().import_hero(&record.key, &code, now_ms())?;
+        open.save(Book::Heroes).await?;
+        drop(open);
+        state.record_line(format!(
+            "SEAT hero_imported seat={} hero={}",
+            record.seat, card.id
+        ));
+        Ok::<_, SeatError>(card)
+    }
+    .await;
+    answer_phone(&state, result)
+}
+
+/// `POST PLAY_HERO_ACCOUNT`: links an owned hero and the caller's seat to a DungeonFlux account
+/// identifier for cross-device / cross-seat hero library sharing.
+async fn hero_account_link(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    bytes: Result<Bytes, BytesRejection>,
+) -> Response {
+    let result = async {
+        let SeatCaller { record } = SeatCaller::of(&state, &headers).await?;
+        let HeroAccountLinkRequest { hero, account_id } = read_body(bytes)?;
+        let mut open = state.seats().open().await?;
+        let card = open
+            .books()
+            .link_seat_hero_account(&record.key, hero, account_id)?;
+        open.save(Book::Seats).await?;
+        open.save(Book::Heroes).await?;
+        drop(open);
+        state.record_line(format!(
+            "SEAT hero_account_linked seat={} hero={hero}",
+            record.seat
+        ));
+        Ok::<_, SeatError>(card)
+    }
+    .await;
+    answer_phone(&state, result)
+}
+
 /// The phone's seat routes, for the player listener and the loopback listener.
 pub(crate) fn player_router(state: Arc<AppState>) -> Router {
     Router::new()
@@ -2372,6 +2564,12 @@ pub(crate) fn player_router(state: Arc<AppState>) -> Router {
         .route(PLAY_JOIN_CODE, post(join_code_check))
         .route(PLAY_JOIN_STATUS, get(join_status))
         .route(PLAY_HEROES, get(heroes))
+        .route(PLAY_HERO_CHRONICLE, post(hero_chronicle))
+        .route(PLAY_HERO_RENAME, post(hero_rename))
+        .route(PLAY_HERO_DELETE, post(hero_delete))
+        .route(PLAY_HERO_EXPORT, post(hero_export))
+        .route(PLAY_HERO_IMPORT, post(hero_import))
+        .route(PLAY_HERO_ACCOUNT, post(hero_account_link))
         .route(PLAY_SEAT_VIEW, get(seat_view))
         .route(PLAY_SEAT_ACTION, post(seat_action))
         .route(PLAY_SEAT_PRIVACY, post(room_privacy))

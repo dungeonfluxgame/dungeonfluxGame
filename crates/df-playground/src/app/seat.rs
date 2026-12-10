@@ -45,9 +45,10 @@ use crate::lobby::model::room_code;
 use crate::net::{Call, CallError, NetError, call};
 use crate::pages::wire::PagesErrorKind;
 use crate::path::{
-    PLAY_HELLO, PLAY_HEROES, PLAY_JOIN, PLAY_JOIN_CODE, PLAY_JOIN_STATUS, PLAY_ROOM,
-    PLAY_SEAT_ACTION, PLAY_SEAT_HOST, PLAY_SEAT_HOST_KICK, PLAY_SEAT_HOST_SKIP, PLAY_SEAT_PRIVACY,
-    PLAY_SEAT_VIEW, query_value,
+    PLAY_HELLO, PLAY_HERO_ACCOUNT, PLAY_HERO_CHRONICLE, PLAY_HERO_DELETE, PLAY_HERO_EXPORT,
+    PLAY_HERO_IMPORT, PLAY_HERO_RENAME, PLAY_HEROES, PLAY_JOIN, PLAY_JOIN_CODE, PLAY_JOIN_STATUS,
+    PLAY_ROOM, PLAY_SEAT_ACTION, PLAY_SEAT_HOST, PLAY_SEAT_HOST_KICK, PLAY_SEAT_HOST_SKIP,
+    PLAY_SEAT_PRIVACY, PLAY_SEAT_VIEW, query_value,
 };
 use crate::phone_kit::shell::PhoneHeader;
 use crate::seat::play::{RollSeen, play_of};
@@ -1433,6 +1434,117 @@ async fn on_tap(tap: SeatTap) {
                 );
             }
             poll_once().await;
+        }
+        SeatTap::ChronicleKeepAll | SeatTap::ChronicleKeepStory | SeatTap::ChronicleDiscard => {
+            let decision = crate::seat::wire::ChronicleDecision {
+                keep_story: !matches!(tap, SeatTap::ChronicleDiscard),
+                keep_items: matches!(tap, SeatTap::ChronicleKeepAll),
+            };
+            let answer =
+                post::<_, crate::seat::wire::HeroCard>(PLAY_HERO_CHRONICLE, &decision).await;
+            if let Err(error) = answer {
+                log_error(
+                    ErrorSource::Net,
+                    &format!("could not save chronicle choice: {}", player_words(&error)),
+                );
+            }
+            poll_once().await;
+        }
+        SeatTap::ImportHero => {
+            let code = typed_name().unwrap_or_default();
+            if code.trim().is_empty() {
+                log_error(
+                    ErrorSource::Net,
+                    "paste a DFHERO1:... passport code in the field first",
+                );
+                return;
+            }
+            let body = crate::seat::wire::HeroImportRequest { code };
+            match post::<_, crate::seat::wire::HeroCard>(PLAY_HERO_IMPORT, &body).await {
+                Ok(_) => {
+                    if let Ok(reply) = get::<HeroesReply>(PLAY_HEROES).await {
+                        apply(SeatEvent::HeroesLoaded(reply.heroes));
+                    }
+                }
+                Err(error) => {
+                    log_error(
+                        ErrorSource::Net,
+                        &format!("could not import hero: {}", player_words(&error)),
+                    );
+                }
+            }
+        }
+        SeatTap::ExportHero(hero) => {
+            let body = crate::seat::wire::HeroExportRequest { hero };
+            match post::<_, crate::seat::wire::HeroPassportReply>(PLAY_HERO_EXPORT, &body).await {
+                Ok(reply) => {
+                    if let Some(doc) = web_sys::window().and_then(|w| w.document())
+                        && let Some(el) = doc.get_element_by_id(NAME_FIELD_ID)
+                        && let Ok(input) = el.dyn_into::<HtmlInputElement>()
+                    {
+                        input.set_value(&reply.code);
+                    }
+                }
+                Err(error) => {
+                    log_error(
+                        ErrorSource::Net,
+                        &format!("could not export hero: {}", player_words(&error)),
+                    );
+                }
+            }
+        }
+        SeatTap::RenameHero(hero) => {
+            let name = typed_name().unwrap_or_default();
+            if name.trim().is_empty() {
+                log_error(
+                    ErrorSource::Net,
+                    "type the new hero name in the field first",
+                );
+                return;
+            }
+            let body = crate::seat::wire::HeroRenameRequest { hero, name };
+            match post::<_, crate::seat::wire::HeroCard>(PLAY_HERO_RENAME, &body).await {
+                Ok(_) => {
+                    if let Ok(reply) = get::<HeroesReply>(PLAY_HEROES).await {
+                        apply(SeatEvent::HeroesLoaded(reply.heroes));
+                    }
+                }
+                Err(error) => {
+                    log_error(
+                        ErrorSource::Net,
+                        &format!("could not rename hero: {}", player_words(&error)),
+                    );
+                }
+            }
+        }
+        SeatTap::DeleteHero(hero) => {
+            let body = crate::seat::wire::HeroDeleteRequest { hero };
+            match post::<_, HeroesReply>(PLAY_HERO_DELETE, &body).await {
+                Ok(reply) => apply(SeatEvent::HeroesLoaded(reply.heroes)),
+                Err(error) => {
+                    log_error(
+                        ErrorSource::Net,
+                        &format!("could not delete hero: {}", player_words(&error)),
+                    );
+                }
+            }
+        }
+        SeatTap::LinkHeroAccount(hero) => {
+            let account_id = typed_name().unwrap_or_default();
+            let body = crate::seat::wire::HeroAccountLinkRequest { hero, account_id };
+            match post::<_, crate::seat::wire::HeroCard>(PLAY_HERO_ACCOUNT, &body).await {
+                Ok(_) => {
+                    if let Ok(reply) = get::<HeroesReply>(PLAY_HEROES).await {
+                        apply(SeatEvent::HeroesLoaded(reply.heroes));
+                    }
+                }
+                Err(error) => {
+                    log_error(
+                        ErrorSource::Net,
+                        &format!("could not link hero account: {}", player_words(&error)),
+                    );
+                }
+            }
         }
         SeatTap::PlayHero(hero) => {
             let answer = act(SeatAction::Hero { said: 0, hero }, None).await;

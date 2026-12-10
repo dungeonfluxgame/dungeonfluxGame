@@ -45,7 +45,7 @@ use std::sync::{Arc, PoisonError};
 
 use tokio::sync::Mutex;
 
-use df_playground::seat::wire::DayEnd;
+use df_playground::seat::wire::{CarriedItem, DayEnd, HeroCarryOver, PendingChronicleOffer};
 
 use super::adventure::AdventureMode;
 use super::book::{Book, HeroRecord, SeatRecord};
@@ -72,6 +72,8 @@ pub struct Scenario {
     running: Mutex<Option<Running>>,
     /// How the last day ended; none while it runs.
     ended: std::sync::Mutex<Option<Ended>>,
+    /// Per-seat end-of-run chronicle & loot carry-over offers awaiting player decision.
+    pending_chronicles: std::sync::Mutex<std::collections::HashMap<u64, PendingChronicleOffer>>,
 }
 
 /// The run going now: the task waiting on the runner, the runner's process id, and each seat of
@@ -236,7 +238,41 @@ impl Scenario {
             port,
             running: Mutex::new(None),
             ended: std::sync::Mutex::new(None),
+            pending_chronicles: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
+    }
+
+    /// Pending end-of-run chronicle & loot carry-over offer for `seat`, if any.
+    pub(crate) fn pending_chronicle(&self, seat: u64) -> Option<PendingChronicleOffer> {
+        self.pending_chronicles
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&seat)
+            .cloned()
+    }
+
+    /// Records a pending end-of-run chronicle offer for `seat`.
+    pub(crate) fn set_pending_chronicle(&self, seat: u64, offer: PendingChronicleOffer) {
+        self.pending_chronicles
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(seat, offer);
+    }
+
+    /// Consumes and returns the pending chronicle offer for `seat`, if any.
+    pub(crate) fn take_pending_chronicle(&self, seat: u64) -> Option<PendingChronicleOffer> {
+        self.pending_chronicles
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&seat)
+    }
+
+    /// Clears all pending chronicle offers when a new run begins.
+    fn clear_pending_chronicles(&self) {
+        self.pending_chronicles
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 
     /// How `seat`'s day ended, when it ended.
@@ -707,7 +743,106 @@ pub(crate) async fn kit_for_day(app: &Arc<AppState>, hero: u64) -> Result<(), &'
             return Err("no_bag");
         }
     });
+    apply_hero_carry_over(app, hero).await;
     Ok(())
+}
+
+/// Applies any saved cross-campaign carried gold and items from `HeroRecord::carry_over` into
+/// `hero`'s live `WorldBook` inventory at the start of a new adventure.
+pub(crate) async fn apply_hero_carry_over(app: &Arc<AppState>, hero: u64) {
+    let carry_over = {
+        let Ok(mut open) = app.seats().open().await else {
+            return;
+        };
+        open.books()
+            .hero(hero)
+            .map(|record| record.carry_over.clone())
+            .unwrap_or_default()
+    };
+    if carry_over.is_empty() {
+        return;
+    }
+    let owner = persona_of(hero);
+    let gp = carry_over.gold_cp / 100;
+    let cp = carry_over.gold_cp % 100;
+    if gp > 0 {
+        let _ = crate::world::inventory::gain_starting_coins(
+            app,
+            &owner,
+            df_rules::coins::Denomination::Gp,
+            gp,
+            "carried from a prior adventure",
+        )
+        .await;
+    }
+    if cp > 0 {
+        let _ = crate::world::inventory::gain_starting_coins(
+            app,
+            &owner,
+            df_rules::coins::Denomination::Cp,
+            cp,
+            "carried from a prior adventure",
+        )
+        .await;
+    }
+    let mut granted_items = 0_usize;
+    for item in &carry_over.items {
+        if item.qty == 0 || item.item_id.trim().is_empty() {
+            continue;
+        }
+        if crate::world::inventory::receive(
+            app,
+            &owner,
+            &item.item_id,
+            u64::from(item.qty),
+            "carried from a prior adventure",
+        )
+        .await
+        .is_ok()
+        {
+            granted_items += 1;
+        }
+    }
+    app.record_line(format!(
+        "SCENARIO carry_over hero={hero} gold_cp={} xp={} items={granted_items}",
+        carry_over.gold_cp, carry_over.xp
+    ));
+}
+
+/// Snapshots a hero's live `WorldBook` inventory into a `HeroCarryOver` at run completion.
+pub(crate) fn snapshot_carry_over(app: &Arc<AppState>, persona: &str) -> HeroCarryOver {
+    let world = app.world_book().snapshot();
+    let Some(inventory) = world.inventories.get(persona) else {
+        return HeroCarryOver::default();
+    };
+    let mut gold_cp = 0_u64;
+    let mut items = Vec::new();
+    for entry in &inventory.items {
+        if entry.count == 0 {
+            continue;
+        }
+        if let Some(coin) = entry.coin {
+            let unit_cp = match coin {
+                df_rules::coins::Denomination::Cp => 1,
+                df_rules::coins::Denomination::Sp => 10,
+                df_rules::coins::Denomination::Ep => 50,
+                df_rules::coins::Denomination::Gp => 100,
+                df_rules::coins::Denomination::Pp => 1_000,
+            };
+            gold_cp = gold_cp.saturating_add(entry.count.saturating_mul(unit_cp));
+        } else if items.len() < super::passport::MAX_CARRIED_ITEMS {
+            items.push(CarriedItem {
+                item_id: entry.id.clone(),
+                name: entry.name.clone(),
+                qty: u32::try_from(entry.count).unwrap_or(u32::MAX),
+            });
+        }
+    }
+    HeroCarryOver {
+        gold_cp,
+        xp: 0,
+        items,
+    }
 }
 
 /// What the runner is told of one hero of the party: who they are and their looks.
@@ -723,6 +858,12 @@ impl Prepared {
     fn numbered(&self) -> Vec<(String, String)> {
         let hero = &self.launch.hero;
         let prefix = format!("DF_RUN_HERO_{}", self.launch.seat);
+        let chronicle_text = hero
+            .chronicle
+            .iter()
+            .map(|entry| format!("{}: {}", entry.title, entry.summary))
+            .collect::<Vec<_>>()
+            .join(" | ");
         [
             ("ID", hero.id.to_string()),
             ("NAME", hero.name.clone()),
@@ -732,6 +873,7 @@ impl Prepared {
             ("LOOK", self.look.clone()),
             ("LOOK_KEY", look_key(&self.sheet, &self.look)),
             ("PERSONA", self.persona.clone()),
+            ("CHRONICLE", chronicle_text),
         ]
         .into_iter()
         .map(|(name, value)| (format!("{prefix}_{name}"), value))
@@ -756,6 +898,7 @@ pub(crate) async fn launch(
         return true;
     }
     scenario.set_ended(None);
+    scenario.clear_pending_chronicles();
     let party = party_of(&launches);
     let mut prepared = Vec::with_capacity(launches.len());
     for mut launch in launches {
@@ -1051,6 +1194,43 @@ pub(crate) async fn launch(
             seats_text(ending.iter().map(|(seat, _)| *seat))
         ));
         if end == DayEnd::Finished {
+            // Snapshot per-seat end-of-run chronicle & loot offers before unbinding so each
+            // player can choose "Keep in my backstory" or "It never happened".
+            if let Some(scenario) = watcher.seats().scenario() {
+                let story_file = crate::persona::story::story_path(&watcher);
+                let (adv_id, adv_title, clues_found) =
+                    match crate::persona::story::read_story(&story_file) {
+                        Ok(story) => (
+                            story.title.to_ascii_lowercase().replace(' ', "-"),
+                            story.title.clone(),
+                            story.findings.seen.len(),
+                        ),
+                        Err(_) => ("adventure".to_owned(), "Tonight's adventure".to_owned(), 0),
+                    };
+                for (seat, persona) in &ending {
+                    if let Some(hero_id) = hero_of_persona(persona) {
+                        let earned_carry_over = snapshot_carry_over(&watcher, persona);
+                        let summary = if clues_found > 0 {
+                            format!(
+                                "Completed {adv_title}, uncovering {clues_found} key clues \
+                                 along the way."
+                            )
+                        } else {
+                            format!("Completed {adv_title} and lived to tell the tale.")
+                        };
+                        scenario.set_pending_chronicle(
+                            *seat,
+                            PendingChronicleOffer {
+                                hero_id,
+                                adventure_id: adv_id.clone(),
+                                title: adv_title.clone(),
+                                summary,
+                                earned_carry_over,
+                            },
+                        );
+                    }
+                }
+            }
             // A finished story removes its in-progress save so Continue lists only unfinished runs.
             if let Some(save_id) = watcher.seats().active_save_id() {
                 let dir = super::saves::saves_directory(&watcher);
@@ -1129,6 +1309,8 @@ mod hero_reference_tests {
             legacy_ready: None,
             last_played_ms: None,
             account_id: None,
+            chronicle: Vec::new(),
+            carry_over: Default::default(),
             backstory: Default::default(),
             base_backstory: Default::default(),
             base_picks: Default::default(),

@@ -47,6 +47,22 @@ pub enum SeatTap {
     HostSkip(u64),
     /// Host phone removes/kicks another seat from the table (`PLAY_SEAT_HOST_KICK`).
     HostKick(u64),
+    /// Keep end-of-run story memory AND earned carry-over loot (`PLAY_HERO_CHRONICLE`).
+    ChronicleKeepAll,
+    /// Keep end-of-run story memory only (`PLAY_HERO_CHRONICLE`).
+    ChronicleKeepStory,
+    /// Discard end-of-run story memory ("It never happened") (`PLAY_HERO_CHRONICLE`).
+    ChronicleDiscard,
+    /// Import a portable `DFHERO1:...` hero passport (`PLAY_HERO_IMPORT`).
+    ImportHero,
+    /// Export a hero as a portable `DFHERO1:...` passport (`PLAY_HERO_EXPORT`).
+    ExportHero(u64),
+    /// Rename an owned hero (`PLAY_HERO_RENAME`).
+    RenameHero(u64),
+    /// Delete an owned hero (`PLAY_HERO_DELETE`).
+    DeleteHero(u64),
+    /// Link an owned hero and seat to a DungeonFlux account ID (`PLAY_HERO_ACCOUNT`).
+    LinkHeroAccount(u64),
 }
 
 const TAP_PREFIX: &str = "seat:";
@@ -76,6 +92,14 @@ impl SeatTap {
             Self::DeleteSave(index) => format!("delete-save-{index}"),
             Self::HostSkip(seat) => format!("host-skip-{seat}"),
             Self::HostKick(seat) => format!("host-kick-{seat}"),
+            Self::ChronicleKeepAll => "chronicle-keep-all".to_owned(),
+            Self::ChronicleKeepStory => "chronicle-keep-story".to_owned(),
+            Self::ChronicleDiscard => "chronicle-discard".to_owned(),
+            Self::ImportHero => "hero-import".to_owned(),
+            Self::ExportHero(id) => format!("hero-export-{id}"),
+            Self::RenameHero(id) => format!("hero-rename-{id}"),
+            Self::DeleteHero(id) => format!("hero-delete-{id}"),
+            Self::LinkHeroAccount(id) => format!("hero-account-{id}"),
         };
         format!("{TAP_PREFIX}{word}")
     }
@@ -97,8 +121,16 @@ impl SeatTap {
             "enter-code" => Some(Self::EnterCode),
             "privacy-hide" => Some(Self::RoomPrivacy(true)),
             "privacy-show" => Some(Self::RoomPrivacy(false)),
+            "chronicle-keep-all" => Some(Self::ChronicleKeepAll),
+            "chronicle-keep-story" => Some(Self::ChronicleKeepStory),
+            "chronicle-discard" => Some(Self::ChronicleDiscard),
+            "hero-import" => Some(Self::ImportHero),
             _ => numbered("friend-pick-")
                 .map(Self::PickFriend)
+                .or_else(|| numbered("hero-export-").map(Self::ExportHero))
+                .or_else(|| numbered("hero-rename-").map(Self::RenameHero))
+                .or_else(|| numbered("hero-delete-").map(Self::DeleteHero))
+                .or_else(|| numbered("hero-account-").map(Self::LinkHeroAccount))
                 .or_else(|| numbered("hero-").map(Self::PlayHero))
                 .or_else(|| {
                     numbered("say-")
@@ -531,7 +563,20 @@ fn friends_screen(machine: &SeatMachine) -> JoinScreen {
 }
 
 fn hero_card(hero: &HeroCard) -> JoinCard {
-    let build = build_line(&hero.species, &hero.class);
+    let mut subtitle = build_line(&hero.species, &hero.class);
+    if !hero.chronicle.is_empty() {
+        let count = hero.chronicle.len();
+        let word = if count == 1 { "tale" } else { "tales" };
+        subtitle.push_str(&format!(" · {count} {word}"));
+    }
+    if hero.carry_over.gold_cp >= 100 {
+        subtitle.push_str(&format!(" · {} gp", hero.carry_over.gold_cp / 100));
+    }
+    if !hero.carry_over.items.is_empty() {
+        let count = hero.carry_over.items.len();
+        let word = if count == 1 { "item" } else { "items" };
+        subtitle.push_str(&format!(" · {count} {word}"));
+    }
     JoinCard {
         // The headshot made at lock-in, else the approved portrait.
         picture: hero
@@ -545,7 +590,7 @@ fn hero_card(hero: &HeroCard) -> JoinCard {
             tone: PillTone::Accent,
             glyph: None,
         }),
-        ..card(&hero.name, Some(&build), SeatTap::PlayHero(hero.id))
+        ..card(&hero.name, Some(&subtitle), SeatTap::PlayHero(hero.id))
     }
 }
 
@@ -817,11 +862,16 @@ fn choose_hero(machine: &SeatMachine, seat: &SeatCard, heroes: Option<&[HeroCard
     let mut screen = JoinScreen {
         header: Some(seat_header(machine, seat)),
         heading: Some("Your hero".to_owned()),
-        buttons: vec![button(
-            "Make a new hero",
-            ButtonKind::Primary,
-            SeatTap::MakeHero,
-        )],
+        name_field: true,
+        field_label: Some("Passport code, new hero name, or account ID".to_owned()),
+        buttons: vec![
+            button("Make a new hero", ButtonKind::Primary, SeatTap::MakeHero),
+            button(
+                "Import hero code",
+                ButtonKind::Secondary,
+                SeatTap::ImportHero,
+            ),
+        ],
         ..JoinScreen::default()
     };
     match heroes {
@@ -833,7 +883,31 @@ fn choose_hero(machine: &SeatMachine, seat: &SeatCard, heroes: Option<&[HeroCard
                 glyph: Some(PhoneGlyph::Hero),
             });
         }
-        Some(heroes) => screen.cards = heroes.iter().map(hero_card).collect(),
+        Some(heroes) => {
+            screen.cards = heroes.iter().map(hero_card).collect();
+            for hero in heroes {
+                screen.buttons.push(button(
+                    &format!("Export {}", hero.name),
+                    ButtonKind::Secondary,
+                    SeatTap::ExportHero(hero.id),
+                ));
+                screen.buttons.push(button(
+                    &format!("Rename {}", hero.name),
+                    ButtonKind::Secondary,
+                    SeatTap::RenameHero(hero.id),
+                ));
+                screen.buttons.push(button(
+                    &format!("Link account: {}", hero.name),
+                    ButtonKind::Secondary,
+                    SeatTap::LinkHeroAccount(hero.id),
+                ));
+                screen.buttons.push(button(
+                    &format!("Delete {}", hero.name),
+                    ButtonKind::Danger,
+                    SeatTap::DeleteHero(hero.id),
+                ));
+            }
+        }
     }
     // The host may put the TV back on its home screen before a hero is chosen.
     if machine.table().is_some_and(|view| view.is_host) {
@@ -895,6 +969,53 @@ fn seated(machine: &SeatMachine, seat: &SeatCard, view: Option<&SeatView>) -> Op
     }
     if view.tv_screen == TvScreen::Home {
         return Some(home_screen(machine, seat, view));
+    }
+    // When a run just finished and this player has a pending end-of-run chronicle decision,
+    // surface the memory preview + Keep / "It never happened" choice right at the top.
+    if let Some(offer) = view.pending_chronicle.as_ref() {
+        let mut choice_buttons = Vec::new();
+        if !offer.earned_carry_over.is_empty() {
+            choice_buttons.push(button(
+                "Keep story & loot in my backstory",
+                ButtonKind::Primary,
+                SeatTap::ChronicleKeepAll,
+            ));
+            choice_buttons.push(button(
+                "Keep story only",
+                ButtonKind::Secondary,
+                SeatTap::ChronicleKeepStory,
+            ));
+        } else {
+            choice_buttons.push(button(
+                "Keep in my backstory",
+                ButtonKind::Primary,
+                SeatTap::ChronicleKeepStory,
+            ));
+        }
+        choice_buttons.push(button(
+            "It never happened",
+            ButtonKind::Danger,
+            SeatTap::ChronicleDiscard,
+        ));
+        let mut lead = offer.summary.clone();
+        if !offer.earned_carry_over.is_empty() {
+            let gp = offer.earned_carry_over.gold_cp / 100;
+            let item_count = offer.earned_carry_over.items.len();
+            lead.push_str(&format!(" Carry-over loot: {gp} gp, {item_count} item(s)."));
+        }
+        return Some(JoinScreen {
+            header: Some(seat_header(machine, seat)),
+            status: Some(Pill {
+                text: "Adventure complete".to_owned(),
+                tone: PillTone::Good,
+                glyph: None,
+            }),
+            heading: Some(format!("Remember {}?", offer.title)),
+            lead: Some(lead),
+            buttons: choice_buttons,
+            notice: problem(machine),
+            ..JoinScreen::default()
+        });
     }
     let mut buttons = Vec::new();
     let (present, ready) = readiness(&view.players);

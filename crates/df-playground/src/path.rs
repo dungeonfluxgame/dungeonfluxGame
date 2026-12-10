@@ -148,6 +148,22 @@ pub const PLAY_CREATION_ACCOUNT: &str = "/play/creation/account";
 pub const PLAY_SEAT_HOST_SKIP: &str = "/play/seat/host/skip";
 /// Host phone removes/kicks another seat from the table (POST `{ "seat": N }`).
 pub const PLAY_SEAT_HOST_KICK: &str = "/play/seat/host/kick";
+/// Player chooses at run end whether to keep the adventure's story/loot on their hero
+/// (POST `seat::wire::ChronicleDecision`, `seat::wire::HeroCard`).
+pub const PLAY_HERO_CHRONICLE: &str = "/play/seat/hero/chronicle";
+/// Player renames one of their saved heroes (POST `seat::wire::HeroRenameRequest`, `HeroCard`).
+pub const PLAY_HERO_RENAME: &str = "/play/seat/hero/rename";
+/// Player deletes one of their saved heroes (POST `seat::wire::HeroDeleteRequest`, `HeroesReply`).
+pub const PLAY_HERO_DELETE: &str = "/play/seat/hero/delete";
+/// Player exports a portable hero transfer passport (POST `seat::wire::HeroExportRequest`,
+/// `seat::wire::HeroPassportReply`).
+pub const PLAY_HERO_EXPORT: &str = "/play/seat/hero/export";
+/// Player imports a portable hero transfer passport into their library
+/// (POST `seat::wire::HeroImportRequest`, `HeroCard`).
+pub const PLAY_HERO_IMPORT: &str = "/play/seat/hero/import";
+/// Player links a hero (and their seat) to a DungeonFlux account ID for cross-device/account
+/// library access (POST `seat::wire::HeroAccountLinkRequest`, `HeroCard`).
+pub const PLAY_HERO_ACCOUNT: &str = "/play/seat/hero/account";
 /// The header that carries a phone's seat key on the `PLAY_*` routes, and never anywhere else:
 /// not in an address, not in a log.
 pub const SEAT_KEY_HEADER: &str = "x-df-seat-key";

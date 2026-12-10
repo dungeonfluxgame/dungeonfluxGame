@@ -14,9 +14,13 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use df_playground::look::wire::{HeroPack, LookDraft, PackItem, PackStatus};
-use df_playground::seat::wire::{FriendCard, HeroCard, JoinStatus, PlayerKind, SeatCard};
+use df_playground::seat::wire::{
+    FriendCard, HeroCard, HeroCarryOver, HeroChronicleEntry, JoinStatus,
+    MAX_HERO_CHRONICLE_ENTRIES, PlayerKind, SeatCard,
+};
 
 use super::key::KeyHash;
+use super::passport::{self, HeroPassportV1};
 use super::request::{PendingLine, PendingState, PlayersReport, SeatError, SeatLine};
 use crate::engine::limits::DEV_SEAT_COUNT;
 use crate::io_cause::IoCause;
@@ -70,6 +74,9 @@ pub(crate) struct SeatRecord {
     /// The persona the seat's hero plays (`danny`); only this seat speaks for it from a phone.
     #[serde(default)]
     pub(crate) persona: Option<String>,
+    /// Optional DungeonFlux account identifier linked to this seat for cross-device hero access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) account_id: Option<String>,
 }
 
 /// A friend profile of the account holder.
@@ -126,6 +133,12 @@ pub(crate) struct HeroRecord {
     /// Account identifier this saved hero is tied to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) account_id: Option<String>,
+    /// Completed-adventure memories kept in this hero's permanent backstory chronicle.
+    #[serde(default)]
+    pub(crate) chronicle: Vec<HeroChronicleEntry>,
+    /// Optional cross-campaign carried gold, XP, and items kept on this hero.
+    #[serde(default)]
+    pub(crate) carry_over: HeroCarryOver,
     /// A sheet recorded before the pack existed: read into `pack` when the library loads.
     #[serde(default, rename = "sheet", skip_serializing)]
     pub(crate) legacy_sheet: Option<String>,
@@ -340,6 +353,7 @@ impl Books {
         let joined_ms = kept.map_or(now_ms, |record| record.joined_ms);
         let hero = kept.and_then(|record| record.hero);
         let persona = kept.and_then(|record| record.persona.clone());
+        let account_id = kept.and_then(|record| record.account_id.clone());
         self.seats
             .retain(|record| &record.key != key && record.seat != seat);
         let record = SeatRecord {
@@ -351,6 +365,7 @@ impl Books {
             last_seen_ms: now_ms,
             hero,
             persona,
+            account_id,
         };
         let card = self.card_of(&record);
         self.seats.push(record);
@@ -536,19 +551,27 @@ impl Books {
         Ok(())
     }
 
-    /// Makes `hero`, one of the player's own heroes or an unclaimed shared starter hero, the one
-    /// they play at their seat.
+    /// Whether `record` owns `hero` (directly by key/friend profile, or via matching account ID).
+    fn seat_owns_hero(record: &SeatRecord, hero: &HeroRecord) -> bool {
+        hero.owner == Self::hero_owner(record)
+            || record.account_id.as_ref().is_some_and(|account| {
+                hero.account_id.as_ref() == Some(account) && hero.owner != HeroOwner::Shared
+            })
+    }
+
+    /// Makes `hero`, one of the player's own heroes (including cross-account synced heroes) or an
+    /// unclaimed shared starter hero, the one they play at their seat.
     pub(crate) fn choose_hero(&mut self, key: &KeyHash, hero: u64) -> Result<SeatCard, SeatError> {
         let record = self.seat_of(key).ok_or(SeatError::UnknownKey)?;
         let seat_num = record.seat;
-        let owner = Self::hero_owner(record);
         let taken_by_other = self
             .seats
             .iter()
             .any(|other| other.seat != seat_num && other.hero == Some(hero));
         let allowed = self.heroes.iter().any(|known| {
             known.id == hero
-                && (known.owner == owner || (known.owner == HeroOwner::Shared && !taken_by_other))
+                && (Self::seat_owns_hero(record, known)
+                    || (known.owner == HeroOwner::Shared && !taken_by_other))
         });
         if !allowed {
             return Err(SeatError::UnknownHero { hero });
@@ -732,12 +755,11 @@ impl Books {
     pub(crate) fn heroes_of(&self, key: &KeyHash) -> Result<Vec<HeroCard>, SeatError> {
         let record = self.seat_of(key).ok_or(SeatError::UnknownKey)?;
         let seat_num = record.seat;
-        let owner = Self::hero_owner(record);
         Ok(self
             .heroes
             .iter()
             .filter(|hero| {
-                hero.owner == owner
+                Self::seat_owns_hero(record, hero)
                     || (hero.owner == HeroOwner::Shared
                         && !self
                             .seats
@@ -746,6 +768,166 @@ impl Books {
             })
             .map(hero_card)
             .collect())
+    }
+
+    /// Appends a completed-adventure memory to an owned hero's permanent chronicle (capped at
+    /// `MAX_HERO_CHRONICLE_ENTRIES`) and optionally merges cross-campaign carried gold/XP/items.
+    pub(crate) fn append_chronicle(
+        &mut self,
+        key: &KeyHash,
+        hero: u64,
+        entry: HeroChronicleEntry,
+        carry_over: Option<HeroCarryOver>,
+    ) -> Result<HeroCard, SeatError> {
+        let caller = self.seat_of(key).ok_or(SeatError::UnknownKey)?.clone();
+        let record = self.hero_mut(hero)?;
+        if !Self::seat_owns_hero(&caller, record) {
+            return Err(SeatError::UnknownHero { hero });
+        }
+        record.chronicle.push(entry);
+        if record.chronicle.len() > MAX_HERO_CHRONICLE_ENTRIES {
+            let drop_count = record.chronicle.len() - MAX_HERO_CHRONICLE_ENTRIES;
+            record.chronicle.drain(..drop_count);
+        }
+        if let Some(earned) = carry_over {
+            passport::merge_carry_over(&mut record.carry_over, earned);
+        }
+        record.revision = record.revision.saturating_add(1);
+        Ok(hero_card(record))
+    }
+
+    /// Renames an owned hero (refusing shared starter heroes or another player's hero).
+    pub(crate) fn rename_hero(
+        &mut self,
+        key: &KeyHash,
+        hero: u64,
+        name: String,
+    ) -> Result<HeroCard, SeatError> {
+        let caller = self.seat_of(key).ok_or(SeatError::UnknownKey)?.clone();
+        let record = self.hero_mut(hero)?;
+        if !Self::seat_owns_hero(&caller, record) {
+            return Err(SeatError::UnknownHero { hero });
+        }
+        record.name = name;
+        record.revision = record.revision.saturating_add(1);
+        Ok(hero_card(record))
+    }
+
+    /// Deletes an owned hero from the library and clears any seat selection pointing to it.
+    /// Shared starter heroes and another player's heroes are refused.
+    pub(crate) fn delete_hero(&mut self, key: &KeyHash, hero: u64) -> Result<(), SeatError> {
+        let caller = self.seat_of(key).ok_or(SeatError::UnknownKey)?.clone();
+        let index = self
+            .heroes
+            .iter()
+            .position(|known| known.id == hero && Self::seat_owns_hero(&caller, known))
+            .ok_or(SeatError::UnknownHero { hero })?;
+        self.heroes.remove(index);
+        for seat in &mut self.seats {
+            if seat.hero == Some(hero) {
+                seat.hero = None;
+            }
+        }
+        Ok(())
+    }
+
+    /// Links an owned hero AND the caller's seat to a DungeonFlux account ID so heroes tied to
+    /// that account are visible across devices/seats.
+    pub(crate) fn link_seat_hero_account(
+        &mut self,
+        key: &KeyHash,
+        hero: u64,
+        account_id: String,
+    ) -> Result<HeroCard, SeatError> {
+        let caller = self.seat_of(key).ok_or(SeatError::UnknownKey)?.clone();
+        let trimmed = account_id.trim().to_owned();
+        let linked = (!trimmed.is_empty()).then_some(trimmed);
+        let card = {
+            let record = self.hero_mut(hero)?;
+            if !Self::seat_owns_hero(&caller, record) {
+                return Err(SeatError::UnknownHero { hero });
+            }
+            record.account_id = linked.clone();
+            record.revision = record.revision.saturating_add(1);
+            hero_card(record)
+        };
+        if let Some(seat) = self.seats.iter_mut().find(|seat| &seat.key == key) {
+            seat.account_id = linked;
+        }
+        Ok(card)
+    }
+
+    /// Exports an owned hero as a portable `DFHERO1:<base64url>` passport code.
+    pub(crate) fn export_hero(&self, key: &KeyHash, hero: u64) -> Result<String, SeatError> {
+        let caller = self.seat_of(key).ok_or(SeatError::UnknownKey)?;
+        let record = self
+            .heroes
+            .iter()
+            .find(|known| known.id == hero && Self::seat_owns_hero(caller, known))
+            .ok_or(SeatError::UnknownHero { hero })?;
+        let payload = HeroPassportV1 {
+            version: 1,
+            name: record.name.clone(),
+            species: record.species.clone(),
+            class: record.class.clone(),
+            portrait: record.portrait.clone(),
+            pack: record.pack.clone(),
+            locked: record.locked,
+            look: record.look.clone(),
+            backstory: record.backstory.clone(),
+            base_backstory: record.base_backstory.clone(),
+            base_picks: record.base_picks.clone(),
+            chronicle: record.chronicle.clone(),
+            carry_over: record.carry_over.clone(),
+            account_id: record.account_id.clone(),
+        };
+        passport::encode(&payload).map_err(|_| SeatError::NotApplied)
+    }
+
+    /// Imports a portable `DFHERO1:<base64url>` passport into the caller's hero library.
+    pub(crate) fn import_hero(
+        &mut self,
+        key: &KeyHash,
+        code: &str,
+        now_ms: u64,
+    ) -> Result<HeroCard, SeatError> {
+        let caller = self.seat_of(key).ok_or(SeatError::UnknownKey)?.clone();
+        if self.heroes.len() >= MAXIMUM_HEROES {
+            return Err(SeatError::HeroesFull);
+        }
+        let decoded = passport::decode(code).map_err(|_| SeatError::NotApplied)?;
+        let id = self
+            .heroes
+            .iter()
+            .map(|hero| hero.id)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+        let account_id = decoded.account_id.or(caller.account_id.clone());
+        let hero = HeroRecord {
+            id,
+            owner: Self::hero_owner(&caller),
+            name: decoded.name,
+            species: decoded.species,
+            class: decoded.class,
+            portrait: decoded.portrait,
+            pack: decoded.pack,
+            locked: decoded.locked,
+            look: decoded.look,
+            backstory: decoded.backstory,
+            base_backstory: decoded.base_backstory,
+            base_picks: decoded.base_picks,
+            revision: 1,
+            account_id,
+            chronicle: decoded.chronicle,
+            carry_over: decoded.carry_over,
+            legacy_sheet: None,
+            legacy_ready: None,
+            last_played_ms: Some(now_ms),
+        };
+        let card = hero_card(&hero);
+        self.heroes.push(hero);
+        Ok(card)
     }
 
     /// Adds a locked shared starter hero any seated player can pick (one seat at a time).
@@ -803,6 +985,8 @@ impl Books {
             base_picks: std::collections::BTreeMap::new(),
             revision: 1,
             account_id: None,
+            chronicle: Vec::new(),
+            carry_over: HeroCarryOver::default(),
             legacy_sheet: None,
             legacy_ready: None,
             last_played_ms: None,
@@ -847,7 +1031,9 @@ impl Books {
             base_backstory: Default::default(),
             base_picks: std::collections::BTreeMap::new(),
             revision: 0,
-            account_id: None,
+            account_id: record.account_id.clone(),
+            chronicle: Vec::new(),
+            carry_over: HeroCarryOver::default(),
             legacy_sheet: None,
             legacy_ready: None,
             last_played_ms: None,
@@ -903,6 +1089,9 @@ fn hero_card(hero: &HeroRecord) -> HeroCard {
         portrait: hero.portrait.clone(),
         pack: hero.pack.clone(),
         last_played_ms: hero.last_played_ms,
+        chronicle: hero.chronicle.clone(),
+        carry_over: hero.carry_over.clone(),
+        account_id: hero.account_id.clone(),
     }
 }
 

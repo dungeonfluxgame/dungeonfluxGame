@@ -908,6 +908,7 @@ async fn start_launches_only_claimed_heroes_and_committed_claim_survives_in_reco
             last_seen_ms: 0,
             hero: Some(hero),
             persona: None,
+            account_id: None,
         }]
     };
     // The party the Start read names the hero creation claimed; another hero is not launched.

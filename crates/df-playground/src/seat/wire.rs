@@ -187,6 +187,111 @@ pub enum JoinStatus {
     NotAsked,
 }
 
+/// Maximum number of completed-adventure chronicle entries retained per hero.
+pub const MAX_HERO_CHRONICLE_ENTRIES: usize = 8;
+
+/// One completed-adventure memory kept in a hero's personal chronicle.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeroChronicleEntry {
+    pub adventure_id: String,
+    pub title: String,
+    pub summary: String,
+    pub recorded_at_ms: u64,
+}
+
+/// One catalog item carried over by a hero between campaigns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CarriedItem {
+    pub item_id: String,
+    pub name: String,
+    pub qty: u32,
+}
+
+/// Optional cross-campaign progression and loot carried over on a saved hero.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct HeroCarryOver {
+    #[serde(default)]
+    pub gold_cp: u64,
+    #[serde(default)]
+    pub xp: u64,
+    #[serde(default)]
+    pub items: Vec<CarriedItem>,
+}
+
+impl HeroCarryOver {
+    pub fn is_empty(&self) -> bool {
+        self.gold_cp == 0 && self.xp == 0 && self.items.is_empty()
+    }
+}
+
+/// End-of-run offer shown to a seated player so they can keep or discard the adventure's memory
+/// and earned loot on their saved hero.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingChronicleOffer {
+    pub hero_id: u64,
+    pub adventure_id: String,
+    pub title: String,
+    pub summary: String,
+    #[serde(default)]
+    pub earned_carry_over: HeroCarryOver,
+}
+
+/// `path::PLAY_HERO_CHRONICLE`: player's choice at the end of a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChronicleDecision {
+    /// True to append this run's memory to the hero's permanent backstory chronicle; false to
+    /// treat the run as if it never happened.
+    pub keep_story: bool,
+    /// True to also carry over earned gold/XP/items into future campaigns.
+    #[serde(default)]
+    pub keep_items: bool,
+}
+
+/// `path::PLAY_HERO_RENAME`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeroRenameRequest {
+    pub hero: u64,
+    pub name: String,
+}
+
+/// `path::PLAY_HERO_DELETE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeroDeleteRequest {
+    pub hero: u64,
+}
+
+/// `path::PLAY_HERO_EXPORT`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeroExportRequest {
+    pub hero: u64,
+}
+
+/// `path::PLAY_HERO_EXPORT` reply: a portable `DFHERO1:...` passport code.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeroPassportReply {
+    pub hero: u64,
+    pub code: String,
+}
+
+/// `path::PLAY_HERO_IMPORT`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeroImportRequest {
+    pub code: String,
+}
+
+/// `path::PLAY_HERO_ACCOUNT`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeroAccountLinkRequest {
+    pub hero: u64,
+    pub account_id: String,
+}
+
 /// A hero the player may play, as the hero list shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeroCard {
@@ -201,6 +306,15 @@ pub struct HeroCard {
     pub pack: HeroPack,
     /// When the hero last played, in milliseconds since the Unix epoch.
     pub last_played_ms: Option<u64>,
+    /// Completed-adventure memories kept in this hero's permanent backstory.
+    #[serde(default)]
+    pub chronicle: Vec<HeroChronicleEntry>,
+    /// Cross-campaign carried gold, XP, and items kept on this hero.
+    #[serde(default)]
+    pub carry_over: HeroCarryOver,
+    /// Optional DungeonFlux account identifier linked to this hero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
 }
 
 /// `path::PLAY_HEROES`.
@@ -332,6 +446,9 @@ pub struct SeatView {
     /// Active 3D tactical battle for this seat's phone handset, when a combat encounter is live.
     #[serde(default)]
     pub active_battle: Option<crate::overlay::ActiveBattle>,
+    /// End-of-run backstory/loot carry-over offer waiting for this player's decision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_chronicle: Option<Box<PendingChronicleOffer>>,
 }
 
 /// Summary of one saved adventure shown on the host's Continue screen.

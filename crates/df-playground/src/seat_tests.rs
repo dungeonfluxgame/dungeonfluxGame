@@ -307,6 +307,9 @@ fn a_hero_from_the_list_seats_the_player_and_make_a_new_hero_leads_to_creation()
             ..HeroPack::default()
         },
         last_played_ms: None,
+        chronicle: Vec::new(),
+        carry_over: Default::default(),
+        account_id: None,
     };
     let mut machine = at_who_are_you();
     machine.apply(SeatEvent::ChoseGuest);
@@ -392,6 +395,7 @@ mod screens {
             story_draft: None,
             saved_adventures: Vec::new(),
             active_battle: None,
+            pending_chronicle: None,
         }
     }
 
@@ -421,10 +425,55 @@ mod screens {
             SeatTap::Roll,
             SeatTap::RoomPrivacy(true),
             SeatTap::RoomPrivacy(false),
+            SeatTap::ChronicleKeepAll,
+            SeatTap::ChronicleKeepStory,
+            SeatTap::ChronicleDiscard,
+            SeatTap::ImportHero,
+            SeatTap::ExportHero(4),
+            SeatTap::RenameHero(4),
+            SeatTap::DeleteHero(4),
+            SeatTap::LinkHeroAccount(4),
         ] {
             assert_eq!(SeatTap::from_action(&tap.action()), Some(tap), "{tap:?}");
         }
         assert_eq!(SeatTap::from_action("toggle:sound"), None);
+    }
+
+    #[test]
+    fn post_run_pending_chronicle_offers_keep_story_loot_and_never_happened() {
+        let mut machine = seated();
+        let mut view = lobby_view(false);
+        view.pending_chronicle = Some(Box::new(crate::seat::wire::PendingChronicleOffer {
+            hero_id: 4,
+            adventure_id: "bell-before-dusk".to_owned(),
+            title: "The Bell Before Dusk".to_owned(),
+            summary: "Completed The Bell Before Dusk, uncovering 3 key clues along the way."
+                .to_owned(),
+            earned_carry_over: crate::seat::wire::HeroCarryOver {
+                gold_cp: 10_000,
+                xp: 0,
+                items: vec![crate::seat::wire::CarriedItem {
+                    item_id: "healing-potion".to_owned(),
+                    name: "Potion of Healing".to_owned(),
+                    qty: 1,
+                }],
+            },
+        }));
+        machine.apply(SeatEvent::ViewLoaded(view));
+        let screen = screen_of(&machine).expect("post-run chronicle screen");
+        assert_eq!(
+            screen.heading.as_deref(),
+            Some("Remember The Bell Before Dusk?")
+        );
+        let taps: Vec<SeatTap> = screen.buttons.iter().map(|b| b.tap).collect();
+        assert_eq!(
+            taps,
+            vec![
+                SeatTap::ChronicleKeepAll,
+                SeatTap::ChronicleKeepStory,
+                SeatTap::ChronicleDiscard,
+            ]
+        );
     }
 
     #[test]
@@ -696,6 +745,7 @@ mod play {
             story_draft: None,
             saved_adventures: Vec::new(),
             active_battle: None,
+            pending_chronicle: None,
         }
     }
 
@@ -970,6 +1020,7 @@ mod hero_header {
             story_draft: None,
             saved_adventures: Vec::new(),
             active_battle: None,
+            pending_chronicle: None,
         }
     }
 

@@ -194,6 +194,8 @@ fn the_heros_name_never_reaches_a_look_prompt() {
         legacy_ready: None,
         last_played_ms: None,
         account_id: None,
+        chronicle: Vec::new(),
+        carry_over: Default::default(),
         backstory: Default::default(),
         base_backstory: Default::default(),
         base_picks: Default::default(),

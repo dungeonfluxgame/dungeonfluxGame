@@ -128,6 +128,7 @@ fn seated_view(ready: bool) -> SeatView {
         story_draft: None,
         saved_adventures: Vec::new(),
         active_battle: None,
+        pending_chronicle: None,
     }
 }
 
@@ -150,6 +151,9 @@ pub fn join_samples() -> Vec<(&'static str, SeatMachine)> {
         portrait: None,
         pack: HeroPack::default(),
         last_played_ms: None,
+        chronicle: Vec::new(),
+        carry_over: Default::default(),
+        account_id: None,
     };
     vec![
         ("Room", driven(vec![SeatEvent::RoomLoaded(room())])),

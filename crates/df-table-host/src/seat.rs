@@ -33,6 +33,7 @@ pub(crate) mod cli;
 )]
 pub(crate) mod key;
 pub(crate) mod lobby;
+pub(crate) mod passport;
 pub(crate) mod presence;
 pub mod request;
 pub(crate) mod room;
