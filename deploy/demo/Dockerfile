@@ -32,49 +32,10 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     mkdir -p /opt/dungeonflux/pkg-staging && \
     wasm-bindgen --target web --no-typescript --out-dir /opt/dungeonflux/pkg-staging \
       /src/target/wasm32-unknown-unknown/release/df_playground.wasm && \
-    python3 -c '
-import hashlib, json, pathlib, shutil, subprocess
-root = pathlib.Path("/src")
-staging = pathlib.Path("/opt/dungeonflux/pkg-staging")
-assets = root / "assets/playground"
-rel = json.loads((assets / "release_assets.json").read_text())
-fixtures = json.loads((assets / "production_fixtures.json").read_text())
-srd_manifest = root / "content/srd-5.2.1/manifest.json"
-srd_dir = srd_manifest.parent
-scripts = sorted(staging.glob("*.js"))
-modules = sorted(staging.glob("*.wasm"))
-assert len(scripts) == 1 and len(modules) == 1
-shutil.copy2(assets / rel["page"], staging / rel["page"])
-subprocess.run(["python3", str(root / "development/release-page.py"), str(assets / rel["boot"]), str(staging / rel["boot"]), scripts[0].name], check=True)
-subprocess.run(["python3", str(root / "development/release-theme.py"), str(assets / rel["theme"]), str(staging / rel["theme"])], check=True)
-dice_files = []
-for name in rel["dice"]:
-    shutil.copy2(assets / "dice" / name, staging / name)
-    dice_files.append(staging / name)
-shutil.copy2(srd_manifest, staging / "srd-manifest.json")
-srd_files = [staging / "srd-manifest.json"]
-for name in sorted(set(json.loads(srd_manifest.read_text())["files"].values())):
-    shutil.copy2(srd_dir / name, staging / name)
-    srd_files.append(staging / name)
-fixture_files = []
-for name in fixtures:
-    shutil.copy2(assets / "fixtures" / name, staging / name)
-    fixture_files.append(staging / name)
-def entry(p):
-    b = p.read_bytes()
-    return {"name": p.name, "bytes": len(b), "sha256": hashlib.sha256(b).hexdigest()}
-manifest = {
-    "profile": "release",
-    "roles": {"page": rel["page"], "theme": rel["theme"], "script": scripts[0].name, "module": modules[0].name, "boot": rel["boot"], "srd": "srd-manifest.json", "lobby": rel["lobby"]},
-    "files": [entry(scripts[0]), entry(modules[0]), entry(staging / rel["boot"])],
-    "pages": [entry(staging / rel["page"]), entry(staging / rel["theme"])],
-    "dice": [entry(p) for p in dice_files],
-    "fixtures": [entry(p) for p in fixture_files],
-    "srd": [entry(p) for p in srd_files],
-}
-(staging / "manifest.json").write_text(json.dumps(manifest) + "\n")
-subprocess.run(["python3", str(root / "development/release-install.py"), str(staging), "/opt/dungeonflux/pkg-release", "--", "/opt/dungeonflux/bin/df-table", "check-package"], check=True)
-' && rm -rf /opt/dungeonflux/pkg-staging
+    python3 /src/deploy/demo/build-playground-pkg.py \
+      /src /opt/dungeonflux/pkg-staging /opt/dungeonflux/pkg-release \
+      /opt/dungeonflux/bin/df-table && \
+    rm -rf /opt/dungeonflux/pkg-staging
 
 ENV CARGO_PROFILE_RELEASE_OPT_LEVEL=z \
     CARGO_PROFILE_RELEASE_LTO=true \
