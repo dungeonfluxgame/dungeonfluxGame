@@ -1192,9 +1192,14 @@ fn move_bar(
 
 fn footer(document: &Document, sheet: &HeroSheet) -> Result<Element, JsValue> {
     let footer = element(document, "footer", "bh-foot")?;
-    let back = button(document, "bh-link", DO_HEROES)?;
-    back.set_text_content(Some("Heroes"));
-    add(&footer, &back)?;
+    let embedded = web_sys::window()
+        .and_then(|window| window.location().search().ok())
+        .is_some_and(|search| search.contains("embedded=1"));
+    if !embedded {
+        let back = button(document, "bh-link", DO_HEROES)?;
+        back.set_text_content(Some("Heroes"));
+        add(&footer, &back)?;
+    }
     if sheet.controlled {
         let release = button(document, "bh-link", DO_RELEASE)?;
         release.set_text_content(Some(&format!("Let the table play {}", sheet.name)));

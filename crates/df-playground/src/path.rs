@@ -144,6 +144,10 @@ pub const PLAY_CREATION_BACKSTORY_PROMOTE: &str = "/play/creation/backstory/prom
 pub const PLAY_CREATION_HERO_RESET: &str = "/play/creation/hero/reset";
 /// Tie the saved hero to a DungeonFlux account id (POST `AccountLinkAsk`, `CreationView`).
 pub const PLAY_CREATION_ACCOUNT: &str = "/play/creation/account";
+/// Host phone skips an AFK seat's open ask/roll (POST `{ "seat": N }`).
+pub const PLAY_SEAT_HOST_SKIP: &str = "/play/seat/host/skip";
+/// Host phone removes/kicks another seat from the table (POST `{ "seat": N }`).
+pub const PLAY_SEAT_HOST_KICK: &str = "/play/seat/host/kick";
 /// The header that carries a phone's seat key on the `PLAY_*` routes, and never anywhere else:
 /// not in an address, not in a log.
 pub const SEAT_KEY_HEADER: &str = "x-df-seat-key";

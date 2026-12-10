@@ -45,6 +45,7 @@ pub mod adapters;
 mod atomic_file;
 pub mod audio_cost;
 pub mod battle_bridge;
+mod battle_proxy;
 pub mod battle_session;
 mod blocking;
 pub mod broker;

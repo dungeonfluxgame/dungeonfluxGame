@@ -89,6 +89,7 @@ fn then(mut events: Vec<SeatEvent>, more: impl IntoIterator<Item = SeatEvent>) -
 
 fn seated_view(ready: bool) -> SeatView {
     let player = |name: &str, present: bool, ready: bool, you: bool| TablePlayer {
+        seat: 0,
         name: name.to_owned(),
         present,
         ready,

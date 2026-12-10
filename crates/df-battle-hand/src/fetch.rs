@@ -32,6 +32,15 @@ pub async fn post<B: Serialize, T: DeserializeOwned>(
     headers
         .set("content-type", "application/json")
         .map_err(|_| FetchError::Unreachable)?;
+    // When embedded inside a seated phone on the same origin, forward the phone's seat key so the
+    // table host can enforce per-seat hero ownership during 1-6 player battles.
+    if let Some(window) = web_sys::window()
+        && let Ok(Some(storage)) = window.local_storage()
+        && let Ok(Some(seat_key)) = storage.get_item("df-phone-seat-key")
+        && !seat_key.is_empty()
+    {
+        let _ = headers.set("x-df-seat-key", &seat_key);
+    }
     let init = RequestInit::new();
     init.set_method("POST");
     init.set_headers(&headers);

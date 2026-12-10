@@ -19,7 +19,7 @@ serde_json = "=1.0.151"
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
 js-sys = "=0.3.106"
-web-sys = { workspace = true, features = ["Window", "Document", "Element", "HtmlElement", "Node", "NodeList", "Location", "UrlSearchParams", "Response", "Request", "RequestInit", "Headers", "Event", "EventTarget", "History"] }
+web-sys = { workspace = true, features = ["Window", "Document", "Element", "HtmlElement", "Node", "NodeList", "Location", "UrlSearchParams", "Response", "Request", "RequestInit", "Headers", "Event", "EventTarget", "History", "Storage"] }
 
 [dev-dependencies]
 serde_json = "=1.0.151"

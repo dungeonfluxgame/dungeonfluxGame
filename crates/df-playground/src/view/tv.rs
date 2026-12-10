@@ -650,7 +650,11 @@ fn battle_overlay(document: &Document, scene: &TvScene) -> Result<Option<Element
     overlay.set_attribute("data-battle-level", &battle.level)?;
     let frame = element(document, "iframe", "tv-battle-frame")?;
     let base = battle.battle_url.trim_end_matches('/');
-    let src = format!("{base}/?level={}&embedded=1", battle.level);
+    let src = if base.is_empty() {
+        format!("/battle?level={}&embedded=1", battle.level)
+    } else {
+        format!("{base}/?level={}&embedded=1", battle.level)
+    };
     frame.set_attribute("src", &src)?;
     frame.set_attribute("title", &battle.title)?;
     frame.set_attribute("allow", "autoplay; fullscreen")?;

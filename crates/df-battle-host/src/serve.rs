@@ -2,7 +2,7 @@
 //! the play and dev routes on loopback until Ctrl-C, with open seats (any phone plays any hero).
 //! Battles start when the page first asks for a level's state.
 use std::fmt;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -60,6 +60,7 @@ pub fn dev_server_router(host: Arc<BattleHost>) -> axum::Router {
 /// Serves until Ctrl-C.
 pub async fn run_serve(options: ServeOptions) -> Result<(), ServeError> {
     let ServeOptions {
+        bind,
         port,
         levels_directory,
         package_directory,
@@ -116,7 +117,7 @@ pub async fn run_serve(options: ServeOptions) -> Result<(), ServeError> {
     })
     .await
     .map_err(|_| ServeError::Loading)??;
-    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let address = SocketAddr::new(bind, port);
     let listener = tokio::net::TcpListener::bind(address)
         .await
         .map_err(ServeError::Listen)?;

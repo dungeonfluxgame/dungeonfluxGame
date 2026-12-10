@@ -1,0 +1,498 @@
+//! Same-origin reverse proxy for `df-battle` HTTP and WebSocket (`/battle/grpc`) traffic.
+//!
+//! Real phones on LAN or behind an HTTPS tunnel connect to `df-table`'s player listener (one
+//! origin, one port). Mounting this proxy on both the dev and player listeners lets the TV
+//! (`/battle?level=...`) and every player phone (`/hand?level=...&hero=...`) load the 3D
+//! battlefield, its WASM package (`/pkg/*`), assets (`/battle/*`), and live gRPC-over-WebSocket
+//! stream (`/battle/grpc`) without ever reaching out to `127.0.0.1:7892`.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{any, get};
+use hyper_util::rt::TokioIo;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+use crate::battle_session::parse_http_host_port;
+use crate::state::AppState;
+
+const PROXY_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_REQUEST_BODY_BYTES: usize = 4 * 1024 * 1024;
+const MAX_RESPONSE_BODY_BYTES: usize = 64 * 1024 * 1024;
+const MAX_UPGRADE_HEAD_BYTES: usize = 16 * 1024;
+
+/// Routes mounted on both the dev and player listeners to proxy `df-battle` on the same origin.
+pub(crate) fn router(state: Arc<AppState>) -> Router {
+    Router::new()
+        .route("/battle", get(proxy_battle_root))
+        .route("/battle/", get(proxy_battle_root))
+        .route("/hand", get(proxy_passthrough))
+        .route("/pkg/{*file}", get(proxy_passthrough))
+        .route("/battle/grpc", get(proxy_grpc_websocket))
+        .route("/battle/{*rest}", any(proxy_passthrough))
+        .with_state(state)
+}
+
+async fn proxy_battle_root(State(state): State<Arc<AppState>>, request: Request) -> Response {
+    let target = rewrite_target(request.uri().path(), request.uri().query(), true);
+    forward_http(&state, request, target).await
+}
+
+async fn proxy_passthrough(State(state): State<Arc<AppState>>, request: Request) -> Response {
+    let target = rewrite_target(request.uri().path(), request.uri().query(), false);
+    forward_http(&state, request, target).await
+}
+
+pub(crate) fn rewrite_target(path: &str, query: Option<&str>, map_root: bool) -> String {
+    let mapped = if map_root { "/" } else { path };
+    match query {
+        Some(q) if !q.is_empty() => format!("{mapped}?{q}"),
+        _ => mapped.to_owned(),
+    }
+}
+
+async fn proxy_grpc_websocket(
+    State(state): State<Arc<AppState>>,
+    mut request: Request,
+) -> Response {
+    let upstream_url = state.battle_session().upstream_url();
+    let Ok((host, port)) = parse_http_host_port(&upstream_url) else {
+        return (
+            StatusCode::BAD_GATEWAY,
+            "invalid upstream DF_BATTLE_URL for /battle/grpc",
+        )
+            .into_response();
+    };
+    let addr = format!("{host}:{port}");
+    let target = rewrite_target(request.uri().path(), request.uri().query(), false);
+
+    let mut upstream = match tokio::time::timeout(PROXY_TIMEOUT, TcpStream::connect(&addr)).await {
+        Ok(Ok(stream)) => stream,
+        Ok(Err(error)) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                format!("df-battle unreachable at {addr}: {error}"),
+            )
+                .into_response();
+        }
+        Err(_) => {
+            return (
+                StatusCode::GATEWAY_TIMEOUT,
+                format!("timed out connecting to df-battle at {addr}"),
+            )
+                .into_response();
+        }
+    };
+
+    let mut req_head = format!("GET {target} HTTP/1.1\r\nHost: {addr}\r\n");
+    for name in [
+        header::CONNECTION,
+        header::UPGRADE,
+        header::SEC_WEBSOCKET_KEY,
+        header::SEC_WEBSOCKET_VERSION,
+        header::SEC_WEBSOCKET_PROTOCOL,
+        header::SEC_WEBSOCKET_EXTENSIONS,
+        header::ORIGIN,
+    ] {
+        if let Some(value) = request.headers().get(&name)
+            && let Ok(text) = value.to_str()
+        {
+            req_head.push_str(name.as_str());
+            req_head.push_str(": ");
+            req_head.push_str(text);
+            req_head.push_str("\r\n");
+        }
+    }
+    if let Some(seat_key) = request.headers().get(df_playground::path::SEAT_KEY_HEADER)
+        && let Ok(text) = seat_key.to_str()
+    {
+        req_head.push_str(df_playground::path::SEAT_KEY_HEADER);
+        req_head.push_str(": ");
+        req_head.push_str(text);
+        req_head.push_str("\r\n");
+    }
+    req_head.push_str("\r\n");
+
+    if let Err(error) = upstream.write_all(req_head.as_bytes()).await {
+        return (
+            StatusCode::BAD_GATEWAY,
+            format!("failed writing upgrade to df-battle: {error}"),
+        )
+            .into_response();
+    }
+
+    let (status, resp_headers, leftover) =
+        match tokio::time::timeout(PROXY_TIMEOUT, read_response_head(&mut upstream)).await {
+            Ok(Ok(parsed)) => parsed,
+            Ok(Err(message)) => return (StatusCode::BAD_GATEWAY, message).into_response(),
+            Err(_) => {
+                return (
+                    StatusCode::GATEWAY_TIMEOUT,
+                    "timed out waiting for df-battle WebSocket upgrade",
+                )
+                    .into_response();
+            }
+        };
+
+    if status != StatusCode::SWITCHING_PROTOCOLS {
+        let mut response = Response::builder().status(status);
+        for (name, value) in &resp_headers {
+            response = response.header(name, value);
+        }
+        return response
+            .body(Body::from(leftover))
+            .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response());
+    }
+
+    let on_upgrade = hyper::upgrade::on(&mut request);
+    tokio::spawn(async move {
+        let Ok(upgraded) = on_upgrade.await else {
+            return;
+        };
+        let mut client = TokioIo::new(upgraded);
+        if !leftover.is_empty() && client.write_all(&leftover).await.is_err() {
+            return;
+        }
+        let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+    });
+
+    let mut builder = Response::builder().status(StatusCode::SWITCHING_PROTOCOLS);
+    for (name, value) in &resp_headers {
+        builder = builder.header(name, value);
+    }
+    builder
+        .body(Body::empty())
+        .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
+}
+
+async fn forward_http(state: &AppState, request: Request, target: String) -> Response {
+    let upstream_url = state.battle_session().upstream_url();
+    let Ok((host, port)) = parse_http_host_port(&upstream_url) else {
+        return (StatusCode::BAD_GATEWAY, "invalid upstream DF_BATTLE_URL").into_response();
+    };
+    let addr = format!("{host}:{port}");
+    let method = request.method().clone();
+    if !matches!(method, Method::GET | Method::POST | Method::HEAD) {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
+
+    let headers = request.headers().clone();
+    let body_bytes = match to_bytes(request.into_body(), MAX_REQUEST_BODY_BYTES).await {
+        Ok(bytes) => bytes,
+        Err(_) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+    };
+
+    // Enforce per-seat hero ownership on mutating battle hand requests when a phone sends its
+    // seat key: Seat N may only claim, release, act, or roll for Seat N's assigned battle hero.
+    if method == Method::POST
+        && is_hand_action_path(&target)
+        && let Err(response) = enforce_seat_hero_ownership(state, &headers, &body_bytes).await
+    {
+        return response;
+    }
+
+    let mut head = format!("{method} {target} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
+    if method == Method::POST {
+        head.push_str(&format!("Content-Length: {}\r\n", body_bytes.len()));
+    }
+    for name in [
+        header::CONTENT_TYPE,
+        header::ACCEPT,
+        header::RANGE,
+        header::IF_NONE_MATCH,
+    ] {
+        if let Some(value) = headers.get(&name)
+            && let Ok(text) = value.to_str()
+        {
+            head.push_str(name.as_str());
+            head.push_str(": ");
+            head.push_str(text);
+            head.push_str("\r\n");
+        }
+    }
+    if let Some(seat_key) = headers.get(df_playground::path::SEAT_KEY_HEADER)
+        && let Ok(text) = seat_key.to_str()
+    {
+        head.push_str(df_playground::path::SEAT_KEY_HEADER);
+        head.push_str(": ");
+        head.push_str(text);
+        head.push_str("\r\n");
+    }
+    head.push_str("\r\n");
+
+    let exchange = async {
+        let mut stream = TcpStream::connect(&addr)
+            .await
+            .map_err(|error| format!("df-battle unreachable at {addr}: {error}"))?;
+        stream
+            .write_all(head.as_bytes())
+            .await
+            .map_err(|error| error.to_string())?;
+        if !body_bytes.is_empty() {
+            stream
+                .write_all(&body_bytes)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        let mut raw = Vec::with_capacity(8192);
+        let mut chunk = [0_u8; 16 * 1024];
+        loop {
+            let read = stream
+                .read(&mut chunk)
+                .await
+                .map_err(|error| error.to_string())?;
+            if read == 0 {
+                break;
+            }
+            if raw.len().saturating_add(read) > MAX_RESPONSE_BODY_BYTES {
+                return Err("upstream response exceeded proxy limit".to_owned());
+            }
+            raw.extend_from_slice(&chunk[..read]);
+        }
+        parse_upstream_response(&raw, method == Method::HEAD)
+    };
+
+    match tokio::time::timeout(PROXY_TIMEOUT, exchange).await {
+        Ok(Ok((status, resp_headers, body))) => {
+            let mut builder = Response::builder().status(status);
+            for (name, value) in &resp_headers {
+                if !is_hop_by_hop(name) {
+                    builder = builder.header(name, value);
+                }
+            }
+            builder
+                .body(Body::from(body))
+                .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
+        }
+        Ok(Err(message)) => (StatusCode::BAD_GATEWAY, message).into_response(),
+        Err(_) => (StatusCode::GATEWAY_TIMEOUT, "df-battle proxy timed out").into_response(),
+    }
+}
+
+async fn read_response_head(
+    stream: &mut TcpStream,
+) -> Result<(StatusCode, HeaderMap, Vec<u8>), String> {
+    let mut buf = Vec::with_capacity(1024);
+    let mut chunk = [0_u8; 1024];
+    loop {
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            let (status, headers) = parse_head_bytes(&buf[..pos])?;
+            let leftover = buf[pos + 4..].to_vec();
+            return Ok((status, headers, leftover));
+        }
+        if buf.len() >= MAX_UPGRADE_HEAD_BYTES {
+            return Err("upstream upgrade headers exceeded limit".to_owned());
+        }
+        let read = stream
+            .read(&mut chunk)
+            .await
+            .map_err(|error| error.to_string())?;
+        if read == 0 {
+            return Err("upstream closed before completing HTTP headers".to_owned());
+        }
+        buf.extend_from_slice(&chunk[..read]);
+    }
+}
+
+fn parse_upstream_response(
+    raw: &[u8],
+    is_head: bool,
+) -> Result<(StatusCode, HeaderMap, Vec<u8>), String> {
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| "missing HTTP header terminator from df-battle".to_owned())?;
+    let (status, headers) = parse_head_bytes(&raw[..split])?;
+    if is_head {
+        return Ok((status, headers, Vec::new()));
+    }
+    let body_bytes = &raw[split + 4..];
+    let is_chunked = headers
+        .get(header::TRANSFER_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
+    let body = if is_chunked {
+        decode_chunked_bytes(body_bytes)?
+    } else {
+        body_bytes.to_vec()
+    };
+    Ok((status, headers, body))
+}
+
+fn parse_head_bytes(head: &[u8]) -> Result<(StatusCode, HeaderMap), String> {
+    let text = std::str::from_utf8(head).map_err(|error| error.to_string())?;
+    let mut lines = text.split("\r\n");
+    let status_line = lines
+        .next()
+        .ok_or_else(|| "empty status line from df-battle".to_owned())?;
+    let code = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|part| part.parse::<u16>().ok())
+        .ok_or_else(|| format!("invalid status line: {status_line}"))?;
+    let status = StatusCode::from_u16(code).map_err(|_| format!("invalid status code: {code}"))?;
+    let mut headers = HeaderMap::new();
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':')
+            && let (Ok(header_name), Ok(header_value)) = (
+                HeaderName::from_bytes(name.trim().as_bytes()),
+                HeaderValue::from_str(value.trim()),
+            )
+        {
+            headers.append(header_name, header_value);
+        }
+    }
+    Ok((status, headers))
+}
+
+fn decode_chunked_bytes(mut data: &[u8]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    while !data.is_empty() {
+        let Some(end) = data.windows(2).position(|w| w == b"\r\n") else {
+            break;
+        };
+        let size_text = std::str::from_utf8(&data[..end])
+            .map_err(|error| error.to_string())?
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim();
+        let size = usize::from_str_radix(size_text, 16)
+            .map_err(|_| format!("invalid chunk size: {size_text}"))?;
+        data = &data[end + 2..];
+        if size == 0 {
+            break;
+        }
+        if data.len() < size {
+            return Err("truncated chunked body from df-battle".to_owned());
+        }
+        out.extend_from_slice(&data[..size]);
+        data = &data[size..];
+        if data.starts_with(b"\r\n") {
+            data = &data[2..];
+        }
+    }
+    Ok(out)
+}
+
+fn is_hand_action_path(target: &str) -> bool {
+    let path = target.split('?').next().unwrap_or(target);
+    path.starts_with("/battle/hand/")
+        && (path.ends_with("/claim")
+            || path.ends_with("/release")
+            || path.ends_with("/act")
+            || path.ends_with("/roll"))
+}
+
+async fn enforce_seat_hero_ownership(
+    state: &AppState,
+    headers: &HeaderMap,
+    body_bytes: &[u8],
+) -> Result<(), Response> {
+    let status = state.battle_session().status();
+    if !status.active || status.seat_actors.is_empty() {
+        return Ok(());
+    }
+    let reject = |message: String| -> Response {
+        let payload = serde_json::json!({
+            "outcome": "rejected",
+            "error": "not_your_hero",
+            "message": message,
+        });
+        (StatusCode::FORBIDDEN, axum::Json(payload)).into_response()
+    };
+    let Ok(key) = crate::seat::key::KeyHash::from_headers(headers) else {
+        return Err(reject(
+            "Join a seat on your phone to control a battle hero.".to_owned(),
+        ));
+    };
+    let seat = {
+        let Ok(mut open) = state.seats().open().await else {
+            return Err(reject("Could not verify your seat.".to_owned()));
+        };
+        open.books().seat_of(&key).map(|record| record.seat)
+    };
+    let Some(seat) = seat else {
+        return Err(reject(
+            "Your phone does not hold a seat at this table.".to_owned(),
+        ));
+    };
+    let Some(expected_hero) = status.seat_actors.get(&seat) else {
+        return Err(reject(format!(
+            "Seat {seat} does not control a hero in this battle."
+        )));
+    };
+    let requested_hero = serde_json::from_slice::<serde_json::Value>(body_bytes)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("hero")
+                .and_then(serde_json::Value::as_str)
+                .map(ToOwned::to_owned)
+        });
+    if requested_hero.as_deref() != Some(expected_hero.as_str()) {
+        let requested = requested_hero.as_deref().unwrap_or("none");
+        return Err(reject(format!(
+            "Seat {seat} plays {expected_hero}, not {requested}."
+        )));
+    }
+    Ok(())
+}
+
+fn is_hop_by_hop(name: &HeaderName) -> bool {
+    matches!(
+        *name,
+        header::CONNECTION
+            | header::TRANSFER_ENCODING
+            | header::CONTENT_LENGTH
+            | header::UPGRADE
+            | header::TE
+            | header::TRAILER
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rewrite_target_maps_battle_root_and_preserves_query() {
+        assert_eq!(
+            rewrite_target("/battle", Some("level=church&embedded=1"), true),
+            "/?level=church&embedded=1"
+        );
+        assert_eq!(rewrite_target("/battle/", None, true), "/");
+        assert_eq!(
+            rewrite_target("/hand", Some("level=church&hero=hero-1"), false),
+            "/hand?level=church&hero=hero-1"
+        );
+        assert_eq!(
+            rewrite_target("/battle/levels.json", None, false),
+            "/battle/levels.json"
+        );
+    }
+
+    #[test]
+    fn parse_upstream_response_handles_chunked_and_plain() {
+        let plain = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"ok\":true}";
+        let (status, headers, body) = parse_upstream_response(plain, false).unwrap();
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers.get(header::CONTENT_TYPE).unwrap(),
+            "application/json"
+        );
+        assert_eq!(body, b"{\"ok\":true}");
+
+        let chunked =
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n";
+        let (status, _, body) = parse_upstream_response(chunked, false).unwrap();
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, b"hello");
+    }
+}

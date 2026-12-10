@@ -736,6 +736,37 @@ impl CreationTable {
         Ok(redraft(seat, creation, draft, CreationCause::Choose, rules))
     }
 
+    /// Stores a complete `Ready` build for `hero` in `kept` when no build for `hero.hero` exists
+    /// yet, so shared starter heroes are ready to play immediately on a fresh setup.
+    pub fn seed_ready(
+        &mut self,
+        hero: HeroStart,
+        rules: &dyn BuildRules,
+        pick: &mut dyn FnMut(usize) -> usize,
+    ) -> Result<bool, CreationError> {
+        let hero_id = hero.hero;
+        if self.build_of(hero_id).is_some() {
+            return Ok(false);
+        }
+        let starting = BuildDraft::starting(&hero);
+        let draft = BuildDraft::new(rules.surprise(&starting, pick))?;
+        let derivation = rules.derive(&hero, &draft);
+        if !matches!(derivation, Derivation::Complete { .. }) {
+            return Err(CreationError::BuildIncomplete {
+                seat: SeatId::new(1),
+                issues: derivation.counts().0,
+            });
+        }
+        let creation = SeatCreation {
+            state: SeatCreationState::Ready,
+            hero: Some(hero),
+            draft,
+            derivation: Some(derivation),
+        };
+        self.kept.insert(hero_id, creation);
+        Ok(true)
+    }
+
     /// "Surprise me": the rules propose a full build from the seat's species and class.
     pub fn surprise(
         &mut self,

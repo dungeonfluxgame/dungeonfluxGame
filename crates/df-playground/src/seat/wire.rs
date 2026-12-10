@@ -235,6 +235,9 @@ pub struct TableHero {
 /// A player who holds a seat, as the seat's view lists them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TablePlayer {
+    /// Seat number at the table (1..=6; 0 when omitted by older fixtures).
+    #[serde(default)]
+    pub seat: u64,
     pub name: String,
     /// At the table now; a player who holds the seat but has not come back is away.
     pub present: bool,

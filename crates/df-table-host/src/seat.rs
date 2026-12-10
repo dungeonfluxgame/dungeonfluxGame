@@ -322,6 +322,11 @@ impl SeatDesk {
         Ok(ask)
     }
 
+    /// Wakes any runner waiting on a seat's inbox.
+    pub(crate) fn notify_said(&self) {
+        self.said.notify_waiters();
+    }
+
     /// The player of `seat` left the game: drops what the seat was asked and its unread lines,
     /// puts a `Left` entry in its inbox and wakes a runner waiting for it.
     pub(crate) fn withdraw(&self, seat: u64, notice: &str) {

@@ -1063,8 +1063,71 @@ impl DevAction {
     }
 }
 
-async fn dev_reset(host: State<Arc<BattleHost>>, query: Query<DevQuery>) -> Response {
-    dev_action(host, query, DevAction::Reset).await
+/// Optional JSON body for `POST /dev/battle/reset` to inject a live tabletop party (1-6 heroes)
+/// and/or encounter preset override without restarting `df-battle`.
+#[derive(Default, Deserialize)]
+struct ResetBody {
+    #[serde(default)]
+    preset: Option<String>,
+    #[serde(default)]
+    party: Option<Vec<serde_json::Value>>,
+}
+
+async fn dev_reset(
+    State(host): State<Arc<BattleHost>>,
+    Query(query): Query<DevQuery>,
+    body: axum::body::Bytes,
+) -> Response {
+    let parsed: ResetBody = if body.is_empty() {
+        ResetBody::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    format!("invalid reset JSON body: {error}"),
+                )
+                    .into_response();
+            }
+        }
+    };
+    if let Some(level) = query.level.as_deref()
+        && (parsed.party.is_some() || parsed.preset.is_some())
+    {
+        let party = match parsed.party {
+            Some(heroes) if !heroes.is_empty() => {
+                log_party(&heroes);
+                if let Ok(mut guard) = host.party.lock() {
+                    *guard = heroes.clone();
+                }
+                heroes
+            }
+            _ => host.party(),
+        };
+        let outcome = match parsed.preset {
+            Some(preset) if !preset.trim().is_empty() => {
+                host.start_preset(level, preset.trim().to_owned(), party)
+                    .await
+            }
+            _ => host.start(level, party).await,
+        };
+        let mut reply = DevReply {
+            levels: vec![level.to_owned()],
+            paused: host.toggles.is_enabled("paused"),
+            errors: Vec::new(),
+        };
+        if let Err(error) = outcome {
+            reply.errors.push(format!("{level}: {error}"));
+        }
+        record(format!(
+            "BATTLE dev action=reset level={level} ok={} dynamic_party=true paused={}",
+            reply.errors.is_empty(),
+            reply.paused
+        ));
+        return Json(reply).into_response();
+    }
+    dev_action(State(host), Query(query), DevAction::Reset).await
 }
 
 async fn dev_step(host: State<Arc<BattleHost>>, query: Query<DevQuery>) -> Response {

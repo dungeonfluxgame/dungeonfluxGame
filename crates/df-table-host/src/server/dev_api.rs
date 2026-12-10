@@ -365,6 +365,7 @@ pub fn router_with_playground(state: Arc<AppState>, dev_playground: bool) -> Rou
     .merge(crate::player::dev_router(state.clone()))
     .merge(crate::fixture_host::routes::router())
     .merge(crate::battle_session::routes(state.clone()))
+    .merge(crate::battle_proxy::router(state.clone()))
     .merge(crate::mcp::router(state.clone()))
     // A route layer sees the matched route, and the answers of the body and query readers.
     .route_layer(middleware::from_fn_with_state(state.clone(), record_served))

@@ -43,6 +43,10 @@ pub enum SeatTap {
     ResumeSave(usize),
     /// Delete saved adventure `index` from `SeatView::saved_adventures`.
     DeleteSave(usize),
+    /// Host phone skips an AFK seat's open ask/roll (`PLAY_SEAT_HOST_SKIP`).
+    HostSkip(u64),
+    /// Host phone removes/kicks another seat from the table (`PLAY_SEAT_HOST_KICK`).
+    HostKick(u64),
 }
 
 const TAP_PREFIX: &str = "seat:";
@@ -70,6 +74,8 @@ impl SeatTap {
             Self::Host(choice) => format!("host-{}", choice.key()),
             Self::ResumeSave(index) => format!("resume-{index}"),
             Self::DeleteSave(index) => format!("delete-save-{index}"),
+            Self::HostSkip(seat) => format!("host-skip-{seat}"),
+            Self::HostKick(seat) => format!("host-kick-{seat}"),
         };
         format!("{TAP_PREFIX}{word}")
     }
@@ -99,6 +105,8 @@ impl SeatTap {
                         .and_then(|index| usize::try_from(index).ok())
                         .map(Self::Say)
                 })
+                .or_else(|| numbered("host-skip-").map(Self::HostSkip))
+                .or_else(|| numbered("host-kick-").map(Self::HostKick))
                 .or_else(|| {
                     word.strip_prefix("host-")
                         .and_then(HostChoice::from_key)
@@ -924,6 +932,13 @@ fn seated(machine: &SeatMachine, seat: &SeatCard, view: Option<&SeatView>) -> Op
             SeatTap::Host(HostChoice::Home),
         ));
         buttons.push(privacy_button(view));
+        for other in view.players.iter().filter(|p| !p.you && p.seat != 0) {
+            buttons.push(button(
+                &format!("Remove {} (Seat {})", other.name, other.seat),
+                ButtonKind::Danger,
+                SeatTap::HostKick(other.seat),
+            ));
+        }
     }
     Some(JoinScreen {
         header: Some(seat_header(machine, seat)),

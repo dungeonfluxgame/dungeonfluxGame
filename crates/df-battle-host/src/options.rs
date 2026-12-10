@@ -1,10 +1,12 @@
 //! The `df-battle` command line.
 use std::fmt;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 
 /// The usage of `df-battle`.
-pub const BATTLE_USAGE: &str = "usage: df-battle serve [--port N] [--levels DIR] [--package DIR] \
-[--assets DIR] [--seed N] [--tick-ms N] [--party PATH] [--preset NAME] [--replays DIR]
+pub const BATTLE_USAGE: &str = "usage: df-battle serve [--bind IP] [--port N] [--levels DIR] \
+[--package DIR] [--assets DIR] [--seed N] [--tick-ms N] [--party PATH] [--preset NAME] \
+[--replays DIR]
 
 Serves the development battlefield on 127.0.0.1 (default port 7890): the page and its package
 (--package, default artifacts/battle/pkg), the levels of the CounterSplat catalog in --levels
@@ -42,6 +44,7 @@ pub const REPLAYS_DIRECTORY_VARIABLE: &str = "DF_BATTLE_REPLAYS_DIR";
 /// What `df-battle serve` is asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServeOptions {
+    pub bind: IpAddr,
     pub port: u16,
     pub levels_directory: PathBuf,
     pub package_directory: PathBuf,
@@ -77,6 +80,8 @@ pub enum OptionError {
     Unknown(String),
     /// A flag has no value after it.
     MissingValue(String),
+    /// `--bind` is not an IP address.
+    InvalidBind(String),
     /// `--port` is not a port from 1 to 65535.
     InvalidPort(String),
     /// `--seed` is not an unsigned 64-bit number.
@@ -95,6 +100,7 @@ impl fmt::Display for OptionError {
             Self::UnknownCommand(command) => write!(formatter, "unknown command {command:?}"),
             Self::Unknown(argument) => write!(formatter, "unknown argument {argument:?}"),
             Self::MissingValue(flag) => write!(formatter, "{flag} needs a value"),
+            Self::InvalidBind(value) => write!(formatter, "{value:?} is not an IP address"),
             Self::InvalidPort(value) => write!(formatter, "{value:?} is not a port"),
             Self::InvalidSeed(value) => write!(formatter, "{value:?} is not a seed"),
             Self::InvalidTick(value) => {
@@ -125,6 +131,7 @@ pub fn parse(
     if command != "serve" {
         return Err(OptionError::UnknownCommand(command.clone()));
     }
+    let mut bind = IpAddr::V4(Ipv4Addr::LOCALHOST);
     let mut port = DEFAULT_PORT;
     let mut levels_directory = defaults.levels_directory;
     let mut package_directory = PathBuf::from(DEFAULT_PACKAGE_DIRECTORY);
@@ -147,6 +154,12 @@ pub fn parse(
                 .ok_or_else(|| OptionError::MissingValue(flag.clone()))
         };
         match flag.as_str() {
+            "--bind" => {
+                let text = value()?;
+                bind = text
+                    .parse::<IpAddr>()
+                    .map_err(|_| OptionError::InvalidBind(text))?;
+            }
             "--port" => {
                 let text = value()?;
                 port = text
@@ -170,6 +183,7 @@ pub fn parse(
         }
     }
     Ok(ServeOptions {
+        bind,
         port,
         levels_directory: levels_directory.ok_or(OptionError::NoLevelsDirectory)?,
         package_directory,

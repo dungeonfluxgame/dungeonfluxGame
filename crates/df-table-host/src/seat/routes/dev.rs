@@ -576,6 +576,76 @@ async fn rewind_adventure(
     reply(result)
 }
 
+/// `POST path::SEED_STARTERS`: idempotently seeds 6 ready-to-pick shared starter heroes
+/// (`HeroOwner::Shared`) so up to 6 real playtesters can join and start immediately.
+async fn seed_starters(State(state): State<Arc<AppState>>) -> Response {
+    const STARTERS: [(&str, &str, &str, &[&str]); 6] = [
+        (
+            "Brannoch",
+            "human",
+            "fighter",
+            &["portrait-11.png", "look-5-v1.png"],
+        ),
+        (
+            "Lyra",
+            "elf",
+            "cleric",
+            &["portrait-12.png", "look-1-v1.png"],
+        ),
+        ("Vex", "halfling", "rogue", &["look-1-v4.png"]),
+        ("Orion", "elf", "wizard", &["look-1-v1.png"]),
+        ("Kaelen", "human", "ranger", &["look-2-v1.png"]),
+        (
+            "Wren",
+            "dwarf",
+            "paladin",
+            &["look-1-v3.png", "look-3-v5.png"],
+        ),
+    ];
+    let result = async {
+        let media_dir = crate::media_library::media_directory(state.playground().files());
+        let mut open = state.seats().open().await?;
+        let mut seeded = Vec::with_capacity(STARTERS.len());
+        for (name, species, class, candidates) in STARTERS {
+            let portrait = candidates
+                .iter()
+                .find(|file| media_dir.join(file).is_file())
+                .map(|file| (*file).to_owned());
+            let card = open.books().add_shared_starter(
+                name,
+                species,
+                class,
+                portrait.clone(),
+                portrait.clone(),
+                portrait,
+            )?;
+            seeded.push(card);
+        }
+        open.save(Book::Heroes).await?;
+        drop(open);
+        for card in &seeded {
+            let hero_start = df_table::creation::HeroStart {
+                hero: card.id,
+                name: card.name.clone(),
+                species: card.species.clone(),
+                class: card.class.clone(),
+                portrait: card.portrait.clone(),
+                public_story: Vec::new(),
+            };
+            if let Err(error) = crate::creation::seed_starter_build(&state, hero_start).await {
+                state.record_line_and_echo(format!(
+                    "SEAT starter_build_warning hero={} error={error:?}",
+                    card.id
+                ));
+            }
+        }
+        state.record_line_and_echo(format!("SEAT starters_seeded count={}", seeded.len()));
+        Ok::<_, SeatError>(seeded)
+    }
+    .await;
+    reply(result)
+}
+
 /// The dev routes that manage the players books, for the loopback listener only.
 pub(crate) fn dev_router(state: Arc<AppState>) -> Router {
     Router::new()
@@ -586,6 +656,7 @@ pub(crate) fn dev_router(state: Arc<AppState>) -> Router {
         .route(path::REFUSE, post(refuse))
         .route(path::HERO_ADD, post(hero_add))
         .route(path::SEAT_REMOVE, post(seat_remove))
+        .route(path::SEED_STARTERS, post(seed_starters))
         .route(path::PERSONA, post(bind_persona))
         .route(path::ASK, post(set_ask))
         .route(path::ASK_CLEAR, post(clear_ask))

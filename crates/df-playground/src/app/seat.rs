@@ -46,7 +46,8 @@ use crate::net::{Call, CallError, NetError, call};
 use crate::pages::wire::PagesErrorKind;
 use crate::path::{
     PLAY_HELLO, PLAY_HEROES, PLAY_JOIN, PLAY_JOIN_CODE, PLAY_JOIN_STATUS, PLAY_ROOM,
-    PLAY_SEAT_ACTION, PLAY_SEAT_HOST, PLAY_SEAT_PRIVACY, PLAY_SEAT_VIEW, query_value,
+    PLAY_SEAT_ACTION, PLAY_SEAT_HOST, PLAY_SEAT_HOST_KICK, PLAY_SEAT_HOST_SKIP, PLAY_SEAT_PRIVACY,
+    PLAY_SEAT_VIEW, query_value,
 };
 use crate::phone_kit::shell::PhoneHeader;
 use crate::seat::play::{RollSeen, play_of};
@@ -684,6 +685,132 @@ fn follow_play() {
         redraw_part(Part::PhoneChoices);
     }
     sync_phone_battle_overlay();
+    sync_host_table_bar();
+}
+
+/// Keeps a compact collapsible Host Controls drawer on Seat 1's phone during active play so the
+/// host can skip an AFK player's turn or kick a dropped seat without leaving their phone.
+fn sync_host_table_bar() {
+    let host_others: Option<Vec<(u64, String, bool)>> =
+        with_seat(|page| match page.machine.state() {
+            SeatState::Seated {
+                view: Some(view), ..
+            } if view.is_host && view.stage == crate::seat::wire::TableStage::Playing => {
+                let others: Vec<(u64, String, bool)> = view
+                    .players
+                    .iter()
+                    .filter(|player| !player.you && player.seat != 0)
+                    .map(|player| (player.seat, player.name.clone(), player.present))
+                    .collect();
+                if others.is_empty() {
+                    None
+                } else {
+                    Some(others)
+                }
+            }
+            _ => None,
+        })
+        .flatten();
+
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Some(document) = window.document() else {
+        return;
+    };
+    let existing = document.get_element_by_id("phone-host-controls");
+    let Some(others) = host_others else {
+        if let Some(node) = existing {
+            node.remove();
+        }
+        return;
+    };
+
+    let sig = others
+        .iter()
+        .map(|(seat, name, present)| format!("{seat}:{name}:{present}"))
+        .collect::<Vec<_>>()
+        .join("|");
+    let was_open = existing
+        .as_ref()
+        .is_some_and(|node| node.has_attribute("open"));
+    if let Some(node) = existing {
+        if node.get_attribute("data-sig").as_deref() == Some(sig.as_str()) {
+            return;
+        }
+        node.remove();
+    }
+
+    let Ok(details) = document.create_element("details") else {
+        return;
+    };
+    let _ = details.set_attribute("id", "phone-host-controls");
+    let _ = details.set_attribute("class", "phone-host-controls");
+    let _ = details.set_attribute("data-sig", &sig);
+    if was_open {
+        let _ = details.set_attribute("open", "");
+    }
+    if let Ok(summary) = document.create_element("summary") {
+        let _ = summary.set_attribute("class", "phone-host-summary");
+        summary.set_text_content(Some(&format!("Host · {} players", others.len() + 1)));
+        let _ = details.append_child(&summary);
+    }
+    if let Ok(list) = document.create_element("div") {
+        let _ = list.set_attribute("class", "phone-host-list");
+        for (seat, name, present) in &others {
+            let Ok(row) = document.create_element("div") else {
+                continue;
+            };
+            let _ = row.set_attribute("class", "phone-host-row");
+            if let Ok(label) = document.create_element("span") {
+                let _ = label.set_attribute("class", "phone-host-name");
+                let suffix = if *present { "" } else { " (away)" };
+                label.set_text_content(Some(&format!("Seat {seat} · {name}{suffix}")));
+                let _ = row.append_child(&label);
+            }
+            if let Ok(actions) = document.create_element("div") {
+                let _ = actions.set_attribute("class", "phone-host-actions");
+                if let Ok(skip_btn) = document.create_element("button") {
+                    let _ = skip_btn.set_attribute("type", "button");
+                    let _ = skip_btn.set_attribute("class", "phone-host-btn");
+                    let _ =
+                        skip_btn.set_attribute("data-action", &SeatTap::HostSkip(*seat).action());
+                    skip_btn.set_text_content(Some("Skip turn"));
+                    let _ = actions.append_child(&skip_btn);
+                }
+                if let Ok(kick_btn) = document.create_element("button") {
+                    let _ = kick_btn.set_attribute("type", "button");
+                    let _ = kick_btn.set_attribute("class", "phone-host-btn phone-host-btn-danger");
+                    let _ =
+                        kick_btn.set_attribute("data-action", &SeatTap::HostKick(*seat).action());
+                    kick_btn.set_text_content(Some("Kick"));
+                    let _ = actions.append_child(&kick_btn);
+                }
+                let _ = row.append_child(&actions);
+            }
+            let _ = list.append_child(&row);
+        }
+        let _ = details.append_child(&list);
+    }
+    let handler = Closure::<dyn Fn(web_sys::Event)>::new(|event: web_sys::Event| {
+        let Some(target) = event.target() else {
+            return;
+        };
+        let Ok(el) = target.dyn_into::<Element>() else {
+            return;
+        };
+        if let Ok(Some(button)) = el.closest("[data-action]")
+            && let Some(action) = button.get_attribute("data-action")
+        {
+            event.prevent_default();
+            let _ = on_action(&action);
+        }
+    });
+    let _ = details.add_event_listener_with_callback("click", handler.as_ref().unchecked_ref());
+    handler.forget();
+    if let Some(body) = document.body() {
+        let _ = body.append_child(&details);
+    }
 }
 
 /// Keeps a persistent full-viewport 3D battle handset iframe mounted on the phone while the table
@@ -1278,6 +1405,34 @@ async fn on_tap(tap: SeatTap) {
                 }
                 poll_once().await;
             }
+        }
+        SeatTap::HostSkip(seat) => {
+            #[derive(serde::Serialize)]
+            struct Body {
+                seat: u64,
+            }
+            let answer = post::<_, serde_json::Value>(PLAY_SEAT_HOST_SKIP, &Body { seat }).await;
+            if let Err(error) = answer {
+                log_error(
+                    ErrorSource::Net,
+                    &format!("could not skip seat {seat}: {}", player_words(&error)),
+                );
+            }
+            poll_once().await;
+        }
+        SeatTap::HostKick(seat) => {
+            #[derive(serde::Serialize)]
+            struct Body {
+                seat: u64,
+            }
+            let answer = post::<_, serde_json::Value>(PLAY_SEAT_HOST_KICK, &Body { seat }).await;
+            if let Err(error) = answer {
+                log_error(
+                    ErrorSource::Net,
+                    &format!("could not kick seat {seat}: {}", player_words(&error)),
+                );
+            }
+            poll_once().await;
         }
         SeatTap::PlayHero(hero) => {
             let answer = act(SeatAction::Hero { said: 0, hero }, None).await;

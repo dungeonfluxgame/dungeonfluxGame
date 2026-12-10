@@ -43,6 +43,8 @@ pub(crate) use self::cast::{cast_spell_from, require_cast_consumer};
 pub use self::cli::{CREATION_USAGE, CreationCliError, CreationCommand, parse, run};
 #[cfg(not(feature = "dev-surfaces"))]
 pub(crate) use self::cli::{CREATION_USAGE, CreationCliError, CreationCommand, parse, run};
+#[cfg(feature = "dev-surfaces")]
+pub(crate) use self::desk::seed_starter_build;
 pub use self::desk::{HeroSheetSummary, hero_summary};
 pub(crate) use self::desk::{
     StartClaim, claim_start, end_launch, hero_sheet, intent_party, mark_committed, party_matches,

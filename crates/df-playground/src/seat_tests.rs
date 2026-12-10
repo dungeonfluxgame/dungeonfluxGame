@@ -350,6 +350,7 @@ mod screens {
 
     fn player(name: &str, present: bool, ready: bool, you: bool) -> TablePlayer {
         TablePlayer {
+            seat: 0,
             name: name.to_owned(),
             present,
             ready,
@@ -934,6 +935,7 @@ mod hero_header {
             can_toggle_ready: false,
             can_start: false,
             players: vec![TablePlayer {
+                seat: 1,
                 name: "Cam".to_owned(),
                 present: true,
                 ready: true,

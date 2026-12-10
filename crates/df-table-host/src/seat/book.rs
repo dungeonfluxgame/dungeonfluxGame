@@ -80,12 +80,14 @@ pub(crate) struct FriendProfile {
     pub(crate) name: String,
 }
 
-/// Whose a hero is: a guest's key, or a friend profile.
+/// Whose a hero is: a guest's key, a friend profile, or a shared table starter hero any seated
+/// player can pick (one seat at a time).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum HeroOwner {
     Key { key: KeyHash },
     Friend { profile: u64 },
+    Shared,
 }
 
 /// One hero of the library.
@@ -534,15 +536,21 @@ impl Books {
         Ok(())
     }
 
-    /// Makes `hero`, one of the player's own heroes, the one they play at their seat.
+    /// Makes `hero`, one of the player's own heroes or an unclaimed shared starter hero, the one
+    /// they play at their seat.
     pub(crate) fn choose_hero(&mut self, key: &KeyHash, hero: u64) -> Result<SeatCard, SeatError> {
         let record = self.seat_of(key).ok_or(SeatError::UnknownKey)?;
+        let seat_num = record.seat;
         let owner = Self::hero_owner(record);
-        let theirs = self
-            .heroes
+        let taken_by_other = self
+            .seats
             .iter()
-            .any(|known| known.id == hero && known.owner == owner);
-        if !theirs {
+            .any(|other| other.seat != seat_num && other.hero == Some(hero));
+        let allowed = self.heroes.iter().any(|known| {
+            known.id == hero
+                && (known.owner == owner || (known.owner == HeroOwner::Shared && !taken_by_other))
+        });
+        if !allowed {
             return Err(SeatError::UnknownHero { hero });
         }
         let record = self
@@ -723,13 +731,85 @@ impl Books {
 
     pub(crate) fn heroes_of(&self, key: &KeyHash) -> Result<Vec<HeroCard>, SeatError> {
         let record = self.seat_of(key).ok_or(SeatError::UnknownKey)?;
+        let seat_num = record.seat;
         let owner = Self::hero_owner(record);
         Ok(self
             .heroes
             .iter()
-            .filter(|hero| hero.owner == owner)
+            .filter(|hero| {
+                hero.owner == owner
+                    || (hero.owner == HeroOwner::Shared
+                        && !self
+                            .seats
+                            .iter()
+                            .any(|other| other.seat != seat_num && other.hero == Some(hero.id)))
+            })
             .map(hero_card)
             .collect())
+    }
+
+    /// Adds a locked shared starter hero any seated player can pick (one seat at a time).
+    /// Idempotent by `(name, species, class)` among existing shared heroes.
+    #[cfg(feature = "dev-surfaces")]
+    pub(crate) fn add_shared_starter(
+        &mut self,
+        name: &str,
+        species: &str,
+        class: &str,
+        portrait: Option<String>,
+        headshot: Option<String>,
+        sheet_picture: Option<String>,
+    ) -> Result<HeroCard, SeatError> {
+        if let Some(existing) = self.heroes.iter().find(|hero| {
+            hero.owner == HeroOwner::Shared
+                && hero.name == name
+                && hero.species == species
+                && hero.class == class
+        }) {
+            return Ok(hero_card(existing));
+        }
+        if self.heroes.len() >= MAXIMUM_HEROES {
+            return Err(SeatError::HeroesFull);
+        }
+        let id = self
+            .heroes
+            .iter()
+            .map(|hero| hero.id)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+        let ready_status = |pic: Option<String>| match pic {
+            Some(picture) => PackStatus::Ready { picture },
+            None => PackStatus::default(),
+        };
+        let pack = HeroPack {
+            sheet: ready_status(sheet_picture),
+            headshot: ready_status(headshot),
+            portrait: ready_status(portrait.clone()),
+            ready: ready_status(portrait.clone()),
+        };
+        let hero = HeroRecord {
+            id,
+            owner: HeroOwner::Shared,
+            name: name.to_owned(),
+            species: species.to_owned(),
+            class: class.to_owned(),
+            portrait,
+            pack,
+            locked: true,
+            look: None,
+            backstory: Default::default(),
+            base_backstory: Default::default(),
+            base_picks: std::collections::BTreeMap::new(),
+            revision: 1,
+            account_id: None,
+            legacy_sheet: None,
+            legacy_ready: None,
+            last_played_ms: None,
+        };
+        let card = hero_card(&hero);
+        self.heroes.push(hero);
+        Ok(card)
     }
 
     /// Adds a hero for the player at `seat`.

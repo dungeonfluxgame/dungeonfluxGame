@@ -271,6 +271,7 @@ pub(crate) fn routes(
             traffic::conditional_answers,
         ))
         .merge(grpc)
+        .merge(crate::battle_proxy::router(Arc::clone(&state)))
         .layer(DefaultBodyLimit::max(MAXIMUM_PLAYER_REQUEST_BYTES))
         // A phone's own change (a line, a note, a lobby action) wakes the pages waiting for a
         // frame, as a change sent to the dev API does.

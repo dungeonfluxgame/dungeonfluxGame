@@ -116,6 +116,7 @@ impl std::error::Error for BattleSessionError {}
 #[derive(Debug, Clone)]
 struct ActiveSession {
     battle: ActiveBattle,
+    upstream_url: String,
     seat_actors: BTreeMap<u64, String>,
 }
 
@@ -150,6 +151,16 @@ impl BattleSession {
         let mut battle = active.battle.clone();
         battle.actor_id = active.seat_actors.get(&seat).cloned();
         Some(battle)
+    }
+
+    /// Returns the internal upstream `df-battle` URL for server-to-server HTTP/WS proxying.
+    pub fn upstream_url(&self) -> String {
+        if let Ok(guard) = self.inner.lock()
+            && let Some(active) = guard.active.as_ref()
+        {
+            return active.upstream_url.clone();
+        }
+        resolve_battle_url(None)
     }
 
     /// Snapshot of current and last-completed battle state.
@@ -220,9 +231,42 @@ pub async fn launch_battle(
             .ok_or_else(|| BattleSessionError::BadPayload("df-battle has no levels".to_owned()))?
     };
 
-    // Reset the level on df-battle so combat always starts fresh at Round 1.
+    // Gather live seated tabletop heroes (1-6) so df-battle spawns the real party with exact
+    // stats, classes, weapons, and spells instead of fixed 2-hero templates.
+    let mut party_sheets: Vec<serde_json::Value> = Vec::new();
+    let mut seated_hero_ids: BTreeMap<u64, String> = BTreeMap::new();
+    for seat in 1..=6_u64 {
+        if let Ok(sheet) = crate::creation::sheet_file(app, seat).await {
+            if let Some(hero_id) = sheet.get("id").and_then(serde_json::Value::as_str) {
+                seated_hero_ids.insert(seat, hero_id.to_owned());
+            }
+            party_sheets.push(sheet);
+        }
+    }
+    let preset_override = if resolved_level != level {
+        Some(level.clone())
+    } else {
+        None
+    };
+
+    // Reset the level on df-battle so combat always starts fresh at Round 1 with the live party.
     let reset_path = format!("/dev/battle/reset?level={resolved_level}");
-    let (reset_status, reset_body) = http_request(&battle_url, "POST", &reset_path).await?;
+    let reset_payload = if !party_sheets.is_empty() || preset_override.is_some() {
+        let mut body = serde_json::Map::new();
+        if let Some(preset) = preset_override {
+            body.insert("preset".to_owned(), serde_json::Value::String(preset));
+        }
+        if !party_sheets.is_empty() {
+            body.insert("party".to_owned(), serde_json::Value::Array(party_sheets));
+        }
+        Some(serde_json::to_vec(&serde_json::Value::Object(body)).unwrap_or_default())
+    } else {
+        None
+    };
+    let (reset_status, reset_body) = match reset_payload.as_deref() {
+        Some(bytes) => http_post_json(&battle_url, &reset_path, bytes).await?,
+        None => http_request(&battle_url, "POST", &reset_path).await?,
+    };
     if !(200..300).contains(&reset_status) {
         return Err(BattleSessionError::HttpStatus {
             status: reset_status,
@@ -248,13 +292,30 @@ pub async fn launch_battle(
         .filter(|c| c.side == "heroes")
         .map(|c| c.id.clone())
         .collect();
-    let seat_numbers: Vec<u64> = (1..=6).collect();
-    let seat_actors = assign_seat_actors(&seat_numbers, &hero_actors);
+    let seat_actors = if !seated_hero_ids.is_empty() {
+        let mut mapped = BTreeMap::new();
+        for (seat, hero_id) in &seated_hero_ids {
+            if hero_actors.iter().any(|actor| actor == hero_id) {
+                mapped.insert(*seat, hero_id.clone());
+            }
+        }
+        if mapped.is_empty() {
+            let seat_numbers: Vec<u64> = seated_hero_ids.keys().copied().collect();
+            assign_seat_actors(&seat_numbers, &hero_actors)
+        } else {
+            mapped
+        }
+    } else {
+        let seat_numbers: Vec<u64> = (1..=6).collect();
+        assign_seat_actors(&seat_numbers, &hero_actors)
+    };
 
     let tv_battle = ActiveBattle {
         level: resolved_level.clone(),
         title: title.clone(),
-        battle_url: battle_url.clone(),
+        // Empty URL instructs TV and phones to use same-origin proxied `/battle` and `/hand`
+        // routes on `df-table`, so real LAN and HTTPS tunnel phones never reach `127.0.0.1:7892`.
+        battle_url: String::new(),
         actor_id: None,
         encounter_id: request.encounter_id.clone(),
     };
@@ -294,6 +355,7 @@ pub async fn launch_battle(
         }
         guard.active = Some(ActiveSession {
             battle: tv_battle,
+            upstream_url: battle_url.clone(),
             seat_actors: seat_actors.clone(),
         });
         guard.watcher = Some(watch_handle);
@@ -525,7 +587,7 @@ fn now_epoch_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-fn parse_http_host_port(base_url: &str) -> Result<(String, u16), BattleSessionError> {
+pub(crate) fn parse_http_host_port(base_url: &str) -> Result<(String, u16), BattleSessionError> {
     let rest = base_url
         .strip_prefix("http://")
         .ok_or_else(|| BattleSessionError::InvalidUrl(base_url.to_owned()))?;
@@ -548,10 +610,34 @@ async fn http_request(
     method: &str,
     path: &str,
 ) -> Result<(u16, String), BattleSessionError> {
+    http_exchange(base_url, method, path, None).await
+}
+
+async fn http_post_json(
+    base_url: &str,
+    path: &str,
+    body: &[u8],
+) -> Result<(u16, String), BattleSessionError> {
+    http_exchange(base_url, "POST", path, Some(body)).await
+}
+
+async fn http_exchange(
+    base_url: &str,
+    method: &str,
+    path: &str,
+    json_body: Option<&[u8]>,
+) -> Result<(u16, String), BattleSessionError> {
     let (host, port) = parse_http_host_port(base_url)?;
     let addr = format!("{host}:{port}");
+    let body_len = json_body.map_or(0, <[u8]>::len);
+    let content_type = if json_body.is_some() {
+        "Content-Type: application/json\r\n"
+    } else {
+        ""
+    };
     let request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\
+         {content_type}Content-Length: {body_len}\r\n\r\n"
     );
     let fut = async {
         let mut stream = TcpStream::connect(&addr)
@@ -561,6 +647,14 @@ async fn http_request(
             .write_all(request.as_bytes())
             .await
             .map_err(|error| BattleSessionError::Unreachable(error.to_string()))?;
+        if let Some(bytes) = json_body
+            && !bytes.is_empty()
+        {
+            stream
+                .write_all(bytes)
+                .await
+                .map_err(|error| BattleSessionError::Unreachable(error.to_string()))?;
+        }
         let mut raw = Vec::with_capacity(8192);
         let mut chunk = [0_u8; 4096];
         loop {

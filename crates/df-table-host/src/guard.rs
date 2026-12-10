@@ -77,11 +77,19 @@ enum BodyType {
     Json,
     /// `audio/L16`, with any parameters (the recording's `rate=16000`).
     Audio,
+    /// `text/plain` battle telemetry log routes (`/battle/{audio,vfx,finisher}-log/*`).
+    Text,
 }
 
 impl BodyType {
     /// The body type of the route at `path`, as the route table declares it: JSON unless listed.
     fn of(path: &str) -> Self {
+        if path.starts_with("/battle/audio-log/")
+            || path.starts_with("/battle/vfx-log/")
+            || path.starts_with("/battle/finisher-log/")
+        {
+            return Self::Text;
+        }
         RECORDING_ROUTES
             .iter()
             .find(|route| route.path == path)
@@ -92,12 +100,13 @@ impl BodyType {
         match self {
             Self::Json => "application/json",
             Self::Audio => "audio/l16",
+            Self::Text => "text/plain",
         }
     }
 
     fn refusal(self) -> GuardError {
         match self {
-            Self::Json => GuardError::NotJson,
+            Self::Json | Self::Text => GuardError::NotJson,
             Self::Audio => GuardError::NotAudio,
         }
     }

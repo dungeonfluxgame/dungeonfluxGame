@@ -189,20 +189,36 @@ local function hero_entries()
     return out
 end
 
-local function monster_entries()
+local function monster_entries(hero_count)
     local config = ecs and ecs.get_resource and ecs.get_resource("battle.config")
     local name = (config and config.preset) or SETUP.preset
     local group = assert(PRESETS[name], "unknown encounter preset " .. tostring(name))
+    local count = #group
+    local is_gauntlet = tostring(name):sub(1, 9) == "gauntlet_"
+    if not is_gauntlet and type(hero_count) == "number" then
+        if hero_count == 1 and count > 2 then
+            count = 2
+        elseif hero_count > 2 then
+            -- Scale enemies to match 3-6 player parties while capping at 6 for clean turn pace.
+            count = math.min(6, math.max(count, hero_count))
+        end
+    end
     local out = {}
-    for index, entry in ipairs(group) do
-        out[index] = { id = entry.kind .. "_" .. index, name = entry.name, kind = entry.kind }
+    local name_counts = {}
+    for index = 1, count do
+        local entry = group[((index - 1) % #group) + 1]
+        local seen = (name_counts[entry.name] or 0) + 1
+        name_counts[entry.name] = seen
+        local label = seen == 1 and entry.name or (entry.name .. " " .. seen)
+        out[index] = { id = entry.kind .. "_" .. index, name = label, kind = entry.kind }
     end
     return out
 end
 
 local function build()
     local cols = grid_size()
-    local heroes_in, monsters_in = hero_entries(), monster_entries()
+    local heroes_in = hero_entries()
+    local monsters_in = monster_entries(#heroes_in)
     local inset = math.floor(cols * SETUP.start_inset_share)
     local hero_squares = pick_squares(#heroes_in, inset, 1)
     local monster_squares = pick_squares(#monsters_in, cols - 1 - inset, -1)

@@ -383,6 +383,30 @@ pub(crate) async fn choose(
     .await
 }
 
+/// Pre-builds and stores a complete `Ready` 2024 5e sheet, vitals, and starting kit for a shared
+/// starter hero so guests on a fresh setup can pick it and ready up immediately.
+#[cfg(feature = "dev-surfaces")]
+pub(crate) async fn seed_starter_build(
+    app: &Arc<AppState>,
+    hero: HeroStart,
+) -> Result<(), CreationRouteError> {
+    let hero_id = hero.hero;
+    let seeded = store::change(app, move |record| {
+        let mut table = match record {
+            Some(table) => table,
+            None => CreationTable::enter(&Entry::carrying(vec![CarryItem::Seat(SeatId::new(1))]))?,
+        };
+        let inserted = table.seed_ready(hero, &HeroRules, &mut picker())?;
+        Ok((table, inserted))
+    })
+    .await?;
+    if seeded {
+        vitals::submitted(app, hero_id).await?;
+        let _ = vitals::give_kit(app, hero_id).await?;
+    }
+    Ok(())
+}
+
 /// "Surprise me": a new build from the hero's species and class.
 pub(crate) async fn surprise(
     app: &AppState,

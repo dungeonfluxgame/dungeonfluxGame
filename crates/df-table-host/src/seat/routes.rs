@@ -86,6 +86,12 @@ pub mod path {
     pub const INBOX: &str = "/dev/players/inbox";
     /// POST a `SeatRemove`: the seat leaves the table and the book.
     pub const SEAT_REMOVE: &str = "/dev/players/seats/remove";
+    /// POST: seeds 6 ready-to-play shared starter heroes for instant 1-6 player onboarding.
+    pub const SEED_STARTERS: &str = "/dev/players/seed-starters";
+    /// POST a `HostSeatTarget`: host phone skips an AFK seat's open ask/roll.
+    pub const PLAY_SEAT_HOST_SKIP: &str = "/play/seat/host/skip";
+    /// POST a `HostSeatTarget`: host phone removes/kicks another seat from the table.
+    pub const PLAY_SEAT_HOST_KICK: &str = "/play/seat/host/kick";
     /// POST a `RunnerResumeState`: checkpoints the running story adventure on disk.
     pub const SAVE: &str = "/dev/players/save";
     /// GET: lists saved adventures and their available dev rewind points.
@@ -487,6 +493,7 @@ pub(crate) async fn table_players(
         // table and ready or not, and only its own delivery is withheld.
         let view = table::authoritative(engine, record.seat).await?;
         players.push(TablePlayer {
+            seat: record.seat,
             name: record.name.clone(),
             present: table::is_seated(&view) && !state.seats().presence().has_left(record.seat),
             ready: table::is_ready(&view),
@@ -2157,6 +2164,118 @@ async fn host_claim(
     answer_code_route(&state, result)
 }
 
+/// Request body for host seat controls (`PLAY_SEAT_HOST_SKIP` and `PLAY_SEAT_HOST_KICK`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HostSeatTarget {
+    seat: u64,
+}
+
+/// Reply for host seat controls (`PLAY_SEAT_HOST_SKIP` and `PLAY_SEAT_HOST_KICK`).
+#[derive(Debug, serde::Serialize)]
+struct HostSeatActionReply {
+    seat: u64,
+    cleared_ask: bool,
+    withdrew_roll: bool,
+}
+
+/// `POST PLAY_SEAT_HOST_SKIP`: lets the host seat skip an AFK player's pending ask and roll so
+/// a 2-6 player table never stalls for `LEAVE_AFTER`.
+async fn host_skip_seat(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let result = async {
+        let SeatCaller { record } = SeatCaller::of(&state, &headers).await?;
+        if state.seats().host_seat() != Some(record.seat) {
+            return Err(SeatError::NotHost);
+        }
+        let HostSeatTarget { seat } = read_body(body).map_err(SeatError::from)?;
+        let known = state
+            .seats()
+            .open()
+            .await?
+            .books()
+            .record_at(seat)
+            .is_some();
+        if !known {
+            return Err(SeatError::UnknownSeat { seat });
+        }
+        let cleared_ask = state.seats().talk().skip_seat(seat, now_ms());
+        let withdrew_roll = crate::persona::check::withdraw_pending_roll(&state, seat);
+        state.seats().notify_said();
+        state.record_line_and_echo(format!(
+            "SEAT host_skip host={} seat={seat} cleared_ask={cleared_ask} \
+             withdrew_roll={withdrew_roll}",
+            record.seat
+        ));
+        Ok::<_, SeatError>(HostSeatActionReply {
+            seat,
+            cleared_ask,
+            withdrew_roll,
+        })
+    }
+    .await;
+    answer_phone(&state, result)
+}
+
+/// `POST PLAY_SEAT_HOST_KICK`: lets the host seat remove a dropped or AFK seat from the table.
+async fn host_kick_seat(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let result = async {
+        let SeatCaller { record } = SeatCaller::of(&state, &headers).await?;
+        if state.seats().host_seat() != Some(record.seat) {
+            return Err(SeatError::NotHost);
+        }
+        let HostSeatTarget { seat } = read_body(body).map_err(SeatError::from)?;
+        if seat == record.seat {
+            return Err(SeatError::NotApplied);
+        }
+        let known = state
+            .seats()
+            .open()
+            .await?
+            .books()
+            .record_at(seat)
+            .is_some();
+        if !known {
+            return Err(SeatError::UnknownSeat { seat });
+        }
+        let gathering = match state.engine() {
+            Ok(engine) => match engine.intent_view(AudienceSpec::Tv).await {
+                Ok(view) => table::is_gathering(&view),
+                Err(_) => false,
+            },
+            Err(_) => true,
+        };
+        if gathering {
+            match leave(&state, None, seat).await? {
+                SeatIntentReply::Applied | SeatIntentReply::Left => {}
+                SeatIntentReply::Declined { .. } => return Err(SeatError::NotApplied),
+            }
+        } else {
+            super::presence::leave_play(&state, seat, now_ms()).await?;
+            let _ = crate::persona::check::withdraw_pending_roll(&state, seat);
+            state.seats().notify_said();
+        }
+        state.record_line_and_echo(format!(
+            "SEAT host_kick host={} seat={seat} gathering={gathering}",
+            record.seat
+        ));
+        Ok::<_, SeatError>(HostSeatActionReply {
+            seat,
+            cleared_ask: true,
+            withdrew_roll: true,
+        })
+    }
+    .await;
+    answer_phone(&state, result)
+}
+
 /// The phone's seat routes, for the player listener and the loopback listener.
 pub(crate) fn player_router(state: Arc<AppState>) -> Router {
     Router::new()
@@ -2170,6 +2289,8 @@ pub(crate) fn player_router(state: Arc<AppState>) -> Router {
         .route(PLAY_SEAT_ACTION, post(seat_action))
         .route(PLAY_SEAT_PRIVACY, post(room_privacy))
         .route(PLAY_SEAT_HOST, post(host_claim))
+        .route(path::PLAY_SEAT_HOST_SKIP, post(host_skip_seat))
+        .route(path::PLAY_SEAT_HOST_KICK, post(host_kick_seat))
         // A recording is larger than any other body a phone sends: its route takes the speech
         // service's own bound.
         .route(

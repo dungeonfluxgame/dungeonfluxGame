@@ -359,6 +359,34 @@ impl SeatTalk {
         self.put_in_inbox(seat, InboxEntry::Left { at_ms });
     }
 
+    /// Host AFK-skip: clears `seat`'s pending ask and, if one was open, delivers a pass line to
+    /// `seat`'s inbox so a waiting runner advances immediately instead of stalling until
+    /// `LEAVE_AFTER`. Returns whether an ask was cleared.
+    pub(crate) fn skip_seat(&mut self, seat: u64, at_ms: u64) -> bool {
+        let removed = self.asks.remove(&seat);
+        let asks = &self.asks;
+        self.parties
+            .retain(|party, _| asks.values().any(|open| open.id == *party));
+        self.notices
+            .insert(seat, "Turn skipped by the host.".to_owned());
+        if let Some(ask) = removed {
+            self.put_in_inbox(
+                seat,
+                InboxEntry::Line(InboxLine {
+                    ask: Some(ask.id),
+                    kind: SayKind::Answer,
+                    thing: None,
+                    text: "Steps back and lets the party take the lead.".to_owned(),
+                    to: None,
+                    at_ms,
+                }),
+            );
+            true
+        } else {
+            false
+        }
+    }
+
     #[cfg(feature = "dev-surfaces")]
     /// Stops asking `seat`; whether it was asked something.
     pub(crate) fn clear_ask(&mut self, seat: u64) -> bool {

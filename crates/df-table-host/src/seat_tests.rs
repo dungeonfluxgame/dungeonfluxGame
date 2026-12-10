@@ -1714,6 +1714,7 @@ fn the_tv_lobby_shows_each_seat_from_choosing_to_ready_and_away_with_nothing_pri
         },
     };
     let player = |name: &str, present: bool, ready: bool, hero: Option<TableHero>| TablePlayer {
+        seat: 0,
         name: name.to_owned(),
         present,
         ready,
