@@ -6,7 +6,7 @@
 //! per-player account balances and contributions. Persisted atomically to
 //! `<assets>/players/session-pool.json`.
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -150,6 +150,10 @@ pub enum PoolContributeError {
         resulting_micro_usd: u64,
         max_micro_usd: u64,
     },
+    IdempotencyConflict {
+        existing_amount_cents: u64,
+        requested_amount_cents: u64,
+    },
     Overflow,
 }
 
@@ -176,6 +180,14 @@ impl std::fmt::Display for PoolContributeError {
                 "session pool balance {resulting_micro_usd} micro-USD exceeds \
                  closed-loop cap of {max_micro_usd} micro-USD"
             ),
+            Self::IdempotencyConflict {
+                existing_amount_cents,
+                requested_amount_cents,
+            } => write!(
+                f,
+                "operation_id already applied with {existing_amount_cents} cents, \
+                 cannot replay with {requested_amount_cents} cents"
+            ),
             Self::Overflow => f.write_str("contribution amount overflowed"),
         }
     }
@@ -201,6 +213,8 @@ pub struct SessionPoolSnapshot {
     pub entries: Vec<SpendEntry>,
     #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
     pub applied_contribution_ops: VecDeque<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub applied_contribution_amounts: BTreeMap<String, u64>,
 }
 
 impl Default for SessionPoolSnapshot {
@@ -218,6 +232,7 @@ impl Default for SessionPoolSnapshot {
             account_balances: BTreeMap::new(),
             entries: Vec::new(),
             applied_contribution_ops: VecDeque::new(),
+            applied_contribution_amounts: BTreeMap::new(),
         }
     }
 }
@@ -226,12 +241,19 @@ impl Default for SessionPoolSnapshot {
 struct LedgerState {
     snapshot: SessionPoolSnapshot,
     reserved_micro_usd: u64,
-    applied_ops_index: HashSet<String>,
+    applied_ops_index: HashMap<String, Option<u64>>,
 }
 
 impl LedgerState {
     fn from_snapshot(snapshot: SessionPoolSnapshot) -> Self {
-        let applied_ops_index = snapshot.applied_contribution_ops.iter().cloned().collect();
+        let applied_ops_index = snapshot
+            .applied_contribution_ops
+            .iter()
+            .map(|key| {
+                let amount = snapshot.applied_contribution_amounts.get(key).copied();
+                (key.clone(), amount)
+            })
+            .collect();
         Self {
             snapshot,
             reserved_micro_usd: 0,
@@ -486,8 +508,16 @@ impl SessionSpendLedger {
 
         let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(ref key) = op_key
-            && guard.applied_ops_index.contains(key)
+            && let Some(&recorded_amount) = guard.applied_ops_index.get(key)
         {
+            if let Some(existing_amount_cents) = recorded_amount
+                && existing_amount_cents != amount_cents
+            {
+                return Err(PoolContributeError::IdempotencyConflict {
+                    existing_amount_cents,
+                    requested_amount_cents: amount_cents,
+                });
+            }
             return Ok(guard.snapshot.clone());
         }
         let deficit_paid = guard.snapshot.pool_deficit_micro_usd.min(amount_micro_usd);
@@ -538,9 +568,16 @@ impl SessionSpendLedger {
             while guard.snapshot.applied_contribution_ops.len() >= MAX_APPLIED_CONTRIBUTION_OPS {
                 if let Some(evicted) = guard.snapshot.applied_contribution_ops.pop_front() {
                     guard.applied_ops_index.remove(&evicted);
+                    guard.snapshot.applied_contribution_amounts.remove(&evicted);
                 }
             }
-            guard.applied_ops_index.insert(key.clone());
+            guard
+                .applied_ops_index
+                .insert(key.clone(), Some(amount_cents));
+            guard
+                .snapshot
+                .applied_contribution_amounts
+                .insert(key.clone(), amount_cents);
             guard.snapshot.applied_contribution_ops.push_back(key);
         }
 
@@ -1415,5 +1452,52 @@ mod tests {
         assert_eq!(ledger2.pool_balance_micro_usd(), 0);
         assert_eq!(ledger2.account_balance("seat-1"), None);
         assert!(!path.exists(), "tampered account balance file quarantined");
+    }
+
+    #[test]
+    fn contribute_idempotent_rejects_mismatched_amount_replay_without_mutating_pool() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join(SESSION_POOL_FILE_NAME);
+        let ledger = SessionSpendLedger::open(path.clone());
+        ledger.set_enforced(true);
+        ledger.set_account_balance("seat-1", 10_000_000);
+
+        let first = ledger
+            .contribute_idempotent("seat-1", 200, Some("op-fixed-1"))
+            .expect("first application succeeds");
+        assert_eq!(first.pool_balance_micro_usd, 2_000_000);
+        assert_eq!(ledger.account_balance("seat-1"), Some(8_000_000));
+
+        // Identical replay succeeds idempotently without mutating balances.
+        let replay = ledger
+            .contribute_idempotent("seat-1", 200, Some("op-fixed-1"))
+            .expect("identical replay succeeds");
+        assert_eq!(replay.pool_balance_micro_usd, 2_000_000);
+        assert_eq!(ledger.account_balance("seat-1"), Some(8_000_000));
+
+        // Replay with a different amount fails with IdempotencyConflict and does not mutate pool.
+        let conflict = ledger
+            .contribute_idempotent("seat-1", 500, Some("op-fixed-1"))
+            .expect_err("mismatched amount replay must conflict");
+        assert_eq!(
+            conflict,
+            PoolContributeError::IdempotencyConflict {
+                existing_amount_cents: 200,
+                requested_amount_cents: 500,
+            }
+        );
+        assert_eq!(ledger.pool_balance_micro_usd(), 2_000_000);
+        assert_eq!(ledger.account_balance("seat-1"), Some(8_000_000));
+
+        // Conflict protection survives reload from disk.
+        let reloaded = SessionSpendLedger::open(path);
+        assert_eq!(
+            reloaded.contribute_idempotent("seat-1", 300, Some("op-fixed-1")),
+            Err(PoolContributeError::IdempotencyConflict {
+                existing_amount_cents: 200,
+                requested_amount_cents: 300,
+            })
+        );
+        assert_eq!(reloaded.pool_balance_micro_usd(), 2_000_000);
     }
 }

@@ -199,6 +199,7 @@ impl Model {
                     email: form.email.trim().to_owned(),
                     password: form.password.clone(),
                     is_adult: form.is_adult,
+                    is_us_resident: form.is_adult,
                     accepts_terms: form.accepts_terms,
                     terms_version: CURRENT_TERMS_VERSION.to_owned(),
                     operation,

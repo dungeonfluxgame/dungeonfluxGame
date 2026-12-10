@@ -779,7 +779,24 @@ async fn retire(arena: Arc<Arena>) {
 /// Maximum request body size accepted by battle host HTTP routes.
 const BATTLE_ROUTE_BODY_LIMIT_BYTES: usize = 64 * 1024;
 
+/// Default battle Content-Security-Policy for HTTPS and non-loopback public origins: forbids
+/// cleartext `ws:` WebSocket upgrades.
 pub(crate) const BATTLE_CSP: &str = "default-src 'self'; \
+    script-src 'self' 'wasm-unsafe-eval' \
+        'sha256-D0S5OrSeg91xqnAji9DP6ztOGFPRryFnosR4LQ1G1gY=' \
+        'sha256-a3dxUD/ty+3+4xCV42frOCC1pZVHObX0OT/WbZXZFDc='; \
+    style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; \
+    font-src 'self' https://fonts.gstatic.com data:; \
+    img-src 'self' data: blob:; \
+    media-src 'self' data: blob:; \
+    connect-src 'self' wss:; \
+    frame-src 'self'; \
+    frame-ancestors 'self'; \
+    object-src 'none'; \
+    base-uri 'self'";
+
+/// Loopback plaintext development battle CSP permitting local `ws:` alongside `wss:`.
+pub(crate) const BATTLE_CSP_LOCAL_HTTP: &str = "default-src 'self'; \
     script-src 'self' 'wasm-unsafe-eval' \
         'sha256-D0S5OrSeg91xqnAji9DP6ztOGFPRryFnosR4LQ1G1gY=' \
         'sha256-a3dxUD/ty+3+4xCV42frOCC1pZVHObX0OT/WbZXZFDc='; \
@@ -792,6 +809,74 @@ pub(crate) const BATTLE_CSP: &str = "default-src 'self'; \
     frame-ancestors 'self'; \
     object-src 'none'; \
     base-uri 'self'";
+
+fn is_loopback_host_header(host: &str) -> bool {
+    let trimmed = host.trim();
+    if !crate::grpc::is_valid_host_authority(trimmed) {
+        return false;
+    }
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        let Some((addr, after)) = rest.split_once(']') else {
+            return false;
+        };
+        if addr != "::1" {
+            return false;
+        }
+        return after.is_empty()
+            || after
+                .strip_prefix(':')
+                .is_some_and(|p| p.parse::<u16>().is_ok_and(|port| port > 0));
+    }
+    let (name, port_opt) = match trimmed.rsplit_once(':') {
+        Some((name, port)) => (name, Some(port)),
+        None => (trimmed, None),
+    };
+    if !(name.eq_ignore_ascii_case("localhost") || name == "127.0.0.1") {
+        return false;
+    }
+    port_opt.is_none_or(|p| p.parse::<u16>().is_ok_and(|port| port > 0))
+}
+
+fn battle_is_production_env() -> bool {
+    let is_prod_value = |var: &str| {
+        std::env::var(var).ok().is_some_and(|raw| {
+            let v = raw.trim();
+            v.eq_ignore_ascii_case("production")
+                || v.eq_ignore_ascii_case("prod")
+                || v.eq_ignore_ascii_case("staging")
+        })
+    };
+    is_prod_value("DF_PROFILE") || is_prod_value("DF_ENV")
+}
+
+/// Selects the battle CSP for a request: fails closed to `wss:`-only [`BATTLE_CSP`] whenever
+/// production/staging mode is active, `X-Forwarded-Proto` is `https` (or malformed), or `Host`
+/// is missing, duplicated, or non-loopback.
+pub(crate) fn battle_csp_for_request(headers: &HeaderMap, is_production: bool) -> &'static str {
+    if is_production {
+        return BATTLE_CSP;
+    }
+    let forwarded_https = match crate::grpc::rightmost_forwarded_proto(headers) {
+        Ok(Some(true)) | Err(()) => true,
+        Ok(Some(false) | None) => false,
+    };
+    if forwarded_https {
+        return BATTLE_CSP;
+    }
+    let mut host_values = headers.get_all(header::HOST).iter();
+    let Some(first_host) = host_values.next() else {
+        return BATTLE_CSP;
+    };
+    if host_values.next().is_some() {
+        return BATTLE_CSP;
+    }
+    let is_loopback = first_host.to_str().is_ok_and(is_loopback_host_header);
+    if is_loopback {
+        BATTLE_CSP_LOCAL_HTTP
+    } else {
+        BATTLE_CSP
+    }
+}
 
 pub(crate) fn validate_mutating_request_headers(headers: &HeaderMap) -> Result<(), &'static str> {
     let mut host_values = headers.get_all(header::HOST).iter();
@@ -846,6 +931,7 @@ async fn csrf_guard(request: Request, next: Next) -> Response {
 }
 
 async fn security_headers(request: Request, next: Next) -> Response {
+    let csp = battle_csp_for_request(request.headers(), battle_is_production_env());
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
     headers
@@ -859,7 +945,7 @@ async fn security_headers(request: Request, next: Next) -> Response {
         .or_insert(HeaderValue::from_static("SAMEORIGIN"));
     headers
         .entry(header::CONTENT_SECURITY_POLICY)
-        .or_insert(HeaderValue::from_static(BATTLE_CSP));
+        .or_insert(HeaderValue::from_static(csp));
     response
 }
 

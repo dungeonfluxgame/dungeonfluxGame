@@ -786,12 +786,16 @@ async fn as_phone(
     (status, json)
 }
 
-/// A held seat's look step is done but never answered as an ordinary success: the phone is told
-/// it was done and withheld, as every seat action is (`seat::table::withheld_gate`).
+/// A held seat is rejected by the custody fence BEFORE executing any look mutation (`roll`,
+/// `reopen`, `again`, `keep`, `discard`, etc.): the phone receives 503 `withheld` and hero look
+/// state on disk is never modified while held.
 #[tokio::test]
 async fn a_held_seat_is_never_answered_a_look_success() {
     use crate::engine::fence::{FenceUpdate, HoldKey};
-    use df_playground::path::{PLAY_JOIN, PLAY_LOOK, PLAY_LOOK_ROLL, PLAY_LOOK_START};
+    use df_playground::path::{
+        PLAY_JOIN, PLAY_LOOK, PLAY_LOOK_AGAIN, PLAY_LOOK_DISCARD, PLAY_LOOK_KEEP, PLAY_LOOK_REOPEN,
+        PLAY_LOOK_ROLL, PLAY_LOOK_START,
+    };
     use df_table::identity::SeatId;
     let running = start(&STARTER_FILES).await;
     let phone = df_playground::seat::wire::hex_digits(&[7; 32]);
@@ -805,6 +809,8 @@ async fn a_held_seat_is_never_answered_a_look_success() {
     assert_eq!(status, "200", "{started}");
     let (status, rolled) = as_phone(&running, "POST", PLAY_LOOK_ROLL, &phone, "{}").await;
     assert_eq!(status, "200", "a seat not held is answered: {rolled}");
+    let (status, before_hold) = as_phone(&running, "GET", PLAY_LOOK, &phone, "").await;
+    assert_eq!(status, "200", "{before_hold}");
 
     let engine = running.state.engine().expect("the dev engine runs");
     let hold = HoldKey::SeatHeld {
@@ -814,12 +820,20 @@ async fn a_held_seat_is_never_answered_a_look_success() {
         .fence(FenceUpdate::Hold { hold })
         .await
         .expect("applied");
-    let (status, rolled) = as_phone(&running, "POST", PLAY_LOOK_ROLL, &phone, "{}").await;
-    assert_eq!(status, "503", "{rolled}");
-    assert_eq!(
-        rolled["error"]["cause"]["error"], "applied_withheld",
-        "{rolled}"
-    );
+    for (path, body) in [
+        (PLAY_LOOK_ROLL, "{}"),
+        (PLAY_LOOK_REOPEN, "{}"),
+        (PLAY_LOOK_AGAIN, "{}"),
+        (PLAY_LOOK_KEEP, "{}"),
+        (PLAY_LOOK_DISCARD, "{}"),
+    ] {
+        let (status, reply) = as_phone(&running, "POST", path, &phone, body).await;
+        assert_eq!(status, "503", "held POST {path}: {reply}");
+        assert_eq!(
+            reply["error"]["cause"]["error"], "withheld",
+            "held POST {path} must fail before execution with withheld: {reply}"
+        );
+    }
     let (status, read) = as_phone(&running, "GET", PLAY_LOOK, &phone, "").await;
     assert_eq!(status, "503", "{read}");
     assert_eq!(read["error"]["cause"]["error"], "withheld", "{read}");
@@ -830,6 +844,10 @@ async fn a_held_seat_is_never_answered_a_look_success() {
         .expect("cleared");
     let (status, read) = as_phone(&running, "GET", PLAY_LOOK, &phone, "").await;
     assert_eq!(status, "200", "after the hold the seat is answered: {read}");
+    assert_eq!(
+        read["value"]["details"], before_hold["value"]["details"],
+        "held look mutations must not have altered hero look state"
+    );
 }
 
 /// A lock-in whose hero the library cannot keep is not a lock-in: the studio opens again for

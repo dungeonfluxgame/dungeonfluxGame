@@ -494,7 +494,8 @@ pub fn elevenlabs_stream_request(
     }
 
     let url = format!(
-        "{ELEVEN_BASE}/v1/text-to-speech/{}/stream?output_format={ELEVEN_OUTPUT_FORMAT}",
+        "{ELEVEN_BASE}/v1/text-to-speech/{}/stream\
+         ?output_format={ELEVEN_OUTPUT_FORMAT}&enable_logging=false",
         encode_path_segment(voice_id)
     );
     let body = format!(

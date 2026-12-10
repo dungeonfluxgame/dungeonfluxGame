@@ -189,7 +189,12 @@ pub async fn log(
     headers: HeaderMap,
     body: String,
 ) -> Response {
-    if host.seats().check_telemetry(&headers).await.is_err() {
+    if host
+        .seats()
+        .check_telemetry_for_level(&headers, &level)
+        .await
+        .is_err()
+    {
         return (
             StatusCode::FORBIDDEN,
             "seat or display authorization required",
@@ -214,7 +219,13 @@ pub async fn log(
         .entries
         .iter()
         .any(|entry| entry.recipe == INTRO_RECIPE);
-    if has_intro && host.seats().check_display_or_host(&headers).await.is_err() {
+    if has_intro
+        && host
+            .seats()
+            .check_display_or_host_for_level(&headers, &level)
+            .await
+            .is_err()
+    {
         return (
             StatusCode::FORBIDDEN,
             "display or host authorization required for intro reports",

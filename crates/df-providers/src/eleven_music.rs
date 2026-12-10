@@ -204,7 +204,10 @@ impl NativeElevenMusicProvider {
     ) -> Result<GeneratedAudio, ElevenMusicError> {
         let body = serde_json::to_vec(body).map_err(|_| ElevenMusicError::InvalidRequest)?;
         let request = HttpRequest::elevenlabs_native(
-            &format!("{}{path}?output_format={OUTPUT_FORMAT}", self.base),
+            &format!(
+                "{}{path}?output_format={OUTPUT_FORMAT}&enable_logging=false",
+                self.base
+            ),
             &self.credential,
             "application/json".to_owned(),
             body,
@@ -231,5 +234,93 @@ impl NativeElevenMusicProvider {
         Ok(GeneratedAudio {
             bytes: response.body,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    async fn capture_request_line(body: Vec<u8>) -> (SocketAddr, tokio::task::JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut raw = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let header_end = loop {
+                let n = socket.read(&mut chunk).await.unwrap();
+                assert!(n > 0, "unexpected EOF before HTTP headers");
+                raw.extend_from_slice(&chunk[..n]);
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break pos + 4;
+                }
+            };
+            let header_text = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+            let content_len = header_text
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.trim()
+                        .eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().ok())
+                        .flatten()
+                })
+                .unwrap_or(0);
+            while raw.len() < header_end + content_len {
+                let n = socket.read(&mut chunk).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&chunk[..n]);
+            }
+            let reply_head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            socket.write_all(reply_head.as_bytes()).await.unwrap();
+            socket.write_all(&body).await.unwrap();
+            header_text.lines().next().unwrap_or_default().to_owned()
+        });
+        (addr, handle)
+    }
+
+    #[tokio::test]
+    async fn music_and_ambience_requests_send_enable_logging_false() {
+        let (music_addr, music_handle) = capture_request_line(b"ID3-music".to_vec()).await;
+        let music_provider = NativeElevenMusicProvider::new(
+            ElevenMusicConfig::loopback_fixture(music_addr).unwrap(),
+            "test-credential",
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let _ = music_provider
+            .compose("Quiet lute score.", 10_000, Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(
+            music_handle.await.unwrap(),
+            "POST /v1/music?output_format=mp3_44100_128&enable_logging=false HTTP/1.1"
+        );
+
+        let (ambience_addr, ambience_handle) = capture_request_line(b"ID3-ambience".to_vec()).await;
+        let ambience_provider = NativeElevenMusicProvider::new(
+            ElevenMusicConfig::loopback_fixture(ambience_addr).unwrap(),
+            "test-credential",
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let _ = ambience_provider
+            .ambience("Rain on stone eaves.", 12, Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(
+            ambience_handle.await.unwrap(),
+            "POST /v1/sound-generation?output_format=mp3_44100_128&enable_logging=false HTTP/1.1"
+        );
     }
 }

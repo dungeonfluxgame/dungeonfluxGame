@@ -1094,7 +1094,11 @@ fn add_credit_states_tax_and_the_transfer_and_refund_notes() {
     let node = render(Screen::AddCredit(credit_screen()));
     assert!(has_text(&node, "Tax, if any, is shown at checkout."));
     assert!(has_text(&node, "cannot be transferred to another person"));
-    assert!(has_text(&node, "Eligible unused credit can be refunded"));
+    assert!(has_text(
+        &node,
+        "Refunds are limited to untouched credit packs within 14 days of purchase"
+    ));
+    assert!(!has_text(&node, "Eligible unused credit can be refunded"));
 }
 
 #[test]
@@ -2682,4 +2686,32 @@ fn a_valid_period_with_no_rows_still_shows_its_label_and_zero_totals() {
         &node,
         crate::copy::history::NO_STATEMENT_MATCHES.get(crate::copy::Lang::En)
     ));
+}
+
+#[test]
+fn unsafe_asset_media_urls_are_omitted_instead_of_rendered_as_anchors() {
+    let mut rows = Vec::new();
+    for bad in [
+        "javascript:alert(1)",
+        "data:text/html,<script>alert(1)</script>",
+        "//evil.example/asset.webp",
+    ] {
+        let mut row = asset_row(crate::wire::AssetKind::Scene, None);
+        row.media_url = Some(bad.to_owned());
+        rows.push(row);
+    }
+    let node = render(Screen::Assets(crate::state::AssetsScreen {
+        assets: Remote::Ready(rows),
+        next_cursor: None,
+        total: 3,
+        kind: None,
+        more: Submit::Idle,
+    }));
+    assert!(
+        !node
+            .elements()
+            .into_iter()
+            .any(|element| element.tag == "a" && element.attribute("target") == Some("_blank")),
+        "unsafe media_url must not render an anchor"
+    );
 }

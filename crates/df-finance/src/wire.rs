@@ -352,6 +352,7 @@ pub fn parse_admission_snapshot(value: &Value) -> Wire<AdmissionSnapshot> {
         })
         .collect::<Wire<_>>()?;
     let mut allocations = Vec::new();
+    let mut lot_expiries_ms = BTreeMap::new();
     for entry in field(value, "allocations")?
         .as_array()
         .ok_or_else(|| WireError("allocations".into()))?
@@ -363,8 +364,12 @@ pub fn parse_admission_snapshot(value: &Value) -> Wire<AdmissionSnapshot> {
             .ok_or_else(|| WireError("lots".into()))?
             .iter()
             .map(|lot| {
+                let lot_id = id_field(lot, "lot_id", LotId::from_slice)?;
+                if let Some(expires_at_ms) = opt_int_field(lot, "expires_at_ms")? {
+                    lot_expiries_ms.insert(lot_id, expires_at_ms);
+                }
                 Ok(AllocationLotState {
-                    lot: id_field(lot, "lot_id", LotId::from_slice)?,
+                    lot: lot_id,
                     class: lot_class(lot)?,
                     state: lot_state(lot)?,
                     created_at_ms: int_field(lot, "created_at_ms")?,
@@ -400,6 +405,7 @@ pub fn parse_admission_snapshot(value: &Value) -> Wire<AdmissionSnapshot> {
         session,
         price_version,
         allocations,
+        lot_expiries_ms,
         quote: parse_quote_row(value.get("quote").unwrap_or(&Value::Null))?,
         open_holds_micro_dollars: uint_field(value, "open_holds")?,
         charged_last_hour_micro_dollars: uint_field(value, "charged_last_hour")?,
@@ -1076,6 +1082,127 @@ mod tests {
         assert_eq!(
             plan_refund_request(&gbp_snapshot, &request),
             Err(RefundRefusal::NothingToRefund)
+        );
+    }
+
+    #[test]
+    fn parse_admission_snapshot_preserves_lot_expiry_and_blocks_expired_promo_lots() {
+        use std::collections::BTreeSet;
+
+        use df_commerce::admission::{
+            AdmissionRefusal, AdmissionRequest, Metering, Route, WorkClass, decide_admission,
+        };
+        use df_commerce::finance_ids::EffectId;
+
+        let now_ms = 1_700_000_000_000_i64;
+        let promo_lot = LotId::from_array([41; 16]);
+        let payer = PayerId::from_array([42; 16]);
+        let doc = json!({
+            "session": {
+                "session_id": hex16(1),
+                "tenant_id": hex16(2),
+                "campaign_id": hex16(3),
+                "price_version_id": hex16(4),
+                "currency": "USD",
+                "status": "open",
+                "current_epoch": 1,
+                "charged_total_micro_dollars": 0,
+                "hourly_ceiling_micro_dollars": 10_000_000,
+                "session_ceiling_micro_dollars": 50_000_000,
+                "per_request_threshold_micro_dollars": 10_000_000,
+                "revision": 1
+            },
+            "price_version": {
+                "price_version_id": hex16(4),
+                "label": "v1",
+                "currency": "USD",
+                "platform_rate_micro_dollars_per_hour": 0,
+                "markup_numerator": 1,
+                "markup_denominator": 1,
+                "proposed_pilot": true
+            },
+            "tariff": [
+                {
+                    "provider": "p",
+                    "model": "m",
+                    "category": "input_tokens",
+                    "context_tier_max_tokens": 0,
+                    "rate_nano_dollars": 1_000_000,
+                    "per_units": 1_000
+                }
+            ],
+            "quote": null,
+            "epoch_shares": [
+                {"allocation_id": hex16(5), "weight": 100}
+            ],
+            "allocations": [
+                {
+                    "allocation": {
+                        "allocation_id": hex16(5),
+                        "payer_account_id": hex16(42),
+                        "status": "active",
+                        "authorized_micro_dollars": 5_000_000,
+                        "drawn_micro_dollars": 5_000_000,
+                        "returned_micro_dollars": 0,
+                        "charged_micro_dollars": 0,
+                        "revision": 1
+                    },
+                    "standing": "active",
+                    "approved_hourly_ceiling": 10_000_000,
+                    "approved_session_ceiling": 50_000_000,
+                    "charged_last_hour": 0,
+                    "open_holds": 0,
+                    "lots": [
+                        {
+                            "lot_id": hex16(41),
+                            "class": "promotional",
+                            "state": "active",
+                            "created_at_ms": now_ms - 86_400_000,
+                            "expires_at_ms": now_ms - 1,
+                            "draw_rank": 0,
+                            "allocated": 5_000_000
+                        }
+                    ]
+                }
+            ],
+            "open_holds": 0,
+            "charged_last_hour": 0,
+            "receipt": null
+        });
+        let snapshot = parse_admission_snapshot(&doc).expect("valid admission snapshot");
+        assert_eq!(
+            snapshot.lot_expiries_ms.get(&promo_lot),
+            Some(&(now_ms - 1))
+        );
+        let request = AdmissionRequest {
+            event_id: EventId::from_array([50; 16]),
+            entry_id: EntryId::from_array([51; 16]),
+            reservation: ReservationId::from_array([52; 16]),
+            attempt: AttemptId::from_array([53; 16]),
+            effect: EffectId::from_array([54; 16]),
+            operation: OperationKey::from_array([55; 16]),
+            tenant: TenantKey::from_array([2; 16]),
+            campaign: CampaignKey::from_array([3; 16]),
+            session: SessionKey::from_array([1; 16]),
+            route: Route {
+                provider: "p".into(),
+                model: "m".into(),
+                name: "n".into(),
+                declared_categories: vec!["input_tokens".into()],
+                metering: Metering::Priced,
+            },
+            work_class: WorkClass::Essential,
+            maximum_units: vec![("input_tokens".into(), 1_000)],
+            estimate_units: Vec::new(),
+            quote: None,
+            request_digest: [0; 32],
+            authorized_payers: BTreeSet::from([payer]),
+            now_ms,
+            reserved_expiry_ms: 60_000,
+        };
+        assert_eq!(
+            decide_admission(&snapshot, &request).unwrap_err(),
+            AdmissionRefusal::FundingRequired
         );
     }
 }

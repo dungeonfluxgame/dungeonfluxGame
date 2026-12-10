@@ -115,6 +115,7 @@ impl TrackLocks {
 }
 
 /// What a composition produced, for the reply.
+#[derive(Debug)]
 struct Composed {
     bytes: u64,
     length_ms: u64,
@@ -144,6 +145,16 @@ async fn compose_and_store(
         provider,
         model
     ));
+    if app.audio_cost().is_corrupt() {
+        app.record_line_and_echo(format!(
+            "MUSIC compose_failed name={} error=provider \
+             cause=audio_ledger_corrupt provider={provider}",
+            request.name
+        ));
+        return Err(MusicError::Provider {
+            cause: MusicProviderCause::Capacity,
+        });
+    }
     let rate_micro_usd_per_sec = app
         .audio_cost()
         .today_report()
@@ -174,6 +185,19 @@ async fn compose_and_store(
     }));
     let stored = match composed {
         Ok(audio) => {
+            // Commit spend immediately once the paid supplier returns audio (BEFORE local cache
+            // or file storage so a local storage failure never un-bills a succeeded call).
+            let recorded = app
+                .audio_cost()
+                .record_music_generation(request.length_seconds);
+            let (entry, balance) = pool_reservation.commit(crate::spend::SpendCharge {
+                kind: df_commerce::margin::ModelKind::Music,
+                provider: provider.to_owned(),
+                model: model.to_owned(),
+                supplier_micro_usd: recorded.cost_micro_dollars.max(music_supplier),
+                seat: None,
+            });
+            app.record_line_and_echo(crate::spend::format_spend_audit_line(&entry, balance));
             let directory = media_directory(app.playground().files());
             let cached_key =
                 match super::cache::store(app, &request.prompt, request.length_seconds, &audio) {
@@ -182,27 +206,44 @@ async fn compose_and_store(
                 };
             store_bytes(directory, file, &audio)
                 .await
-                .map(|_| (u64::try_from(audio.len()).unwrap_or(u64::MAX), cached_key))
+                .map(|_| {
+                    (
+                        u64::try_from(audio.len()).unwrap_or(u64::MAX),
+                        cached_key,
+                        recorded,
+                    )
+                })
                 .map_err(|error| MusicError::Unstored {
                     cause: add_cause(error),
                 })
         }
-        Err(error) => Err(error),
+        Err(error) => {
+            if matches!(
+                error,
+                MusicError::Provider {
+                    cause: MusicProviderCause::Deadline | MusicProviderCause::Unusable,
+                }
+            ) {
+                let recorded = app
+                    .audio_cost()
+                    .record_music_generation(request.length_seconds);
+                let (entry, balance) = pool_reservation.commit(crate::spend::SpendCharge {
+                    kind: df_commerce::margin::ModelKind::Music,
+                    provider: provider.to_owned(),
+                    model: model.to_owned(),
+                    supplier_micro_usd: music_supplier.max(recorded.cost_micro_dollars),
+                    seat: None,
+                });
+                app.record_line_and_echo(crate::spend::format_spend_audit_line(&entry, balance));
+            } else {
+                pool_reservation.release();
+            }
+            Err(error)
+        }
     };
     let compose_ms = saturating_millis(started.elapsed());
     match stored {
-        Ok((bytes, cache_key)) => {
-            let recorded = app
-                .audio_cost()
-                .record_music_generation(request.length_seconds);
-            let (entry, balance) = pool_reservation.commit(crate::spend::SpendCharge {
-                kind: df_commerce::margin::ModelKind::Music,
-                provider: provider.to_owned(),
-                model: model.to_owned(),
-                supplier_micro_usd: recorded.cost_micro_dollars,
-                seat: None,
-            });
-            app.record_line_and_echo(crate::spend::format_spend_audit_line(&entry, balance));
+        Ok((bytes, cache_key, recorded)) => {
             app.record_line_and_echo(format!(
                 concat!(
                     "MUSIC stored name={} file={} bytes={} length_ms={} duration_ms={} ",
@@ -227,7 +268,6 @@ async fn compose_and_store(
             })
         }
         Err(error) => {
-            pool_reservation.release();
             let cause = match &error {
                 MusicError::Provider { cause } => cause.key(),
                 MusicError::Unstored { cause } => cause.key(),
@@ -493,4 +533,145 @@ pub fn router_over(app: Arc<AppState>, service: MusicService) -> Router {
     Router::new()
         .route(path::SCENE_MUSIC, post(scene_music))
         .with_state(Arc::new(MusicRoutes { app, service }))
+}
+
+#[cfg(test)]
+mod billing_tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use df_playground::scene::Target;
+
+    use super::super::backend::{ComposeFuture, Composer};
+    use super::super::request::{MusicError, MusicProviderCause, MusicRequest};
+    use super::compose_and_store;
+    use crate::event_log::EventLog;
+    use crate::observe::{HostEventSink, WallClock};
+    use crate::playground::PlaygroundFiles;
+    use crate::state::AppState;
+
+    struct FakeComposer {
+        mode: FakeMode,
+    }
+
+    enum FakeMode {
+        ReturnBytes(Vec<u8>),
+        Hang,
+    }
+
+    impl Composer for FakeComposer {
+        fn provider(&self) -> &'static str {
+            "elevenlabs"
+        }
+
+        fn model(&self) -> &'static str {
+            "music_v1"
+        }
+
+        fn compose<'a>(
+            &'a self,
+            _prompt: &'a str,
+            _length_ms: u32,
+            _deadline: Duration,
+        ) -> ComposeFuture<'a> {
+            match &self.mode {
+                FakeMode::ReturnBytes(bytes) => {
+                    let bytes = bytes.clone();
+                    Box::pin(async move { Ok(bytes) })
+                }
+                FakeMode::Hang => Box::pin(async move {
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    Ok(Vec::new())
+                }),
+            }
+        }
+    }
+
+    fn test_app(dir: &std::path::Path) -> AppState {
+        let files = PlaygroundFiles::new(dir.join("assets"), dir.join("pkg"));
+        let log = Arc::new(EventLog::default());
+        let app = AppState::new(
+            df_table::canvas::Canvas::new(df_table::kind::KindRegistry::default()),
+            HostEventSink::new(log, Arc::new(WallClock)),
+            None,
+            dir.to_path_buf(),
+            files,
+        );
+        app.spend().set_enforced(true);
+        app.spend().set_account_balance("host", 50_000_000);
+        app.spend().contribute("host", 5_000).unwrap();
+        app
+    }
+
+    fn sample_music_request() -> MusicRequest {
+        MusicRequest {
+            name: "tavern_lute".to_owned(),
+            prompt: "warm medieval tavern lute instrumental".to_owned(),
+            length_seconds: 10,
+            target: Target::Both,
+            volume_percent: 60,
+        }
+    }
+
+    #[tokio::test]
+    async fn music_commits_spend_even_when_local_storage_fails_after_compose() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = test_app(dir.path());
+        let before = app.spend().pool_balance_micro_usd();
+
+        // Place a regular file where the media directory should be so `store_bytes` fails.
+        let media_path = crate::media_library::media_directory(app.playground().files());
+        std::fs::create_dir_all(media_path.parent().unwrap()).unwrap();
+        std::fs::write(&media_path, b"not-a-directory").unwrap();
+
+        let composer = FakeComposer {
+            mode: FakeMode::ReturnBytes(vec![0xff, 0xfb, 0x90, 0x00]),
+        };
+        let err = compose_and_store(
+            &app,
+            &composer,
+            &sample_music_request(),
+            "tavern_lute.mp3",
+            Duration::from_secs(5),
+        )
+        .await
+        .expect_err("storage must fail because media dir is a file");
+        assert!(matches!(err, MusicError::Unstored { .. }));
+        assert!(
+            app.spend().pool_balance_micro_usd() < before,
+            "succeeded supplier call must remain billed even when local storage fails"
+        );
+        assert_eq!(app.spend().snapshot().entries.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn music_commits_conservative_exposure_on_post_egress_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = test_app(dir.path());
+        let before = app.spend().pool_balance_micro_usd();
+
+        let composer = FakeComposer {
+            mode: FakeMode::Hang,
+        };
+        let err = compose_and_store(
+            &app,
+            &composer,
+            &sample_music_request(),
+            "tavern_lute.mp3",
+            Duration::from_millis(20),
+        )
+        .await
+        .expect_err("hanging composer must time out");
+        assert!(matches!(
+            err,
+            MusicError::Provider {
+                cause: MusicProviderCause::Deadline
+            }
+        ));
+        assert!(
+            app.spend().pool_balance_micro_usd() < before,
+            "post-egress music timeout must commit conservative exposure"
+        );
+        assert_eq!(app.spend().snapshot().entries.len(), 1);
+    }
 }

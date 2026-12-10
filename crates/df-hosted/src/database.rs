@@ -466,6 +466,10 @@ pub(crate) const MIGRATIONS: &[(i32, &str)] = &[
         94,
         include_str!("../../df-persistence/migrations/0094_finance_r6_invariants.sql"),
     ),
+    (
+        95,
+        include_str!("../../df-persistence/migrations/0095_finance_r8_invariants.sql"),
+    ),
 ];
 
 #[cfg(test)]

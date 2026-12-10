@@ -71,15 +71,21 @@ impl ObjectEnvironment {
     }
 }
 
-/// Windows cannot create a directory named after a device, so a local store under such an
-/// environment prefix would fail only there.
+/// Windows reserves DOS device names regardless of extension or case, so any path segment whose
+/// stem (portion before the first `.`) matches one would resolve to a device on a local store.
 fn is_windows_device_name(text: &str) -> bool {
     const DEVICES: [&str; 4] = ["con", "prn", "aux", "nul"];
-    let numbered = |prefix: &str| {
-        text.strip_prefix(prefix)
-            .is_some_and(|rest| matches!(rest.as_bytes(), [b'1'..=b'9']))
-    };
-    DEVICES.contains(&text) || numbered("com") || numbered("lpt")
+    let stem = text.split('.').next().unwrap_or(text);
+    if DEVICES
+        .iter()
+        .any(|device| stem.eq_ignore_ascii_case(device))
+    {
+        return true;
+    }
+    let bytes = stem.as_bytes();
+    bytes.len() == 4
+        && (bytes[..3].eq_ignore_ascii_case(b"com") || bytes[..3].eq_ignore_ascii_case(b"lpt"))
+        && matches!(bytes[3], b'1'..=b'9')
 }
 
 /// One stored representation of an asset.
@@ -116,6 +122,7 @@ impl ObjectKey {
                     && segment.bytes().all(|byte| {
                         byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
                     })
+                    && !is_windows_device_name(segment)
             });
         is_valid.then(|| Self {
             domain,
@@ -529,4 +536,77 @@ pub trait ObjectStore: Send + Sync {
         domain: StorageDomain,
         deadline: Deadline,
     ) -> impl Future<Output = Result<VersioningStatus, ObjectStoreError>> + Send;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_device_name_matches_reserved_stems_case_insensitively() {
+        for reserved in [
+            "con", "CON", "Con.obj", "con.txt", "prn", "PRN.bin", "aux", "Aux.1.2", "nul",
+            "NUL.dat", "com1", "COM9", "Com3.obj", "lpt1", "LPT9", "lpt4.bin",
+        ] {
+            assert!(
+                is_windows_device_name(reserved),
+                "expected Windows device name to be rejected: {reserved}"
+            );
+        }
+
+        for safe in [
+            "com0",
+            "lpt0",
+            "com10",
+            "lpt10",
+            "console",
+            "null",
+            "auxiliary",
+            "printer",
+            "prod",
+            "dev",
+        ] {
+            assert!(
+                !is_windows_device_name(safe),
+                "expected safe name to be accepted: {safe}"
+            );
+        }
+    }
+
+    #[test]
+    fn object_key_from_stored_rejects_windows_reserved_device_segments() {
+        for bad in [
+            "con",
+            "prn",
+            "aux",
+            "nul",
+            "com1",
+            "com9",
+            "lpt1",
+            "lpt9",
+            "dev/con",
+            "dev/nul/asset",
+            "dev/users/aux/master",
+            "dev/com4/item",
+            "dev/lpt7/item",
+            "dev/CON",
+            "dev/con.obj",
+        ] {
+            assert_eq!(
+                ObjectKey::from_stored(StorageDomain::PrivateMedia, bad),
+                None,
+                "expected rejected key: {bad}"
+            );
+        }
+
+        for good in [
+            "dev/console/null/auxiliary/com0/lpt0/com10/lpt10",
+            "prod/users/abc123/master",
+        ] {
+            assert!(
+                ObjectKey::from_stored(StorageDomain::PrivateMedia, good).is_some(),
+                "expected accepted key: {good}"
+            );
+        }
+    }
 }

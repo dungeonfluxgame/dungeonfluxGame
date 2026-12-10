@@ -12,7 +12,8 @@ fn elevenlabs_stream_request_matches_documented_path_headers_and_body() {
     assert_eq!(request.method(), HttpMethod::Post);
     assert_eq!(
         request.url(),
-        "https://api.elevenlabs.io/v1/text-to-speech/voice%2Fid/stream?output_format=mp3_22050_32"
+        "https://api.elevenlabs.io/v1/text-to-speech/voice%2Fid/stream\
+         ?output_format=mp3_22050_32&enable_logging=false"
     );
     assert_eq!(request.header("xi-api-key"), Some("private-key"));
     assert_eq!(request.header("content-type"), Some("application/json"));

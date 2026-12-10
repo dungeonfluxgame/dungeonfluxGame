@@ -5,7 +5,7 @@ Hello {{display_name}},
 
 Your email address is verified, and your account now has {{trial_amount}} of trial credit.
 
-You can use it to try DungeonFlux before you add any money. You do not need a card for trial credit. Trial credit is used before purchased credit. It has no cash value, it cannot be refunded or withdrawn, and it cannot be moved into purchased credit. Your account page shows it as Trial credit until it is spent.
+You can use it to try DungeonFlux before you add any money. You do not need a card for trial credit. Trial credit is a promotional compute allowance used before purchased credit. It expires 30 days after grant, has zero cash value, cannot be refunded or withdrawn, and cannot be moved into purchased credit. Your account page shows it as Trial credit until it is spent or expires.
 
 See your balance at {{account_page_url}}.
 
@@ -20,4 +20,4 @@ Research: planning/account-service-research.md decisions 19 to 23 (one grant per
 Plan section: 6.5 (promotional credit is kept separate from purchased credit and has no cash refund value) and 9.7 (promotional credit is its own balance).
 The plan's section 11 list does not include a trial notice. This template follows the owner requirement and the research decisions. The coordinator confirms it belongs in the transactional set.
 Send once, after the verification transaction commits, for the first verification of the account and address. Never send it on re-verification, or for an address that was granted before (research decision 19).
-The plan does not state a trial expiry. Research decision 20 says no expiry for now, and the terms text is a paid-launch gate (research decision 15). Add an expiry sentence only when the approved terms say so.
+Promotional trial credit expires 30 days after grant and has zero cash value (planning/florida-llc-legal-and-business-plan.md section 4.3). Purchased compute credits never expire.

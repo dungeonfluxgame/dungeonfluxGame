@@ -198,14 +198,26 @@ fn has_png_iccp(bytes: &[u8]) -> bool {
         return false;
     }
     let mut pos = 8_usize;
-    while pos + 8 <= bytes.len() {
-        let len = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
-            as usize;
-        let kind = &bytes[pos + 4..pos + 8];
+    while let Some(header_end) = pos.checked_add(8) {
+        if header_end > bytes.len() {
+            break;
+        }
+        let Ok(len) = usize::try_from(u32::from_be_bytes([
+            bytes[pos],
+            bytes[pos + 1],
+            bytes[pos + 2],
+            bytes[pos + 3],
+        ])) else {
+            return false;
+        };
+        let kind = &bytes[pos + 4..header_end];
         if kind == b"iCCP" {
             return true;
         }
-        let Some(next) = pos.checked_add(8).and_then(|at| at.checked_add(len + 4)) else {
+        let Some(next) = len
+            .checked_add(4)
+            .and_then(|payload_and_crc| header_end.checked_add(payload_and_crc))
+        else {
             return false;
         };
         if next <= pos || next > bytes.len() {
@@ -267,19 +279,26 @@ fn has_webp_iccp(bytes: &[u8]) -> bool {
         return false;
     }
     let mut pos = 12_usize;
-    while pos + 8 <= bytes.len() {
+    while let Some(header_end) = pos.checked_add(8) {
+        if header_end > bytes.len() {
+            break;
+        }
         let kind = &bytes[pos..pos + 4];
-        let size = u32::from_le_bytes([
+        let Ok(size) = usize::try_from(u32::from_le_bytes([
             bytes[pos + 4],
             bytes[pos + 5],
             bytes[pos + 6],
             bytes[pos + 7],
-        ]) as usize;
+        ])) else {
+            return false;
+        };
         if kind == b"ICCP" {
             return true;
         }
-        let padded = size + (size % 2);
-        let Some(next) = pos.checked_add(8).and_then(|at| at.checked_add(padded)) else {
+        let Some(padded) = size.checked_add(size % 2) else {
+            return false;
+        };
+        let Some(next) = header_end.checked_add(padded) else {
             return false;
         };
         if next <= pos || next > bytes.len() {
@@ -401,5 +420,56 @@ mod decode_budget_tests {
         let decoded = decode_bounded(&bytes, &exact).unwrap();
         assert_eq!(decoded.dimensions(), (32, 32));
         assert_eq!(decoded.get_pixel(0, 0).0, [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn icc_scanners_reject_u32_max_chunk_lengths_without_overflow_or_looping() {
+        // Malformed PNG with u32::MAX chunk length followed by an embedded fake `iCCP` header
+        // where a wrapping 32-bit `len + 4` would land (offset 8 + 8 + 3 = 19).
+        let mut malformed_png = Vec::new();
+        malformed_png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        malformed_png.extend_from_slice(&u32::MAX.to_be_bytes());
+        malformed_png.extend_from_slice(b"tEXt");
+        malformed_png.extend_from_slice(&[0u8; 3]);
+        malformed_png.extend_from_slice(&0u32.to_be_bytes());
+        malformed_png.extend_from_slice(b"iCCP");
+        assert!(!has_icc_profile(&malformed_png, ImageFormat::Png));
+
+        // Also test u32::MAX - 3 (lowest length that overflows 32-bit `len + 4`).
+        let mut overflow_png = Vec::new();
+        overflow_png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        overflow_png.extend_from_slice(&(u32::MAX - 3).to_be_bytes());
+        overflow_png.extend_from_slice(b"tEXt");
+        overflow_png.extend_from_slice(&0u32.to_be_bytes());
+        overflow_png.extend_from_slice(b"iCCP");
+        assert!(!has_icc_profile(&overflow_png, ImageFormat::Png));
+
+        // Malformed WebP with u32::MAX chunk length followed by an embedded fake `ICCP` header
+        // where a wrapping 32-bit `size + (size % 2)` would land (offset 12 + 8 + 0 = 20).
+        let mut malformed_webp = Vec::new();
+        malformed_webp.extend_from_slice(b"RIFF");
+        malformed_webp.extend_from_slice(&32u32.to_le_bytes());
+        malformed_webp.extend_from_slice(b"WEBP");
+        malformed_webp.extend_from_slice(b"VP8X");
+        malformed_webp.extend_from_slice(&u32::MAX.to_le_bytes());
+        malformed_webp.extend_from_slice(b"ICCP");
+        malformed_webp.extend_from_slice(&0u32.to_le_bytes());
+        assert!(!has_icc_profile(&malformed_webp, ImageFormat::WebP));
+
+        // Positive controls: well-formed PNG `iCCP` and WebP `ICCP` chunks are still detected.
+        let mut valid_png = Vec::new();
+        valid_png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        valid_png.extend_from_slice(&0u32.to_be_bytes());
+        valid_png.extend_from_slice(b"iCCP");
+        valid_png.extend_from_slice(&0u32.to_be_bytes());
+        assert!(has_icc_profile(&valid_png, ImageFormat::Png));
+
+        let mut valid_webp = Vec::new();
+        valid_webp.extend_from_slice(b"RIFF");
+        valid_webp.extend_from_slice(&12u32.to_le_bytes());
+        valid_webp.extend_from_slice(b"WEBP");
+        valid_webp.extend_from_slice(b"ICCP");
+        valid_webp.extend_from_slice(&0u32.to_le_bytes());
+        assert!(has_icc_profile(&valid_webp, ImageFormat::WebP));
     }
 }

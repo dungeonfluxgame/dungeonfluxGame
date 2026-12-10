@@ -1,7 +1,7 @@
 //! Play history and generated assets.
 
 use super::inline_problem;
-use crate::view::{ButtonKind, button, launcher_link, page_wide, remote, toggle_button};
+use crate::view::{ButtonKind, button, launcher_link, page_wide, remote, safe_href, toggle_button};
 use crate::{
     copy, money,
     node::{Node, el},
@@ -287,7 +287,9 @@ fn asset_row(row: &AssetRow, offset: i32, lang: copy::Lang) -> Node {
             ),
     );
     // A ready asset opens in the browser's own viewer or player, in a new tab.
-    if let (AssetHoldState::Ready, Some(url)) = (row.hold_state, &row.media_url) {
+    if let (AssetHoldState::Ready, Some(url)) =
+        (row.hold_state, row.media_url.as_deref().and_then(safe_href))
+    {
         let verb = match row.kind {
             AssetKind::Portrait | AssetKind::Scene => copy::history::VIEW.get(lang),
             AssetKind::Music | AssetKind::Video => copy::history::PLAY.get(lang),
@@ -296,7 +298,7 @@ fn asset_row(row: &AssetRow, offset: i32, lang: copy::Lang) -> Node {
             el("div").class("asset-actions").child(
                 el("a")
                     .class("btn btn-outline btn-small")
-                    .attr("href", url.clone())
+                    .attr("href", url)
                     .attr("target", "_blank")
                     .attr("rel", "noopener")
                     .attr(

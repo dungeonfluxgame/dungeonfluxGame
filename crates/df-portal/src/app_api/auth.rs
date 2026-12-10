@@ -60,6 +60,9 @@ pub(super) async fn sign_up<S: AccountStore, M: EmailSender, P: Ports>(
     if !body.is_adult {
         return refused(Refusal::AdultRequired);
     }
+    if !body.is_us_resident {
+        return refused(Refusal::UsResidentRequired);
+    }
     if !body.accepts_terms {
         return refused(Refusal::TermsRequired);
     }
@@ -68,7 +71,7 @@ pub(super) async fn sign_up<S: AccountStore, M: EmailSender, P: Ports>(
         email: &body.email,
         password: &body.password,
         operation,
-        adult_attested: body.is_adult,
+        adult_attested: body.is_adult && body.is_us_resident,
         terms_version: body.terms_version,
     };
     match state.service.signup(form, client).await? {

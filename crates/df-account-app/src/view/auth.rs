@@ -170,6 +170,10 @@ pub(super) fn sign_up(form_state: &SignUpForm, model: &Model) -> Node {
                     if form_state.is_adult { "true" } else { "false" },
                 ))
                 .child(super::google::hidden(
+                    "is_us_resident",
+                    if form_state.is_adult { "true" } else { "false" },
+                ))
+                .child(super::google::hidden(
                     "accepts_terms",
                     if form_state.accepts_terms {
                         "true"

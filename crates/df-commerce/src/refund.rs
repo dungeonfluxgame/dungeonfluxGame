@@ -175,11 +175,11 @@ pub fn plan_refund_request(
             .copied()
             .ok_or(RefundRefusal::Arithmetic)?;
         used += 1;
-        let tax = lot
-            .tax_micro_dollars
-            .checked_mul(take)
-            .map(|value| value / lot.original_micro_dollars.max(1))
-            .ok_or(RefundRefusal::Arithmetic)?;
+        let raw_tax = u128::from(lot.tax_micro_dollars) * u128::from(take)
+            / u128::from(lot.original_micro_dollars.max(1));
+        let tax = u64::try_from(raw_tax)
+            .map(floor_cent)
+            .map_err(|_| RefundRefusal::Arithmetic)?;
         let manual = lot.processor.is_none()
             || lot.payment_ref.is_none()
             || request.now_ms.saturating_sub(lot.created_at_ms) > PROCESSOR_WINDOW_MS;
@@ -792,5 +792,81 @@ mod tests {
             .expect("32-lot refund fits within the 64-line journal bound")
             .expect("plan emitted");
         assert_eq!(plan.entries[0].lines.len(), 64);
+    }
+
+    #[test]
+    fn partial_taxed_refund_cent_aligns_tax_while_preserving_full_refund_tax() {
+        use crate::plan::Value;
+
+        let base_ms = 1_700_000_000_000_i64;
+        // $10.00 principal + $0.70 (7%) tax; partial refund of $3.33 produces raw tax $0.2331,
+        // which must floor to $0.23 (230_000 micro-dollars) so payout is an exact whole cent.
+        let mut partial_lot = sample_lot(10_000_000, 3_330_000, base_ms);
+        partial_lot.tax_micro_dollars = 700_000;
+        partial_lot.tax_jurisdiction = Some("US-FL".to_owned());
+        let partial_snapshot = RefundRequestSnapshot {
+            payer: PayerId::from_array([1; 16]),
+            currency: CurrencyTag::USD,
+            lots: vec![partial_lot],
+            existing_refund: None,
+        };
+        let partial_plan = plan_refund_request(
+            &partial_snapshot,
+            &sample_request(
+                3_330_000,
+                RefundPolicy::DefectOrShutdownOverride,
+                base_ms + 1_000,
+            ),
+        )
+        .expect("partial taxed refund")
+        .expect("plan emitted");
+        let refund_lot_row = partial_plan
+            .changes
+            .iter()
+            .find(|change| change.kind == ChangeKind::RefundLotInsert)
+            .expect("refund lot insert");
+        let Some(Value::Int(principal)) = refund_lot_row.row.get("principal_micro_dollars") else {
+            panic!("missing principal_micro_dollars");
+        };
+        let Some(Value::Int(tax)) = refund_lot_row.row.get("tax_micro_dollars") else {
+            panic!("missing tax_micro_dollars");
+        };
+        assert_eq!(*principal, 3_330_000);
+        assert_eq!(*tax, 230_000);
+        assert!(
+            u64::try_from(*principal + *tax)
+                .unwrap()
+                .is_multiple_of(CENT_MICRO_DOLLARS)
+        );
+
+        // Full refund of a whole-cent taxed lot preserves the exact tax.
+        let mut full_lot = sample_lot(10_000_000, 10_000_000, base_ms);
+        full_lot.tax_micro_dollars = 700_000;
+        full_lot.tax_jurisdiction = Some("US-FL".to_owned());
+        let full_snapshot = RefundRequestSnapshot {
+            payer: PayerId::from_array([1; 16]),
+            currency: CurrencyTag::USD,
+            lots: vec![full_lot],
+            existing_refund: None,
+        };
+        let full_plan = plan_refund_request(
+            &full_snapshot,
+            &sample_request(
+                10_000_000,
+                RefundPolicy::StandardFourteenDayUntouched,
+                base_ms + 1_000,
+            ),
+        )
+        .expect("full taxed refund")
+        .expect("plan emitted");
+        let full_row = full_plan
+            .changes
+            .iter()
+            .find(|change| change.kind == ChangeKind::RefundLotInsert)
+            .expect("refund lot insert");
+        assert_eq!(
+            full_row.row.get("tax_micro_dollars"),
+            Some(&Value::Int(700_000))
+        );
     }
 }

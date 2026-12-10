@@ -39,6 +39,7 @@
 //! (and a host start, whose table is back in the lobby) clears it (`SCENARIO unbound seat=
 //! persona=`). A seat's play screen shows only while its day runs or after it ended (`playing`).
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, PoisonError};
@@ -59,6 +60,55 @@ use crate::state::AppState;
 const RUNNER: &str = "development/market-thread.sh";
 /// Where a scenario's runner copy and logs go, relative to the checkout.
 pub(super) const SCENARIO_DIRECTORY: &str = "artifacts/tmp/scenario";
+
+/// Minimal parent environment variables forwarded to the dev scenario runner subprocess after
+/// `env_clear()`, preventing host API keys, payment secrets, and DB URLs from leaking into the
+/// bash runner.
+const SCENARIO_ENV_ALLOWLIST: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "SYSTEMROOT",
+    "COMSPEC",
+    "MSYS2_ARG_CONV_EXCL",
+];
+
+fn is_scenario_allowed_env_name(name: &str) -> bool {
+    SCENARIO_ENV_ALLOWLIST
+        .iter()
+        .any(|allowed| allowed.eq_ignore_ascii_case(name))
+}
+
+fn filtered_scenario_env<I, K, V>(vars: I) -> Vec<(OsString, OsString)>
+where
+    I: IntoIterator<Item = (K, V)>,
+    K: Into<OsString>,
+    V: Into<OsString>,
+{
+    vars.into_iter()
+        .filter_map(|(k, v)| {
+            let key: OsString = k.into();
+            let name = key.to_str()?;
+            is_scenario_allowed_env_name(name).then(|| (key, v.into()))
+        })
+        .collect()
+}
+
+fn is_non_dev_scenario_profile(df_env: Option<&str>, df_profile: Option<&str>) -> bool {
+    let disallowed = |raw: Option<&str>| {
+        raw.map(str::trim).is_some_and(|value| {
+            !value.is_empty()
+                && !value.eq_ignore_ascii_case("dev")
+                && !value.eq_ignore_ascii_case("development")
+                && !value.eq_ignore_ascii_case("local")
+                && !value.eq_ignore_ascii_case("test")
+        })
+    };
+    cfg!(not(feature = "dev-surfaces")) || disallowed(df_env) || disallowed(df_profile)
+}
 
 /// The scenario the table plays, and the run of it going now.
 #[derive(Debug)]
@@ -1074,9 +1124,19 @@ pub(crate) async fn launch(
             return false;
         }
     };
+    if is_non_dev_scenario_profile(
+        crate::environment::text("DF_ENV").as_deref(),
+        crate::environment::text("DF_PROFILE").as_deref(),
+    ) {
+        app.record_line_and_echo("SCENARIO refused reason=non_dev_profile".to_owned());
+        not_started(app, &party, "non_dev_profile").await;
+        return false;
+    }
     let token = new_run_token();
     let mut command = tokio::process::Command::new(&scenario.shell);
     command
+        .env_clear()
+        .envs(filtered_scenario_env(std::env::vars_os()))
         .arg(&runner)
         .arg(&beats)
         .env(super::key::RUN_TOKEN_VARIABLE, &token)
@@ -1327,5 +1387,73 @@ mod hero_reference_tests {
             .await
             .expect_err("a hero without a reference sheet cannot start");
         assert_eq!(err, "no_reference");
+    }
+}
+
+#[cfg(test)]
+mod env_isolation_tests {
+    use super::{filtered_scenario_env, is_non_dev_scenario_profile};
+
+    #[test]
+    fn scenario_env_allowlist_strips_host_secrets_and_preserves_minimal_shell_vars() {
+        let parent = vec![
+            ("PATH", "/usr/bin"),
+            ("HOME", "/home/dev"),
+            ("USERPROFILE", r"C:\Users\dev"),
+            ("SystemRoot", r"C:\Windows"),
+            ("MSYS2_ARG_CONV_EXCL", "*"),
+            ("STRIPE_SECRET_KEY", "sk_live_secret"),
+            ("OPENAI_API_KEY", "sk-secret"),
+            ("DATABASE_URL", "postgres://user:pass@localhost/db"),
+            ("DF_BATTLE_SEAT_SECRET", "battle-hmac-secret"),
+            ("DF_ELEVENLABS_API_KEY", "xi-secret"),
+        ];
+        let kept: Vec<String> = filtered_scenario_env(parent)
+            .into_iter()
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        for allowed in [
+            "PATH",
+            "HOME",
+            "USERPROFILE",
+            "SystemRoot",
+            "MSYS2_ARG_CONV_EXCL",
+        ] {
+            assert!(
+                kept.iter().any(|k| k == allowed),
+                "expected {allowed} to remain in scenario env"
+            );
+        }
+        for secret in [
+            "STRIPE_SECRET_KEY",
+            "OPENAI_API_KEY",
+            "DATABASE_URL",
+            "DF_BATTLE_SEAT_SECRET",
+            "DF_ELEVENLABS_API_KEY",
+        ] {
+            assert!(
+                !kept.iter().any(|k| k == secret),
+                "secret {secret} must be stripped from scenario child env"
+            );
+        }
+    }
+
+    #[test]
+    fn scenario_blocks_production_and_staging_profiles() {
+        assert!(is_non_dev_scenario_profile(Some("production"), None));
+        assert!(is_non_dev_scenario_profile(Some("staging"), None));
+        assert!(is_non_dev_scenario_profile(None, Some("production")));
+        assert!(is_non_dev_scenario_profile(None, Some("staging")));
+        #[cfg(feature = "dev-surfaces")]
+        {
+            assert!(!is_non_dev_scenario_profile(None, None));
+            assert!(!is_non_dev_scenario_profile(Some("development"), None));
+            assert!(!is_non_dev_scenario_profile(None, Some("dev")));
+        }
+        #[cfg(not(feature = "dev-surfaces"))]
+        {
+            assert!(is_non_dev_scenario_profile(None, None));
+            assert!(is_non_dev_scenario_profile(Some("development"), None));
+        }
     }
 }

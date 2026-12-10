@@ -377,14 +377,89 @@ pub(crate) fn gameplay_csp_for_request(
     if forwarded_https {
         return GAMEPLAY_CSP;
     }
-    let is_loopback = headers
-        .get(axum::http::header::HOST)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(is_loopback_host_header);
+    let mut host_values = headers.get_all(axum::http::header::HOST).iter();
+    let Some(first_host) = host_values.next() else {
+        return GAMEPLAY_CSP;
+    };
+    if host_values.next().is_some() {
+        return GAMEPLAY_CSP;
+    }
+    let is_loopback = first_host.to_str().is_ok_and(is_loopback_host_header);
     if is_loopback {
         GAMEPLAY_CSP_LOCAL_HTTP
     } else {
         GAMEPLAY_CSP
+    }
+}
+
+/// Strips any cleartext `ws:` or `ws://...` source tokens from a Content-Security-Policy string
+/// while preserving battle-specific directives (such as inline script SHA-256 hashes).
+fn strip_cleartext_ws_from_csp(raw: &str) -> Option<axum::http::HeaderValue> {
+    let mut directives = Vec::new();
+    let mut saw_connect_src = false;
+    for directive in raw.split(';') {
+        let trimmed = directive.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut tokens = trimmed.split_whitespace();
+        let Some(name) = tokens.next() else {
+            continue;
+        };
+        if name.eq_ignore_ascii_case("connect-src") {
+            saw_connect_src = true;
+            let kept: Vec<&str> = tokens
+                .filter(|token| {
+                    let lower = token.to_ascii_lowercase();
+                    lower != "ws:" && !lower.starts_with("ws://")
+                })
+                .collect();
+            if kept.is_empty() {
+                directives.push("connect-src 'self' wss:".to_owned());
+            } else {
+                directives.push(format!("connect-src {}", kept.join(" ")));
+            }
+        } else {
+            let kept: Vec<&str> = tokens
+                .filter(|token| {
+                    let lower = token.to_ascii_lowercase();
+                    lower != "ws:" && !lower.starts_with("ws://")
+                })
+                .collect();
+            if kept.is_empty() {
+                directives.push(name.to_owned());
+            } else {
+                directives.push(format!("{name} {}", kept.join(" ")));
+            }
+        }
+    }
+    if !saw_connect_src {
+        return None;
+    }
+    axum::http::HeaderValue::from_str(&directives.join("; ")).ok()
+}
+
+/// Enforces `csp` on `headers`: whenever `csp` forbids cleartext `ws:` (`csp == GAMEPLAY_CSP`),
+/// overwrites any upstream `Content-Security-Policy` header (such as a proxied `df-battle-host`
+/// response) so cleartext `ws:` can never leak onto HTTPS or public responses.
+pub(crate) fn enforce_response_csp(headers: &mut axum::http::HeaderMap, csp: &'static str) {
+    if csp == GAMEPLAY_CSP {
+        let mut existing = headers
+            .get_all(axum::http::header::CONTENT_SECURITY_POLICY)
+            .iter();
+        let replacement = match (existing.next(), existing.next()) {
+            (Some(single), None) => single
+                .to_str()
+                .ok()
+                .and_then(strip_cleartext_ws_from_csp)
+                .unwrap_or_else(|| axum::http::HeaderValue::from_static(csp)),
+            _ => axum::http::HeaderValue::from_static(csp),
+        };
+        headers.insert(axum::http::header::CONTENT_SECURITY_POLICY, replacement);
+    } else {
+        headers
+            .entry(axum::http::header::CONTENT_SECURITY_POLICY)
+            .or_insert(axum::http::HeaderValue::from_static(csp));
     }
 }
 
@@ -405,9 +480,7 @@ async fn security_headers(
     headers
         .entry(axum::http::header::X_FRAME_OPTIONS)
         .or_insert(axum::http::HeaderValue::from_static("SAMEORIGIN"));
-    headers
-        .entry(axum::http::header::CONTENT_SECURITY_POLICY)
-        .or_insert(axum::http::HeaderValue::from_static(csp));
+    enforce_response_csp(headers, csp);
     response
 }
 
@@ -589,5 +662,52 @@ mod csp_tests {
         proxied.insert(header::HOST, HeaderValue::from_static("127.0.0.1:7891"));
         proxied.insert("x-forwarded-proto", HeaderValue::from_static("http, https"));
         assert_eq!(gameplay_csp_for_request(&proxied, false), GAMEPLAY_CSP);
+    }
+
+    #[test]
+    fn enforce_response_csp_strips_cleartext_ws_from_proxied_battle_csp_on_https_and_public() {
+        let mut resp_headers = HeaderMap::new();
+        resp_headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(
+                "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'sha256-abc='; \
+                 connect-src 'self' ws: wss:; object-src 'none'",
+            ),
+        );
+        super::enforce_response_csp(&mut resp_headers, GAMEPLAY_CSP);
+        let enforced = resp_headers
+            .get(header::CONTENT_SECURITY_POLICY)
+            .and_then(|v| v.to_str().ok())
+            .expect("CSP present");
+        assert!(
+            !enforced.contains("ws:"),
+            "proxied battle CSP on HTTPS/public must not contain cleartext ws:: {enforced}"
+        );
+        assert!(
+            enforced.contains("connect-src 'self' wss:"),
+            "wss: must remain permitted: {enforced}"
+        );
+        assert!(
+            enforced.contains("'sha256-abc='"),
+            "battle script hash should be preserved: {enforced}"
+        );
+
+        // Duplicate upstream CSP headers fail closed by overwriting with GAMEPLAY_CSP.
+        let mut dup = HeaderMap::new();
+        dup.append(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("default-src 'self'; connect-src 'self' ws: wss:"),
+        );
+        dup.append(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("default-src 'self'; connect-src 'self' ws:"),
+        );
+        super::enforce_response_csp(&mut dup, GAMEPLAY_CSP);
+        let values: Vec<_> = dup
+            .get_all(header::CONTENT_SECURITY_POLICY)
+            .iter()
+            .collect();
+        assert_eq!(values.len(), 1);
+        assert_eq!(values[0].to_str().unwrap(), GAMEPLAY_CSP);
     }
 }

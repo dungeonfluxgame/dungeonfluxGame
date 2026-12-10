@@ -24,7 +24,12 @@ pub async fn list(
     Path(level): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    if host.seats().check_telemetry(&headers).await.is_err() {
+    if host
+        .seats()
+        .check_telemetry_for_level(&headers, &level)
+        .await
+        .is_err()
+    {
         return (
             StatusCode::FORBIDDEN,
             "seat or display authorization required",
@@ -55,7 +60,12 @@ pub async fn log(
     headers: HeaderMap,
     body: String,
 ) -> Response {
-    if host.seats().check_telemetry(&headers).await.is_err() {
+    if host
+        .seats()
+        .check_telemetry_for_level(&headers, &level)
+        .await
+        .is_err()
+    {
         return (
             StatusCode::FORBIDDEN,
             "seat or display authorization required",

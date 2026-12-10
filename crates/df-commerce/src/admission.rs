@@ -6,7 +6,7 @@
 //! spent quote, a ceiling, an inactive payer. Refusals are never stored (11.2 step 2); only an
 //! admitted operation has a receipt.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::digest::business_key;
 use crate::finance_ids::{
@@ -22,7 +22,9 @@ use crate::plan::{ChangeKind, EventKind, FinancePlan, PlanRefusal, Row, RowChang
 use crate::pot::split_capped;
 use crate::price_schedule::{PriceVersion, UnitsRefusal, units_cover_route};
 use crate::returns::AllocationStatus;
-use crate::snapshot::{AllocationState, QuoteRow, QuoteStatus, ReceiptRow, SessionState};
+use crate::snapshot::{
+    AllocationLotState, AllocationState, QuoteRow, QuoteStatus, ReceiptRow, SessionState,
+};
 
 /// How a route's cost reaches the book (15.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +97,9 @@ pub struct AdmissionSnapshot {
     pub price_version: PriceVersion,
     /// The allocations of the current epoch with their epoch weights.
     pub allocations: Vec<(AllocationState, u64)>,
+    /// Optional per-lot expiry timestamps (`expires_at_ms`), populated from `finance.funding_lot`.
+    /// Any lot whose expiry is at or before `request.now_ms` cannot be held or spent.
+    pub lot_expiries_ms: BTreeMap<LotId, i64>,
     pub quote: Option<QuoteRow>,
     pub open_holds_micro_dollars: u64,
     pub charged_last_hour_micro_dollars: u64,
@@ -341,13 +346,20 @@ fn hold_shares(
                 && request.authorized_payers.contains(&allocation.payer)
         })
         .collect();
+    let lot_is_spendable = |lot: &AllocationLotState| -> bool {
+        lot.state == LotState::Active
+            && snapshot
+                .lot_expiries_ms
+                .get(&lot.lot)
+                .is_none_or(|&expires_at_ms| expires_at_ms > request.now_ms)
+    };
     let capped: Vec<(AllocationId, u64, u64)> = eligible
         .iter()
         .map(|(allocation, weight)| {
             let held: u64 = allocation
                 .lots
                 .iter()
-                .filter(|lot| lot.state == LotState::Active)
+                .filter(|lot| lot_is_spendable(lot))
                 .fold(0_u64, |acc, lot| {
                     acc.saturating_add(lot.allocated_micro_dollars)
                 });
@@ -386,6 +398,7 @@ fn hold_shares(
         let drawable: Vec<DrawableLot> = allocation
             .lots
             .iter()
+            .filter(|lot| lot_is_spendable(lot))
             .map(|lot| DrawableLot {
                 lot: lot.lot,
                 class: lot.class,
@@ -663,5 +676,166 @@ mod tests {
             fingerprint(&request(vec![("a".into(), 1)])),
             fingerprint(&quoted)
         );
+    }
+
+    fn priced_admission_fixture(
+        now_ms: i64,
+        lots: Vec<AllocationLotState>,
+        lot_expiries_ms: BTreeMap<LotId, i64>,
+    ) -> (AdmissionSnapshot, AdmissionRequest) {
+        use crate::finance_ids::PriceVersionId;
+        use crate::ledger::CurrencyTag;
+        use crate::price_schedule::TariffLine;
+
+        let payer = PayerId::from_array([10; 16]);
+        let price_version_id = PriceVersionId::from_array([11; 16]);
+        let allocation_id = AllocationId::from_array([12; 16]);
+        let mut req = request(vec![("input_tokens".into(), 1_000)]);
+        req.route.declared_categories = vec!["input_tokens".into()];
+        req.authorized_payers.insert(payer);
+        req.now_ms = now_ms;
+        req.reserved_expiry_ms = 60_000;
+
+        let total_allocated: u64 = lots.iter().map(|lot| lot.allocated_micro_dollars).sum();
+        let snapshot = AdmissionSnapshot {
+            session: SessionState {
+                session: req.session,
+                tenant: req.tenant,
+                campaign: req.campaign,
+                price_version: price_version_id,
+                currency: CurrencyTag::USD,
+                open: true,
+                current_epoch: 1,
+                charged_total_micro_dollars: 0,
+                hourly_ceiling_micro_dollars: 10_000_000,
+                session_ceiling_micro_dollars: Some(50_000_000),
+                per_request_threshold_micro_dollars: 10_000_000,
+                revision: 1,
+            },
+            price_version: PriceVersion {
+                id: price_version_id,
+                label: "v1".into(),
+                currency: CurrencyTag::USD,
+                platform_rate_micro_dollars_per_hour: 0,
+                markup_numerator: 1,
+                markup_denominator: 1,
+                tariff: vec![TariffLine {
+                    provider: "p".into(),
+                    model: "m".into(),
+                    category: "input_tokens".into(),
+                    context_tier_max_tokens: 0,
+                    nano_usd: 1_000_000,
+                    per: 1_000,
+                }],
+                proposed_pilot: true,
+            },
+            allocations: vec![(
+                AllocationState {
+                    allocation: allocation_id,
+                    payer,
+                    status: AllocationStatus::Active,
+                    authorized_micro_dollars: total_allocated,
+                    drawn_micro_dollars: total_allocated,
+                    returned_micro_dollars: 0,
+                    charged_micro_dollars: 0,
+                    revision: 1,
+                    payer_active: true,
+                    approved_hourly_ceiling_micro_dollars: 10_000_000,
+                    approved_session_ceiling_micro_dollars: Some(50_000_000),
+                    charged_last_hour_micro_dollars: 0,
+                    open_holds_micro_dollars: 0,
+                    lots,
+                },
+                100,
+            )],
+            lot_expiries_ms,
+            quote: None,
+            open_holds_micro_dollars: 0,
+            charged_last_hour_micro_dollars: 0,
+            receipt: None,
+        };
+        (snapshot, req)
+    }
+
+    #[test]
+    fn expired_allocated_promotional_lot_cannot_be_held_at_admission() {
+        let now_ms = 1_700_000_000_000_i64;
+        let promo_lot = LotId::from_array([21; 16]);
+        let lots = vec![AllocationLotState {
+            lot: promo_lot,
+            class: LotClass::Promotional,
+            state: LotState::Active,
+            created_at_ms: now_ms - 86_400_000,
+            draw_rank: 0,
+            allocated_micro_dollars: 5_000_000,
+        }];
+
+        // Exactly at expiry boundary (`expires_at_ms == now_ms`): refused.
+        let (at_boundary, req) =
+            priced_admission_fixture(now_ms, lots.clone(), BTreeMap::from([(promo_lot, now_ms)]));
+        assert_eq!(
+            decide_admission(&at_boundary, &req).unwrap_err(),
+            AdmissionRefusal::FundingRequired
+        );
+
+        // Past expiry (`expires_at_ms < now_ms`): refused.
+        let (past_expiry, req) = priced_admission_fixture(
+            now_ms,
+            lots.clone(),
+            BTreeMap::from([(promo_lot, now_ms - 1)]),
+        );
+        assert_eq!(
+            decide_admission(&past_expiry, &req).unwrap_err(),
+            AdmissionRefusal::FundingRequired
+        );
+
+        // Before expiry (`expires_at_ms > now_ms`): admitted.
+        let (unexpired, req) =
+            priced_admission_fixture(now_ms, lots, BTreeMap::from([(promo_lot, now_ms + 1)]));
+        assert!(matches!(
+            decide_admission(&unexpired, &req),
+            Ok(AdmissionDecision::Admitted(_))
+        ));
+    }
+
+    #[test]
+    fn admission_skips_expired_promotional_lot_and_draws_from_live_lot() {
+        let now_ms = 1_700_000_000_000_i64;
+        let expired_promo = LotId::from_array([31; 16]);
+        let live_purchased = LotId::from_array([32; 16]);
+        let lots = vec![
+            AllocationLotState {
+                lot: expired_promo,
+                class: LotClass::Promotional,
+                state: LotState::Active,
+                created_at_ms: now_ms - 86_400_000,
+                draw_rank: 0,
+                allocated_micro_dollars: 5_000_000,
+            },
+            AllocationLotState {
+                lot: live_purchased,
+                class: LotClass::Purchased,
+                state: LotState::Active,
+                created_at_ms: now_ms - 1_000,
+                draw_rank: 1,
+                allocated_micro_dollars: 5_000_000,
+            },
+        ];
+        let (snapshot, req) =
+            priced_admission_fixture(now_ms, lots, BTreeMap::from([(expired_promo, now_ms - 1)]));
+        let AdmissionDecision::Admitted(admitted) =
+            decide_admission(&snapshot, &req).expect("live lot must still fund admission")
+        else {
+            panic!("expected fresh admission");
+        };
+        let held_lots: Vec<LotId> = admitted
+            .plan
+            .entries
+            .iter()
+            .flat_map(|entry| entry.lines.iter())
+            .filter_map(|line| line.key.dims.lot)
+            .collect();
+        assert!(!held_lots.is_empty());
+        assert!(held_lots.iter().all(|&lot| lot == live_purchased));
     }
 }

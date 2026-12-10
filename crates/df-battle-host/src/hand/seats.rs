@@ -940,6 +940,35 @@ mod tests {
             seats.check_host_for_level(&host_headers, "level_b").await,
             Err(HandError::NotYourHero)
         );
+        assert_eq!(
+            seats
+                .check_display_or_host_for_level(&host_headers, "level_a")
+                .await,
+            Ok(())
+        );
+        assert_eq!(
+            seats
+                .check_display_or_host_for_level(&host_headers, "level_b")
+                .await,
+            Err(HandError::NotYourHero)
+        );
+
+        let level_a_display =
+            sign_battle_seat_grant_for_level(SECRET, 0, BATTLE_ROLE_DISPLAY, "level_a", future_ms)
+                .expect("mints level_a display grant");
+        let display_headers = header_with_grant(&level_a_display);
+        assert_eq!(
+            seats
+                .check_display_or_host_for_level(&display_headers, "level_a")
+                .await,
+            Ok(())
+        );
+        assert_eq!(
+            seats
+                .check_display_or_host_for_level(&display_headers, "level_b")
+                .await,
+            Err(HandError::NotYourHero)
+        );
 
         // Legacy unscoped v1 tokens are rejected outright.
         let v1_payload = format!("DFBATTLEG1\01\0hero-1\0{future_ms}");

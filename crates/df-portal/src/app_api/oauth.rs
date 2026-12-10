@@ -33,6 +33,8 @@ pub(super) struct StartForm {
     #[serde(default)]
     is_adult: bool,
     #[serde(default)]
+    is_us_resident: bool,
+    #[serde(default)]
     accepts_terms: bool,
     #[serde(default)]
     terms_version: String,
@@ -100,7 +102,7 @@ pub(super) async fn start<S: AccountStore, M: EmailSender, P: Ports>(
         .start_google(
             OAuthStartForm {
                 intent,
-                adult_attested: form.is_adult && form.accepts_terms,
+                adult_attested: form.is_adult && form.is_us_resident && form.accepts_terms,
                 terms_version: &form.terms_version,
                 current_password: &form.current_password,
             },
@@ -268,8 +270,8 @@ pub(super) async fn error(Path(reason): Path<String>) -> Response {
         }
         "no_account" => "Create an account first, or sign in using your existing sign-in method.",
         "consent_required" => concat!(
-            "Return to sign up and confirm that you are 18 or older and accept ",
-            "the current terms and privacy notice."
+            "Return to sign up and confirm that you are 18 or older, a United States resident, ",
+            "and accept the current terms and privacy notice."
         ),
         "account_unavailable" => concat!(
             "This account is closing, closed or unavailable. ",

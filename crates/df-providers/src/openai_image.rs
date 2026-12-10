@@ -608,25 +608,123 @@ fn build_edits_multipart(
 /// Maximum number of Unicode scalar values retained from an upstream error message.
 const MAXIMUM_UPSTREAM_ERROR_CHARS: usize = 256;
 
-fn sanitize_upstream_error_message(raw: &str) -> Option<String> {
-    let mut sanitized = String::with_capacity(raw.len().min(MAXIMUM_UPSTREAM_ERROR_CHARS));
-    let mut count = 0usize;
-    for ch in raw.chars() {
-        let mapped = match ch {
-            '\r' | '\n' | '\t' => Some(' '),
-            c if (c as u32) < 0x20 || c == '\x7f' || c.is_control() => None,
-            c => Some(c),
-        };
-        let Some(c) = mapped else {
-            continue;
-        };
-        if count >= MAXIMUM_UPSTREAM_ERROR_CHARS {
-            break;
-        }
-        sanitized.push(c);
-        count += 1;
+fn is_credential_token_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'+' | b'/' | b'=')
+}
+
+fn scan_credential_token(bytes: &[u8], start: usize) -> usize {
+    let mut end = start;
+    while end < bytes.len() && is_credential_token_byte(bytes[end]) {
+        end += 1;
     }
-    let trimmed = sanitized.trim();
+    while end > start && bytes[end - 1] == b'.' {
+        end -= 1;
+    }
+    end
+}
+
+fn is_word_boundary_before(bytes: &[u8], index: usize) -> bool {
+    index == 0 || (!bytes[index - 1].is_ascii_alphanumeric() && bytes[index - 1] != b'_')
+}
+
+fn starts_with_ignore_ascii_case(bytes: &[u8], index: usize, prefix: &[u8]) -> bool {
+    index
+        .checked_add(prefix.len())
+        .and_then(|end| bytes.get(index..end))
+        .is_some_and(|slice| slice.eq_ignore_ascii_case(prefix))
+}
+
+fn skip_spaces(bytes: &[u8], mut index: usize) -> usize {
+    while index < bytes.len() && bytes[index] == b' ' {
+        index += 1;
+    }
+    index
+}
+
+fn scrub_credentials(input: &str) -> String {
+    const REDACTED: &str = "[redacted]";
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+
+    while i < bytes.len() {
+        if is_word_boundary_before(bytes, i) {
+            // Scrub `Authorization: [Bearer|Basic] <token>` and `Authorization: <token>`.
+            if starts_with_ignore_ascii_case(bytes, i, b"authorization") {
+                let after_name = skip_spaces(bytes, i + b"authorization".len());
+                if bytes.get(after_name) == Some(&b':') {
+                    let val_start = skip_spaces(bytes, after_name + 1);
+                    let token_start = if starts_with_ignore_ascii_case(bytes, val_start, b"bearer")
+                        && bytes.get(val_start + b"bearer".len()) == Some(&b' ')
+                    {
+                        skip_spaces(bytes, val_start + b"bearer".len())
+                    } else if starts_with_ignore_ascii_case(bytes, val_start, b"basic")
+                        && bytes.get(val_start + b"basic".len()) == Some(&b' ')
+                    {
+                        skip_spaces(bytes, val_start + b"basic".len())
+                    } else {
+                        val_start
+                    };
+                    let token_end = scan_credential_token(bytes, token_start);
+                    if token_end > token_start {
+                        out.push_str("Authorization: ");
+                        out.push_str(REDACTED);
+                        i = token_end;
+                        continue;
+                    }
+                }
+            }
+
+            // Scrub `Bearer <token>` (case-insensitive).
+            if starts_with_ignore_ascii_case(bytes, i, b"bearer")
+                && bytes.get(i + b"bearer".len()) == Some(&b' ')
+            {
+                let token_start = skip_spaces(bytes, i + b"bearer".len());
+                let token_end = scan_credential_token(bytes, token_start);
+                if token_end > token_start {
+                    out.push_str(REDACTED);
+                    i = token_end;
+                    continue;
+                }
+            }
+
+            // Scrub `sk-<token>` and `sk-proj-<token>` (case-insensitive).
+            if starts_with_ignore_ascii_case(bytes, i, b"sk-") {
+                let token_start = i + b"sk-".len();
+                let token_end = scan_credential_token(bytes, token_start);
+                if token_end > token_start {
+                    out.push_str(REDACTED);
+                    i = token_end;
+                    continue;
+                }
+            }
+        }
+
+        let Some(ch) = input[i..].chars().next() else {
+            break;
+        };
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    out
+}
+
+fn sanitize_upstream_error_message(raw: &str) -> Option<String> {
+    let mut normalized = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\r' | '\n' | '\t' => normalized.push(' '),
+            c if (c as u32) < 0x20 || c == '\x7f' || c.is_control() => {}
+            c => normalized.push(c),
+        }
+    }
+    let scrubbed = scrub_credentials(&normalized);
+    let truncated: String = scrubbed
+        .chars()
+        .take(MAXIMUM_UPSTREAM_ERROR_CHARS)
+        .collect();
+    let trimmed = truncated.trim();
     if trimmed.is_empty() {
         None
     } else {
@@ -1021,6 +1119,74 @@ mod tests {
         // Control-only message yields None so caller falls back to HTTP status.
         let empty = serde_json::json!({ "error": { "message": "\x00\r\n\t\x7f" } }).to_string();
         assert_eq!(extract_api_error(empty.as_bytes()), None);
+    }
+
+    #[test]
+    fn extract_api_error_scrubs_bearer_tokens_api_keys_and_authorization_values() {
+        let payload = serde_json::json!({
+            "error": {
+                "message": concat!(
+                    "Invalid credential Bearer sk-secret123 ",
+                    "and key sk-proj-abc123XYZ rejected."
+                )
+            }
+        })
+        .to_string();
+        let extracted = extract_api_error(payload.as_bytes()).unwrap();
+        assert!(!extracted.contains("sk-secret123"), "{extracted}");
+        assert!(!extracted.contains("sk-proj-abc123XYZ"), "{extracted}");
+        assert_eq!(
+            extracted,
+            "Invalid credential [redacted] and key [redacted] rejected."
+        );
+
+        // Case-insensitive Authorization header values and standalone Bearer tokens are scrubbed.
+        let auth_payload = serde_json::json!({
+            "error": {
+                "message": concat!(
+                    "Header authorization: Bearer tok_live_987 and ",
+                    "Authorization: raw_secret_42 and bearer my-jwt.body.sig failed"
+                )
+            }
+        })
+        .to_string();
+        let auth_extracted = extract_api_error(auth_payload.as_bytes()).unwrap();
+        assert!(!auth_extracted.contains("tok_live_987"), "{auth_extracted}");
+        assert!(
+            !auth_extracted.contains("raw_secret_42"),
+            "{auth_extracted}"
+        );
+        assert!(
+            !auth_extracted.contains("my-jwt.body.sig"),
+            "{auth_extracted}"
+        );
+        assert_eq!(
+            auth_extracted,
+            "Header Authorization: [redacted] and Authorization: [redacted] and [redacted] failed"
+        );
+
+        // Credentials straddling the 256-char truncation point are scrubbed before truncation.
+        let padded = format!("{} Bearer sk-secret123", "x".repeat(250));
+        let padded_payload = serde_json::json!({ "error": { "message": padded } }).to_string();
+        let padded_extracted = extract_api_error(padded_payload.as_bytes()).unwrap();
+        assert!(
+            !padded_extracted.contains("sk-secret123"),
+            "{padded_extracted}"
+        );
+        assert!(!padded_extracted.contains("Bearer"), "{padded_extracted}");
+        assert!(padded_extracted.ends_with("[reda"), "{padded_extracted}");
+
+        // Mid-word `sk-` substrings in ordinary English words are not falsely redacted.
+        let benign = serde_json::json!({
+            "error": {
+                "message": "disk-space exhausted on task-1"
+            }
+        })
+        .to_string();
+        assert_eq!(
+            extract_api_error(benign.as_bytes()).as_deref(),
+            Some("disk-space exhausted on task-1")
+        );
     }
 
     #[tokio::test]

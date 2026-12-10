@@ -86,4 +86,17 @@ for ok_digest in "$commented_digest" "$allowed_digest"; do
   }
 done
 
+# L-10: legacy id_ed25519_dungeonfluxdnd SSH key fallback is removed.
+! grep -Fq 'id_ed25519_dungeonfluxdnd' "$deploy_script" || {
+  printf '%s\n' 'deploy-portal.sh still references legacy id_ed25519_dungeonfluxdnd SSH key' >&2
+  exit 1
+}
+mkdir -p "$tmp_repo/legacy-home/.ssh"
+printf 'legacy\n' > "$tmp_repo/legacy-home/.ssh/id_ed25519_dungeonfluxdnd"
+out=$(HOME="$tmp_repo/legacy-home" bash "$tmp_repo/deploy/demo/deploy-portal.sh" "$allowed_digest" 2>&1) || true
+grep -Fq 'SSH key is missing or unreadable' <<< "$out" || {
+  printf 'deploy-portal.sh fell back to legacy id_ed25519_dungeonfluxdnd key: %s\n' "$out" >&2
+  exit 1
+}
+
 printf '%s\n' 'portal deploy checks passed'

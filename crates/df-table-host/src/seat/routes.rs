@@ -1797,6 +1797,9 @@ async fn choose_hero(
         .books()
         .seat_of(key)
         .map(|record| (record.seat, record.hero));
+    if let Some((seat, _)) = playing {
+        check_seat_custody(state, seat).await?;
+    }
     if let (Some((seat, current)), Ok(engine)) = (playing, state.engine())
         && current != Some(hero)
         && !matches!(table::take_ready_back(engine, seat).await, Ok(true))
@@ -2288,6 +2291,7 @@ async fn host_choice(
         ));
         error
     };
+    check_seat_custody(state, seat).await.map_err(refuse)?;
     if state.seats().host_seat() != Some(seat) {
         return Err(refuse(SeatError::NotHost));
     }
@@ -2832,6 +2836,7 @@ async fn seat_pool_contribute(
     headers: HeaderMap,
     bytes: Result<Bytes, BytesRejection>,
 ) -> Response {
+    let mut conflict_message: Option<String> = None;
     let result = async {
         let SeatCaller { record } = SeatCaller::of(&state, &headers).await?;
         check_seat_custody(&state, record.seat).await?;
@@ -2861,6 +2866,15 @@ async fn seat_pool_contribute(
             operation_id.as_deref(),
         ) {
             Ok(snapshot) => snapshot,
+            Err(error @ crate::spend::PoolContributeError::IdempotencyConflict { .. }) => {
+                state.record_line(format!(
+                    "SEAT pool_contribute_refused seat={} payer={payer_id} \
+                     amount_cents={amount_cents} reason={error:?}",
+                    record.seat
+                ));
+                conflict_message = Some(error.to_string());
+                return Err(SeatError::NotApplied);
+            }
             Err(error) => {
                 state.record_line(format!(
                     "SEAT pool_contribute_refused seat={} payer={payer_id} \
@@ -2878,6 +2892,18 @@ async fn seat_pool_contribute(
         Ok::<_, SeatError>(pool_view_for(&snapshot, &payer_id))
     }
     .await;
+    if let Some(message) = conflict_message {
+        return axum::response::IntoResponse::into_response((
+            axum::http::StatusCode::CONFLICT,
+            axum::Json(serde_json::json!({
+                "ok": false,
+                "error": {
+                    "error": "idempotency_conflict",
+                    "message": message,
+                }
+            })),
+        ));
+    }
     answer_phone(&state, result)
 }
 
@@ -3495,5 +3521,125 @@ mod rate_limit_tests {
             .expect("reads body");
         let json: Value = serde_json::from_slice(&bytes).expect("json");
         assert_eq!(json["error"]["cause"]["error"], "withheld", "{json}");
+    }
+
+    #[cfg(feature = "dev-surfaces")]
+    #[tokio::test]
+    async fn held_seat_is_blocked_before_host_choice_mutations_and_choose_hero() {
+        use std::sync::Arc;
+
+        use df_playground::seat::wire::{HostChoice, hex_digits};
+        use df_table::identity::SeatId;
+
+        use crate::engine::fence::{FenceUpdate, HoldKey};
+        use crate::seat::book::{Book, Holder};
+        use crate::seat::key::KeyHash;
+        use crate::test_support::{STARTER_FILES, start};
+
+        let running = start(&STARTER_FILES).await;
+        let state = &running.state;
+        let phone = hex_digits(&[44; 32]);
+        let key_hash = KeyHash::of(&phone);
+        let hero_id = {
+            let mut open = state.seats().open().await.expect("opens books");
+            open.books().seat(&key_hash, 1, Holder::Guest, "Host", 1);
+            let hero = open
+                .books()
+                .add_hero(1, "Alden", "human", "fighter")
+                .expect("adds hero")
+                .id;
+            open.save(Book::Seats).await.expect("saves seats");
+            open.save(Book::Heroes).await.expect("saves heroes");
+            hero
+        };
+        let _ = state.seats().take_host(1);
+
+        // Place a sentinel save file to verify DeleteSave cannot delete it while seat 1 is held.
+        let saves_dir = crate::seat::saves::saves_directory(state);
+        std::fs::create_dir_all(&saves_dir).expect("creates saves dir");
+        let sentinel = saves_dir.join("save-keep-me.json");
+        std::fs::write(&sentinel, b"{}").expect("writes sentinel save");
+
+        let engine = {
+            let mut found = None;
+            for _ in 0..1_000 {
+                if let Ok(engine) = state.engine() {
+                    found = Some(engine);
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+            found.expect("dev engine runs")
+        };
+        let hold = HoldKey::SeatHeld {
+            seat: SeatId::new(1),
+        };
+        engine
+            .fence(FenceUpdate::Hold { hold })
+            .await
+            .expect("holds seat 1");
+
+        // HostChoice::DeleteSave and HostChoice::NewAdventure must fail BEFORE mutating state.
+        let del_err = super::host_choice(
+            state,
+            1,
+            HostChoice::DeleteSave,
+            Some("save-keep-me".to_owned()),
+        )
+        .await
+        .expect_err("held host cannot delete save");
+        assert_eq!(del_err.key(), "engine");
+        assert!(
+            sentinel.exists(),
+            "held HostChoice::DeleteSave must never delete save file on disk"
+        );
+
+        let new_adv_err = super::host_choice(state, 1, HostChoice::NewAdventure, None)
+            .await
+            .expect_err("held host cannot trigger NewAdventure");
+        assert_eq!(new_adv_err.key(), "engine");
+
+        // choose_hero must fail BEFORE changing the seat's hero or invoking look.make_pack.
+        let hero_err = super::choose_hero(state, &key_hash, hero_id)
+            .await
+            .expect_err("held seat cannot choose hero");
+        assert_eq!(hero_err.key(), "engine");
+        let mut open = state.seats().open().await.expect("opens books");
+        assert_eq!(
+            open.books().seat_of(&key_hash).and_then(|r| r.hero),
+            None,
+            "held choose_hero must not mutate seat hero binding"
+        );
+        drop(open);
+
+        // Route-level L-3 test: replaying seat_pool_contribute with mismatched amount returns 409.
+        engine
+            .fence(FenceUpdate::Clear { hold })
+            .await
+            .expect("clears hold");
+        state.spend().set_account_balance("seat-1", 10_000_000);
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            df_playground::path::SEAT_KEY_HEADER,
+            axum::http::HeaderValue::from_str(&phone).expect("header"),
+        );
+        let first = super::seat_pool_contribute(
+            axum::extract::State(Arc::clone(state)),
+            headers.clone(),
+            Ok(axum::body::Bytes::from_static(
+                br#"{"amount_cents":200,"operation_id":"op-route-1"}"#,
+            )),
+        )
+        .await;
+        assert_eq!(first.status(), axum::http::StatusCode::OK);
+        let conflict = super::seat_pool_contribute(
+            axum::extract::State(Arc::clone(state)),
+            headers,
+            Ok(axum::body::Bytes::from_static(
+                br#"{"amount_cents":400,"operation_id":"op-route-1"}"#,
+            )),
+        )
+        .await;
+        assert_eq!(conflict.status(), axum::http::StatusCode::CONFLICT);
     }
 }

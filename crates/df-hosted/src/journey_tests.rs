@@ -267,7 +267,7 @@ impl Browser {
                 "POST",
                 "/app/api/sign-up",
                 json!({"email": email, "password": PASSWORD, "is_adult": true,
-                    "accepts_terms": true, "terms_version": "terms-2026-10",
+                    "is_us_resident": true, "accepts_terms": true, "terms_version": "terms-2026-10",
                     "operation": operation}),
             )
             .await;
@@ -918,6 +918,7 @@ async fn failed_tenant_insert_rolls_back_verification_password_and_token_consump
                     "email": "journey@example.test",
                     "password": PASSWORD,
                     "is_adult": true,
+                    "is_us_resident": true,
                     "accepts_terms": true,
                     "terms_version": "terms-2026-10",
                     "operation": operation

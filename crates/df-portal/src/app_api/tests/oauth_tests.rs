@@ -133,7 +133,7 @@ async fn cancellation_consumes_the_attempt_without_an_account_and_never_renders_
         )
         .await;
     let csrf = session.json()["csrf"].as_str().unwrap().to_owned();
-    let started = start(&harness, &csrf, &cookies(&session), ORIGIN, true).await;
+    let started = start(&harness, &csrf, &cookies(&session), ORIGIN, true, true).await;
     let original = started.headers[header::LOCATION]
         .to_str()
         .unwrap()
@@ -193,7 +193,14 @@ async fn cancellation_consumes_the_attempt_without_an_account_and_never_renders_
     assert_eq!(screen.headers[header::REFERRER_POLICY], "no-referrer");
 }
 
-async fn start(harness: &Harness, csrf: &str, cookie: &str, origin: &str, adult: bool) -> Reply {
+async fn start(
+    harness: &Harness,
+    csrf: &str,
+    cookie: &str,
+    origin: &str,
+    adult: bool,
+    us_resident: bool,
+) -> Reply {
     harness
         .send(
             Request::builder()
@@ -204,7 +211,7 @@ async fn start(harness: &Harness, csrf: &str, cookie: &str, origin: &str, adult:
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .header(header::COOKIE, cookie)
                 .body(Body::from(format!(
-                    "csrf={csrf}&intent=sign_up&is_adult={adult}\
+                    "csrf={csrf}&intent=sign_up&is_adult={adult}&is_us_resident={us_resident}\
                         &accepts_terms=true&terms_version=terms-2026-10"
                 )))
                 .unwrap(),
@@ -226,12 +233,19 @@ async fn google_start_requires_form_csrf_same_origin_consent_and_configured_prov
     assert_eq!(session.json()["google_enabled"], true);
     let csrf = session.json()["csrf"].as_str().unwrap().to_owned();
     let cookie = cookies(&session);
-    for (token, origin, adult, reason) in [
-        ("wrong", ORIGIN, true, "expired"),
-        (csrf.as_str(), "https://elsewhere.test", true, "expired"),
-        (csrf.as_str(), ORIGIN, false, "consent_required"),
+    for (token, origin, adult, us_resident, reason) in [
+        ("wrong", ORIGIN, true, true, "expired"),
+        (
+            csrf.as_str(),
+            "https://elsewhere.test",
+            true,
+            true,
+            "expired",
+        ),
+        (csrf.as_str(), ORIGIN, false, true, "consent_required"),
+        (csrf.as_str(), ORIGIN, true, false, "consent_required"),
     ] {
-        let refused = start(&harness, token, &cookie, origin, adult).await;
+        let refused = start(&harness, token, &cookie, origin, adult, us_resident).await;
         assert_eq!(refused.status, StatusCode::SEE_OTHER);
         assert!(
             refused.headers[header::LOCATION]
@@ -265,7 +279,7 @@ async fn google_callback_signs_up_verified_clears_cookie_and_refuses_replay_or_b
         )
         .await;
     let csrf = session.json()["csrf"].as_str().unwrap().to_owned();
-    let started = start(&harness, &csrf, &cookies(&session), ORIGIN, true).await;
+    let started = start(&harness, &csrf, &cookies(&session), ORIGIN, true, true).await;
     assert_eq!(started.status, StatusCode::SEE_OTHER);
     let attempt = started.set_cookie("__Host-df_oauth").unwrap();
     for attribute in [
@@ -380,7 +394,7 @@ async fn google_sign_in_of_a_suspended_account_is_refused_without_a_session() {
                 )
                 .await;
             let csrf = session.json()["csrf"].as_str().unwrap().to_owned();
-            let started = start(harness, &csrf, &cookies(&session), ORIGIN, true).await;
+            let started = start(harness, &csrf, &cookies(&session), ORIGIN, true, true).await;
             let callback = started.headers[header::LOCATION]
                 .to_str()
                 .unwrap()

@@ -44,7 +44,11 @@ pub async fn view(
 ) -> Response {
     let auth = match query.hero.as_deref() {
         Some(hero) => host.seats().check(&headers, &level, hero).await,
-        None => host.seats().check_telemetry(&headers).await,
+        None => {
+            host.seats()
+                .check_telemetry_for_level(&headers, &level)
+                .await
+        }
     };
     if let Err(error) = auth {
         return rejected(

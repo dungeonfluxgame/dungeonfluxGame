@@ -215,10 +215,10 @@ where
         let caller = seat_of(&state, &headers).await?;
         still_holds(&state, &caller.1, caller.0).await?;
         let seat = caller.0;
+        if let Ok(engine) = state.engine() {
+            crate::seat::table::withheld_gate(engine, seat, false).await?;
+        }
         if matches!(route, "refine" | "details" | "pack" | "lock") {
-            if let Ok(engine) = state.engine() {
-                crate::seat::table::withheld_gate(engine, seat, false).await?;
-            }
             if let Err(retry_after_s) = allow_look_generation(Arc::as_ptr(&state) as usize, seat) {
                 state.record_line(format!(
                     "LOOK rate_limited route={route} seat={seat} retry_after_s={retry_after_s}"

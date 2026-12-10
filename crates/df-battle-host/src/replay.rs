@@ -14,8 +14,8 @@
 //! is never changed after it is written: resuming live play from an earlier point, or past the end
 //! of a loaded replay, starts a new replay that branches from it.
 use std::collections::BTreeMap;
-use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::fs::{File, OpenOptions};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -1059,17 +1059,160 @@ fn replay_path(directory: &Path, id: &str) -> PathBuf {
     directory.join(format!("{id}.{REPLAY_EXTENSION}"))
 }
 
-/// Whether `id` can name a replay file: letters, digits, `-` and `_`, not too long.
+/// Hard upper bound on bytes read when loading a saved replay file (`32 MiB`).
+const MAX_REPLAY_READ_BYTES: u64 = 32 * 1024 * 1024;
+
+#[cfg(unix)]
+const O_NOFOLLOW: i32 = {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(target_arch = "arm", target_arch = "aarch64"),
+    ))]
+    {
+        0o100_000
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        not(any(target_arch = "arm", target_arch = "aarch64")),
+    ))]
+    {
+        0o400_000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux",
+        target_os = "android",
+    )))]
+    {
+        0
+    }
+};
+
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+#[cfg(windows)]
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+
+fn is_symlink_or_reparse(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        metadata.file_type().is_symlink()
+            || (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
+}
+
+fn open_regular_file_no_follow(path: &Path) -> std::io::Result<File> {
+    let link_meta = std::fs::symlink_metadata(path)?;
+    if is_symlink_or_reparse(&link_meta) || !link_meta.file_type().is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "replay path is not a regular file",
+        ));
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        if O_NOFOLLOW != 0 {
+            options.custom_flags(O_NOFOLLOW);
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
+    let opened_meta = file.metadata()?;
+    if is_symlink_or_reparse(&opened_meta) || !opened_meta.file_type().is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "replay path is not a regular file",
+        ));
+    }
+    Ok(file)
+}
+
+fn is_windows_reserved_device_name(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or(name)
+        .trim_end_matches([' ', '.']);
+    matches!(
+        stem.to_ascii_lowercase().as_str(),
+        "con"
+            | "prn"
+            | "aux"
+            | "nul"
+            | "com1"
+            | "com2"
+            | "com3"
+            | "com4"
+            | "com5"
+            | "com6"
+            | "com7"
+            | "com8"
+            | "com9"
+            | "lpt1"
+            | "lpt2"
+            | "lpt3"
+            | "lpt4"
+            | "lpt5"
+            | "lpt6"
+            | "lpt7"
+            | "lpt8"
+            | "lpt9"
+    )
+}
+
+/// Whether `id` can name a replay file: letters, digits, `-` and `_`, not too long, and never a
+/// Windows reserved DOS device name.
 pub fn is_replay_id(id: &str) -> bool {
     !id.is_empty()
         && id.chars().count() <= MAXIMUM_REPLAY_ID_CHARS
         && id
             .chars()
             .all(|letter| letter.is_ascii_alphanumeric() || "-_".contains(letter))
+        && !is_windows_reserved_device_name(id)
 }
 
 /// Reads saved replay `id` from `directory`.
 pub fn read_replay(directory: &Path, id: &str) -> Result<Recording, ReplayError> {
+    read_replay_with_limit(
+        directory,
+        id,
+        MAX_REPLAY_READ_BYTES.min(MAXIMUM_REPLAY_FILE_BYTES),
+    )
+}
+
+fn read_replay_with_limit(
+    directory: &Path,
+    id: &str,
+    max_bytes: u64,
+) -> Result<Recording, ReplayError> {
     if !is_replay_id(id) {
         return Err(ReplayError::InvalidId);
     }
@@ -1078,14 +1221,37 @@ pub fn read_replay(directory: &Path, id: &str) -> Result<Recording, ReplayError>
         id: id.to_owned(),
         reason,
     };
-    let length = std::fs::metadata(&path)
-        .map_err(|_| ReplayError::Unknown(id.to_owned()))?
-        .len();
-    if length > MAXIMUM_REPLAY_FILE_BYTES {
+    let link_meta = std::fs::symlink_metadata(&path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            ReplayError::Unknown(id.to_owned())
+        } else {
+            unreadable(error.to_string())
+        }
+    })?;
+    if is_symlink_or_reparse(&link_meta) || !link_meta.file_type().is_file() {
+        return Err(unreadable("replay path is not a regular file".to_owned()));
+    }
+    if link_meta.len() > max_bytes {
         return Err(ReplayError::TooLarge(id.to_owned()));
     }
-    let file = File::open(&path).map_err(|_| ReplayError::Unknown(id.to_owned()))?;
-    let mut lines = BufReader::new(file).lines();
+    let file = open_regular_file_no_follow(&path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            ReplayError::Unknown(id.to_owned())
+        } else {
+            unreadable(error.to_string())
+        }
+    })?;
+    if file.metadata().is_ok_and(|meta| meta.len() > max_bytes) {
+        return Err(ReplayError::TooLarge(id.to_owned()));
+    }
+    let mut raw = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut raw)
+        .map_err(|error| unreadable(error.to_string()))?;
+    if u64::try_from(raw.len()).unwrap_or(u64::MAX) > max_bytes {
+        return Err(ReplayError::TooLarge(id.to_owned()));
+    }
+    let mut lines = BufReader::new(raw.as_slice()).lines();
     let first = lines
         .next()
         .ok_or_else(|| unreadable("it is empty".to_owned()))?
@@ -1205,4 +1371,52 @@ ms={elapsed_ms}",
         recording.revision(),
         timeline.scripts_changed()
     ));
+}
+
+#[cfg(test)]
+mod replay_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn replay_id_rejects_windows_reserved_dos_device_names() {
+        for reserved in [
+            "con", "CON", "prn", "aux", "AUX", "nul", "NUL", "com1", "COM9", "lpt1", "LPT9",
+        ] {
+            assert!(
+                !is_replay_id(reserved),
+                "reserved DOS device name {reserved} must be rejected"
+            );
+            assert!(matches!(
+                read_replay(Path::new("."), reserved),
+                Err(ReplayError::InvalidId)
+            ));
+        }
+        assert!(is_replay_id("console-1"));
+        assert!(is_replay_id("church-1234-0"));
+    }
+
+    #[test]
+    fn read_replay_rejects_oversized_files_and_symlinks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let big = dir.path().join("oversized.jsonl");
+        std::fs::write(&big, vec![b'x'; 512]).expect("write oversized");
+        assert!(matches!(
+            read_replay_with_limit(dir.path(), "oversized", 128),
+            Err(ReplayError::TooLarge(id)) if id == "oversized"
+        ));
+
+        let outside = dir.path().join("outside-target.txt");
+        std::fs::write(&outside, b"{}").expect("write outside");
+        let link = dir.path().join("linked.jsonl");
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&outside, &link).is_ok();
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(&outside, &link).is_ok();
+        if linked {
+            assert!(matches!(
+                read_replay(dir.path(), "linked"),
+                Err(ReplayError::Unreadable { .. })
+            ));
+        }
+    }
 }

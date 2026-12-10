@@ -417,7 +417,7 @@ impl Browser<'_> {
             .post(
                 "/app/api/sign-up",
                 &json!({"email": email, "password": PASSWORD, "is_adult": true,
-                      "accepts_terms": true,
+                      "is_us_resident": true, "accepts_terms": true,
                       "terms_version": df_account_app::wire::CURRENT_TERMS_VERSION,
                       "operation": operation}),
             )

@@ -76,19 +76,43 @@ pub(crate) fn ws_origin_allowed(headers: &HeaderMap) -> bool {
     ws_origin_allowed_for(headers, false, None)
 }
 
+fn single_header(
+    headers: &HeaderMap,
+    name: impl axum::http::header::AsHeaderName,
+) -> Result<Option<&HeaderValue>, ()> {
+    let mut values = headers.get_all(name).iter();
+    let Some(first) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() {
+        return Err(());
+    }
+    Ok(Some(first))
+}
+
 /// Validates WebSocket `Origin`, `Host`, `Sec-Fetch-Site`, and `X-Forwarded-Proto` headers.
 ///
-/// Fails closed on non-ASCII `Origin`/`Sec-Fetch-Site`/`X-Forwarded-Proto`, rejects path/query/
-/// fragment/userinfo in `Origin` or `Host`, reads only the rightmost `X-Forwarded-Proto` entry
-/// when behind a trusted reverse proxy or loopback peer, and enforces `https://` Origins whenever
-/// `require_https` is true (even if `X-Forwarded-Proto` is absent).
+/// Fails closed on duplicate or non-ASCII `Host`/`Origin`/`Sec-Fetch-Site`/`X-Forwarded-Proto`,
+/// rejects path/query/fragment/userinfo in `Origin` or `Host`, reads only the rightmost
+/// `X-Forwarded-Proto` entry when behind a trusted reverse proxy or loopback peer, and enforces
+/// `https://` Origins whenever `require_https` is true (even if `X-Forwarded-Proto` is absent).
 pub(crate) fn ws_origin_allowed_for(
     headers: &HeaderMap,
     require_https: bool,
     peer_ip: Option<IpAddr>,
 ) -> bool {
+    // Reject duplicate Host, Origin, or Sec-Fetch-Site headers outright (fail closed).
+    let Ok(host_opt) = single_header(headers, header::HOST) else {
+        return false;
+    };
+    let Ok(site_opt) = single_header(headers, "sec-fetch-site") else {
+        return false;
+    };
+    let Ok(origin_opt) = single_header(headers, header::ORIGIN) else {
+        return false;
+    };
     // Enforce Sec-Fetch-Site when sent by browsers: only same-origin or direct navigation (none).
-    if let Some(site_header) = headers.get("sec-fetch-site") {
+    if let Some(site_header) = site_opt {
         let Ok(site) = site_header.to_str() else {
             return false;
         };
@@ -110,7 +134,7 @@ pub(crate) fn ws_origin_allowed_for(
     } else {
         forwarded_https
     };
-    let Some(origin_header) = headers.get(header::ORIGIN) else {
+    let Some(origin_header) = origin_opt else {
         return true;
     };
     let Ok(origin) = origin_header.to_str() else {
@@ -139,7 +163,7 @@ pub(crate) fn ws_origin_allowed_for(
         return false;
     }
     let origin_default_port = if origin_https { 443_u16 } else { 80_u16 };
-    let Some(host_header) = headers.get(header::HOST) else {
+    let Some(host_header) = host_opt else {
         return false;
     };
     let Ok(host_raw) = host_header.to_str() else {
@@ -340,13 +364,13 @@ async fn seat_and_hash_of_headers(state: &AppState, headers: &HeaderMap) -> Opti
 #[derive(Debug, Clone)]
 enum BattleWsAuth {
     Display {
-        started_active: bool,
+        level: String,
     },
     Seat {
         seat: u64,
         key_hash: KeyHash,
         mapped_hero: Option<String>,
-        started_active: bool,
+        level: String,
     },
 }
 
@@ -357,12 +381,17 @@ async fn authorize_battle_ws(
 ) -> Result<(BattleWsAuth, (u64, String), String), Response> {
     let status = state.battle_session().status();
     if state.has_valid_display_token(headers) {
+        let Some(active_level) = status.battle.as_ref().map(|b| b.level.clone()) else {
+            return Err(
+                (StatusCode::CONFLICT, "no active battle session is running").into_response(),
+            );
+        };
         let ip = crate::guard::client_ip_for_peer(peer_ip, headers)
             .map(|ip| ip.to_string())
             .unwrap_or_else(|| "local".to_owned());
         return Ok((
             BattleWsAuth::Display {
-                started_active: status.active,
+                level: active_level,
             },
             (0, BATTLE_ROLE_DISPLAY.to_owned()),
             format!("display:{ip}"),
@@ -376,11 +405,12 @@ async fn authorize_battle_ws(
             )
                 .into_response());
         }
-        let mapped_hero = if status.active {
-            status.seat_actors.get(&seat).cloned()
-        } else {
-            None
+        let Some(active_level) = status.battle.as_ref().map(|b| b.level.clone()) else {
+            return Err(
+                (StatusCode::CONFLICT, "no active battle session is running").into_response(),
+            );
         };
+        let mapped_hero = status.seat_actors.get(&seat).cloned();
         let role = mapped_hero
             .clone()
             .unwrap_or_else(|| BATTLE_ROLE_SEAT.to_owned());
@@ -389,7 +419,7 @@ async fn authorize_battle_ws(
                 seat,
                 key_hash,
                 mapped_hero,
-                started_active: status.active,
+                level: active_level,
             },
             (seat, role),
             format!("seat:{seat}"),
@@ -404,15 +434,18 @@ async fn authorize_battle_ws(
 
 async fn is_battle_ws_still_authorized(state: &AppState, auth: &BattleWsAuth) -> bool {
     let status = state.battle_session().status();
+    let Some(active_level) = status.battle.as_ref().map(|b| b.level.as_str()) else {
+        return false;
+    };
     match auth {
-        BattleWsAuth::Display { started_active } => !(*started_active && !status.active),
+        BattleWsAuth::Display { level } => active_level == level.as_str(),
         BattleWsAuth::Seat {
             seat,
             key_hash,
             mapped_hero,
-            started_active,
+            level,
         } => {
-            if *started_active && !status.active {
+            if active_level != level.as_str() {
                 return false;
             }
             let Ok(mut open) = state.seats().open().await else {
@@ -425,7 +458,7 @@ async fn is_battle_ws_still_authorized(state: &AppState, auth: &BattleWsAuth) ->
                 return false;
             }
             if let Some(expected_hero) = mapped_hero {
-                return status.active && status.seat_actors.get(seat) == Some(expected_hero);
+                return status.seat_actors.get(seat) == Some(expected_hero);
             }
             true
         }
@@ -550,10 +583,13 @@ async fn proxy_grpc_websocket(
     let addr = format!("{host}:{port}");
     let target = rewrite_target(request.uri().path(), request.uri().query(), false);
 
-    let seat_grant =
+    let Some(seat_grant) =
         state
             .battle_session()
-            .mint_seat_grant(grant_seat, &grant_role, WS_SEAT_GRANT_TTL_MS);
+            .mint_seat_grant(grant_seat, &grant_role, WS_SEAT_GRANT_TTL_MS)
+    else {
+        return (StatusCode::CONFLICT, "no active battle session is running").into_response();
+    };
 
     let mut upstream = match tokio::time::timeout(PROXY_TIMEOUT, TcpStream::connect(&addr)).await {
         Ok(Ok(stream)) => stream,
@@ -571,7 +607,7 @@ async fn proxy_grpc_websocket(
         }
     };
 
-    let req_head = build_upstream_ws_head(&target, &addr, request.headers(), seat_grant.as_deref());
+    let req_head = build_upstream_ws_head(&target, &addr, request.headers(), Some(&seat_grant));
 
     if let Err(error) = upstream.write_all(req_head.as_bytes()).await {
         state.record_line(format!(
@@ -728,6 +764,10 @@ async fn forward_http(state: &AppState, request: Request, target: String) -> Res
         }
     }
 
+    if !state.battle_session().status().active {
+        return (StatusCode::CONFLICT, "no active battle session is running").into_response();
+    }
+
     let body_bytes = match to_bytes(request.into_body(), MAX_REQUEST_BODY_BYTES).await {
         Ok(bytes) => bytes,
         Err(_) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
@@ -743,11 +783,18 @@ async fn forward_http(state: &AppState, request: Request, target: String) -> Res
     if authorized_seat_hero.is_none() {
         authorized_seat_hero = resolve_seated_battle_hero(state, &headers).await;
     }
-    let seat_grant = authorized_seat_hero.and_then(|(seat, hero)| {
-        state
-            .battle_session()
-            .mint_seat_grant(seat, &hero, HTTP_SEAT_GRANT_TTL_MS)
-    });
+    let seat_grant = if let Some((seat, hero)) = authorized_seat_hero {
+        let Some(grant) =
+            state
+                .battle_session()
+                .mint_seat_grant(seat, &hero, HTTP_SEAT_GRANT_TTL_MS)
+        else {
+            return (StatusCode::CONFLICT, "no active battle session is running").into_response();
+        };
+        Some(grant)
+    } else {
+        None
+    };
 
     let head = build_upstream_http_head(
         &method,
@@ -826,9 +873,12 @@ async fn forward_http(state: &AppState, request: Request, target: String) -> Res
                     builder = builder.header(name, value);
                 }
             }
-            builder
+            let mut response = builder
                 .body(body)
-                .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
+                .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response());
+            let csp = crate::player::gameplay_csp_for_request(&headers, state.audience_is_https());
+            crate::player::enforce_response_csp(response.headers_mut(), csp);
+            response
         }
         Ok(Err(message)) => {
             state.record_line(format!(
@@ -2366,6 +2416,9 @@ mod tests {
             dir.path().to_path_buf(),
             files,
         ));
+        state
+            .battle_session()
+            .set_test_active(std::collections::BTreeMap::new());
 
         let loopback: IpAddr = "127.0.0.1".parse().unwrap();
         let direct: IpAddr = "198.51.100.77".parse().unwrap();
@@ -2578,5 +2631,216 @@ mod tests {
         );
         assert!(precheck_seat_battle_hero(state, &headers).await.is_err());
         assert!(resolve_seated_battle_hero(state, &headers).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn idle_battle_refuses_ws_and_http_forwarding_and_level_transition_revokes_ws() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = crate::playground::PlaygroundFiles::new(
+            dir.path().join("assets"),
+            dir.path().join("pkg"),
+        );
+        let log = Arc::new(crate::event_log::EventLog::default());
+        let state = Arc::new(AppState::new(
+            df_table::canvas::Canvas::new(df_table::kind::KindRegistry::default()),
+            crate::observe::HostEventSink::new(log, Arc::new(crate::observe::WallClock)),
+            None,
+            dir.path().to_path_buf(),
+            files,
+        ));
+        let seat1_key = "7777777777777777777777777777777777777777777777777777777777777777";
+        {
+            let mut open = state.seats().open().await.unwrap();
+            open.books().seat(
+                &KeyHash::of(seat1_key),
+                1,
+                crate::seat::book::Holder::Guest,
+                "Alice",
+                1,
+            );
+            open.save(crate::seat::book::Book::Seats).await.unwrap();
+        }
+
+        let mut disp_headers = HeaderMap::new();
+        disp_headers.insert(
+            HeaderName::from_static(crate::state::DISPLAY_TOKEN_HEADER),
+            HeaderValue::from_str(state.display_token()).unwrap(),
+        );
+        let mut seat_headers = HeaderMap::new();
+        seat_headers.insert(
+            df_playground::path::SEAT_KEY_HEADER,
+            HeaderValue::from_static(seat1_key),
+        );
+
+        // Idle battle refuses WS upgrades for display and seat with 409 Conflict.
+        let disp_idle_err = authorize_battle_ws(&state, &disp_headers, None)
+            .await
+            .unwrap_err();
+        assert_eq!(disp_idle_err.status(), StatusCode::CONFLICT);
+        let seat_idle_err = authorize_battle_ws(&state, &seat_headers, None)
+            .await
+            .unwrap_err();
+        assert_eq!(seat_idle_err.status(), StatusCode::CONFLICT);
+
+        // Idle battle refuses HTTP forwarding with 409 Conflict without contacting upstream.
+        let idle_http = Request::builder()
+            .method(Method::GET)
+            .uri("/battle/state/church")
+            .header(crate::state::DISPLAY_TOKEN_HEADER, state.display_token())
+            .body(Body::empty())
+            .unwrap();
+        let idle_resp = forward_http(&state, idle_http, "/battle/state/church".to_owned()).await;
+        assert_eq!(idle_resp.status(), StatusCode::CONFLICT);
+
+        // Start battle on `church`; authorize display and seat WS tunnels.
+        let mut mapping = std::collections::BTreeMap::new();
+        mapping.insert(1, "hero-1".to_owned());
+        state.battle_session().set_test_active_level_url(
+            "church",
+            crate::battle_session::DEFAULT_BATTLE_URL.to_owned(),
+            mapping.clone(),
+        );
+        let (disp_auth, _, _) = authorize_battle_ws(&state, &disp_headers, None)
+            .await
+            .expect("display authorized on church");
+        let (seat_auth, _, _) = authorize_battle_ws(&state, &seat_headers, None)
+            .await
+            .expect("seat authorized on church");
+        assert!(is_battle_ws_still_authorized(&state, &disp_auth).await);
+        assert!(is_battle_ws_still_authorized(&state, &seat_auth).await);
+
+        // Transitioning active battle from `church` to `crypt` revokes stale `church` WS tunnels.
+        state.battle_session().set_test_active_level_url(
+            "crypt",
+            crate::battle_session::DEFAULT_BATTLE_URL.to_owned(),
+            mapping,
+        );
+        assert!(
+            !is_battle_ws_still_authorized(&state, &disp_auth).await,
+            "display WS tunnel bound to church must be revoked on transition to crypt"
+        );
+        assert!(
+            !is_battle_ws_still_authorized(&state, &seat_auth).await,
+            "seat WS tunnel bound to church must be revoked on transition to crypt"
+        );
+    }
+
+    #[tokio::test]
+    async fn proxied_battle_response_strips_cleartext_ws_csp_on_https_and_public_requests() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0_u8; 2048];
+                    let _ = socket.read(&mut buf).await;
+                    let resp = concat!(
+                        "HTTP/1.1 200 OK\r\n",
+                        "Content-Type: text/html\r\n",
+                        "Content-Security-Policy: default-src 'self'; \
+                         script-src 'self' 'wasm-unsafe-eval'; ",
+                        "connect-src 'self' ws: wss:; object-src 'none'\r\n",
+                        "Content-Length: 2\r\n\r\nok"
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let files = crate::playground::PlaygroundFiles::new(
+            dir.path().join("assets"),
+            dir.path().join("pkg"),
+        );
+        let log = Arc::new(crate::event_log::EventLog::default());
+        let state = Arc::new(AppState::new(
+            df_table::canvas::Canvas::new(df_table::kind::KindRegistry::default()),
+            crate::observe::HostEventSink::new(log, Arc::new(crate::observe::WallClock)),
+            None,
+            dir.path().to_path_buf(),
+            files,
+        ));
+        state
+            .battle_session()
+            .set_test_active_url(format!("http://{addr}"), std::collections::BTreeMap::new());
+
+        // Public host request: upstream `ws:` must be stripped from Content-Security-Policy.
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri("/battle/state/church")
+            .header(header::HOST, "play.dungeonflux.com")
+            .header(crate::state::DISPLAY_TOKEN_HEADER, state.display_token())
+            .body(Body::empty())
+            .unwrap();
+        let resp = forward_http(&state, req, "/battle/state/church".to_owned()).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let csp = resp
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .and_then(|v| v.to_str().ok())
+            .expect("CSP present");
+        assert!(
+            !csp.contains("ws:"),
+            "public proxied battle response must never leak cleartext ws:: {csp}"
+        );
+        assert!(csp.contains("connect-src 'self' wss:"));
+
+        // Loopback host with X-Forwarded-Proto: https also strips `ws:`.
+        let req_https = Request::builder()
+            .method(Method::GET)
+            .uri("/battle/state/church")
+            .header(header::HOST, "127.0.0.1:7891")
+            .header("x-forwarded-proto", "https")
+            .header(crate::state::DISPLAY_TOKEN_HEADER, state.display_token())
+            .body(Body::empty())
+            .unwrap();
+        let resp_https = forward_http(&state, req_https, "/battle/state/church".to_owned()).await;
+        assert_eq!(resp_https.status(), StatusCode::OK);
+        let csp_https = resp_https
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .and_then(|v| v.to_str().ok())
+            .expect("CSP present");
+        assert!(
+            !csp_https.contains("ws:"),
+            "HTTPS proxied battle response must never leak cleartext ws:: {csp_https}"
+        );
+
+        server.abort();
+    }
+
+    #[test]
+    fn ws_origin_allowed_for_rejects_duplicate_host_origin_and_sec_fetch_site() {
+        let mut dup_host = HeaderMap::new();
+        dup_host.append(header::HOST, HeaderValue::from_static("127.0.0.1:7979"));
+        dup_host.append(header::HOST, HeaderValue::from_static("evil.example"));
+        dup_host.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://127.0.0.1:7979"),
+        );
+        assert!(!ws_origin_allowed_for(&dup_host, false, None));
+
+        let mut dup_origin = HeaderMap::new();
+        dup_origin.insert(header::HOST, HeaderValue::from_static("127.0.0.1:7979"));
+        dup_origin.append(
+            header::ORIGIN,
+            HeaderValue::from_static("http://127.0.0.1:7979"),
+        );
+        dup_origin.append(
+            header::ORIGIN,
+            HeaderValue::from_static("https://evil.example"),
+        );
+        assert!(!ws_origin_allowed_for(&dup_origin, false, None));
+
+        let mut dup_site = HeaderMap::new();
+        dup_site.insert(header::HOST, HeaderValue::from_static("127.0.0.1:7979"));
+        dup_site.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://127.0.0.1:7979"),
+        );
+        dup_site.append("sec-fetch-site", HeaderValue::from_static("same-origin"));
+        dup_site.append("sec-fetch-site", HeaderValue::from_static("cross-site"));
+        assert!(!ws_origin_allowed_for(&dup_site, false, None));
     }
 }

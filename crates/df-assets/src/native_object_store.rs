@@ -37,7 +37,7 @@ const MAXIMUM_HEAD_BYTES: u64 = 512 * 1024 * 1024;
 const HEAD_HASH_CHUNK_BYTES: usize = 8 * 1024;
 
 #[cfg(unix)]
-const O_NOFOLLOW: i32 = {
+pub(crate) const O_NOFOLLOW: i32 = {
     #[cfg(any(
         target_os = "macos",
         target_os = "ios",
@@ -79,7 +79,7 @@ const O_NOFOLLOW: i32 = {
 };
 
 #[cfg(unix)]
-const ELOOP_ERRNO: i32 = {
+pub(crate) const ELOOP_ERRNO: i32 = {
     #[cfg(any(
         target_os = "macos",
         target_os = "ios",
@@ -105,11 +105,11 @@ const ELOOP_ERRNO: i32 = {
 };
 
 #[cfg(windows)]
-const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+pub(crate) const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 #[cfg(windows)]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
 
-fn is_symlink_or_reparse(metadata: &fs::Metadata) -> bool {
+pub(crate) fn is_symlink_or_reparse(metadata: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt as _;
@@ -648,18 +648,31 @@ fn random_name() -> String {
 /// cannot be inspected or removed is left for the next start, and a younger one may belong to a
 /// write in flight in another process.
 pub(crate) fn reap_stale_temporaries(root: &Path) -> usize {
-    let Ok(entries) = fs::read_dir(root.join(TEMPORARY_DIRECTORY)) else {
+    let tmp_dir = root.join(TEMPORARY_DIRECTORY);
+    let Ok(dir_meta) = fs::symlink_metadata(&tmp_dir) else {
+        return 0;
+    };
+    if is_symlink_or_reparse(&dir_meta) || !dir_meta.is_dir() {
+        return 0;
+    }
+    let Ok(entries) = fs::read_dir(&tmp_dir) else {
         return 0;
     };
     let mut reaped = 0;
     for entry in entries.flatten() {
-        let is_stale = entry
-            .metadata()
-            .and_then(|metadata| metadata.modified())
+        let path = entry.path();
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if is_symlink_or_reparse(&metadata) || !metadata.is_file() {
+            continue;
+        }
+        let is_stale = metadata
+            .modified()
             .ok()
             .and_then(|modified| modified.elapsed().ok())
             .is_some_and(|age| age >= STALE_TEMPORARY_AGE);
-        if is_stale && fs::remove_file(entry.path()).is_ok() {
+        if is_stale && fs::remove_file(&path).is_ok() {
             reaped += 1;
         }
     }
@@ -1048,6 +1061,94 @@ mod head_stream_tests {
             );
         }
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn reap_stale_temporaries_skips_symlinks_and_reaps_only_stale_regular_files() {
+        let root = temp_root("reap-symlinks");
+        let tmp_dir = root.join(TEMPORARY_DIRECTORY);
+        fs::create_dir_all(&tmp_dir).unwrap();
+
+        let old_time = std::time::SystemTime::now()
+            - STALE_TEMPORARY_AGE
+            - std::time::Duration::from_secs(120);
+
+        // Stale regular temporary file should be reaped.
+        let stale_path = tmp_dir.join("stale.tmp");
+        let stale_file = fs::File::create(&stale_path).unwrap();
+        stale_file.set_modified(old_time).unwrap();
+        drop(stale_file);
+
+        // Fresh regular temporary file should remain.
+        let fresh_path = tmp_dir.join("fresh.tmp");
+        fs::write(&fresh_path, b"in-flight").unwrap();
+
+        // Subdirectory inside keyed-tmp should not be removed.
+        let sub_dir = tmp_dir.join("nested");
+        fs::create_dir(&sub_dir).unwrap();
+
+        // Symlink inside keyed-tmp pointing at a stale outside file must be skipped.
+        let outside_stale = root.join("outside-stale.bin");
+        let outside_file = fs::File::create(&outside_stale).unwrap();
+        outside_file.set_modified(old_time).unwrap();
+        drop(outside_file);
+        let symlink_path = tmp_dir.join("linked-stale.tmp");
+        let created_link = {
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(&outside_stale, &symlink_path).is_ok()
+            }
+            #[cfg(windows)]
+            {
+                std::os::windows::fs::symlink_file(&outside_stale, &symlink_path).is_ok()
+            }
+        };
+
+        let reaped = reap_stale_temporaries(&root);
+        assert_eq!(reaped, 1);
+        assert!(!stale_path.exists());
+        assert!(fresh_path.exists());
+        assert!(sub_dir.is_dir());
+        assert!(outside_stale.exists());
+        if created_link {
+            assert!(fs::symlink_metadata(&symlink_path).is_ok());
+        }
+
+        // If `keyed-tmp` itself is a symlink/junction to an outside directory, nothing is reaped.
+        let linked_root = temp_root("reap-linked-dir");
+        let target_dir = linked_root.join("outside-dir");
+        fs::create_dir_all(&target_dir).unwrap();
+        let target_stale = target_dir.join("victim.tmp");
+        let victim = fs::File::create(&target_stale).unwrap();
+        victim.set_modified(old_time).unwrap();
+        drop(victim);
+        let linked_tmp = linked_root.join(TEMPORARY_DIRECTORY);
+        let created_dir_link = {
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(&target_dir, &linked_tmp).is_ok()
+            }
+            #[cfg(windows)]
+            {
+                if std::os::windows::fs::symlink_dir(&target_dir, &linked_tmp).is_ok() {
+                    true
+                } else {
+                    std::process::Command::new("cmd")
+                        .args(["/C", "mklink", "/J"])
+                        .arg(&linked_tmp)
+                        .arg(&target_dir)
+                        .status()
+                        .is_ok_and(|status| status.success())
+                }
+            }
+        };
+        if created_dir_link {
+            assert_eq!(reap_stale_temporaries(&linked_root), 0);
+            assert!(target_stale.exists());
+        }
+
+        let _ = fs::remove_dir_all(&linked_root);
         let _ = fs::remove_dir_all(&root);
     }
 }

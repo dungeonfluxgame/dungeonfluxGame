@@ -291,15 +291,11 @@ impl BattleSession {
     }
 
     /// Mints a signed `x-dungeonflux-battle-seat-grant` token valid for `ttl_ms` milliseconds,
-    /// bound to the active battle's level (or `*` only for role markers when no battle is active).
+    /// strictly bound to the active battle's level. Returns `None` when no battle is active.
     pub fn mint_seat_grant(&self, seat: u64, hero: &str, ttl_ms: u64) -> Option<String> {
         let level = {
             let guard = self.inner.lock().ok()?;
-            match guard.active.as_ref() {
-                Some(active) => active.battle.level.clone(),
-                None if hero.starts_with('*') => BATTLE_LEVEL_WILDCARD.to_owned(),
-                None => return None,
-            }
+            guard.active.as_ref()?.battle.level.clone()
         };
         let exp_ms = now_epoch_ms().saturating_add(ttl_ms);
         mint_battle_seat_grant(self.seat_secret.as_str(), seat, hero, &level, exp_ms)
@@ -357,11 +353,23 @@ impl BattleSession {
         upstream_url: String,
         seat_actors: BTreeMap<u64, String>,
     ) {
+        self.set_test_active_level_url("church", upstream_url, seat_actors);
+    }
+
+    /// Installs an active battle session on `level` with a custom loopback `upstream_url` for
+    /// unit tests.
+    #[cfg(test)]
+    pub(crate) fn set_test_active_level_url(
+        &self,
+        level: &str,
+        upstream_url: String,
+        seat_actors: BTreeMap<u64, String>,
+    ) {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         guard.active = Some(ActiveSession {
             battle: ActiveBattle {
-                level: "church".to_owned(),
-                title: "Church".to_owned(),
+                level: level.to_owned(),
+                title: level.to_owned(),
                 battle_url: String::new(),
                 actor_id: None,
                 encounter_id: None,
@@ -1229,6 +1237,32 @@ mod tests {
         assert_eq!(
             mint_battle_seat_grant(secret, 0, BATTLE_ROLE_SEAT, "church", 50_000),
             None
+        );
+
+        // BattleSession::mint_seat_grant never mints wildcard grants when idle; once active,
+        // every grant is strictly bound to active.battle.level.
+        let session = BattleSession::new();
+        assert_eq!(
+            session.mint_seat_grant(0, BATTLE_ROLE_DISPLAY, 60_000),
+            None
+        );
+        assert_eq!(session.mint_seat_grant(1, BATTLE_ROLE_HOST, 60_000), None);
+        assert_eq!(session.mint_seat_grant(2, BATTLE_ROLE_SEAT, 60_000), None);
+        assert_eq!(session.mint_seat_grant(2, "hero-1", 60_000), None);
+
+        session.set_test_active_level_url(
+            "crypt",
+            DEFAULT_BATTLE_URL.to_owned(),
+            BTreeMap::from([(2, "hero-1".to_owned())]),
+        );
+        let minted = session
+            .mint_seat_grant(0, BATTLE_ROLE_DISPLAY, 60_000)
+            .expect("active session mints display grant");
+        let parsed =
+            verify_battle_seat_grant(session.seat_secret(), &minted, 0).expect("valid grant");
+        assert_eq!(
+            parsed,
+            (0, BATTLE_ROLE_DISPLAY.to_owned(), "crypt".to_owned())
         );
     }
 }

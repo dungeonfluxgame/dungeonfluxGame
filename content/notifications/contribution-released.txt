@@ -5,13 +5,13 @@ Hello {{display_name}},
 
 The session {{session_name}} in {{campaign_name}} ended at {{session_end_time}}.
 
-Released to your service credit: {{released_amount}}. This is an internal release, not a card refund.
+Released to your available compute credit: {{released_amount}}. This is an internal authorization release, not a cash or card refund.
 
 Still held for unfinished work: {{unresolved_amount}}. This is $0.00 when nothing is pending.
 
 You will get a final statement when everything is settled.
 
-To request a refund of unspent purchased credit, go to {{billing_url}}.
+Purchased compute credits are closed-loop and non-cashable; refunds are limited to untouched credit packs within 14 days of purchase or verified service defects. Review your balance and refund terms at {{billing_url}}.
 
 PLACEHOLDERS:
 {{display_name}}: Recipient's display name.

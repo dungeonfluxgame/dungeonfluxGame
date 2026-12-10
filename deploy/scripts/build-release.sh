@@ -125,5 +125,5 @@ docker buildx build --platform linux/amd64 --file "$dockerfile" \
 digest=$(sed -n 's/.*"containerimage.digest": *"\(sha256:[0-9a-f]*\)".*/\1/p' "$meta" | head -n 1)
 rm -f "$meta"
 [ -n "$digest" ] || { echo "no digest in build metadata" >&2; exit 1; }
-echo "$var=$digest"
 if [ "$sign" -eq 1 ]; then cosign sign --yes "$repo_name@$digest"; fi
+echo "$var=$digest"

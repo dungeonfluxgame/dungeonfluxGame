@@ -97,6 +97,7 @@ fn sign_up_sends_the_trimmed_address_once_with_the_issued_operation_id() {
             email: "ana@example.test".to_owned(),
             password: "a long enough passphrase".to_owned(),
             is_adult: true,
+            is_us_resident: true,
             accepts_terms: true,
             terms_version: crate::wire::CURRENT_TERMS_VERSION.to_owned(),
             operation: "op-signup".to_owned(),

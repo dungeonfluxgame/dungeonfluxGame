@@ -336,34 +336,58 @@ fn verify_file(path: &Path, expected: AssetManifest) -> Result<(), StoreError> {
 }
 
 fn open_backing(path: &Path) -> Result<File, StoreError> {
-    require_regular_backing_path(path)?;
-    let file = File::open(path).map_err(backing_open_error)?;
+    let pre_meta = require_regular_backing_path(path)?;
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        if crate::native_object_store::O_NOFOLLOW != 0 {
+            options.custom_flags(crate::native_object_store::O_NOFOLLOW);
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        options.custom_flags(crate::native_object_store::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path).map_err(|error| {
+        #[cfg(unix)]
+        if error.raw_os_error() == Some(crate::native_object_store::ELOOP_ERRNO) {
+            return StoreError::BackingIntegrity;
+        }
+        backing_open_error(error)
+    })?;
     // A matching cache target must not stand in for an object in the durable root.
     require_regular_backing_path(path)?;
-    if !file.metadata()?.is_file() {
+    let opened_meta = file.metadata()?;
+    if crate::native_object_store::is_symlink_or_reparse(&opened_meta) || !opened_meta.is_file() {
         return Err(StoreError::BackingIntegrity);
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if opened_meta.dev() != pre_meta.dev() || opened_meta.ino() != pre_meta.ino() {
+            return Err(StoreError::BackingIntegrity);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = pre_meta;
     Ok(file)
 }
 
-fn require_regular_backing_path(path: &Path) -> Result<(), StoreError> {
+fn require_regular_backing_path(path: &Path) -> Result<fs::Metadata, StoreError> {
     require_objects_dir(path.parent().ok_or(StoreError::BackingIntegrity)?)?;
-    if !fs::symlink_metadata(path)
-        .map_err(backing_open_error)?
-        .file_type()
-        .is_file()
-    {
+    let meta = fs::symlink_metadata(path).map_err(backing_open_error)?;
+    if crate::native_object_store::is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
         return Err(StoreError::BackingIntegrity);
     }
-    Ok(())
+    Ok(meta)
 }
 
 fn require_objects_dir(path: &Path) -> Result<(), StoreError> {
-    if !fs::symlink_metadata(path)
-        .map_err(backing_open_error)?
-        .file_type()
-        .is_dir()
-    {
+    let meta = fs::symlink_metadata(path).map_err(backing_open_error)?;
+    if crate::native_object_store::is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
         return Err(StoreError::BackingIntegrity);
     }
     Ok(())
@@ -887,5 +911,74 @@ mod tests {
         fs::write(&right_path, b"other").unwrap();
         assert!(same_contents(&mut left, &mut right, expected).unwrap());
         assert_eq!(fs::read(right_path).unwrap(), b"other");
+    }
+
+    #[test]
+    fn open_backing_rejects_non_regular_symlinks_and_reparse_objects_dir() {
+        let store = store_with_limit(1024);
+        let regular_path = store.root().join("objects").join("regular");
+        fs::write(&regular_path, b"payload").unwrap();
+        assert!(open_backing(&regular_path).is_ok());
+
+        // Non-regular directory at the backing file path must be rejected.
+        let dir_entry = store.root().join("objects").join("not-a-file");
+        fs::create_dir(&dir_entry).unwrap();
+        assert!(matches!(
+            open_backing(&dir_entry),
+            Err(StoreError::BackingIntegrity)
+        ));
+
+        // Symlinked backing file pointing outside `objects/` must be rejected.
+        let outside = store.root().join("outside.bin");
+        fs::write(&outside, b"payload").unwrap();
+        let sym_object = store.root().join("objects").join("symlinked");
+        let created_file_link = {
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(&outside, &sym_object).is_ok()
+            }
+            #[cfg(windows)]
+            {
+                std::os::windows::fs::symlink_file(&outside, &sym_object).is_ok()
+            }
+        };
+        if created_file_link {
+            assert!(matches!(
+                open_backing(&sym_object),
+                Err(StoreError::BackingIntegrity)
+            ));
+        }
+
+        // Symlinked or junctioned `objects/` directory must be rejected.
+        let alt_root = store.root().join("alt-root");
+        let outside_objects = alt_root.join("outside-objects");
+        fs::create_dir_all(&outside_objects).unwrap();
+        fs::write(outside_objects.join("target"), b"payload").unwrap();
+        let linked_objects = alt_root.join("objects");
+        let created_dir_link = {
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(&outside_objects, &linked_objects).is_ok()
+            }
+            #[cfg(windows)]
+            {
+                if std::os::windows::fs::symlink_dir(&outside_objects, &linked_objects).is_ok() {
+                    true
+                } else {
+                    std::process::Command::new("cmd")
+                        .args(["/C", "mklink", "/J"])
+                        .arg(&linked_objects)
+                        .arg(&outside_objects)
+                        .status()
+                        .is_ok_and(|status| status.success())
+                }
+            }
+        };
+        if created_dir_link {
+            assert!(matches!(
+                open_backing(&linked_objects.join("target")),
+                Err(StoreError::BackingIntegrity)
+            ));
+        }
     }
 }

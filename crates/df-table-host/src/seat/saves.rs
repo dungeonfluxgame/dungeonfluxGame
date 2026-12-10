@@ -15,6 +15,8 @@
 //! `SEAT adventure_deleted id=..`.
 
 use std::collections::BTreeMap;
+use std::fs::OpenOptions;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -237,13 +239,165 @@ impl SavedAdventure {
     }
 }
 
-/// Whether `id` is a safe save identifier (`[a-z0-9_-]{1,64}`).
+/// Hard upper bound on bytes read from a single saved-adventure JSON file (`16 MiB`).
+const MAX_SAVE_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
+#[cfg(unix)]
+const O_NOFOLLOW: i32 = {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(target_arch = "arm", target_arch = "aarch64"),
+    ))]
+    {
+        0o100_000
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        not(any(target_arch = "arm", target_arch = "aarch64")),
+    ))]
+    {
+        0o400_000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux",
+        target_os = "android",
+    )))]
+    {
+        0
+    }
+};
+
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+#[cfg(windows)]
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+
+fn is_symlink_or_reparse(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        metadata.file_type().is_symlink()
+            || (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
+}
+
+fn is_windows_reserved_device_name(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or(name)
+        .trim_end_matches([' ', '.']);
+    matches!(
+        stem.to_ascii_lowercase().as_str(),
+        "con"
+            | "prn"
+            | "aux"
+            | "nul"
+            | "com1"
+            | "com2"
+            | "com3"
+            | "com4"
+            | "com5"
+            | "com6"
+            | "com7"
+            | "com8"
+            | "com9"
+            | "lpt1"
+            | "lpt2"
+            | "lpt3"
+            | "lpt4"
+            | "lpt5"
+            | "lpt6"
+            | "lpt7"
+            | "lpt8"
+            | "lpt9"
+    )
+}
+
+fn read_bounded_regular_bytes(path: &Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
+    let link_meta = std::fs::symlink_metadata(path)?;
+    if is_symlink_or_reparse(&link_meta) || !link_meta.file_type().is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "save path is not a regular file",
+        ));
+    }
+    if link_meta.len() > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "save file exceeded maximum size",
+        ));
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        if O_NOFOLLOW != 0 {
+            options.custom_flags(O_NOFOLLOW);
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
+    let opened_meta = file.metadata()?;
+    if is_symlink_or_reparse(&opened_meta) || !opened_meta.file_type().is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "save path is not a regular file",
+        ));
+    }
+    if opened_meta.len() > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "save file exceeded maximum size",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "save file exceeded maximum size",
+        ));
+    }
+    Ok(bytes)
+}
+
+/// Whether `id` is a safe save identifier (`[a-z0-9_-]{1,64}` and never a Windows reserved DOS
+/// device name).
 pub(crate) fn is_valid_save_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
         && id.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-'
         })
+        && !is_windows_reserved_device_name(id)
 }
 
 /// Generates a fresh save id from the host's wall clock.
@@ -280,11 +434,19 @@ fn parse_step_file_name(name: &str) -> Option<u64> {
 
 /// Reads one saved adventure by `id` from `directory`.
 pub(crate) fn read_save(directory: &Path, id: &str) -> Result<SavedAdventure, SeatError> {
+    read_save_with_limit(directory, id, MAX_SAVE_FILE_BYTES)
+}
+
+fn read_save_with_limit(
+    directory: &Path,
+    id: &str,
+    max_bytes: u64,
+) -> Result<SavedAdventure, SeatError> {
     if !is_valid_save_id(id) {
         return Err(SeatError::NothingToContinue);
     }
     let path = directory.join(save_file_name(id));
-    let bytes = std::fs::read(&path).map_err(|error| {
+    let bytes = read_bounded_regular_bytes(&path, max_bytes).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             SeatError::NothingToContinue
         } else {
@@ -366,7 +528,7 @@ pub(crate) fn list_rewind_points(
             let name = entry.file_name();
             let name = name.to_str()?;
             let _ = parse_step_file_name(name)?;
-            let bytes = std::fs::read(entry.path()).ok()?;
+            let bytes = read_bounded_regular_bytes(&entry.path(), MAX_SAVE_FILE_BYTES).ok()?;
             let save: SavedAdventure = serde_json::from_slice(&bytes).ok()?;
             (save.schema == SAVED_ADVENTURE_SCHEMA).then(|| RewindPoint {
                 step: save.runner.step,
@@ -411,11 +573,11 @@ pub(crate) fn rewind_save(
         }
     };
     let hist = history_directory(directory, id);
-    let bytes = std::fs::read(hist.join(step_file_name(chosen_step))).map_err(|error| {
-        SeatError::Storage {
-            cause: IoCause::from_kind(error.kind()),
-        }
-    })?;
+    let bytes =
+        read_bounded_regular_bytes(&hist.join(step_file_name(chosen_step)), MAX_SAVE_FILE_BYTES)
+            .map_err(|error| SeatError::Storage {
+                cause: IoCause::from_kind(error.kind()),
+            })?;
     let save: SavedAdventure = serde_json::from_slice(&bytes).map_err(|_| SeatError::Storage {
         cause: IoCause::InvalidData,
     })?;
@@ -461,7 +623,7 @@ pub(crate) fn list_summaries(directory: &Path) -> Vec<SavedAdventureSummary> {
             if name.starts_with('.') || !name.ends_with(".json") {
                 return None;
             }
-            let bytes = std::fs::read(entry.path()).ok()?;
+            let bytes = read_bounded_regular_bytes(&entry.path(), MAX_SAVE_FILE_BYTES).ok()?;
             let save: SavedAdventure = serde_json::from_slice(&bytes).ok()?;
             (save.schema == SAVED_ADVENTURE_SCHEMA).then(|| save.summary())
         })
@@ -982,5 +1144,47 @@ mod tests {
         let remaining = list_rewind_points(dir.path(), "save-rewind").expect("points after");
         assert_eq!(remaining.len(), 2);
         assert_eq!(remaining.last().map(|p| p.step), Some(2));
+    }
+
+    #[test]
+    fn save_id_rejects_windows_reserved_dos_device_names_and_read_rejects_oversize_and_symlinks() {
+        for reserved in ["con", "prn", "aux", "nul", "com1", "com9", "lpt1", "lpt9"] {
+            assert!(
+                !is_valid_save_id(reserved),
+                "reserved DOS device name {reserved} must be rejected"
+            );
+            assert!(matches!(
+                read_save(Path::new("."), reserved),
+                Err(SeatError::NothingToContinue)
+            ));
+        }
+        assert!(is_valid_save_id("console-1"));
+        assert!(is_valid_save_id("save-12345"));
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let big = dir.path().join("oversized.json");
+        std::fs::write(&big, vec![b'x'; 512]).expect("write oversized");
+        assert!(matches!(
+            read_save_with_limit(dir.path(), "oversized", 128),
+            Err(SeatError::Storage {
+                cause: IoCause::InvalidData
+            })
+        ));
+
+        let outside = dir.path().join("outside-target.txt");
+        std::fs::write(&outside, b"{}").expect("write outside");
+        let link = dir.path().join("linked.json");
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&outside, &link).is_ok();
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(&outside, &link).is_ok();
+        if linked {
+            assert!(matches!(
+                read_save(dir.path(), "linked"),
+                Err(SeatError::Storage {
+                    cause: IoCause::InvalidData
+                })
+            ));
+        }
     }
 }

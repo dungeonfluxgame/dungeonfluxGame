@@ -20,6 +20,35 @@ use crate::{
     wire::ApiError,
 };
 
+/// Verbatim SRD 5.2.1 CC-BY-4.0 attribution notice required in all in-app UIs.
+pub const SRD_5_2_1_ATTRIBUTION: &str = concat!(
+    "This work includes material from the System Reference Document 5.2.1 ",
+    "(“SRD 5.2.1”) by Wizards of the Coast LLC, available at ",
+    "https://www.dndbeyond.com/srd. ",
+    "The SRD 5.2.1 is licensed under the Creative Commons Attribution 4.0 ",
+    "International License, available at ",
+    "https://creativecommons.org/licenses/by/4.0/legalcode."
+);
+
+/// Allowlists URLs bound to `<a href>` attributes: only `https://`, `http://`, and single-leading-
+/// slash relative `/` paths are accepted. Rejects protocol-relative (`//`, `/\`), `javascript:`,
+/// `data:`, `vbscript:`, control characters, and whitespace.
+pub(crate) fn safe_href(url: &str) -> Option<&str> {
+    if url.is_empty() || url.chars().any(|ch| ch.is_control() || ch.is_whitespace()) {
+        return None;
+    }
+    if url.starts_with('/') {
+        return (!url.starts_with("//") && !url.starts_with("/\\")).then_some(url);
+    }
+    if let Some(rest) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+    {
+        return (!rest.is_empty() && !rest.starts_with(['/', '\\'])).then_some(url);
+    }
+    None
+}
+
 /// The whole page for the current model.
 pub fn view(model: &Model) -> Node {
     let is_operator_screen = matches!(model.screen, Screen::Admin(_));
@@ -44,32 +73,34 @@ pub fn view(model: &Model) -> Node {
                 .child(notice(model, lang))
                 .child(screen(model)),
         )
-        // The picker only where the page follows it.
-        .children(copy::is_localized(&model.screen).then(|| language_footer(model, lang)))
+        .child(app_footer(model, lang))
         .into()
 }
 
-/// The language picker at the foot of every page: each language named in its own words, and the
-/// chosen one marked current.
-fn language_footer(model: &Model, lang: copy::Lang) -> Node {
-    let options = copy::Lang::ALL.into_iter().map(|option| {
-        let is_chosen = option == model.language;
-        el("button")
-            .class("lang-option")
-            .attr("type", "button")
-            .attr("lang", option.code())
-            .attr("aria-current", if is_chosen { "true" } else { "false" })
-            .on_click(Intent::ChooseLanguage(option))
-            .text(option.name())
-            .into()
-    });
-    el("footer")
-        .class("lang-foot")
-        .child(
+/// The footer of every page: the language picker where the page is localized, plus the required
+/// verbatim SRD 5.2.1 CC-BY-4.0 attribution notice.
+fn app_footer(model: &Model, lang: copy::Lang) -> Node {
+    let mut footer = el("footer").class("lang-foot");
+    if copy::is_localized(&model.screen) {
+        let options = copy::Lang::ALL.into_iter().map(|option| {
+            let is_chosen = option == model.language;
+            el("button")
+                .class("lang-option")
+                .attr("type", "button")
+                .attr("lang", option.code())
+                .attr("aria-current", if is_chosen { "true" } else { "false" })
+                .on_click(Intent::ChooseLanguage(option))
+                .text(option.name())
+                .into()
+        });
+        footer = footer.child(
             el("nav")
                 .attr("aria-label", copy::shell::LANGUAGE.get(lang))
                 .children(options),
-        )
+        );
+    }
+    footer
+        .child(el("p").class("srd-attribution").text(SRD_5_2_1_ATTRIBUTION))
         .into()
 }
 
@@ -869,5 +900,71 @@ mod i18n_tests {
             .filter_map(|element| element.attribute("lang"))
             .collect();
         assert_eq!(pressed, ["es"]);
+    }
+
+    #[test]
+    fn every_page_renders_the_exact_verbatim_srd_5_2_1_attribution() {
+        let expected = concat!(
+            "This work includes material from the System Reference Document 5.2.1 ",
+            "(“SRD 5.2.1”) by Wizards of the Coast LLC, available at ",
+            "https://www.dndbeyond.com/srd. ",
+            "The SRD 5.2.1 is licensed under the Creative Commons Attribution 4.0 ",
+            "International License, available at ",
+            "https://creativecommons.org/licenses/by/4.0/legalcode."
+        );
+        let text = view(&Model::default()).text_content();
+        assert!(text.contains(expected), "{text}");
+    }
+
+    #[test]
+    fn safe_href_allows_http_https_and_single_slash_paths_and_refuses_unsafe_schemes() {
+        for allowed in [
+            "https://s.tables.example/tv?k=abc",
+            "http://127.0.0.1:8099/tv",
+            "/app/dashboard",
+            "/assets/a.webp",
+            "/",
+        ] {
+            assert_eq!(safe_href(allowed), Some(allowed), "{allowed}");
+        }
+        for refused in [
+            "",
+            "javascript:alert(1)",
+            "JAVASCRIPT:alert(1)",
+            " javascript:alert(1)",
+            "java\nscript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "vbscript:msgbox(1)",
+            "//evil.example/path",
+            "/\\evil.example/path",
+            "https:///evil.example",
+            "https://",
+            "https://evil.example/a b",
+            "https://evil.example/a\nb",
+            "evil.example/relative",
+        ] {
+            assert_eq!(safe_href(refused), None, "{refused}");
+        }
+    }
+
+    #[test]
+    fn shared_session_funding_copy_uses_compute_authorization_not_pot_framing() {
+        for lang in Lang::ALL {
+            for text in [
+                copy::campaign::SHARED_POT_TITLE.get(lang),
+                copy::campaign::SHARED_POT_DETAIL.get(lang),
+                copy::launcher::SHARED_POT.get(lang),
+                copy::credit::AVAILABLE_IN_POT.get(lang),
+                copy::credit::YOUR_SHARE_OF_POT.get(lang),
+            ] {
+                let lower = text.to_lowercase();
+                for forbidden in ["pot", "bote", "topf", "cagnotte"] {
+                    assert!(
+                        !lower.contains(forbidden),
+                        "{lang:?} contained '{forbidden}' in: {text}"
+                    );
+                }
+            }
+        }
     }
 }

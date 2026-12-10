@@ -1009,3 +1009,251 @@ fn read_bounded_within_enforces_root_containment_regular_files_and_size_limit() 
         );
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn level_a_grant_is_rejected_on_level_b_hand_vfx_audio_finisher_and_opening_hold() {
+    const SECRET: &str = "0123456789abcdef-level-scope-regression-secret";
+    const OPENING_TURNS: &str = r#"local turns = {}
+function turns.start(encounter)
+    for _, spec in ipairs(encounter) do
+        local entity = ecs.spawn()
+        ecs.set(entity, "Combatant", { id = spec.id, name = spec.name, side = spec.side,
+            kind = spec.id, size = "medium" })
+        ecs.set(entity, "Position", { col = spec.col, row = spec.row })
+        ecs.set(entity, "Health", { hp = 7, max = 7, temp = 0 })
+    end
+    ecs.set_resource("battle.turn", { round = 1, order = { "hero", "goblin" }, index = 1,
+        active = "hero", initiative = { hero = { total = 15 }, goblin = { total = 10 } } })
+    ecs.set_resource("battle.state", { phase = "running" })
+    host.event("battle_start", { heroes = 1, foes = 1 })
+    host.event("initiative", { who = "hero", faces = { 15 }, kept = 15, bonus = 0, total = 15 })
+    host.event("initiative", { who = "goblin", faces = { 10 }, kept = 10, bonus = 0, total = 10 })
+end
+function turns.tick() end
+return turns"#;
+
+    let seats: Arc<dyn HeroSeats> = Arc::new(SignedBattleSeats::new(Some(SECRET)));
+    let (host, _folders) = host_with_seats(Duration::from_secs(3600), OPENING_TURNS, seats);
+    let host = Arc::new(host);
+    host.start(LEVEL, Vec::new()).await.expect("start level_b");
+    let arena = host.running(LEVEL).await.expect("arena");
+    assert!(arena.holds_opening(), "opening hold starts active");
+    let number = arena.opening(&[]).expect("opening").number;
+    let address = listen(play_router(Arc::clone(&host))).await;
+
+    let future_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .saturating_add(60_000);
+    // Grants minted specifically for `level_a` must NEVER work on `LEVEL` (`aaaaaaaa`).
+    let level_a_display = crate::hand::seats::sign_battle_seat_grant_for_level(
+        SECRET,
+        0,
+        BATTLE_ROLE_DISPLAY,
+        "level_a",
+        future_ms,
+    )
+    .expect("mints level_a display grant");
+    let level_a_host = crate::hand::seats::sign_battle_seat_grant_for_level(
+        SECRET,
+        1,
+        BATTLE_ROLE_HOST,
+        "level_a",
+        future_ms,
+    )
+    .expect("mints level_a host grant");
+    let empty_log = r#"{"entries":[]}"#;
+    let intro_skip = serde_json::json!({
+        "entries": [{
+            "phase": "end",
+            "seq": number,
+            "recipe": "intro",
+            "part": "skip",
+            "at_ms": 100.0,
+            "duration_ms": 100.0
+        }]
+    })
+    .to_string();
+
+    for grant in [&level_a_display, &level_a_host] {
+        assert_eq!(
+            request_with_grant(address, "GET", "/battle/hand/aaaaaaaa", "", Some(grant)).await,
+            403
+        );
+        assert_eq!(
+            request_with_grant(
+                address,
+                "POST",
+                "/battle/vfx-log/aaaaaaaa",
+                empty_log,
+                Some(grant)
+            )
+            .await,
+            403
+        );
+        assert_eq!(
+            request_with_grant(
+                address,
+                "POST",
+                "/battle/vfx-log/aaaaaaaa",
+                &intro_skip,
+                Some(grant)
+            )
+            .await,
+            403
+        );
+        assert_eq!(
+            request_with_grant(
+                address,
+                "POST",
+                "/battle/audio-log/aaaaaaaa",
+                empty_log,
+                Some(grant)
+            )
+            .await,
+            403
+        );
+        assert_eq!(
+            request_with_grant(address, "GET", "/battle/finisher/aaaaaaaa", "", Some(grant)).await,
+            403
+        );
+        assert_eq!(
+            request_with_grant(
+                address,
+                "POST",
+                "/battle/finisher-log/aaaaaaaa",
+                empty_log,
+                Some(grant)
+            )
+            .await,
+            403
+        );
+    }
+    assert!(
+        arena.holds_opening(),
+        "level_a display/host grant must not release opening hold on aaaaaaaa"
+    );
+
+    // A grant scoped to `aaaaaaaa` succeeds on all of them (finisher-log returns 404 when
+    // finisher director is off, proving auth passed).
+    let level_b_display = crate::hand::seats::sign_battle_seat_grant_for_level(
+        SECRET,
+        0,
+        BATTLE_ROLE_DISPLAY,
+        LEVEL,
+        future_ms,
+    )
+    .expect("mints aaaaaaaa display grant");
+    assert_eq!(
+        request_with_grant(
+            address,
+            "GET",
+            "/battle/hand/aaaaaaaa",
+            "",
+            Some(&level_b_display)
+        )
+        .await,
+        200
+    );
+    assert_eq!(
+        request_with_grant(
+            address,
+            "POST",
+            "/battle/audio-log/aaaaaaaa",
+            empty_log,
+            Some(&level_b_display)
+        )
+        .await,
+        204
+    );
+    assert_eq!(
+        request_with_grant(
+            address,
+            "GET",
+            "/battle/finisher/aaaaaaaa",
+            "",
+            Some(&level_b_display)
+        )
+        .await,
+        200
+    );
+    assert_eq!(
+        request_with_grant(
+            address,
+            "POST",
+            "/battle/finisher-log/aaaaaaaa",
+            empty_log,
+            Some(&level_b_display)
+        )
+        .await,
+        404
+    );
+    assert_eq!(
+        request_with_grant(
+            address,
+            "POST",
+            "/battle/vfx-log/aaaaaaaa",
+            &intro_skip,
+            Some(&level_b_display)
+        )
+        .await,
+        204
+    );
+    assert!(
+        !arena.holds_opening(),
+        "matching level display grant releases opening hold"
+    );
+}
+
+#[test]
+fn battle_csp_defaults_to_wss_only_and_forbids_cleartext_ws_in_https_or_production() {
+    use axum::http::{HeaderMap, HeaderValue, header};
+
+    fn connect_src(csp: &str) -> &str {
+        csp.split(';')
+            .map(str::trim)
+            .find(|directive| directive.starts_with("connect-src "))
+            .expect("connect-src directive present")
+    }
+    assert_eq!(
+        connect_src(crate::routes::BATTLE_CSP),
+        "connect-src 'self' wss:"
+    );
+    assert_eq!(
+        connect_src(crate::routes::BATTLE_CSP_LOCAL_HTTP),
+        "connect-src 'self' ws: wss:"
+    );
+
+    // Missing Host or public Host fails closed to wss:-only BATTLE_CSP.
+    assert_eq!(
+        crate::routes::battle_csp_for_request(&HeaderMap::new(), false),
+        crate::routes::BATTLE_CSP
+    );
+    let mut public_host = HeaderMap::new();
+    public_host.insert(
+        header::HOST,
+        HeaderValue::from_static("play.dungeonflux.com"),
+    );
+    assert_eq!(
+        crate::routes::battle_csp_for_request(&public_host, false),
+        crate::routes::BATTLE_CSP
+    );
+
+    // Loopback HTTP in non-production allows local ws:; production or X-Forwarded-Proto: https
+    // forbids ws:.
+    let mut local = HeaderMap::new();
+    local.insert(header::HOST, HeaderValue::from_static("127.0.0.1:7892"));
+    assert_eq!(
+        crate::routes::battle_csp_for_request(&local, false),
+        crate::routes::BATTLE_CSP_LOCAL_HTTP
+    );
+    assert_eq!(
+        crate::routes::battle_csp_for_request(&local, true),
+        crate::routes::BATTLE_CSP
+    );
+    local.insert("x-forwarded-proto", HeaderValue::from_static("http, https"));
+    assert_eq!(
+        crate::routes::battle_csp_for_request(&local, false),
+        crate::routes::BATTLE_CSP
+    );
+}

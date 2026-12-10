@@ -73,7 +73,7 @@ async fn an_unverified_account_awaits_its_trial_and_cannot_buy_credit() {
         .post(
             "/app/api/sign-up",
             &json!({"email": "robin@example.test", "password": PASSWORD, "is_adult": true,
-                "accepts_terms": true,
+                "is_us_resident": true, "accepts_terms": true,
                 "terms_version": df_account_app::wire::CURRENT_TERMS_VERSION,
                 "operation": operation}),
         )

@@ -117,12 +117,23 @@ struct LedgerState {
     /// Micro-dollars reserved by in-flight TTS calls for the given UTC date so concurrent
     /// requests cannot slip past the daily cap.
     in_flight_tts_by_day: BTreeMap<String, u64>,
+    /// Set when an existing ledger file on disk could not be read or parsed; causes the ledger to
+    /// fail closed (blocking paid audio and refusing to clobber the corrupt file).
+    corrupt_reason: Option<String>,
 }
 
 /// Thread-safe, disk-persisted daily cost ledger for TTS and music generation.
 pub struct AudioCostLedger {
     path: PathBuf,
     state: Mutex<LedgerState>,
+}
+
+fn tts_rate_per_char_ceil(per_1k_micro_dollars: u64) -> u64 {
+    per_1k_micro_dollars.div_ceil(1_000)
+}
+
+fn music_rate_per_sec_ceil(per_min_micro_dollars: u64) -> u64 {
+    per_min_micro_dollars.div_ceil(60)
 }
 
 impl AudioCostLedger {
@@ -136,23 +147,40 @@ impl AudioCostLedger {
             .unwrap_or(DEFAULT_TTS_DAILY_BUDGET_MICRO_DOLLARS);
         let tts_per_char = crate::environment::text(TTS_RATE_VARIABLE)
             .and_then(|value| parse_usd_to_micro_dollars(&value))
-            .map(|per_1k| per_1k / 1_000)
+            .map(tts_rate_per_char_ceil)
             .unwrap_or(DEFAULT_TTS_MICRO_DOLLARS_PER_CHAR);
         let music_per_sec = crate::environment::text(MUSIC_RATE_VARIABLE)
             .and_then(|value| parse_usd_to_micro_dollars(&value))
-            .map(|per_min| per_min / 60)
+            .map(music_rate_per_sec_ceil)
             .unwrap_or(DEFAULT_MUSIC_MICRO_DOLLARS_PER_SECOND);
         Self::open_with_rates(path, budget, tts_per_char, music_per_sec)
     }
 
     /// Opens (or initializes) a ledger at `path` with explicit rates and daily TTS budget.
+    ///
+    /// A missing file (`NotFound`) initializes cleanly at `$0`. If `path` already exists on disk
+    /// and cannot be read or parsed, the ledger fails closed and records an audit error instead of
+    /// resetting daily spend to `$0`.
     pub fn open_with_rates(
         path: PathBuf,
         tts_daily_budget_micro_dollars: u64,
         tts_micro_dollars_per_char: u64,
         music_micro_dollars_per_second: u64,
     ) -> Self {
-        let persisted = load_ledger(&path).unwrap_or_default();
+        let (persisted, corrupt_reason) = match load_ledger(&path) {
+            LoadLedgerOutcome::Loaded(ledger) => (ledger, None),
+            LoadLedgerOutcome::Missing => (PersistedAudioLedger::default(), None),
+            LoadLedgerOutcome::Corrupt(reason) => {
+                df_observe::record_audit_line(
+                    "AUDIO_COST",
+                    format!(
+                        "AUDIO_COST ledger_corrupt path={} action=fail_closed detail={reason:?}",
+                        path.display()
+                    ),
+                );
+                (PersistedAudioLedger::default(), Some(reason))
+            }
+        };
         Self {
             path,
             state: Mutex::new(LedgerState {
@@ -161,8 +189,27 @@ impl AudioCostLedger {
                 tts_micro_dollars_per_char,
                 music_micro_dollars_per_second,
                 in_flight_tts_by_day: BTreeMap::new(),
+                corrupt_reason,
             }),
         }
+    }
+
+    /// Whether the backing ledger file was corrupt or unreadable on startup (fail-closed state).
+    pub fn is_corrupt(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .corrupt_reason
+            .is_some()
+    }
+
+    /// The corruption error message if the ledger failed closed on load.
+    pub fn corrupt_reason(&self) -> Option<String> {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .corrupt_reason
+            .clone()
     }
 
     /// The path on disk where this ledger persists its daily totals.
@@ -196,6 +243,15 @@ impl AudioCostLedger {
         let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let requested = characters.saturating_mul(guard.tts_micro_dollars_per_char);
         let budget = guard.tts_daily_budget_micro_dollars;
+        if guard.corrupt_reason.is_some() {
+            let entry = guard.persisted.days.entry(date.to_owned()).or_default();
+            entry.tts_budget_blocked = entry.tts_budget_blocked.saturating_add(1);
+            return Err(BudgetExceeded {
+                spent_micro_dollars: budget,
+                budget_micro_dollars: budget,
+                requested_micro_dollars: requested,
+            });
+        }
         let spent = guard
             .persisted
             .days
@@ -244,7 +300,9 @@ impl AudioCostLedger {
         entry.music_seconds_generated = entry.music_seconds_generated.saturating_add(seconds);
         entry.music_spent_micro_dollars = entry.music_spent_micro_dollars.saturating_add(cost);
         let today_music = entry.music_spent_micro_dollars;
-        let _ = save_ledger(&self.path, &guard.persisted);
+        if guard.corrupt_reason.is_none() {
+            let _ = save_ledger(&self.path, &guard.persisted);
+        }
         MusicRecorded {
             length_seconds: seconds,
             cost_micro_dollars: cost,
@@ -262,7 +320,9 @@ impl AudioCostLedger {
         let entry = guard.persisted.days.entry(date.to_owned()).or_default();
         entry.music_cache_hits = entry.music_cache_hits.saturating_add(1);
         let hits = entry.music_cache_hits;
-        let _ = save_ledger(&self.path, &guard.persisted);
+        if guard.corrupt_reason.is_none() {
+            let _ = save_ledger(&self.path, &guard.persisted);
+        }
         hits
     }
 
@@ -275,7 +335,11 @@ impl AudioCostLedger {
         let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let day = guard.persisted.days.get(date).cloned().unwrap_or_default();
         let budget = guard.tts_daily_budget_micro_dollars;
-        let remaining = budget.saturating_sub(day.tts_spent_micro_dollars);
+        let remaining = if guard.corrupt_reason.is_some() {
+            0
+        } else {
+            budget.saturating_sub(day.tts_spent_micro_dollars)
+        };
         let total = day
             .tts_spent_micro_dollars
             .saturating_add(day.music_spent_micro_dollars);
@@ -433,9 +497,21 @@ pub fn utc_date_string(time: SystemTime) -> String {
     format!("{year:04}-{m:02}-{d:02}")
 }
 
-fn load_ledger(path: &Path) -> Option<PersistedAudioLedger> {
-    let bytes = std::fs::read(path).ok()?;
-    serde_json::from_slice(&bytes).ok()
+enum LoadLedgerOutcome {
+    Loaded(PersistedAudioLedger),
+    Missing,
+    Corrupt(String),
+}
+
+fn load_ledger(path: &Path) -> LoadLedgerOutcome {
+    match std::fs::read(path) {
+        Ok(bytes) => match serde_json::from_slice::<PersistedAudioLedger>(&bytes) {
+            Ok(ledger) => LoadLedgerOutcome::Loaded(ledger),
+            Err(error) => LoadLedgerOutcome::Corrupt(format!("invalid ledger json: {error}")),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => LoadLedgerOutcome::Missing,
+        Err(error) => LoadLedgerOutcome::Corrupt(format!("unreadable ledger file: {error}")),
+    }
 }
 
 fn save_ledger(path: &Path, ledger: &PersistedAudioLedger) -> std::io::Result<()> {
@@ -569,5 +645,57 @@ mod tests {
         assert_eq!(report.music_spent_micro_dollars, 600_000);
         assert_eq!(report.music_cache_hits, 2);
         assert_eq!(report.total_spent_micro_dollars, 600_000);
+    }
+
+    #[test]
+    fn corrupt_ledger_fails_closed_without_resetting_budget_or_clobbering_file() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("audio-spend.json");
+        std::fs::write(&path, b"{not valid json").unwrap();
+
+        let ledger = Arc::new(AudioCostLedger::open_with_rates(
+            path.clone(),
+            20_000_000,
+            150,
+            10_000,
+        ));
+        assert!(ledger.is_corrupt());
+        assert!(ledger.corrupt_reason().is_some());
+        assert_eq!(
+            ledger.report_on("2026-12-08").tts_remaining_micro_dollars,
+            0
+        );
+        assert!(
+            ledger.reserve_tts_on("2026-12-08", 1).is_err(),
+            "corrupt ledger must fail closed on TTS reservations"
+        );
+        // Corrupt file on disk must not be overwritten with a fresh $0 ledger.
+        assert_eq!(std::fs::read(&path).unwrap(), b"{not valid json");
+
+        // Missing file still starts fresh and allows reservations.
+        let missing_path = dir.path().join("fresh-audio-spend.json");
+        let fresh = Arc::new(AudioCostLedger::open_with_rates(
+            missing_path,
+            20_000_000,
+            150,
+            10_000,
+        ));
+        assert!(!fresh.is_corrupt());
+        assert!(fresh.reserve_tts_on("2026-12-08", 10).is_ok());
+    }
+
+    #[test]
+    fn rate_division_uses_ceiling_to_prevent_zero_truncation_or_underbilling() {
+        // Sub-1000 micro-USD per 1k chars ($0.0005 / 1k chars) must never truncate to 0.
+        assert_eq!(tts_rate_per_char_ceil(500), 1);
+        assert_eq!(tts_rate_per_char_ceil(1_001), 2);
+        assert_eq!(tts_rate_per_char_ceil(150_000), 150);
+        assert_eq!(tts_rate_per_char_ceil(0), 0);
+
+        // Non-divisible per-minute music rate ($0.50/min = 500,000 micro-USD/min) rounds up.
+        assert_eq!(music_rate_per_sec_ceil(1), 1);
+        assert_eq!(music_rate_per_sec_ceil(500_000), 8_334);
+        assert_eq!(music_rate_per_sec_ceil(600_000), 10_000);
+        assert_eq!(music_rate_per_sec_ceil(0), 0);
     }
 }

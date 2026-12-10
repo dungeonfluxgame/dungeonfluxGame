@@ -12,9 +12,9 @@ use axum::{
 use serde::Deserialize;
 
 use df_customer::{
-    AccountStore, EmailChangeDecision, EmailConfirmResult, EmailRefusal, EmailSender, LoginOutcome,
-    PasswordRefusal, ResetConfirmOutcome, ResetRequestOutcome, SignupForm, SignupOutcome,
-    SignupRefusal, VerifyWithPasswordOutcome,
+    AccountStore, Client, EmailChangeDecision, EmailConfirmResult, EmailRefusal, EmailSender,
+    LoginOutcome, PasswordRefusal, ResetConfirmOutcome, ResetRequestOutcome, SignupForm,
+    SignupOutcome, SignupRefusal, VerifyWithPasswordOutcome,
 };
 use df_types::OperationId;
 
@@ -30,7 +30,8 @@ use crate::{
         service_failed, throttled, with_cookie,
     },
     security::{
-        ClientInfo, FormRefusal, PRESESSION_COOKIE, SESSION_COOKIE, clear_cookie, set_cookie,
+        ClientInfo, FormRefusal, PRESESSION_COOKIE, SESSION_COOKIE, clear_cookie, cookie,
+        set_cookie,
     },
 };
 
@@ -106,6 +107,42 @@ pub fn signed_in_redirect(location: &'static str, token: &str, max_age_s: u64) -
     response
 }
 
+/// Revokes any valid prior session cookie carried on the request when issuing a new session, so
+/// switching accounts over the legacy HTML forms never leaves the earlier session active.
+async fn revoke_previous_session<S: AccountStore, M: EmailSender>(
+    state: &PortalState<S, M>,
+    headers: &HeaderMap,
+    new_token: &str,
+    client: Client,
+    audit_target: &'static str,
+) {
+    let Some(previous_token) = cookie(headers, SESSION_COOKIE) else {
+        return;
+    };
+    let Ok(Some(previous)) = state.service.authenticate(previous_token).await else {
+        return;
+    };
+    let fresh_session = state
+        .service
+        .authenticate(new_token)
+        .await
+        .ok()
+        .flatten()
+        .map(|authenticated| authenticated.session);
+    if fresh_session.is_some_and(|session| session == previous.session) {
+        return;
+    }
+    if let Err(error) = state.service.logout(&previous, client).await {
+        df_observe::record_audit_line(
+            audit_target,
+            format!(
+                "PORTAL {audit_target} previous_session_kept reason={}",
+                error.label()
+            ),
+        );
+    }
+}
+
 // ---- Sign up
 
 #[derive(Deserialize)]
@@ -120,6 +157,8 @@ pub struct SignupBody {
     password: String,
     #[serde(default)]
     adult_attested: bool,
+    #[serde(default)]
+    us_resident: bool,
     #[serde(default)]
     terms_version: String,
 }
@@ -148,7 +187,9 @@ fn signup_page(
             text(terms_version),
             "\" required> I agree to the current terms and privacy notice.</label>",
             "<label><input type=\"checkbox\" name=\"adult_attested\" value=\"true\" required> ",
-            "I confirm I am an adult.</label>",
+            "I confirm I am 18 or older and a United States resident.</label>",
+            "<label><input type=\"checkbox\" name=\"us_resident\" value=\"true\" required> ",
+            "I confirm I am a United States resident.</label>",
             button("Create account", ButtonStyle::Primary),
             "</form><p>Already have an account? <a href=\"/login\">Log in</a></p>"
         ),
@@ -190,6 +231,26 @@ pub async fn signup<S: AccountStore, M: EmailSender>(
     let Ok(operation) = OperationId::from_hex(&body.operation) else {
         return form_refused(FormRefusal::BadToken);
     };
+    if !body.us_resident {
+        let fresh = match state.service.new_operation() {
+            Ok(operation) => operation,
+            Err(error) => return service_failed(error),
+        };
+        return html(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            signup_page(
+                &secret.form_token("signup"),
+                &operation_text(&fresh),
+                &body.email,
+                state.service.current_terms_version(),
+                &[FieldError {
+                    field: "us_resident",
+                    message: "Confirm that you are a United States resident (18+) to create an \
+                              account.",
+                }],
+            ),
+        );
+    }
     let outcome = state
         .service
         .signup(
@@ -197,7 +258,7 @@ pub async fn signup<S: AccountStore, M: EmailSender>(
                 email: &body.email,
                 password: &body.password,
                 operation,
-                adult_attested: body.adult_attested,
+                adult_attested: body.adult_attested && body.us_resident,
                 terms_version: body.terms_version.clone(),
             },
             client,
@@ -233,7 +294,8 @@ pub async fn signup<S: AccountStore, M: EmailSender>(
         },
         Ok(SignupOutcome::Refused(SignupRefusal::AdultAttestationRequired)) => FieldError {
             field: "adult_attested",
-            message: "Confirm that you are an adult to create an account.",
+            message: "Confirm that you are 18 or older and a United States resident to create an \
+                      account.",
         },
         Ok(SignupOutcome::Refused(SignupRefusal::TermsVersionChanged)) => FieldError {
             field: "terms_version",
@@ -329,6 +391,7 @@ pub async fn verify<S: AccountStore, M: EmailSender>(
     let error = match outcome {
         Ok(VerifyWithPasswordOutcome::Verified(issued)) => {
             let token = issued.token.text();
+            revoke_previous_session(&state, &headers, &token, client, "portal.verify").await;
             let response = redirect("/app/dashboard");
             let response = with_cookie(
                 response,
@@ -446,7 +509,9 @@ pub async fn login<S: AccountStore, M: EmailSender>(
         .await
     {
         Ok(LoginOutcome::SignedIn(issued)) => {
-            signed_in_redirect(state.home, &issued.token.text(), issued.max_age_s)
+            let token = issued.token.text();
+            revoke_previous_session(&state, &headers, &token, client, "portal.login").await;
+            signed_in_redirect(state.home, &token, issued.max_age_s)
         }
         Ok(LoginOutcome::Refused) => html(
             StatusCode::UNPROCESSABLE_ENTITY,

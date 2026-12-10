@@ -21,7 +21,7 @@ pub enum AuthText {
     PasswordLabel,
     /// "At least 12 characters. A short sentence you will remember works well."
     PasswordHint,
-    /// "I am 18 or older"
+    /// "I confirm I am 18 or older and a United States resident"
     AdultCheck,
     /// "I accept the terms of service and the privacy notice"
     TermsCheck,
@@ -183,10 +183,13 @@ const fn words(text: AuthText) -> [&'static str; 4] {
             "Au moins 12 caractères. Une courte phrase dont vous vous souviendrez convient bien.",
         ],
         AuthText::AdultCheck => [
-            "I am 18 or older",
-            "Tengo 18 años o más",
-            "Ich bin 18 Jahre oder älter",
-            "J'ai 18 ans ou plus",
+            "I confirm I am 18 or older and a United States resident",
+            "Confirmo que tengo 18 años o más y que resido en Estados Unidos",
+            concat!(
+                "Ich bestätige, dass ich mindestens 18 Jahre alt bin ",
+                "und meinen Wohnsitz in den Vereinigten Staaten habe"
+            ),
+            "Je confirme avoir 18 ans ou plus et résider aux États-Unis",
         ],
         AuthText::TermsCheck => [
             "I accept the terms of service and the privacy notice",

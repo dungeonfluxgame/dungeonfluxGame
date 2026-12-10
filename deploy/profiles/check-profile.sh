@@ -110,10 +110,11 @@ if [[ -n "$artifact" ]]; then
     [[ "$image_command" != *--dev-accounts* ]] || fail 'image entrypoint contains --dev-accounts'
     [[ "$image_command" != *account_app_preview* ]] || fail 'image entrypoint selects account_app_preview'
     [[ "$image_command" != *portal_preview* ]] || fail 'image entrypoint selects portal_preview'
-    binary=$(docker create "$artifact") || fail "cannot create container for image $artifact"
+    container_id=$(docker create "$artifact") || fail "cannot create container for image $artifact"
+    temporary_binary=
+    trap 'docker rm -f "$container_id" >/dev/null 2>&1 || true; rm -f "${temporary_binary:-}"' EXIT
     temporary_binary=$(mktemp)
-    trap 'docker rm -f "$binary" >/dev/null 2>&1 || true; rm -f "$temporary_binary"' EXIT
-    docker cp "$binary:/usr/local/bin/df-transport-fixture" "$temporary_binary" >/dev/null 2>&1 || fail 'image has no /usr/local/bin/df-transport-fixture'
+    docker cp "$container_id:/usr/local/bin/df-transport-fixture" "$temporary_binary" >/dev/null 2>&1 || fail 'image has no /usr/local/bin/df-transport-fixture'
     binary=$temporary_binary
   else
     fail "artifact is neither a readable binary nor a local Docker image: $artifact"

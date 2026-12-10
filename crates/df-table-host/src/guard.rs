@@ -353,8 +353,25 @@ impl Audience {
     }
 }
 
+fn single_header_value(
+    headers: &HeaderMap,
+    name: impl header::AsHeaderName,
+) -> Result<Option<&axum::http::HeaderValue>, ()> {
+    let mut values = headers.get_all(name).iter();
+    let Some(first) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() {
+        return Err(());
+    }
+    Ok(Some(first))
+}
+
 fn header_text(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
-    headers.get(name).and_then(|value| value.to_str().ok())
+    single_header_value(headers, name)
+        .ok()
+        .flatten()
+        .and_then(|value| value.to_str().ok())
 }
 
 /// Applies the developer API's rules to one request for the route at `path`.
@@ -407,7 +424,9 @@ pub fn check_for_peer(
     if !sent_as_body {
         return Err(body.refusal());
     }
-    if let Some(origin_header) = headers.get(header::ORIGIN) {
+    let origin_header =
+        single_header_value(headers, header::ORIGIN).map_err(|()| GuardError::ForeignOrigin)?;
+    if let Some(origin_header) = origin_header {
         let origin = origin_header
             .to_str()
             .map_err(|_| GuardError::ForeignOrigin)?;
@@ -419,7 +438,9 @@ pub fn check_for_peer(
             return Err(GuardError::ForeignOrigin);
         }
     }
-    if let Some(site_header) = headers.get("sec-fetch-site") {
+    let site_header = single_header_value(headers, "sec-fetch-site")
+        .map_err(|()| GuardError::CrossSiteRequest)?;
+    if let Some(site_header) = site_header {
         let site = site_header
             .to_str()
             .map_err(|_| GuardError::CrossSiteRequest)?;
@@ -486,5 +507,54 @@ mod client_ip_tests {
 
         // Absent peer_ip never trusts forwarded headers.
         assert_eq!(client_ip_for_peer(None, &xff_a), None);
+    }
+
+    #[test]
+    fn guard_rejects_duplicate_host_origin_and_sec_fetch_site_headers() {
+        use axum::http::{Method, header};
+
+        use super::{Audience, GuardError, check_for};
+
+        let audience = Audience::Developer;
+
+        let mut dup_host = HeaderMap::new();
+        dup_host.append(header::HOST, HeaderValue::from_static("127.0.0.1:7891"));
+        dup_host.append(header::HOST, HeaderValue::from_static("evil.example"));
+        assert_eq!(
+            check_for(&audience, &Method::GET, "/play/room", &dup_host),
+            Err(GuardError::ForeignHost)
+        );
+
+        let mut dup_origin = HeaderMap::new();
+        dup_origin.insert(header::HOST, HeaderValue::from_static("127.0.0.1:7891"));
+        dup_origin.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        dup_origin.append(
+            header::ORIGIN,
+            HeaderValue::from_static("http://127.0.0.1:7891"),
+        );
+        dup_origin.append(
+            header::ORIGIN,
+            HeaderValue::from_static("https://attacker.example"),
+        );
+        assert_eq!(
+            check_for(&audience, &Method::POST, "/play/join", &dup_origin),
+            Err(GuardError::ForeignOrigin)
+        );
+
+        let mut dup_site = HeaderMap::new();
+        dup_site.insert(header::HOST, HeaderValue::from_static("127.0.0.1:7891"));
+        dup_site.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        dup_site.append("sec-fetch-site", HeaderValue::from_static("same-origin"));
+        dup_site.append("sec-fetch-site", HeaderValue::from_static("cross-site"));
+        assert_eq!(
+            check_for(&audience, &Method::POST, "/play/join", &dup_site),
+            Err(GuardError::CrossSiteRequest)
+        );
     }
 }

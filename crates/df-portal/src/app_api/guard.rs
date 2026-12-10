@@ -218,6 +218,28 @@ fn has_json_content_type(headers: &HeaderMap) -> bool {
         .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json"))
 }
 
+/// Outcome of reading a security-sensitive header that must appear at most once.
+enum SingleHeader<'a> {
+    Absent,
+    Present(&'a str),
+    DuplicateOrInvalid,
+}
+
+fn single_header<'a>(headers: &'a HeaderMap, name: &'static str) -> SingleHeader<'a> {
+    let mut values = headers.get_all(name).iter();
+    match (values.next(), values.next()) {
+        (None, _) => SingleHeader::Absent,
+        (Some(value), None) => value
+            .to_str()
+            .map_or(SingleHeader::DuplicateOrInvalid, SingleHeader::Present),
+        (Some(_), Some(_)) => SingleHeader::DuplicateOrInvalid,
+    }
+}
+
+fn has_duplicate_host(headers: &HeaderMap) -> bool {
+    headers.get_all(header::HOST).iter().nth(1).is_some()
+}
+
 /// A present `Origin` must be exactly the configured origin, once.
 fn origin_matches(headers: &HeaderMap, origin: &str) -> Option<bool> {
     let mut origins = headers.get_all(header::ORIGIN).iter();
@@ -254,9 +276,12 @@ pub(super) fn check_form_shape(headers: &HeaderMap, origin: &str) -> Result<(), 
 }
 
 fn check_origin(headers: &HeaderMap, origin: &str) -> Result<(), Refused> {
+    if has_duplicate_host(headers) {
+        return Err(Refused::Origin);
+    }
     if matches!(
-        header_text(headers, "sec-fetch-site"),
-        Some("cross-site" | "same-site")
+        single_header(headers, "sec-fetch-site"),
+        SingleHeader::Present("cross-site" | "same-site") | SingleHeader::DuplicateOrInvalid
     ) {
         return Err(Refused::FetchSite);
     }
@@ -280,7 +305,13 @@ pub fn check_device(headers: &HeaderMap, origin: &str) -> Result<(), Refused> {
     if !has_json_content_type(headers) {
         return Err(Refused::ContentType);
     }
-    if header_text(headers, "sec-fetch-site") != Some("same-origin") {
+    if has_duplicate_host(headers) {
+        return Err(Refused::Origin);
+    }
+    if !matches!(
+        single_header(headers, "sec-fetch-site"),
+        SingleHeader::Present("same-origin")
+    ) {
         return Err(Refused::FetchSite);
     }
     if origin_matches(headers, origin) != Some(true) {

@@ -230,7 +230,14 @@ pub fn refusal_message(refusal: Refusal) -> &'static str {
         Refusal::ReauthenticationRequired => {
             "Confirm it is you with Google in Sign-in methods, then try again within five minutes."
         }
-        Refusal::AdultRequired => "DungeonFlux is for adults. Confirm that you are 18 or older.",
+        Refusal::AdultRequired => concat!(
+            "DungeonFlux is for United States adults. ",
+            "Confirm that you are 18 or older and a United States resident."
+        ),
+        Refusal::UsResidentRequired => concat!(
+            "DungeonFlux is currently limited to United States residents (18+). ",
+            "Confirm that you are a United States resident."
+        ),
         Refusal::TermsRequired => "Accept the terms and privacy notice to create an account.",
         Refusal::DisplayNameTooLong => "Use a display name of 40 characters or fewer.",
         Refusal::DisplayNameControlCharacter => {
@@ -341,7 +348,7 @@ pub fn refusal_field(refusal: Refusal) -> Option<Field> {
         | Refusal::PasswordCommon
         | Refusal::WrongPassword => Field::Password,
         Refusal::PasswordMismatch => Field::Confirmation,
-        Refusal::AdultRequired => Field::IsAdult,
+        Refusal::AdultRequired | Refusal::UsResidentRequired => Field::IsAdult,
         Refusal::TermsRequired => Field::AcceptsTerms,
         Refusal::DisplayNameTooLong | Refusal::DisplayNameControlCharacter => Field::DisplayName,
         Refusal::CeilingOutOfRange => Field::CustomCeiling,

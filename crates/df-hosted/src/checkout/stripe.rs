@@ -941,7 +941,40 @@ impl Stripe {
                 keys: Self::ledger_keys(is_test_mode),
             };
             if drain_pending_reversals(&transaction, &receipt, intent).await? > 0 {
-                let settled = settlement::reconcile(&transaction, finance, &receipt).await?;
+                let settled = match settlement::reconcile(&transaction, finance, &receipt).await {
+                    Ok(settled) => settled,
+                    Err(Error::BalanceCapExceeded) => {
+                        // Terminal balance-cap collision during replay reconciliation: flag
+                        // `on_hold` for operator remediation, mark the webhook event credited so
+                        // retries stop, and commit before returning `BalanceCapExceeded` (200 OK).
+                        transaction
+                            .execute(
+                                "UPDATE hosted.stripe_checkout SET on_hold = true \
+                                 WHERE operation_id=$1",
+                                &[&&operation.as_bytes()[..]],
+                            )
+                            .await
+                            .map_err(Error::Database)?;
+                        transaction
+                            .execute(
+                                "UPDATE hosted.stripe_event SET credited=true WHERE event_id=$1",
+                                &[&event],
+                            )
+                            .await
+                            .map_err(Error::Database)?;
+                        transaction.commit().await.map_err(Error::Database)?;
+                        df_observe::record_audit_line(
+                            "hosted.stripe_replay_reconcile_balance_cap_exceeded",
+                            format!(
+                                "SPEND stripe_replay_reconcile_balance_cap_exceeded \
+                                 operation={reference} event={event} cents={cents} \
+                                 action=operator_review_required"
+                            ),
+                        );
+                        return Err(Error::BalanceCapExceeded);
+                    }
+                    Err(error) => return Err(error),
+                };
                 if settled.ledger.found {
                     transaction
                         .execute(

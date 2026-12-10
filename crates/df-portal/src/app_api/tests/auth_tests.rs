@@ -7,7 +7,8 @@ use super::fixtures::{Harness, ORIGIN, OTHER_PASSWORD, PASSWORD, Req};
 
 async fn sign_up_body(browser: &mut super::fixtures::Browser<'_>, email: &str) -> Value {
     let operation = browser.operation().await;
-    json!({"email": email, "password": PASSWORD, "is_adult": true, "accepts_terms": true,
+    json!({"email": email, "password": PASSWORD, "is_adult": true, "is_us_resident": true,
+        "accepts_terms": true,
         "terms_version": df_account_app::wire::CURRENT_TERMS_VERSION, "operation": operation})
 }
 
@@ -33,6 +34,7 @@ async fn sign_up_requires_the_adult_and_terms_confirmations() {
     visitor.session().await;
     for (field, refusal) in [
         ("is_adult", "adult_required"),
+        ("is_us_resident", "us_resident_required"),
         ("accepts_terms", "terms_required"),
     ] {
         let mut body = sign_up_body(&mut visitor, "robin@example.test").await;

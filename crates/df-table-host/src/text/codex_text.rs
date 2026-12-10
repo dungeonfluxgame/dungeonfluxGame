@@ -25,6 +25,9 @@
 //! got no place in time is `outcome=deadline`, runs nothing and ends as `Deadline`.
 
 use std::collections::VecDeque;
+use std::ffi::OsString;
+use std::fs::OpenOptions;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -32,7 +35,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde_json::Value;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
@@ -694,12 +697,200 @@ pub(super) struct Finished {
     pub(super) failures: Vec<StepError>,
 }
 
+/// Hard per-stream cap when reading a Codex child's stdout or stderr (`8 MiB`, strictly within
+/// [`MAXIMUM_CODEX_OUTPUT_BYTES`]) so a noisy child cannot exhaust host memory.
+const MAX_CODEX_STREAM_BYTES: usize = 8 * 1024 * 1024;
+/// Hard cap on the size of the Codex `--output-last-message` file (`4 MiB`).
+const MAX_LAST_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
+/// Minimal parent environment variables forwarded to the `codex` subprocess after `env_clear()`.
+const CODEX_ENV_ALLOWLIST: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "CODEX_HOME",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "SYSTEMROOT",
+    "COMSPEC",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "LANG",
+    "LC_ALL",
+];
+
+#[cfg(unix)]
+const O_NOFOLLOW: i32 = {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(target_arch = "arm", target_arch = "aarch64"),
+    ))]
+    {
+        0o100_000
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        not(any(target_arch = "arm", target_arch = "aarch64")),
+    ))]
+    {
+        0o400_000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux",
+        target_os = "android",
+    )))]
+    {
+        0
+    }
+};
+
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+#[cfg(windows)]
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+
+fn is_symlink_or_reparse(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        metadata.file_type().is_symlink()
+            || (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
+}
+
+fn read_bounded_regular_file(path: &Path, max_bytes: usize) -> std::io::Result<String> {
+    let link_meta = std::fs::symlink_metadata(path)?;
+    if is_symlink_or_reparse(&link_meta) || !link_meta.file_type().is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "last message path is not a regular file",
+        ));
+    }
+    let max_u64 = u64::try_from(max_bytes).unwrap_or(u64::MAX);
+    if link_meta.len() > max_u64 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "last message exceeded maximum size",
+        ));
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        if O_NOFOLLOW != 0 {
+            options.custom_flags(O_NOFOLLOW);
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
+    let opened_meta = file.metadata()?;
+    if is_symlink_or_reparse(&opened_meta) || !opened_meta.file_type().is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "last message path is not a regular file",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(max_u64.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "last message exceeded maximum size",
+        ));
+    }
+    String::from_utf8(bytes)
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "non-UTF-8 last message"))
+}
+
+fn is_codex_allowed_env_name(name: &str) -> bool {
+    CODEX_ENV_ALLOWLIST
+        .iter()
+        .any(|allowed| allowed.eq_ignore_ascii_case(name))
+}
+
+fn filtered_codex_env<I, K, V>(vars: I) -> Vec<(OsString, OsString)>
+where
+    I: IntoIterator<Item = (K, V)>,
+    K: Into<OsString>,
+    V: Into<OsString>,
+{
+    vars.into_iter()
+        .filter_map(|(k, v)| {
+            let key: OsString = k.into();
+            let name = key.to_str()?;
+            is_codex_allowed_env_name(name).then(|| (key, v.into()))
+        })
+        .collect()
+}
+
+fn toml_string_value(raw: &str) -> String {
+    // Use a TOML literal string only when the path has no single quote or control bytes;
+    // otherwise quote as a TOML basic string via JSON string escaping so `'` or control chars can
+    // never break out of `-c model_instructions_file=...`.
+    let literal_safe = !raw.bytes().any(|b| b == b'\'' || b < 0x20 || b == 0x7f);
+    if literal_safe {
+        format!("'{raw}'")
+    } else {
+        serde_json::to_string(raw).unwrap_or_else(|_| "\"\"".to_owned())
+    }
+}
+
+async fn read_bounded_stream<R: AsyncRead + Unpin>(
+    reader: Option<R>,
+    limit: usize,
+) -> std::io::Result<Vec<u8>> {
+    let Some(mut reader) = reader else {
+        return Ok(Vec::new());
+    };
+    let cap = limit.min(MAXIMUM_CODEX_OUTPUT_BYTES);
+    let mut kept = Vec::new();
+    (&mut reader)
+        .take(u64::try_from(cap.saturating_add(1)).unwrap_or(u64::MAX))
+        .read_to_end(&mut kept)
+        .await?;
+    if kept.len() > cap {
+        kept.truncate(cap);
+        // Drain any remaining bytes into a sink so the child never stalls on a full OS pipe.
+        let _ = tokio::io::copy(&mut reader, &mut tokio::io::sink()).await;
+    }
+    Ok(kept)
+}
+
 /// Reads the run's last message and then removes the attempt's folder, on the blocking pool. A
 /// failed removal is reported and never hides the message.
 pub(super) async fn finish(attempt: PreparedAttempt) -> Finished {
     tokio::task::spawn_blocking(move || {
         let mut failures = Vec::new();
-        let message = match std::fs::read_to_string(&attempt.last) {
+        let message = match read_bounded_regular_file(&attempt.last, MAX_LAST_MESSAGE_BYTES) {
             Ok(text) => Some(text),
             // No message file means the run gave no answer, which `receipt` makes `Unknown`.
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -728,8 +919,8 @@ pub fn extra_arguments(setting: Option<&str>) -> Vec<String> {
 }
 
 /// The arguments that make a run lean, in the order they are given: the disabled features, the
-/// configuration overrides and the instructions file (a TOML literal string, so a Windows path
-/// needs no escaping).
+/// configuration overrides and the instructions file (quoted safely as TOML so a path containing
+/// `'` or control characters can never break out of `-c`).
 pub(super) fn lean_arguments(instructions: &Path) -> Vec<String> {
     let mut arguments = Vec::new();
     for feature in DISABLED_FEATURES {
@@ -738,10 +929,9 @@ pub(super) fn lean_arguments(instructions: &Path) -> Vec<String> {
     for setting in CONFIG_OVERRIDES {
         arguments.extend(["-c".to_owned(), setting.to_owned()]);
     }
-    arguments.extend([
-        "-c".to_owned(),
-        format!("model_instructions_file='{}'", instructions.display()),
-    ]);
+    let path_text = instructions.to_string_lossy();
+    let quoted = toml_string_value(&path_text);
+    arguments.extend(["-c".to_owned(), format!("model_instructions_file={quoted}")]);
     arguments
 }
 
@@ -752,6 +942,8 @@ const PROMPT_FROM_STDIN: &str = "-";
 fn command(route: &CodexRoute, attempt: &PreparedAttempt) -> tokio::process::Command {
     let mut command = tokio::process::Command::new(&route.executable);
     command
+        .env_clear()
+        .envs(filtered_codex_env(std::env::vars_os()))
         .current_dir(&attempt.folder.path)
         .arg("exec")
         .args(["--skip-git-repo-check", "--ephemeral", "--json"])
@@ -860,10 +1052,21 @@ impl CodexTextBackend {
             return configuration();
         }
         self.record_step(RunStep::Spawn, spawning, None);
-        // The text service has already bounded the deadline (`df_ai::text::TextLimits`). The child
-        // is killed when the timed-out future drops it.
+        // The text service has already bounded the deadline (`df_ai::text::TextLimits`). Read
+        // stdout and stderr with a strict byte bound concurrently with waiting on the child so a
+        // noisy process can neither OOM the host nor deadlock on a full pipe; the child is killed
+        // when the timed-out future drops it.
         let waiting = Instant::now();
-        let waited = tokio::time::timeout(deadline, child.wait_with_output()).await;
+        let stdout_pipe = child.stdout.take();
+        let stderr_pipe = child.stderr.take();
+        let waited = tokio::time::timeout(deadline, async {
+            tokio::try_join!(
+                child.wait(),
+                read_bounded_stream(stdout_pipe, MAX_CODEX_STREAM_BYTES),
+                read_bounded_stream(stderr_pipe, MAX_CODEX_STREAM_BYTES),
+            )
+        })
+        .await;
         match &waited {
             Ok(Ok(_)) => self.record_step(RunStep::Wait, waiting, None),
             Ok(Err(error)) => self.record_step(RunStep::Wait, waiting, Some(error)),
@@ -884,11 +1087,11 @@ impl CodexTextBackend {
         match waited {
             Err(_) => TextOutcome::Deadline.into(),
             Ok(Err(_)) => TextOutcome::Unknown.into(),
-            Ok(Ok(output)) => receipt(
-                output.status.success(),
+            Ok(Ok((status, stdout, stderr))) => receipt(
+                status.success(),
                 message.as_deref().filter(|text| !text.trim().is_empty()),
-                &bounded(&output.stdout),
-                &bounded(&output.stderr),
+                &bounded(&stdout),
+                &bounded(&stderr),
             ),
         }
     }
@@ -901,5 +1104,108 @@ impl TextBackend for CodexTextBackend {
         };
         let run = |deadline| self.run(route, request, deadline);
         gated(&route.gate, request, self.record.as_ref(), run).await
+    }
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use std::path::Path;
+
+    use super::{
+        filtered_codex_env, lean_arguments, read_bounded_regular_file, read_bounded_stream,
+    };
+
+    #[test]
+    fn codex_env_allowlist_strips_secrets_and_preserves_minimal_runtime_vars() {
+        let parent = vec![
+            ("PATH", "/usr/bin"),
+            ("CODEX_HOME", "/tmp/codex"),
+            ("HOME", "/home/user"),
+            ("SystemRoot", r"C:\Windows"),
+            ("STRIPE_SECRET_KEY", "sk_live_secret"),
+            ("OPENAI_API_KEY", "sk-openai-secret"),
+            ("DATABASE_URL", "postgres://user:pass@host/db"),
+            ("DF_BATTLE_SEAT_SECRET", "supersecret-battle-key"),
+            ("ELEVENLABS_API_KEY", "xi-secret"),
+        ];
+        let kept: Vec<(String, String)> = filtered_codex_env(parent)
+            .into_iter()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        let keys: Vec<&str> = kept.iter().map(|(k, _)| k.as_str()).collect();
+        assert!(keys.contains(&"PATH"));
+        assert!(keys.contains(&"CODEX_HOME"));
+        assert!(keys.contains(&"HOME"));
+        assert!(keys.contains(&"SystemRoot"));
+        for secret in [
+            "STRIPE_SECRET_KEY",
+            "OPENAI_API_KEY",
+            "DATABASE_URL",
+            "DF_BATTLE_SEAT_SECRET",
+            "ELEVENLABS_API_KEY",
+        ] {
+            assert!(!keys.contains(&secret), "secret {secret} must be stripped");
+        }
+    }
+
+    #[test]
+    fn lean_arguments_quotes_paths_containing_single_quote_or_control_chars_as_toml_basic_string() {
+        let tricky = Path::new(r"C:\Users\O'Reilly\instructions.txt");
+        let args = lean_arguments(tricky);
+        let last = args.last().expect("instructions override");
+        assert_eq!(
+            last,
+            r#"model_instructions_file="C:\\Users\\O'Reilly\\instructions.txt""#
+        );
+
+        let with_newline = Path::new("/tmp/a'b\nc/instructions.txt");
+        let args_nl = lean_arguments(with_newline);
+        let last_nl = args_nl.last().expect("instructions override");
+        assert!(
+            !last_nl.contains('\n'),
+            "control characters must be escaped: {last_nl}"
+        );
+        assert!(last_nl.starts_with("model_instructions_file=\""));
+        assert!(last_nl.ends_with('"'));
+    }
+
+    #[test]
+    fn read_bounded_regular_file_rejects_oversized_and_symlink_last_message() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ok_file = dir.path().join("ok.txt");
+        std::fs::write(&ok_file, r#"{"ok":true}"#).expect("write ok");
+        assert_eq!(
+            read_bounded_regular_file(&ok_file, 64).expect("reads small regular file"),
+            r#"{"ok":true}"#
+        );
+
+        let big_file = dir.path().join("big.txt");
+        std::fs::write(&big_file, vec![b'a'; 256]).expect("write big");
+        let err = read_bounded_regular_file(&big_file, 64).expect_err("oversized must fail");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+
+        let link_file = dir.path().join("link.txt");
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&ok_file, &link_file).is_ok();
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(&ok_file, &link_file).is_ok();
+        if linked {
+            let err = read_bounded_regular_file(&link_file, 64).expect_err("symlink must fail");
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        }
+    }
+
+    #[tokio::test]
+    async fn read_bounded_stream_caps_retained_bytes_and_drains_excess() {
+        let noisy = vec![b'x'; 2048];
+        let kept = read_bounded_stream(Some(noisy.as_slice()), 128)
+            .await
+            .expect("bounded read succeeds");
+        assert_eq!(kept.len(), 128);
     }
 }

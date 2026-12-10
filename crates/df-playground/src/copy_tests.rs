@@ -119,3 +119,19 @@ fn every_status_key_in_the_menu_gives_a_status() {
 fn the_keys_of_a_reading_pace_are_its_serde_names() {
     assert_keys_are_serde_names(&ReadingPace::ALL, ReadingPace::key, ReadingPace::from_key);
 }
+
+#[test]
+fn credits_footer_contains_the_exact_verbatim_srd_5_2_1_attribution() {
+    let expected = concat!(
+        "This work includes material from the System Reference Document 5.2.1 ",
+        "(“SRD 5.2.1”) by Wizards of the Coast LLC, available at ",
+        "https://www.dndbeyond.com/srd. ",
+        "The SRD 5.2.1 is licensed under the Creative Commons Attribution 4.0 ",
+        "International License, available at ",
+        "https://creativecommons.org/licenses/by/4.0/legalcode."
+    );
+    assert_eq!(crate::copy::SRD_5_2_1_ATTRIBUTION, expected);
+    let rendered = crate::copy::srd_credits_footer_markup();
+    assert!(rendered.starts_with("<footer "), "{rendered}");
+    assert!(rendered.contains(expected), "{rendered}");
+}

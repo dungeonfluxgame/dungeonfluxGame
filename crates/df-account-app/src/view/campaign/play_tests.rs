@@ -597,3 +597,24 @@ fn an_action_that_could_not_be_kept_says_so_calmly_and_leaves_the_button_enabled
             .is_none()
     );
 }
+
+#[test]
+fn unsafe_display_and_join_urls_are_omitted_instead_of_rendered_as_anchors() {
+    for bad in [
+        "javascript:alert(1)",
+        "data:text/html,<script>alert(1)</script>",
+        "//evil.example/steal",
+    ] {
+        let mut view = ready_links(true);
+        view.display_url = Some(bad.to_owned());
+        view.join_url = Some(bad.to_owned());
+        let tree = page(view);
+        assert!(
+            !tree
+                .elements()
+                .into_iter()
+                .any(|element| element.tag == "a" && element.attribute("href") == Some(bad)),
+            "unsafe href rendered for {bad}"
+        );
+    }
+}

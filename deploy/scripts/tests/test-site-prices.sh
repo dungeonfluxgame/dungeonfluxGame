@@ -164,6 +164,30 @@ grep -Fq 'no se reembolsa, salvo' "$work/real-closed/es/legal/refunds/index.html
 grep -Fq 'n’est pas remboursé, sauf' "$work/real-closed/fr/legal/refunds/index.html" || die 'refund rule (French)'
 if grep -Eqi 'documented (service )?defect|dokumentierten|defecto documentado|défaut (de service )?documenté|credited, not charged|15 minutes proposed|15 Minuten' "$work"/real-closed/legal/refunds/index.html "$work"/real-closed/*/legal/refunds/index.html; then die 'a refund page still promises the old rule'; fi
 
+# H-4: how-it-works pages use Shared Session Compute Authorization terminology across all 4 locales.
+for hiw in "$work/real-closed/how-it-works/index.html" "$work/real-closed/de/how-it-works/index.html" "$work/real-closed/es/how-it-works/index.html" "$work/real-closed/fr/how-it-works/index.html"; do
+  grep -Fq 'Shared Session Compute Authorization' "$hiw" || die "how-it-works page missing Shared Session Compute Authorization: $hiw"
+  if grep -Eiq 'with the pot|la cagnotte|el fondo común|topf' "$hiw"; then die "how-it-works page still uses legacy pot wording: $hiw"; fi
+done
+
+# H-5: every localized app placeholder page carries the verbatim SRD 5.2.1 CC-BY-4.0 attribution footer.
+for lang_prefix in '' 'de/' 'es/' 'fr/'; do
+  for app_sub in '' 'sign-in/' 'sign-up/'; do
+    app_page="$root/docs/${lang_prefix}app/${app_sub}index.html"
+    for needle in 'class="foot"' 'SRD 5.2.1' 'https://www.dndbeyond.com/srd' 'https://creativecommons.org/licenses/by/4.0/legalcode'; do
+      grep -Fq "$needle" "$app_page" || die "app page lacks $needle: $app_page"
+    done
+  done
+done
+
+# M-12: pricing pages reflect the closed-loop 14-day untouched-pack refund policy and 30-day promotional expiry.
+for pricing_page in "$work/real-closed/pricing/index.html" "$work/real-closed/de/pricing/index.html" "$work/real-closed/es/pricing/index.html" "$work/real-closed/fr/pricing/index.html"; do
+  grep -Fq '14' "$pricing_page" && grep -Fq '30' "$pricing_page" || die "pricing page missing 14-day refund / 30-day promo expiry terms: $pricing_page"
+  if grep -Eiq 'Unused purchased credit can be refunded|kann nicht verwendetes gekauftes Guthaben auf die ursprüngliche Zahlungsmethode zurückerstattet werden|el crédito comprado sin usar puede reembolsarse|le crédit acheté et inutilisé peut être remboursé' "$pricing_page"; then
+    die "pricing page still promises broad refunds of all unused credit: $pricing_page"
+  fi
+done
+
 # 4. The comparison with the portal's own answer (`df-portal-hosted --check-config`), from sandboxed readiness JSON.
 readiness() {   # readiness <accounts> <purchases> <catalog-file> <published version or ""> <published proposed or "">
   local version=null proposed=null

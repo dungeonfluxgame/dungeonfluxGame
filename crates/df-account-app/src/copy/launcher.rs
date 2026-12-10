@@ -435,10 +435,10 @@ pub const SPONSOR_THIS_TABLE: Tr = Tr::new([
     "Vous payez cette table",
 ]);
 pub const SHARED_POT: Tr = Tr::new([
-    "A shared pot",
-    "Un bote común",
-    "Ein gemeinsamer Topf",
-    "Une cagnotte commune",
+    "Shared session compute authorization",
+    "Autorización compartida de cómputo",
+    "Gemeinsame Sitzungs-Rechenautorisierung",
+    "Autorisation partagée de calcul",
 ]);
 pub const CHANGE_PACE_AND_LIMIT: Tr = Tr::new([
     "Change pace and limit",

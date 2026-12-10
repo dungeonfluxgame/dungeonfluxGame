@@ -189,17 +189,20 @@ pub const SPONSOR_DETAIL: Tr = Tr::new([
     "Votre crédit paie les parties, et les joueurs rejoignent sans payer.",
 ]);
 pub const SHARED_POT_TITLE: Tr = Tr::new([
-    "Shared pot",
-    "Bote común",
-    "Gemeinsamer Topf",
-    "Cagnotte commune",
+    "Shared session compute authorization",
+    "Autorización compartida de cómputo",
+    "Gemeinsame Sitzungs-Rechenautorisierung",
+    "Autorisation partagée de calcul",
 ]);
 pub const SHARED_POT_DETAIL: Tr = Tr::new([
-    "Players and contributors add their own credit to one pot for the table.",
-    "Jugadores y colaboradores añaden su propio crédito a un bote común para la mesa.",
-    "Spieler und Unterstützer legen ihr eigenes Guthaben in einen gemeinsamen Topf für den Tisch.",
-    "Les joueurs et les contributeurs ajoutent leur propre crédit à une cagnotte commune pour la \
-        table.",
+    "Players and contributors authorize their own credit toward a shared session compute \
+        authorization for the table.",
+    "Jugadores y colaboradores autorizan su propio crédito en una autorización compartida de \
+        cómputo para la mesa.",
+    "Spieler und Unterstützer autorisieren ihr eigenes Guthaben für eine gemeinsame \
+        Sitzungs-Rechenautorisierung am Tisch.",
+    "Les joueurs et les contributeurs autorisent leur propre crédit dans une autorisation \
+        partagée de calcul pour la table.",
 ]);
 pub const HOW_PEOPLE_JOIN: Tr = Tr::new([
     "How people join",

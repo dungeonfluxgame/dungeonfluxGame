@@ -92,9 +92,25 @@ jobs:
         env:
           DF_REGISTRY_PREFIX: ghcr.io/${{ github.repository_owner }}
           DF_SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}
-        run: deploy/scripts/build-images.sh --push --sign | tee "$RUNNER_TEMP/built.txt"
+        run: |
+          set -euo pipefail
+          deploy/scripts/build-images.sh --push --sign | tee "$RUNNER_TEMP/built.txt"
+      - name: Verify signed image digests
+        env:
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          for key in CONTROL_PLANE_IMAGE CAMPAIGN_RUNTIME_IMAGE EGRESS_IMAGE RUNNER_IMAGE DOCKER_PROXY_IMAGE EDGE_IMAGE BACKUP_IMAGE; do
+            value=$(sed -n "s/^${key}=//p" "$RUNNER_TEMP/built.txt" | tail -n 1)
+            [[ "$value" == "ghcr.io/${REPOSITORY_OWNER}/dungeonflux-"* && "$value" =~ @sha256:[0-9a-f]{64}$ ]]
+            image_ref="${value%@*}"
+            image_ref="${image_ref%:*}@${value##*@}"
+            cosign verify --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@refs/heads/main" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com "$image_ref" >/dev/null
+          done
       - name: Check the built edge image (caddy validate, live rate-limit bypass spellings)
         run: |
+          set -euo pipefail
           edge=$(sed -n "s/^EDGE_IMAGE=//p" "$RUNNER_TEMP/built.txt" | tail -n 1)
           test -n "$edge"
           deploy/scripts/check-edge-image.sh "$edge"
@@ -112,6 +128,7 @@ jobs:
         env:
           DF_REGISTRY_PREFIX: ghcr.io/${{ github.repository_owner }}
         run: |
+          set -euo pipefail
           if [ -e "$RUNNER_TEMP/first-release" ]; then rev=(--first-release); else rev=(--previous-revoked "$RUNNER_TEMP/previous-revoked"); fi
           deploy/scripts/build-release.sh release --built "$RUNNER_TEMP/built.txt" "${rev[@]}" --push --sign | tee "$RUNNER_TEMP/release.txt"
       - name: Show the digest

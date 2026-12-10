@@ -685,7 +685,7 @@ impl NativeSpeechProvider {
             self.http.limits().maximum_request_bytes,
         )?;
         let mapped = HttpRequest::elevenlabs_native(
-            &format!("{}/v1/speech-to-text", self.base),
+            &format!("{}/v1/speech-to-text?enable_logging=false", self.base),
             &self.credential,
             body.0,
             body.1,
@@ -810,7 +810,7 @@ impl NativeSpeechProvider {
             ))
         })?;
         let endpoint = format!(
-            "{}/v1/text-to-speech/{}/stream?output_format={}",
+            "{}/v1/text-to-speech/{}/stream?output_format={}&enable_logging=false",
             self.base,
             encode_path_segment(&semantic.voice),
             semantic.output_format.query_value()
@@ -1523,5 +1523,225 @@ mod tests {
         let other_len =
             CheckedRequest::new(make_binding(), &longer, usage, limits, make_owner()).unwrap();
         assert!(!observation.matches_stt(&other_len));
+    }
+
+    async fn capture_request_line(
+        content_type: &'static str,
+        body: Vec<u8>,
+    ) -> (SocketAddr, tokio::task::JoinHandle<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut raw = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let header_end = loop {
+                let n = socket.read(&mut chunk).await.unwrap();
+                assert!(n > 0, "unexpected EOF before HTTP headers");
+                raw.extend_from_slice(&chunk[..n]);
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break pos + 4;
+                }
+            };
+            let header_text = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+            let content_len = header_text
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.trim()
+                        .eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().ok())
+                        .flatten()
+                })
+                .unwrap_or(0);
+            while raw.len() < header_end + content_len {
+                let n = socket.read(&mut chunk).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&chunk[..n]);
+            }
+            let reply_head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            socket.write_all(reply_head.as_bytes()).await.unwrap();
+            socket.write_all(&body).await.unwrap();
+            header_text.lines().next().unwrap_or_default().to_owned()
+        });
+        (addr, handle)
+    }
+
+    fn test_http_limits() -> NativeHttpLimits {
+        NativeHttpLimits {
+            connect_timeout: Duration::from_secs(2),
+            read_timeout: Duration::from_secs(5),
+            total_timeout: Duration::from_secs(5),
+            maximum_request_bytes: 32_768,
+            maximum_response_bytes: 32_768,
+            maximum_header_bytes: 4096,
+            maximum_chunks: 1024,
+        }
+    }
+
+    fn test_identity() -> RequestIdentity {
+        RequestIdentity {
+            basis: Basis {
+                session: SessionId::from_bytes(&[1; 16]).unwrap(),
+                run: RunId::from_bytes(&[2; 16]).unwrap(),
+                revision: SessionRevision::new(RecoveryEpoch::new(1).unwrap(), 2),
+            },
+            job: JobId::from_bytes(&[3; 16]).unwrap(),
+            operation: OperationId::from_bytes(&[4; 16]).unwrap(),
+            generation: 1,
+        }
+    }
+
+    #[tokio::test]
+    async fn transcribe_sends_enable_logging_false_query_parameter() {
+        let reply = serde_json::json!({
+            "language_code": "eng",
+            "language_probability": 0.99,
+            "text": "hello",
+            "words": [
+                {"text": "hello", "type": "word", "logprob": -0.1, "start": 0.0, "end": 0.09}
+            ]
+        });
+        let (addr, handle) =
+            capture_request_line("application/json", serde_json::to_vec(&reply).unwrap()).await;
+        let make_binding = || RequestBinding {
+            identity: test_identity(),
+            semantic_basis: ElevenSttBasis {
+                modality: RequestModality::Stt,
+                source: ContentDigest([5; 32]),
+                rights_revision: RevisionLabel::new(Some("r")).unwrap(),
+                output_format_revision: RevisionLabel::new(Some("f")).unwrap(),
+                semantic: SttSemantics {
+                    locale: LocaleTag::parse("en-US").unwrap(),
+                    audio_format: SpeechInputFormat::PcmS16Le16Mono,
+                    transcript_profile: SpeechTranscriptProfile::FinalWords,
+                    keyterms: Vec::new(),
+                },
+            },
+            mode: ExecutionMode::Live,
+            deadline: Duration::from_secs(5),
+        };
+        let current = make_binding();
+        let make_owner = || RequestOwnerState {
+            current: Some(&current),
+            elapsed: Duration::ZERO,
+            cancelled: false,
+        };
+        let pcm = vec![0u8; MINIMUM_PCM_BYTES];
+        let request = ElevenSttRequest::new(
+            make_binding(),
+            &pcm,
+            RequestUsage::new(
+                0,
+                Duration::from_millis(100),
+                Usage::new(100, UsageUnit::AudioMillisecond),
+            ),
+            RequestLimits::new(
+                MAXIMUM_PCM_BYTES,
+                0,
+                Duration::from_secs(60),
+                Usage::new(60_000, UsageUnit::AudioMillisecond),
+            )
+            .unwrap(),
+            make_owner(),
+        )
+        .unwrap();
+        let provider = NativeSpeechProvider::new(
+            CandidateRouteId::ElevenScribeV2Stt,
+            "test-credential",
+            test_http_limits(),
+        )
+        .unwrap()
+        .for_loopback_fixture(addr)
+        .unwrap();
+
+        let _ = provider
+            .transcribe(&request, make_owner(), std::future::pending())
+            .await
+            .unwrap();
+        let request_line = handle.await.unwrap();
+        assert_eq!(
+            request_line,
+            "POST /v1/speech-to-text?enable_logging=false HTTP/1.1"
+        );
+    }
+
+    #[tokio::test]
+    async fn speak_sends_enable_logging_false_query_parameter() {
+        let (addr, handle) = capture_request_line("audio/mpeg", b"ID3-audio".to_vec()).await;
+        let text = "Hello adventurer.";
+        let make_binding = || RequestBinding {
+            identity: test_identity(),
+            semantic_basis: ElevenSpeechBasis {
+                modality: RequestModality::Tts,
+                source: ContentDigest([5; 32]),
+                rights_revision: RevisionLabel::new(Some("r")).unwrap(),
+                output_format_revision: RevisionLabel::new(Some("f")).unwrap(),
+                semantic: TtsSemantics {
+                    locale: LocaleTag::parse("en-US").unwrap(),
+                    text: text.to_owned(),
+                    voice: "voice-1".to_owned(),
+                    output_format: SpeechOutputFormat::Mp3At22050Hz32Kbps,
+                    pcm_format: None,
+                    timebase: None,
+                },
+            },
+            mode: ExecutionMode::Live,
+            deadline: Duration::from_secs(5),
+        };
+        let current = make_binding();
+        let make_owner = || RequestOwnerState {
+            current: Some(&current),
+            elapsed: Duration::ZERO,
+            cancelled: false,
+        };
+        let request = ElevenSpeechRequest::new(
+            make_binding(),
+            text.as_bytes(),
+            RequestUsage::new(
+                0,
+                Duration::ZERO,
+                Usage::new(text.chars().count() as u128, UsageUnit::Character),
+            ),
+            RequestLimits::new(
+                32_768,
+                0,
+                Duration::ZERO,
+                Usage::new(10_000, UsageUnit::Character),
+            )
+            .unwrap(),
+            make_owner(),
+        )
+        .unwrap();
+        let provider = NativeSpeechProvider::new(
+            CandidateRouteId::ElevenFlashV25Tts,
+            "test-credential",
+            test_http_limits(),
+        )
+        .unwrap()
+        .for_loopback_fixture(addr)
+        .unwrap();
+
+        let _ = provider
+            .speak(&request, make_owner(), std::future::pending())
+            .await
+            .unwrap();
+        let request_line = handle.await.unwrap();
+        assert_eq!(
+            request_line,
+            concat!(
+                "POST /v1/text-to-speech/voice-1/stream",
+                "?output_format=mp3_22050_32&enable_logging=false HTTP/1.1"
+            )
+        );
     }
 }

@@ -26,3 +26,21 @@ pub mod seat;
 pub mod seats;
 pub mod story;
 pub mod tv;
+
+/// Renders the verbatim SRD 5.2.1 CC-BY-4.0 credits footer shared by the TV and phone shells.
+pub fn srd_credits_footer(
+    document: &web_sys::Document,
+) -> Result<web_sys::Element, wasm_bindgen::JsValue> {
+    let footer = crate::dom::element(document, "footer", crate::copy::SRD_CREDITS_FOOTER_CLASS)?;
+    footer.set_attribute("aria-label", crate::copy::SRD_CREDITS_FOOTER_ARIA_LABEL)?;
+    crate::dom::append(
+        &footer,
+        &crate::dom::text_element(
+            document,
+            "p",
+            "srd-attribution",
+            crate::copy::SRD_5_2_1_ATTRIBUTION,
+        )?,
+    )?;
+    Ok(footer)
+}

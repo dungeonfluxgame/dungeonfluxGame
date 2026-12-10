@@ -142,7 +142,7 @@ mod tests {
         model.update(Msg::Toggle(Field::AcceptsTerms, true));
         let node = crate::view::view(&model);
         assert!(!disabled(&node));
-        for name in ["is_adult", "accepts_terms"] {
+        for name in ["is_adult", "is_us_resident", "accepts_terms"] {
             assert_eq!(
                 node.elements()
                     .into_iter()

@@ -197,28 +197,106 @@ async fn a_token_issued_for_another_session_is_refused() {
 }
 
 #[tokio::test]
-async fn a_duplicated_origin_header_is_refused() {
+async fn a_duplicated_origin_host_or_fetch_site_header_is_refused() {
     let harness = Harness::new().await;
     let mut customer = harness.browser();
     customer.sign_up_verified("robin@example.test").await;
-    let mut request = axum::http::Request::post("/app/api/settings/sessions/revoke-others")
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::ORIGIN, super::fixtures::ORIGIN)
-        .header(header::ORIGIN, super::fixtures::ORIGIN)
-        .header("x-df-csrf", &customer.csrf)
-        .header(
-            header::COOKIE,
-            format!(
-                "{}={}",
-                crate::SESSION_COOKIE,
-                customer.cookie(crate::SESSION_COOKIE).unwrap()
-            ),
-        )
-        .body(axum::body::Body::from("{}"))
-        .unwrap();
-    request.extensions_mut().clear();
-    let reply = harness.send(request).await;
-    assert_eq!(reply.code(), "csrf_refused");
+    let cookie = format!(
+        "{}={}",
+        crate::SESSION_COOKIE,
+        customer.cookie(crate::SESSION_COOKIE).unwrap()
+    );
+    let base = || {
+        axum::http::Request::post("/app/api/settings/sessions/revoke-others")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-df-csrf", &customer.csrf)
+            .header(header::COOKIE, &cookie)
+    };
+    let cases = [
+        (
+            "duplicate Origin",
+            base()
+                .header(header::ORIGIN, super::fixtures::ORIGIN)
+                .header(header::ORIGIN, super::fixtures::ORIGIN)
+                .body(axum::body::Body::from("{}"))
+                .unwrap(),
+        ),
+        (
+            "duplicate Host",
+            base()
+                .header(header::ORIGIN, super::fixtures::ORIGIN)
+                .header(header::HOST, "127.0.0.1:8099")
+                .header(header::HOST, "evil.test")
+                .body(axum::body::Body::from("{}"))
+                .unwrap(),
+        ),
+        (
+            "duplicate Sec-Fetch-Site",
+            base()
+                .header(header::ORIGIN, super::fixtures::ORIGIN)
+                .header("sec-fetch-site", "same-origin")
+                .header("sec-fetch-site", "same-origin")
+                .body(axum::body::Body::from("{}"))
+                .unwrap(),
+        ),
+    ];
+    for (label, mut request) in cases {
+        request.extensions_mut().clear();
+        let reply = harness.send(request).await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN, "{label}");
+        assert_eq!(reply.code(), "csrf_refused", "{label}");
+    }
+
+    // Direct check_device coverage for duplicate Host, Origin, and Sec-Fetch-Site.
+    let mut dup_host = axum::http::HeaderMap::new();
+    dup_host.insert(
+        header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/json"),
+    );
+    dup_host.insert(
+        header::ORIGIN,
+        axum::http::HeaderValue::from_static(super::fixtures::ORIGIN),
+    );
+    dup_host.insert(
+        "sec-fetch-site",
+        axum::http::HeaderValue::from_static("same-origin"),
+    );
+    dup_host.insert("x-df-device", axum::http::HeaderValue::from_static("1"));
+    dup_host.append(
+        header::HOST,
+        axum::http::HeaderValue::from_static("127.0.0.1:8099"),
+    );
+    dup_host.append(
+        header::HOST,
+        axum::http::HeaderValue::from_static("evil.test"),
+    );
+    assert_eq!(
+        crate::app_api::guard::check_device(&dup_host, super::fixtures::ORIGIN),
+        Err(crate::app_api::guard::Refused::Origin)
+    );
+
+    let mut dup_fetch = axum::http::HeaderMap::new();
+    dup_fetch.insert(
+        header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/json"),
+    );
+    dup_fetch.insert(
+        header::ORIGIN,
+        axum::http::HeaderValue::from_static(super::fixtures::ORIGIN),
+    );
+    dup_fetch.insert("x-df-device", axum::http::HeaderValue::from_static("1"));
+    dup_fetch.append(
+        "sec-fetch-site",
+        axum::http::HeaderValue::from_static("same-origin"),
+    );
+    dup_fetch.append(
+        "sec-fetch-site",
+        axum::http::HeaderValue::from_static("same-origin"),
+    );
+    assert_eq!(
+        crate::app_api::guard::check_device(&dup_fetch, super::fixtures::ORIGIN),
+        Err(crate::app_api::guard::Refused::FetchSite)
+    );
 }
 
 #[tokio::test]

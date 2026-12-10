@@ -69,6 +69,8 @@ impl MaintenanceConfig {
 pub struct MaintenanceReport {
     pub swept_flow_locks: i64,
     pub periods_created: i32,
+    /// Active promotional lots past `expires_at_ms` that still carry remaining ledger balance.
+    pub expired_promo_lots: i64,
     /// Sessions whose charged total differs from their usage events' retail; `None` when this run
     /// did not read the invariant.
     pub drifted_sessions: Option<i64>,
@@ -110,6 +112,14 @@ impl MaintenanceWorker {
             )
             .await?
             .get::<_, i32>(0);
+        let expired_promo_lots = self
+            .client
+            .query_one(
+                "SELECT count(*) FROM finance.expired_active_promo_lots(finance.now_ms())",
+                &[],
+            )
+            .await?
+            .get::<_, i64>(0);
         let every = self.config.drift_check_every_runs;
         let drifted = if every > 0 && (self.runs - 1).is_multiple_of(every) {
             Some(
@@ -124,6 +134,7 @@ impl MaintenanceWorker {
         Ok(MaintenanceReport {
             swept_flow_locks: swept,
             periods_created: created,
+            expired_promo_lots,
             drifted_sessions: drifted,
         })
     }
@@ -145,6 +156,10 @@ impl MaintenanceWorker {
                 match self.run_once().await {
                     Ok(report) => {
                         shared.runs.fetch_add(1, Ordering::Relaxed);
+                        shared.expired_promo_lots.store(
+                            u64::try_from(report.expired_promo_lots).unwrap_or(u64::MAX),
+                            Ordering::Relaxed,
+                        );
                         if let Some(drifted) = report.drifted_sessions {
                             shared.drifted_sessions.store(
                                 u64::try_from(drifted).unwrap_or(u64::MAX),
@@ -170,6 +185,7 @@ impl MaintenanceWorker {
 struct Counters {
     runs: AtomicU32,
     failures: AtomicU32,
+    expired_promo_lots: AtomicU64,
     drifted_sessions: AtomicU64,
 }
 
@@ -189,6 +205,11 @@ impl MaintenanceHandle {
     /// Runs that failed; the host alerts on a rising count.
     pub fn failures(&self) -> u32 {
         self.counters.failures.load(Ordering::Relaxed)
+    }
+
+    /// Active promotional lots past expiry that still hold a remaining balance.
+    pub fn expired_promo_lots(&self) -> u64 {
+        self.counters.expired_promo_lots.load(Ordering::Relaxed)
     }
 
     /// Sessions the last invariant read found out of step; the host alerts on anything above zero.

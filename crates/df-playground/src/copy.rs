@@ -124,3 +124,28 @@ pub fn status_blocks_input(status: &Status) -> bool {
         Status::ReadOnly | Status::Reconnecting | Status::WaitingFor { .. }
     )
 }
+
+/// Verbatim SRD 5.2.1 CC-BY-4.0 attribution notice required in all table/player UIs.
+pub const SRD_5_2_1_ATTRIBUTION: &str = concat!(
+    "This work includes material from the System Reference Document 5.2.1 ",
+    "(“SRD 5.2.1”) by Wizards of the Coast LLC, available at ",
+    "https://www.dndbeyond.com/srd. ",
+    "The SRD 5.2.1 is licensed under the Creative Commons Attribution 4.0 ",
+    "International License, available at ",
+    "https://creativecommons.org/licenses/by/4.0/legalcode."
+);
+
+/// CSS class for the shared SRD 5.2.1 credits footer on TV and phone shells.
+pub const SRD_CREDITS_FOOTER_CLASS: &str = "srd-credits-footer";
+
+/// Accessible label for the SRD 5.2.1 credits footer.
+pub const SRD_CREDITS_FOOTER_ARIA_LABEL: &str = "Rules attribution";
+
+/// Renders the exact HTML representation of the table/player SRD 5.2.1 credits footer.
+pub fn srd_credits_footer_markup() -> String {
+    format!(
+        "<footer class=\"{SRD_CREDITS_FOOTER_CLASS}\" \
+         aria-label=\"{SRD_CREDITS_FOOTER_ARIA_LABEL}\">\
+         <p class=\"srd-attribution\">{SRD_5_2_1_ATTRIBUTION}</p></footer>"
+    )
+}

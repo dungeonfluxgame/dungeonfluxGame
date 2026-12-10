@@ -920,7 +920,43 @@ impl Paypal {
             .await?;
         }
         if paid {
-            let settled = settlement::reconcile(&transaction, finance, &receipt).await?;
+            let settled = match settlement::reconcile(&transaction, finance, &receipt).await {
+                Ok(settled) => settled,
+                Err(Error::BalanceCapExceeded) => {
+                    // Terminal balance-cap collision during replay reconciliation: flag `on_hold`
+                    // for operator remediation, mark the webhook event credited so retries stop,
+                    // and commit before returning terminal `BalanceCapExceeded` (200 OK).
+                    transaction
+                        .execute(
+                            "UPDATE hosted.paypal_checkout SET on_hold = true \
+                             WHERE operation_id=$1",
+                            &[&&operation.as_bytes()[..]],
+                        )
+                        .await
+                        .map_err(Error::Database)?;
+                    if let Some(event) = event {
+                        transaction
+                            .execute(
+                                "UPDATE hosted.paypal_event SET credited=true WHERE event_id=$1",
+                                &[&event],
+                            )
+                            .await
+                            .map_err(Error::Database)?;
+                    }
+                    transaction.commit().await.map_err(Error::Database)?;
+                    df_observe::record_audit_line(
+                        "hosted.paypal_replay_reconcile_balance_cap_exceeded",
+                        format!(
+                            "SPEND paypal_replay_reconcile_balance_cap_exceeded \
+                             operation={reference} capture={} cents={cents} \
+                             action=operator_review_required",
+                            capture.id
+                        ),
+                    );
+                    return Err(Error::BalanceCapExceeded);
+                }
+                Err(error) => return Err(error),
+            };
             if settled.ledger.found {
                 Self::write_flags(
                     &transaction,

@@ -9,7 +9,7 @@ use crate::{
     node::{Element, Node, el},
     route::Route,
     state::{Intent, PlayScreen, Remote, ReplayBlock, SLOW_START_POLLS, TableSync},
-    view::{ButtonKind, button, error_summary, failed, link, loading, page_wide},
+    view::{ButtonKind, button, error_summary, failed, link, loading, page_wide, safe_href},
     wire::ErrorCode,
     wire_campaign::{
         GameLaunchView, PlacementAction, PlacementFailureKey, PlacementView, StartView, StopReason,
@@ -315,33 +315,34 @@ fn links_panel(
             );
     }
     let mut panel = panel;
-    if let Some(display_url) = &view.display_url {
+    if let Some(display_url) = view.display_url.as_deref().and_then(safe_href) {
         panel = panel.child(actions(vec![
             el("a")
                 .class("btn btn-gilt")
-                .attr("href", display_url.as_str())
+                .attr("href", display_url)
                 .attr("target", "_blank")
                 .attr("rel", "noopener noreferrer")
                 .text(words::OPEN_ON_YOUR_TV.get(lang))
                 .into(),
         ]));
     }
-    if view.join_url.is_none() && view.room_code.is_none() {
+    let safe_join_url = view.join_url.as_deref().and_then(safe_href);
+    if safe_join_url.is_none() && view.room_code.is_none() {
         return panel;
     }
     // The phone join: the words (and the link for anyone who cannot scan), then the code to scan.
     let mut words_node = el("div")
         .class("phone-join-words")
         .child(el("h3").text(words::JOIN_FROM_PHONES.get(lang)));
-    if let Some(join_url) = &view.join_url {
+    if let Some(join_url) = safe_join_url {
         words_node = words_node.child(
             el("p").child(
                 el("a")
                     .class("join-link")
-                    .attr("href", join_url.as_str())
+                    .attr("href", join_url)
                     .attr("target", "_blank")
                     .attr("rel", "noopener noreferrer")
-                    .text(join_url.as_str()),
+                    .text(join_url),
             ),
         );
     }

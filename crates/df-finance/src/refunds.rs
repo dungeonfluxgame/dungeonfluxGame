@@ -169,12 +169,16 @@ enum RefundClaim {
 const MAX_REFUND_LOTS: usize = 32;
 
 /// Computes the total processor refund payout for a refund lot (`principal + tax`), matching the
-/// `ProcessorClearing` credit posted by `plan_refund_paid`.
+/// `ProcessorClearing` credit posted by `plan_refund_paid`, and refusing any sub-cent remainder.
 fn refund_payout_micro_dollars(snapshot: &RefundLotSnapshot) -> Result<u64, FinanceError> {
-    snapshot
+    let payout = snapshot
         .principal_micro_dollars
         .checked_add(snapshot.tax_micro_dollars)
-        .ok_or(FinanceError::Refund(RefundRefusal::Arithmetic))
+        .ok_or(FinanceError::Refund(RefundRefusal::Arithmetic))?;
+    if !payout.is_multiple_of(df_commerce::refund::CENT_MICRO_DOLLARS) {
+        return Err(FinanceError::Refund(RefundRefusal::Arithmetic));
+    }
+    Ok(payout)
 }
 
 impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
@@ -1099,5 +1103,23 @@ mod tests {
             refund_payout_micro_dollars(&overflow),
             Err(FinanceError::Refund(RefundRefusal::Arithmetic))
         ));
+    }
+
+    #[test]
+    fn refund_payout_rejects_sub_cent_remainders() {
+        let sub_cent_tax = taxed_snapshot(3_330_000, 233_100);
+        assert!(matches!(
+            refund_payout_micro_dollars(&sub_cent_tax),
+            Err(FinanceError::Refund(RefundRefusal::Arithmetic))
+        ));
+
+        let sub_cent_principal = taxed_snapshot(3_330_001, 230_000);
+        assert!(matches!(
+            refund_payout_micro_dollars(&sub_cent_principal),
+            Err(FinanceError::Refund(RefundRefusal::Arithmetic))
+        ));
+
+        let whole_cent = taxed_snapshot(3_330_000, 230_000);
+        assert_eq!(refund_payout_micro_dollars(&whole_cent).unwrap(), 3_560_000);
     }
 }

@@ -47,15 +47,21 @@ pub const TAX_AT_CHECKOUT: Tr = Tr::new([
     "Les taxes éventuelles sont affichées au moment de payer.",
 ]);
 pub const CREDIT_TERMS: Tr = Tr::new([
-    "Credit is for your own use and cannot be transferred to another person. Eligible unused \
-        credit can be refunded to the payment method you used.",
-    "El crédito es para tu propio uso y no puede transferirse a otra persona. El crédito no usado \
-        que cumpla los requisitos puede reembolsarse al medio de pago que usaste.",
-    "Das Guthaben ist für deinen eigenen Gebrauch bestimmt und kann nicht an eine andere Person \
-        übertragen werden. Nicht genutztes, berechtigtes Guthaben kann auf die verwendete \
-        Zahlungsmethode erstattet werden.",
-    "Le crédit est réservé à votre usage et ne peut pas être transféré à une autre personne. Le \
-        crédit inutilisé et éligible peut être remboursé sur le moyen de paiement utilisé.",
+    "Prepaid compute credit is closed-loop, for your own use only, never expires, has zero cash \
+        value, and cannot be transferred to another person. Refunds are limited to untouched \
+        credit packs within 14 days of purchase or verified service defects.",
+    "El crédito prepago de cómputo es de circuito cerrado, solo para tu propio uso, no caduca, \
+        no tiene valor en efectivo y no puede transferirse a otra persona. Los reembolsos se \
+        limitan a paquetes de crédito sin usar dentro de los 14 días posteriores a la compra o a \
+        fallos verificados del servicio.",
+    "Vorausbezahltes Rechenguthaben ist geschlossen, nur für deinen eigenen Gebrauch bestimmt, \
+        verfällt nicht, hat keinen Barwert und kann nicht an eine andere Person übertragen \
+        werden. Erstattungen sind auf ungenutzte Guthabenpakete innerhalb von 14 Tagen nach dem \
+        Kauf oder auf bestätigte Dienststörungen beschränkt.",
+    "Le crédit de calcul prépayé est en boucle fermée, réservé à votre usage, n'expire pas, n'a \
+        aucune valeur monétaire et ne peut pas être transféré à une autre personne. Les \
+        remboursements sont limités aux packs de crédit non utilisés dans les 14 jours suivant \
+        l'achat ou aux incidents de service vérifiés.",
 ]);
 pub const CONTINUE_TO_PAYMENT: Tr = Tr::new([
     "Continue to payment",

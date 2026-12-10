@@ -74,11 +74,21 @@ jobs:
       - name: Validate, build, push and sign the key set (infra/keys/)
         env:
           DF_REGISTRY_PREFIX: ghcr.io/${{ github.repository_owner }}
-        run: deploy/scripts/build-release.sh keys --push --sign | tee "$RUNNER_TEMP/keys.txt"
-      - name: Show the digest
         run: |
-          grep "^KEYS_DIGEST=" "$RUNNER_TEMP/keys.txt"
-          grep "^KEYS_DIGEST=" "$RUNNER_TEMP/keys.txt" >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          deploy/scripts/build-release.sh keys --push --sign | tee "$RUNNER_TEMP/keys.txt"
+      - name: Verify signature and show the digest
+        env:
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          digest=$(sed -n 's/^KEYS_DIGEST=//p' "$RUNNER_TEMP/keys.txt" | tail -n 1)
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          keys_ref="ghcr.io/${REPOSITORY_OWNER}/dungeonflux-keys@$digest"
+          cosign verify --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/keys.yml@refs/heads/main" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com "$keys_ref" >/dev/null
+          grep "^KEYS_DIGEST=$digest$" "$RUNNER_TEMP/keys.txt"
+          grep "^KEYS_DIGEST=$digest$" "$RUNNER_TEMP/keys.txt" >> "$GITHUB_STEP_SUMMARY"
       - name: Log out of GHCR
         if: always()
         run: docker logout ghcr.io

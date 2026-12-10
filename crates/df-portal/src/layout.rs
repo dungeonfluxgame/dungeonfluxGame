@@ -25,6 +25,16 @@ fn links(navigation: Navigation) -> Markup {
     }
 }
 
+/// Verbatim SRD 5.2.1 CC-BY-4.0 attribution notice required in the portal footer.
+pub const SRD_5_2_1_ATTRIBUTION: &str = concat!(
+    "This work includes material from the System Reference Document 5.2.1 ",
+    "(“SRD 5.2.1”) by Wizards of the Coast LLC, available at ",
+    "https://www.dndbeyond.com/srd. ",
+    "The SRD 5.2.1 is licensed under the Creative Commons Attribution 4.0 ",
+    "International License, available at ",
+    "https://creativecommons.org/licenses/by/4.0/legalcode."
+);
+
 /// A whole page: header, the main content, and footer.
 pub fn page(title: &str, navigation: Navigation, main: Markup) -> Markup {
     markup!(
@@ -39,7 +49,9 @@ pub fn page(title: &str, navigation: Navigation, main: Markup) -> Markup {
         "</nav></header>\n<main id=\"main\" tabindex=\"-1\">\n",
         main,
         "\n</main>\n<footer class=\"site-footer\"><a href=\"/terms\">Terms (draft)</a>",
-        "<a href=\"/privacy\">Privacy (draft)</a></footer>\n</body>\n</html>\n"
+        "<a href=\"/privacy\">Privacy (draft)</a><p class=\"srd-attribution\">",
+        text(SRD_5_2_1_ATTRIBUTION),
+        "</p></footer>\n</body>\n</html>\n"
     )
 }
 

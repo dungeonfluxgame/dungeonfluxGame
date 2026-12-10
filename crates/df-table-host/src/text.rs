@@ -196,14 +196,19 @@ pub(crate) fn estimate_text_supplier_micro_usd(request: &TextRequest) -> u64 {
         .max(MIN_TEXT_RESERVATION_SUPPLIER_MICRO_USD)
 }
 
-fn text_usage_charge(profile: &str, usage: &TextUsage) -> (String, String, u64) {
+fn profile_provider_model(profile: &str) -> (String, String) {
     let (provider, model) = profile.split_once(':').unwrap_or((profile, profile));
+    (provider.to_owned(), model.to_owned())
+}
+
+fn text_usage_charge(profile: &str, usage: &TextUsage) -> (String, String, u64) {
+    let (provider, model) = profile_provider_model(profile);
     let input_tokens = usage.input_tokens.unwrap_or(usage.total_tokens);
     let cached_tokens = usage.cached_input_tokens.unwrap_or(0);
     let output_tokens = usage.output_tokens.unwrap_or(0);
     let supplier_micro_usd =
-        text_supplier_micro_usd(model, input_tokens, cached_tokens, output_tokens);
-    (provider.to_owned(), model.to_owned(), supplier_micro_usd)
+        text_supplier_micro_usd(&model, input_tokens, cached_tokens, output_tokens);
+    (provider, model, supplier_micro_usd)
 }
 
 impl TextBackend for HostTextBackend {
@@ -211,7 +216,7 @@ impl TextBackend for HostTextBackend {
         let reservation = if let Some(spend) = &self.spend {
             let estimated = estimate_text_supplier_micro_usd(request);
             match spend.reserve_pool(estimated) {
-                Ok(reservation) => Some(reservation),
+                Ok(reservation) => Some((reservation, estimated)),
                 Err(refusal) => {
                     (self.record)(format!(
                         "SPEND refused kind=text profile={} reason={refusal:?}",
@@ -234,23 +239,37 @@ impl TextBackend for HostTextBackend {
             #[cfg(test)]
             TextAdapter::Scripted(backend) => backend.complete(request).await,
         };
-        if let Some(reservation) = reservation
-            && matches!(
-                receipt.outcome,
-                TextOutcome::Answered(_) | TextOutcome::Invalid
-            )
-            && let Some(usage) = &receipt.usage
-        {
-            let (provider, model, supplier_micro_usd) =
-                text_usage_charge(request.profile.as_str(), usage);
-            let (entry, balance) = reservation.commit(SpendCharge {
-                kind: ModelKind::Text,
-                provider,
-                model,
-                supplier_micro_usd,
-                seat: None,
-            });
-            (self.record)(format_spend_audit_line(&entry, balance));
+        if let Some((reservation, estimated)) = reservation {
+            match &receipt.outcome {
+                TextOutcome::Answered(_)
+                | TextOutcome::Invalid
+                | TextOutcome::Deadline
+                | TextOutcome::Unknown
+                | TextOutcome::Stale => {
+                    // Bill actual supplier usage when reported; otherwise commit the conservative
+                    // pre-call estimate so missing usage or post-egress timeouts/unknown outcomes
+                    // never bypass pool billing.
+                    let (provider, model, supplier_micro_usd) = match &receipt.usage {
+                        Some(usage) => text_usage_charge(request.profile.as_str(), usage),
+                        None => {
+                            let (provider, model) =
+                                profile_provider_model(request.profile.as_str());
+                            (provider, model, estimated)
+                        }
+                    };
+                    let (entry, balance) = reservation.commit(SpendCharge {
+                        kind: ModelKind::Text,
+                        provider,
+                        model,
+                        supplier_micro_usd,
+                        seat: None,
+                    });
+                    (self.record)(format_spend_audit_line(&entry, balance));
+                }
+                TextOutcome::Unavailable(_) => {
+                    reservation.release();
+                }
+            }
         }
         receipt
     }
@@ -787,3 +806,121 @@ impl TextRuntime {
 
 #[cfg(test)]
 mod text_tests;
+
+#[cfg(test)]
+mod billing_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+
+    use serde_json::json;
+
+    use df_ai::text::{
+        TextBackend, TextOutcome, TextProfile, TextPurpose, TextReceipt, TextRequest,
+        UnavailableReason,
+    };
+    use df_ai::text_fixture::ScriptedBackend;
+
+    use super::{HostTextBackend, TextAdapter, estimate_text_supplier_micro_usd};
+    use crate::spend::SessionSpendLedger;
+
+    fn sample_request() -> TextRequest {
+        TextRequest {
+            purpose: TextPurpose::Storyteller,
+            profile: TextProfile::new("openai:gpt-5.4").expect("valid profile"),
+            instructions: "Tell a short tale.".to_owned(),
+            facts: json!({ "place": "inn" }),
+            output_name: "story".to_owned(),
+            output_schema: json!({ "type": "object" }),
+            deadline: std::time::Duration::from_secs(30),
+            images: Vec::new(),
+        }
+    }
+
+    fn backend_with(receipts: Vec<TextReceipt>, spend: Arc<SessionSpendLedger>) -> HostTextBackend {
+        let calls = Arc::new(AtomicUsize::new(0));
+        HostTextBackend {
+            adapter: TextAdapter::Scripted(Arc::new(ScriptedBackend::new(receipts, calls))),
+            in_flight: Arc::new(AtomicUsize::new(0)),
+            spend: Some(spend),
+            record: Arc::new(|_| {}),
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_usage_answered_and_invalid_and_post_egress_timeout_commit_conservative_cost() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let spend = Arc::new(SessionSpendLedger::open(
+            dir.path().join("session-pool.json"),
+        ));
+        spend.set_enforced(true);
+        spend.set_account_balance("host", 10_000_000);
+        spend.contribute("host", 1_000).expect("contribute");
+        let starting_balance = spend.pool_balance_micro_usd();
+
+        let request = sample_request();
+        let estimated = estimate_text_supplier_micro_usd(&request);
+        assert!(estimated > 0);
+
+        let backend = backend_with(
+            vec![
+                // 1. Answered without usage metadata.
+                TextReceipt {
+                    outcome: TextOutcome::Answered(json!({ "ok": true })),
+                    usage: None,
+                },
+                // 2. Invalid output without usage metadata.
+                TextReceipt {
+                    outcome: TextOutcome::Invalid,
+                    usage: None,
+                },
+                // 3. Post-egress timeout (Deadline) without usage metadata.
+                TextReceipt {
+                    outcome: TextOutcome::Deadline,
+                    usage: None,
+                },
+                // 4. Post-egress Unknown outcome without usage metadata.
+                TextReceipt {
+                    outcome: TextOutcome::Unknown,
+                    usage: None,
+                },
+                // 5. Pre-egress Unavailable refusal releases reservation ($0 billed).
+                TextReceipt {
+                    outcome: TextOutcome::Unavailable(UnavailableReason::Configuration),
+                    usage: None,
+                },
+            ],
+            Arc::clone(&spend),
+        );
+
+        let r1 = backend.complete(&request).await;
+        assert!(matches!(r1.outcome, TextOutcome::Answered(_)));
+        let b1 = spend.pool_balance_micro_usd();
+        assert!(
+            b1 < starting_balance,
+            "missing-usage Answered call must debit conservative estimate"
+        );
+        let single_debit = starting_balance - b1;
+
+        let r2 = backend.complete(&request).await;
+        assert!(matches!(r2.outcome, TextOutcome::Invalid));
+        assert_eq!(spend.pool_balance_micro_usd(), b1 - single_debit);
+
+        let r3 = backend.complete(&request).await;
+        assert!(matches!(r3.outcome, TextOutcome::Deadline));
+        assert_eq!(spend.pool_balance_micro_usd(), b1 - single_debit * 2);
+
+        let r4 = backend.complete(&request).await;
+        assert!(matches!(r4.outcome, TextOutcome::Unknown));
+        assert_eq!(spend.pool_balance_micro_usd(), b1 - single_debit * 3);
+
+        let before_unavail = spend.pool_balance_micro_usd();
+        let r5 = backend.complete(&request).await;
+        assert!(matches!(r5.outcome, TextOutcome::Unavailable(_)));
+        assert_eq!(
+            spend.pool_balance_micro_usd(),
+            before_unavail,
+            "pre-egress Unavailable must release reservation unbilled"
+        );
+        assert_eq!(spend.snapshot().entries.len(), 4);
+    }
+}

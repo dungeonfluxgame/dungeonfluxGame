@@ -161,6 +161,7 @@ impl Portal {
                 ("email", email),
                 ("password", PASSWORD),
                 ("adult_attested", "true"),
+                ("us_resident", "true"),
                 ("terms_version", "terms-2026-10"),
             ],
         )
@@ -745,5 +746,122 @@ async fn forwarding_headers_count_only_from_a_configured_proxy_network() {
             .await
             .status,
         StatusCode::SERVICE_UNAVAILABLE
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn legacy_signup_rejects_missing_us_residency_even_when_adult_is_checked() {
+    let portal = portal().await;
+    let (cookie, csrf, operation) = portal.anonymous_form("/signup").await;
+    let refused = portal
+        .post(
+            "/signup",
+            &cookie,
+            &[
+                ("csrf", &csrf),
+                ("operation", &operation),
+                ("email", "outside@example.test"),
+                ("password", PASSWORD),
+                ("adult_attested", "true"),
+                ("us_resident", "false"),
+                ("terms_version", "terms-2026-10"),
+            ],
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(refused.body.contains("United States resident"));
+    assert!(portal.mail.messages().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn portal_pages_render_the_exact_verbatim_srd_5_2_1_attribution() {
+    let portal = portal().await;
+    let expected = concat!(
+        "This work includes material from the System Reference Document 5.2.1 ",
+        "(“SRD 5.2.1”) by Wizards of the Coast LLC, available at ",
+        "https://www.dndbeyond.com/srd. ",
+        "The SRD 5.2.1 is licensed under the Creative Commons Attribution 4.0 ",
+        "International License, available at ",
+        "https://creativecommons.org/licenses/by/4.0/legalcode."
+    );
+    for path in ["/", "/signup", "/login"] {
+        let reply = portal.get(path, "").await;
+        assert_eq!(reply.status, StatusCode::OK, "{path}");
+        assert!(reply.body.contains(expected), "{path}: {}", reply.body);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn legacy_login_and_verify_revoke_prior_authenticated_session_cookie() {
+    let portal = portal().await;
+    let session_a = portal.signed_in("alice@example.test").await;
+    let _session_b_initial = portal.signed_in("bob@example.test").await;
+    assert_eq!(
+        portal.get("/account", &session_a).await.status,
+        StatusCode::OK
+    );
+
+    // Logging in as Bob while still carrying Alice's session cookie revokes Alice's session.
+    let (presession, csrf, _) = portal.anonymous_form("/login").await;
+    let combined_cookies = format!("{presession}; {session_a}");
+    let logged_in = portal
+        .post(
+            "/login",
+            &combined_cookies,
+            &[
+                ("csrf", &csrf),
+                ("email", "bob@example.test"),
+                ("password", PASSWORD),
+            ],
+        )
+        .await;
+    assert_eq!(logged_in.status, StatusCode::SEE_OTHER);
+    let session_b = format!(
+        "{}={}",
+        crate::SESSION_COOKIE,
+        set_cookie_value(&logged_in.headers, crate::SESSION_COOKIE).unwrap()
+    );
+    assert_eq!(
+        portal.get("/account", &session_a).await.status,
+        StatusCode::SEE_OTHER,
+        "prior session cookie must be revoked after legacy HTML login"
+    );
+    assert_eq!(
+        portal.get("/account", &session_b).await.status,
+        StatusCode::OK
+    );
+
+    // Verifying Carol while still carrying Bob's session cookie revokes Bob's session.
+    let sent = portal.mail.messages().len();
+    assert_eq!(
+        portal.sign_up("carol@example.test").await.status,
+        StatusCode::OK
+    );
+    portal.mail.wait_for(sent + 1).await;
+    let token = portal
+        .mail
+        .last_token("carol@example.test", MailPurpose::VerifyEmail)
+        .unwrap();
+    let (presession, csrf, _) = portal
+        .anonymous_form(&format!("/verify-email?token={token}"))
+        .await;
+    let combined_cookies = format!("{presession}; {session_b}");
+    let verified = portal
+        .post(
+            "/verify-email",
+            &combined_cookies,
+            &[
+                ("csrf", &csrf),
+                ("token", &token),
+                ("password", PASSWORD),
+                ("confirmation", PASSWORD),
+            ],
+        )
+        .await;
+    assert_eq!(verified.status, StatusCode::SEE_OTHER);
+    assert_eq!(
+        portal.get("/account", &session_b).await.status,
+        StatusCode::SEE_OTHER,
+        "prior session cookie must be revoked after legacy HTML verify"
     );
 }

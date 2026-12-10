@@ -472,6 +472,7 @@ pub fn shell(document: &Document) -> Result<TvShell, JsValue> {
     }
     append(&stage, &top)?;
     append(&section, &stage)?;
+    append(&section, &crate::view::srd_credits_footer(document)?)?;
     Ok(TvShell {
         section,
         handles: TvHandles {
