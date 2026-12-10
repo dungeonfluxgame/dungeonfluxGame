@@ -310,6 +310,7 @@ fn a_hero_from_the_list_seats_the_player_and_make_a_new_hero_leads_to_creation()
         chronicle: Vec::new(),
         carry_over: Default::default(),
         account_id: None,
+        fears_and_scars: Vec::new(),
     };
     let mut machine = at_who_are_you();
     machine.apply(SeatEvent::ChoseGuest);
@@ -458,6 +459,7 @@ mod screens {
                     qty: 1,
                 }],
             },
+            fears_and_scars: vec!["Wary of rising river tides".to_owned()],
         }));
         machine.apply(SeatEvent::ViewLoaded(view));
         let screen = screen_of(&machine).expect("post-run chronicle screen");

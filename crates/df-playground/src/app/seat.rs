@@ -1290,7 +1290,19 @@ async fn on_tap(tap: SeatTap) {
         SeatTap::Friend => apply(SeatEvent::ChoseFriend),
         SeatTap::SignIn => {
             apply(SeatEvent::ChoseSignIn);
-            join(&JoinRequest::Account { code: code_now() }).await;
+            let token = web_sys::window()
+                .and_then(|window| window.location().search().ok())
+                .and_then(|search| query_value(&search, "account_token").map(str::to_owned))
+                .or_else(|| {
+                    typed_name()
+                        .map(|text| text.trim().to_owned())
+                        .filter(|text| !text.is_empty())
+                });
+            join(&JoinRequest::Account {
+                code: code_now(),
+                token,
+            })
+            .await;
         }
         SeatTap::Back => apply(SeatEvent::Back),
         SeatTap::JoinGuest => {

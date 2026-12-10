@@ -577,6 +577,11 @@ fn hero_card(hero: &HeroCard) -> JoinCard {
         let word = if count == 1 { "item" } else { "items" };
         subtitle.push_str(&format!(" · {count} {word}"));
     }
+    if !hero.fears_and_scars.is_empty() {
+        let count = hero.fears_and_scars.len();
+        let word = if count == 1 { "scar" } else { "scars" };
+        subtitle.push_str(&format!(" · {count} {word}"));
+    }
     JoinCard {
         // The headshot made at lock-in, else the approved portrait.
         picture: hero
@@ -1001,7 +1006,13 @@ fn seated(machine: &SeatMachine, seat: &SeatCard, view: Option<&SeatView>) -> Op
         if !offer.earned_carry_over.is_empty() {
             let gp = offer.earned_carry_over.gold_cp / 100;
             let item_count = offer.earned_carry_over.items.len();
-            lead.push_str(&format!(" Carry-over loot: {gp} gp, {item_count} item(s)."));
+            lead.push_str(&format!(" Carry-over gear: {gp} gp, {item_count} item(s)."));
+        }
+        if !offer.fears_and_scars.is_empty() {
+            lead.push_str(&format!(
+                " Scars & fears: {}.",
+                offer.fears_and_scars.join(", ")
+            ));
         }
         return Some(JoinScreen {
             header: Some(seat_header(machine, seat)),

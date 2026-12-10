@@ -864,6 +864,7 @@ impl Prepared {
             .map(|entry| format!("{}: {}", entry.title, entry.summary))
             .collect::<Vec<_>>()
             .join(" | ");
+        let fears_text = hero.fears_and_scars.join("; ");
         [
             ("ID", hero.id.to_string()),
             ("NAME", hero.name.clone()),
@@ -874,6 +875,7 @@ impl Prepared {
             ("LOOK_KEY", look_key(&self.sheet, &self.look)),
             ("PERSONA", self.persona.clone()),
             ("CHRONICLE", chronicle_text),
+            ("FEARS", fears_text),
         ]
         .into_iter()
         .map(|(name, value)| (format!("{prefix}_{name}"), value))
@@ -1226,6 +1228,7 @@ pub(crate) async fn launch(
                                 title: adv_title.clone(),
                                 summary,
                                 earned_carry_over,
+                                fears_and_scars: Vec::new(),
                             },
                         );
                     }
@@ -1311,6 +1314,7 @@ mod hero_reference_tests {
             account_id: None,
             chronicle: Vec::new(),
             carry_over: Default::default(),
+            fears_and_scars: Vec::new(),
             backstory: Default::default(),
             base_backstory: Default::default(),
             base_picks: Default::default(),

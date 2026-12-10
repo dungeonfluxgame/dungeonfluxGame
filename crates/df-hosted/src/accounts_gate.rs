@@ -41,7 +41,7 @@ async fn gate(
     request: Request<axum::body::Body>,
     next: Next,
 ) -> Response {
-    if accounts_open || request.uri().path() == "/app/healthz" {
+    if accounts_open || matches!(request.uri().path(), "/app/healthz" | "/app/readyz") {
         return next.run(request).await;
     }
 

@@ -645,7 +645,7 @@ dependencies = [
 
 [[package]]
 name = "df-acceptance"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "df-assets",
  "df-auth",
@@ -662,7 +662,7 @@ dependencies = [
 
 [[package]]
 name = "df-account-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "df-campaign-wire",
  "df-qr",
@@ -677,7 +677,7 @@ dependencies = [
 
 [[package]]
 name = "df-ai"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "df-interaction",
  "df-model",
@@ -691,7 +691,7 @@ dependencies = [
 
 [[package]]
 name = "df-api"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "df-auth",
  "df-commerce",
@@ -703,7 +703,7 @@ dependencies = [
 
 [[package]]
 name = "df-assets"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "df-model",
@@ -717,14 +717,14 @@ dependencies = [
 
 [[package]]
 name = "df-auth"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "df-types",
 ]
 
 [[package]]
 name = "df-battle-dice"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "joltc-sys",
  "serde",
@@ -732,7 +732,7 @@ dependencies = [
 
 [[package]]
 name = "df-battle-hand"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "df-protocol",
  "df-rpc-bridge",
@@ -746,7 +746,7 @@ dependencies = [
 
 [[package]]
 name = "df-battle-host"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -778,7 +778,7 @@ dependencies = [
 
 [[package]]
 name = "df-battle-script"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "countersplat-ecs",
  "countersplat-scripting-lua",
@@ -790,7 +790,7 @@ dependencies = [
 
 [[package]]
 name = "df-battlefield"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "countersplat-assets",
  "countersplat-render",
@@ -845,7 +845,7 @@ dependencies = [
 
 [[package]]
 name = "df-client"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "df-assets",
@@ -865,7 +865,7 @@ dependencies = [
 
 [[package]]
 name = "df-commerce"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "df-auth",
  "df-types",
@@ -876,7 +876,7 @@ dependencies = [
 
 [[package]]
 name = "df-content"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "df-scene-layout",
  "df-types",
@@ -886,7 +886,7 @@ dependencies = [
 
 [[package]]
 name = "df-customer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -905,7 +905,7 @@ dependencies = [
 
 [[package]]
 name = "df-encounter"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "df-model",
  "df-types",
@@ -913,7 +913,7 @@ dependencies = [
 
 [[package]]
 name = "df-experience"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "df-model",
  "df-types",
@@ -935,7 +935,7 @@ dependencies = [
 
 [[package]]
 name = "df-google"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -949,7 +949,7 @@ dependencies = [
 
 [[package]]
 name = "df-hosted"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -984,7 +984,7 @@ dependencies = [
 
 [[package]]
 name = "df-imagery"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "df-assets",
@@ -1005,7 +1005,7 @@ dependencies = [
 
 [[package]]
 name = "df-interaction"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "df-knowledge",
  "df-model",
@@ -1014,7 +1014,7 @@ dependencies = [
 
 [[package]]
 name = "df-knowledge"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "df-model",
  "df-types",
@@ -1022,21 +1022,21 @@ dependencies = [
 
 [[package]]
 name = "df-locale"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "df-types",
 ]
 
 [[package]]
 name = "df-model"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "df-types",
 ]
 
 [[package]]
 name = "df-narrative"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "df-content",
  "df-knowledge",
@@ -1051,7 +1051,7 @@ dependencies = [
 
 [[package]]
 name = "df-observe"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "df-types",
  "opentelemetry",
@@ -1090,7 +1090,7 @@ dependencies = [
 
 [[package]]
 name = "df-playground"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "df-battle-dice",
  "df-campaign-wire",
@@ -1108,7 +1108,7 @@ dependencies = [
 
 [[package]]
 name = "df-portal"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1134,7 +1134,7 @@ dependencies = [
 
 [[package]]
 name = "df-protocol"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "prost",
  "prost-types",
@@ -1146,7 +1146,7 @@ dependencies = [
 
 [[package]]
 name = "df-provider-api"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "df-ai",
  "df-commerce",
@@ -1156,7 +1156,7 @@ dependencies = [
 
 [[package]]
 name = "df-providers"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "df-model",
@@ -1174,7 +1174,7 @@ dependencies = [
 
 [[package]]
 name = "df-qr"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "df-campaign-wire",
  "qrcode",
@@ -1182,7 +1182,7 @@ dependencies = [
 
 [[package]]
 name = "df-rig"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1190,7 +1190,7 @@ dependencies = [
 
 [[package]]
 name = "df-rpc-bridge"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "bytes",
@@ -1217,7 +1217,7 @@ dependencies = [
 
 [[package]]
 name = "df-rules"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "df-content",
  "df-model",
@@ -1238,7 +1238,7 @@ dependencies = [
 
 [[package]]
 name = "df-scene-layout"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1262,7 +1262,7 @@ dependencies = [
 
 [[package]]
 name = "df-session"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "df-auth",
  "df-content",
@@ -1275,7 +1275,7 @@ dependencies = [
 
 [[package]]
 name = "df-support"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1286,7 +1286,7 @@ dependencies = [
 
 [[package]]
 name = "df-table"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1294,7 +1294,7 @@ dependencies = [
 
 [[package]]
 name = "df-table-host"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1340,7 +1340,7 @@ dependencies = [
 
 [[package]]
 name = "df-telemetry"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "df-imagery",
  "df-observe",
@@ -1355,7 +1355,7 @@ dependencies = [
 
 [[package]]
 name = "df-tempo"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "df-model",
  "df-types",
@@ -1364,7 +1364,7 @@ dependencies = [
 
 [[package]]
 name = "df-tools"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1424,11 +1424,11 @@ dependencies = [
 
 [[package]]
 name = "df-types"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "df-workflow"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "df-observe",
  "df-types",
@@ -1440,7 +1440,7 @@ dependencies = [
 
 [[package]]
 name = "df-workos"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "df-customer",
@@ -1452,7 +1452,7 @@ dependencies = [
 
 [[package]]
 name = "df-world"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "df-model",
  "df-types",

@@ -270,7 +270,7 @@ fn join_code(request: &JoinRequest) -> Option<&str> {
         JoinRequest::Returning => None,
         JoinRequest::Guest { code, .. }
         | JoinRequest::Friend { code, .. }
-        | JoinRequest::Account { code } => Some(code),
+        | JoinRequest::Account { code, .. } => Some(code),
     }
 }
 
@@ -412,7 +412,24 @@ async fn join(
             admit_code(&state, "join", &address, code)?;
         }
         match request {
-            JoinRequest::Account { .. } => Err(SeatError::AccountsNotAvailable),
+            JoinRequest::Account { token, .. } => {
+                let Some(secret) = df_campaign::account_grant::secret_from_env() else {
+                    return Err(SeatError::AccountsNotAvailable);
+                };
+                let raw_token = token
+                    .filter(|text| !text.trim().is_empty())
+                    .or_else(|| {
+                        headers
+                            .get(df_playground::path::LINK_HEADER)
+                            .and_then(|value| value.to_str().ok())
+                            .map(str::to_owned)
+                    })
+                    .ok_or(SeatError::NotApplied)?;
+                let claims = df_campaign::account_grant::verify(&secret, &raw_token, now_ms())
+                    .map_err(|_| SeatError::NotApplied)?;
+                let name = checked_name(&claims.display_name)?;
+                seat_account(&state, &key, name, claims.account_id, claims.role).await
+            }
             JoinRequest::Returning => rejoin(&state, &key).await,
             JoinRequest::Guest { name, .. } => seat_guest(&state, &key, checked_name(&name)?).await,
             // A friend's profile waits for the host's approval, which only the dev routes give;
@@ -474,6 +491,54 @@ async fn seat_guest(state: &AppState, key: &KeyHash, name: &str) -> Result<JoinS
     // Update the TV lobby immediately when a guest takes a seat, before they pick a hero.
     super::lobby::show(state).await;
     // The book now holds the seat whatever the table did, so the answer is withheld as applied.
+    table::withheld_gate(engine, seat, true).await?;
+    Ok(JoinStatus::Seated { seat: card })
+}
+
+/// An authenticated DungeonFlux account caller (Host or Player): binds `account_id` to their
+/// seat so all heroes saved under that account across devices are immediately visible, and
+/// automatically claims the host seat when `role == AccountRole::Host` and no host is seated yet.
+async fn seat_account(
+    state: &AppState,
+    key: &KeyHash,
+    name: &str,
+    account_id: String,
+    role: df_campaign::account_grant::AccountRole,
+) -> Result<JoinStatus, SeatError> {
+    let mut open = state.seats().open().await?;
+    let engine = state.engine()?;
+    let held = open.books().seat_of(key).map(|record| record.seat);
+    let seat = match held {
+        Some(seat) => {
+            table::sit_down(engine, seat).await?;
+            seat
+        }
+        None => {
+            let free = open.books().free_seats();
+            let seat = table::take_free_seat(engine, &free).await?;
+            state.seats().talk().forget_seat(seat);
+            seat
+        }
+    };
+    let card = open
+        .books()
+        .seat_with_account(key, seat, name, account_id, now_ms());
+    open.save(Book::Seats).await?;
+    drop(open);
+    record_seated(state, &card);
+    if role == df_campaign::account_grant::AccountRole::Host && state.seats().host_seat().is_none()
+    {
+        let _ = state.seats().take_host(card.seat);
+    }
+    state.record_line(format!(
+        "SEAT account_seated seat={} role={}",
+        card.seat,
+        match role {
+            df_campaign::account_grant::AccountRole::Host => "host",
+            df_campaign::account_grant::AccountRole::Player => "player",
+        }
+    ));
+    super::lobby::show(state).await;
     table::withheld_gate(engine, seat, true).await?;
     Ok(JoinStatus::Seated { seat: card })
 }
@@ -2395,6 +2460,7 @@ async fn hero_chronicle(
                 title: offer.title,
                 summary: offer.summary,
                 recorded_at_ms: now_ms(),
+                fears_and_scars: offer.fears_and_scars,
             };
             let carry = decision.keep_items.then_some(offer.earned_carry_over);
             let card = open

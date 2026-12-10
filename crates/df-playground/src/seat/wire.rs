@@ -154,8 +154,12 @@ pub enum JoinRequest {
     Guest { name: String, code: String },
     /// A friend profile of the account; the host approves it.
     Friend { profile: u64, code: String },
-    /// Signing in to one's own account.
-    Account { code: String },
+    /// Signing in to one's own account with a portal-signed `DFACCT1:...` grant token.
+    Account {
+        code: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<String>,
+    },
 }
 
 /// `path::PLAY_JOIN_CODE`'s body: the room code typed at Next, checked before the join choices
@@ -197,6 +201,9 @@ pub struct HeroChronicleEntry {
     pub title: String,
     pub summary: String,
     pub recorded_at_ms: u64,
+    /// Optional lingering fears, scars, or marks earned during this adventure.
+    #[serde(default)]
+    pub fears_and_scars: Vec<String>,
 }
 
 /// One catalog item carried over by a hero between campaigns.
@@ -234,6 +241,9 @@ pub struct PendingChronicleOffer {
     pub summary: String,
     #[serde(default)]
     pub earned_carry_over: HeroCarryOver,
+    /// Optional fears, scars, or lingering marks from the run that can be kept on the hero.
+    #[serde(default)]
+    pub fears_and_scars: Vec<String>,
 }
 
 /// `path::PLAY_HERO_CHRONICLE`: player's choice at the end of a run.
@@ -315,6 +325,9 @@ pub struct HeroCard {
     /// Optional DungeonFlux account identifier linked to this hero.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_id: Option<String>,
+    /// Persistent fears, scars, and campaign marks carried by this hero.
+    #[serde(default)]
+    pub fears_and_scars: Vec<String>,
 }
 
 /// `path::PLAY_HEROES`.

@@ -20,6 +20,8 @@ pub(crate) const PASSPORT_PREFIX: &str = "DFHERO1:";
 pub(crate) const MAX_PASSPORT_CODE_BYTES: usize = 32 * 1024;
 /// Maximum number of carried items accepted in a single passport.
 pub(crate) const MAX_CARRIED_ITEMS: usize = 64;
+/// Maximum number of persistent fears/scars retained per hero.
+pub(crate) const MAX_HERO_FEARS: usize = 16;
 
 /// Version-1 serialized hero passport payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +51,8 @@ pub(crate) struct HeroPassportV1 {
     pub(crate) carry_over: HeroCarryOver,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) account_id: Option<String>,
+    #[serde(default)]
+    pub(crate) fears_and_scars: Vec<String>,
 }
 
 /// Encodes `passport` as `DFHERO1:<base64url-no-pad>`.
@@ -96,7 +100,29 @@ pub(crate) fn decode(code: &str) -> Result<HeroPassportV1, String> {
         .items
         .retain(|item| !item.item_id.trim().is_empty() && item.qty > 0);
     passport.carry_over.items.truncate(MAX_CARRIED_ITEMS);
+    passport
+        .fears_and_scars
+        .retain(|entry| !entry.trim().is_empty());
+    passport.fears_and_scars.truncate(MAX_HERO_FEARS);
     Ok(passport)
+}
+
+/// Merges `incoming` fears/scars into `target`, deduplicating case-insensitively and capping at
+/// `MAX_HERO_FEARS`.
+pub(crate) fn merge_fears(target: &mut Vec<String>, incoming: &[String]) {
+    for raw in incoming {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !target
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(trimmed))
+            && target.len() < MAX_HERO_FEARS
+        {
+            target.push(trimmed.to_owned());
+        }
+    }
 }
 
 /// Merges `earned` carry-over rewards into `target`, combining duplicate `item_id` quantities and
@@ -228,6 +254,7 @@ mod tests {
                 title: "The Bell Before Dusk".to_owned(),
                 summary: "Cleared Sylvi's name at the River Gate.".to_owned(),
                 recorded_at_ms: 1_000,
+                fears_and_scars: vec!["Dread of flooded catacombs".to_owned()],
             }],
             carry_over: HeroCarryOver {
                 gold_cp: 10_000,
@@ -239,6 +266,7 @@ mod tests {
                 }],
             },
             account_id: Some("acct_123".to_owned()),
+            fears_and_scars: vec!["Dread of flooded catacombs".to_owned()],
         };
         let code = encode(&passport).expect("encodes");
         assert!(code.starts_with("DFHERO1:"));
@@ -270,6 +298,7 @@ mod tests {
                 title: format!("Adventure {i}"),
                 summary: format!("Survived tale {i}."),
                 recorded_at_ms: i as u64,
+                fears_and_scars: vec![format!("Scar from tale {i}")],
             };
             let carry = Some(HeroCarryOver {
                 gold_cp: 500,
@@ -314,12 +343,25 @@ mod tests {
         assert_eq!(imported.chronicle.len(), MAX_HERO_CHRONICLE_ENTRIES);
         assert_eq!(imported.carry_over.gold_cp, 5_000);
 
-        // 4. Cross-account linking: Alice links her hero to "acct_shared", a third seat with the
-        // same account ID can see and pick it after linking.
+        // 4. Cross-account linking: Alice links her hero to "acct_shared", then a new device
+        // signing in with the same account_id immediately sees and can choose that hero with its
+        // persisted chronicle, gear, and fears/scars.
         let linked = books
             .link_seat_hero_account(&alice, hero.id, "acct_shared".to_owned())
             .expect("links account");
         assert_eq!(linked.account_id.as_deref(), Some("acct_shared"));
+        let alice_phone_2 = KeyHash::of("alice-second-phone");
+        books.seat_with_account(&alice_phone_2, 3, "Alice", "acct_shared".to_owned(), 1_000);
+        let synced = books
+            .heroes_of(&alice_phone_2)
+            .expect("lists cross-device heroes");
+        assert_eq!(synced.len(), 1);
+        assert_eq!(synced[0].id, hero.id);
+        assert_eq!(synced[0].carry_over.gold_cp, 5_000);
+        assert!(!synced[0].fears_and_scars.is_empty());
+        books
+            .choose_hero(&alice_phone_2, hero.id)
+            .expect("second device can choose account hero");
 
         // 5. Delete enforcement: Bob cannot delete Alice's hero; Alice can delete her own.
         assert!(books.delete_hero(&bob, hero.id).is_err());

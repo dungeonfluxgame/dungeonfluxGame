@@ -139,6 +139,9 @@ pub(crate) struct HeroRecord {
     /// Optional cross-campaign carried gold, XP, and items kept on this hero.
     #[serde(default)]
     pub(crate) carry_over: HeroCarryOver,
+    /// Persistent fears, scars, and campaign marks carried by this hero.
+    #[serde(default)]
+    pub(crate) fears_and_scars: Vec<String>,
     /// A sheet recorded before the pack existed: read into `pack` when the library loads.
     #[serde(default, rename = "sheet", skip_serializing)]
     pub(crate) legacy_sheet: Option<String>,
@@ -371,6 +374,25 @@ impl Books {
         self.seats.push(record);
         self.seats.sort_by_key(|record| record.seat);
         card
+    }
+
+    /// Seats a signed-in account caller and binds `account_id` to their seat record so all
+    /// heroes owned by that account across devices are immediately accessible.
+    pub(crate) fn seat_with_account(
+        &mut self,
+        key: &KeyHash,
+        seat: u64,
+        name: &str,
+        account_id: String,
+        now_ms: u64,
+    ) -> SeatCard {
+        let _ = self.seat(key, seat, Holder::Guest, name, now_ms);
+        if let Some(record) = self.seats.iter_mut().find(|record| &record.key == key) {
+            record.account_id = Some(account_id);
+            let snapshot = record.clone();
+            return self.card_of(&snapshot);
+        }
+        self.seat(key, seat, Holder::Guest, name, now_ms)
     }
 
     /// Says the player at `key` was seen now. `false` when the key holds no seat.
@@ -784,6 +806,7 @@ impl Books {
         if !Self::seat_owns_hero(&caller, record) {
             return Err(SeatError::UnknownHero { hero });
         }
+        passport::merge_fears(&mut record.fears_and_scars, &entry.fears_and_scars);
         record.chronicle.push(entry);
         if record.chronicle.len() > MAX_HERO_CHRONICLE_ENTRIES {
             let drop_count = record.chronicle.len() - MAX_HERO_CHRONICLE_ENTRIES;
@@ -880,6 +903,7 @@ impl Books {
             chronicle: record.chronicle.clone(),
             carry_over: record.carry_over.clone(),
             account_id: record.account_id.clone(),
+            fears_and_scars: record.fears_and_scars.clone(),
         };
         passport::encode(&payload).map_err(|_| SeatError::NotApplied)
     }
@@ -921,6 +945,7 @@ impl Books {
             account_id,
             chronicle: decoded.chronicle,
             carry_over: decoded.carry_over,
+            fears_and_scars: decoded.fears_and_scars,
             legacy_sheet: None,
             legacy_ready: None,
             last_played_ms: Some(now_ms),
@@ -987,6 +1012,7 @@ impl Books {
             account_id: None,
             chronicle: Vec::new(),
             carry_over: HeroCarryOver::default(),
+            fears_and_scars: Vec::new(),
             legacy_sheet: None,
             legacy_ready: None,
             last_played_ms: None,
@@ -1034,6 +1060,7 @@ impl Books {
             account_id: record.account_id.clone(),
             chronicle: Vec::new(),
             carry_over: HeroCarryOver::default(),
+            fears_and_scars: Vec::new(),
             legacy_sheet: None,
             legacy_ready: None,
             last_played_ms: None,
@@ -1092,6 +1119,7 @@ fn hero_card(hero: &HeroRecord) -> HeroCard {
         chronicle: hero.chronicle.clone(),
         carry_over: hero.carry_over.clone(),
         account_id: hero.account_id.clone(),
+        fears_and_scars: hero.fears_and_scars.clone(),
     }
 }
 

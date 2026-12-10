@@ -28,6 +28,7 @@ pub mod roles;
 #[path = "../../df-auth/src/short_code.rs"]
 pub mod short_code;
 
+pub mod account_grant;
 pub mod audit;
 pub mod catalog;
 pub mod clock;

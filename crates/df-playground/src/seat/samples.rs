@@ -154,6 +154,7 @@ pub fn join_samples() -> Vec<(&'static str, SeatMachine)> {
         chronicle: Vec::new(),
         carry_over: Default::default(),
         account_id: None,
+        fears_and_scars: Vec::new(),
     };
     vec![
         ("Room", driven(vec![SeatEvent::RoomLoaded(room())])),

@@ -196,6 +196,7 @@ fn the_heros_name_never_reaches_a_look_prompt() {
         account_id: None,
         chronicle: Vec::new(),
         carry_over: Default::default(),
+        fears_and_scars: Vec::new(),
         backstory: Default::default(),
         base_backstory: Default::default(),
         base_picks: Default::default(),

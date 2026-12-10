@@ -86,6 +86,9 @@ case "${1:-}" in
             exit 1
         fi
         python_version bump "$2"
+        if command -v cargo >/dev/null 2>&1; then
+            (cd "$repo_root" && cargo update --workspace --offline >/dev/null 2>&1 || true)
+        fi
         cat <<'NEXT_STEPS'
 Next: review the Cargo.toml diff, update docs/changelog/ for player-visible changes,
 update CHANGELOG.md through the coordinator, run release checks, commit, then have
