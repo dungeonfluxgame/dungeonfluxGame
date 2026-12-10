@@ -75,11 +75,16 @@ pub(crate) async fn guard_requests(
     request: Request,
     next: Next,
 ) -> Response {
-    let checked = guard::check_for(
+    let peer_ip = request
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|info| info.0.ip());
+    let checked = guard::check_for_peer(
         &guarded.audience,
         request.method(),
         request.uri().path(),
         request.headers(),
+        peer_ip,
     );
     let response = match checked {
         Ok(()) => next.run(request).await,

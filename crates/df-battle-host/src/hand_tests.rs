@@ -368,7 +368,10 @@ async fn a_phone_whose_seat_does_not_play_the_hero_is_refused_before_the_battle(
     let (status, _, _) = request(address, "GET", "/battle/hand/aaaaaaaa?hero=hero").await;
     assert_eq!(status, 403, "its view is refused too");
     let (status, _, _) = request(address, "GET", "/battle/hand/aaaaaaaa").await;
-    assert_eq!(status, 200, "the hero list names no hero");
+    assert_eq!(
+        status, 403,
+        "unauthenticated hand view without ?hero is also refused"
+    );
 }
 
 #[tokio::test]

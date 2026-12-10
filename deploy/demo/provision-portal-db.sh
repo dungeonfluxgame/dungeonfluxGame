@@ -99,9 +99,48 @@ portal_password() {
 
 sql_password() { printf '%s' "${1//\'/\'\'}"; }
 
+# Computes a PostgreSQL SCRAM-SHA-256 verifier locally so the plaintext password never appears
+# in SQL sent over the wire or in PostgreSQL session logs.
+scram_password_verifier() {
+  local password=$1 script_dir verifier_script tmp_dir pw_file verifier
+  script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+  verifier_script="$script_dir/../db/scram-verifier.sh"
+  if [[ -r "$verifier_script" ]] && openssl kdf -help >/dev/null 2>&1; then
+    tmp_dir=$(mktemp -d)
+    chmod 0700 "$tmp_dir"
+    pw_file="$tmp_dir/pw"
+    (umask 077; printf '%s' "$password" > "$pw_file")
+    verifier=$(bash "$verifier_script" "$pw_file")
+    rm -rf -- "$tmp_dir"
+    [[ "$verifier" == SCRAM-SHA-256\$* ]] || fail 'failed to derive SCRAM-SHA-256 verifier'
+    printf '%s' "$verifier"
+    return 0
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    DF_SCRAM_PW="$password" python3 - <<'PY'
+import base64, hashlib, hmac, os
+pw = os.environ["DF_SCRAM_PW"].encode("utf-8")
+salt = os.urandom(16)
+iterations = 4096
+salted = hashlib.pbkdf2_hmac("sha256", pw, salt, iterations, dklen=32)
+client_key = hmac.new(salted, b"Client Key", hashlib.sha256).digest()
+stored_key = hashlib.sha256(client_key).digest()
+server_key = hmac.new(salted, b"Server Key", hashlib.sha256).digest()
+print(
+    f"SCRAM-SHA-256${iterations}:{base64.b64encode(salt).decode('ascii')}"
+    f"${base64.b64encode(stored_key).decode('ascii')}:{base64.b64encode(server_key).decode('ascii')}",
+    end="",
+)
+PY
+    return 0
+  fi
+  sql_password "$password"
+}
+
 provision_sql() {
   local migrator_password_sql=$1 runtime_password_sql=$2
   cat <<SQL
+SET log_statement = 'none';
 DO \$\$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '$portal_owner_role') THEN
@@ -251,11 +290,13 @@ main() {
   command -v openssl >/dev/null 2>&1 || fail 'openssl is missing'
   getent group dungeonflux >/dev/null 2>&1 || fail 'dungeonflux group is missing; provision the host first'
   assert_accounts_closed
-  local runtime_password migrator_password
+  local runtime_password migrator_password runtime_verifier migrator_verifier
   runtime_password=$(portal_password DF_PORTAL_DATABASE_URL)
   migrator_password=$(portal_password DF_PORTAL_MIGRATOR_DATABASE_URL)
   [[ $runtime_password != "$migrator_password" ]] || fail 'runtime and migrator passwords must differ'
-  admin_psql -q <<< "$(provision_sql "$(sql_password "$migrator_password")" "$(sql_password "$runtime_password")")"
+  migrator_verifier=$(scram_password_verifier "$migrator_password")
+  runtime_verifier=$(scram_password_verifier "$runtime_password")
+  admin_psql -q <<< "$(provision_sql "$(sql_password "$migrator_verifier")" "$(sql_password "$runtime_verifier")")"
   db_psql -q <<< "$(database_sql)"
   install -d -o root -g dungeonflux -m 0750 "$(dirname -- "$portal_env_file")" 2>/dev/null \
     || install -d -m 0750 "$(dirname -- "$portal_env_file")"

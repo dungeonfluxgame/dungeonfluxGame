@@ -1899,7 +1899,9 @@ pub struct PricingMarginView {
 pub(super) struct UpdatePricingMarginRequest {
     profit_margin_bps: u32,
     #[serde(default)]
-    reason: Option<String>,
+    reason: String,
+    #[serde(default)]
+    operation: String,
 }
 
 /// `GET /app/api/admin/pricing/margin`: reads the current profit margin (operators only).
@@ -1922,15 +1924,29 @@ pub(super) async fn set_pricing_margin<S: AccountStore, M: EmailSender, P: Ports
     ApiBody(body): ApiBody<UpdatePricingMarginRequest>,
 ) -> ApiResult<PricingMarginView> {
     let operator = operator(&state, &caller, OperatorCapability::ProviderControl).await?;
-    let previous = state
+    let reason = reason_of(&body.reason)?;
+    let operation = ids::operation(&body.operation)?;
+    if body.profit_margin_bps > df_commerce::margin::MAX_PROFIT_MARGIN_BPS {
+        return Err(ApiFailure::of(ErrorCode::Invalid));
+    }
+    let previous = state.profit_margin_bps();
+    let target = reference(&format!(
+        "pricing_margin:{previous}->{}",
+        body.profit_margin_bps
+    ))?;
+    let _ = audited(
+        &state,
+        &operator,
+        AuditAction::Other,
+        target,
+        reason.clone(),
+        operation,
+        ActionOutcome::Done,
+    )
+    .await?;
+    let _ = state
         .set_profit_margin_bps(body.profit_margin_bps)
         .map_err(|_| ApiFailure::of(ErrorCode::Invalid))?;
-    let reason = body
-        .reason
-        .as_deref()
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .unwrap_or("admin_update");
     df_observe::record_audit_line(
         "app_api.admin",
         format!(

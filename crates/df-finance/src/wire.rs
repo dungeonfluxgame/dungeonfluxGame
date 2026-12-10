@@ -540,6 +540,8 @@ pub fn parse_credit_snapshot(value: &Value) -> Wire<CreditSnapshot> {
         attempt: parse_attempt_row(field(value, "attempt")?)?,
         shares,
         lots: list(value, "lots", parse_lot_row)?,
+        payer_liabilities_micro_dollars: std::collections::BTreeMap::new(),
+        balance_cap_micro_dollars: df_commerce::margin::DEFAULT_PILOT_BALANCE_CAP_MICRO_USD,
     })
 }
 
@@ -759,6 +761,8 @@ pub fn parse_dispute_snapshot(value: &Value) -> Wire<Option<DisputeSnapshot>> {
         payment_disputed_micro_dollars: disputed,
         payment_object_revision,
         payment_revision,
+        payer_liability_micro_dollars: 0,
+        balance_cap_micro_dollars: df_commerce::margin::DEFAULT_PILOT_BALANCE_CAP_MICRO_USD,
     }))
 }
 
@@ -768,6 +772,8 @@ pub fn parse_trial_snapshot(value: &Value) -> TrialSnapshot {
         payer_exists: present("payer"),
         trial_by_account: present("trial_by_account"),
         trial_by_email: present("trial_by_email"),
+        current_balance_micro_dollars: 0,
+        balance_cap_micro_dollars: df_commerce::margin::DEFAULT_PILOT_BALANCE_CAP_MICRO_USD,
     }
 }
 

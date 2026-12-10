@@ -186,3 +186,83 @@ fn checkpoint_with_extreme_entity_slot_is_rejected_without_allocating() {
     );
     assert_eq!(runtime.snapshot().expect("a snapshot"), before);
 }
+
+#[test]
+fn checkpoint_restore_rejects_excess_resources_draws_and_feed_and_rebuilds_order() {
+    use countersplat_ecs::MAX_DYNAMIC_RESOURCES;
+
+    use crate::{host_api::MAX_ANSWERED_DRAWS, limits::FEED_EVENTS};
+
+    let runtime = runtime();
+    let baseline = runtime.checkpoint().expect("a checkpoint");
+    let before = runtime.snapshot().expect("a snapshot");
+
+    // 1. Excess resources beyond MAX_DYNAMIC_RESOURCES are rejected.
+    let mut excess_res = serde_json::to_value(&baseline).expect("json");
+    let res_map = excess_res["resources"].as_object_mut().expect("resources");
+    for i in 0..=MAX_DYNAMIC_RESOURCES {
+        res_map.insert(format!("extra_{i}"), serde_json::json!(null));
+    }
+    let crafted: BattleCheckpoint = serde_json::from_value(excess_res).expect("read back");
+    let err = runtime
+        .restore(&crafted)
+        .expect_err("excess resources must be rejected");
+    assert!(err.to_string().contains("dynamic resource"), "got: {err}");
+    assert_eq!(runtime.snapshot().expect("a snapshot"), before);
+
+    // 2. Excess draws.answered beyond MAX_ANSWERED_DRAWS are rejected.
+    let mut excess_draws = serde_json::to_value(&baseline).expect("json");
+    let answered = excess_draws["draws"]["answered"]
+        .as_object_mut()
+        .expect("answered");
+    for i in 0..=MAX_ANSWERED_DRAWS {
+        answered.insert(format!("draw-{i}"), serde_json::json!([10]));
+    }
+    let crafted: BattleCheckpoint = serde_json::from_value(excess_draws).expect("read back");
+    let err = runtime
+        .restore(&crafted)
+        .expect_err("excess answered draws must be rejected");
+    assert!(err.to_string().contains("answered draw"), "got: {err}");
+    assert_eq!(runtime.snapshot().expect("a snapshot"), before);
+
+    // 3. Excess feed events beyond FEED_EVENTS are rejected.
+    let mut excess_feed = serde_json::to_value(&baseline).expect("json");
+    let events = excess_feed["feed"]["events"]
+        .as_array_mut()
+        .expect("feed events");
+    for i in 0..=FEED_EVENTS {
+        events.push(serde_json::json!({
+            "seq": (i + 1) as u64,
+            "name": "ping",
+            "payload": {}
+        }));
+    }
+    let crafted: BattleCheckpoint = serde_json::from_value(excess_feed).expect("read back");
+    let err = runtime
+        .restore(&crafted)
+        .expect_err("excess feed events must be rejected");
+    assert!(err.to_string().contains("feed event"), "got: {err}");
+    assert_eq!(runtime.snapshot().expect("a snapshot"), before);
+
+    // 4. Valid checkpoint with omitted draws.order restores and rebuilds order cleanly.
+    let mut missing_order = serde_json::to_value(&baseline).expect("json");
+    let answered = missing_order["draws"]["answered"]
+        .as_object_mut()
+        .expect("answered");
+    answered.clear();
+    answered.insert("draw-1".to_owned(), serde_json::json!([15]));
+    missing_order["draws"]
+        .as_object_mut()
+        .expect("draws")
+        .remove("order");
+    let valid: BattleCheckpoint = serde_json::from_value(missing_order).expect("read back");
+    runtime
+        .restore(&valid)
+        .expect("valid checkpoint with rebuilt order restores");
+    let roundtrip = serde_json::to_value(runtime.checkpoint().expect("checkpoint")).expect("json");
+    assert_eq!(
+        roundtrip["draws"]["order"],
+        serde_json::json!(["draw-1"]),
+        "order must be rebuilt from answered draws"
+    );
+}

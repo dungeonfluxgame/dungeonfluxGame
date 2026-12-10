@@ -411,7 +411,7 @@ impl MusicTable {
         {
             return Err(TableCause::InvalidTension);
         }
-        if Path::new(&self.music_directory).is_absolute() || self.music_directory.is_empty() {
+        if !is_safe_music_directory(&self.music_directory) {
             return Err(TableCause::InvalidMusicDirectory);
         }
         let mut kinds = HashSet::new();
@@ -597,6 +597,36 @@ pub fn music_phase(phase: TempoPhase) -> MusicPhase {
         TempoPhase::Peak => MusicPhase::Peak,
         TempoPhase::Release => MusicPhase::Release,
     }
+}
+
+/// The shipped shared music directory relative to `assets/battle/audio/music.json`.
+pub(crate) const SHIPPED_MUSIC_DIRECTORY: &str = "../../music";
+
+/// Checks that `music_directory` is either the shipped sibling music directory (`../../music`) or
+/// a relative path consisting exclusively of `Component::Normal` segments (rejecting `..`, `.`,
+/// root/prefix paths, backslashes, drive colons, and control characters).
+fn is_safe_music_directory(dir: &str) -> bool {
+    if dir == SHIPPED_MUSIC_DIRECTORY {
+        return true;
+    }
+    if dir.is_empty()
+        || dir.starts_with('/')
+        || dir.contains('\\')
+        || dir.contains(':')
+        || dir.chars().any(char::is_control)
+    {
+        return false;
+    }
+    let mut has_normal = false;
+    for component in Path::new(dir).components() {
+        match component {
+            std::path::Component::Normal(part) if !part.is_empty() => {
+                has_normal = true;
+            }
+            _ => return false,
+        }
+    }
+    has_normal
 }
 
 /// A track id, profile id or file name: letters, digits, '-', '_' and '.', not starting with '.'.

@@ -19,7 +19,9 @@
 
 use std::io::Cursor;
 
-use image::{DynamicImage, GenericImageView, imageops::FilterType};
+use image::{
+    DynamicImage, GenericImageView, ImageFormat, ImageReader, Limits, imageops::FilterType,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -57,6 +59,16 @@ const CROP_SIDE_PX: u32 = 384;
 const CROP_MARGIN_PERMILLE: u32 = 100;
 /// The JPEG quality of every question picture, 0 to 100.
 const JPEG_QUALITY_0_100: u8 = 85;
+/// Largest single input image admitted (scene or portrait), in bytes.
+const MAX_INPUT_IMAGE_BYTES: usize = 32 * 1024 * 1024;
+/// Largest width or height admitted for any input image, in pixels.
+const MAX_IMAGE_DIMENSION_PX: u32 = 16_384;
+/// Most pixels admitted in any single input image.
+const MAX_IMAGE_PIXELS: u64 = 20_000_000;
+/// Maximum single-image decoder allocation, in bytes.
+const MAX_DECODE_ALLOC_BYTES: u64 = 64 * 1024 * 1024;
+/// Cumulative decoded and encoded byte budget across the whole scene, crops and portraits.
+const MAX_TOTAL_DECODED_BYTES: u64 = 256 * 1024 * 1024;
 
 /// One region of the picture, in thousandths of its width and height: `left` and `top`
 /// inclusive, `right` and `bottom` exclusive.
@@ -202,6 +214,62 @@ fn validate_request(request: &IdentifyRequest) -> Result<(), IdentifyError> {
     Ok(())
 }
 
+fn charge_budget(remaining: &mut u64, amount: u64) -> Result<(), IdentifyError> {
+    *remaining = remaining
+        .checked_sub(amount)
+        .ok_or(IdentifyError::Picture)?;
+    Ok(())
+}
+
+fn decode_bounded_image(
+    bytes: &[u8],
+    remaining_budget: &mut u64,
+) -> Result<DynamicImage, IdentifyError> {
+    if bytes.is_empty() || bytes.len() > MAX_INPUT_IMAGE_BYTES {
+        return Err(IdentifyError::Picture);
+    }
+    let guessed = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|_| IdentifyError::Picture)?;
+    let format = match guessed.format() {
+        Some(format @ (ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP)) => format,
+        _ => return Err(IdentifyError::Picture),
+    };
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_IMAGE_DIMENSION_PX);
+    limits.max_image_height = Some(MAX_IMAGE_DIMENSION_PX);
+    limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
+
+    let mut probe = ImageReader::with_format(Cursor::new(bytes), format);
+    probe.limits(limits.clone());
+    let (width, height) = probe
+        .into_dimensions()
+        .map_err(|_| IdentifyError::Picture)?;
+    if width == 0
+        || height == 0
+        || width > MAX_IMAGE_DIMENSION_PX
+        || height > MAX_IMAGE_DIMENSION_PX
+    {
+        return Err(IdentifyError::Picture);
+    }
+    let pixels = u64::from(width)
+        .checked_mul(u64::from(height))
+        .ok_or(IdentifyError::Picture)?;
+    if pixels > MAX_IMAGE_PIXELS {
+        return Err(IdentifyError::Picture);
+    }
+    let decoded_estimate = pixels.checked_mul(4).ok_or(IdentifyError::Picture)?;
+    let input_bytes = u64::try_from(bytes.len()).map_err(|_| IdentifyError::Picture)?;
+    let total_charge = input_bytes
+        .checked_add(decoded_estimate)
+        .ok_or(IdentifyError::Picture)?;
+    charge_budget(remaining_budget, total_charge)?;
+
+    let mut decoder = ImageReader::with_format(Cursor::new(bytes), format);
+    decoder.limits(limits);
+    decoder.decode().map_err(|_| IdentifyError::Picture)
+}
+
 fn jpeg(picture: &DynamicImage, side: u32) -> Result<Vec<u8>, IdentifyError> {
     let (width, height) = picture.dimensions();
     let shown = if width.max(height) > side {
@@ -216,21 +284,38 @@ fn jpeg(picture: &DynamicImage, side: u32) -> Result<Vec<u8>, IdentifyError> {
     Ok(out.into_inner())
 }
 
-fn crop(picture: &DynamicImage, candidate: CandidateBox) -> Result<Vec<u8>, IdentifyError> {
-    let (width, height) = picture.dimensions();
-    let at = |permille: u16, whole: u32| u32::from(permille) * whole / 1000;
-    let (left, top) = (
-        at(candidate.left_permille, width),
-        at(candidate.top_permille, height),
-    );
-    let right = at(candidate.right_permille, width).max(left + 1);
-    let bottom = at(candidate.bottom_permille, height).max(top + 1);
-    let margin_x = (right - left) * CROP_MARGIN_PERMILLE / 1000;
-    let margin_y = (bottom - top) * CROP_MARGIN_PERMILLE / 1000;
+fn crop_rect(width: u32, height: u32, candidate: CandidateBox) -> (u32, u32, u32, u32) {
+    let w_full = u64::from(width);
+    let h_full = u64::from(height);
+    let at = |permille: u16, whole: u64| u64::from(permille) * whole / 1000;
+    let left = at(candidate.left_permille, w_full);
+    let top = at(candidate.top_permille, h_full);
+    let right = at(candidate.right_permille, w_full)
+        .max(left.saturating_add(1))
+        .min(w_full);
+    let bottom = at(candidate.bottom_permille, h_full)
+        .max(top.saturating_add(1))
+        .min(h_full);
+    let margin_x = right.saturating_sub(left) * u64::from(CROP_MARGIN_PERMILLE) / 1000;
+    let margin_y = bottom.saturating_sub(top) * u64::from(CROP_MARGIN_PERMILLE) / 1000;
     let x = left.saturating_sub(margin_x);
     let y = top.saturating_sub(margin_y);
-    let w = (right + margin_x).min(width).saturating_sub(x).max(1);
-    let h = (bottom + margin_y).min(height).saturating_sub(y).max(1);
+    let w = right
+        .saturating_add(margin_x)
+        .min(w_full)
+        .saturating_sub(x)
+        .max(1);
+    let h = bottom
+        .saturating_add(margin_y)
+        .min(h_full)
+        .saturating_sub(y)
+        .max(1);
+    (x as u32, y as u32, w as u32, h as u32)
+}
+
+fn crop(picture: &DynamicImage, candidate: CandidateBox) -> Result<Vec<u8>, IdentifyError> {
+    let (width, height) = picture.dimensions();
+    let (x, y, w, h) = crop_rect(width, height, candidate);
     jpeg(&picture.crop_imm(x, y, w, h), CROP_SIDE_PX)
 }
 
@@ -280,16 +365,21 @@ struct AssignmentRecord {
 /// Prepares the question for `request`: the pictures, the instructions, the facts and the schema.
 pub fn ask(request: &IdentifyRequest) -> Result<IdentityQuestion, IdentifyError> {
     validate_request(request)?;
-    let picture = image::load_from_memory(&request.picture).map_err(|_| IdentifyError::Picture)?;
+    let mut remaining_budget = MAX_TOTAL_DECODED_BYTES;
+    let picture = decode_bounded_image(&request.picture, &mut remaining_budget)?;
     let count = request.candidates.len();
+    let whole_jpeg = jpeg(&picture, PICTURE_SIDE_PX)?;
+    charge_budget(&mut remaining_budget, whole_jpeg.len() as u64)?;
     let mut pictures = vec![QuestionPicture {
         label: "The whole scene".to_owned(),
-        jpeg: jpeg(&picture, PICTURE_SIDE_PX)?,
+        jpeg: whole_jpeg,
     }];
     for (number, candidate) in request.candidates.iter().enumerate() {
+        let crop_jpeg = crop(&picture, *candidate)?;
+        charge_budget(&mut remaining_budget, crop_jpeg.len() as u64)?;
         pictures.push(QuestionPicture {
             label: format!("Candidate {}", number + 1),
-            jpeg: crop(&picture, *candidate)?,
+            jpeg: crop_jpeg,
         });
     }
     let names: Vec<String> = request
@@ -301,12 +391,13 @@ pub fn ask(request: &IdentifyRequest) -> Result<IdentityQuestion, IdentifyError>
     for (character, name) in request.characters.iter().zip(&names) {
         let portrait = match &character.portrait {
             Some(bytes) => {
-                let reference =
-                    image::load_from_memory(bytes).map_err(|_| IdentifyError::Picture)?;
+                let reference = decode_bounded_image(bytes, &mut remaining_budget)?;
+                let portrait_jpeg = jpeg(&reference, CROP_SIDE_PX)?;
+                charge_budget(&mut remaining_budget, portrait_jpeg.len() as u64)?;
                 let label = format!("Reference portrait of {name}");
                 pictures.push(QuestionPicture {
                     label: label.clone(),
-                    jpeg: jpeg(&reference, CROP_SIDE_PX)?,
+                    jpeg: portrait_jpeg,
                 });
                 Some(label)
             }
@@ -546,5 +637,80 @@ mod tests {
         let mut unreadable = request();
         unreadable.picture = b"not a picture".to_vec();
         assert_eq!(ask(&unreadable), Err(IdentifyError::Picture));
+    }
+
+    fn png_crc32(bytes: &[u8]) -> u32 {
+        let mut crc = !0_u32;
+        for byte in bytes {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xedb8_8320 & (0_u32.wrapping_sub(crc & 1)));
+            }
+        }
+        !crc
+    }
+
+    fn spoofed_png_dimensions(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = png(1, 1);
+        bytes[16..20].copy_from_slice(&width.to_be_bytes());
+        bytes[20..24].copy_from_slice(&height.to_be_bytes());
+        let crc = png_crc32(&bytes[12..29]);
+        bytes[29..33].copy_from_slice(&crc.to_be_bytes());
+        bytes
+    }
+
+    #[test]
+    fn crop_rect_handles_u32_max_dimensions_without_overflow() {
+        for candidate in [
+            CandidateBox {
+                left_permille: 0,
+                top_permille: 0,
+                right_permille: 1000,
+                bottom_permille: 1000,
+            },
+            CandidateBox {
+                left_permille: 500,
+                top_permille: 500,
+                right_permille: 1000,
+                bottom_permille: 1000,
+            },
+            CandidateBox {
+                left_permille: 999,
+                top_permille: 999,
+                right_permille: 1000,
+                bottom_permille: 1000,
+            },
+        ] {
+            let (x, y, w, h) = crop_rect(u32::MAX, u32::MAX, candidate);
+            assert!(w >= 1 && h >= 1);
+            assert!(u64::from(x) + u64::from(w) <= u64::from(u32::MAX));
+            assert!(u64::from(y) + u64::from(h) <= u64::from(u32::MAX));
+        }
+    }
+
+    #[test]
+    fn ask_rejects_high_pixel_count_excessive_dimension_and_budget_overflow() {
+        // 10_000 x 10_000 = 100M pixels (> MAX_IMAGE_PIXELS) rejected from header.
+        let mut bomb = request();
+        bomb.picture = spoofed_png_dimensions(10_000, 10_000);
+        assert_eq!(ask(&bomb), Err(IdentifyError::Picture));
+
+        // 20_000 x 1 exceeds MAX_IMAGE_DIMENSION_PX (16_384).
+        let mut wide = request();
+        wide.picture = spoofed_png_dimensions(20_000, 1);
+        assert_eq!(ask(&wide), Err(IdentifyError::Picture));
+
+        // Portrait with spoofed dimensions is also rejected before decoding.
+        let mut bad_portrait = request();
+        bad_portrait.characters[0].portrait = Some(spoofed_png_dimensions(10_000, 10_000));
+        assert_eq!(ask(&bad_portrait), Err(IdentifyError::Picture));
+
+        // Tight cumulative budget rejects valid images once exhausted.
+        let small = png(32, 32);
+        let mut tiny_budget = 100_u64;
+        assert_eq!(
+            decode_bounded_image(&small, &mut tiny_budget),
+            Err(IdentifyError::Picture)
+        );
     }
 }

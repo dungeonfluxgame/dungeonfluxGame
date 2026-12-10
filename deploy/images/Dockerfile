@@ -210,6 +210,7 @@ LABEL org.opencontainers.image.title="dungeonflux-edge" \
 COPY --from=build-edge /usr/bin/caddy /usr/bin/caddy
 # COPY does not carry the file capability the stock image sets so that Caddy can bind ports 80 and 443 as a non-root user; set it again.
 RUN setcap cap_net_bind_service=+ep /usr/bin/caddy
+USER 65532:65532
 
 # ---------------------------------------------------------------------------------------------
 # backup: the one-shot tools of the nightly backup (df-backup): pg_dump (the PostgreSQL image already has it, at the pinned version),
@@ -228,3 +229,4 @@ LABEL org.opencontainers.image.title="dungeonflux-backup" \
 RUN apt-get update \
     && apt-get install -y --no-install-recommends age awscli ca-certificates \
     && rm -rf /var/lib/apt/lists/*
+USER 65532:65532

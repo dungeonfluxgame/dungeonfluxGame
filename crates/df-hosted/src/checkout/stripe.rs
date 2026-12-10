@@ -757,7 +757,7 @@ impl Stripe {
         let row = transaction
             .query_opt(
                 "SELECT account_id,amount_cents,currency,is_test_mode,stripe_session_id,paid,\
-                 taken_back,payment_intent FROM hosted.stripe_checkout \
+                 taken_back,payment_intent,on_hold,expired FROM hosted.stripe_checkout \
                  WHERE operation_id=$1 FOR UPDATE",
                 &[&&operation.as_bytes()[..]],
             )
@@ -771,7 +771,9 @@ impl Stripe {
         let stripe_session: Option<String> = row.try_get(4).map_err(Error::Database)?;
         let paid: bool = row.try_get(5).map_err(Error::Database)?;
         let linked: Option<String> = row.try_get(7).map_err(Error::Database)?;
-        if row.try_get::<_, bool>(6).map_err(Error::Database)? {
+        let on_hold: bool = row.try_get(8).map_err(Error::Database)?;
+        let expired: bool = row.try_get(9).map_err(Error::Database)?;
+        if row.try_get::<_, bool>(6).map_err(Error::Database)? || (!paid && on_hold && expired) {
             return Ok(());
         }
         if session.amount_total != i64::from(cents)
@@ -822,7 +824,7 @@ impl Stripe {
             // this receipt, so the credit is never spendable before they apply.
             let account = AccountId::from_bytes(&account).map_err(|_| Error::Mismatch)?;
             let facts = settlement::facts(&transaction, &receipt).await?;
-            let ledger = finance
+            let ledger = match finance
                 .stripe_purchase(
                     account,
                     u32::try_from(cents).map_err(|_| Error::Mismatch)?,
@@ -831,7 +833,34 @@ impl Stripe {
                     &facts,
                 )
                 .await
-                .map_err(Error::Finance)?;
+            {
+                Ok(ledger) => ledger,
+                Err(PortError::Refused(df_account_app::wire::Refusal::AmountOutOfRange)) => {
+                    // Terminal balance-cap collision at settlement: keep `paid = false` (no credit
+                    // granted), close `replayable` (`expired = true`) and flag `on_hold = true`
+                    // for operator refund/remediation, and commit `hosted.stripe_event` so Stripe
+                    // does not enter an infinite 503 retry storm.
+                    transaction
+                        .execute(
+                            "UPDATE hosted.stripe_checkout \
+                             SET paid = false, expired = true, on_hold = true \
+                             WHERE operation_id=$1",
+                            &[&&operation.as_bytes()[..]],
+                        )
+                        .await
+                        .map_err(Error::Database)?;
+                    transaction.commit().await.map_err(Error::Database)?;
+                    df_observe::record_audit_line(
+                        "hosted.stripe_settlement_balance_cap_exceeded",
+                        format!(
+                            "SPEND stripe_settlement_balance_cap_exceeded operation={reference} \
+                             event={event} cents={cents} action=operator_review_required"
+                        ),
+                    );
+                    return Err(Error::BalanceCapExceeded);
+                }
+                Err(err) => return Err(Error::Finance(err)),
+            };
             let settled = settlement::Settled::of(ledger, &facts);
             if !settled.ledger.found {
                 return Err(Error::Finance(PortError::Unavailable));

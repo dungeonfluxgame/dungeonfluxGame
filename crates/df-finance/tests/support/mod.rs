@@ -29,7 +29,7 @@ pub mod world;
 /// Never these ports: the game's and the other owned test servers.
 const FORBIDDEN_PORTS: [u16; 4] = [0, 55517, 55439, 63309];
 
-pub const MIGRATIONS: [(&str, &str); 15] = [
+pub const MIGRATIONS: [(&str, &str); 16] = [
     (
         "0020",
         include_str!("../../../df-persistence/migrations/0020_finance_journal.sql"),
@@ -91,6 +91,10 @@ pub const MIGRATIONS: [(&str, &str); 15] = [
     (
         "0050",
         include_str!("../../../df-persistence/migrations/0050_imagery_campaign_release_guard.sql"),
+    ),
+    (
+        "0092",
+        include_str!("../../../df-persistence/migrations/0092_finance_balance_cap_invariant.sql"),
     ),
 ];
 

@@ -16,6 +16,18 @@ use df_narrative::{
 };
 use df_table_host::battle_bridge::{Story, ashen_crown_gauntlet, translate_feed_event};
 
+/// Maximum narrative beats retained in memory per [`GauntletSession`].
+pub const MAX_GAUNTLET_BEATS: usize = 256;
+
+/// Why a gauntlet wave advance could not begin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdvanceBeginError {
+    /// Another wave advance is already in flight for this level.
+    AlreadyAdvancing,
+    /// The gauntlet is already on its final wave.
+    NoNextWave,
+}
+
 /// Public JSON view of a running gauntlet on a CounterSplat level (`GET /battle/gauntlet/{level}`).
 #[derive(Debug, Clone, Serialize)]
 pub struct GauntletView {
@@ -45,6 +57,7 @@ pub struct GauntletSession {
     last_seq: u64,
     last_round: u32,
     wave_recorded: bool,
+    advancing: bool,
     pub summary: GauntletSummary,
     pub beats: Vec<CombatNarrativeBeat>,
 }
@@ -65,6 +78,7 @@ impl GauntletSession {
             last_seq: 0,
             last_round: 1,
             wave_recorded: false,
+            advancing: false,
             summary: GauntletSummary::default(),
             beats,
         }
@@ -100,6 +114,7 @@ impl GauntletSession {
                 &mut self.story.steering,
             );
             self.beats.extend(emitted);
+            trim_beats(&mut self.beats);
         }
 
         let wave_winner = snapshot
@@ -159,6 +174,34 @@ impl GauntletSession {
             .map(|wave| wave.preset_id.clone())
     }
 
+    /// Atomically reserves a wave transition so concurrent requests cannot skip a wave.
+    pub fn begin_advance(&mut self) -> Result<(usize, String), AdvanceBeginError> {
+        if self.advancing {
+            return Err(AdvanceBeginError::AlreadyAdvancing);
+        }
+        let Some(preset) = self.next_preset() else {
+            return Err(AdvanceBeginError::NoNextWave);
+        };
+        self.advancing = true;
+        Ok((self.current_wave, preset))
+    }
+
+    /// Commits a reserved wave transition if the session is still on `expected_wave`, clearing
+    /// the in-flight guard and returning the new 1-based wave number.
+    pub fn complete_advance(&mut self, expected_wave: usize) -> Option<usize> {
+        self.advancing = false;
+        if self.current_wave != expected_wave {
+            return None;
+        }
+        self.advance()?;
+        Some(self.current_wave + 1)
+    }
+
+    /// Releases an in-flight wave transition after an error or cancellation.
+    pub fn cancel_advance(&mut self) {
+        self.advancing = false;
+    }
+
     /// Advances to the next wave if one remains, returning the next preset id.
     pub fn advance(&mut self) -> Option<String> {
         if self.current_wave + 1 >= self.waves.len() {
@@ -172,6 +215,13 @@ impl GauntletSession {
         let wave = self.waves[self.current_wave].clone();
         prepare_wave_narrative(&mut self.story, &wave, &mut self.beats);
         Some(wave.preset_id)
+    }
+}
+
+fn trim_beats(beats: &mut Vec<CombatNarrativeBeat>) {
+    if beats.len() > MAX_GAUNTLET_BEATS {
+        let drop_count = beats.len() - MAX_GAUNTLET_BEATS;
+        beats.drain(..drop_count);
     }
 }
 
@@ -232,6 +282,7 @@ fn prepare_wave_narrative(
         tactical_note: format!("{}: \"{}\"", wave.boss_name, wave.boss_taunt),
         tension_delta: 10,
     });
+    trim_beats(beats);
 }
 
 #[cfg(test)]
@@ -318,5 +369,42 @@ mod tests {
         assert!(ask.facts.get("twist").is_some());
         assert_eq!(ask.facts["story"]["boss_name"], json!("Lord Cassian"));
         let _ = BTreeMap::<String, String>::new();
+    }
+
+    #[test]
+    fn gauntlet_session_prevents_concurrent_wave_skip_and_caps_beats() {
+        let mut session = GauntletSession::start_ashen_crown();
+        let (expected_wave, preset) = session.begin_advance().expect("first advance begins");
+        assert_eq!(expected_wave, 0);
+        assert_eq!(preset, "gauntlet_w2_vampire");
+        // Concurrent second begin_advance is rejected while the first is in flight.
+        assert_eq!(
+            session.begin_advance(),
+            Err(AdvanceBeginError::AlreadyAdvancing)
+        );
+        // Cancel restores ability to advance.
+        session.cancel_advance();
+        let (expected_wave, _) = session.begin_advance().expect("re-begins after cancel");
+        // Mismatched expected wave does not advance.
+        assert_eq!(session.complete_advance(expected_wave + 1), None);
+        assert_eq!(session.current_wave, 0);
+        // Matching expected wave advances by exactly one wave.
+        let (expected_wave, _) = session.begin_advance().expect("begins");
+        assert_eq!(session.complete_advance(expected_wave), Some(2));
+        assert_eq!(session.current_wave, 1);
+
+        // Beats list is bounded at MAX_GAUNTLET_BEATS retaining newest entries.
+        let template = session.beats[0].clone();
+        for idx in 0..(MAX_GAUNTLET_BEATS + 40) {
+            let mut beat = template.clone();
+            beat.headline = format!("beat-{idx}");
+            session.beats.push(beat);
+            trim_beats(&mut session.beats);
+        }
+        assert_eq!(session.beats.len(), MAX_GAUNTLET_BEATS);
+        assert_eq!(
+            session.beats.last().map(|b| b.headline.as_str()),
+            Some(format!("beat-{}", MAX_GAUNTLET_BEATS + 39).as_str())
+        );
     }
 }

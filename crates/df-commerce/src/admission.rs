@@ -348,8 +348,9 @@ fn hold_shares(
                 .lots
                 .iter()
                 .filter(|lot| lot.state == LotState::Active)
-                .map(|lot| lot.allocated_micro_dollars)
-                .sum();
+                .fold(0_u64, |acc, lot| {
+                    acc.saturating_add(lot.allocated_micro_dollars)
+                });
             let hourly_remaining = allocation
                 .approved_hourly_ceiling_micro_dollars
                 .saturating_sub(allocation.charged_last_hour_micro_dollars)

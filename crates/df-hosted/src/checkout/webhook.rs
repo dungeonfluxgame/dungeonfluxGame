@@ -166,6 +166,11 @@ async fn receive(State(checkout): State<Checkout>, headers: HeaderMap, body: Byt
     };
     match stripe.credit(&event.id, session, &checkout.finance).await {
         Ok(()) => StatusCode::OK,
+        Err(Error::BalanceCapExceeded) => {
+            // Terminal balance-cap refusal already committed the webhook event and flagged the
+            // receipt on_hold for operator remediation; acknowledge so Stripe stops retrying.
+            StatusCode::OK
+        }
         Err(error) => {
             error.audit();
             match error {

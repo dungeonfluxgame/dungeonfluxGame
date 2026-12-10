@@ -395,13 +395,24 @@ async fn a_forged_polling_locator_is_rejected_before_any_egress() {
             Err(other) => panic!("wrong refusal for {forged:?}: {other:?}"),
         }
     }
-    let hostile = BflPortraitCheckpoint::decode(
-        "bfl-portrait-v2|http://127.0.0.1:9|flux-3-image|https://evil.test/v1/get_result?id=x|x|",
-    )
-    .expect("hostile locator keeps its shape at decode");
+    // Unlisted remote host is already rejected at checkpoint decode time.
+    assert_eq!(
+        BflPortraitCheckpoint::decode(concat!(
+            "bfl-portrait-v2|http://127.0.0.1:9|flux-3-image|",
+            "https://evil.test/v1/get_result?id=x|x|",
+        )),
+        Err(ApiError::InvalidRequest)
+    );
+    // An allowlisted host that mismatches the configured executor origin decodes
+    // but is refused at resume.
+    let mismatched = BflPortraitCheckpoint::decode(concat!(
+        "bfl-portrait-v2|http://127.0.0.1:9|flux-3-image|",
+        "https://api.bfl.ai/v1/get_result?id=x|x|",
+    ))
+    .expect("allowlisted host keeps its shape at decode");
     assert_eq!(
         executor
-            .resume_portrait(&hostile, Duration::from_secs(2))
+            .resume_portrait(&mismatched, Duration::from_secs(2))
             .await
             .map(|_| ()),
         Err(ApiError::InvalidRequest)

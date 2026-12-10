@@ -72,6 +72,8 @@ impl VerifiedAccountId {
 
 /// The directory of the players books, under the playground's directory.
 pub(crate) const PLAYERS_DIRECTORY: &str = "players";
+/// Maximum non-shared heroes any single seat/friend/account owner may hold.
+pub(crate) const MAX_HEROES_PER_OWNER: usize = 32;
 const SEAT_BOOK_FILE: &str = "seat-book.json";
 const FRIENDS_FILE: &str = "friends.json";
 const HEROES_FILE: &str = "heroes.json";
@@ -623,6 +625,14 @@ impl Books {
             })
     }
 
+    /// Number of non-shared heroes owned by `record` (by seat key, friend profile, or account).
+    fn owned_hero_count(&self, record: &SeatRecord) -> usize {
+        self.heroes
+            .iter()
+            .filter(|hero| Self::seat_owns_hero(record, hero))
+            .count()
+    }
+
     /// Makes `hero`, one of the player's own heroes (including cross-account synced heroes) or an
     /// unclaimed shared starter hero, the one they play at their seat.
     pub(crate) fn choose_hero(&mut self, key: &KeyHash, hero: u64) -> Result<SeatCard, SeatError> {
@@ -983,7 +993,9 @@ impl Books {
         now_ms: u64,
     ) -> Result<HeroCard, SeatError> {
         let caller = self.seat_of(key).ok_or(SeatError::UnknownKey)?.clone();
-        if self.heroes.len() >= MAXIMUM_HEROES {
+        if self.heroes.len() >= MAXIMUM_HEROES
+            || self.owned_hero_count(&caller) >= MAX_HEROES_PER_OWNER
+        {
             return Err(SeatError::HeroesFull);
         }
         let decoded = passport::decode(code).map_err(|_| SeatError::NotApplied)?;
@@ -1102,7 +1114,9 @@ impl Books {
         let record = self
             .record_at(seat)
             .ok_or(SeatError::UnknownSeat { seat })?;
-        if self.heroes.len() >= MAXIMUM_HEROES {
+        if self.heroes.len() >= MAXIMUM_HEROES
+            || self.owned_hero_count(record) >= MAX_HEROES_PER_OWNER
+        {
             return Err(SeatError::HeroesFull);
         }
         let id = self

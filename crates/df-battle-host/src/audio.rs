@@ -17,7 +17,7 @@ use serde_json::Value;
 use df_battlefield::audio::{AudioManifest, Bus, split_file};
 use df_battlefield::wire::{AUDIO_MANIFEST_FILE, AudioLogEntry, AudioLogReport, AudioMix};
 
-use crate::routes::{BattleHost, sanitize_log_token, send_file};
+use crate::routes::{BattleHost, sanitize_log_token, send_file_within};
 use crate::scene::scene_file_for;
 use crate::vfx::MOST_LOG_ENTRIES;
 
@@ -52,6 +52,32 @@ pub fn file_path(
     }
     let (source, path) = split_file(file)?;
     Some(library.join(manifest.sources.get(source)?).join(path))
+}
+
+/// Resolves `(containment_root, candidate_path)` for `file`, verifying that the source directory
+/// remains inside the shared assets root (never escaping via `..` or symlinks).
+fn file_root_and_path(
+    assets_directory: &FilePath,
+    manifest: &AudioManifest,
+    file: &str,
+) -> Option<(PathBuf, PathBuf)> {
+    let library = assets_directory.join(AUDIO_DIRECTORY);
+    if file == AUDIO_MANIFEST_FILE {
+        return Some((library.clone(), library.join(AUDIO_MANIFEST_FILE)));
+    }
+    if !manifest.files().any(|listed| listed == file) {
+        return None;
+    }
+    let (source, rel_path) = split_file(file)?;
+    let source_spec = manifest.sources.get(source)?;
+    let source_root = library.join(source_spec);
+    let allowed_base = assets_directory.parent().unwrap_or(assets_directory);
+    let canonical_base = std::fs::canonicalize(allowed_base).ok()?;
+    let canonical_source = std::fs::canonicalize(&source_root).ok()?;
+    if !canonical_source.starts_with(&canonical_base) {
+        return None;
+    }
+    Some((canonical_source.clone(), canonical_source.join(rel_path)))
 }
 
 /// The `BATTLE audio` line of one sound on `level`. `offset_ms` is when it is heard less when
@@ -96,12 +122,12 @@ pub async fn file(State(host): State<Arc<BattleHost>>, Path(file): Path<String>)
     let wanted = file.clone();
     let found = tokio::task::spawn_blocking(move || {
         read_manifest(&assets).map(|manifest| {
-            let path = file_path(&assets, &manifest, &wanted);
-            (manifest, path)
+            let resolved = file_root_and_path(&assets, &manifest, &wanted);
+            (manifest, resolved)
         })
     })
     .await;
-    let (manifest, path) = match found {
+    let (manifest, resolved) = match found {
         Ok(Ok(found)) => found,
         Ok(Err(error)) => {
             record(format!("BATTLE audio manifest_unreadable error={error:?}"));
@@ -109,7 +135,7 @@ pub async fn file(State(host): State<Arc<BattleHost>>, Path(file): Path<String>)
         }
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
-    let Some(path) = path else {
+    let Some((root, path)) = resolved else {
         record(format!(
             "BATTLE audio file_refused file={}",
             sanitize_log_token(&file)
@@ -123,7 +149,7 @@ pub async fn file(State(host): State<Arc<BattleHost>>, Path(file): Path<String>)
             manifest.ambience.len(),
         ));
     }
-    send_file(path, &file, file == AUDIO_MANIFEST_FILE).await
+    send_file_within(root, path, &file, file == AUDIO_MANIFEST_FILE).await
 }
 
 /// POST `wire::path::AUDIO_LOG`: records the page's sounds on `level`.

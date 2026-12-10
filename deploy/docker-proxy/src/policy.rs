@@ -18,11 +18,13 @@ pub enum Kind {
     Other,
 }
 
-/// The result of `symlink_metadata` (it never follows a symlink): the kind of the object and its owner.
+/// The result of `symlink_metadata` (never follows a symlink): kind, owner, mode and link count.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Meta {
     pub kind: Kind,
     pub uid: u32,
+    pub mode: u32,
+    pub nlink: u64,
 }
 
 /// Looks at one path without following a symlink. The production implementation is `FsProbe`; tests use a map.
@@ -53,6 +55,8 @@ impl Probe for FsProbe {
             Ok(Meta {
                 kind,
                 uid: metadata.uid(),
+                mode: metadata.mode(),
+                nlink: metadata.nlink(),
             })
         }
         #[cfg(not(unix))]
@@ -101,16 +105,44 @@ impl Policy {
     }
 }
 
-/// Why a request was refused. The text is for the log and for the 403 body; it never contains the request body.
+/// Minimum and maximum Docker Engine API minor versions admitted under `/v1.<minor>/`.
+pub const MIN_API_MINOR: u32 = 40;
+pub const MAX_API_MINOR: u32 = 99;
+
+const CANONICAL_RUNTIME_FILTER: &str =
+    "%7B%22label%22%3A%5B%22com.dungeonflux.role%3Druntime%22%5D%7D";
+
+/// Why a request was refused. The text is for the log and for the 403 body; it never contains
+/// the request body.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Refusal(pub String);
+
+/// A policy-approved request rebuilt into its canonical forwarded target and JSON body.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CanonicalRequest {
+    pub target: String,
+    pub body: Vec<u8>,
+    pub is_wait: bool,
+    pub is_stop: bool,
+}
 
 fn refuse<T>(reason: impl Into<String>) -> Result<T, Refusal> {
     Err(Refusal(reason.into()))
 }
 
-/// Decide one request. `target` is the request target exactly as received (path and optional query).
+/// Decide one request. `target` is the request target as received (path and optional query).
 pub fn check(policy: &Policy, method: &str, target: &str, body: &[u8]) -> Result<(), Refusal> {
+    canonical_request(policy, method, target, body).map(|_| ())
+}
+
+/// Validate one request and reconstruct a canonical forwarded target and JSON body so raw query
+/// syntax, parameter ordering, or duplicate keys are never forwarded verbatim to Docker.
+pub fn canonical_request(
+    policy: &Policy,
+    method: &str,
+    target: &str,
+    body: &[u8],
+) -> Result<CanonicalRequest, Refusal> {
     let (path, query) = match target.split_once('?') {
         Some((path, query)) => (path, query),
         None => (target, ""),
@@ -120,75 +152,193 @@ pub fn check(policy: &Policy, method: &str, target: &str, body: &[u8]) -> Result
         || path.contains("..")
         || path.contains("//")
         || path.contains(';')
+        || path.bytes().any(|b| !(0x21..=0x7e).contains(&b))
     {
         return refuse("the path contains an encoded, relative or non-ASCII part");
     }
-    let path = strip_version(path);
+    if !query.is_ascii()
+        || query.contains(';')
+        || query.bytes().any(|b| !(0x21..=0x7e).contains(&b))
+    {
+        return refuse("the query contains a disallowed, control, whitespace or non-ASCII part");
+    }
+    let (version_prefix, path) = split_version(path)?;
     let query = parse_query(query)?;
 
     let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     match (method, segments.as_slice()) {
         ("GET", ["_ping"]) | ("HEAD", ["_ping"]) => {
             no_body(body)?;
-            only_params(&query, &[])
+            only_params(&query, &[])?;
+            Ok(CanonicalRequest {
+                target: format!("{version_prefix}/_ping"),
+                body: Vec::new(),
+                is_wait: false,
+                is_stop: false,
+            })
         }
         ("POST", ["containers", "create"]) => {
             only_params(&query, &["name"])?;
             let name = param(&query, "name")
                 .ok_or_else(|| Refusal("a runtime container needs a name".into()))?;
             runtime_name(name)?;
-            create_body(policy, name, body)
+            let canonical_body = create_body(policy, name, body)?;
+            Ok(CanonicalRequest {
+                target: format!("{version_prefix}/containers/create?name={name}"),
+                body: canonical_body,
+                is_wait: false,
+                is_stop: false,
+            })
         }
         ("GET", ["containers", "json"]) => {
             no_body(body)?;
             only_params(&query, &["all", "filters"])?;
+            let mut params: Vec<String> = Vec::new();
+            if let Some(all) = param(&query, "all") {
+                bool_param_ok("all", all)?;
+                params.push(format!("all={all}"));
+            }
             // Listing is allowed only when it is filtered to runtime containers by label.
             let filters = param(&query, "filters")
                 .ok_or_else(|| Refusal("listing needs a label filter".into()))?;
-            if filters_label_ok(filters) {
-                Ok(())
-            } else {
-                refuse("listing must filter by label com.dungeonflux.role=runtime")
+            if !filters_label_ok(filters) {
+                return refuse("listing must filter by label com.dungeonflux.role=runtime");
             }
+            params.push(format!("filters={CANONICAL_RUNTIME_FILTER}"));
+            Ok(CanonicalRequest {
+                target: build_target(&version_prefix, "/containers/json", &params),
+                body: Vec::new(),
+                is_wait: false,
+                is_stop: false,
+            })
         }
-        ("POST", ["containers", name, "start"]) => container_call(name, body, &query, &[]),
+        ("POST", ["containers", name, "start"]) => {
+            container_call(name, body, &query, &[])?;
+            Ok(CanonicalRequest {
+                target: format!("{version_prefix}/containers/{name}/start"),
+                body: Vec::new(),
+                is_wait: false,
+                is_stop: false,
+            })
+        }
         ("POST", ["containers", name, "wait"]) => {
-            container_call(name, body, &query, &["condition"])
+            container_call(name, body, &query, &["condition"])?;
+            let mut params: Vec<String> = Vec::new();
+            if let Some(condition) = param(&query, "condition") {
+                wait_condition_ok(condition)?;
+                params.push(format!("condition={condition}"));
+            }
+            Ok(CanonicalRequest {
+                target: build_target(
+                    &version_prefix,
+                    &format!("/containers/{name}/wait"),
+                    &params,
+                ),
+                body: Vec::new(),
+                is_wait: true,
+                is_stop: false,
+            })
         }
         ("POST", ["containers", name, "stop"]) => {
             container_call(name, body, &query, &["t", "signal"])?;
+            let mut params: Vec<String> = Vec::new();
             if let Some(t) = param(&query, "t") {
-                match t.parse::<u32>() {
-                    Ok(t) if t <= 300 => {}
-                    _ => return refuse("stop timeout must be a number of seconds up to 300"),
-                }
+                let seconds = stop_timeout_ok(t)?;
+                params.push(format!("t={seconds}"));
             }
             if let Some(signal) = param(&query, "signal") {
                 signal_ok(signal)?;
+                params.push(format!("signal={signal}"));
             }
-            Ok(())
+            Ok(CanonicalRequest {
+                target: build_target(
+                    &version_prefix,
+                    &format!("/containers/{name}/stop"),
+                    &params,
+                ),
+                body: Vec::new(),
+                is_wait: false,
+                is_stop: true,
+            })
         }
         ("POST", ["containers", name, "kill"]) => {
             container_call(name, body, &query, &["signal"])?;
+            let mut params: Vec<String> = Vec::new();
             if let Some(signal) = param(&query, "signal") {
                 signal_ok(signal)?;
+                params.push(format!("signal={signal}"));
             }
-            Ok(())
+            Ok(CanonicalRequest {
+                target: build_target(
+                    &version_prefix,
+                    &format!("/containers/{name}/kill"),
+                    &params,
+                ),
+                body: Vec::new(),
+                is_wait: false,
+                is_stop: false,
+            })
         }
-        ("GET", ["containers", name, "json"]) => container_call(name, body, &query, &[]),
+        ("GET", ["containers", name, "json"]) => {
+            container_call(name, body, &query, &[])?;
+            Ok(CanonicalRequest {
+                target: format!("{version_prefix}/containers/{name}/json"),
+                body: Vec::new(),
+                is_wait: false,
+                is_stop: false,
+            })
+        }
         ("GET", ["containers", name, "stats"]) => {
             container_call(name, body, &query, &["stream", "one-shot"])?;
             // Usage is polled; a streaming stats connection would hold the proxy open forever.
-            match param(&query, "stream") {
-                Some("false") | Some("0") => Ok(()),
-                _ => refuse("stats must be requested with stream=false"),
+            let stream = match param(&query, "stream") {
+                Some("false") => "false",
+                Some("0") => "0",
+                _ => return refuse("stats must be requested with stream=false"),
+            };
+            let mut params = vec![format!("stream={stream}")];
+            if let Some(one_shot) = param(&query, "one-shot") {
+                bool_param_ok("one-shot", one_shot)?;
+                params.push(format!("one-shot={one_shot}"));
             }
+            Ok(CanonicalRequest {
+                target: build_target(
+                    &version_prefix,
+                    &format!("/containers/{name}/stats"),
+                    &params,
+                ),
+                body: Vec::new(),
+                is_wait: false,
+                is_stop: false,
+            })
         }
         ("DELETE", ["containers", name]) => {
             container_call(name, body, &query, &["force", "v"])?;
-            Ok(())
+            let mut params: Vec<String> = Vec::new();
+            if let Some(force) = param(&query, "force") {
+                bool_param_ok("force", force)?;
+                params.push(format!("force={force}"));
+            }
+            if let Some(v) = param(&query, "v") {
+                bool_param_ok("v", v)?;
+                params.push(format!("v={v}"));
+            }
+            Ok(CanonicalRequest {
+                target: build_target(&version_prefix, &format!("/containers/{name}"), &params),
+                body: Vec::new(),
+                is_wait: false,
+                is_stop: false,
+            })
         }
         _ => refuse(format!("{method} {path} is not a call the runner may make")),
+    }
+}
+
+fn build_target(version_prefix: &str, path: &str, params: &[String]) -> String {
+    if params.is_empty() {
+        format!("{version_prefix}{path}")
+    } else {
+        format!("{version_prefix}{path}?{}", params.join("&"))
     }
 }
 
@@ -204,16 +354,62 @@ fn container_call(
 }
 
 fn runtime_name(name: &str) -> Result<(), Refusal> {
-    let ok = name.len() >= 8
+    let basic_ok = name.len() >= 8
         && name.len() <= 100
         && name.starts_with("df-rt-")
         && name
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-    if ok {
+    if !basic_ok {
+        return refuse(
+            "a container name must be df-rt- followed by lowercase letters, digits and dashes",
+        );
+    }
+    let Some((prefix, slot_digits)) = name.rsplit_once("-slot") else {
+        return refuse("a container name must end with a single -slot<N> suffix");
+    };
+    let single_slot_ok = prefix.len() > "df-rt-".len()
+        && !prefix.contains("-slot")
+        && !slot_digits.is_empty()
+        && slot_digits.bytes().all(|b| b.is_ascii_digit())
+        && !slot_digits.starts_with('0')
+        && slot_digits.parse::<u32>().is_ok();
+    if single_slot_ok {
         Ok(())
     } else {
-        refuse("a container name must be df-rt- followed by lowercase letters, digits and dashes")
+        refuse("a container name must end with a single -slot<N> suffix")
+    }
+}
+
+fn name_carries_single_slot(name: &str, slot: u32) -> bool {
+    let suffix = format!("-slot{slot}");
+    let Some(prefix) = name.strip_suffix(&suffix) else {
+        return false;
+    };
+    prefix.len() > "df-rt-".len() && prefix.starts_with("df-rt-") && !prefix.contains("-slot")
+}
+
+fn bool_param_ok(key: &str, value: &str) -> Result<(), Refusal> {
+    match value {
+        "0" | "1" | "true" | "false" => Ok(()),
+        _ => refuse(format!("query parameter {key} must be 0, 1, true or false")),
+    }
+}
+
+fn wait_condition_ok(condition: &str) -> Result<(), Refusal> {
+    match condition {
+        "not-running" | "next-exit" | "removed" => Ok(()),
+        _ => refuse("wait condition must be not-running, next-exit or removed"),
+    }
+}
+
+fn stop_timeout_ok(value: &str) -> Result<u32, Refusal> {
+    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return refuse("stop timeout must be a number of seconds up to 300");
+    }
+    match value.parse::<u32>() {
+        Ok(seconds) if seconds <= 300 => Ok(seconds),
+        _ => refuse("stop timeout must be a number of seconds up to 300"),
     }
 }
 
@@ -225,16 +421,21 @@ fn signal_ok(signal: &str) -> Result<(), Refusal> {
     }
 }
 
-fn strip_version(path: &str) -> &str {
-    // /v1.45/containers/... -> /containers/...
+fn split_version(path: &str) -> Result<(String, &str), Refusal> {
+    if !path.starts_with("/v") {
+        return Ok((String::new(), path));
+    }
+    // Only /v1.40..=/v1.99 prefixes are accepted; older API versions are rejected as downgrades.
     if let Some(rest) = path.strip_prefix("/v1.")
         && let Some((digits, tail)) = rest.split_once('/')
-        && !digits.is_empty()
+        && digits.len() == 2
         && digits.bytes().all(|b| b.is_ascii_digit())
+        && let Ok(minor) = digits.parse::<u32>()
+        && (MIN_API_MINOR..=MAX_API_MINOR).contains(&minor)
     {
-        return &path[path.len() - tail.len() - 1..];
+        return Ok((format!("/v1.{minor}"), &path[path.len() - tail.len() - 1..]));
     }
-    path
+    refuse("unsupported Docker API version prefix")
 }
 
 fn no_body(body: &[u8]) -> Result<(), Refusal> {
@@ -251,7 +452,12 @@ fn parse_query(query: &str) -> Result<Vec<(String, String)>, Refusal> {
         return Ok(pairs);
     }
     for part in query.split('&') {
-        let (key, value) = part.split_once('=').unwrap_or((part, ""));
+        if part.is_empty() {
+            return refuse("empty query parameter");
+        }
+        let (key, value) = part
+            .split_once('=')
+            .ok_or_else(|| Refusal("query parameter must have a value".into()))?;
         if pairs.iter().any(|(seen, _)| seen == key) {
             return refuse(format!("duplicate query parameter {key}"));
         }
@@ -375,8 +581,8 @@ const HOST_CONFIG_KEYS: &[&str] = &[
     "Runtime",
 ];
 
-fn create_body(policy: &Policy, name: &str, body: &[u8]) -> Result<(), Refusal> {
-    // Strict parse: a repeated key anywhere, trailing data or invalid JSON is a refusal (see strict.rs).
+fn create_body(policy: &Policy, name: &str, body: &[u8]) -> Result<Vec<u8>, Refusal> {
+    // Strict parse: a repeated key anywhere, trailing data or invalid JSON is a refusal.
     let value: Value = crate::strict::parse(body)
         .map_err(|why| Refusal(format!("the create body is not strict JSON: {why}")))?;
     let object = value
@@ -413,9 +619,9 @@ fn create_body(policy: &Policy, name: &str, body: &[u8]) -> Result<(), Refusal> 
     }
     let slot = uid - policy.uid_base;
 
-    // The container name carries the slot too, so a name cannot be reused for another slot.
-    if !name.ends_with(&format!("-slot{slot}")) && !name.contains(&format!("-slot{slot}-")) {
-        return refuse("the container name must carry the slot (-slot<N>)");
+    // Require a single trailing -slot<N> matching the user's slot and no earlier -slot token.
+    if !name_carries_single_slot(name, slot) {
+        return refuse("the container name must carry a single trailing slot (-slot<N>)");
     }
 
     match object.get("Labels") {
@@ -435,7 +641,7 @@ fn create_body(policy: &Policy, name: &str, body: &[u8]) -> Result<(), Refusal> 
             return refuse("Cmd must be absent or exactly the runtime command line");
         }
     }
-    // The runtime starts with an EMPTY environment: its configuration is the descriptor file, never variables.
+    // The runtime starts with an EMPTY environment: configuration comes from the descriptor file.
     if !empty_or_absent(object, "Env") {
         return refuse("Env must be empty");
     }
@@ -456,7 +662,8 @@ fn create_body(policy: &Policy, name: &str, body: &[u8]) -> Result<(), Refusal> 
         .and_then(Value::as_object)
         .ok_or_else(|| Refusal("create needs a HostConfig".into()))?;
     host_config(policy, slot, uid, host)?;
-    networking_config(policy, slot, object.get("NetworkingConfig"))
+    networking_config(policy, slot, object.get("NetworkingConfig"))?;
+    Ok(crate::strict::canonical(&value))
 }
 
 fn parse_user(user: &str) -> Result<(u32, u32), Refusal> {
@@ -534,8 +741,8 @@ fn host_config(
             return refuse(format!("{key} must be private"));
         }
     }
-    if !(private_namespace(host, "CgroupnsMode")) {
-        return refuse("CgroupnsMode must be private");
+    if host.get("CgroupnsMode").and_then(Value::as_str) != Some("private") {
+        return refuse("CgroupnsMode must be explicitly set to private");
     }
     if host.get("ReadonlyRootfs") != Some(&Value::Bool(true)) {
         return refuse("ReadonlyRootfs must be true");
@@ -544,8 +751,8 @@ fn host_config(
     if host.get("NetworkMode").and_then(Value::as_str) != Some(wanted_network.as_str()) {
         return refuse("NetworkMode must be the runtime network of this slot");
     }
-    // SecurityOpt is an exact ALLOWLIST: no-new-privileges is required and nothing else is accepted (no seccomp, apparmor, label or
-    // systempaths option, in any spelling). If a custom profile is ever shipped, add its exact string to ALLOWED_SECURITY_OPT.
+    // SecurityOpt is an exact ALLOWLIST: no-new-privileges is required and nothing else is
+    // accepted (no seccomp, apparmor, label or systempaths option, in any spelling).
     match host.get("SecurityOpt").and_then(Value::as_array) {
         Some(options)
             if !options.is_empty()
@@ -559,15 +766,12 @@ fn host_config(
             );
         }
     }
-    match host.get("Memory").and_then(Value::as_u64) {
-        Some(m) if m > 0 && m <= policy.max_memory_bytes => {}
+    let memory = match host.get("Memory").and_then(Value::as_u64) {
+        Some(m) if m > 0 && m <= policy.max_memory_bytes => m,
         _ => return refuse("Memory must be set and within the configured maximum"),
-    }
-    if host
-        .get("MemorySwap")
-        .is_some_and(|v| v != host.get("Memory").unwrap_or(&Value::Null) && v != &Value::from(0))
-    {
-        return refuse("MemorySwap must equal Memory");
+    };
+    if host.get("MemorySwap").and_then(Value::as_u64) != Some(memory) {
+        return refuse("MemorySwap must be explicitly set equal to Memory");
     }
     match host.get("NanoCpus").and_then(Value::as_u64) {
         Some(n) if n > 0 && n <= 8_000_000_000 => {}
@@ -683,21 +887,16 @@ fn host_config(
             if path != "/tmp" && path != "/var/lib/dungeonflux/spool" {
                 return refuse("a tmpfs mount is not /tmp or the spool directory");
             }
-            tmpfs_options_ok(options.as_str().unwrap_or("\u{0}"), uid, policy.gid)?;
+            tmpfs_options_ok(path, options.as_str().unwrap_or("\u{0}"), uid, policy.gid)?;
         }
     }
     Ok(())
 }
 
-/// Walks every component of a bind source with `symlink_metadata` and refuses a symlink anywhere on the path. Every directory above
-/// the leaf must be a directory owned by root (the helper that creates `/run/dungeonflux/runtime` and each `slotN` is root, and the
-/// runner cannot rename or replace them); the leaf must be the expected type and be owned by the slot's uid, so the runtime that
-/// receives the mount is the owner of what it gets.
-///
-/// RESIDUAL (time of check to time of use): the proxy checks, then Docker mounts, and a path could change in between. That race is
-/// closed by the directory ownership above, not by this code: no process the runner controls can change an entry of
-/// `/run/dungeonflux/runtime` or of a `slotN` directory, and the proxy sees the tree read-only. This check catches a bad tree; the
-/// permissions keep it from becoming one.
+/// Walks every component of a bind source with `symlink_metadata` and refuses a symlink anywhere
+/// on the path. Every directory above the leaf must be a non-group/world-writable directory owned
+/// by root; the leaf must be the expected type, owned by the slot's uid, and (when a file) not
+/// hard-linked (`nlink == 1`).
 fn verify_bind_source(
     policy: &Policy,
     source: &str,
@@ -738,8 +937,18 @@ fn verify_bind_source(
                     "the bind source {path} is not owned by the slot's uid"
                 ));
             }
-        } else if meta.kind != Kind::Dir || meta.uid != 0 {
-            return refuse(format!("{path} must be a directory owned by root"));
+            if expected == Kind::File && meta.nlink != 1 {
+                return refuse(format!(
+                    "the bind source {path} must not be hard-linked (nlink != 1)"
+                ));
+            }
+        } else {
+            if meta.kind != Kind::Dir || meta.uid != 0 {
+                return refuse(format!("{path} must be a directory owned by root"));
+            }
+            if (meta.mode & 0o022) != 0 {
+                return refuse(format!("{path} must not be group- or world-writable"));
+            }
         }
     }
     Ok(())
@@ -748,7 +957,8 @@ fn verify_bind_source(
 /// The largest tmpfs a runtime may have (it is memory-accounted against the container).
 const MAX_TMPFS_BYTES: u64 = 1024 * 1024 * 1024;
 
-/// `size=` as Docker reads it: digits with an optional lowercase k, m or g suffix (bare digits are bytes).
+/// `size=` as Docker reads it: digits with an optional lowercase k, m or g suffix (bare digits
+/// are bytes).
 fn parse_tmpfs_size(value: &str) -> Option<u64> {
     let (digits, factor) = match value.as_bytes().last()? {
         b'k' => (&value[..value.len() - 1], 1024u64),
@@ -762,7 +972,17 @@ fn parse_tmpfs_size(value: &str) -> Option<u64> {
     digits.parse::<u64>().ok()?.checked_mul(factor)
 }
 
-fn tmpfs_options_ok(options: &str, uid: u32, gid: u32) -> Result<(), Refusal> {
+fn tmpfs_mode_ok(mount_path: &str, value: &str) -> bool {
+    if value.is_empty() || value.len() > 4 || !value.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
+        return false;
+    }
+    let Ok(mode) = u32::from_str_radix(value, 8) else {
+        return false;
+    };
+    mode <= 0o0777 || (mount_path == "/tmp" && mode == 0o1777)
+}
+
+fn tmpfs_options_ok(mount_path: &str, options: &str, uid: u32, gid: u32) -> Result<(), Refusal> {
     let mut sized = false;
     let mut noexec = false;
     let mut nosuid = false;
@@ -777,10 +997,7 @@ fn tmpfs_options_ok(options: &str, uid: u32, gid: u32) -> Result<(), Refusal> {
             }
             Some(("uid", value)) if value == uid.to_string() => {}
             Some(("gid", value)) if value == gid.to_string() => {}
-            Some(("mode", value))
-                if !value.is_empty()
-                    && value.len() <= 4
-                    && value.bytes().all(|b| (b'0'..=b'7').contains(&b)) => {}
+            Some(("mode", value)) if tmpfs_mode_ok(mount_path, value) => {}
             None => match option {
                 "rw" => {}
                 "noexec" => noexec = true,
@@ -855,22 +1072,15 @@ fn networking_config(policy: &Policy, slot: u32, config: Option<&Value>) -> Resu
     Ok(())
 }
 
-/// The same decision as `check`, and, when the request is allowed, the body to FORWARD: the canonical serialisation of the value the
-/// policy parsed (empty when the request has no body). The proxy never forwards the bytes it received: the daemon must decode exactly
-/// the value that was checked, whatever the sender's key order, spacing, escapes or duplicate keys.
+/// The same decision as `check`, returning the canonical JSON body to forward (empty when the
+/// request takes no body).
 pub fn canonical_body(
     policy: &Policy,
     method: &str,
     target: &str,
     body: &[u8],
 ) -> Result<Vec<u8>, Refusal> {
-    check(policy, method, target, body)?;
-    if body.is_empty() {
-        return Ok(Vec::new());
-    }
-    let value = crate::strict::parse(body)
-        .map_err(|why| Refusal(format!("the body is not strict JSON: {why}")))?;
-    Ok(crate::strict::canonical(&value))
+    canonical_request(policy, method, target, body).map(|req| req.body)
 }
 
 #[cfg(test)]
@@ -887,30 +1097,56 @@ mod unit_tests {
     }
 
     #[test]
-    fn tmpfs_options_require_noexec_nosuid_nodev_and_size() {
+    fn tmpfs_options_require_noexec_nosuid_nodev_size_and_safe_mode() {
         assert_eq!(
-            tmpfs_options_ok("rw,noexec,nosuid,nodev,size=64m", 20_001, 10_002),
+            tmpfs_options_ok("/tmp", "rw,noexec,nosuid,nodev,size=64m", 20_001, 10_002),
             Ok(())
         );
         assert_eq!(
             tmpfs_options_ok(
+                "/tmp",
+                "rw,noexec,nosuid,nodev,size=64m,mode=1777",
+                20_001,
+                10_002,
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            tmpfs_options_ok(
+                "/var/lib/dungeonflux/spool",
                 "rw,noexec,nosuid,nodev,size=256m,uid=20001,gid=10002,mode=0700",
                 20_001,
                 10_002,
             ),
             Ok(())
         );
-        for missing in [
-            "rw,nosuid,nodev,size=64m",
-            "rw,noexec,nodev,size=64m",
-            "rw,noexec,nosuid,size=64m",
-            "rw,noexec,nosuid,nodev",
-            "size=64m",
-            "rw,noexec=,nosuid,nodev,size=64m",
+        for (path, bad) in [
+            ("/tmp", "rw,nosuid,nodev,size=64m"),
+            ("/tmp", "rw,noexec,nodev,size=64m"),
+            ("/tmp", "rw,noexec,nosuid,size=64m"),
+            ("/tmp", "rw,noexec,nosuid,nodev"),
+            ("/tmp", "size=64m"),
+            ("/tmp", "rw,noexec=,nosuid,nodev,size=64m"),
+            ("/tmp", "rw,noexec,nosuid,nodev,size=64m,mode=4755"),
+            ("/tmp", "rw,noexec,nosuid,nodev,size=64m,mode=2755"),
+            ("/tmp", "rw,noexec,nosuid,nodev,size=64m,mode=6777"),
+            ("/tmp", "rw,noexec,nosuid,nodev,size=64m,mode=1700"),
+            (
+                "/var/lib/dungeonflux/spool",
+                "rw,noexec,nosuid,nodev,size=64m,mode=1777",
+            ),
+            (
+                "/var/lib/dungeonflux/spool",
+                "rw,noexec,nosuid,nodev,size=64m,mode=4700",
+            ),
+            (
+                "/var/lib/dungeonflux/spool",
+                "rw,noexec,nosuid,nodev,size=64m,mode=2700",
+            ),
         ] {
             assert!(
-                tmpfs_options_ok(missing, 20_001, 10_002).is_err(),
-                "{missing} must be rejected"
+                tmpfs_options_ok(path, bad, 20_001, 10_002).is_err(),
+                "{path} {bad} must be rejected"
             );
         }
     }
@@ -963,5 +1199,102 @@ mod unit_tests {
                 err.0
             );
         }
+    }
+
+    #[test]
+    fn query_discrepancies_values_and_version_floor_are_enforced() {
+        let policy = Policy::standard(Vec::new(), Arc::new(NoopProbe));
+        let bad_all_list = concat!(
+            "/containers/json?all=yes&filters=",
+            "%7B%22label%22%3A%5B%22com.dungeonflux.role%3Druntime%22%5D%7D"
+        );
+
+        // Semicolons, whitespace, control chars, non-ASCII, and invalid values are rejected.
+        for (method, target) in [
+            ("DELETE", "/containers/df-rt-abc-slot1?force=1;v=1"),
+            ("DELETE", "/containers/df-rt-abc-slot1?force=yes"),
+            ("DELETE", "/containers/df-rt-abc-slot1?v=2"),
+            ("DELETE", "/containers/df-rt-abc-slot1?force"),
+            ("DELETE", "/containers/df-rt-abc-slot1?force=1&"),
+            ("POST", "/containers/df-rt-abc-slot1/wait?condition=always"),
+            (
+                "POST",
+                "/containers/df-rt-abc-slot1/wait?condition=not-running;extra=1",
+            ),
+            ("POST", "/containers/df-rt-abc-slot1/stop?t=+10"),
+            ("POST", "/containers/df-rt-abc-slot1/stop?t=301"),
+            (
+                "GET",
+                "/containers/df-rt-abc-slot1/stats?stream=false&one-shot=yes",
+            ),
+            ("GET", bad_all_list),
+            // API version downgrade and malformed prefixes are rejected.
+            ("GET", "/v1.0/_ping"),
+            ("GET", "/v1.24/_ping"),
+            ("GET", "/v1.39/_ping"),
+            ("GET", "/v0.9/_ping"),
+            ("GET", "/v2.0/_ping"),
+            ("GET", "/v1.100/_ping"),
+            ("GET", "/v1.045/_ping"),
+            // Multi-slot container names are rejected.
+            ("POST", "/containers/df-rt-x-slot1-slot2/start"),
+            ("POST", "/containers/df-rt-x-slot1-slot1/start"),
+            ("POST", "/containers/df-rt-x-slot01/start"),
+        ] {
+            assert!(
+                canonical_request(&policy, method, target, b"").is_err(),
+                "{method} {target} must be rejected"
+            );
+        }
+
+        // Valid API version floor and canonical target reconstruction.
+        let req = canonical_request(
+            &policy,
+            "DELETE",
+            "/v1.40/containers/df-rt-abc-slot1?v=%31&force=true",
+            b"",
+        )
+        .expect("v1.40 delete allowed");
+        assert_eq!(
+            req.target,
+            "/v1.40/containers/df-rt-abc-slot1?force=true&v=1"
+        );
+        assert!(!req.is_wait && !req.is_stop);
+
+        let wait_req = canonical_request(
+            &policy,
+            "POST",
+            "/v1.99/containers/df-rt-abc-slot1/wait?condition=next-exit",
+            b"",
+        )
+        .expect("v1.99 wait allowed");
+        assert_eq!(
+            wait_req.target,
+            "/v1.99/containers/df-rt-abc-slot1/wait?condition=next-exit"
+        );
+        assert!(wait_req.is_wait && !wait_req.is_stop);
+
+        let stop_req = canonical_request(
+            &policy,
+            "POST",
+            "/containers/df-rt-abc-slot1/stop?signal=SIGTERM&t=015",
+            b"",
+        )
+        .expect("stop allowed");
+        assert_eq!(
+            stop_req.target,
+            "/containers/df-rt-abc-slot1/stop?t=15&signal=SIGTERM"
+        );
+        assert!(stop_req.is_stop && !stop_req.is_wait);
+
+        let list_target = concat!(
+            "/containers/json?filters=",
+            "%7B%22label%22%3A%7B%22com.dungeonflux.role%3Druntime%22%3Atrue%7D%7D&all=1"
+        );
+        let list_req = canonical_request(&policy, "GET", list_target, b"").expect("list allowed");
+        assert_eq!(
+            list_req.target,
+            format!("/containers/json?all=1&filters={CANONICAL_RUNTIME_FILTER}")
+        );
     }
 }

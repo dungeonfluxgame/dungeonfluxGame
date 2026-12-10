@@ -13,7 +13,9 @@ use wasm_bindgen::JsValue;
 use web_sys::{Document, Element};
 
 use crate::dom::{append, element, set_style, text_element};
-use crate::image_layout::{CharacterPoint, ImageLayout, LayoutRegion, percent_text, point_of};
+use crate::image_layout::{
+    CharacterPoint, ImageLayout, LayoutRegion, percent_text, point_of, valid_mask_data_uri,
+};
 use crate::plate_fit::PlateFit;
 
 /// How far apart, in degrees, the colours of neighbouring regions are: a step near the golden
@@ -60,7 +62,7 @@ pub fn layer(document: &Document, layout: &ImageLayout) -> Result<Element, JsVal
         } else {
             ""
         };
-        match region.mask() {
+        match region.mask().filter(|mask| valid_mask_data_uri(mask)) {
             Some(mask) => {
                 let paint = element(document, "div", &format!("sam-mask{named}"))?;
                 set_style(

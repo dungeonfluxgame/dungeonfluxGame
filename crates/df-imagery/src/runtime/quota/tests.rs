@@ -67,7 +67,7 @@ fn unrelated_credentials_and_origins_do_not_share_quota() {
     open(&registry, &original, settings);
     for other in [
         account("https://api.openai.com/v1/images/edits", "dedicated-key"),
-        account("https://different.example/v1/images/edits", "fixture-key"),
+        account("https://queue.fal.run/v1/images/edits", "fixture-key"),
     ] {
         assert!(other != original);
         assert!(registry.admit(&other, settings).is_ok());

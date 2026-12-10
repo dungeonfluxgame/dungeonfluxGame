@@ -41,7 +41,8 @@ impl KeyHash {
 /// (`guard::GuardError::DevHeader`), so only the loopback listener's callers may use them.
 pub(crate) const DEV_HEADER_PREFIX: &str = "x-df-dev-";
 /// The `dev` command line acts as the seat of this number on the player routes, in place of a
-/// phone's key.
+/// phone's key. Compiled only into `dev-surfaces` builds.
+#[cfg(feature = "dev-surfaces")]
 pub(crate) const DEV_SEAT_HEADER: &str = "x-df-dev-seat";
 /// The run token of the day's runner (`DF_RUN_TOKEN`), which the `dev` command line sends with
 /// the seat calls a runner makes (`players ask`, `inbox`, `note`): the host refuses a runner that
@@ -50,9 +51,11 @@ pub(crate) const DEV_RUN_HEADER: &str = "x-df-dev-run";
 /// The environment variable a runner's run token is in.
 pub(crate) const RUN_TOKEN_VARIABLE: &str = "DF_RUN_TOKEN";
 /// `true`: the `dev` command line waits for a picture a look route starts (`wait=true`).
+#[cfg(feature = "dev-surfaces")]
 pub(crate) const DEV_WAIT_HEADER: &str = "x-df-dev-wait";
 
 /// Whether the developer asked a look route to wait for its picture.
+#[cfg(feature = "dev-surfaces")]
 pub(crate) fn dev_wait(headers: &HeaderMap) -> bool {
     headers
         .get(DEV_WAIT_HEADER)
@@ -61,7 +64,8 @@ pub(crate) fn dev_wait(headers: &HeaderMap) -> bool {
 
 /// Who calls a player route: the seat the request's key holds, read the one way every seat, look
 /// and pages route reads it, so a lost key refuses alike on all of them (`unknown_key`). On the
-/// loopback listener the `dev` command line may name the seat instead (`DEV_SEAT_HEADER`).
+/// loopback listener in `dev-surfaces` builds, the `dev` command line may name the seat instead
+/// (`DEV_SEAT_HEADER`).
 #[derive(Debug, Clone)]
 pub(crate) struct SeatCaller {
     pub(crate) record: SeatRecord,
@@ -70,6 +74,7 @@ pub(crate) struct SeatCaller {
 impl SeatCaller {
     /// The seat the key of `headers` holds.
     pub(crate) async fn of(state: &AppState, headers: &HeaderMap) -> Result<Self, SeatError> {
+        #[cfg(feature = "dev-surfaces")]
         if let Some(value) = headers.get(DEV_SEAT_HEADER) {
             let seat = value
                 .to_str()
@@ -114,5 +119,53 @@ impl SeatCaller {
     /// The character the seat plays, by persona id; a seat that plays none has nothing to say.
     pub(crate) fn character(&self) -> Result<&str, SeatError> {
         self.record.persona.as_deref().ok_or(SeatError::NoPersona)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use axum::http::{HeaderMap, HeaderName, HeaderValue};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn dev_seat_header_impersonation_is_gated_to_dev_surfaces_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = crate::playground::PlaygroundFiles::new(
+            dir.path().join("assets"),
+            dir.path().join("pkg"),
+        );
+        let log = Arc::new(crate::event_log::EventLog::default());
+        let state = Arc::new(AppState::new(
+            df_table::canvas::Canvas::new(df_table::kind::KindRegistry::default()),
+            crate::observe::HostEventSink::new(log, Arc::new(crate::observe::WallClock)),
+            None,
+            dir.path().to_path_buf(),
+            files,
+        ));
+        let key = "a".repeat(64);
+        {
+            let mut open = state.seats().open().await.unwrap();
+            open.books().seat(
+                &KeyHash::of(&key),
+                1,
+                crate::seat::book::Holder::Guest,
+                "Alice",
+                1,
+            );
+            open.save(crate::seat::book::Book::Seats).await.unwrap();
+        }
+        let mut dev_headers = HeaderMap::new();
+        dev_headers.insert(
+            HeaderName::from_static("x-df-dev-seat"),
+            HeaderValue::from_static("1"),
+        );
+        let outcome = SeatCaller::of(&state, &dev_headers).await;
+        #[cfg(feature = "dev-surfaces")]
+        assert_eq!(outcome.expect("dev-surfaces allows dev seat").seat(), 1);
+        #[cfg(not(feature = "dev-surfaces"))]
+        assert_eq!(outcome.unwrap_err(), SeatError::MissingKey);
     }
 }

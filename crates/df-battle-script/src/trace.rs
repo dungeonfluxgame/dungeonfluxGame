@@ -9,6 +9,9 @@ use countersplat_ecs::Value;
 
 use crate::snapshot::FeedEvent;
 
+/// Maximum recorded entries retained per tick trace kind (rolls, decisions, events).
+pub(crate) const MAX_TAPE_ENTRIES: usize = 8_192;
+
 /// One `host.roll` or `host.request_draw`: how many dice of how many sides, and their faces.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiceRoll {
@@ -84,7 +87,7 @@ impl Tape {
     }
 
     pub(crate) fn note_roll(&mut self, count: u32, sides: u32, faces: &[u32]) {
-        if self.active {
+        if self.active && self.trace.rolls.len() < MAX_TAPE_ENTRIES {
             self.trace.rolls.push(DiceRoll {
                 count,
                 sides,
@@ -94,14 +97,39 @@ impl Tape {
     }
 
     pub(crate) fn note_decision(&mut self, combatant: String, action: Value) {
-        if self.active {
+        if self.active && self.trace.decisions.len() < MAX_TAPE_ENTRIES {
             self.trace.decisions.push(Decision { combatant, action });
         }
     }
 
     pub(crate) fn note_event(&mut self, event: &FeedEvent) {
-        if self.active {
+        if self.active && self.trace.events.len() < MAX_TAPE_ENTRIES {
             self.trace.events.push(event.clone());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tape_bounds_recorded_rolls_decisions_and_events() {
+        let mut tape = Tape::default();
+        tape.begin(Vec::new());
+        let sample_event = FeedEvent {
+            seq: 1,
+            name: "hit".to_owned(),
+            payload: Value::Null,
+        };
+        for i in 0..(MAX_TAPE_ENTRIES + 128) {
+            tape.note_roll(1, 20, &[10]);
+            tape.note_decision(format!("hero_{i}"), Value::Null);
+            tape.note_event(&sample_event);
+        }
+        let trace = tape.finish();
+        assert_eq!(trace.rolls.len(), MAX_TAPE_ENTRIES);
+        assert_eq!(trace.decisions.len(), MAX_TAPE_ENTRIES);
+        assert_eq!(trace.events.len(), MAX_TAPE_ENTRIES);
     }
 }

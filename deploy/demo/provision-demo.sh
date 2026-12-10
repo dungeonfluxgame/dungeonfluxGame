@@ -111,23 +111,41 @@ systemctl enable --now apt-daily.timer apt-daily-upgrade.timer
 
 pg_ctlcluster 18 main start
 pg_conf_dir=/etc/postgresql/18/main
+demo_db_name=${DF_DEMO_DB_NAME:-dungeonflux}
+demo_db_role=${DF_DEMO_DB_ROLE:-dungeonflux_demo}
+[[ "$demo_db_name" =~ ^[a-z_][a-z0-9_]*$ && "$demo_db_name" != df_portal_* ]] || {
+  printf 'Refusing invalid demo database name: %s\n' "$demo_db_name" >&2
+  exit 1
+}
+[[ "$demo_db_role" =~ ^[a-z_][a-z0-9_]*$ && "$demo_db_role" != postgres && "$demo_db_role" != df_portal_* ]] || {
+  printf 'Refusing invalid demo database role: %s\n' "$demo_db_role" >&2
+  exit 1
+}
 cat > "$pg_conf_dir/conf.d/60-dungeonflux.conf" <<'EOF'
 shared_buffers=64MB
 effective_cache_size=192MB
 work_mem=2MB
 maintenance_work_mem=32MB
 max_connections=40
-# Demo container runs on the docker0 bridge (172.31.255.0/24) and reaches PostgreSQL at 172.31.255.1.
+# Demo container runs on the docker0 bridge (172.31.255.0/24) and reaches PostgreSQL at 172.31.255.1 over TLS.
 listen_addresses='localhost,172.31.255.1'
+ssl=on
 password_encryption=scram-sha-256
 max_prepared_transactions=0
 jit=off
 EOF
-cat > "$pg_conf_dir/pg_hba.conf" <<'EOF'
+cat > "$pg_conf_dir/pg_hba.conf" <<EOF
 local all all scram-sha-256
 host all all 127.0.0.1/32 scram-sha-256
 host all all ::1/128 scram-sha-256
-host all all 172.31.255.0/24 scram-sha-256
+# Never allow superuser or hosted portal roles/databases over the docker0 bridge.
+host all postgres 172.31.255.0/24 reject
+host all df_portal_owner 172.31.255.0/24 reject
+host all df_portal_migrator 172.31.255.0/24 reject
+host all df_portal_runtime 172.31.255.0/24 reject
+host df_portal_demo all 172.31.255.0/24 reject
+hostssl ${demo_db_name} ${demo_db_role} 172.31.255.0/24 scram-sha-256
+host all all 172.31.255.0/24 reject
 EOF
 
 if ! grep -q '^127\.0\.0\.1:5432:\*:postgres:' /root/.pgpass 2>/dev/null; then
@@ -158,7 +176,7 @@ fi
 psql -h 127.0.0.1 -U postgres -d dungeonflux -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION IF NOT EXISTS vector'
 
 id -u dungeonflux >/dev/null 2>&1 || useradd --system --home-dir /var/lib/dungeonflux --shell /usr/sbin/nologin dungeonflux
-install -d -o dungeonflux -g dungeonflux -m 0755 /opt/dungeonflux/bin /opt/dungeonflux/web /opt/dungeonflux/assets/ui /opt/dungeonflux/content
+install -d -o root -g root -m 0755 /opt/dungeonflux/bin /opt/dungeonflux/web /opt/dungeonflux/assets/ui /opt/dungeonflux/content
 install -d -o root -g dungeonflux -m 0750 /etc/dungeonflux
 install -d -o dungeonflux -g dungeonflux -m 0750 /var/lib/dungeonflux /var/log/dungeonflux
 cat > /etc/dungeonflux/server.env <<'EOF'

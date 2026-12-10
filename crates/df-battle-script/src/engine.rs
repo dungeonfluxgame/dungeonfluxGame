@@ -5,7 +5,7 @@ use std::{
     cell::RefCell,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, atomic::Ordering},
 };
 
 use mlua::{Function, IntoLuaMulti, LuaSerdeExt, Table};
@@ -290,13 +290,21 @@ fn install_globals(
     state: &Rc<HostState>,
 ) -> mlua::Result<Table> {
     let lua = runtime.lua();
+    let budget_exhausted = runtime.budget_exhausted_flag();
     let package = lua.create_table()?;
     package.set("path", MODULE_PATHS.join(";"))?;
     package.set("loaded", lua.create_table()?)?;
     lua.globals().set("package", package)?;
-    install_host_api(lua, state)?;
+    install_host_api(lua, state, budget_exhausted.clone())?;
     let module_root = root.to_path_buf();
+    let find_exhausted = budget_exhausted;
     let find = lua.create_function(move |_, name: String| {
+        if find_exhausted
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Acquire))
+        {
+            return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
+        }
         let module = find_module(&module_root, &name).map_err(mlua::Error::runtime)?;
         Ok((module.file, module.source))
     })?;
@@ -311,8 +319,15 @@ fn install_globals(
 /// kept with its functions left out; one that cannot be read at all is kept as the reason.
 fn decision_note(runtime: &LuaRuntime, state: &Rc<HostState>) -> mlua::Result<Function> {
     let state = Rc::clone(state);
+    let exhausted = runtime.budget_exhausted_flag();
     runtime.lua().create_function(
         move |lua, (combatant, action): (mlua::String, mlua::Value)| {
+            if exhausted
+                .as_ref()
+                .is_some_and(|flag| flag.load(Ordering::Acquire))
+            {
+                return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
+            }
             if !state.tape.borrow().is_active() {
                 return Ok(());
             }

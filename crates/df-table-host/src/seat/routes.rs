@@ -1074,6 +1074,8 @@ const TRANSCRIBE_RATE_WINDOW: std::time::Duration = std::time::Duration::from_se
 const MAX_TRANSCRIBES_PER_WINDOW: usize = 12;
 const SEAT_ACTION_RATE_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
 const MAX_SEAT_ACTIONS_PER_WINDOW: usize = 30;
+const HERO_IMPORT_RATE_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
+const MAX_HERO_IMPORTS_PER_WINDOW: usize = 10;
 const RATE_LIMIT_PRUNE_THRESHOLD: usize = 64;
 
 pub(crate) fn check_sliding_window<K: Eq + std::hash::Hash>(
@@ -1149,6 +1151,21 @@ fn allow_seat_action(app_id: usize, seat: u64) -> Result<(), u64> {
         (app_id, seat),
         SEAT_ACTION_RATE_WINDOW,
         MAX_SEAT_ACTIONS_PER_WINDOW,
+    )
+}
+
+fn allow_hero_import(app_id: usize, seat: u64) -> Result<(), u64> {
+    static BUCKETS: std::sync::LazyLock<
+        std::sync::Mutex<
+            std::collections::HashMap<(usize, u64), std::collections::VecDeque<std::time::Instant>>,
+        >,
+    > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+    check_sliding_window(
+        &BUCKETS,
+        (app_id, seat),
+        HERO_IMPORT_RATE_WINDOW,
+        MAX_HERO_IMPORTS_PER_WINDOW,
     )
 }
 
@@ -2688,8 +2705,20 @@ async fn hero_import(
     headers: HeaderMap,
     bytes: Result<Bytes, BytesRejection>,
 ) -> Response {
+    let SeatCaller { record } = match SeatCaller::of(&state, &headers).await {
+        Ok(caller) => caller,
+        Err(error) => {
+            return answer_phone::<df_playground::seat::wire::HeroCard>(&state, Err(error));
+        }
+    };
+    if let Err(retry_after_s) = allow_hero_import(Arc::as_ptr(&state) as usize, record.seat) {
+        state.record_line(format!(
+            "SEAT hero_import_refused seat={} error=rate_limited retry_after_s={retry_after_s}",
+            record.seat
+        ));
+        return rate_limited_response(retry_after_s);
+    }
     let result = async {
-        let SeatCaller { record } = SeatCaller::of(&state, &headers).await?;
         let HeroImportRequest { code } = read_body(bytes)?;
         let mut open = state.seats().open().await?;
         let card = open.books().import_hero(&record.key, &code, now_ms())?;
@@ -2785,7 +2814,10 @@ async fn seat_pool_contribute(
 ) -> Response {
     let result = async {
         let SeatCaller { record } = SeatCaller::of(&state, &headers).await?;
-        let PoolContributeRequest { amount_cents } = read_body(bytes)?;
+        let PoolContributeRequest {
+            amount_cents,
+            operation_id,
+        } = read_body(bytes)?;
         let payer_id = record
             .account_id
             .clone()
@@ -2802,7 +2834,11 @@ async fn seat_pool_contribute(
             ));
             return Err(SeatError::NotApplied);
         }
-        let snapshot = match state.spend().contribute(&payer_id, amount_cents) {
+        let snapshot = match state.spend().contribute_idempotent(
+            &payer_id,
+            amount_cents,
+            operation_id.as_deref(),
+        ) {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 state.record_line(format!(
@@ -3055,5 +3091,161 @@ mod rate_limit_tests {
         .await;
         assert_eq!(response.status(), StatusCode::CONFLICT);
         assert_eq!(state.spend().pool_balance_micro_usd(), 0);
+    }
+
+    #[tokio::test]
+    async fn seat_pool_contribute_honors_operation_id_idempotency() {
+        use std::sync::Arc;
+
+        use axum::body::Bytes;
+        use axum::extract::State;
+        use axum::http::{HeaderMap, HeaderValue, StatusCode};
+
+        let dir = tempfile::tempdir().unwrap();
+        let files = crate::playground::PlaygroundFiles::new(
+            dir.path().join("assets"),
+            dir.path().join("pkg"),
+        );
+        let log = Arc::new(crate::event_log::EventLog::default());
+        let state = Arc::new(crate::state::AppState::new(
+            df_table::canvas::Canvas::new(df_table::kind::KindRegistry::default()),
+            crate::observe::HostEventSink::new(log, Arc::new(crate::observe::WallClock)),
+            None,
+            dir.path().to_path_buf(),
+            files,
+        ));
+        state.spend().set_enforced(true);
+        state.spend().set_account_balance("seat-1", 10_000_000);
+
+        let raw_key = "1111111111111111111111111111111111111111111111111111111111111111";
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            df_playground::path::SEAT_KEY_HEADER,
+            HeaderValue::from_static(raw_key),
+        );
+        let key_hash = crate::seat::key::KeyHash::from_headers(&headers).unwrap();
+        {
+            let mut open = state.seats().open().await.unwrap();
+            open.books()
+                .seat(&key_hash, 1, crate::seat::book::Holder::Guest, "Guest", 1);
+            open.save(crate::seat::book::Book::Seats).await.unwrap();
+        }
+
+        let payload = Bytes::from_static(br#"{"amount_cents":200,"operation_id":"op-1"}"#);
+        let r1 = super::seat_pool_contribute(
+            State(Arc::clone(&state)),
+            headers.clone(),
+            Ok(payload.clone()),
+        )
+        .await;
+        assert_eq!(r1.status(), StatusCode::OK);
+        let r2 = super::seat_pool_contribute(State(Arc::clone(&state)), headers, Ok(payload)).await;
+        assert_eq!(r2.status(), StatusCode::OK);
+        assert_eq!(state.spend().pool_balance_micro_usd(), 2_000_000);
+        assert_eq!(state.spend().account_balance("seat-1"), Some(8_000_000));
+    }
+
+    #[tokio::test]
+    async fn hero_import_enforces_per_seat_rate_limit_and_per_owner_quota() {
+        use std::sync::Arc;
+
+        use axum::body::Bytes;
+        use axum::extract::State;
+        use axum::http::{HeaderMap, HeaderValue, StatusCode};
+
+        let dir = tempfile::tempdir().unwrap();
+        let files = crate::playground::PlaygroundFiles::new(
+            dir.path().join("assets"),
+            dir.path().join("pkg"),
+        );
+        let log = Arc::new(crate::event_log::EventLog::default());
+        let state = Arc::new(crate::state::AppState::new(
+            df_table::canvas::Canvas::new(df_table::kind::KindRegistry::default()),
+            crate::observe::HostEventSink::new(log, Arc::new(crate::observe::WallClock)),
+            None,
+            dir.path().to_path_buf(),
+            files,
+        ));
+
+        let key1 = "1111111111111111111111111111111111111111111111111111111111111111";
+        let key2 = "2222222222222222222222222222222222222222222222222222222222222222";
+        let mut headers1 = HeaderMap::new();
+        headers1.insert(
+            df_playground::path::SEAT_KEY_HEADER,
+            HeaderValue::from_static(key1),
+        );
+        let mut headers2 = HeaderMap::new();
+        headers2.insert(
+            df_playground::path::SEAT_KEY_HEADER,
+            HeaderValue::from_static(key2),
+        );
+        let hash1 = crate::seat::key::KeyHash::of(key1);
+        let hash2 = crate::seat::key::KeyHash::of(key2);
+        let code = {
+            let mut open = state.seats().open().await.unwrap();
+            open.books()
+                .seat(&hash1, 1, crate::seat::book::Holder::Guest, "Alice", 1);
+            open.books()
+                .seat(&hash2, 2, crate::seat::book::Holder::Guest, "Bob", 1);
+            let card = open
+                .books()
+                .add_hero(1, "Aria", "Elf", "Ranger")
+                .expect("seed hero");
+            let code = open.books().export_hero(&hash1, card.id).expect("export");
+            open.save(crate::seat::book::Book::Seats).await.unwrap();
+            open.save(crate::seat::book::Book::Heroes).await.unwrap();
+            code
+        };
+
+        // Route rate limit: 10 imports allowed per minute per seat, 11th returns 429.
+        let body = Bytes::from(serde_json::to_vec(&serde_json::json!({ "code": code })).unwrap());
+        for _ in 0..super::MAX_HERO_IMPORTS_PER_WINDOW {
+            let resp = super::hero_import(
+                State(Arc::clone(&state)),
+                headers1.clone(),
+                Ok(body.clone()),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::OK);
+        }
+        let limited = super::hero_import(
+            State(Arc::clone(&state)),
+            headers1.clone(),
+            Ok(body.clone()),
+        )
+        .await;
+        assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(
+            limited
+                .headers()
+                .contains_key(axum::http::header::RETRY_AFTER)
+        );
+
+        // Seat 2 has its own independent rate-limit bucket.
+        let seat2_resp = super::hero_import(State(Arc::clone(&state)), headers2, Ok(body)).await;
+        assert_eq!(seat2_resp.status(), StatusCode::OK);
+
+        // Per-owner hero quota: Books::add_hero and Books::import_hero cap at MAX_HEROES_PER_OWNER.
+        let mut open = state.seats().open().await.unwrap();
+        let existing = open.books().heroes_of(&hash1).unwrap().len();
+        for idx in existing..crate::seat::book::MAX_HEROES_PER_OWNER {
+            open.books()
+                .add_hero(1, &format!("Hero {idx}"), "Human", "Fighter")
+                .expect("under per-owner cap");
+        }
+        assert_eq!(
+            open.books().add_hero(1, "Overflow", "Human", "Fighter"),
+            Err(crate::seat::request::SeatError::HeroesFull)
+        );
+        assert_eq!(
+            open.books().import_hero(&hash1, &code, 2),
+            Err(crate::seat::request::SeatError::HeroesFull)
+        );
+        // Seat 2 is still well below its per-owner cap and can add heroes.
+        assert!(
+            open.books()
+                .add_hero(2, "Bob Hero", "Dwarf", "Cleric")
+                .is_ok()
+        );
     }
 }

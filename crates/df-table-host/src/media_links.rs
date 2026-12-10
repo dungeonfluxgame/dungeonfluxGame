@@ -13,6 +13,7 @@
 //!
 //! Lines: `HOST media_refused reason=unsigned|bad_signature|expired`.
 
+use std::fmt;
 use std::sync::Arc;
 
 use axum::body::{Body, to_bytes};
@@ -23,6 +24,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::Value;
+use zeroize::Zeroizing;
 
 use df_playground::media::{is_plain_file_name, media_kind};
 use df_playground::path::{MEDIA_LINKS_HEADER, PLAY};
@@ -43,11 +45,20 @@ const MEDIA_FIELDS: [&str; 4] = ["picture", "plate", "portrait", "media"];
 /// The domain tag of a media link's signature.
 const LINK_TAG: &str = "df-table media link";
 
-/// The host's signer of media links: a secret drawn at start. Without one (the system gave no
-/// randomness) no link is signed and the player listener serves no media.
-#[derive(Debug)]
+/// The host's signer of media links: a secret drawn at start and zeroized on drop. Without one
+/// (the system gave no randomness) no link is signed and the player listener serves no media.
 pub(crate) struct MediaLinks {
-    secret: Option<[u8; 32]>,
+    secret: Option<Zeroizing<[u8; 32]>>,
+}
+
+impl fmt::Debug for MediaLinks {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("MediaLinks")
+            .field("key", &"[REDACTED]")
+            .field("configured", &self.secret.is_some())
+            .finish()
+    }
 }
 
 /// Unix seconds now, from the host's wall clock (read at the edge).
@@ -58,12 +69,14 @@ fn now_seconds() -> u64 {
 impl MediaLinks {
     pub(crate) fn new() -> Self {
         Self {
-            secret: df_campaign::secrets::random_bytes::<32>().ok(),
+            secret: df_campaign::secrets::random_bytes::<32>()
+                .ok()
+                .map(Zeroizing::new),
         }
     }
 
     fn signature(&self, name: &str, expires: u64) -> Option<String> {
-        let secret = self.secret.as_ref()?;
+        let secret = self.secret.as_deref()?;
         let signed = format!("{name}\n{expires}");
         Some(hex_digits(&df_campaign::secrets::keyed_digest(
             secret,

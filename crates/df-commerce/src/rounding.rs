@@ -30,13 +30,21 @@ impl Ratio {
 
     /// Rule 4.1: a retail maximum (a hold) rounds up.
     pub fn round_up(self) -> Result<u64, RoundingError> {
+        if self.denominator == 0 {
+            return Err(RoundingError::ZeroDenominator);
+        }
         let quotient = self.numerator / self.denominator;
-        let rounded = quotient + u128::from(!self.numerator.is_multiple_of(self.denominator));
+        let rounded = quotient
+            .checked_add(u128::from(!self.numerator.is_multiple_of(self.denominator)))
+            .ok_or(RoundingError::Overflow)?;
         u64::try_from(rounded).map_err(|_| RoundingError::Overflow)
     }
 
     /// Rule 4.2: a retail charge rounds down, once.
     pub fn round_down(self) -> Result<u64, RoundingError> {
+        if self.denominator == 0 {
+            return Err(RoundingError::ZeroDenominator);
+        }
         u64::try_from(self.numerator / self.denominator).map_err(|_| RoundingError::Overflow)
     }
 
@@ -56,6 +64,9 @@ impl Ratio {
 
     /// The exact sum of two ratios (the lines of one operation are summed before rounding).
     pub fn checked_add(self, other: Self) -> Result<Self, RoundingError> {
+        if self.denominator == 0 || other.denominator == 0 {
+            return Err(RoundingError::ZeroDenominator);
+        }
         let denominator = self
             .denominator
             .checked_mul(other.denominator)
@@ -88,7 +99,7 @@ impl Ratio {
 
     /// This ratio times `numerator / denominator` (a markup).
     pub fn checked_scale(self, numerator: u128, denominator: u128) -> Result<Self, RoundingError> {
-        if denominator == 0 {
+        if self.denominator == 0 || denominator == 0 {
             return Err(RoundingError::ZeroDenominator);
         }
         let product_numerator = self
@@ -250,6 +261,33 @@ mod tests {
                 denominator: 1
             }
             .round_half_up(),
+            Err(RoundingError::Overflow)
+        );
+    }
+
+    #[test]
+    fn round_up_round_down_and_ops_refuse_zero_denominator_without_panicking() {
+        let bad = Ratio {
+            numerator: 10,
+            denominator: 0,
+        };
+        assert_eq!(bad.round_up(), Err(RoundingError::ZeroDenominator));
+        assert_eq!(bad.round_down(), Err(RoundingError::ZeroDenominator));
+        assert_eq!(
+            bad.checked_add(Ratio::new(1, 2).unwrap()),
+            Err(RoundingError::ZeroDenominator)
+        );
+        assert_eq!(
+            Ratio::new(1, 2).unwrap().checked_add(bad),
+            Err(RoundingError::ZeroDenominator)
+        );
+        assert_eq!(bad.checked_scale(3, 2), Err(RoundingError::ZeroDenominator));
+        assert_eq!(
+            Ratio {
+                numerator: u128::MAX,
+                denominator: 1
+            }
+            .round_up(),
             Err(RoundingError::Overflow)
         );
     }

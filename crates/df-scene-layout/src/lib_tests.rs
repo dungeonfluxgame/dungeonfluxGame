@@ -357,3 +357,65 @@ fn a_face_box_runs_from_the_head_to_the_chin_inside_the_region() {
     );
     // TODO(DEV-12): cover a region whose box is narrower than its face and a cut-off figure.
 }
+
+#[test]
+fn mask_data_uri_validation_blocks_css_svg_external_and_oversized_payloads() {
+    let valid_masks = [
+        "data:image/png;base64,iVBORw0KGgo=",
+        "data:image/png;base64,AAAA",
+        "data:image/png;base64,AB==",
+        "data:image/png;base64,ABC=",
+        "data:image/png;base64,azAZ09+/",
+    ];
+    for mask in valid_masks {
+        assert!(valid_mask_data_uri(mask), "expected valid mask: {mask}");
+        let mut wire = serde_json::to_value(layout()).unwrap();
+        wire["regions"][1]["mask"] = serde_json::Value::from(mask);
+        let parsed = read_second_region(&wire).expect("valid mask should parse");
+        assert_eq!(parsed.mask(), Some(mask));
+    }
+
+    let oversized = format!(
+        "data:image/png;base64,{}",
+        "A".repeat(MAX_MASK_DATA_URI_BYTES)
+    );
+    let invalid_masks = [
+        "",
+        "data:image/png;base64,",
+        "data:image/png;base64,AAA",
+        "data:image/png;base64,====",
+        "data:image/png;base64,A===",
+        "data:image/png;base64,A=AA",
+        "data:image/png;base64,AAAA\");background:url(evil)",
+        "data:image/png;base64,AAAA);color:red",
+        "data:image/png;base64,AAAA ",
+        "data:image/png;base64,AA\nAA",
+        "data:image/svg+xml;base64,PHN2Zz4=",
+        "data:image/svg+xml,<svg onload=alert(1)>",
+        "https://evil.test/x.png",
+        "http://evil.test/x.png",
+        "javascript:alert(1)",
+        oversized.as_str(),
+    ];
+    for bad in invalid_masks {
+        assert!(
+            !valid_mask_data_uri(bad),
+            "expected rejected mask: {:?}",
+            &bad[..bad.len().min(64)]
+        );
+        let mut wire = serde_json::to_value(layout()).unwrap();
+        wire["regions"][1]["mask"] = serde_json::Value::from(bad);
+        assert_eq!(
+            read_second_region(&wire),
+            Err(SceneRegionError::InvalidMask)
+        );
+        assert!(serde_json::from_value::<SceneLayout>(wire).is_err());
+
+        let base = region(Some("elf"), 400, 600, 200);
+        assert_eq!(
+            base.clone().try_with_mask(Some(bad.to_owned())),
+            Err(SceneRegionError::InvalidMask)
+        );
+        assert_eq!(base.with_mask(Some(bad.to_owned())).mask(), None);
+    }
+}

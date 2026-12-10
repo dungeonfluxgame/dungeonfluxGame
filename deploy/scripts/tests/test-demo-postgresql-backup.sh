@@ -48,6 +48,19 @@ cat > "$work/bin/aws" <<'EOF'
 #!/bin/sh
 printf '%s\n' "$*" >> "$FAKE_AWS_LOG"
 EOF
+cat > "$work/bin/age" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$FAKE_AGE_LOG"
+out=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --output|-o) out=$2; shift 2 ;;
+    *) shift ;;
+  esac
+done
+[ -n "$out" ] || exit 2
+cat > "$out"
+EOF
 chmod +x "$work/bin/"*
 
 failures=0
@@ -65,8 +78,10 @@ check() {
 }
 run_backup() {
   if env PATH="$work/bin:$PATH" DF_BACKUP_DIR="$work/backups" DF_BACKUP_MIN_FREE_BYTES="${TEST_MIN_FREE_BYTES:-0}" \
-    FAKE_LOG="$work/log" FAKE_AWS_LOG="$work/aws.log" DF_BACKUP_OFFSITE_URI="${TEST_OFFSITE_URI:-}" \
+    FAKE_LOG="$work/log" FAKE_AWS_LOG="$work/aws.log" FAKE_AGE_LOG="$work/age.log" \
+    DF_BACKUP_OFFSITE_URI="${TEST_OFFSITE_URI:-}" \
     DF_BACKUP_OFFSITE_ENDPOINT="${TEST_OFFSITE_ENDPOINT:-}" DF_BACKUP_OFFSITE_REGION="${TEST_OFFSITE_REGION:-}" \
+    DF_BACKUP_AGE_RECIPIENT="${TEST_AGE_RECIPIENT:-}" \
     bash "$root/deploy/demo/backup/backup.sh" >"$work/out" 2>"$work/err"; then
     return 0
   else
@@ -86,8 +101,21 @@ if TEST_MIN_FREE_BYTES=200000000 run_backup; then result=0; else result=$?; fi
 check 'free-space guard rejects a run below the configured threshold' test "$result" -ne 0
 check 'free-space guard explains the failed precondition' grep -q 'insufficient free space' "$work/err"
 
-TEST_OFFSITE_URI=s3://example-bucket/dungeonflux TEST_OFFSITE_ENDPOINT=https://nyc3.digitaloceanspaces.com TEST_OFFSITE_REGION=nyc3 run_backup
-check 'off-host copy supports S3-compatible endpoint and region via environment settings' bash -c 'grep -q -- "--endpoint-url https://nyc3.digitaloceanspaces.com --region nyc3 s3 cp --recursive" "$1" && grep -q "s3://example-bucket/dungeonflux/" "$1"' _ "$work/aws.log"
+if TEST_OFFSITE_URI=s3://example-bucket/dungeonflux TEST_OFFSITE_ENDPOINT=https://nyc3.digitaloceanspaces.com TEST_OFFSITE_REGION=nyc3 run_backup 2>/dev/null; then result=0; else result=$?; fi
+check 'off-host copy fails closed when DF_BACKUP_AGE_RECIPIENT is unset' test "$result" -ne 0
+check 'missing age recipient reports clear error' grep -q 'DF_BACKUP_AGE_RECIPIENT' "$work/err"
+
+if TEST_OFFSITE_URI=s3://example-bucket/dungeonflux TEST_OFFSITE_ENDPOINT=http://nyc3.digitaloceanspaces.com TEST_AGE_RECIPIENT=age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq run_backup 2>/dev/null; then result=0; else result=$?; fi
+check 'off-host copy rejects non-https endpoint URLs' test "$result" -ne 0
+check 'non-https endpoint reports clear error' grep -q 'https://' "$work/err"
+
+if TEST_OFFSITE_URI=s3://example-bucket/dungeonflux TEST_OFFSITE_ENDPOINT=https://nyc3.digitaloceanspaces.com TEST_AGE_RECIPIENT=AGE-SECRET-KEY-1QQQQ run_backup 2>/dev/null; then result=0; else result=$?; fi
+check 'off-host copy rejects age secret keys in DF_BACKUP_AGE_RECIPIENT' test "$result" -ne 0
+
+: > "$work/aws.log"
+: > "$work/age.log"
+TEST_OFFSITE_URI=s3://example-bucket/dungeonflux TEST_OFFSITE_ENDPOINT=https://nyc3.digitaloceanspaces.com TEST_OFFSITE_REGION=nyc3 TEST_AGE_RECIPIENT=age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq run_backup
+check 'off-host copy encrypts with age and uploads encrypted archive via S3-compatible endpoint' bash -c 'grep -q -- "--recipient age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq" "$1" && grep -q -- "--endpoint-url https://nyc3.digitaloceanspaces.com --region nyc3 s3 cp" "$2" && grep -q "s3://example-bucket/dungeonflux/.*\\.tar\\.age" "$2"' _ "$work/age.log" "$work/aws.log"
 check 'rotation keeps seven daily runs and four marked weekly runs' bash -c 'grep -q "all_runs\[@\]:0:7" "$1" && grep -q "weekly_kept.*-lt 4" "$1"' _ "$root/deploy/demo/backup/backup.sh"
 
 check 'timer runs daily at 04:30 New York time' grep -qF 'OnCalendar=*-*-* 04:30:00 America/New_York' "$root/deploy/demo/backup/dungeonflux-postgresql-backup.timer"

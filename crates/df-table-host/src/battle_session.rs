@@ -37,9 +37,12 @@ pub const BATTLE_SEAT_GRANT_HEADER: &str = "x-dungeonflux-battle-seat-grant";
 /// Role marker in the `<hero>` slot authorizing host-only routes (such as gauntlet wave advance)
 /// and telemetry routes on `df-battle-host`, never hero hand control.
 pub const BATTLE_ROLE_HOST: &str = "*host";
-/// Role marker in the `<hero>` slot authorizing battle telemetry log routes only on
-/// `df-battle-host`, never host routes or hero hand control.
+/// Role marker in the `<hero>` slot authorizing TV display routes (telemetry logs, battle reads,
+/// and `/battle/grpc` `WatchBattle`) on `df-battle-host`, never host routes or hero hand control.
 pub const BATTLE_ROLE_DISPLAY: &str = "*display";
+/// Role marker in the `<hero>` slot authorizing seated phones without an active hero mapping on
+/// telemetry logs and battle read routes (never `*display` privilege to cancel TV opening holds).
+pub const BATTLE_ROLE_SEAT: &str = "*seat";
 const BATTLE_SEAT_GRANT_TAG: &str = "DFBATTLEG1";
 const MIN_BATTLE_SEAT_SECRET_LEN: usize = 16;
 /// Route to launch a 3D tactical battle from the tabletop.
@@ -319,6 +322,13 @@ impl BattleSession {
             upstream_url,
             seat_actors,
         });
+    }
+
+    /// Clears any active test battle session for unit tests.
+    #[cfg(test)]
+    pub(crate) fn clear_test_active(&self) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.active = None;
     }
 }
 
@@ -1123,6 +1133,15 @@ mod tests {
         assert_eq!(
             verify_battle_seat_grant(secret, &display_seat, 40_000),
             Some((2, BATTLE_ROLE_DISPLAY.to_owned()))
+        );
+        let seat_role = mint_battle_seat_grant(secret, 2, BATTLE_ROLE_SEAT, 50_000).unwrap();
+        assert_eq!(
+            verify_battle_seat_grant(secret, &seat_role, 40_000),
+            Some((2, BATTLE_ROLE_SEAT.to_owned()))
+        );
+        assert_eq!(
+            mint_battle_seat_grant(secret, 0, BATTLE_ROLE_SEAT, 50_000),
+            None
         );
     }
 }

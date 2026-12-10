@@ -73,3 +73,21 @@ fn only_a_phones_own_answers_are_signed_and_never_a_fixture() {
         assert!(!super::signs_answers_of(other), "{other}");
     }
 }
+
+#[test]
+fn media_links_debug_redacts_hmac_key() {
+    let links = super::MediaLinks {
+        secret: Some(zeroize::Zeroizing::new([0x42; 32])),
+    };
+    let rendered = format!("{links:?}");
+    assert!(
+        rendered.contains("[REDACTED]"),
+        "Debug output must redact secret key: {rendered}"
+    );
+    assert!(
+        !rendered.contains("66"),
+        "Debug output must not leak raw HMAC key bytes: {rendered}"
+    );
+    let link = links.link("plate.png", 1_000).expect("signs link");
+    assert_eq!(links.check("plate.png", &link, 1_000), Ok(()));
+}

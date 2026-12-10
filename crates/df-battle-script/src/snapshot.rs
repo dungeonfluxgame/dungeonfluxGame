@@ -131,6 +131,10 @@ impl Feed {
         self.events.back()
     }
 
+    pub(crate) fn len(&self) -> usize {
+        self.events.len()
+    }
+
     pub(crate) fn events(&self) -> Vec<FeedEvent> {
         self.events.iter().cloned().collect()
     }

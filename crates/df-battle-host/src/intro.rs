@@ -553,20 +553,13 @@ impl OpeningClock {
 
 /// The `BATTLE intro` line of one beat a page reported on `level`.
 pub fn log_line(level: &str, entry: &VfxLogEntry) -> String {
-    let part: String = entry
-        .part
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || character == '_' {
-                character
-            } else {
-                '_'
-            }
-        })
-        .collect();
     format!(
-        "BATTLE intro {part} level={level} number={} at_ms={:.0} duration_ms={:.0}",
-        entry.seq, entry.at_ms, entry.duration_ms
+        "BATTLE intro {} level={} number={} at_ms={:.0} duration_ms={:.0}",
+        crate::routes::sanitize_log_token(&entry.part),
+        crate::routes::sanitize_log_token(level),
+        entry.seq,
+        entry.at_ms,
+        entry.duration_ms
     )
 }
 
@@ -586,7 +579,7 @@ pub async fn take_page_reports(
         return report;
     }
     let arena = host.running(level).await;
-    for entry in &intro {
+    for entry in intro.iter().take(crate::vfx::MOST_LOG_ENTRIES) {
         record(log_line(level, entry));
         if let Some(arena) = &arena {
             arena.opening_report(entry.seq, &entry.part);

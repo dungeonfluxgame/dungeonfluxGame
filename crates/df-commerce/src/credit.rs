@@ -277,6 +277,12 @@ pub fn propose_credit_adjustment(
             }
             next_state.earned_credit = state.earned_credit.checked_sub(amount)?;
             next_state.deferred_credit = state.deferred_credit.checked_add(amount)?;
+            let effective_cap = crate::margin::clamped_balance_cap_micro_usd(
+                crate::margin::DEFAULT_PILOT_BALANCE_CAP_MICRO_USD,
+            );
+            if next_state.deferred_credit.micros() > u128::from(effective_cap) {
+                return Err(CreditRefusal::BalanceCapExceeded);
+            }
             CreditAdjustment::ConsumptionReversed {
                 original_operation,
                 amount,
@@ -349,4 +355,51 @@ pub fn propose_credit_adjustment(
         receipt,
         adjustment,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::margin::{DEFAULT_PILOT_BALANCE_CAP_MICRO_USD, MICRO_USD_PER_DOLLAR};
+
+    fn op(byte: u8) -> OperationId {
+        OperationId::from_bytes(&[byte; 16]).unwrap()
+    }
+
+    #[test]
+    fn reverse_consumption_refuses_when_it_would_exceed_closed_loop_balance_cap() {
+        let cap = u128::from(DEFAULT_PILOT_BALANCE_CAP_MICRO_USD);
+        let usd = Currency::parse("USD").unwrap();
+        let consume_op = op(1);
+        let state = CreditState {
+            currency: usd,
+            revision: 3,
+            topup_principal: Money::new(usd, cap + 10 * u128::from(MICRO_USD_PER_DOLLAR)),
+            deferred_credit: Money::new(usd, cap),
+            earned_credit: Money::new(usd, 10 * u128::from(MICRO_USD_PER_DOLLAR)),
+            refunded_principal: Money::new(usd, 0),
+            refund_hold: Money::new(usd, 0),
+        };
+        let obs = CreditObservation {
+            authority: ObservationAuthority::VerifiedLatest,
+            expected_revision: 3,
+            prior_receipt: None,
+            refund: None,
+            reversible_charge: Some(OriginalCharge {
+                operation: consume_op,
+                remaining_reversible: Money::new(usd, 10 * u128::from(MICRO_USD_PER_DOLLAR)),
+            }),
+        };
+        let receipt = CreditReceipt {
+            operation: op(2),
+            event: CreditEvent::ReverseConsumption {
+                original_operation: consume_op,
+                amount: Money::new(usd, u128::from(MICRO_USD_PER_DOLLAR)),
+            },
+        };
+        assert_eq!(
+            propose_credit_adjustment(state, receipt, obs),
+            Err(CreditRefusal::BalanceCapExceeded)
+        );
+    }
 }

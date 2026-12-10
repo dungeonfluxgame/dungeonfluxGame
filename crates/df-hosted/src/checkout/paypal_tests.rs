@@ -417,6 +417,32 @@ async fn return_to(app: &Router, id: &str) -> StatusCode {
         .unwrap()
         .status()
 }
+fn format_rfc3339_utc(unix_s: u64) -> String {
+    let days = (unix_s / 86_400) as i64;
+    let secs = unix_s % 86_400;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(m <= 2);
+    format!(
+        "{year:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        secs / 3_600,
+        (secs % 3_600) / 60,
+        secs % 60
+    )
+}
+
+fn now_rfc3339_utc() -> String {
+    let now_s = df_customer::Clock::now_ms(&df_customer::SystemClock) / 1000;
+    format_rfc3339_utc(now_s)
+}
+
 async fn deliver(app: &Router, event: Value, signature: &str) -> StatusCode {
     app.clone()
         .oneshot(
@@ -428,7 +454,7 @@ async fn deliver(app: &Router, event: Value, signature: &str) -> StatusCode {
                     "https://api.sandbox.paypal.com/cert/fake",
                 )
                 .header("paypal-transmission-id", "fixture-transmission")
-                .header("paypal-transmission-time", "2026-10-25T00:00:00Z")
+                .header("paypal-transmission-time", now_rfc3339_utc())
                 .header("paypal-transmission-sig", signature)
                 .body(Body::from(event.to_string()))
                 .unwrap(),
@@ -1360,6 +1386,9 @@ struct FakeOrders {
     verify_status: std::sync::Mutex<Option<u16>>,
     /// The seller-protection status captures report: unset is `NOT_ELIGIBLE`.
     seller_protection: std::sync::Mutex<Option<&'static str>>,
+    verify_calls: std::sync::atomic::AtomicU32,
+    capture_calls: std::sync::atomic::AtomicU32,
+    inspect_calls: std::sync::atomic::AtomicU32,
 }
 
 struct FakeOrder {
@@ -1504,6 +1533,8 @@ impl super::processor::OrderGateway for FakeOrders {
     ) -> super::processor::Boxed<'a, Result<super::paypal_provider::Order, super::provider::Error>>
     {
         Box::pin(async move {
+            self.capture_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if self
                 .fail_captures
                 .fetch_update(
@@ -1535,7 +1566,11 @@ impl super::processor::OrderGateway for FakeOrders {
         order: &'a str,
     ) -> super::processor::Boxed<'a, Result<super::paypal_provider::Order, super::provider::Error>>
     {
-        Box::pin(async move { self.read(order) })
+        Box::pin(async move {
+            self.inspect_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.read(order)
+        })
     }
 
     fn lookup_capture<'a>(
@@ -1557,9 +1592,11 @@ impl super::processor::OrderGateway for FakeOrders {
     fn verify<'a>(
         &'a self,
         headers: &'a axum::http::HeaderMap,
-        _event: &'a Value,
+        _raw_body: &'a [u8],
     ) -> super::processor::Boxed<'a, Result<(), super::provider::Error>> {
         Box::pin(async move {
+            self.verify_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if let Some(status) = *self.verify_status.lock().unwrap() {
                 return Err(super::provider::Error::from_status(
                     axum::http::StatusCode::from_u16(status).unwrap(),
@@ -3092,6 +3129,193 @@ async fn cancelled_but_capturable_paypal_order_still_counts_against_balance_cap(
             .create(account(), 1_500, operation(93), None)
             .await
             .unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn paypal_webhook_rejects_stale_time_and_foreign_cert_url_before_outbound_verify() {
+    use std::sync::atomic::Ordering;
+
+    with_fixture(async |fixture, fake| {
+        let (checkout, gateway, _id) = fake_orders_checkout(fixture, fake).await;
+        let order = gateway.only_order();
+        let app = super::router(checkout);
+        let event = json!({
+            "id": "WH-HARDEN-1",
+            "event_type": "CHECKOUT.ORDER.APPROVED",
+            "resource": {"id": order},
+        });
+        let now_s = df_customer::Clock::now_ms(&df_customer::SystemClock) / 1000;
+        let stale_time = format_rfc3339_utc(now_s.saturating_sub(360));
+        let fresh_time = format_rfc3339_utc(now_s);
+
+        // Stale paypal-transmission-time (> 300s old) is rejected with 400 and 0 verify calls.
+        let stale = app
+            .clone()
+            .oneshot(
+                Request::post("/app/api/payments/paypal/webhook")
+                    .header("content-type", "application/json")
+                    .header("paypal-auth-algo", "SHA256withRSA")
+                    .header(
+                        "paypal-cert-url",
+                        "https://api.sandbox.paypal.com/cert/fake",
+                    )
+                    .header("paypal-transmission-id", "tx-stale")
+                    .header("paypal-transmission-time", stale_time)
+                    .header("paypal-transmission-sig", "verified-fixture")
+                    .body(Body::from(event.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stale.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(gateway.verify_calls.load(Ordering::SeqCst), 0);
+
+        // Foreign paypal-cert-url is rejected with 400 and 0 verify calls.
+        let foreign = app
+            .clone()
+            .oneshot(
+                Request::post("/app/api/payments/paypal/webhook")
+                    .header("content-type", "application/json")
+                    .header("paypal-auth-algo", "SHA256withRSA")
+                    .header("paypal-cert-url", "https://attacker.example/cert/fake")
+                    .header("paypal-transmission-id", "tx-foreign")
+                    .header("paypal-transmission-time", fresh_time)
+                    .header("paypal-transmission-sig", "verified-fixture")
+                    .body(Body::from(event.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(foreign.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(gateway.verify_calls.load(Ordering::SeqCst), 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn replayed_order_approved_event_is_deduplicated_without_repeating_outbound_calls() {
+    use std::sync::atomic::Ordering;
+
+    with_fixture(async |fixture, fake| {
+        let (checkout, gateway, id) = fake_orders_checkout(fixture, fake).await;
+        let order = gateway.only_order();
+        let app = super::router(checkout.clone());
+        let event = json!({
+            "id": "WH-APPROVED-DEDUP",
+            "event_type": "CHECKOUT.ORDER.APPROVED",
+            "resource": {"id": order},
+        });
+        assert_eq!(
+            deliver(&app, event.clone(), "verified-fixture").await,
+            StatusCode::OK
+        );
+        assert_eq!(status_of(&checkout, &id).await, super::CheckoutStatus::Paid);
+        let captures_after_first = gateway.capture_calls.load(Ordering::SeqCst);
+        let inspects_after_first = gateway.inspect_calls.load(Ordering::SeqCst);
+        assert!(captures_after_first > 0);
+
+        // Replaying the identical CHECKOUT.ORDER.APPROVED event id must not trigger any further
+        // capture or inspect calls.
+        assert_eq!(
+            deliver(&app, event, "verified-fixture").await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            gateway.capture_calls.load(Ordering::SeqCst),
+            captures_after_first
+        );
+        assert_eq!(
+            gateway.inspect_calls.load(Ordering::SeqCst),
+            inspects_after_first
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn paypal_cancel_route_rate_limits_repeated_requests() {
+    with_fixture(async |fixture, fake| {
+        let (checkout, _gateway, id) = fake_orders_checkout(fixture, fake).await;
+        let app = super::router(checkout);
+        let mut saw_429 = false;
+        for _ in 0..25 {
+            if cancel_for(&app, &id).await == StatusCode::TOO_MANY_REQUESTS {
+                saw_429 = true;
+                break;
+            }
+        }
+        assert!(saw_429, "expected cancel route to return 429 on flood");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn balance_cap_collision_at_paypal_settlement_acknowledges_200_and_flags_on_hold() {
+    with_fixture(async |fixture, fake| {
+        let initial = fixture.checkout(fake).await;
+        let gateway = Arc::new(FakeOrders::default());
+        let checkout = Checkout::configured(
+            Profile::Demo,
+            fixture.connection().await,
+            initial.finance.clone(),
+            None,
+            ORIGIN,
+            policy(),
+        )
+        .await
+        .unwrap()
+        .with_paypal_gateway(fixture.connection().await, gateway.clone());
+        let app = super::router(checkout.clone());
+
+        // Start a $20 PayPal checkout while balance is $0, then push balance to $490 before
+        // capture settlement arrives (simulating an external credit race).
+        let created = checkout
+            .create(account(), 2_000, operation(94), None)
+            .await
+            .unwrap();
+        let order = gateway.only_order();
+        gateway.approve(&order);
+
+        checkout
+            .finance
+            .paypal_purchase(
+                account(),
+                49_000,
+                "seed_490",
+                true,
+                &crate::finance::Facts::default(),
+            )
+            .await
+            .unwrap();
+
+        let event = json!({
+            "id": "WH-CAP-COLLISION",
+            "event_type": "CHECKOUT.ORDER.APPROVED",
+            "resource": {"id": order},
+        });
+        // Webhook must return terminal 200 OK (not 503 retry storm), grant no excess credit,
+        // and mark the checkout closed + on_hold for operator remediation.
+        assert_eq!(
+            deliver(&app, event, "verified-fixture").await,
+            StatusCode::OK
+        );
+        assert_eq!(fixture.balance().await, (1, 490_000_000));
+        let op = CheckoutId::from_hex(&created.checkout_id).unwrap();
+        let row = fixture
+            .connection()
+            .await
+            .client
+            .query_one(
+                "SELECT paid, closed, on_hold FROM hosted.paypal_checkout WHERE operation_id=$1",
+                &[&&op.as_bytes()[..]],
+            )
+            .await
+            .unwrap();
+        assert!(!row.get::<_, bool>(0));
+        assert!(row.get::<_, bool>(1));
+        assert!(row.get::<_, bool>(2));
     })
     .await;
 }

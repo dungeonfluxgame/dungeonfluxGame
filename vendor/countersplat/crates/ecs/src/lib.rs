@@ -41,6 +41,8 @@ pub use schedule::{Schedule, System, SystemError};
 pub use serde_json::Value;
 pub use world::{
     ComponentAdapter, ComponentChange, ComponentFields, ComponentView, EntityIndex, LifecycleEvent,
-    World, write_object_field_json_via_adapter, write_object_field_via_adapter,
+    MAX_DYNAMIC_COMPONENTS, MAX_DYNAMIC_RESOURCES, MAX_EVENT_CHANNELS, MAX_EVENTS_PER_CHANNEL,
+    MAX_LIFECYCLE_EVENTS, MAX_WORLD_ENTITIES, MAX_WORLD_PAYLOAD_BYTES, World,
+    write_object_field_json_via_adapter, write_object_field_via_adapter,
     write_object_fields_via_adapter,
 };

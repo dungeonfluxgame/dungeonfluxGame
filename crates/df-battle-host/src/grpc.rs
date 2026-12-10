@@ -1,11 +1,14 @@
 //! gRPC-over-WebSocket streaming for live battle views (`BattleService.WatchBattle`) and phone
 //! hand views (`BattleService.WatchHand`) served over `df-rpc-bridge`.
 use std::future::Future;
+use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
-use axum::extract::{State, WebSocketUpgrade};
+use axum::Extension;
+use axum::extract::{ConnectInfo, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures::Stream;
@@ -30,6 +33,12 @@ pub const GRPC_PATH: &str = "/battle/grpc";
 
 /// Maximum concurrent live gRPC-over-WebSocket tunnels per [`BattleHost`].
 pub const MAX_ACTIVE_GRPC_TUNNELS: usize = 64;
+
+/// Maximum concurrent live gRPC-over-WebSocket tunnels per peer IP or seat grant bucket.
+pub const MAX_ACTIVE_GRPC_TUNNELS_PER_KEY: usize = 8;
+
+/// Maximum wall-clock lifetime of one live `/battle/grpc` WebSocket tunnel.
+pub const MAX_GRPC_TUNNEL_LIFETIME: Duration = Duration::from_secs(3600);
 
 /// Maximum gRPC message size for battle/hand JSON snapshots (4 MiB; HTTP/2 chunks into
 /// `FRAME_BYTES` frames over the WebSocket tunnel).
@@ -68,6 +77,17 @@ impl BattleGrpcService {
         self.host
             .upgrade()
             .ok_or_else(|| Status::unavailable("battle host stopped"))
+    }
+
+    fn merged_headers(&self, metadata: &tonic::metadata::MetadataMap) -> HeaderMap {
+        let mut headers = metadata.clone().into_headers();
+        if let Some(grant) = &self.upgrade_seat_grant {
+            headers.insert(
+                HeaderName::from_static(BATTLE_SEAT_GRANT_HEADER),
+                grant.clone(),
+            );
+        }
+        headers
     }
 }
 
@@ -120,6 +140,7 @@ impl BattleService for BattleGrpcService {
         &self,
         request: Request<WatchBattleRequest>,
     ) -> Result<RpcResponse<Self::WatchBattleStream>, Status> {
+        let headers = self.merged_headers(request.metadata());
         let level = request.into_inner().level;
         if level.is_empty() {
             return Err(Status::invalid_argument("level must not be empty"));
@@ -139,6 +160,10 @@ impl BattleService for BattleGrpcService {
                 "gRPC streaming is disabled via toggle",
             ));
         }
+        host.seats()
+            .check_telemetry(&headers)
+            .await
+            .map_err(hand_error_status)?;
         let initial_view = host
             .build_battle_view(&level)
             .await
@@ -171,8 +196,19 @@ impl BattleService for BattleGrpcService {
         };
         let weak_host = Arc::downgrade(&host);
         let stream = futures::stream::unfold(
-            (Some(initial_event), rx, weak_host, level, disconnect_guard),
-            |(initial, mut rx, weak_host, level, guard)| async move {
+            (
+                Some(initial_event),
+                false,
+                rx,
+                weak_host,
+                level,
+                headers,
+                disconnect_guard,
+            ),
+            |(initial, terminated, mut rx, weak_host, level, headers, guard)| async move {
+                if terminated {
+                    return None;
+                }
                 if let Some(event) = initial {
                     let mut fields = serde_json::Map::new();
                     fields.insert("level".to_owned(), serde_json::json!(level));
@@ -188,13 +224,22 @@ impl BattleService for BattleGrpcService {
                         format!("WatchBattle push v{} on {level}", event.version),
                         fields,
                     );
-                    return Some((Ok(event), (None, rx, weak_host, level, guard)));
+                    return Some((
+                        Ok(event),
+                        (None, false, rx, weak_host, level, headers, guard),
+                    ));
                 }
                 if rx.changed().await.is_err() {
                     return None;
                 }
                 let version = *rx.borrow_and_update();
                 let host = weak_host.upgrade()?;
+                if let Err(error) = host.seats().check_telemetry(&headers).await {
+                    return Some((
+                        Err(hand_error_status(error)),
+                        (None, true, rx, weak_host, level, headers, guard),
+                    ));
+                }
                 let item = match host.watch_battle_json(&level, version).await {
                     Ok(shared_json) => {
                         let battle_view_json = shared_json.as_ref().clone();
@@ -222,7 +267,7 @@ impl BattleService for BattleGrpcService {
                         Err(Status::internal(format!("serialize battle view: {error}")))
                     }
                 };
-                Some((item, (None, rx, weak_host, level, guard)))
+                Some((item, (None, false, rx, weak_host, level, headers, guard)))
             },
         );
         Ok(RpcResponse::new(Box::pin(stream)))
@@ -232,13 +277,7 @@ impl BattleService for BattleGrpcService {
         &self,
         request: Request<WatchHandRequest>,
     ) -> Result<RpcResponse<Self::WatchHandStream>, Status> {
-        let mut headers = request.metadata().clone().into_headers();
-        if let Some(grant) = &self.upgrade_seat_grant {
-            headers.insert(
-                HeaderName::from_static(BATTLE_SEAT_GRANT_HEADER),
-                grant.clone(),
-            );
-        }
+        let headers = self.merged_headers(request.metadata());
         let inner = request.into_inner();
         let level = inner.level;
         if level.is_empty() {
@@ -261,10 +300,11 @@ impl BattleService for BattleGrpcService {
                 "gRPC streaming is disabled via toggle",
             ));
         }
-        host.seats()
-            .check(&headers, &level, hero.as_deref().unwrap_or(""))
-            .await
-            .map_err(hand_error_status)?;
+        let initial_auth = match hero.as_deref() {
+            Some(hero_id) => host.seats().check(&headers, &level, hero_id).await,
+            None => host.seats().check_telemetry(&headers).await,
+        };
+        initial_auth.map_err(hand_error_status)?;
         let initial_view = host
             .build_hand_view(&level, hero.clone())
             .await
@@ -301,14 +341,29 @@ impl BattleService for BattleGrpcService {
         let stream = futures::stream::unfold(
             (
                 Some(initial_event),
+                false,
                 initial_capacity,
                 rx,
                 weak_host,
                 level,
                 hero,
+                headers,
                 disconnect_guard,
             ),
-            |(initial, mut last_bytes, mut rx, weak_host, level, hero, guard)| async move {
+            |(
+                initial,
+                terminated,
+                mut last_bytes,
+                mut rx,
+                weak_host,
+                level,
+                hero,
+                headers,
+                guard,
+            )| async move {
+                if terminated {
+                    return None;
+                }
                 if let Some(event) = initial {
                     let mut fields = serde_json::Map::new();
                     fields.insert("level".to_owned(), serde_json::json!(level));
@@ -327,7 +382,9 @@ impl BattleService for BattleGrpcService {
                     );
                     return Some((
                         Ok(event),
-                        (None, last_bytes, rx, weak_host, level, hero, guard),
+                        (
+                            None, false, last_bytes, rx, weak_host, level, hero, headers, guard,
+                        ),
                     ));
                 }
                 if rx.changed().await.is_err() {
@@ -335,6 +392,18 @@ impl BattleService for BattleGrpcService {
                 }
                 let version = *rx.borrow_and_update();
                 let host = weak_host.upgrade()?;
+                let auth = match hero.as_deref() {
+                    Some(hero_id) => host.seats().check(&headers, &level, hero_id).await,
+                    None => host.seats().check_telemetry(&headers).await,
+                };
+                if let Err(error) = auth {
+                    return Some((
+                        Err(hand_error_status(error)),
+                        (
+                            None, true, last_bytes, rx, weak_host, level, hero, headers, guard,
+                        ),
+                    ));
+                }
                 let item = match host.build_hand_view(&level, hero.clone()).await {
                     Ok(view) => {
                         let mut hand_view_json = Vec::with_capacity(last_bytes);
@@ -368,7 +437,12 @@ impl BattleService for BattleGrpcService {
                     }
                     Err(error) => Err(host_error_status(error)),
                 };
-                Some((item, (None, last_bytes, rx, weak_host, level, hero, guard)))
+                Some((
+                    item,
+                    (
+                        None, false, last_bytes, rx, weak_host, level, hero, headers, guard,
+                    ),
+                ))
             },
         );
         Ok(RpcResponse::new(Box::pin(stream)))
@@ -395,11 +469,16 @@ pub fn serve_grpc(
 }
 
 /// Validates `Sec-Fetch-Site` when present: allows `"same-origin"` (returning `Ok(true)`) and
-/// `"none"` (returning `Ok(false)`), refusing `"cross-site"` / `"same-site"` / invalid values.
+/// `"none"` (returning `Ok(false)`), refusing `"cross-site"` / `"same-site"`, duplicate headers,
+/// non-ASCII bytes, or invalid values.
 pub(crate) fn sec_fetch_site_allowed(headers: &HeaderMap) -> Result<bool, &'static str> {
-    let Some(raw) = headers.get("sec-fetch-site") else {
+    let mut values = headers.get_all("sec-fetch-site").iter();
+    let Some(raw) = values.next() else {
         return Ok(false);
     };
+    if values.next().is_some() {
+        return Err("duplicate Sec-Fetch-Site header");
+    }
     let Ok(site) = raw.to_str() else {
         return Err("invalid Sec-Fetch-Site header");
     };
@@ -410,6 +489,27 @@ pub(crate) fn sec_fetch_site_allowed(headers: &HeaderMap) -> Result<bool, &'stat
         Ok(false)
     } else {
         Err("cross-site request refused")
+    }
+}
+
+/// Reads the rightmost `X-Forwarded-Proto` value across all header instances (the proxy-appended
+/// edge value, never a client-spoofed leftmost entry). Returns `Err(())` on non-ASCII or unknown
+/// protocol values (fail closed).
+pub(crate) fn rightmost_forwarded_proto(headers: &HeaderMap) -> Result<Option<bool>, ()> {
+    let mut last_proto: Option<&str> = None;
+    for raw in headers.get_all("x-forwarded-proto") {
+        let text = raw.to_str().map_err(|_| ())?;
+        last_proto = Some(text.rsplit(',').next().unwrap_or("").trim());
+    }
+    let Some(proto) = last_proto else {
+        return Ok(None);
+    };
+    if proto.eq_ignore_ascii_case("https") {
+        Ok(Some(true))
+    } else if proto.eq_ignore_ascii_case("http") {
+        Ok(Some(false))
+    } else {
+        Err(())
     }
 }
 
@@ -424,11 +524,15 @@ pub(crate) fn is_valid_host_authority(host: &str) -> bool {
 }
 
 /// Validates that a present `Origin` header matches the request `Host` authority and scheme
-/// (enforcing scheme parity with `X-Forwarded-Proto` when present).
+/// (enforcing scheme parity with the rightmost `X-Forwarded-Proto` when present).
 pub(crate) fn origin_matches_host(headers: &HeaderMap) -> bool {
-    let Some(origin_header) = headers.get(header::ORIGIN) else {
+    let mut origin_values = headers.get_all(header::ORIGIN).iter();
+    let Some(origin_header) = origin_values.next() else {
         return false;
     };
+    if origin_values.next().is_some() {
+        return false;
+    }
     let Ok(origin) = origin_header.to_str() else {
         return false;
     };
@@ -442,33 +546,16 @@ pub(crate) fn origin_matches_host(headers: &HeaderMap) -> bool {
     } else {
         return false;
     };
-    let (origin_authority, trailing) = match rest.split_once('/') {
-        Some((authority, tail)) => (authority, tail),
-        None => (rest, ""),
-    };
-    if origin_authority.is_empty()
-        || !trailing.is_empty()
-        || origin_authority
+    if rest.is_empty()
+        || rest
             .chars()
-            .any(|ch| ch.is_whitespace() || ch.is_control())
+            .any(|ch| matches!(ch, '/' | '?' | '#' | '@') || ch.is_whitespace() || ch.is_control())
     {
         return false;
     }
-    let request_is_https = match headers.get("x-forwarded-proto") {
-        None => None,
-        Some(raw) => {
-            let Ok(text) = raw.to_str() else {
-                return false;
-            };
-            let proto = text.split(',').next().unwrap_or("").trim();
-            if proto.eq_ignore_ascii_case("https") {
-                Some(true)
-            } else if proto.eq_ignore_ascii_case("http") {
-                Some(false)
-            } else {
-                return false;
-            }
-        }
+    let origin_authority = rest;
+    let Ok(request_is_https) = rightmost_forwarded_proto(headers) else {
+        return false;
     };
     if let Some(expected_https) = request_is_https
         && expected_https != origin_is_https
@@ -480,7 +567,14 @@ pub(crate) fn origin_matches_host(headers: &HeaderMap) -> bool {
         Some(false) => 80_u16,
         None => origin_default_port,
     };
-    let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+    let mut host_values = headers.get_all(header::HOST).iter();
+    let Some(host_header) = host_values.next() else {
+        return false;
+    };
+    if host_values.next().is_some() {
+        return false;
+    }
+    let Ok(host) = host_header.to_str() else {
         return false;
     };
     let host = host.trim();
@@ -506,6 +600,23 @@ pub(crate) fn ws_origin_allowed(headers: &HeaderMap) -> bool {
         return true;
     }
     origin_matches_host(headers)
+}
+
+fn tunnel_bucket_key(headers: &HeaderMap, peer: Option<SocketAddr>) -> String {
+    let mut grants = headers.get_all(BATTLE_SEAT_GRANT_HEADER).iter();
+    if let (Some(first), None) = (grants.next(), grants.next())
+        && let Ok(token) = first.to_str()
+    {
+        let mut parts = token.trim().split('.');
+        if let (Some(ver), Some(seat), Some(hero)) = (parts.next(), parts.next(), parts.next()) {
+            return format!("grant:{ver}.{seat}.{hero}");
+        }
+        return format!("grant:{}", token.trim());
+    }
+    if let Some(addr) = peer {
+        return format!("ip:{}", addr.ip());
+    }
+    "anonymous".to_owned()
 }
 
 fn same_authority_with_ports(
@@ -551,6 +662,7 @@ fn split_authority(authority: &str, default_port: u16) -> Option<(&str, u16)> {
 /// Axum WebSocket upgrade handler for `GET /battle/grpc`.
 pub async fn ws_upgrade(
     State(host): State<Arc<BattleHost>>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
@@ -561,14 +673,26 @@ pub async fn ws_upgrade(
         )
             .into_response();
     }
-    let Some(tunnel_permit) = host.try_acquire_grpc_tunnel() else {
+    if host.seats().check_telemetry(&headers).await.is_err() {
+        return (
+            StatusCode::FORBIDDEN,
+            "seat or display authorization required",
+        )
+            .into_response();
+    }
+    let bucket_key = tunnel_bucket_key(&headers, peer.map(|Extension(ConnectInfo(addr))| addr));
+    let Some(tunnel_permit) = host.try_acquire_grpc_tunnel_for(&bucket_key) else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             "active gRPC tunnel limit reached",
         )
             .into_response();
     };
-    let upgrade_seat_grant = headers.get(BATTLE_SEAT_GRANT_HEADER).cloned();
+    let upgrade_seat_grant = if headers.get_all(BATTLE_SEAT_GRANT_HEADER).iter().count() == 1 {
+        headers.get(BATTLE_SEAT_GRANT_HEADER).cloned()
+    } else {
+        None
+    };
     upgrade
         .read_buffer_size(FRAME_BYTES)
         .write_buffer_size(FRAME_BYTES)
@@ -593,9 +717,12 @@ pub async fn ws_upgrade(
             let server_task = tokio::spawn(async move {
                 let _ = serve_grpc(incoming, service).await;
             });
-            let _ = conn_permit
-                .accept_websocket_measured(socket, Arc::new(ConnectionMetrics::new(false)))
-                .await;
+            let _ = tokio::time::timeout(
+                MAX_GRPC_TUNNEL_LIFETIME,
+                conn_permit
+                    .accept_websocket_measured(socket, Arc::new(ConnectionMetrics::new(false))),
+            )
+            .await;
             server_task.abort();
             let _ = server_task.await;
         })

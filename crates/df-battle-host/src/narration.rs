@@ -60,6 +60,8 @@ pub const MANIFEST_FILE: &str = "narration/manifest.json";
 pub const READY_DEADLINE: Duration = Duration::from_millis(8000);
 /// How long the caption stays, and the ticks wait, after the clip ends, in milliseconds.
 pub const CAPTION_BEAT_MS: u32 = 1200;
+/// Maximum permitted narration clip duration in milliseconds (10 minutes).
+pub const MAX_CLIP_MS: u32 = 600_000;
 /// A hit taking at least this share of its target's hit points is a big hit.
 const BIG_HIT_SHARE: f64 = 0.3;
 /// The text service's scope for the narration's questions.
@@ -783,6 +785,11 @@ impl Narration {
         .flatten()
     }
 
+    /// The directory where cached narration clips are stored.
+    pub fn cache_directory(&self) -> &Path {
+        &self.cache
+    }
+
     /// The path of kept clip `clip`, when it names one: a digest and a clip suffix only.
     pub fn clip_path(&self, clip: &str) -> Option<PathBuf> {
         let (name, suffix) = clip.split_at_checked(clip.find('.')?)?;
@@ -795,21 +802,23 @@ impl Narration {
 }
 
 /// How long `audio` plays: an MP3 at the speech port's bit rate, a WAV by its header.
+/// Capped at [`MAX_CLIP_MS`] so malformed headers cannot overflow hold durations.
 pub fn clip_ms(audio: &[u8], format: ClipFormat) -> u32 {
-    let bytes = u32::try_from(audio.len()).unwrap_or(u32::MAX);
-    match format {
-        ClipFormat::Mp3 => bytes / MP3_BYTES_PER_MS,
+    let bytes = u64::try_from(audio.len()).unwrap_or(u64::MAX);
+    let raw = match format {
+        ClipFormat::Mp3 => bytes / u64::from(MP3_BYTES_PER_MS),
         ClipFormat::Wav => {
             let byte_rate = audio
                 .get(28..32)
                 .map(|rate| u32::from_le_bytes([rate[0], rate[1], rate[2], rate[3]]))
                 .filter(|rate| *rate > 0);
             byte_rate.map_or(0, |rate| {
-                let samples = u64::from(bytes.saturating_sub(44));
-                u32::try_from(samples * 1000 / u64::from(rate)).unwrap_or(u32::MAX)
+                let samples = bytes.saturating_sub(44);
+                samples.saturating_mul(1000) / u64::from(rate)
             })
         }
-    }
+    };
+    u32::try_from(raw).unwrap_or(MAX_CLIP_MS).min(MAX_CLIP_MS)
 }
 
 fn millis(duration: Duration) -> u64 {
@@ -881,7 +890,8 @@ impl NarrationState {
             return false;
         }
         self.hold = HoldClock::default();
-        self.hold.extend(line.duration_ms + CAPTION_BEAT_MS, now);
+        self.hold
+            .extend(line.duration_ms.saturating_add(CAPTION_BEAT_MS), now);
         self.playing = Some((line, now));
         true
     }
@@ -903,7 +913,7 @@ impl NarrationState {
         let (line, ready) = self.playing.as_ref()?;
         let age_ms =
             u64::try_from(now.saturating_duration_since(*ready).as_millis()).unwrap_or(u64::MAX);
-        let caption_ms = line.duration_ms + CAPTION_BEAT_MS;
+        let caption_ms = line.duration_ms.saturating_add(CAPTION_BEAT_MS);
         (age_ms < u64::from(caption_ms)).then(|| NarrationView {
             number: line.number,
             moment: line.moment.key().to_owned(),
@@ -945,9 +955,12 @@ pub(crate) async fn clip_file(
     axum::extract::Path(clip): axum::extract::Path<String>,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
-    let Some(path) = installed().and_then(|narration| narration.clip_path(&clip)) else {
+    let Some((root, path)) = installed().and_then(|narration| {
+        let path = narration.clip_path(&clip)?;
+        Some((narration.cache_directory().to_path_buf(), path))
+    }) else {
         record(format!("BATTLE narration file refused clip={clip:?}"));
         return axum::http::StatusCode::NOT_FOUND.into_response();
     };
-    crate::routes::send_file(path, &clip, false).await
+    crate::routes::send_file_within(root, path, &clip, false).await
 }

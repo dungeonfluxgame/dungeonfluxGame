@@ -14,13 +14,19 @@ use df_battle_hand::wire::{ActRequest, HandError, HandReply, HeroRequest, RollRe
 
 use crate::arena::HandAnswer;
 use crate::hand::HandInput;
-use crate::routes::{BattleHost, send_file};
+use crate::routes::{BattleHost, send_file_within};
 
 /// The phone page's file in the package directory.
 const PAGE_FILE: &str = "hand.html";
 
 pub async fn page(State(host): State<Arc<BattleHost>>) -> Response {
-    send_file(host.package_path(PAGE_FILE), PAGE_FILE, true).await
+    send_file_within(
+        host.package_directory().to_path_buf(),
+        host.package_path(PAGE_FILE),
+        PAGE_FILE,
+        true,
+    )
+    .await
 }
 
 /// The hero a view is for.
@@ -36,10 +42,18 @@ pub async fn view(
     Query(query): Query<HeroQuery>,
     headers: HeaderMap,
 ) -> Response {
-    if let Some(hero) = &query.hero
-        && let Err(error) = host.seats().check(&headers, &level, hero).await
-    {
-        return rejected(&host, &level, hero, None, error);
+    let auth = match query.hero.as_deref() {
+        Some(hero) => host.seats().check(&headers, &level, hero).await,
+        None => host.seats().check_telemetry(&headers).await,
+    };
+    if let Err(error) = auth {
+        return rejected(
+            &host,
+            &level,
+            query.hero.as_deref().unwrap_or(""),
+            None,
+            error,
+        );
     }
     let Some(arena) = host.hand_arena(&level).await else {
         return StatusCode::NOT_FOUND.into_response();

@@ -17,13 +17,11 @@ readonly script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 readonly temporary_dir="$(mktemp -d)"
 remote_upload_dir=
 cleanup() {
-  if [[ -n "$remote_upload_dir" ]]; then
+  if [[ -n "$remote_upload_dir" && "$remote_upload_dir" =~ ^/tmp/df-portal-upload\.[A-Za-z0-9]+$ ]]; then
     ssh -i "$ssh_key" "$host" bash -s -- "$remote_upload_dir" >/dev/null 2>&1 <<'CLEANUP' || true
 set -Eeuo pipefail
-case $1 in
-  /tmp/df-portal-upload.*) rm -rf -- "$1" ;;
-  *) exit 1 ;;
-esac
+[[ "$1" =~ ^/tmp/df-portal-upload\.[A-Za-z0-9]+$ ]] || exit 1
+rm -rf -- "$1"
 CLEANUP
   fi
   rm -rf "$temporary_dir"
@@ -60,7 +58,7 @@ fi
 [[ -r "$ssh_key" ]] || fail "SSH key is missing or unreadable: $ssh_key"
 
 run_token="$(date -u +%Y%m%d%H%M%S)-$$"
-remote_upload_dir="$(ssh -i "$ssh_key" "$host" bash -s <<'PREPARE'
+candidate_upload_dir="$(ssh -i "$ssh_key" "$host" bash -s <<'PREPARE'
 set -Eeuo pipefail
 umask 077
 upload_dir="$(mktemp -d /tmp/df-portal-upload.XXXXXX)"
@@ -69,7 +67,8 @@ chmod 0700 "$upload_dir"
 printf '%s\n' "$upload_dir"
 PREPARE
 )"
-[[ "$remote_upload_dir" =~ ^/tmp/df-portal-upload\.[A-Za-z0-9]+$ ]] || fail 'Host returned an invalid private upload directory.'
+[[ "$candidate_upload_dir" =~ ^/tmp/df-portal-upload\.[A-Za-z0-9]+$ ]] || fail 'Host returned an invalid private upload directory.'
+remote_upload_dir="$candidate_upload_dir"
 scp -i "$ssh_key" "$script_dir/df-portal-hosted.service" "$host:$remote_upload_dir/df-portal-hosted.service"
 unit_sha256="$(sha256sum -- "$script_dir/df-portal-hosted.service" | cut -d ' ' -f 1)"
 

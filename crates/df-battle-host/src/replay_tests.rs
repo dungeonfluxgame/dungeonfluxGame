@@ -576,3 +576,46 @@ fn the_dm_s_line_is_recorded_at_its_step_and_read_back_with_the_replay() {
     let mut replay = Timeline::open(&second, loaded, source).expect("opens");
     assert!(!replay.record_narration(line(3)));
 }
+
+#[test]
+fn recording_caps_in_memory_steps_and_checkpoints_while_preserving_step_zero() {
+    use crate::replay::{MAX_RECORDED_CHECKPOINTS, MAX_RECORDED_STEPS};
+
+    let (assets, replays) = (
+        duel_assets(),
+        tempfile::tempdir().expect("temporary folder"),
+    );
+    let source = source(replays.path());
+    let runtime = runtime(&assets, &source);
+    let mut timeline = Timeline::begin(&runtime, source).expect("recording");
+    play(&mut timeline, &runtime, 1);
+
+    let mut recording = timeline.recording().clone();
+    let template_step = recording.steps[0].clone();
+    let template_cp = recording.checkpoints[&0].clone();
+
+    let total_steps = (MAX_RECORDED_STEPS + 50) as u32;
+    for step_num in 2..=total_steps {
+        let mut next = template_step.clone();
+        next.step = step_num;
+        recording.push_step(next);
+    }
+    assert_eq!(recording.steps.len(), MAX_RECORDED_STEPS);
+    assert_eq!(recording.end(), total_steps);
+    assert!(recording.find_step(1).is_none(), "oldest step evicted");
+    assert_eq!(
+        recording.find_step(total_steps).map(|s| s.step),
+        Some(total_steps)
+    );
+
+    let total_cps = (MAX_RECORDED_CHECKPOINTS + 50) as u32;
+    for cp_step in 1..=total_cps {
+        recording.insert_checkpoint(cp_step, template_cp.clone());
+    }
+    assert_eq!(recording.checkpoints.len(), MAX_RECORDED_CHECKPOINTS);
+    assert!(
+        recording.checkpoints.contains_key(&0),
+        "opening checkpoint at step 0 must always be preserved"
+    );
+    assert!(recording.checkpoints.contains_key(&total_cps));
+}

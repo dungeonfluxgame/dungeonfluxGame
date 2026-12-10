@@ -5,6 +5,7 @@
 use df_playground::seat::wire::{AskKind, FriendCard, SayKind, SeatAction, SuggestedLine};
 use df_table::ports::Clock;
 
+#[cfg(feature = "dev-surfaces")]
 use super::key::DEV_SEAT_HEADER;
 use super::request::{
     ApprovalAnswer, Approved, AskClear, AskSet, Asked, FriendAdd, FriendRemove, HeroAdd, HeroAdded,
@@ -380,11 +381,16 @@ pub async fn run(port: u16, command: PlayersCommand) -> Result<String, DevError>
                 said: WallClock.now_ms(),
                 call,
             };
+            #[cfg(feature = "dev-surfaces")]
             let seat_word = seat.to_string();
+            #[cfg(feature = "dev-surfaces")]
+            let headers = [(DEV_SEAT_HEADER, seat_word.as_str())];
+            #[cfg(not(feature = "dev-surfaces"))]
+            let headers: [(&str, &str); 0] = [];
             let reply: SeatActionReply = dev_client::post_json_with(
                 port,
                 df_playground::path::PLAY_SEAT_ACTION,
-                &[(DEV_SEAT_HEADER, seat_word.as_str())],
+                &headers,
                 &action,
             )
             .await?;

@@ -13,7 +13,7 @@ pub use df_scene_layout::{
     CastMember, CharacterCue, CharacterPoint, CueKind, FULL_PERMILLE, HEAD_GAP_PERMILLE,
     PictureBinding, REGION_TARGET_PREFIX, RegionRef, SCHEMA_VERSION, SceneLayout as ImageLayout,
     SceneRegion as LayoutRegion, Shot, cast, percent_text, point_of, region_target, region_targets,
-    shot_focus, shot_zoom_percent,
+    shot_focus, shot_zoom_percent, valid_mask_data_uri,
 };
 
 use crate::lobby::model::{Bubble, BubbleTone, TAIL_INSET_PERCENT};
@@ -167,6 +167,7 @@ pub fn speaker_masks<'a>(
         let Some(mask) = layout
             .and_then(|layout| layout.region(&anchor.region))
             .and_then(LayoutRegion::mask)
+            .filter(|mask| valid_mask_data_uri(mask))
         else {
             continue;
         };

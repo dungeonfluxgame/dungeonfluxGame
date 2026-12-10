@@ -75,10 +75,12 @@ pub fn undelivered_audit_lines() -> u64 {
     UNDELIVERED_AUDIT_LINES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Replaces ASCII/Unicode control characters (including CR, LF, NUL, and TAB) so untrusted text
-/// can never split an audit record onto a forged second line.
-fn sanitize_audit_text(text: &str) -> std::borrow::Cow<'_, str> {
-    if !text.chars().any(char::is_control) {
+/// Replaces ASCII/Unicode control characters (including CR, LF, NUL, and TAB) and Unicode line
+/// separators (`U+2028`, `U+2029`) so untrusted text can never split an audit record onto a forged
+/// second line.
+pub(crate) fn sanitize_audit_text(text: &str) -> std::borrow::Cow<'_, str> {
+    let needs_escape = |ch: char| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}');
+    if !text.chars().any(needs_escape) {
         return std::borrow::Cow::Borrowed(text);
     }
     let mut sanitized = String::with_capacity(text.len());
@@ -87,6 +89,8 @@ fn sanitize_audit_text(text: &str) -> std::borrow::Cow<'_, str> {
             '\r' => sanitized.push_str("\\r"),
             '\n' => sanitized.push_str("\\n"),
             '\t' => sanitized.push_str("\\t"),
+            '\u{2028}' => sanitized.push_str("\\u2028"),
+            '\u{2029}' => sanitized.push_str("\\u2029"),
             c if c.is_control() => sanitized.push('_'),
             c => sanitized.push(c),
         }
@@ -470,13 +474,22 @@ mod audit_tests {
             revision: Some("1:2\r\nFORGED".to_owned()),
             ..AuditContext::default()
         });
-        let raw = "BATTLE file_refused level=arena\r\nFAKE event=admin\t\x00".to_owned();
+        let raw = "BATTLE file_refused level=arena\r\nFAKE\u{2028}L2\u{2029}L3 event=admin\t\x00"
+            .to_owned();
         let line = audit_line(raw);
         assert!(!line.contains('\n'), "newline must be stripped: {line:?}");
         assert!(!line.contains('\r'), "CR must be stripped: {line:?}");
         assert!(!line.contains('\0'), "NUL must be stripped: {line:?}");
         assert!(!line.contains('\t'), "TAB must be stripped: {line:?}");
-        assert!(line.contains("\\r\\nFAKE"));
+        assert!(
+            !line.contains('\u{2028}'),
+            "U+2028 must be stripped: {line:?}"
+        );
+        assert!(
+            !line.contains('\u{2029}'),
+            "U+2029 must be stripped: {line:?}"
+        );
+        assert!(line.contains("\\r\\nFAKE\\u2028L2\\u2029L3"));
         assert!(line.contains("rev=1:2\\r\\nFORGED"));
         assert!(line.contains("op=42"));
     }

@@ -2,10 +2,13 @@
 //! dice, dice the player will roll, grid queries, log lines and the battle feed.
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     fmt::Write as _,
     rc::Rc,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use mlua::{DeserializeOptions, Lua, LuaSerdeExt, Table, Value};
@@ -18,6 +21,20 @@ pub(crate) const MAX_JSON_DEPTH: usize = 32;
 pub(crate) const MAX_JSON_NODES: usize = 4_096;
 /// Maximum total string key/value bytes when converting Lua to JSON.
 pub(crate) const MAX_JSON_BYTES: usize = 262_144;
+/// Maximum identifier/name string length accepted by `host.event`, `host.log`, and `request_draw`.
+pub(crate) const MAX_IDENTIFIER_BYTES: usize = 256;
+/// Maximum log lines buffered while a tick is held for a phone roll.
+pub(crate) const MAX_HELD_LINES: usize = 4_096;
+
+fn check_budget_exhausted(exhausted: &Option<Arc<AtomicBool>>) -> mlua::Result<()> {
+    if exhausted
+        .as_ref()
+        .is_some_and(|flag| flag.load(Ordering::Acquire))
+    {
+        return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
+    }
+    Ok(())
+}
 
 /// Bounds enforced when validating a Lua value prior to JSON conversion.
 #[derive(Clone, Copy)]
@@ -85,6 +102,9 @@ fn validate_lua_json_value(
             Ok(())
         }
         Value::String(text) => {
+            if text.to_str().is_err() {
+                return Err(mlua::Error::runtime("JSON strings must be valid UTF-8"));
+            }
             *bytes = bytes.saturating_add(text.as_bytes().len());
             if *bytes > bounds.max_bytes {
                 return Err(mlua::Error::runtime(format!(
@@ -111,6 +131,10 @@ fn validate_lua_json_value(
                     }
                 };
                 if let Value::String(ref key_str) = key {
+                    if key_str.to_str().is_err() {
+                        active.pop();
+                        return Err(mlua::Error::runtime("JSON strings must be valid UTF-8"));
+                    }
                     *bytes = bytes.saturating_add(key_str.as_bytes().len());
                     if *bytes > bounds.max_bytes {
                         active.pop();
@@ -175,11 +199,15 @@ pub(crate) struct HostState {
 impl HostState {
     /// Writes a `BATTLE` line now, or keeps it with the held tick until the tick is kept.
     fn write_line(&self, head: &str, fields: &JsonValue) {
-        let line = line_text(head, fields);
-        match self.held.borrow_mut().as_mut() {
-            Some(held) => held.lines.push(line),
-            None => df_observe::record_audit_line("BATTLE", line),
+        let mut held_guard = self.held.borrow_mut();
+        if let Some(held) = held_guard.as_mut() {
+            if held.lines.len() < MAX_HELD_LINES {
+                held.lines.push(line_text(head, fields));
+            }
+            return;
         }
+        drop(held_guard);
+        df_observe::record_audit_line("BATTLE", line_text(head, fields));
     }
 }
 
@@ -273,29 +301,84 @@ impl Draws {
             }
         }
     }
+
+    /// Validates checkpoint draw bounds and rebuilds the FIFO eviction order deterministically.
+    pub(crate) fn validated_for_restore(&self) -> Result<Self, String> {
+        if self.answered.len() > MAX_ANSWERED_DRAWS {
+            return Err(format!(
+                "the checkpoint exceeds the maximum answered draw count ({MAX_ANSWERED_DRAWS})"
+            ));
+        }
+        if self.order.len() > MAX_ANSWERED_DRAWS {
+            return Err(format!(
+                "the checkpoint exceeds the maximum answered draw order length \
+                 ({MAX_ANSWERED_DRAWS})"
+            ));
+        }
+        let max_faces = usize::try_from(MAXIMUM_DICE_PER_ROLL).unwrap_or(1_000);
+        for (id, faces) in &self.answered {
+            if id.len() > MAX_IDENTIFIER_BYTES {
+                return Err(format!(
+                    "checkpoint draw id exceeds maximum length ({MAX_IDENTIFIER_BYTES} bytes)"
+                ));
+            }
+            if faces.len() > max_faces {
+                return Err(format!(
+                    "checkpoint draw '{id}' exceeds maximum dice count ({max_faces})"
+                ));
+            }
+        }
+        let mut seen = BTreeSet::new();
+        let mut order = VecDeque::with_capacity(self.answered.len());
+        for id in &self.order {
+            if self.answered.contains_key(id) && seen.insert(id.clone()) {
+                order.push_back(id.clone());
+            }
+        }
+        for id in self.answered.keys() {
+            if seen.insert(id.clone()) {
+                order.push_back(id.clone());
+            }
+        }
+        Ok(Self {
+            answered: self.answered.clone(),
+            order,
+            last_id: self.last_id,
+        })
+    }
 }
 
-pub(crate) fn install_host_api(lua: &Lua, state: &Rc<HostState>) -> mlua::Result<()> {
+pub(crate) fn install_host_api(
+    lua: &Lua,
+    state: &Rc<HostState>,
+    budget_exhausted: Option<Arc<AtomicBool>>,
+) -> mlua::Result<()> {
     let host = lua.create_table()?;
     let roll_state = Rc::clone(state);
+    let roll_exhausted = budget_exhausted.clone();
     host.set(
         "roll",
         lua.create_function(move |lua, (count, sides): (i64, i64)| {
+            check_budget_exhausted(&roll_exhausted)?;
             let faces = roll(&roll_state, count, sides)?;
             lua.create_sequence_from(faces)
         })?,
     )?;
     let draw_state = Rc::clone(state);
+    let draw_exhausted = budget_exhausted.clone();
     host.set(
         "request_draw",
         lua.create_function(move |_, (kind, who, spec): (String, String, Table)| {
+            check_budget_exhausted(&draw_exhausted)?;
             request_draw(&draw_state, &kind, &who, &spec)
         })?,
     )?;
     let result_state = Rc::clone(state);
+    let result_exhausted = budget_exhausted.clone();
     host.set(
         "draw_result",
         lua.create_function(move |lua, id: String| {
+            check_budget_exhausted(&result_exhausted)?;
             match result_state.draws.borrow().answered.get(&id) {
                 Some(faces) => Ok(Value::Table(
                     lua.create_sequence_from(faces.iter().copied())?,
@@ -304,11 +387,13 @@ pub(crate) fn install_host_api(lua: &Lua, state: &Rc<HostState>) -> mlua::Result
             }
         })?,
     )?;
-    host.set("grid", grid_table(lua, state)?)?;
+    host.set("grid", grid_table(lua, state, &budget_exhausted)?)?;
     let log_state = Rc::clone(state);
+    let log_exhausted = budget_exhausted.clone();
     host.set(
         "log",
         lua.create_function(move |lua, (kind, fields): (String, Option<Table>)| {
+            check_budget_exhausted(&log_exhausted)?;
             let fields = match fields {
                 Some(table) => lua_value_to_json_bounded(
                     lua,
@@ -324,9 +409,11 @@ pub(crate) fn install_host_api(lua: &Lua, state: &Rc<HostState>) -> mlua::Result
         })?,
     )?;
     let event_state = Rc::clone(state);
+    let event_exhausted = budget_exhausted;
     host.set(
         "event",
         lua.create_function(move |lua, (name, payload): (String, Value)| {
+            check_budget_exhausted(&event_exhausted)?;
             add_event(lua, &event_state, name, payload)
         })?,
     )?;
@@ -370,6 +457,16 @@ fn dice_spec(count: i64, sides: i64) -> mlua::Result<(u32, u32)> {
 /// A hero's dice. In a held tick, a phone-played hero that has not rolled stops the tick here:
 /// the draw is kept for the phone and the tick is undone (`crate::battle`).
 fn request_draw(state: &HostState, kind: &str, who: &str, spec: &Table) -> mlua::Result<String> {
+    if kind.is_empty() || kind.len() > MAX_IDENTIFIER_BYTES {
+        return Err(mlua::Error::runtime(format!(
+            "draw kind must be 1 to {MAX_IDENTIFIER_BYTES} bytes"
+        )));
+    }
+    if who.is_empty() || who.len() > MAX_IDENTIFIER_BYTES {
+        return Err(mlua::Error::runtime(format!(
+            "draw combatant id must be 1 to {MAX_IDENTIFIER_BYTES} bytes"
+        )));
+    }
     let count: i64 = spec.get("count")?;
     let sides: i64 = spec.get("sides")?;
     if phone_must_roll(state, who)? {
@@ -422,42 +519,58 @@ fn phone_must_roll(state: &HostState, who: &str) -> mlua::Result<bool> {
     Ok(controlled && !rolled)
 }
 
-fn grid_table(lua: &Lua, state: &Rc<HostState>) -> mlua::Result<Table> {
+fn grid_table(
+    lua: &Lua,
+    state: &Rc<HostState>,
+    budget_exhausted: &Option<Arc<AtomicBool>>,
+) -> mlua::Result<Table> {
     let grid = lua.create_table()?;
     let size_state = Rc::clone(state);
+    let size_exhausted = budget_exhausted.clone();
     grid.set(
         "size",
-        lua.create_function(move |_, ()| Ok(size_state.grid.borrow().size()))?,
+        lua.create_function(move |_, ()| {
+            check_budget_exhausted(&size_exhausted)?;
+            Ok(size_state.grid.borrow().size())
+        })?,
     )?;
     let open_state = Rc::clone(state);
+    let open_exhausted = budget_exhausted.clone();
     grid.set(
         "open",
         lua.create_function(move |_, (col, row): (i64, i64)| {
+            check_budget_exhausted(&open_exhausted)?;
             let grid = open_state.grid.borrow();
             Ok(square_on(grid.as_ref(), col, row).is_some_and(|(col, row)| grid.open(col, row)))
         })?,
     )?;
     let height_state = Rc::clone(state);
+    let height_exhausted = budget_exhausted.clone();
     grid.set(
         "height",
         lua.create_function(move |_, (col, row): (i64, i64)| {
+            check_budget_exhausted(&height_exhausted)?;
             let grid = height_state.grid.borrow();
             Ok(square_on(grid.as_ref(), col, row).and_then(|(col, row)| grid.height(col, row)))
         })?,
     )?;
     let wall_state = Rc::clone(state);
+    let wall_exhausted = budget_exhausted.clone();
     grid.set(
         "wall",
         lua.create_function(move |_, squares: (i64, i64, i64, i64)| {
+            check_budget_exhausted(&wall_exhausted)?;
             let grid = wall_state.grid.borrow();
             // Nothing passes to or from beyond the grid's edge.
             Ok(square_pair(grid.as_ref(), squares).is_none_or(|(from, to)| grid.wall(from, to)))
         })?,
     )?;
     let cover3d_state = Rc::clone(state);
+    let cover3d_exhausted = budget_exhausted.clone();
     grid.set(
         "cover3d",
         lua.create_function(move |_, points: (i64, i64, f64, i64, i64, f64)| {
+            check_budget_exhausted(&cover3d_exhausted)?;
             let grid = cover3d_state.grid.borrow();
             let cover = sight_points(grid.as_ref(), points)?.map_or(
                 Cover::Total,
@@ -473,9 +586,11 @@ fn grid_table(lua: &Lua, state: &Rc<HostState>) -> mlua::Result<Table> {
         })?,
     )?;
     let sight3d_state = Rc::clone(state);
+    let sight3d_exhausted = budget_exhausted.clone();
     grid.set(
         "sight3d",
         lua.create_function(move |_, points: (i64, i64, f64, i64, i64, f64)| {
+            check_budget_exhausted(&sight3d_exhausted)?;
             let grid = sight3d_state.grid.borrow();
             Ok(
                 sight_points(grid.as_ref(), points)?.is_some_and(|(from, from_h, to, to_h)| {
@@ -489,9 +604,11 @@ fn grid_table(lua: &Lua, state: &Rc<HostState>) -> mlua::Result<Table> {
         })?,
     )?;
     let cover_state = Rc::clone(state);
+    let cover_exhausted = budget_exhausted.clone();
     grid.set(
         "cover",
         lua.create_function(move |_, squares: (i64, i64, i64, i64)| {
+            check_budget_exhausted(&cover_exhausted)?;
             let grid = cover_state.grid.borrow();
             // Nothing can be targeted off the grid.
             let cover = square_pair(grid.as_ref(), squares)
@@ -500,9 +617,11 @@ fn grid_table(lua: &Lua, state: &Rc<HostState>) -> mlua::Result<Table> {
         })?,
     )?;
     let sight_state = Rc::clone(state);
+    let sight_exhausted = budget_exhausted.clone();
     grid.set(
         "line_of_sight",
         lua.create_function(move |_, squares: (i64, i64, i64, i64)| {
+            check_budget_exhausted(&sight_exhausted)?;
             let grid = sight_state.grid.borrow();
             Ok(square_pair(grid.as_ref(), squares)
                 .is_some_and(|(from, to)| grid.line_of_sight(from, to)))
@@ -548,6 +667,11 @@ fn add_event(lua: &Lua, state: &HostState, name: String, payload: Value) -> mlua
     if name.is_empty() {
         return Err(mlua::Error::runtime("an event needs a name"));
     }
+    if name.len() > MAX_IDENTIFIER_BYTES {
+        return Err(mlua::Error::runtime(format!(
+            "event name exceeds maximum length ({MAX_IDENTIFIER_BYTES} bytes)"
+        )));
+    }
     let payload = match payload {
         Value::Nil => JsonValue::Object(serde_json::Map::new()),
         value => lua_value_to_json_bounded(
@@ -561,21 +685,23 @@ fn add_event(lua: &Lua, state: &HostState, name: String, payload: Value) -> mlua
     };
     let mut feed = state.feed.borrow_mut();
     feed.push(name, payload, FEED_EVENTS);
-    if let Some(event) = feed.newest() {
-        state.tape.borrow_mut().note_event(event);
-    }
     let mut world = state
         .world
         .try_borrow_mut()
         .map_err(|_| mlua::Error::runtime("the battle world is in use"))?;
-    world.set_dynamic_resource(FEED_RESOURCE, feed.as_resource());
+    world
+        .try_set_dynamic_resource(FEED_RESOURCE, feed.as_resource())
+        .map_err(mlua::Error::runtime)?;
+    if let Some(event) = feed.newest() {
+        state.tape.borrow_mut().note_event(event);
+    }
     Ok(())
 }
 
 /// `host.log`: a script's kind is one word, so its lines split the same way as the host's own.
 fn record_line(state: &HostState, kind: &str, fields: &JsonValue) -> mlua::Result<()> {
     let is_word = |letter: char| letter.is_ascii_alphanumeric() || "_-.".contains(letter);
-    if kind.is_empty() || !kind.chars().all(is_word) {
+    if kind.is_empty() || kind.len() > MAX_IDENTIFIER_BYTES || !kind.chars().all(is_word) {
         return Err(mlua::Error::runtime(format!("invalid log kind '{kind}'")));
     }
     state.write_line(kind, fields);
@@ -632,6 +758,8 @@ fn write_field_text(out: &mut String, value: &JsonValue) {
 mod bounded_json_tests {
     use super::*;
     use crate::grid::FlatGrid;
+    use countersplat_ecs::{WorldOperation, WorldOutcome};
+    use countersplat_scripting_lua::{LuaRuntime, ScriptOptions, WorldBridge};
 
     fn test_state() -> Rc<HostState> {
         Rc::new(HostState {
@@ -650,7 +778,7 @@ mod bounded_json_tests {
     fn host_log_event_and_converter_reject_dag_bomb_cycles_and_deep_tables() {
         let lua = Lua::new();
         let state = test_state();
-        install_host_api(&lua, &state).expect("install host api");
+        install_host_api(&lua, &state, None).expect("install host api");
 
         // 30-level binary DAG expands to 2^30 nodes in JSON and must be rejected immediately.
         let dag_script = r#"
@@ -779,7 +907,7 @@ mod bounded_json_tests {
     fn draws_answered_is_bounded_at_max_answered_draws_with_fifo_eviction() {
         let lua = Lua::new();
         let state = test_state();
-        install_host_api(&lua, &state).expect("install host api");
+        install_host_api(&lua, &state, None).expect("install host api");
 
         let total = MAX_ANSWERED_DRAWS + 50;
         lua.load(format!(
@@ -803,5 +931,125 @@ mod bounded_json_tests {
         assert_eq!(draws.answered.len(), MAX_ANSWERED_DRAWS);
         assert_eq!(draws.order.len(), MAX_ANSWERED_DRAWS);
         assert_eq!(draws.last_id, total as u64);
+    }
+
+    #[test]
+    fn host_api_rejects_non_utf8_oversized_identifiers_and_bounds_held_lines() {
+        let lua = Lua::new();
+        let state = test_state();
+        install_host_api(&lua, &state, None).expect("install host api");
+
+        // Non-UTF-8 Lua byte strings (as values and as table keys) are rejected before serde.
+        let raw_bytes: Value = lua
+            .load(r#"return "\xff\xfe""#)
+            .eval()
+            .expect("raw byte string");
+        let utf8_err = lua_value_to_json_bounded(
+            &lua,
+            raw_bytes,
+            MAX_JSON_DEPTH,
+            MAX_JSON_NODES,
+            MAX_JSON_BYTES,
+            false,
+        )
+        .expect_err("non-UTF-8 value must be rejected");
+        assert!(utf8_err.to_string().contains("UTF-8"), "got: {utf8_err}");
+
+        let raw_key_table: Value = lua
+            .load(r#"local t = {}; t["\xff\xfe"] = 1; return t"#)
+            .eval()
+            .expect("raw key table");
+        let key_err = lua_value_to_json_bounded(
+            &lua,
+            raw_key_table,
+            MAX_JSON_DEPTH,
+            MAX_JSON_NODES,
+            MAX_JSON_BYTES,
+            false,
+        )
+        .expect_err("non-UTF-8 table key must be rejected");
+        assert!(key_err.to_string().contains("UTF-8"), "got: {key_err}");
+
+        // Oversized event, log, and request_draw identifiers (> 256 bytes) are rejected.
+        let long = "a".repeat(MAX_IDENTIFIER_BYTES + 1);
+        for script in [
+            format!(r#"host.event("{long}", {{}})"#),
+            format!(r#"host.log("{long}", {{}})"#),
+            format!(r#"host.request_draw("{long}", "hero", {{ count = 1, sides = 20 }})"#),
+            format!(r#"host.request_draw("attack", "{long}", {{ count = 1, sides = 20 }})"#),
+        ] {
+            assert!(
+                lua.load(&script).exec().is_err(),
+                "oversized identifier must be rejected: {script}"
+            );
+        }
+
+        // HeldTick::lines is strictly capped at MAX_HELD_LINES.
+        *state.held.borrow_mut() = Some(HeldTick::default());
+        let extra_lines = MAX_HELD_LINES + 100;
+        lua.load(format!(
+            r#"
+            for i = 1, {extra_lines} do
+                host.log("tick", {{ n = i }})
+            end
+            "#
+        ))
+        .exec()
+        .expect("held logging must succeed without unbounded growth");
+        let held = state.held.borrow_mut().take().expect("held tick");
+        assert_eq!(held.lines.len(), MAX_HELD_LINES);
+    }
+
+    #[test]
+    fn host_api_blocks_post_exhaustion_close_finalizer_mutations() {
+        struct SinkBridge;
+        impl WorldBridge for SinkBridge {
+            fn request(&mut self, _: WorldOperation) -> Result<WorldOutcome, String> {
+                Ok(WorldOutcome::Applied)
+            }
+        }
+
+        let state = test_state();
+        *state.held.borrow_mut() = Some(HeldTick::default());
+        let runtime = LuaRuntime::new(
+            SinkBridge,
+            ScriptOptions {
+                instruction_limit: Some(5_000),
+                ..ScriptOptions::default()
+            },
+        )
+        .expect("runtime");
+        install_host_api(runtime.lua(), &state, runtime.budget_exhausted_flag())
+            .expect("install host api");
+
+        let err = runtime
+            .execute(
+                r#"
+                local mt = {}
+                local handle = setmetatable({}, mt)
+                mt.__close = function()
+                    host.log("pwned", { ok = true })
+                    host.event("pwned", { ok = true })
+                end
+                do
+                    local _guard <close> = handle
+                    while true do end
+                end
+                "#,
+            )
+            .expect_err("loop with <close> finalizer must fail with budget error");
+        assert!(
+            err.to_string().contains("instruction budget exceeded"),
+            "unexpected error: {err}"
+        );
+        let held = state.held.borrow_mut().take().expect("held tick");
+        assert!(
+            held.lines.is_empty(),
+            "host.log must refuse execution after budget exhaustion"
+        );
+        assert!(
+            state.feed.borrow().events().is_empty(),
+            "host.event must refuse execution after budget exhaustion"
+        );
     }
 }

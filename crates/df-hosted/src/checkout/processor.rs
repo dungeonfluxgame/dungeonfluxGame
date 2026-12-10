@@ -9,7 +9,6 @@
 use std::{future::Future, pin::Pin};
 
 use axum::http::HeaderMap;
-use serde_json::Value;
 
 use df_account_app::wire::{CheckoutCreated, CheckoutStatus, CheckoutView};
 use df_portal::app_api::ports::{PortError, PortResult};
@@ -83,11 +82,12 @@ pub(super) trait OrderGateway: Send + Sync {
     /// Reads one capture from PayPal: the authority for which order a refund or dispute concerns.
     fn lookup_capture<'a>(&'a self, capture: &'a str) -> Boxed<'a, Result<Capture, Error>>;
 
-    /// Verifies a webhook delivery's signature; a failed call is distinct from a bad signature.
+    /// Verifies a webhook delivery's signature over its exact raw JSON body bytes; a failed call
+    /// is distinct from a bad signature.
     fn verify<'a>(
         &'a self,
         headers: &'a HeaderMap,
-        event: &'a Value,
+        raw_body: &'a [u8],
     ) -> Boxed<'a, Result<(), Error>>;
 }
 
@@ -452,7 +452,8 @@ pub(super) async fn lookup(
 ) -> Result<Option<tokio_postgres::Row>, Error> {
     transaction
         .execute(
-            "SELECT pg_advisory_xact_lock(hashtextextended(encode($1::bytea,'hex'),0))",
+            "SELECT pg_advisory_xact_lock(\
+             hashtextextended('finance.payer:' || encode($1::bytea, 'hex'), 0))",
             &[&&account.as_bytes()[..]],
         )
         .await

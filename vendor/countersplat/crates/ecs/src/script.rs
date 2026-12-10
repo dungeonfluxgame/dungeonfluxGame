@@ -563,7 +563,7 @@ impl World {
                 );
             }
             S::SetResource { name, value } => {
-                self.set_dynamic_resource(&name, value);
+                self.try_set_dynamic_resource(&name, value)?;
                 return script_result::<Value>(None);
             }
             S::RemoveResource { name } => {
@@ -580,7 +580,7 @@ impl World {
                 entity: Entity::from_str(&id)?,
             },
             S::Emit { name, value } => {
-                self.emit_event(&name, value);
+                self.try_emit_event(&name, value)?;
                 return script_result::<Value>(None);
             }
             S::Drain { name } => return script_result(Some(self.drain_events(&name))),
@@ -1499,6 +1499,84 @@ mod tests {
             world
                 .apply_script_json(&json!({"op":"set","id":"bad","name":"x","value":1}).to_string())
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn apply_script_json_enforces_resource_event_and_payload_limits() {
+        use crate::{
+            MAX_DYNAMIC_RESOURCES, MAX_EVENT_CHANNELS, MAX_EVENTS_PER_CHANNEL,
+            MAX_WORLD_PAYLOAD_BYTES,
+        };
+
+        // Resource count ceiling.
+        let mut world = World::new();
+        for i in 0..MAX_DYNAMIC_RESOURCES {
+            let req = json!({"op": "set_resource", "name": format!("r{i}"), "value": null});
+            world.apply_script_json(&req.to_string()).unwrap();
+        }
+        let overflow_res = json!({"op": "set_resource", "name": "overflow", "value": null});
+        assert!(
+            world
+                .apply_script_json(&overflow_res.to_string())
+                .unwrap_err()
+                .contains("dynamic resource limit")
+        );
+
+        // Event per-channel queue ceiling.
+        let mut world = World::new();
+        let emit_req = json!({"op": "emit", "name": "ch", "value": null}).to_string();
+        for _ in 0..MAX_EVENTS_PER_CHANNEL {
+            world.apply_script_json(&emit_req).unwrap();
+        }
+        assert!(
+            world
+                .apply_script_json(&emit_req)
+                .unwrap_err()
+                .contains("event queue limit")
+        );
+
+        // Event channel count ceiling.
+        let mut world = World::new();
+        for i in 0..MAX_EVENT_CHANNELS {
+            let req = json!({"op": "emit", "name": format!("ch{i}"), "value": null});
+            world.apply_script_json(&req.to_string()).unwrap();
+        }
+        let overflow_ch = json!({"op": "emit", "name": "ch_overflow", "value": null});
+        assert!(
+            world
+                .apply_script_json(&overflow_ch.to_string())
+                .unwrap_err()
+                .contains("event channel limit")
+        );
+
+        // Cumulative world payload ceiling via set_resource and emit.
+        let mut world = World::new();
+        let chunk = "x".repeat(512 * 1024);
+        let limit_chunks = MAX_WORLD_PAYLOAD_BYTES / (512 * 1024);
+        let mut accepted = 0usize;
+        for i in 0..=limit_chunks {
+            let req = json!({"op": "set_resource", "name": format!("big_{i}"), "value": chunk});
+            if world.apply_script_json(&req.to_string()).is_ok() {
+                accepted += 1;
+            } else {
+                break;
+            }
+        }
+        assert!(accepted > 0 && accepted <= limit_chunks);
+        let extra_res = json!({"op": "set_resource", "name": "big_extra", "value": chunk});
+        assert!(
+            world
+                .apply_script_json(&extra_res.to_string())
+                .unwrap_err()
+                .contains("payload memory limit")
+        );
+        let extra_emit = json!({"op": "emit", "name": "big_ev", "value": chunk});
+        assert!(
+            world
+                .apply_script_json(&extra_emit.to_string())
+                .unwrap_err()
+                .contains("payload memory limit")
         );
     }
 }

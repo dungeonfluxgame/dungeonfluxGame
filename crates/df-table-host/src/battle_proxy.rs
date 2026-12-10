@@ -6,35 +6,40 @@
 //! battlefield, its WASM package (`/pkg/*`), assets (`/battle/*`), and live gRPC-over-WebSocket
 //! stream (`/battle/grpc`) without ever reaching out to `127.0.0.1:7892`.
 
-use std::sync::{Arc, LazyLock};
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::body::{Body, to_bytes};
-use axum::extract::{Request, State};
+use axum::body::{Body, Bytes, to_bytes};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get};
 use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::Semaphore;
+use tokio::sync::watch;
 
 use crate::battle_session::{
-    BATTLE_ROLE_DISPLAY, BATTLE_ROLE_HOST, BATTLE_SEAT_GRANT_HEADER, parse_http_host_port,
+    BATTLE_ROLE_DISPLAY, BATTLE_ROLE_HOST, BATTLE_ROLE_SEAT, BATTLE_SEAT_GRANT_HEADER,
+    parse_http_host_port,
 };
-use crate::state::AppState;
+use crate::seat::key::KeyHash;
+use crate::state::{AppState, seat_key_from_headers};
 
 const PROXY_TIMEOUT: Duration = Duration::from_secs(30);
-const MAX_REQUEST_BODY_BYTES: usize = 4 * 1024 * 1024;
+const MAX_REQUEST_BODY_BYTES: usize = 256 * 1024;
+const MAX_CHUNKED_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_RESPONSE_BODY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_UPGRADE_HEAD_BYTES: usize = 16 * 1024;
-const MAX_WS_PROXY_CONNECTIONS: usize = 64;
+pub(crate) const MAX_WS_PROXY_CONNECTIONS: usize = 64;
+pub(crate) const MAX_BATTLE_WS_PER_PRINCIPAL: usize = 4;
 const HTTP_SEAT_GRANT_TTL_MS: u64 = 5 * 60 * 1_000;
 const WS_SEAT_GRANT_TTL_MS: u64 = 2 * 60 * 60 * 1_000;
-
-static WS_PROXY_PERMITS: LazyLock<Arc<Semaphore>> =
-    LazyLock::new(|| Arc::new(Semaphore::new(MAX_WS_PROXY_CONNECTIONS)));
+const BATTLE_WS_MAX_LIFETIME: Duration = Duration::from_millis(WS_SEAT_GRANT_TTL_MS);
+const BATTLE_WS_IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+const BATTLE_WS_REVOCATION_POLL: Duration = Duration::from_secs(5);
 
 /// Routes mounted on both the dev and player listeners to proxy `df-battle` on the same origin.
 pub(crate) fn router(state: Arc<AppState>) -> Router {
@@ -66,7 +71,22 @@ pub(crate) fn rewrite_target(path: &str, query: Option<&str>, map_root: bool) ->
     }
 }
 
+#[cfg(test)]
 pub(crate) fn ws_origin_allowed(headers: &HeaderMap) -> bool {
+    ws_origin_allowed_for(headers, false, None)
+}
+
+/// Validates WebSocket `Origin`, `Host`, `Sec-Fetch-Site`, and `X-Forwarded-Proto` headers.
+///
+/// Fails closed on non-ASCII `Origin`/`Sec-Fetch-Site`/`X-Forwarded-Proto`, rejects path/query/
+/// fragment/userinfo in `Origin` or `Host`, reads only the rightmost `X-Forwarded-Proto` entry
+/// when behind a trusted reverse proxy or loopback peer, and enforces `https://` Origins whenever
+/// `require_https` is true (even if `X-Forwarded-Proto` is absent).
+pub(crate) fn ws_origin_allowed_for(
+    headers: &HeaderMap,
+    require_https: bool,
+    peer_ip: Option<IpAddr>,
+) -> bool {
     // Enforce Sec-Fetch-Site when sent by browsers: only same-origin or direct navigation (none).
     if let Some(site_header) = headers.get("sec-fetch-site") {
         let Ok(site) = site_header.to_str() else {
@@ -76,21 +96,19 @@ pub(crate) fn ws_origin_allowed(headers: &HeaderMap) -> bool {
             return false;
         }
     }
-    let forwarded_https = match headers.get("x-forwarded-proto") {
-        None => None,
-        Some(value) => {
-            let Ok(text) = value.to_str() else {
-                return false;
-            };
-            let first = text.split(',').next().unwrap_or("").trim();
-            if first.eq_ignore_ascii_case("https") {
-                Some(true)
-            } else if first.eq_ignore_ascii_case("http") {
-                Some(false)
-            } else {
-                return false;
-            }
+    let trust_forwarded = require_https || peer_ip.is_none_or(|ip| ip.is_loopback());
+    let forwarded_https = if trust_forwarded {
+        match crate::guard::rightmost_forwarded_proto_https(headers) {
+            Ok(proto) => proto,
+            Err(()) => return false,
         }
+    } else {
+        None
+    };
+    let expected_https = if require_https {
+        Some(true)
+    } else {
+        forwarded_https
     };
     let Some(origin_header) = headers.get(header::ORIGIN) else {
         return true;
@@ -108,25 +126,34 @@ pub(crate) fn ws_origin_allowed(headers: &HeaderMap) -> bool {
     } else {
         return false;
     };
-    if let Some(request_https) = forwarded_https
+    if rest.is_empty()
+        || rest
+            .chars()
+            .any(|ch| matches!(ch, '/' | '?' | '#' | '@') || ch.is_whitespace() || ch.is_control())
+    {
+        return false;
+    }
+    if let Some(request_https) = expected_https
         && origin_https != request_https
     {
         return false;
     }
     let origin_default_port = if origin_https { 443_u16 } else { 80_u16 };
-    let origin_authority = rest.split('/').next().unwrap_or("");
-    if origin_authority.is_empty() {
-        return false;
-    }
-    let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+    let Some(host_header) = headers.get(header::HOST) else {
         return false;
     };
-    same_authority(
-        origin_authority,
-        host.trim(),
-        origin_default_port,
-        forwarded_https,
-    )
+    let Ok(host_raw) = host_header.to_str() else {
+        return false;
+    };
+    let host = host_raw.trim();
+    if host.is_empty()
+        || host
+            .chars()
+            .any(|ch| matches!(ch, '/' | '?' | '#' | '@') || ch.is_whitespace() || ch.is_control())
+    {
+        return false;
+    }
+    same_authority(rest, host, origin_default_port, expected_https)
 }
 
 fn same_authority(
@@ -209,15 +236,8 @@ fn build_upstream_ws_head(
             req_head.push_str("\r\n");
         }
     }
-    if let Some(seat_key) = headers.get(df_playground::path::SEAT_KEY_HEADER)
-        && let Ok(text) = seat_key.to_str()
-    {
-        req_head.push_str(df_playground::path::SEAT_KEY_HEADER);
-        req_head.push_str(": ");
-        req_head.push_str(text);
-        req_head.push_str("\r\n");
-    }
-    // Never forward any client-supplied battle seat grant; inject only a freshly minted grant.
+    // Never forward raw seat keys, display tokens, cookies, or client-supplied battle grants
+    // upstream; inject only the freshly server-minted short-lived battle seat grant.
     if let Some(grant) = seat_grant {
         req_head.push_str(BATTLE_SEAT_GRANT_HEADER);
         req_head.push_str(": ");
@@ -255,13 +275,8 @@ fn build_upstream_http_head(
             head.push_str("\r\n");
         }
     }
-    if let Some(seat_key) = headers.get(df_playground::path::SEAT_KEY_HEADER)
-        && let Ok(text) = seat_key.to_str()
-    {
-        head.push_str(df_playground::path::SEAT_KEY_HEADER);
-        req_push_value(&mut head, text);
-    }
-    // Never forward any client-supplied battle seat grant; inject only a freshly minted grant.
+    // Never forward raw seat keys, display tokens, cookies, or client-supplied battle grants
+    // upstream; inject only the freshly server-minted short-lived battle seat grant.
     if let Some(grant) = seat_grant {
         head.push_str(BATTLE_SEAT_GRANT_HEADER);
         req_push_value(&mut head, grant);
@@ -289,13 +304,176 @@ async fn resolve_seated_battle_hero(
     Some((seat, hero))
 }
 
+async fn seat_and_hash_of_headers(state: &AppState, headers: &HeaderMap) -> Option<(u64, KeyHash)> {
+    let raw_key = seat_key_from_headers(headers)?;
+    if !df_playground::seat::wire::is_seat_key(raw_key) {
+        return None;
+    }
+    let hash = KeyHash::of(raw_key);
+    let mut open = state.seats().open().await.ok()?;
+    let seat = open.books().seat_of(&hash).map(|record| record.seat)?;
+    Some((seat, hash))
+}
+
+#[derive(Debug, Clone)]
+enum BattleWsAuth {
+    Display {
+        started_active: bool,
+    },
+    Seat {
+        seat: u64,
+        key_hash: KeyHash,
+        mapped_hero: Option<String>,
+        started_active: bool,
+    },
+}
+
+async fn authorize_battle_ws(
+    state: &AppState,
+    headers: &HeaderMap,
+    peer_ip: Option<IpAddr>,
+) -> Result<(BattleWsAuth, (u64, String), String), Response> {
+    let status = state.battle_session().status();
+    if state.has_valid_display_token(headers) {
+        let ip = peer_ip
+            .map(|ip| ip.to_string())
+            .unwrap_or_else(|| "local".to_owned());
+        return Ok((
+            BattleWsAuth::Display {
+                started_active: status.active,
+            },
+            (0, BATTLE_ROLE_DISPLAY.to_owned()),
+            format!("display:{ip}"),
+        ));
+    }
+    if let Some((seat, key_hash)) = seat_and_hash_of_headers(state, headers).await {
+        let mapped_hero = if status.active {
+            status.seat_actors.get(&seat).cloned()
+        } else {
+            None
+        };
+        let role = mapped_hero
+            .clone()
+            .unwrap_or_else(|| BATTLE_ROLE_SEAT.to_owned());
+        return Ok((
+            BattleWsAuth::Seat {
+                seat,
+                key_hash,
+                mapped_hero,
+                started_active: status.active,
+            },
+            (seat, role),
+            format!("seat:{seat}"),
+        ));
+    }
+    Err((
+        StatusCode::FORBIDDEN,
+        "valid seat key or display token required for battle websocket",
+    )
+        .into_response())
+}
+
+async fn is_battle_ws_still_authorized(state: &AppState, auth: &BattleWsAuth) -> bool {
+    let status = state.battle_session().status();
+    match auth {
+        BattleWsAuth::Display { started_active } => !(*started_active && !status.active),
+        BattleWsAuth::Seat {
+            seat,
+            key_hash,
+            mapped_hero,
+            started_active,
+        } => {
+            if *started_active && !status.active {
+                return false;
+            }
+            let Ok(mut open) = state.seats().open().await else {
+                return false;
+            };
+            if open.books().seat_of(key_hash).map(|r| r.seat) != Some(*seat) {
+                return false;
+            }
+            if let Some(expected_hero) = mapped_hero {
+                return status.active && status.seat_actors.get(seat) == Some(expected_hero);
+            }
+            true
+        }
+    }
+}
+
+async fn watch_battle_ws_revocation(
+    state: Arc<AppState>,
+    auth: BattleWsAuth,
+    mut changes_rx: watch::Receiver<u64>,
+) {
+    loop {
+        if !is_battle_ws_still_authorized(&state, &auth).await {
+            break;
+        }
+        tokio::select! {
+            changed = changes_rx.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                let _ = *changes_rx.borrow_and_update();
+            }
+            () = tokio::time::sleep(BATTLE_WS_REVOCATION_POLL) => {}
+        }
+    }
+}
+
+async fn copy_bidirectional_with_idle<A, B>(a: &mut A, b: &mut B, idle_timeout: Duration)
+where
+    A: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    B: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let mut a_buf = [0_u8; 8192];
+    let mut b_buf = [0_u8; 8192];
+    let idle = tokio::time::sleep(idle_timeout);
+    tokio::pin!(idle);
+    loop {
+        tokio::select! {
+            () = &mut idle => break,
+            res = a.read(&mut a_buf) => match res {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    idle.as_mut().reset(tokio::time::Instant::now() + idle_timeout);
+                    if !matches!(
+                        tokio::time::timeout(PROXY_TIMEOUT, b.write_all(&a_buf[..n])).await,
+                        Ok(Ok(()))
+                    ) {
+                        break;
+                    }
+                }
+            },
+            res = b.read(&mut b_buf) => match res {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    idle.as_mut().reset(tokio::time::Instant::now() + idle_timeout);
+                    if !matches!(
+                        tokio::time::timeout(PROXY_TIMEOUT, a.write_all(&b_buf[..n])).await,
+                        Ok(Ok(()))
+                    ) {
+                        break;
+                    }
+                }
+            },
+        }
+    }
+    let _ = a.shutdown().await;
+    let _ = b.shutdown().await;
+}
+
 async fn proxy_grpc_websocket(
     State(state): State<Arc<AppState>>,
     mut request: Request,
 ) -> Response {
+    let peer_ip = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(addr)| addr.ip());
     // Strip any client-supplied battle seat grant header before further processing.
     request.headers_mut().remove(BATTLE_SEAT_GRANT_HEADER);
-    if !ws_origin_allowed(request.headers()) {
+    if !ws_origin_allowed_for(request.headers(), state.audience_is_https(), peer_ip) {
         state
             .record_line("BATTLE proxy_refused route=grpc cause=cross_origin_websocket".to_owned());
         return (
@@ -304,7 +482,28 @@ async fn proxy_grpc_websocket(
         )
             .into_response();
     }
-    let Ok(permit) = Arc::clone(&*WS_PROXY_PERMITS).try_acquire_owned() else {
+    // Require valid seat key or display token BEFORE acquiring any tunnel concurrency slot.
+    let (ws_auth, (grant_seat, grant_role), principal_key) =
+        match authorize_battle_ws(&state, request.headers(), peer_ip).await {
+            Ok(authorized) => authorized,
+            Err(response) => {
+                state.record_line(
+                    "BATTLE proxy_refused route=grpc cause=unauthenticated".to_owned(),
+                );
+                return response;
+            }
+        };
+    let Some(principal_guard) = state
+        .battle_ws_principal_limiter()
+        .try_acquire(principal_key)
+    else {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many active battle websocket streams for this client",
+        )
+            .into_response();
+    };
+    let Ok(permit) = Arc::clone(state.battle_ws_permits()).try_acquire_owned() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             "too many active battle websocket streams",
@@ -319,16 +518,10 @@ async fn proxy_grpc_websocket(
     let addr = format!("{host}:{port}");
     let target = rewrite_target(request.uri().path(), request.uri().query(), false);
 
-    // Mint a 2-hour battle seat grant only if the caller holds a valid seat mapped to a hero;
-    // unauthenticated / TV callers receive no grant so upstream allows WatchBattle but denies
-    // WatchHand.
-    let seat_grant = resolve_seated_battle_hero(&state, request.headers())
-        .await
-        .and_then(|(seat, hero)| {
-            state
-                .battle_session()
-                .mint_seat_grant(seat, &hero, WS_SEAT_GRANT_TTL_MS)
-        });
+    let seat_grant =
+        state
+            .battle_session()
+            .mint_seat_grant(grant_seat, &grant_role, WS_SEAT_GRANT_TTL_MS);
 
     let mut upstream = match tokio::time::timeout(PROXY_TIMEOUT, TcpStream::connect(&addr)).await {
         Ok(Ok(stream)) => stream,
@@ -382,9 +575,12 @@ async fn proxy_grpc_websocket(
             .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response());
     }
 
+    let changes_rx = state.watch_changes();
+    let state_for_task = Arc::clone(&state);
     let on_upgrade = hyper::upgrade::on(&mut request);
     tokio::spawn(async move {
         let _permit = permit;
+        let _principal_guard = principal_guard;
         let Ok(upgraded) = on_upgrade.await else {
             return;
         };
@@ -392,7 +588,17 @@ async fn proxy_grpc_websocket(
         if !leftover.is_empty() && client.write_all(&leftover).await.is_err() {
             return;
         }
-        let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+        tokio::select! {
+            () = copy_bidirectional_with_idle(
+                &mut client,
+                &mut upstream,
+                BATTLE_WS_IDLE_TIMEOUT,
+            ) => {}
+            () = tokio::time::sleep(BATTLE_WS_MAX_LIFETIME) => {}
+            () = watch_battle_ws_revocation(state_for_task, ws_auth, changes_rx) => {}
+        }
+        let _ = client.shutdown().await;
+        let _ = upstream.shutdown().await;
     });
 
     let mut builder = Response::builder().status(StatusCode::SWITCHING_PROTOCOLS);
@@ -422,44 +628,47 @@ async fn forward_http(state: &AppState, request: Request, target: String) -> Res
     // Strip any client-supplied battle seat grant header before authorization and forwarding.
     let mut headers = request.headers().clone();
     headers.remove(BATTLE_SEAT_GRANT_HEADER);
-    let body_bytes = match to_bytes(request.into_body(), MAX_REQUEST_BODY_BYTES).await {
-        Ok(bytes) => bytes,
-        Err(_) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
-    };
 
     let mut authorized_seat_hero: Option<(u64, String)> = None;
 
-    // Enforce seat-to-hero ownership on read-only hand views when a specific `?hero=<id>` is
-    // requested so another seat or unauthenticated caller cannot read a hero's tactical hand.
-    if matches!(method, Method::GET | Method::HEAD)
-        && let Some(hero_param) = hand_view_hero_query(&target)
-    {
-        let requested_hero = match hero_param {
-            Ok(hero) => hero,
-            Err(()) => {
-                return (StatusCode::BAD_REQUEST, "invalid hero query parameter").into_response();
-            }
-        };
-        match enforce_seat_hero_ownership_for(state, &headers, Some(&requested_hero)).await {
-            Ok(pair) => authorized_seat_hero = Some(pair),
-            Err(response) => return response,
-        }
-    }
-
-    // Enforce authorization on EVERY mutating battle POST:
-    // - hand actions verify per-seat hero ownership;
-    // - battle telemetry logs (`/battle/{vfx,audio,finisher}-log/*`) require either a valid seat
-    //   key or valid display token so unauthenticated callers cannot release intro holds;
-    // - other mutating POSTs (such as gauntlet wave advancement) require a seated player (and
-    //   fail closed to the assigned host seat for gauntlet routes).
-    if method == Method::POST {
-        if is_hand_action_path(&target) {
-            match enforce_seat_hero_ownership(state, &headers, &body_bytes).await {
+    // Authenticate headers BEFORE buffering the request body so unauthenticated callers can never
+    // force memory allocation on POST/GET routes.
+    if matches!(method, Method::GET | Method::HEAD) {
+        if let Some(hero_param) = hand_view_hero_query(&target) {
+            let requested_hero = match hero_param {
+                Ok(hero) => hero,
+                Err(()) => {
+                    return (StatusCode::BAD_REQUEST, "invalid hero query parameter")
+                        .into_response();
+                }
+            };
+            match enforce_seat_hero_ownership_for(state, &headers, Some(&requested_hero)).await {
                 Ok(pair) => authorized_seat_hero = Some(pair),
                 Err(response) => return response,
             }
+        } else if is_battle_state_read_path(&target) {
+            match enforce_battle_read_auth(state, &headers).await {
+                Ok(pair) => authorized_seat_hero = Some(pair),
+                Err(response) => return response,
+            }
+        }
+    }
+
+    // Enforce header-level authorization on EVERY mutating battle POST BEFORE buffering body:
+    // - hand actions pre-verify a valid seated hero mapping (then verify body hero after read);
+    // - battle telemetry logs (`/battle/{vfx,audio,finisher}-log/*`) mint `*display` ONLY for
+    //   display-token callers, `*host` for the host seat, and `<hero>` / `*seat` for normal
+    //   seated phones (never granting `*display` privilege to phones);
+    // - other mutating POSTs (such as gauntlet wave advancement) require a seated player (and
+    //   fail closed to the assigned host seat for gauntlet routes).
+    let is_hand_post = method == Method::POST && is_hand_action_path(&target);
+    if method == Method::POST {
+        if is_hand_post {
+            if let Err(response) = precheck_seat_battle_hero(state, &headers).await {
+                return response;
+            }
         } else if is_telemetry_log_path(&target) {
-            match enforce_seat_or_display_auth(state, &headers).await {
+            match enforce_telemetry_log_auth(state, &headers).await {
                 Ok(pair) => authorized_seat_hero = Some(pair),
                 Err(response) => return response,
             }
@@ -469,10 +678,25 @@ async fn forward_http(state: &AppState, request: Request, target: String) -> Res
                 Ok(seat) => {
                     if is_gauntlet {
                         authorized_seat_hero = Some((seat, BATTLE_ROLE_HOST.to_owned()));
+                    } else {
+                        let role = seated_hero_or_seat_role(state, seat);
+                        authorized_seat_hero = Some((seat, role));
                     }
                 }
                 Err(response) => return response,
             }
+        }
+    }
+
+    let body_bytes = match to_bytes(request.into_body(), MAX_REQUEST_BODY_BYTES).await {
+        Ok(bytes) => bytes,
+        Err(_) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+    };
+
+    if is_hand_post {
+        match enforce_seat_hero_ownership(state, &headers, &body_bytes).await {
+            Ok(pair) => authorized_seat_hero = Some(pair),
+            Err(response) => return response,
         }
     }
 
@@ -494,7 +718,7 @@ async fn forward_http(state: &AppState, request: Request, target: String) -> Res
         seat_grant.as_deref(),
     );
 
-    let exchange = async {
+    let send_and_read_head = async {
         let mut stream = TcpStream::connect(&addr)
             .await
             .map_err(|error| format!("df-battle unreachable at {addr}: {error}"))?;
@@ -508,26 +732,54 @@ async fn forward_http(state: &AppState, request: Request, target: String) -> Res
                 .await
                 .map_err(|error| error.to_string())?;
         }
-        let mut raw = Vec::with_capacity(8192);
-        let mut chunk = [0_u8; 16 * 1024];
-        loop {
-            let read = stream
-                .read(&mut chunk)
-                .await
-                .map_err(|error| error.to_string())?;
-            if read == 0 {
-                break;
-            }
-            if raw.len().saturating_add(read) > MAX_RESPONSE_BODY_BYTES {
-                return Err("upstream response exceeded proxy limit".to_owned());
-            }
-            raw.extend_from_slice(&chunk[..read]);
-        }
-        parse_upstream_response(&raw, method == Method::HEAD)
+        let (status, resp_headers, leftover) = read_response_head(&mut stream).await?;
+        Ok::<_, String>((stream, status, resp_headers, leftover))
     };
 
-    match tokio::time::timeout(PROXY_TIMEOUT, exchange).await {
-        Ok(Ok((status, resp_headers, body))) => {
+    match tokio::time::timeout(PROXY_TIMEOUT, send_and_read_head).await {
+        Ok(Ok((mut stream, status, resp_headers, leftover))) => {
+            let is_chunked = resp_headers
+                .get(header::TRANSFER_ENCODING)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
+            let content_length = resp_headers
+                .get(header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.trim().parse::<usize>().ok());
+            if content_length.is_some_and(|len| len > MAX_RESPONSE_BODY_BYTES) {
+                state.record_line(format!(
+                    "BATTLE proxy_error route=http addr={addr} detail=response_exceeded_limit"
+                ));
+                return (StatusCode::BAD_GATEWAY, "battle service unavailable").into_response();
+            }
+            let body = if method == Method::HEAD {
+                Body::empty()
+            } else if is_chunked {
+                match tokio::time::timeout(
+                    PROXY_TIMEOUT,
+                    read_chunked_upstream_body(&mut stream, leftover),
+                )
+                .await
+                {
+                    Ok(Ok(decoded)) => Body::from(decoded),
+                    Ok(Err(message)) => {
+                        state.record_line(format!(
+                            "BATTLE proxy_error route=http addr={addr} detail={message}"
+                        ));
+                        return (StatusCode::BAD_GATEWAY, "battle service unavailable")
+                            .into_response();
+                    }
+                    Err(_) => {
+                        state.record_line(format!(
+                            "BATTLE proxy_error route=http addr={addr} cause=timeout"
+                        ));
+                        return (StatusCode::GATEWAY_TIMEOUT, "battle service timed out")
+                            .into_response();
+                    }
+                }
+            } else {
+                stream_upstream_body(stream, leftover, content_length)
+            };
             let mut builder = Response::builder().status(status);
             for (name, value) in &resp_headers {
                 if !is_hop_by_hop(name) {
@@ -535,7 +787,7 @@ async fn forward_http(state: &AppState, request: Request, target: String) -> Res
                 }
             }
             builder
-                .body(Body::from(body))
+                .body(body)
                 .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
         }
         Ok(Err(message)) => {
@@ -551,6 +803,132 @@ async fn forward_http(state: &AppState, request: Request, target: String) -> Res
             (StatusCode::GATEWAY_TIMEOUT, "battle service timed out").into_response()
         }
     }
+}
+
+async fn read_chunked_upstream_body(
+    stream: &mut TcpStream,
+    mut raw: Vec<u8>,
+) -> Result<Vec<u8>, String> {
+    let mut chunk = [0_u8; 16 * 1024];
+    loop {
+        if raw.len() > MAX_CHUNKED_RESPONSE_BYTES {
+            return Err("chunked upstream response exceeded proxy limit".to_owned());
+        }
+        let read = stream
+            .read(&mut chunk)
+            .await
+            .map_err(|error| error.to_string())?;
+        if read == 0 {
+            break;
+        }
+        if raw.len().saturating_add(read) > MAX_CHUNKED_RESPONSE_BYTES {
+            return Err("chunked upstream response exceeded proxy limit".to_owned());
+        }
+        raw.extend_from_slice(&chunk[..read]);
+    }
+    decode_chunked_bytes(&raw)
+}
+
+fn stream_upstream_body(
+    stream: TcpStream,
+    leftover: Vec<u8>,
+    content_length: Option<usize>,
+) -> Body {
+    struct StreamState {
+        stream: TcpStream,
+        leftover: Option<Vec<u8>>,
+        sent: usize,
+        limit: usize,
+        known_len: bool,
+        done: bool,
+    }
+    let limit = content_length.map_or(MAX_RESPONSE_BODY_BYTES, |len| {
+        len.min(MAX_RESPONSE_BODY_BYTES)
+    });
+    let initial = StreamState {
+        stream,
+        leftover: if leftover.is_empty() {
+            None
+        } else {
+            Some(leftover)
+        },
+        sent: 0,
+        limit,
+        known_len: content_length.is_some(),
+        done: false,
+    };
+    let byte_stream = futures::stream::unfold(initial, |mut state| async move {
+        if state.done {
+            return None;
+        }
+        if let Some(mut chunk) = state.leftover.take() {
+            if chunk.len() > state.limit {
+                if state.known_len {
+                    chunk.truncate(state.limit);
+                } else {
+                    state.done = true;
+                    return Some((
+                        Err(std::io::Error::other(
+                            "upstream response exceeded proxy limit",
+                        )),
+                        state,
+                    ));
+                }
+            }
+            state.sent = state.sent.saturating_add(chunk.len());
+            return Some((Ok(Bytes::from(chunk)), state));
+        }
+        if state.known_len && state.sent >= state.limit {
+            return None;
+        }
+        let remaining = state.limit.saturating_sub(state.sent);
+        if remaining == 0 {
+            let mut probe = [0_u8; 1];
+            state.done = true;
+            return match tokio::time::timeout(PROXY_TIMEOUT, state.stream.read(&mut probe)).await {
+                Ok(Ok(0)) => None,
+                Ok(Ok(_)) => Some((
+                    Err(std::io::Error::other(
+                        "upstream response exceeded proxy limit",
+                    )),
+                    state,
+                )),
+                Ok(Err(error)) => Some((Err(error), state)),
+                Err(_) => Some((
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "upstream response timed out",
+                    )),
+                    state,
+                )),
+            };
+        }
+        let mut buf = vec![0_u8; 16 * 1024];
+        let to_read = buf.len().min(remaining);
+        match tokio::time::timeout(PROXY_TIMEOUT, state.stream.read(&mut buf[..to_read])).await {
+            Ok(Ok(0)) => None,
+            Ok(Ok(n)) => {
+                buf.truncate(n);
+                state.sent = state.sent.saturating_add(n);
+                Some((Ok(Bytes::from(buf)), state))
+            }
+            Ok(Err(error)) => {
+                state.done = true;
+                Some((Err(error), state))
+            }
+            Err(_) => {
+                state.done = true;
+                Some((
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "upstream response timed out",
+                    )),
+                    state,
+                ))
+            }
+        }
+    });
+    Body::from_stream(byte_stream)
 }
 
 async fn read_response_head(
@@ -578,6 +956,7 @@ async fn read_response_head(
     }
 }
 
+#[cfg(test)]
 fn parse_upstream_response(
     raw: &[u8],
     is_head: bool,
@@ -753,9 +1132,28 @@ fn is_telemetry_log_path(target: &str) -> bool {
         || path.starts_with("/battle/finisher-log/")
 }
 
+fn is_battle_state_read_path(target: &str) -> bool {
+    let path = target.split('?').next().unwrap_or(target);
+    path.starts_with("/battle/state/")
+        || path.starts_with("/battle/inspect/")
+        || path.starts_with("/battle/timeline/")
+        || path.starts_with("/battle/gauntlet/")
+        || path.starts_with("/battle/finisher/")
+}
+
 fn is_gauntlet_action_path(target: &str) -> bool {
     let path = target.split('?').next().unwrap_or(target);
     path.starts_with("/battle/gauntlet/")
+}
+
+fn seated_hero_or_seat_role(state: &AppState, seat: u64) -> String {
+    let status = state.battle_session().status();
+    if status.active
+        && let Some(hero) = status.seat_actors.get(&seat)
+    {
+        return hero.clone();
+    }
+    BATTLE_ROLE_SEAT.to_owned()
 }
 
 fn battle_reject(code: &str, message: String) -> Response {
@@ -767,20 +1165,65 @@ fn battle_reject(code: &str, message: String) -> Response {
     (StatusCode::FORBIDDEN, axum::Json(payload)).into_response()
 }
 
-async fn enforce_seat_or_display_auth(
+async fn enforce_battle_read_auth(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<(u64, String), Response> {
-    if let Some(seat) = state.seat_of_headers(headers).await {
-        return Ok((seat, BATTLE_ROLE_DISPLAY.to_owned()));
-    }
     if state.has_valid_display_token(headers) {
         return Ok((0, BATTLE_ROLE_DISPLAY.to_owned()));
+    }
+    if let Some(seat) = state.seat_of_headers(headers).await {
+        return Ok((seat, seated_hero_or_seat_role(state, seat)));
+    }
+    Err(battle_reject(
+        "auth_required",
+        "A valid seat key or display token is required for battle read routes.".to_owned(),
+    ))
+}
+
+async fn enforce_telemetry_log_auth(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(u64, String), Response> {
+    if state.has_valid_display_token(headers) {
+        return Ok((0, BATTLE_ROLE_DISPLAY.to_owned()));
+    }
+    if let Some(seat) = state.seat_of_headers(headers).await {
+        if state.seats().host_seat() == Some(seat) {
+            return Ok((seat, BATTLE_ROLE_HOST.to_owned()));
+        }
+        return Ok((seat, seated_hero_or_seat_role(state, seat)));
     }
     Err(battle_reject(
         "auth_required",
         "A valid seat key or display token is required for battle telemetry routes.".to_owned(),
     ))
+}
+
+async fn precheck_seat_battle_hero(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(u64, String), Response> {
+    let Some(seat) = state.seat_of_headers(headers).await else {
+        return Err(battle_reject(
+            "seat_required",
+            "Join a seat on your phone to control a battle hero.".to_owned(),
+        ));
+    };
+    let status = state.battle_session().status();
+    if !status.active {
+        return Err(battle_reject(
+            "battle_inactive",
+            "No active battle session is running.".to_owned(),
+        ));
+    }
+    let Some(expected_hero) = status.seat_actors.get(&seat) else {
+        return Err(battle_reject(
+            "not_your_hero",
+            format!("Seat {seat} does not control a hero in this battle."),
+        ));
+    };
+    Ok((seat, expected_hero.clone()))
 }
 
 async fn enforce_seated_battle_post(
@@ -1120,21 +1563,22 @@ mod tests {
         ));
 
         // Unauthenticated telemetry log POST must be refused with 403.
-        let unauth = enforce_seat_or_display_auth(&state, &HeaderMap::new())
+        let unauth = enforce_telemetry_log_auth(&state, &HeaderMap::new())
             .await
             .unwrap_err();
         assert_eq!(unauth.status(), StatusCode::FORBIDDEN);
 
-        // Display token header and cookie both authorize telemetry log POSTs.
+        // Display token header and cookie both authorize telemetry log POSTs with `*display`.
         let mut display_header = HeaderMap::new();
         display_header.insert(
             HeaderName::from_static(crate::state::DISPLAY_TOKEN_HEADER),
             HeaderValue::from_str(state.display_token()).unwrap(),
         );
-        assert!(
-            enforce_seat_or_display_auth(&state, &display_header)
+        assert_eq!(
+            enforce_telemetry_log_auth(&state, &display_header)
                 .await
-                .is_ok()
+                .unwrap(),
+            (0, BATTLE_ROLE_DISPLAY.to_owned())
         );
 
         let mut display_cookie = HeaderMap::new();
@@ -1147,10 +1591,11 @@ mod tests {
             ))
             .unwrap(),
         );
-        assert!(
-            enforce_seat_or_display_auth(&state, &display_cookie)
+        assert_eq!(
+            enforce_telemetry_log_auth(&state, &display_cookie)
                 .await
-                .is_ok()
+                .unwrap(),
+            (0, BATTLE_ROLE_DISPLAY.to_owned())
         );
 
         // Seat 1 joined, but no host seat assigned yet -> gauntlet host check MUST fail closed.
@@ -1171,10 +1616,11 @@ mod tests {
             );
             open.save(crate::seat::book::Book::Seats).await.unwrap();
         }
-        assert!(
-            enforce_seat_or_display_auth(&state, &seat1_headers)
+        assert_eq!(
+            enforce_telemetry_log_auth(&state, &seat1_headers)
                 .await
-                .is_ok()
+                .unwrap(),
+            (1, BATTLE_ROLE_SEAT.to_owned())
         );
         assert_eq!(
             enforce_seated_battle_post(&state, &seat1_headers, true)
@@ -1423,7 +1869,7 @@ mod tests {
             );
         }
 
-        // Seated phone telemetry POST mints `(1, "*display")` (least privilege, not hero grant).
+        // Host seat telemetry POST mints `(1, "*host")`, never `*display`.
         let req = Request::builder()
             .method(Method::POST)
             .uri("/battle/vfx-log/church")
@@ -1436,13 +1882,393 @@ mod tests {
         let raw = captured
             .recv()
             .await
-            .expect("upstream captured seated telemetry");
-        let grant = extract_grant_header(&raw).expect("minted seated display grant header");
+            .expect("upstream captured host telemetry");
+        let grant = extract_grant_header(&raw).expect("minted host telemetry grant header");
         assert_eq!(
             crate::battle_session::verify_battle_seat_grant(&secret, &grant, 1),
-            Some((1, BATTLE_ROLE_DISPLAY.to_owned()))
+            Some((1, BATTLE_ROLE_HOST.to_owned()))
+        );
+        assert!(
+            !raw.contains(host_key),
+            "raw seat key must never be forwarded upstream"
         );
 
+        // Non-host seated phone without active hero mints `(2, "*seat")` (never `*display`).
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/battle/vfx-log/church")
+            .header(df_playground::path::SEAT_KEY_HEADER, guest_key)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"entries":[]}"#))
+            .unwrap();
+        let resp = forward_http(&state, req, "/battle/vfx-log/church".to_owned()).await;
+        assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+        let raw = captured
+            .recv()
+            .await
+            .expect("upstream captured guest telemetry");
+        let grant = extract_grant_header(&raw).expect("minted guest telemetry grant header");
+        assert_eq!(
+            crate::battle_session::verify_battle_seat_grant(&secret, &grant, 1),
+            Some((2, BATTLE_ROLE_SEAT.to_owned()))
+        );
+
+        // Battle state/read routes require display token or seat key and mint matching roles.
+        for path in [
+            "/battle/state/church",
+            "/battle/inspect/church",
+            "/battle/timeline/church",
+            "/battle/gauntlet/church",
+            "/battle/finisher/church",
+        ] {
+            let unauth_req = Request::builder()
+                .method(Method::GET)
+                .uri(path)
+                .body(Body::empty())
+                .unwrap();
+            let unauth_resp = forward_http(&state, unauth_req, path.to_owned()).await;
+            assert_eq!(unauth_resp.status(), StatusCode::FORBIDDEN, "path={path}");
+
+            let disp_req = Request::builder()
+                .method(Method::GET)
+                .uri(path)
+                .header(crate::state::DISPLAY_TOKEN_HEADER, state.display_token())
+                .body(Body::empty())
+                .unwrap();
+            let disp_resp = forward_http(&state, disp_req, path.to_owned()).await;
+            assert_eq!(disp_resp.status(), StatusCode::NO_CONTENT, "path={path}");
+            let raw = captured.recv().await.expect("captured display read");
+            let grant = extract_grant_header(&raw).expect("display read grant");
+            assert_eq!(
+                crate::battle_session::verify_battle_seat_grant(&secret, &grant, 1),
+                Some((0, BATTLE_ROLE_DISPLAY.to_owned()))
+            );
+            assert!(
+                !raw.contains(state.display_token()),
+                "display token must never be forwarded upstream"
+            );
+
+            let seat_req = Request::builder()
+                .method(Method::GET)
+                .uri(path)
+                .header(df_playground::path::SEAT_KEY_HEADER, guest_key)
+                .body(Body::empty())
+                .unwrap();
+            let seat_resp = forward_http(&state, seat_req, path.to_owned()).await;
+            assert_eq!(seat_resp.status(), StatusCode::NO_CONTENT, "path={path}");
+            let raw = captured.recv().await.expect("captured seat read");
+            let grant = extract_grant_header(&raw).expect("seat read grant");
+            assert_eq!(
+                crate::battle_session::verify_battle_seat_grant(&secret, &grant, 1),
+                Some((2, BATTLE_ROLE_SEAT.to_owned()))
+            );
+        }
+
         upstream_task.abort();
+    }
+
+    #[test]
+    fn upstream_builders_strip_raw_seat_keys_display_tokens_and_cookies() {
+        let mut inbound = HeaderMap::new();
+        inbound.insert(
+            HeaderName::from_static(df_playground::path::SEAT_KEY_HEADER),
+            HeaderValue::from_static(
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            ),
+        );
+        inbound.insert(
+            HeaderName::from_static(crate::state::SEAT_KEY_ALT_HEADER),
+            HeaderValue::from_static(
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            ),
+        );
+        inbound.insert(
+            HeaderName::from_static(crate::state::DISPLAY_TOKEN_HEADER),
+            HeaderValue::from_static("secret-display-token-123456"),
+        );
+        inbound.insert(
+            HeaderName::from_static(df_playground::path::DISPLAY_HEADER),
+            HeaderValue::from_static("secret-display-alt-123456"),
+        );
+        inbound.insert(
+            header::COOKIE,
+            HeaderValue::from_static("df_seat_key=secretcookie; df_display_token=secretdisp"),
+        );
+
+        let http_head = build_upstream_http_head(
+            &Method::GET,
+            "/battle/state/church",
+            "127.0.0.1:7892",
+            0,
+            &inbound,
+            None,
+        );
+        let ws_head = build_upstream_ws_head("/battle/grpc", "127.0.0.1:7892", &inbound, None);
+
+        for forbidden in [
+            df_playground::path::SEAT_KEY_HEADER,
+            crate::state::SEAT_KEY_ALT_HEADER,
+            crate::state::DISPLAY_TOKEN_HEADER,
+            df_playground::path::DISPLAY_HEADER,
+            "secretcookie",
+            "secretdisp",
+            "secret-display-token-123456",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ] {
+            assert!(
+                !http_head.contains(forbidden),
+                "HTTP upstream head leaked {forbidden}: {http_head}"
+            );
+            assert!(
+                !ws_head.contains(forbidden),
+                "WS upstream head leaked {forbidden}: {ws_head}"
+            );
+        }
+    }
+
+    #[test]
+    fn ws_origin_allowed_for_blocks_non_ascii_paths_spoofed_xfp_and_https_downgrade() {
+        // Non-ASCII Origin and Sec-Fetch-Site fail closed.
+        let mut non_ascii_origin = HeaderMap::new();
+        non_ascii_origin.insert(header::HOST, HeaderValue::from_static("127.0.0.1:7979"));
+        non_ascii_origin.insert(
+            header::ORIGIN,
+            HeaderValue::from_bytes(b"http://127.0.0.1:7979\xff").unwrap(),
+        );
+        assert!(!ws_origin_allowed_for(&non_ascii_origin, false, None));
+
+        let mut non_ascii_site = HeaderMap::new();
+        non_ascii_site.insert(header::HOST, HeaderValue::from_static("127.0.0.1:7979"));
+        non_ascii_site.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://127.0.0.1:7979"),
+        );
+        non_ascii_site.insert(
+            HeaderName::from_static("sec-fetch-site"),
+            HeaderValue::from_bytes(b"same\xfforigin").unwrap(),
+        );
+        assert!(!ws_origin_allowed_for(&non_ascii_site, false, None));
+
+        // Origin containing path/query/fragment/userinfo is rejected.
+        for tricky in [
+            "http://127.0.0.1:7979/evil",
+            "http://127.0.0.1:7979?x=1",
+            "http://127.0.0.1:7979#frag",
+            "http://127.0.0.1:7979@evil.test",
+        ] {
+            let mut h = HeaderMap::new();
+            h.insert(header::HOST, HeaderValue::from_static("127.0.0.1:7979"));
+            h.insert(header::ORIGIN, HeaderValue::from_static(tricky));
+            assert!(!ws_origin_allowed_for(&h, false, None), "tricky={tricky}");
+        }
+
+        // Rightmost X-Forwarded-Proto (`http, https` -> `https`) rejects `http://` Origin.
+        let mut spoofed_xfp = HeaderMap::new();
+        spoofed_xfp.insert(header::HOST, HeaderValue::from_static("table.example"));
+        spoofed_xfp.insert(
+            HeaderName::from_static("x-forwarded-proto"),
+            HeaderValue::from_static("http, https"),
+        );
+        spoofed_xfp.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://table.example"),
+        );
+        assert!(!ws_origin_allowed_for(
+            &spoofed_xfp,
+            false,
+            Some(IpAddr::from([127, 0, 0, 1]))
+        ));
+
+        // HTTPS table audience rejects `http://` Origin even when X-Forwarded-Proto is absent.
+        let mut no_xfp_http = HeaderMap::new();
+        no_xfp_http.insert(header::HOST, HeaderValue::from_static("table.example"));
+        no_xfp_http.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://table.example"),
+        );
+        assert!(!ws_origin_allowed_for(&no_xfp_http, true, None));
+
+        let mut no_xfp_https = HeaderMap::new();
+        no_xfp_https.insert(header::HOST, HeaderValue::from_static("table.example"));
+        no_xfp_https.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://table.example"),
+        );
+        assert!(ws_origin_allowed_for(&no_xfp_https, true, None));
+    }
+
+    #[tokio::test]
+    async fn pre_auth_rejects_oversized_unauthenticated_posts_before_body_buffering() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = crate::playground::PlaygroundFiles::new(
+            dir.path().join("assets"),
+            dir.path().join("pkg"),
+        );
+        let log = Arc::new(crate::event_log::EventLog::default());
+        let state = Arc::new(AppState::new(
+            df_table::canvas::Canvas::new(df_table::kind::KindRegistry::default()),
+            crate::observe::HostEventSink::new(log, Arc::new(crate::observe::WallClock)),
+            None,
+            dir.path().to_path_buf(),
+            files,
+        ));
+        let mut mapping = std::collections::BTreeMap::new();
+        mapping.insert(1, "hero-1".to_owned());
+        state.battle_session().set_test_active(mapping);
+
+        let oversized = vec![b'x'; MAX_REQUEST_BODY_BYTES + 1024];
+        for path in [
+            "/battle/hand/church/act",
+            "/battle/gauntlet/church/next",
+            "/battle/vfx-log/church",
+        ] {
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri(path)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(oversized.clone()))
+                .unwrap();
+            let resp = forward_http(&state, req, path.to_owned()).await;
+            assert_eq!(
+                resp.status(),
+                StatusCode::FORBIDDEN,
+                "unauthenticated oversized POST on {path} must fail 403 before 413 body read"
+            );
+        }
+
+        // Authenticated oversized POST hits the lowered 256 KiB cap with 413 Payload Too Large.
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/battle/vfx-log/church")
+            .header(crate::state::DISPLAY_TOKEN_HEADER, state.display_token())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(oversized))
+            .unwrap();
+        let resp = forward_http(&state, req, "/battle/vfx-log/church".to_owned()).await;
+        assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[tokio::test]
+    async fn battle_ws_requires_auth_enforces_roles_per_principal_cap_and_live_revocation() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = crate::playground::PlaygroundFiles::new(
+            dir.path().join("assets"),
+            dir.path().join("pkg"),
+        );
+        let log = Arc::new(crate::event_log::EventLog::default());
+        let state = Arc::new(AppState::new(
+            df_table::canvas::Canvas::new(df_table::kind::KindRegistry::default()),
+            crate::observe::HostEventSink::new(log, Arc::new(crate::observe::WallClock)),
+            None,
+            dir.path().to_path_buf(),
+            files,
+        ));
+        let mut mapping = std::collections::BTreeMap::new();
+        mapping.insert(1, "hero-1".to_owned());
+        state.battle_session().set_test_active(mapping);
+
+        let seat1_key = "5555555555555555555555555555555555555555555555555555555555555555";
+        let seat2_key = "6666666666666666666666666666666666666666666666666666666666666666";
+        {
+            let mut open = state.seats().open().await.unwrap();
+            open.books().seat(
+                &KeyHash::of(seat1_key),
+                1,
+                crate::seat::book::Holder::Guest,
+                "Alice",
+                1,
+            );
+            open.books().seat(
+                &KeyHash::of(seat2_key),
+                2,
+                crate::seat::book::Holder::Guest,
+                "Bob",
+                2,
+            );
+            open.save(crate::seat::book::Book::Seats).await.unwrap();
+        }
+
+        // Unauthenticated WS upgrade is refused 403 before acquiring any tunnel permit.
+        let unauth_req = Request::builder()
+            .method(Method::GET)
+            .uri("/battle/grpc")
+            .body(Body::empty())
+            .unwrap();
+        let unauth_resp = proxy_grpc_websocket(State(Arc::clone(&state)), unauth_req).await;
+        assert_eq!(unauth_resp.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            state.battle_ws_permits().available_permits(),
+            MAX_WS_PROXY_CONNECTIONS
+        );
+
+        // Display token authorizes `(0, "*display")`.
+        let mut disp_headers = HeaderMap::new();
+        disp_headers.insert(
+            HeaderName::from_static(crate::state::DISPLAY_TOKEN_HEADER),
+            HeaderValue::from_str(state.display_token()).unwrap(),
+        );
+        let (disp_auth, disp_grant, _) = authorize_battle_ws(&state, &disp_headers, None)
+            .await
+            .expect("display authorized");
+        assert_eq!(disp_grant, (0, BATTLE_ROLE_DISPLAY.to_owned()));
+        assert!(is_battle_ws_still_authorized(&state, &disp_auth).await);
+
+        // Mapped seat 1 authorizes `(1, "hero-1")`; unmapped seat 2 authorizes `(2, "*seat")`.
+        let mut seat1_headers = HeaderMap::new();
+        seat1_headers.insert(
+            df_playground::path::SEAT_KEY_HEADER,
+            HeaderValue::from_static(seat1_key),
+        );
+        let (seat1_auth, seat1_grant, seat1_principal) =
+            authorize_battle_ws(&state, &seat1_headers, None)
+                .await
+                .expect("seat 1 authorized");
+        assert_eq!(seat1_grant, (1, "hero-1".to_owned()));
+        assert!(is_battle_ws_still_authorized(&state, &seat1_auth).await);
+
+        let mut seat2_headers = HeaderMap::new();
+        seat2_headers.insert(
+            df_playground::path::SEAT_KEY_HEADER,
+            HeaderValue::from_static(seat2_key),
+        );
+        let (seat2_auth, seat2_grant, _) = authorize_battle_ws(&state, &seat2_headers, None)
+            .await
+            .expect("seat 2 authorized");
+        assert_eq!(seat2_grant, (2, BATTLE_ROLE_SEAT.to_owned()));
+        assert!(is_battle_ws_still_authorized(&state, &seat2_auth).await);
+
+        // Per-principal cap blocks the 5th concurrent WS tunnel for seat 1 with 429.
+        let mut guards = Vec::with_capacity(MAX_BATTLE_WS_PER_PRINCIPAL);
+        for _ in 0..MAX_BATTLE_WS_PER_PRINCIPAL {
+            guards.push(
+                state
+                    .battle_ws_principal_limiter()
+                    .try_acquire(seat1_principal.clone())
+                    .expect("within per-principal cap"),
+            );
+        }
+        let capped_req = Request::builder()
+            .method(Method::GET)
+            .uri("/battle/grpc")
+            .header(df_playground::path::SEAT_KEY_HEADER, seat1_key)
+            .body(Body::empty())
+            .unwrap();
+        let capped_resp = proxy_grpc_websocket(State(Arc::clone(&state)), capped_req).await;
+        assert_eq!(capped_resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        drop(guards);
+
+        // Live revocation: freeing seat 2 immediately revokes seat 2's tunnel auth.
+        {
+            let mut open = state.seats().open().await.unwrap();
+            open.books().free(2);
+            open.save(crate::seat::book::Book::Seats).await.unwrap();
+        }
+        assert!(!is_battle_ws_still_authorized(&state, &seat2_auth).await);
+        assert!(is_battle_ws_still_authorized(&state, &seat1_auth).await);
+
+        // Live revocation: ending the active battle revokes active battle WS tunnels.
+        state.battle_session().clear_test_active();
+        assert!(!is_battle_ws_still_authorized(&state, &seat1_auth).await);
+        assert!(!is_battle_ws_still_authorized(&state, &disp_auth).await);
     }
 }

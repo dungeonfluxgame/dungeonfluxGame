@@ -2,13 +2,18 @@
 //! phone seat views (`PlaygroundService.WatchSeat`) served over `df-rpc-bridge`.
 
 use std::future::Future;
+use std::net::SocketAddr;
+use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
 
-use axum::extract::{State, WebSocketUpgrade};
+use axum::Extension;
+use axum::extract::{ConnectInfo, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures::Stream;
+use tokio::sync::OwnedSemaphorePermit;
 use tonic::{Request, Response as RpcResponse, Status};
 
 use df_playground::path::SEAT_KEY_HEADER;
@@ -23,7 +28,10 @@ use df_rpc_bridge::{
     RECEIVE_BYTES,
 };
 
-use crate::state::{AppState, FrameAudience};
+use crate::state::{
+    AppState, DISPLAY_TOKEN_COOKIE, DISPLAY_TOKEN_HEADER, FrameAudience, PrincipalTunnelGuard,
+    SEAT_KEY_ALT_HEADER, SEAT_KEY_COOKIE, cookie_value,
+};
 
 /// WebSocket upgrade route carrying native HTTP/2 gRPC frames for `PlaygroundService`.
 pub const GRPC_PATH: &str = "/playground/grpc";
@@ -34,15 +42,41 @@ pub const PLAYGROUND_RPC_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum concurrent live `/playground/grpc` WebSocket tunnels per host.
 pub const MAX_PLAYGROUND_GRPC_TUNNELS: usize = 64;
 
+/// Maximum concurrent unauthenticated `/playground/grpc` tunnels out of
+/// [`MAX_PLAYGROUND_GRPC_TUNNELS`], reserving the remaining 48 slots for seated players and TV
+/// displays so unauthenticated callers can never starve active sessions.
+pub const MAX_UNAUTHENTICATED_GRPC_TUNNELS: usize = 16;
+
+/// Maximum concurrent live `/playground/grpc` tunnels per peer IP or authenticated principal.
+pub const MAX_GRPC_TUNNELS_PER_PRINCIPAL: usize = 4;
+
+/// Hard maximum lifetime for one `/playground/grpc` WebSocket tunnel (2 hours).
+const GRPC_WS_MAX_LIFETIME: Duration = Duration::from_secs(2 * 60 * 60);
+
+/// Maximum idle period with zero traffic before closing a `/playground/grpc` tunnel (10 minutes).
+const GRPC_WS_IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+/// Interval between idle traffic checks for live `/playground/grpc` tunnels.
+const GRPC_WS_IDLE_POLL: Duration = Duration::from_secs(30);
+
 type FrameStream = Pin<Box<dyn Stream<Item = Result<FrameSnapshotEvent, Status>> + Send>>;
 type SeatStream = Pin<Box<dyn Stream<Item = Result<SeatSnapshotEvent, Status>> + Send>>;
+
+#[derive(Clone, Debug)]
+enum UpgradeSharedAuth {
+    /// Loopback developer listener: always authorized for `FrameAudience::Shared`.
+    Always,
+    /// Player listener: captured credential headers/cookies re-verified on every `WatchFrame`
+    /// start and before pushing every subsequent shared frame (never permanently latched).
+    Credentials(Arc<HeaderMap>),
+}
 
 /// Tonic `PlaygroundService` backed by a `Weak<AppState>` so the gRPC server task shuts down
 /// cleanly when the host and its Axum router are dropped.
 #[derive(Clone)]
 pub struct PlaygroundGrpcService {
     state: Weak<AppState>,
-    shared_authorized: bool,
+    upgrade_auth: UpgradeSharedAuth,
 }
 
 impl PlaygroundGrpcService {
@@ -51,16 +85,28 @@ impl PlaygroundGrpcService {
     pub fn new(state: Weak<AppState>) -> Self {
         Self {
             state,
-            shared_authorized: false,
+            upgrade_auth: UpgradeSharedAuth::Credentials(Arc::new(HeaderMap::new())),
         }
     }
 
-    /// Creates a service whose connection was already authorized for `FrameAudience::Shared`
-    /// (loopback dev listener or a WebSocket upgrade carrying a valid display token / host seat).
+    /// Creates a service whose connection is always authorized for `FrameAudience::Shared`
+    /// (loopback dev listener).
     pub fn new_shared_authorized(state: Weak<AppState>) -> Self {
         Self {
             state,
-            shared_authorized: true,
+            upgrade_auth: UpgradeSharedAuth::Always,
+        }
+    }
+
+    /// Creates a per-connection service for the player listener that captures only the upgrade
+    /// credential headers/cookies and re-verifies them against live host state on every RPC and
+    /// every pushed shared frame.
+    pub(crate) fn with_upgrade_headers(state: Weak<AppState>, headers: &HeaderMap) -> Self {
+        Self {
+            state,
+            upgrade_auth: UpgradeSharedAuth::Credentials(Arc::new(extract_upgrade_credentials(
+                headers,
+            ))),
         }
     }
 
@@ -71,37 +117,67 @@ impl PlaygroundGrpcService {
     }
 }
 
-async fn is_metadata_shared_authorized(
-    state: &AppState,
-    metadata: &tonic::metadata::MetadataMap,
-) -> bool {
+fn extract_upgrade_credentials(headers: &HeaderMap) -> HeaderMap {
+    let mut creds = HeaderMap::new();
     for name in [
-        crate::state::DISPLAY_TOKEN_HEADER,
+        DISPLAY_TOKEN_HEADER,
         df_playground::path::DISPLAY_HEADER,
+        SEAT_KEY_HEADER,
+        SEAT_KEY_ALT_HEADER,
+    ] {
+        if let Some(value) = headers.get(name)
+            && let Ok(header_name) = HeaderName::from_bytes(name.as_bytes())
+        {
+            creds.insert(header_name, value.clone());
+        }
+    }
+    if !creds.contains_key(DISPLAY_TOKEN_HEADER)
+        && let Some(token) = cookie_value(headers, DISPLAY_TOKEN_COOKIE)
+        && let Ok(value) = HeaderValue::from_str(token)
+    {
+        creds.insert(HeaderName::from_static(DISPLAY_TOKEN_HEADER), value);
+    }
+    if !creds.contains_key(SEAT_KEY_HEADER)
+        && let Some(seat_key) = cookie_value(headers, SEAT_KEY_COOKIE)
+        && let Ok(value) = HeaderValue::from_str(seat_key)
+    {
+        creds.insert(HeaderName::from_static(SEAT_KEY_HEADER), value);
+    }
+    creds
+}
+
+fn metadata_to_credential_headers(metadata: &tonic::metadata::MetadataMap) -> HeaderMap {
+    let mut creds = HeaderMap::new();
+    for name in [
+        DISPLAY_TOKEN_HEADER,
+        df_playground::path::DISPLAY_HEADER,
+        SEAT_KEY_HEADER,
+        SEAT_KEY_ALT_HEADER,
     ] {
         if let Some(value) = metadata.get(name).and_then(|v| v.to_str().ok())
-            && state.matches_display_token(value)
+            && let (Ok(header_name), Ok(header_value)) = (
+                HeaderName::from_bytes(name.as_bytes()),
+                HeaderValue::from_str(value),
+            )
         {
-            return true;
+            creds.insert(header_name, header_value);
         }
     }
-    let Some(host_seat) = state.seats().host_seat() else {
-        return false;
-    };
-    for name in [SEAT_KEY_HEADER, crate::state::SEAT_KEY_ALT_HEADER] {
-        if let Some(raw_key) = metadata.get(name).and_then(|v| v.to_str().ok()) {
-            let trimmed = raw_key.trim();
-            if df_playground::seat::wire::is_seat_key(trimmed) {
-                let hash = crate::seat::key::KeyHash::of(trimmed);
-                if let Ok(mut open) = state.seats().open().await
-                    && open.books().seat_of(&hash).map(|r| r.seat) == Some(host_seat)
-                {
-                    return true;
-                }
-            }
+    creds
+}
+
+async fn is_shared_authorized_now(
+    state: &AppState,
+    upgrade_auth: &UpgradeSharedAuth,
+    metadata_creds: &HeaderMap,
+) -> bool {
+    match upgrade_auth {
+        UpgradeSharedAuth::Always => true,
+        UpgradeSharedAuth::Credentials(creds) => {
+            state.is_shared_display_authorized(creds).await
+                || state.is_shared_display_authorized(metadata_creds).await
         }
     }
-    false
 }
 
 fn parse_audience(raw: &str) -> Result<FrameAudience, Status> {
@@ -156,9 +232,9 @@ impl PlaygroundService for PlaygroundGrpcService {
         let state = self.upgrade()?;
         let (metadata, _extensions, body) = request.into_parts();
         let audience = parse_audience(&body.audience)?;
+        let metadata_creds = Arc::new(metadata_to_credential_headers(&metadata));
         if audience == FrameAudience::Shared
-            && !self.shared_authorized
-            && !is_metadata_shared_authorized(&state, &metadata).await
+            && !is_shared_authorized_now(&state, &self.upgrade_auth, &metadata_creds).await
         {
             return Err(Status::permission_denied(
                 "shared frame requires display token or host seat authorization",
@@ -171,17 +247,67 @@ impl PlaygroundService for PlaygroundGrpcService {
             frame_json: initial_bytes,
         };
         let weak_state = Arc::downgrade(&state);
+        let upgrade_auth = self.upgrade_auth.clone();
         let stream = futures::stream::unfold(
-            (Some(initial), rx, weak_state, audience),
-            |(pending, mut rx, weak_state, audience)| async move {
+            (
+                Some(initial),
+                rx,
+                weak_state,
+                audience,
+                upgrade_auth,
+                metadata_creds,
+                false,
+            ),
+            |ctx| async move {
+                let (
+                    pending,
+                    mut rx,
+                    weak_state,
+                    audience,
+                    upgrade_auth,
+                    metadata_creds,
+                    terminated,
+                ) = ctx;
+                if terminated {
+                    return None;
+                }
                 if let Some(first) = pending {
-                    return Some((Ok(first), (None, rx, weak_state, audience)));
+                    return Some((
+                        Ok(first),
+                        (
+                            None,
+                            rx,
+                            weak_state,
+                            audience,
+                            upgrade_auth,
+                            metadata_creds,
+                            false,
+                        ),
+                    ));
                 }
                 if rx.changed().await.is_err() {
                     return None;
                 }
                 let _ = *rx.borrow_and_update();
                 let state = weak_state.upgrade()?;
+                if audience == FrameAudience::Shared
+                    && !is_shared_authorized_now(&state, &upgrade_auth, &metadata_creds).await
+                {
+                    return Some((
+                        Err(Status::permission_denied(
+                            "shared frame authorization revoked",
+                        )),
+                        (
+                            None,
+                            rx,
+                            weak_state,
+                            audience,
+                            upgrade_auth,
+                            metadata_creds,
+                            true,
+                        ),
+                    ));
+                }
                 let item = match build_frame_bytes(&state, audience).await {
                     Ok((version, frame_json)) => Ok(FrameSnapshotEvent {
                         version,
@@ -189,7 +315,18 @@ impl PlaygroundService for PlaygroundGrpcService {
                     }),
                     Err(status) => Err(status),
                 };
-                Some((item, (None, rx, weak_state, audience)))
+                Some((
+                    item,
+                    (
+                        None,
+                        rx,
+                        weak_state,
+                        audience,
+                        upgrade_auth,
+                        metadata_creds,
+                        false,
+                    ),
+                ))
             },
         );
         Ok(RpcResponse::new(Box::pin(stream)))
@@ -273,35 +410,87 @@ pub fn serve_grpc(
 
 /// Axum WebSocket upgrade handler for `GET /playground/grpc` on the player listener.
 ///
-/// Only upgrades presenting a valid display token (`X-DungeonFlux-Display-Token` /
-/// `df_display_token` cookie) or the seated host's seat key are routed to the shared-authorized
-/// gRPC service; all other connections must pass per-RPC authorization to watch shared frames.
+/// Enforces same-origin checks, per-principal/IP tunnel caps, unauthenticated tunnel pool
+/// isolation (reserving capacity for seated players and TV displays), and live per-RPC /
+/// per-frame re-verification of display/host credentials.
 pub async fn ws_upgrade(
     State(state): State<Arc<AppState>>,
+    connection: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
-    let shared_authorized = state.is_shared_display_authorized(&headers).await;
-    ws_upgrade_inner(state, headers, upgrade, shared_authorized).await
+    let peer_ip = connection.map(|Extension(ConnectInfo(addr))| addr.ip());
+    if !crate::battle_proxy::ws_origin_allowed_for(&headers, state.audience_is_https(), peer_ip) {
+        return (
+            StatusCode::FORBIDDEN,
+            "cross-origin websocket upgrade refused",
+        )
+            .into_response();
+    }
+    let has_display = state.has_valid_display_token(&headers);
+    let seat_opt = state.seat_of_headers(&headers).await;
+    let is_authenticated = has_display || seat_opt.is_some();
+    let principal_key = if let Some(seat) = seat_opt {
+        format!("seat:{seat}")
+    } else if has_display {
+        let ip = peer_ip
+            .map(|ip| ip.to_string())
+            .unwrap_or_else(|| "local".to_owned());
+        format!("display:{ip}")
+    } else {
+        let ip = peer_ip
+            .map(|ip| ip.to_string())
+            .unwrap_or_else(|| "unknown".to_owned());
+        format!("ip:{ip}")
+    };
+    let Some(principal_guard) = state.grpc_principal_limiter().try_acquire(principal_key) else {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many active playground websocket streams for this client",
+        )
+            .into_response();
+    };
+    let unauth_permit = if is_authenticated {
+        None
+    } else {
+        match Arc::clone(state.grpc_unauth_permits()).try_acquire_owned() {
+            Ok(permit) => Some(permit),
+            Err(_) => {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "too many unauthenticated playground websocket streams",
+                )
+                    .into_response();
+            }
+        }
+    };
+    let Ok(live_permit) = Arc::clone(state.grpc_live_permits()).try_acquire_owned() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "too many active playground websocket streams",
+        )
+            .into_response();
+    };
+    let service = PlaygroundGrpcService::with_upgrade_headers(Arc::downgrade(&state), &headers);
+    finish_ws_upgrade(
+        upgrade,
+        service,
+        live_permit,
+        unauth_permit,
+        Some(principal_guard),
+    )
 }
 
 /// Axum WebSocket upgrade handler for `GET /playground/grpc` on the loopback developer listener.
 #[cfg(feature = "dev-surfaces")]
 pub async fn dev_ws_upgrade(
     State(state): State<Arc<AppState>>,
+    connection: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
-    ws_upgrade_inner(state, headers, upgrade, true).await
-}
-
-async fn ws_upgrade_inner(
-    state: Arc<AppState>,
-    headers: HeaderMap,
-    upgrade: WebSocketUpgrade,
-    shared_authorized: bool,
-) -> Response {
-    if !crate::battle_proxy::ws_origin_allowed(&headers) {
+    let peer_ip = connection.map(|Extension(ConnectInfo(addr))| addr.ip());
+    if !crate::battle_proxy::ws_origin_allowed_for(&headers, false, peer_ip) {
         return (
             StatusCode::FORBIDDEN,
             "cross-origin websocket upgrade refused",
@@ -315,22 +504,44 @@ async fn ws_upgrade_inner(
         )
             .into_response();
     };
-    let admission = if shared_authorized {
-        if let Some(incoming) = state.take_grpc_authorized_incoming() {
-            let service = PlaygroundGrpcService::new_shared_authorized(Arc::downgrade(&state));
-            tokio::spawn(async move {
-                let _ = serve_grpc(incoming, service).await;
-            });
+    let service = PlaygroundGrpcService::new_shared_authorized(Arc::downgrade(&state));
+    finish_ws_upgrade(upgrade, service, live_permit, None, None)
+}
+
+async fn watch_idle_metrics(metrics: Arc<ConnectionMetrics>, idle_timeout: Duration) {
+    let mut last_bytes = (0_usize, 0_usize);
+    let mut last_activity = Instant::now();
+    let mut interval = tokio::time::interval(GRPC_WS_IDLE_POLL);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    interval.tick().await;
+    loop {
+        interval.tick().await;
+        if let Ok(snap) = metrics.snapshot() {
+            let current = (snap.received_bytes, snap.sent_bytes);
+            if current != last_bytes {
+                last_bytes = current;
+                last_activity = Instant::now();
+            }
         }
-        state.grpc_authorized_admission()
-    } else {
-        if let Some(incoming) = state.take_grpc_incoming() {
-            let service = PlaygroundGrpcService::new(Arc::downgrade(&state));
-            tokio::spawn(async move {
-                let _ = serve_grpc(incoming, service).await;
-            });
+        if last_activity.elapsed() >= idle_timeout {
+            break;
         }
-        state.grpc_admission()
+    }
+}
+
+fn finish_ws_upgrade(
+    upgrade: WebSocketUpgrade,
+    service: PlaygroundGrpcService,
+    live_permit: OwnedSemaphorePermit,
+    unauth_permit: Option<OwnedSemaphorePermit>,
+    principal_guard: Option<PrincipalTunnelGuard>,
+) -> Response {
+    let Ok((admission, incoming)) = NativeIncoming::bounded(NonZeroUsize::MIN) else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "playground grpc server unavailable",
+        )
+            .into_response();
     };
     let permit = match admission.try_reserve() {
         Ok(permit) => permit,
@@ -338,6 +549,7 @@ async fn ws_upgrade_inner(
             return (StatusCode::SERVICE_UNAVAILABLE, error.to_string()).into_response();
         }
     };
+    drop(admission);
     upgrade
         .read_buffer_size(FRAME_BYTES)
         .write_buffer_size(FRAME_BYTES)
@@ -345,11 +557,20 @@ async fn ws_upgrade_inner(
         .max_message_size(MESSAGE_BYTES)
         .max_frame_size(MESSAGE_BYTES)
         .on_upgrade(move |socket| async move {
-            // Keep the live tunnel permit held for the full lifetime of the WebSocket pump.
+            // Keep all concurrency permits held for the full lifetime of the WebSocket pump.
             let _live_permit = live_permit;
-            let _ = permit
-                .accept_websocket_measured(socket, Arc::new(ConnectionMetrics::new(false)))
-                .await;
+            let _unauth_permit = unauth_permit;
+            let _principal_guard = principal_guard;
+            let server_task = tokio::spawn(async move {
+                let _ = serve_grpc(incoming, service).await;
+            });
+            let metrics = Arc::new(ConnectionMetrics::new(false));
+            tokio::select! {
+                _ = permit.accept_websocket_measured(socket, Arc::clone(&metrics)) => {}
+                () = tokio::time::sleep(GRPC_WS_MAX_LIFETIME) => {}
+                () = watch_idle_metrics(metrics, GRPC_WS_IDLE_TIMEOUT) => {}
+            }
+            server_task.abort();
         })
 }
 
@@ -600,6 +821,169 @@ mod tests {
         );
         drop(stream);
         drop(held);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn shared_frame_stream_revokes_when_host_seat_loses_host_role() {
+        use futures::StreamExt;
+
+        let (_dir, state) = test_state();
+        let host_key = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        {
+            let mut open = state.seats().open().await.unwrap();
+            open.books().seat(
+                &crate::seat::key::KeyHash::of(host_key),
+                1,
+                crate::seat::book::Holder::Guest,
+                "Host",
+                1,
+            );
+            open.save(crate::seat::book::Book::Seats).await.unwrap();
+        }
+        let _ = state.seats().take_host(1);
+
+        let mut upgrade_headers = HeaderMap::new();
+        upgrade_headers.insert(SEAT_KEY_HEADER, HeaderValue::from_static(host_key));
+        let service =
+            PlaygroundGrpcService::with_upgrade_headers(Arc::downgrade(&state), &upgrade_headers);
+
+        let mut stream = service
+            .watch_frame(Request::new(WatchFrameRequest {
+                audience: "shared".to_owned(),
+            }))
+            .await
+            .expect("host seat starts shared stream")
+            .into_inner();
+
+        let first = stream
+            .next()
+            .await
+            .expect("initial frame")
+            .expect("initial ok");
+        assert!(!first.frame_json.is_empty());
+
+        // Host role is released and host announces a change -> next item must be PermissionDenied.
+        state.seats().release_host(1);
+        state.announce_change();
+
+        let revoked = stream
+            .next()
+            .await
+            .expect("revocation status")
+            .err()
+            .expect("must fail with PermissionDenied");
+        assert_eq!(revoked.code(), tonic::Code::PermissionDenied);
+        assert!(
+            stream.next().await.is_none(),
+            "revoked stream must terminate"
+        );
+
+        // Subsequent WatchFrame(Shared) on the same connection is also denied.
+        let retry = service
+            .watch_frame(Request::new(WatchFrameRequest {
+                audience: "shared".to_owned(),
+            }))
+            .await
+            .err()
+            .expect("subsequent shared RPC denied after host revocation");
+        assert_eq!(retry.code(), tonic::Code::PermissionDenied);
+    }
+
+    #[tokio::test]
+    async fn unauthenticated_grpc_tunnels_are_isolated_and_per_ip_capped() {
+        let (_dir, state) = test_state();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let audience = crate::guard::Audience::Players {
+            addresses: Vec::new(),
+            port,
+        };
+        let app = crate::player::router(Arc::clone(&state), audience)
+            .into_make_service_with_connect_info::<SocketAddr>();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let ws_request = |extra_header: &str| {
+            format!(
+                "GET {GRPC_PATH} HTTP/1.1\r\n\
+                 Host: 127.0.0.1:{port}\r\n\
+                 Origin: http://127.0.0.1:{port}\r\n\
+                 {extra_header}\
+                 Connection: Upgrade\r\n\
+                 Upgrade: websocket\r\n\
+                 Sec-WebSocket-Version: 13\r\n\
+                 Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+            )
+        };
+
+        // Drain all unauthenticated permits: unauth caller gets 503 while display still gets 101.
+        let mut unauth_held = Vec::with_capacity(MAX_UNAUTHENTICATED_GRPC_TUNNELS);
+        for _ in 0..MAX_UNAUTHENTICATED_GRPC_TUNNELS {
+            unauth_held.push(
+                Arc::clone(state.grpc_unauth_permits())
+                    .try_acquire_owned()
+                    .expect("unauth permit"),
+            );
+        }
+        let mut s_unauth = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        s_unauth.write_all(ws_request("").as_bytes()).await.unwrap();
+        let mut buf = [0_u8; 512];
+        let n = s_unauth.read(&mut buf).await.unwrap();
+        assert!(
+            std::str::from_utf8(&buf[..n])
+                .unwrap()
+                .starts_with("HTTP/1.1 503"),
+            "exhausted unauth pool must return 503"
+        );
+        drop(s_unauth);
+
+        let display_hdr = format!("{}: {}\r\n", DISPLAY_TOKEN_HEADER, state.display_token());
+        let mut s_auth = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        s_auth
+            .write_all(ws_request(&display_hdr).as_bytes())
+            .await
+            .unwrap();
+        let n = s_auth.read(&mut buf).await.unwrap();
+        assert!(
+            std::str::from_utf8(&buf[..n])
+                .unwrap()
+                .starts_with("HTTP/1.1 101"),
+            "authenticated display must still upgrade when unauth pool is full"
+        );
+        drop(s_auth);
+        drop(unauth_held);
+
+        // Per-IP cap: hold MAX_GRPC_TUNNELS_PER_PRINCIPAL slots for 127.0.0.1 -> next gets 429.
+        let mut ip_guards = Vec::with_capacity(MAX_GRPC_TUNNELS_PER_PRINCIPAL);
+        for _ in 0..MAX_GRPC_TUNNELS_PER_PRINCIPAL {
+            ip_guards.push(
+                state
+                    .grpc_principal_limiter()
+                    .try_acquire("ip:127.0.0.1".to_owned())
+                    .expect("per-ip slot"),
+            );
+        }
+        let mut s_capped = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        s_capped.write_all(ws_request("").as_bytes()).await.unwrap();
+        let n = s_capped.read(&mut buf).await.unwrap();
+        assert!(
+            std::str::from_utf8(&buf[..n])
+                .unwrap()
+                .starts_with("HTTP/1.1 429"),
+            "exceeding per-IP cap must return 429"
+        );
+        drop(s_capped);
+        drop(ip_guards);
         server.abort();
     }
 }

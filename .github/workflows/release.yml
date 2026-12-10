@@ -84,7 +84,10 @@ jobs:
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
       - uses: sigstore/cosign-installer@7e8b541eb2e61bf99390e1afd4be13a184e9ebc5 # v3.10.1
       - name: Log in to the registry
-        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io --username "${{ github.actor }}" --password-stdin
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_ACTOR: ${{ github.actor }}
+        run: printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
       - name: Build, push and sign the images
         env:
           DF_REGISTRY_PREFIX: ghcr.io/${{ github.repository_owner }}
@@ -112,14 +115,19 @@ jobs:
           if [ -e "$RUNNER_TEMP/first-release" ]; then rev=(--first-release); else rev=(--previous-revoked "$RUNNER_TEMP/previous-revoked"); fi
           deploy/scripts/build-release.sh release --built "$RUNNER_TEMP/built.txt" "${rev[@]}" --push --sign | tee "$RUNNER_TEMP/release.txt"
       - name: Show the digest
+        env:
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
         run: |
           set -euo pipefail
           digest=$(sed -n 's/^RELEASE_DIGEST=//p' "$RUNNER_TEMP/release.txt" | tail -n 1)
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          release_ref="ghcr.io/${{ github.repository_owner }}/dungeonflux-release@$digest"
+          release_ref="ghcr.io/${REPOSITORY_OWNER}/dungeonflux-release@$digest"
           cosign verify --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@refs/heads/main" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com "$release_ref" >/dev/null
-          docker buildx imagetools create --tag "ghcr.io/${{ github.repository_owner }}/dungeonflux-release:latest" "$release_ref"
-          promoted_digest=$(docker buildx imagetools inspect "ghcr.io/${{ github.repository_owner }}/dungeonflux-release:latest" --format '{{.Manifest.Digest}}')
+          docker buildx imagetools create --tag "ghcr.io/${REPOSITORY_OWNER}/dungeonflux-release:latest" "$release_ref"
+          promoted_digest=$(docker buildx imagetools inspect "ghcr.io/${REPOSITORY_OWNER}/dungeonflux-release:latest" --format '{{.Manifest.Digest}}')
           test "$promoted_digest" = "$digest"
           grep "^RELEASE_DIGEST=$digest$" "$RUNNER_TEMP/release.txt" >> "$GITHUB_STEP_SUMMARY"
+      - name: Log out of GHCR
+        if: always()
+        run: docker logout ghcr.io

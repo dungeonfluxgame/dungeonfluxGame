@@ -67,6 +67,8 @@ fn slot_tree() -> SlotTree {
             Meta {
                 kind: Kind::Dir,
                 uid: 0,
+                mode: 0o755,
+                nlink: 2,
             },
         );
     }
@@ -75,6 +77,8 @@ fn slot_tree() -> SlotTree {
         Meta {
             kind: Kind::File,
             uid,
+            mode: 0o460,
+            nlink: 1,
         },
     );
     tree.insert(
@@ -82,6 +86,8 @@ fn slot_tree() -> SlotTree {
         Meta {
             kind: Kind::Dir,
             uid,
+            mode: 0o570,
+            nlink: 2,
         },
     );
     SlotTree(tree)
@@ -198,6 +204,14 @@ fn the_fake_and_the_real_proxy_agree_on_every_broken_body() {
             Box::new(|b| b.host_config.ipc_mode = "host".into()),
         ),
         (
+            "host cgroupns",
+            Box::new(|b| b.host_config.cgroupns_mode = "host".into()),
+        ),
+        (
+            "empty cgroupns",
+            Box::new(|b| b.host_config.cgroupns_mode.clear()),
+        ),
+        (
             "memory above the maximum",
             Box::new(|b| b.host_config.memory_bytes = 4 << 30),
         ),
@@ -205,6 +219,10 @@ fn the_fake_and_the_real_proxy_agree_on_every_broken_body() {
         (
             "swap above memory",
             Box::new(|b| b.host_config.memory_swap_bytes = b.host_config.memory_bytes * 2),
+        ),
+        (
+            "swap zero",
+            Box::new(|b| b.host_config.memory_swap_bytes = 0),
         ),
         ("cpu unset", Box::new(|b| b.host_config.nano_cpus = 0)),
         (
@@ -262,6 +280,19 @@ fn the_fake_and_the_real_proxy_agree_on_every_broken_body() {
             Box::new(|b| b.host_config.tmpfs[0].1 = "rw,size=1024,exec".into()),
         ),
         (
+            "a setuid tmpfs mode",
+            Box::new(|b| {
+                b.host_config.tmpfs[0].1 = "rw,noexec,nosuid,nodev,size=1024,mode=4755".into();
+            }),
+        ),
+        (
+            "a sticky spool tmpfs mode",
+            Box::new(|b| {
+                b.host_config.tmpfs[1].1 =
+                    "rw,noexec,nosuid,nodev,size=1024,uid=20003,gid=10002,mode=1777".into();
+            }),
+        ),
+        (
             "an unlisted image",
             Box::new(|b| b.image = format!("evil/image@sha256:{}", "b".repeat(64))),
         ),
@@ -278,6 +309,14 @@ fn the_fake_and_the_real_proxy_agree_on_every_broken_body() {
         (
             "another slot's name",
             Box::new(|b| b.name = "df-rt-x-slot4".into()),
+        ),
+        (
+            "a multi-slot name",
+            Box::new(|b| b.name = "df-rt-x-slot3-slot4".into()),
+        ),
+        (
+            "a multi-slot name ending in this slot",
+            Box::new(|b| b.name = "df-rt-x-slot4-slot3".into()),
         ),
         (
             "a name without the prefix",

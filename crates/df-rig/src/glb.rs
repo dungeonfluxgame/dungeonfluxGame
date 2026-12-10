@@ -14,6 +14,8 @@ const FLOAT: u32 = 5126;
 const UNSIGNED_INT: u32 = 5125;
 const UNSIGNED_SHORT: u32 = 5123;
 const UNSIGNED_BYTE: u32 = 5121;
+/// Hard ceiling on elements in any single glTF accessor to prevent OOM on crafted files.
+const MAX_ACCESSOR_COUNT: usize = 1_000_000;
 
 /// The parts of a GLB file this crate reads.
 pub(crate) struct Glb<'a> {
@@ -189,8 +191,11 @@ fn invalid(cause: GlbCause) -> RigError {
 }
 
 fn read_u32(bytes: &[u8], at: usize) -> Result<u32, RigError> {
+    let end = at
+        .checked_add(4)
+        .ok_or_else(|| invalid(GlbCause::Truncated))?;
     let word = bytes
-        .get(at..at + 4)
+        .get(at..end)
         .ok_or_else(|| invalid(GlbCause::Truncated))?;
     Ok(u32::from_le_bytes([word[0], word[1], word[2], word[3]]))
 }
@@ -204,21 +209,31 @@ impl<'a> Glb<'a> {
         if read_u32(bytes, 4)? != 2 {
             return Err(invalid(GlbCause::UnsupportedVersion));
         }
-        let mut at = 12;
+        let mut at = 12usize;
         let mut json = None;
         let mut binary: &[u8] = &[];
-        while at + 8 <= bytes.len() {
-            let length = read_u32(bytes, at)? as usize;
-            let kind = read_u32(bytes, at + 4)?;
+        while let Some(header_end) = at.checked_add(8) {
+            if header_end > bytes.len() {
+                break;
+            }
+            let length =
+                usize::try_from(read_u32(bytes, at)?).map_err(|_| invalid(GlbCause::Truncated))?;
+            let kind_at = at
+                .checked_add(4)
+                .ok_or_else(|| invalid(GlbCause::Truncated))?;
+            let kind = read_u32(bytes, kind_at)?;
+            let chunk_end = header_end
+                .checked_add(length)
+                .ok_or_else(|| invalid(GlbCause::Truncated))?;
             let chunk = bytes
-                .get(at + 8..at + 8 + length)
+                .get(header_end..chunk_end)
                 .ok_or_else(|| invalid(GlbCause::Truncated))?;
             match kind {
                 JSON_CHUNK => json = Some(chunk),
                 BINARY_CHUNK => binary = chunk,
                 _ => {}
             }
-            at += 8 + length;
+            at = chunk_end;
         }
         let json = json.ok_or_else(|| invalid(GlbCause::Truncated))?;
         let document: Document = serde_json::from_slice(json).map_err(|error| {
@@ -242,9 +257,13 @@ impl<'a> Glb<'a> {
         if view.buffer != 0 {
             return Err(invalid(GlbCause::ExternalBuffer));
         }
+        let end = view
+            .byte_offset
+            .checked_add(view.byte_length)
+            .ok_or_else(|| invalid(GlbCause::OutOfRange))?;
         let bytes = self
             .binary
-            .get(view.byte_offset..view.byte_offset + view.byte_length)
+            .get(view.byte_offset..end)
             .ok_or_else(|| invalid(GlbCause::OutOfRange))?;
         Ok((bytes, view.byte_stride))
     }
@@ -277,7 +296,7 @@ impl<'a> Glb<'a> {
             "MAT4" => 16,
             _ => return Err(invalid(GlbCause::UnsupportedAccessor)),
         };
-        let size = match accessor.component_type {
+        let size: usize = match accessor.component_type {
             FLOAT | UNSIGNED_INT => 4,
             UNSIGNED_SHORT => 2,
             UNSIGNED_BYTE => 1,
@@ -286,18 +305,46 @@ impl<'a> Glb<'a> {
         if width != WIDTH {
             return Err(invalid(GlbCause::UnsupportedAccessor));
         }
+        if accessor.count > MAX_ACCESSOR_COUNT {
+            return Err(invalid(GlbCause::OutOfRange));
+        }
         let Some(view) = accessor.buffer_view else {
             // No view: every element is zero (glTF 2.0, 3.6.2.1).
             return Ok(vec![[T::default(); WIDTH]; accessor.count]);
         };
         let (bytes, stride) = self.view_bytes(view)?;
-        let element = size * WIDTH;
+        let element = size
+            .checked_mul(WIDTH)
+            .ok_or_else(|| invalid(GlbCause::OutOfRange))?;
         let stride = stride.unwrap_or(element);
+        if stride < element {
+            return Err(invalid(GlbCause::OutOfRange));
+        }
+        if accessor.count == 0 {
+            if accessor.byte_offset > bytes.len() {
+                return Err(invalid(GlbCause::OutOfRange));
+            }
+            return Ok(Vec::new());
+        }
+        let last_end = (accessor.count - 1)
+            .checked_mul(stride)
+            .and_then(|offset| accessor.byte_offset.checked_add(offset))
+            .and_then(|start| start.checked_add(element))
+            .ok_or_else(|| invalid(GlbCause::OutOfRange))?;
+        if last_end > bytes.len() {
+            return Err(invalid(GlbCause::OutOfRange));
+        }
         let mut rows = Vec::with_capacity(accessor.count);
         for row in 0..accessor.count {
-            let start = accessor.byte_offset + row * stride;
+            let start = row
+                .checked_mul(stride)
+                .and_then(|offset| accessor.byte_offset.checked_add(offset))
+                .ok_or_else(|| invalid(GlbCause::OutOfRange))?;
+            let end = start
+                .checked_add(element)
+                .ok_or_else(|| invalid(GlbCause::OutOfRange))?;
             let data = bytes
-                .get(start..start + element)
+                .get(start..end)
                 .ok_or_else(|| invalid(GlbCause::OutOfRange))?;
             rows.push(std::array::from_fn(|component| {
                 read(accessor, &data[component * size..(component + 1) * size])
@@ -349,5 +396,139 @@ impl<'a> Glb<'a> {
             [a] => u32::from(*a),
             _ => 0,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pack_glb(json: &str, binary: &[u8]) -> Vec<u8> {
+        let mut json_bytes = json.as_bytes().to_vec();
+        while !json_bytes.len().is_multiple_of(4) {
+            json_bytes.push(b' ');
+        }
+        let mut bin_bytes = binary.to_vec();
+        while !bin_bytes.len().is_multiple_of(4) {
+            bin_bytes.push(0);
+        }
+        let total = 12 + 8 + json_bytes.len() + 8 + bin_bytes.len();
+        let mut out = Vec::with_capacity(total);
+        out.extend_from_slice(MAGIC);
+        out.extend_from_slice(&2u32.to_le_bytes());
+        out.extend_from_slice(&(total as u32).to_le_bytes());
+        out.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(&JSON_CHUNK.to_le_bytes());
+        out.extend_from_slice(&json_bytes);
+        out.extend_from_slice(&(bin_bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(&BINARY_CHUNK.to_le_bytes());
+        out.extend_from_slice(&bin_bytes);
+        out
+    }
+
+    #[test]
+    fn parse_rejects_huge_chunk_length_without_overflow() {
+        let mut glb = Vec::new();
+        glb.extend_from_slice(MAGIC);
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&20u32.to_le_bytes());
+        glb.extend_from_slice(&u32::MAX.to_le_bytes());
+        glb.extend_from_slice(&JSON_CHUNK.to_le_bytes());
+        assert_eq!(
+            Glb::parse(&glb).err(),
+            Some(RigError::InvalidGlb {
+                cause: GlbCause::Truncated,
+            })
+        );
+    }
+
+    #[test]
+    fn view_bytes_rejects_overflowing_offset_and_length() {
+        let offset = usize::MAX - 4;
+        let json = format!(
+            concat!(
+                r#"{{"buffers":[{{}}],"bufferViews":["#,
+                r#"{{"buffer":0,"byteOffset":{offset},"byteLength":16}}]}}"#,
+            ),
+            offset = offset,
+        );
+        let raw = pack_glb(&json, &[0u8; 32]);
+        let glb = Glb::parse(&raw).unwrap();
+        assert_eq!(
+            glb.view(0),
+            Err(RigError::InvalidGlb {
+                cause: GlbCause::OutOfRange,
+            })
+        );
+    }
+
+    #[test]
+    fn rows_rejects_huge_accessor_count_and_overflow_without_allocating() {
+        for count in [10_000_000usize, usize::MAX] {
+            // Viewless zero-filled accessor must reject huge count before allocating.
+            let viewless = format!(
+                r#"{{"accessors":[{{"componentType":5126,"count":{count},"type":"VEC3"}}]}}"#
+            );
+            let raw = pack_glb(&viewless, &[]);
+            let glb = Glb::parse(&raw).unwrap();
+            assert_eq!(
+                glb.floats::<3>(0),
+                Err(RigError::InvalidGlb {
+                    cause: GlbCause::OutOfRange,
+                })
+            );
+
+            // Buffer-backed accessor on a tiny 16-byte buffer must reject before allocating.
+            let backed = format!(
+                concat!(
+                    r#"{{"buffers":[{{}}],"bufferViews":[{{"buffer":0,"byteLength":16}}],"#,
+                    r#""accessors":[{{"bufferView":0,"componentType":5126,"#,
+                    r#""count":{count},"type":"VEC3"}}]}}"#,
+                ),
+                count = count
+            );
+            let raw = pack_glb(&backed, &[0u8; 16]);
+            let glb = Glb::parse(&raw).unwrap();
+            assert_eq!(
+                glb.floats::<3>(0),
+                Err(RigError::InvalidGlb {
+                    cause: GlbCause::OutOfRange,
+                })
+            );
+        }
+
+        // Crafted accessor with count within MAX_ACCESSOR_COUNT but exceeding buffer bytes.
+        let over_buffer = concat!(
+            r#"{"buffers":[{}],"bufferViews":[{"buffer":0,"byteLength":12}],"#,
+            r#""accessors":[{"bufferView":0,"componentType":5126,"count":500000,"type":"VEC3"}]}"#,
+        );
+        let raw = pack_glb(over_buffer, &[0u8; 12]);
+        let glb = Glb::parse(&raw).unwrap();
+        assert_eq!(
+            glb.floats::<3>(0),
+            Err(RigError::InvalidGlb {
+                cause: GlbCause::OutOfRange,
+            })
+        );
+
+        // Overflowing byteOffset + row * stride must fail cleanly.
+        let overflow_stride = format!(
+            concat!(
+                r#"{{"buffers":[{{}}],"bufferViews":["#,
+                r#"{{"buffer":0,"byteLength":16,"byteStride":{stride}}}],"#,
+                r#""accessors":[{{"bufferView":0,"byteOffset":{offset},"componentType":5126,"#,
+                r#""count":2,"type":"VEC3"}}]}}"#,
+            ),
+            stride = usize::MAX,
+            offset = usize::MAX - 4,
+        );
+        let raw = pack_glb(&overflow_stride, &[0u8; 16]);
+        let glb = Glb::parse(&raw).unwrap();
+        assert_eq!(
+            glb.floats::<3>(0),
+            Err(RigError::InvalidGlb {
+                cause: GlbCause::OutOfRange,
+            })
+        );
     }
 }

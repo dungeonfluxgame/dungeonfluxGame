@@ -26,6 +26,7 @@ use crate::command::{CommandError, bad_choice};
 use crate::dev::DevError;
 use crate::dev_http::DevReply;
 use crate::io_cause::IoCause;
+#[cfg(feature = "dev-surfaces")]
 use crate::seat::key::DEV_SEAT_HEADER;
 
 /// Every `creation` verb, for the usage refusal and the help.
@@ -183,14 +184,28 @@ async fn post_as<Request: Serialize>(
     route: &str,
     request: &Request,
 ) -> Result<CreationView, DevError> {
+    #[cfg(feature = "dev-surfaces")]
     let seat = seat.to_string();
+    #[cfg(feature = "dev-surfaces")]
     let headers = [(DEV_SEAT_HEADER, seat.as_str())];
+    #[cfg(not(feature = "dev-surfaces"))]
+    let headers: [(&str, &str); 0] = {
+        let _ = seat;
+        []
+    };
     value_of(crate::dev_client::post_json_with(port, route, &headers, request).await?)
 }
 
 async fn seat_view(port: u16, seat: u64) -> Result<CreationView, DevError> {
+    #[cfg(feature = "dev-surfaces")]
     let seat = seat.to_string();
+    #[cfg(feature = "dev-surfaces")]
     let headers = [(DEV_SEAT_HEADER, seat.as_str())];
+    #[cfg(not(feature = "dev-surfaces"))]
+    let headers: [(&str, &str); 0] = {
+        let _ = seat;
+        []
+    };
     value_of(crate::dev_client::get_json_with(port, PLAY_CREATION, &headers).await?)
 }
 

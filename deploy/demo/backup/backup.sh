@@ -7,6 +7,7 @@ minimum_free_bytes=${DF_BACKUP_MIN_FREE_BYTES:-1073741824}
 offsite_uri=${DF_BACKUP_OFFSITE_URI:-}
 offsite_endpoint=${DF_BACKUP_OFFSITE_ENDPOINT:-}
 offsite_region=${DF_BACKUP_OFFSITE_REGION:-}
+offsite_age_recipient=${DF_BACKUP_AGE_RECIPIENT:-}
 
 if [ "$(id -u)" -ne 0 ]; then
   echo "backup must run as root" >&2
@@ -45,9 +46,13 @@ stamp=$(date -u +%Y%m%dT%H%M%S%NZ)
 stage_dir=$(mktemp -d "$backup_root/.stage.XXXXXXXX")
 chmod 0700 "$stage_dir"
 final_dir="$backup_root/$stamp"
+encrypted_archive=
 cleanup() {
   if [ -n "${stage_dir:-}" ] && [ -d "$stage_dir" ]; then
     rm -rf -- "$stage_dir"
+  fi
+  if [ -n "${encrypted_archive:-}" ] && [ -f "$encrypted_archive" ]; then
+    rm -f -- "$encrypted_archive"
   fi
 }
 trap cleanup EXIT
@@ -75,11 +80,26 @@ stage_dir=
 chmod 0700 "$final_dir"
 
 if [ -n "$offsite_uri" ]; then
+  if [ -n "$offsite_endpoint" ] && ! [[ "$offsite_endpoint" =~ ^https://[^[:space:]]+$ ]]; then
+    echo "DF_BACKUP_OFFSITE_ENDPOINT must be an https:// URL" >&2
+    exit 1
+  fi
+  if [[ -z "$offsite_age_recipient" || ! "$offsite_age_recipient" =~ ^age1[0-9a-z]+$ ]]; then
+    echo "DF_BACKUP_AGE_RECIPIENT must be a valid public age1... recipient for encrypted offsite uploads" >&2
+    exit 1
+  fi
+  command -v age >/dev/null 2>&1 || { echo "DF_BACKUP_OFFSITE_URI is set but age is missing" >&2; exit 1; }
+  command -v tar >/dev/null 2>&1 || { echo "DF_BACKUP_OFFSITE_URI is set but tar is missing" >&2; exit 1; }
   command -v aws >/dev/null 2>&1 || { echo "DF_BACKUP_OFFSITE_URI is set but aws is missing" >&2; exit 1; }
+  encrypted_archive="$backup_root/.upload-$stamp.tar.age"
+  tar -C "$backup_root" -cf - "$stamp" | age --recipient "$offsite_age_recipient" --output "$encrypted_archive"
+  chmod 0600 "$encrypted_archive"
   aws_options=()
   [ -z "$offsite_endpoint" ] || aws_options+=(--endpoint-url "$offsite_endpoint")
   [ -z "$offsite_region" ] || aws_options+=(--region "$offsite_region")
-  aws "${aws_options[@]}" s3 cp --recursive "$final_dir/" "${offsite_uri%/}/$stamp/"
+  aws "${aws_options[@]}" s3 cp "$encrypted_archive" "${offsite_uri%/}/$stamp.tar.age"
+  rm -f -- "$encrypted_archive"
+  encrypted_archive=
 fi
 
 mapfile -t all_runs < <(find "$backup_root" -mindepth 1 -maxdepth 1 -type d -name '20*' -printf '%T@ %p\n' | sort -nr | cut -d' ' -f2-)

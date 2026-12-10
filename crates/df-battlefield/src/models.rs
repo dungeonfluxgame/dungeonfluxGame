@@ -276,6 +276,8 @@ pub enum ModelManifestError {
     BadClipTiming { clip: String },
     /// A character names a species and size the heights table lacks.
     UnknownSpecies { character: String, species: String },
+    /// A manifest file path is empty, absolute, contains traversal/backslashes/controls.
+    BadPath { field: String, path: String },
 }
 
 impl std::fmt::Display for ModelManifestError {
@@ -304,11 +306,37 @@ impl std::fmt::Display for ModelManifestError {
                 formatter,
                 "character {character} is a {species} of a size the heights table does not give"
             ),
+            Self::BadPath { field, path } => {
+                write!(formatter, "{field} has unsafe manifest path {path:?}")
+            }
         }
     }
 }
 
 impl std::error::Error for ModelManifestError {}
+
+/// Checks that a manifest path is strictly relative (`Component::Normal` only), with no `..`,
+/// `.`, leading `/`, `\`, `:`, or control characters.
+fn is_safe_manifest_path(path: &str) -> bool {
+    if path.is_empty()
+        || path.starts_with('/')
+        || path.contains('\\')
+        || path.contains(':')
+        || path.chars().any(char::is_control)
+    {
+        return false;
+    }
+    let mut has_normal = false;
+    for component in std::path::Path::new(path).components() {
+        match component {
+            std::path::Component::Normal(part) if !part.is_empty() => {
+                has_normal = true;
+            }
+            _ => return false,
+        }
+    }
+    has_normal
+}
 
 impl ModelManifest {
     /// State `state`'s motion, following its fallbacks; `None` when the table never reaches one.
@@ -340,6 +368,12 @@ impl ModelManifest {
 
     /// Checks every state plays something and every name it uses is listed.
     pub fn validate(&self) -> Result<(), ModelManifestError> {
+        if !is_safe_manifest_path(&self.skeletons) {
+            return Err(ModelManifestError::BadPath {
+                field: "skeletons".to_owned(),
+                path: self.skeletons.clone(),
+            });
+        }
         for state in AnimState::ALL {
             let resolved = self
                 .resolve(state)
@@ -351,6 +385,12 @@ impl ModelManifest {
             }
         }
         for (clip, entry) in &self.clips {
+            if !is_safe_manifest_path(&entry.file) {
+                return Err(ModelManifestError::BadPath {
+                    field: format!("clips.{clip}.file"),
+                    path: entry.file.clone(),
+                });
+            }
             let speed_fits = entry.speed.is_finite() && entry.speed > 0.0;
             let from_s = entry.from_s.unwrap_or(0.0);
             let to_s = entry.to_s.unwrap_or(f32::INFINITY);
@@ -365,6 +405,12 @@ impl ModelManifest {
             }
         }
         for (character, entry) in &self.characters {
+            if !is_safe_manifest_path(&entry.model) {
+                return Err(ModelManifestError::BadPath {
+                    field: format!("characters.{character}.model"),
+                    path: entry.model.clone(),
+                });
+            }
             if entry.height_m().is_none() {
                 return Err(ModelManifestError::UnknownSpecies {
                     character: character.clone(),

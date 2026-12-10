@@ -635,6 +635,21 @@ impl TimingEvent {
         producer: &str,
         batch: u64,
     ) -> String {
+        let clean = |text: &str| {
+            let escaped = crate::sanitize_audit_text(text);
+            if !escaped.chars().any(char::is_whitespace) {
+                escaped.into_owned()
+            } else {
+                escaped
+                    .chars()
+                    .map(|ch| if ch.is_whitespace() { '_' } else { ch })
+                    .collect()
+            }
+        };
+        let audience = clean(audience);
+        let producer = clean(producer);
+        let kind = clean(self.kind);
+        let reason = clean(self.reason);
         let optional =
             |time: Option<u64>| time.map_or_else(|| "none".into(), |time| time.to_string());
         let held = self
@@ -643,12 +658,16 @@ impl TimingEvent {
             .map(|(open, close)| close.saturating_sub(open));
         let mut line = format!(
             concat!(
-                "{audience} {} producer={producer} batch={batch} ",
-                "receive_unix_ms={receive_unix_ms} id={} scene={} slot={} at_ms={} chars={} ",
+                "{} {} producer={} batch={} ",
+                "receive_unix_ms={} id={} scene={} slot={} at_ms={} chars={} ",
                 "read_ms={} opened_ms={} voice_start_ms={} voice_end_ms={} closed_ms={} ",
                 "held_ms={} crossfade_ms={} reason={}",
             ),
-            self.kind,
+            audience,
+            kind,
+            producer,
+            batch,
+            receive_unix_ms,
             self.id,
             self.scene,
             optional(self.slot.map(u64::from)),
@@ -661,11 +680,7 @@ impl TimingEvent {
             optional(self.closed_ms),
             optional(held),
             self.crossfade_ms,
-            self.reason,
-            audience = audience,
-            producer = producer,
-            batch = batch,
-            receive_unix_ms = receive_unix_ms,
+            reason,
         );
         if let Some(sequence) = self.table_sequence {
             line.push_str(&format!(" table_sequence={sequence}"));

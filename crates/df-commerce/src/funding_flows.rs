@@ -156,7 +156,7 @@ pub struct OpenSession {
 }
 
 /// Opening a session's funding pins the price version for its life (8.1).
-pub fn plan_open_session(request: OpenSession) -> FinancePlan {
+pub fn plan_open_session(request: OpenSession) -> Result<FinancePlan, FundingRefusal> {
     let OpenSession {
         event_id,
         session,
@@ -167,6 +167,12 @@ pub fn plan_open_session(request: OpenSession) -> FinancePlan {
         policy,
         now_ms,
     } = request;
+    ensure_fits(policy.hourly_ceiling_micro_dollars)?;
+    ensure_fits(policy.per_request_threshold_micro_dollars)?;
+    let session_ceiling = policy
+        .session_ceiling_micro_dollars
+        .map(|v| i64::try_from(v).map_err(|_| FundingRefusal::AmountOverflow))
+        .transpose()?;
     let mut plan = FinancePlan::new(event_id, EventKind::SessionFundingOpened);
     plan.changes.push(RowChange::insert(
         ChangeKind::SessionFundingInsert,
@@ -181,12 +187,7 @@ pub fn plan_open_session(request: OpenSession) -> FinancePlan {
                 "hourly_ceiling_micro_dollars",
                 policy.hourly_ceiling_micro_dollars,
             )
-            .opt_int(
-                "session_ceiling_micro_dollars",
-                policy
-                    .session_ceiling_micro_dollars
-                    .map(|v| i64::try_from(v).unwrap_or(i64::MAX)),
-            )
+            .opt_int("session_ceiling_micro_dollars", session_ceiling)
             .uint(
                 "per_request_threshold_micro_dollars",
                 policy.per_request_threshold_micro_dollars,
@@ -202,7 +203,7 @@ pub fn plan_open_session(request: OpenSession) -> FinancePlan {
             .text("split_mode", "proportional")
             .int("created_at_ms", now_ms),
     ));
-    plan
+    Ok(plan)
 }
 
 /// What the trial flow read.
@@ -211,6 +212,12 @@ pub struct TrialSnapshot {
     pub payer_exists: bool,
     pub trial_by_account: bool,
     pub trial_by_email: bool,
+    /// Payer's authoritative total credit liability across all lot-scoped liability buckets
+    /// (`2110`, `2120`, `2130`, `2140`, `2150`, `2160`, `2210`, `2220`, `2230`, `2500`).
+    pub current_balance_micro_dollars: u64,
+    /// Configured per-account balance cap in micro-dollars, hard-clamped to
+    /// [`crate::margin::FINCEN_CLOSED_LOOP_MAX_MICRO_USD`].
+    pub balance_cap_micro_dollars: u64,
 }
 
 /// The trial grant request: B passes the HMAC of the verified email, never the address.
@@ -239,8 +246,18 @@ pub fn plan_trial(
     if decision != TrialDecision::Grant {
         return Err(FundingRefusal::Trial(decision));
     }
-    let keys = Keys::new(request.currency);
     let amount = request.policy.amount_micro_dollars;
+    ensure_fits(amount)?;
+    let effective_cap =
+        crate::margin::clamped_balance_cap_micro_usd(snapshot.balance_cap_micro_dollars);
+    let projected = snapshot
+        .current_balance_micro_dollars
+        .checked_add(amount)
+        .ok_or(FundingRefusal::BalanceCapExceeded)?;
+    if projected > effective_cap {
+        return Err(FundingRefusal::BalanceCapExceeded);
+    }
+    let keys = Keys::new(request.currency);
     let mut plan = FinancePlan::new(request.event_id, EventKind::TrialGranted);
     if !snapshot.payer_exists {
         plan.changes
@@ -708,8 +725,15 @@ fn consent_change(
     snapshot: &AllocateSnapshot,
     request: &AllocateRequest,
     target: &AllocationTarget,
-) -> RowChange {
-    RowChange::insert(
+) -> Result<RowChange, FundingRefusal> {
+    ensure_fits(request.consent.approved_hourly_ceiling_micro_dollars)?;
+    ensure_fits(request.consent.approval_threshold_micro_dollars)?;
+    let approved_session_ceiling = request
+        .consent
+        .approved_session_ceiling_micro_dollars
+        .map(|v| i64::try_from(v).map_err(|_| FundingRefusal::AmountOverflow))
+        .transpose()?;
+    Ok(RowChange::insert(
         ChangeKind::AllocationConsentInsert,
         Row::new()
             .bytes("allocation_id", target.allocation.as_bytes())
@@ -722,13 +746,7 @@ fn consent_change(
                 "approved_hourly_ceiling",
                 request.consent.approved_hourly_ceiling_micro_dollars,
             )
-            .opt_int(
-                "approved_session_ceiling",
-                request
-                    .consent
-                    .approved_session_ceiling_micro_dollars
-                    .map(|v| i64::try_from(v).unwrap_or(i64::MAX)),
-            )
+            .opt_int("approved_session_ceiling", approved_session_ceiling)
             .text("approved_split_mode", "proportional")
             .uint(
                 "approval_threshold_micro_dollars",
@@ -736,7 +754,7 @@ fn consent_change(
             )
             .int("consent_terms_version", request.consent.terms_version)
             .int("consented_at_ms", request.now_ms),
-    )
+    ))
 }
 
 /// A new epoch: every active allocation weighs its authorized amount (8.3).
@@ -830,7 +848,7 @@ pub fn plan_allocation(
     let target = allocation_target(snapshot, request, &mut plan)?;
     let lines = draw_lines(snapshot, request, &target, &portions, &mut plan)?;
     plan.changes
-        .push(consent_change(snapshot, request, &target));
+        .push(consent_change(snapshot, request, &target)?);
     epoch_changes(snapshot, &target, request.now_ms, &mut plan);
     let session = snapshot.session.session;
     plan.entries.push(
@@ -1059,6 +1077,82 @@ mod tests {
         assert_eq!(
             plan_allocation(&full_hard_cap, &allocate_request(7, MICRO_USD_PER_DOLLAR)),
             Err(FundingRefusal::SessionPoolCapExceeded)
+        );
+    }
+
+    #[test]
+    fn plan_trial_refuses_when_grant_would_exceed_pilot_or_fincen_cap() {
+        let trial_request = TrialRequest {
+            event_id: EventId::from_array([1; 16]),
+            lot: LotId::from_array([2; 16]),
+            entry_id: EntryId::from_array([3; 16]),
+            payer: PayerId::from_array([4; 16]),
+            email_grant_key: [5; 32],
+            currency: CurrencyTag::USD,
+            policy: TrialPolicy::default(), // $10
+            now_ms: 1_000,
+        };
+        let exact_fit = TrialSnapshot {
+            payer_exists: true,
+            trial_by_account: false,
+            trial_by_email: false,
+            current_balance_micro_dollars: DEFAULT_PILOT_BALANCE_CAP_MICRO_USD
+                - 10 * MICRO_USD_PER_DOLLAR,
+            balance_cap_micro_dollars: DEFAULT_PILOT_BALANCE_CAP_MICRO_USD,
+        };
+        assert!(plan_trial(exact_fit, trial_request).is_ok());
+
+        let over_pilot = TrialSnapshot {
+            current_balance_micro_dollars: DEFAULT_PILOT_BALANCE_CAP_MICRO_USD
+                - 9 * MICRO_USD_PER_DOLLAR,
+            ..exact_fit
+        };
+        assert_eq!(
+            plan_trial(over_pilot, trial_request),
+            Err(FundingRefusal::BalanceCapExceeded)
+        );
+
+        let over_hard_cap = TrialSnapshot {
+            current_balance_micro_dollars: FINCEN_CLOSED_LOOP_MAX_MICRO_USD
+                - 5 * MICRO_USD_PER_DOLLAR,
+            balance_cap_micro_dollars: 5_000 * MICRO_USD_PER_DOLLAR,
+            ..exact_fit
+        };
+        assert_eq!(
+            plan_trial(over_hard_cap, trial_request),
+            Err(FundingRefusal::BalanceCapExceeded)
+        );
+    }
+
+    #[test]
+    fn session_and_consent_ceilings_above_i64_max_are_refused_as_amount_overflow() {
+        let overflow_ceiling = (i64::MAX as u64) + 1;
+        let open_err = plan_open_session(OpenSession {
+            event_id: EventId::from_array([1; 16]),
+            session: SessionKey::from_array([2; 16]),
+            tenant: TenantKey::from_array([3; 16]),
+            campaign: CampaignKey::from_array([4; 16]),
+            price_version: PriceVersionId::from_array([5; 16]),
+            currency: CurrencyTag::USD,
+            policy: SessionPolicy {
+                hourly_ceiling_micro_dollars: 10 * MICRO_USD_PER_DOLLAR,
+                session_ceiling_micro_dollars: Some(overflow_ceiling),
+                per_request_threshold_micro_dollars: 10 * MICRO_USD_PER_DOLLAR,
+            },
+            now_ms: 100,
+        });
+        assert_eq!(open_err, Err(FundingRefusal::AmountOverflow));
+
+        let snapshot = allocate_snapshot(
+            10 * MICRO_USD_PER_DOLLAR,
+            0,
+            DEFAULT_PILOT_BALANCE_CAP_MICRO_USD,
+        );
+        let mut req = allocate_request(1, 10 * MICRO_USD_PER_DOLLAR);
+        req.consent.approved_session_ceiling_micro_dollars = Some(overflow_ceiling);
+        assert_eq!(
+            plan_allocation(&snapshot, &req),
+            Err(FundingRefusal::AmountOverflow)
         );
     }
 }

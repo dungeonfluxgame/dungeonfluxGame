@@ -1561,7 +1561,10 @@ async fn on_tap(tap: SeatTap) {
             }
         }
         SeatTap::ContributePool(amount_cents) => {
-            let body = crate::seat::wire::PoolContributeRequest { amount_cents };
+            let body = crate::seat::wire::PoolContributeRequest {
+                amount_cents,
+                operation_id: None,
+            };
             match post::<_, crate::seat::wire::SessionPoolView>(PLAY_SEAT_POOL_CONTRIBUTE, &body)
                 .await
             {

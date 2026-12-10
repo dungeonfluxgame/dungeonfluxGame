@@ -141,7 +141,7 @@ services:
       - /run/dungeonflux/secrets/ingestor:/run/secrets:ro
       - /var/lib/dungeonflux/telemetry:/var/lib/dungeonflux/telemetry
     tmpfs:
-      - /tmp:uid=10008,gid=10008
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,uid=10008,gid=10008
 
   # THE EGRESS DISPATCHER (decision 18): the only holder of provider credentials, from its own secrets directory. It reaches PostgreSQL
   # through the db-gate, the control plane's dispatcher gateway (mTLS, journal submissions and delivery of provider output), the ingestor,
@@ -163,8 +163,8 @@ services:
       - /opt/dungeonflux/current/config/egress.toml:/etc/dungeonflux/egress.toml:ro
       - /run/dungeonflux/secrets/dispatcher:/run/secrets:ro
     tmpfs:
-      - /tmp:uid=10003,gid=10003
-      - /var/lib/dungeonflux/spool:size=256m,uid=10003,gid=10003
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,uid=10003,gid=10003
+      - /var/lib/dungeonflux/spool:rw,noexec,nosuid,nodev,size=256m,uid=10003,gid=10003
     healthcheck:
       test: ["CMD", "/usr/local/bin/df-server", "healthcheck", "--address", "127.0.0.1:9092", "--signal", "ready"]
       interval: 10s
@@ -193,8 +193,8 @@ services:
       - /opt/dungeonflux/current/config/control-plane.toml:/etc/dungeonflux/control-plane.toml:ro
       - /run/dungeonflux/secrets/control-plane:/run/secrets:ro
     tmpfs:
-      - /tmp:size=64m,uid=10001,gid=10001
-      - /var/lib/dungeonflux/spool:size=256m,uid=10001,gid=10001
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,uid=10001,gid=10001
+      - /var/lib/dungeonflux/spool:rw,noexec,nosuid,nodev,size=256m,uid=10001,gid=10001
     healthcheck:
       test: ["CMD", "/usr/local/bin/df-server", "healthcheck", "--address", "172.30.1.3:8084", "--signal", "ready", "--ca-file", "/run/secrets/service_issuer_certificate", "--server-name", "control-plane"]
       interval: 10s
@@ -235,8 +235,8 @@ services:
       # The certificate store survives restarts, so a restart never re-issues certificates (rate limits).
       - /var/lib/dungeonflux/caddy:/data
     tmpfs:
-      - /config:uid=10010,gid=10010
-      - /run/caddy:uid=10010,gid=10010,mode=0700
+      - /config:rw,noexec,nosuid,nodev,size=16m,uid=10010,gid=10010
+      - /run/caddy:rw,noexec,nosuid,nodev,size=16m,uid=10010,gid=10010,mode=0700
     depends_on:
       control-plane: { condition: service_healthy }
 
@@ -295,7 +295,7 @@ services:
       - /run/dungeonflux/runtime:/run/dungeonflux/runtime
       - /etc/dungeonflux/allowed-images.d:/etc/dungeonflux/allowed-images.d:ro
     tmpfs:
-      - /tmp:uid=10004,gid=10004
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,uid=10004,gid=10004
     depends_on:
       db-gate: { condition: service_started }
       docker-proxy: { condition: service_started }
@@ -325,7 +325,7 @@ services:
       - /opt/dungeonflux/current/config/alert-rules.yml:/etc/prometheus/alert-rules.yml:ro
       - /var/lib/dungeonflux/prometheus:/prometheus
     tmpfs:
-      - /tmp:size=64m,uid=10014,gid=10014
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,uid=10014,gid=10014
     healthcheck:
       test: ["CMD", "/bin/promtool", "check", "healthy", "--url=http://172.30.7.3:9090"]
       interval: 15s
@@ -354,7 +354,7 @@ services:
       - /run/dungeonflux/secrets/monitoring:/run/secrets:ro
       - /var/lib/dungeonflux/alertmanager:/alertmanager
     tmpfs:
-      - /tmp:size=16m,uid=10006,gid=10006
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,uid=10006,gid=10006
 
   # Host facts Prometheus cannot see from inside the stack: backup status, the restore-drill age and disk use, written as Prometheus text
   # files by df-host-metrics (root, every minute) and served here. node_exporter with every collector disabled except the textfile one.

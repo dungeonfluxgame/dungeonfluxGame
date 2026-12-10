@@ -1,10 +1,30 @@
+# Build context filter for deploy/demo/Dockerfile.portal (context = repository root).
+# Keep secrets, local overrides, databases, Terraform state, and unrelated trees out of the context.
 .git
 .github
+.env
+.env.*
+**/.env
+**/.env.*
+config/dungeonflux.toml
+config/*.local.toml
 artifacts
 target
 **/target
-**/.env
-**/.env.*
 *.log
-development/evidence
-development/workflow.sqlite3
+**/*.log
+development
+planning
+ADR
+deploy
+infra
+dungeonflux.old
+**/*.sqlite3
+**/*.sqlite3-wal
+**/*.sqlite3-shm
+**/*.pem
+**/*.key
+**/*.tfstate
+**/*.tfstate.*
+**/.terraform
+**/*.tfvars

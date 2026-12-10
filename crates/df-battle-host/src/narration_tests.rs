@@ -406,3 +406,35 @@ async fn a_line_not_ready_in_time_or_refused_is_skipped_and_the_limit_holds() {
         "over the battle's limit"
     );
 }
+
+#[test]
+fn clip_ms_caps_extreme_headers_and_narration_state_saturates_instead_of_panicking() {
+    // WAV header with tiny byte_rate=1 would overflow/produce huge ms without MAX_CLIP_MS cap.
+    let mut wav = vec![0u8; 2_044];
+    wav[28..32].copy_from_slice(&1u32.to_le_bytes());
+    assert_eq!(
+        crate::narration::clip_ms(&wav, ClipFormat::Wav),
+        crate::narration::MAX_CLIP_MS
+    );
+
+    // Extreme NarratedLine duration_ms (u32::MAX) must saturate cleanly in voiced() and view().
+    let mut state = NarrationState::default();
+    let now = std::time::Instant::now();
+    let snap = snapshot(json!([damage(1, "goblin-1", 9, 11, false)]), [20, 11], None);
+    let (number, _) = state
+        .ask(&snap, 4, Duration::from_secs(8), now)
+        .expect("moment")
+        .expect("under limit");
+    let extreme = NarratedLine {
+        number,
+        moment: Moment::BigHit,
+        seq: 1,
+        text: "A thunderous blow.".to_owned(),
+        voice: "narrator".to_owned(),
+        clip: "clip.wav".to_owned(),
+        duration_ms: u32::MAX,
+    };
+    assert!(state.voiced(extreme, now));
+    let view = state.view(now).expect("view active");
+    assert_eq!(view.caption_ms, u32::MAX);
+}

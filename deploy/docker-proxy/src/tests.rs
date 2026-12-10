@@ -34,6 +34,8 @@ fn good_fs() -> FakeFs {
             Meta {
                 kind: Kind::Dir,
                 uid: 0,
+                mode: 0o755,
+                nlink: 2,
             },
         );
     }
@@ -42,6 +44,8 @@ fn good_fs() -> FakeFs {
         Meta {
             kind: Kind::File,
             uid: 20001,
+            mode: 0o460,
+            nlink: 1,
         },
     );
     map.insert(
@@ -49,6 +53,8 @@ fn good_fs() -> FakeFs {
         Meta {
             kind: Kind::Dir,
             uid: 20001,
+            mode: 0o570,
+            nlink: 2,
         },
     );
     FakeFs(map)
@@ -81,6 +87,7 @@ fn valid_body() -> Value {
             "NetworkMode": "df-slot-1",
             "Privileged": false,
             "CapDrop": ["ALL"],
+            "CgroupnsMode": "private",
             "ReadonlyRootfs": true,
             "SecurityOpt": ["no-new-privileges:true"],
             "Memory": 1610612736u64,
@@ -172,6 +179,36 @@ fn each_escalation_in_a_create_body_is_refused() {
         (
             "host uts",
             Box::new(|b| b["HostConfig"]["UTSMode"] = json!("host")),
+        ),
+        (
+            "host cgroupns",
+            Box::new(|b| b["HostConfig"]["CgroupnsMode"] = json!("host")),
+        ),
+        (
+            "cgroupns missing",
+            Box::new(|b| {
+                b["HostConfig"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("CgroupnsMode");
+            }),
+        ),
+        (
+            "cgroupns empty",
+            Box::new(|b| b["HostConfig"]["CgroupnsMode"] = json!("")),
+        ),
+        (
+            "memory swap missing",
+            Box::new(|b| {
+                b["HostConfig"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("MemorySwap");
+            }),
+        ),
+        (
+            "memory swap zero",
+            Box::new(|b| b["HostConfig"]["MemorySwap"] = json!(0)),
         ),
         (
             "writable root",
@@ -438,6 +475,9 @@ fn the_container_name_must_be_a_runtime_name_and_carry_the_slot() {
         "df-rt-ok-slot2",
         "df-rt-ok_slot1",
         "df-rt-ok-slot1;rm",
+        "df-rt-x-slot1-slot2",
+        "df-rt-x-slot2-slot1",
+        "df-rt-x-slot1-slot1",
     ] {
         let result = check(
             &policy(),
@@ -634,6 +674,8 @@ fn runner_body(with_additions: bool) -> Value {
         body["User"] = json!("20001:10002");
         body["Labels"] =
             json!({ "com.dungeonflux.role": "runtime", "com.dungeonflux.placement": "3" });
+        body["HostConfig"]["CgroupnsMode"] = json!("private");
+        body["HostConfig"]["MemorySwap"] = json!(1610612736u64);
         body["HostConfig"]["SecurityOpt"] = json!(["no-new-privileges:true"]);
     }
     body
@@ -789,12 +831,12 @@ fn a_symlink_anywhere_on_a_bind_source_path_is_refused() {
         format!("{root}/slot1/secrets"),
     ] {
         let mut fs = good_fs();
-        let uid = fs.0[&link].uid;
+        let entry = fs.0[&link];
         fs.0.insert(
             link.clone(),
             Meta {
                 kind: Kind::Symlink,
-                uid,
+                ..entry
             },
         );
         let refusal = create_on(fs, &valid_body()).unwrap_err();
@@ -816,7 +858,15 @@ fn a_bind_source_of_the_wrong_type_is_refused() {
     ];
     for (path, kind, wanted) in cases {
         let mut fs = good_fs();
-        fs.0.insert(path.clone(), Meta { kind, uid: 20001 });
+        fs.0.insert(
+            path.clone(),
+            Meta {
+                kind,
+                uid: 20001,
+                mode: 0o460,
+                nlink: 1,
+            },
+        );
         let refusal = create_on(fs, &valid_body()).unwrap_err();
         assert!(refusal.contains(wanted), "{path} as {kind:?}: {refusal}");
     }
@@ -829,8 +879,8 @@ fn a_bind_source_with_the_wrong_owner_is_refused() {
     for path in [format!("{root}/descriptor.toml"), format!("{root}/secrets")] {
         for uid in [0, 10004, 20002] {
             let mut fs = good_fs();
-            let kind = fs.0[&path].kind;
-            fs.0.insert(path.clone(), Meta { kind, uid });
+            let entry = fs.0[&path];
+            fs.0.insert(path.clone(), Meta { uid, ..entry });
             let refusal = create_on(fs, &valid_body()).unwrap_err();
             assert!(
                 refusal.contains("owned by the slot"),
@@ -846,11 +896,49 @@ fn a_bind_source_with_the_wrong_owner_is_refused() {
             Meta {
                 kind: Kind::Dir,
                 uid: 10004,
+                mode: 0o755,
+                nlink: 2,
             },
         );
         let refusal = create_on(fs, &valid_body()).unwrap_err();
         assert!(refusal.contains("owned by root"), "{dir}: {refusal}");
     }
+}
+
+#[test]
+fn a_group_or_world_writable_parent_or_hardlinked_leaf_is_refused() {
+    let root = "/run/dungeonflux/runtime/slot1";
+    for dir in ["/run", "/run/dungeonflux", "/run/dungeonflux/runtime", root] {
+        for bad_mode in [0o775, 0o757, 0o777, 0o720] {
+            let mut fs = good_fs();
+            fs.0.insert(
+                dir.to_string(),
+                Meta {
+                    kind: Kind::Dir,
+                    uid: 0,
+                    mode: bad_mode,
+                    nlink: 2,
+                },
+            );
+            let refusal = create_on(fs, &valid_body()).unwrap_err();
+            assert!(
+                refusal.contains("writable"),
+                "{dir} mode {bad_mode:o}: {refusal}"
+            );
+        }
+    }
+    let mut fs = good_fs();
+    fs.0.insert(
+        format!("{root}/descriptor.toml"),
+        Meta {
+            kind: Kind::File,
+            uid: 20001,
+            mode: 0o460,
+            nlink: 2,
+        },
+    );
+    let refusal = create_on(fs, &valid_body()).unwrap_err();
+    assert!(refusal.contains("hard-linked"), "{refusal}");
 }
 
 #[test]
@@ -868,6 +956,8 @@ fn a_missing_bind_source_or_a_file_where_a_directory_belongs_is_refused() {
         Meta {
             kind: Kind::File,
             uid: 0,
+            mode: 0o644,
+            nlink: 1,
         },
     );
     assert!(

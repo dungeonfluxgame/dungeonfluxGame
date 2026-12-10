@@ -31,6 +31,10 @@ const STALE_TEMPORARY_AGE: std::time::Duration = std::time::Duration::from_secs(
 const MAXIMUM_TEMPORARY_NAME_ATTEMPTS: usize = 8;
 /// Pages are small; this only caps the up-front allocation for a huge requested limit.
 const MAXIMUM_PAGE_PREALLOCATION: usize = 1024;
+/// Hard ceiling on file size hashed by `head` (512 MiB); prevents unbounded reads on disk.
+const MAXIMUM_HEAD_BYTES: u64 = 512 * 1024 * 1024;
+/// Fixed stack buffer size used when stream-hashing version files in `head`.
+const HEAD_HASH_CHUNK_BYTES: usize = 8 * 1024;
 
 /// The owned, clonable view of a store that moves onto the blocking pool.
 #[derive(Clone)]
@@ -195,20 +199,64 @@ impl KeyedFiles {
     }
 
     fn head(&self, key: &ObjectKey) -> Result<Option<StoredObject>, ObjectStoreError> {
+        let ceiling = self.max_object_bytes.max(MAXIMUM_HEAD_BYTES);
+        self.head_with_limit(key, ceiling)
+    }
+
+    fn head_with_limit(
+        &self,
+        key: &ObjectKey,
+        max_bytes: u64,
+    ) -> Result<Option<StoredObject>, ObjectStoreError> {
         let dir = self.object_dir(key);
         let Some(head) = Self::generations(&dir)?.last().copied() else {
             return Ok(None);
         };
-        let bytes = match fs::read(dir.join(version_file_name(head))) {
-            Ok(bytes) => bytes,
-            // Deleted between the listing and the read: the key has no current version.
+        let path = dir.join(version_file_name(head));
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            // Deleted between the listing and the stat: the key has no current version.
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(io_error(&error)),
         };
+        if !metadata.is_file() {
+            return Err(ObjectStoreError::Denied);
+        }
+        if metadata.len() > max_bytes {
+            return Err(ObjectStoreError::TooLarge);
+        }
+        let mut file = match fs::File::open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(io_error(&error)),
+        };
+        let opened_meta = file.metadata().map_err(|error| io_error(&error))?;
+        if !opened_meta.is_file() {
+            return Err(ObjectStoreError::Denied);
+        }
+        let mut hasher = Sha256::new();
+        let mut buf = [0u8; HEAD_HASH_CHUNK_BYTES];
+        let mut total: u64 = 0;
+        loop {
+            let read = file.read(&mut buf).map_err(|error| io_error(&error))?;
+            if read == 0 {
+                break;
+            }
+            total = total
+                .checked_add(read as u64)
+                .ok_or(ObjectStoreError::TooLarge)?;
+            if total > max_bytes {
+                return Err(ObjectStoreError::TooLarge);
+            }
+            hasher.update(&buf[..read]);
+        }
         Ok(Some(StoredObject {
             key: key.clone(),
             version: version_of(head)?,
-            manifest: manifest_of(&bytes),
+            manifest: AssetManifest {
+                byte_len: total,
+                sha256: hasher.finalize().into(),
+            },
         }))
     }
 
@@ -557,5 +605,52 @@ impl ObjectStore for NativeFileStore {
             return Err(ObjectStoreError::DeadlineExceeded);
         }
         Ok(domain_versioning(domain))
+    }
+}
+
+#[cfg(test)]
+mod head_stream_tests {
+    use super::*;
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "df-assets-head-{tag}-{}-{}",
+            std::process::id(),
+            random_name()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn head_stream_hashes_multi_chunk_files_enforces_limit_and_rejects_non_files() {
+        let root = temp_root("stream");
+        let files = KeyedFiles {
+            root: root.clone(),
+            max_object_bytes: 1024 * 1024,
+        };
+        let key = ObjectKey::from_stored(StorageDomain::PublicStatic, "sprites/hero").unwrap();
+        let body: Vec<u8> = (0..(HEAD_HASH_CHUNK_BYTES * 3 + 137))
+            .map(|i| (i % 251) as u8)
+            .collect();
+        let expected = manifest_of(&body);
+        let stored = files.put(&key, None, &body, expected).unwrap();
+
+        let headed = files.head(&key).unwrap().unwrap();
+        assert_eq!(headed, stored);
+
+        // Tight ceiling rejects oversized files before finishing.
+        assert_eq!(
+            files.head_with_limit(&key, (body.len() - 1) as u64),
+            Err(ObjectStoreError::TooLarge)
+        );
+
+        // Replacing the version path with a non-regular entry (directory) is denied.
+        let dir = files.object_dir(&key);
+        let next_version = dir.join(version_file_name(2));
+        fs::create_dir(&next_version).unwrap();
+        assert_eq!(files.head(&key), Err(ObjectStoreError::Denied));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

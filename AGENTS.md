@@ -32,6 +32,29 @@ version impact and release steps are in [planning/versioning-policy.md](planning
   [.github/workflows/rollback.yml](.github/workflows/rollback.yml) (`target_version: vX.Y.Z`) or on
   the host with `deploy/demo/deploy.sh <vX.Y.Z|--rollback>`.
 
+### Mandatory End-of-Task Build Cache & Artifact Cleanup
+
+Rust debug builds and test binaries (especially Windows `.pdb` symbols and `incremental/` caches)
+can grow past `100 GB` and exhaust disk space (`os error 112`) or cause linker/memory failures.
+
+- **Mid-run threshold:** Whenever free disk space on the workspace drive drops below `20 GB` during
+  a long run, prune stale `.pdb`/`.exe` test binaries older than 30 minutes under
+  `artifacts/build/*/debug/deps` (and `target/debug/deps`) plus `incremental/` directories older
+  than 2 hours.
+- **End-of-project / milestone cleanup (mandatory):** After final verification, commit, and push at
+  the end of every project or multi-round goal (once no builds or subagents are running):
+  1. Remove stale build caches (`artifacts/build/` and `target/`) and temporary scratch artifacts
+     under `artifacts/tmp/` so the workspace does not retain tens of gigabytes of dead symbols.
+  2. Verify free disk space (`Get-PSDrive C` on Windows / `df -h .` on Linux/macOS) before handing
+     back to the user.
+  3. **Never delete** `development/workflow.sqlite3` (or its `-wal`/`-shm` files) or any tracked
+     source/asset files.
+  4. Quick PowerShell prune (safe mid-run):
+     ```powershell
+     $c = (Get-Date).AddMinutes(-30); Get-ChildItem artifacts/build/*/debug/deps -File -EA SilentlyContinue | Where-Object { $_.Extension -in '.pdb','.exe' -and $_.LastWriteTime -lt $c } | Remove-Item -Force -EA SilentlyContinue
+     $h = (Get-Date).AddHours(-2); Get-ChildItem artifacts/build/*/debug/incremental -Directory -EA SilentlyContinue | Where-Object { $_.LastWriteTime -lt $h } | Remove-Item -Recurse -Force -EA SilentlyContinue
+     ```
+
 ### Mandatory Legal, IP, FinTech & Privacy Guardrails
 
 All code, prompts, assets, pricing, payments, and public copy MUST obey the Florida LLC legal and

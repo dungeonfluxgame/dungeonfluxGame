@@ -2,7 +2,8 @@
 //! the play and dev routes on loopback until Ctrl-C, with open seats (any phone plays any hero).
 //! Battles start when the page first asks for a level's state.
 use std::fmt;
-use std::net::SocketAddr;
+use std::future::Future;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -24,6 +25,25 @@ use crate::tempo::compose::{self, DEFAULT_COMPOSED_DIRECTORY, MusicComposer};
 
 /// Maximum concurrent open HTTP/WebSocket TCP connections accepted by `df-battle serve`.
 pub const MAX_CONCURRENT_CONNECTIONS: usize = 256;
+/// Maximum time allowed for a new TCP connection to finish sending its initial HTTP header block.
+pub const HTTP_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
+/// Explicit opt-in environment variable (`=1`) required to bind non-loopback in dev mode.
+pub const ALLOW_UNSAFE_DEV_BIND_ENV: &str = "DF_ALLOW_UNSAFE_DEV_BIND";
+
+/// Refuses non-loopback binds in development mode unless `DF_ALLOW_UNSAFE_DEV_BIND=1` is set.
+pub(crate) fn check_dev_bind(
+    production: bool,
+    bind: IpAddr,
+    allow_unsafe_env: Option<&str>,
+) -> Result<(), ServeError> {
+    if !production && !bind.is_loopback() {
+        let allowed = allow_unsafe_env.is_some_and(|value| value.trim() == "1");
+        if !allowed {
+            return Err(ServeError::UnsafeDevBind(bind));
+        }
+    }
+    Ok(())
+}
 
 /// Selects the seat-authorization policy: production mode or any configured
 /// [`BATTLE_SEAT_SECRET_ENV`] enforces [`SignedBattleSeats`] (failing closed if invalid/missing);
@@ -37,10 +57,29 @@ pub(crate) fn select_seats(production: bool, secret_env: Option<&str>) -> Arc<dy
     }
 }
 
-/// TCP stream holding an owned concurrency permit released automatically on drop.
+/// Advances a `\r\n\r\n` header-end detector across `bytes`, returning `true` once seen.
+fn advance_header_end(state: &mut u8, bytes: &[u8]) -> bool {
+    for &byte in bytes {
+        *state = match (*state, byte) {
+            (0, b'\r') => 1,
+            (1, b'\n') => 2,
+            (1, b'\r') => 1,
+            (2, b'\r') => 3,
+            (3, b'\n') => return true,
+            (3, b'\r') => 1,
+            _ => 0,
+        };
+    }
+    false
+}
+
+/// TCP stream holding an owned concurrency permit released automatically on drop, with a bounded
+/// deadline to finish delivering the initial HTTP header block (Slowloris protection).
 pub(crate) struct PermittedStream {
     inner: TcpStream,
     _permit: OwnedSemaphorePermit,
+    header_deadline: Option<Pin<Box<tokio::time::Sleep>>>,
+    header_end_state: u8,
 }
 
 impl AsyncRead for PermittedStream {
@@ -49,7 +88,42 @@ impl AsyncRead for PermittedStream {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.inner).poll_read(cx, buf)
+        let before = buf.filled().len();
+        match Pin::new(&mut self.inner).poll_read(cx, buf) {
+            Poll::Ready(Ok(())) => {
+                if self.header_deadline.is_some() {
+                    let after = buf.filled().len();
+                    if after > before {
+                        let mut state = self.header_end_state;
+                        let finished = advance_header_end(&mut state, &buf.filled()[before..after]);
+                        self.header_end_state = state;
+                        if finished {
+                            self.header_deadline = None;
+                        } else if let Some(deadline) = self.header_deadline.as_mut()
+                            && deadline.as_mut().poll(cx).is_ready()
+                        {
+                            return Poll::Ready(Err(std::io::Error::new(
+                                std::io::ErrorKind::TimedOut,
+                                "HTTP header read timeout",
+                            )));
+                        }
+                    }
+                }
+                Poll::Ready(Ok(()))
+            }
+            Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
+            Poll::Pending => {
+                if let Some(deadline) = self.header_deadline.as_mut()
+                    && deadline.as_mut().poll(cx).is_ready()
+                {
+                    return Poll::Ready(Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "HTTP header read timeout",
+                    )));
+                }
+                Poll::Pending
+            }
+        }
     }
 }
 
@@ -71,17 +145,28 @@ impl AsyncWrite for PermittedStream {
     }
 }
 
-/// `TcpListener` wrapper capping the number of live concurrent TCP connections.
+/// `TcpListener` wrapper capping the number of live concurrent TCP connections and enforcing an
+/// HTTP header read timeout on each accepted stream.
 pub(crate) struct BoundedTcpListener {
     inner: TcpListener,
     permits: Arc<Semaphore>,
+    header_timeout: Duration,
 }
 
 impl BoundedTcpListener {
     pub(crate) fn new(inner: TcpListener, max_connections: usize) -> Self {
+        Self::with_header_timeout(inner, max_connections, HTTP_HEADER_READ_TIMEOUT)
+    }
+
+    pub(crate) fn with_header_timeout(
+        inner: TcpListener,
+        max_connections: usize,
+        header_timeout: Duration,
+    ) -> Self {
         Self {
             inner,
             permits: Arc::new(Semaphore::new(max_connections.max(1))),
+            header_timeout,
         }
     }
 }
@@ -103,6 +188,8 @@ impl axum::serve::Listener for BoundedTcpListener {
             PermittedStream {
                 inner: stream,
                 _permit: permit,
+                header_deadline: Some(Box::pin(tokio::time::sleep(self.header_timeout))),
+                header_end_state: 0,
             },
             addr,
         )
@@ -122,6 +209,8 @@ pub enum ServeError {
     /// Laying the levels' grids stopped before it finished.
     Loading,
     Party(PartyError),
+    /// Development mode refused to bind a non-loopback interface without explicit opt-in.
+    UnsafeDevBind(IpAddr),
 }
 
 impl fmt::Display for ServeError {
@@ -131,6 +220,11 @@ impl fmt::Display for ServeError {
             Self::Listen(error) => write!(formatter, "cannot serve: {error}"),
             Self::Loading => formatter.write_str("loading the levels stopped"),
             Self::Party(error) => write!(formatter, "{error}"),
+            Self::UnsafeDevBind(bind) => write!(
+                formatter,
+                "refusing non-loopback dev bind {bind}; pass --prod or set \
+                 {ALLOW_UNSAFE_DEV_BIND_ENV}=1"
+            ),
         }
     }
 }
@@ -197,6 +291,8 @@ pub async fn run_serve(options: ServeOptions) -> Result<(), ServeError> {
         preset,
         production,
     } = options;
+    let allow_unsafe = std::env::var(ALLOW_UNSAFE_DEV_BIND_ENV).ok();
+    check_dev_bind(production, bind, allow_unsafe.as_deref())?;
     let heroes = match &party {
         Some(path) => read_party(path).map_err(ServeError::Party)?,
         None => Vec::new(),
@@ -305,5 +401,70 @@ mod tests {
             HeaderValue::from_str(&grant).expect("header"),
         );
         assert_eq!(dev_signed.check(&authed, "lvl", "hero").await, Ok(()));
+    }
+
+    #[test]
+    fn check_dev_bind_blocks_non_loopback_dev_unless_explicitly_opted_in() {
+        let loopback: IpAddr = "127.0.0.1".parse().expect("ip");
+        let any_v4: IpAddr = "0.0.0.0".parse().expect("ip");
+        let any_v6: IpAddr = "::".parse().expect("ip");
+
+        assert!(check_dev_bind(false, loopback, None).is_ok());
+        assert!(check_dev_bind(true, any_v4, None).is_ok());
+        assert!(check_dev_bind(true, any_v6, None).is_ok());
+
+        assert!(matches!(
+            check_dev_bind(false, any_v4, None),
+            Err(ServeError::UnsafeDevBind(ip)) if ip == any_v4
+        ));
+        assert!(matches!(
+            check_dev_bind(false, any_v6, Some("0")),
+            Err(ServeError::UnsafeDevBind(ip)) if ip == any_v6
+        ));
+        assert!(check_dev_bind(false, any_v4, Some("1")).is_ok());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn bounded_listener_enforces_http_header_read_timeout_and_releases_slot() {
+        use axum::routing::get;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let raw = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = raw.local_addr().expect("addr");
+        let listener = BoundedTcpListener::with_header_timeout(raw, 1, Duration::from_millis(80));
+        let router = axum::Router::new().route("/ping", get(|| async { "pong" }));
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        // Slowloris client sends partial HTTP headers without `\r\n\r\n` and stalls.
+        let mut slow = TcpStream::connect(address).await.expect("connect");
+        slow.write_all(b"GET /ping HTTP/1.1\r\nHost: loc")
+            .await
+            .expect("write partial");
+        let mut buf = [0u8; 64];
+        let read = tokio::time::timeout(Duration::from_secs(2), slow.read(&mut buf))
+            .await
+            .expect("header timeout closes connection promptly");
+        assert!(
+            matches!(read, Ok(0) | Err(_)),
+            "stalled header connection must be dropped: {read:?}"
+        );
+        drop(slow);
+
+        // The single connection permit is freed, so a normal HTTP request succeeds.
+        let mut fast = TcpStream::connect(address).await.expect("connect fast");
+        fast.write_all(b"GET /ping HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .expect("write fast");
+        let mut resp = Vec::new();
+        tokio::time::timeout(Duration::from_secs(2), fast.read_to_end(&mut resp))
+            .await
+            .expect("fast response arrives")
+            .expect("read fast");
+        let text = String::from_utf8_lossy(&resp);
+        assert!(text.contains("200 OK"), "unexpected response: {text}");
+        assert!(text.ends_with("pong"), "unexpected body: {text}");
+        server.abort();
     }
 }

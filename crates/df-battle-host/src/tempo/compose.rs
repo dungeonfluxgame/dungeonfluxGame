@@ -301,6 +301,11 @@ impl MusicComposer {
         self.lock().composed.clone()
     }
 
+    /// The folder containing composed music tracks and the ledger.
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
     /// The file of composed track `id`, when the pool has it.
     pub fn track_file(&self, id: &str) -> Option<PathBuf> {
         let state = self.lock();

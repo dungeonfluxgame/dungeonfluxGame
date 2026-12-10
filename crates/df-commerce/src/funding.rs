@@ -110,10 +110,13 @@ pub fn plan_draw(
         .filter(|lot| lot.state == LotState::Active)
         .collect();
     draw_order(&mut ordered);
-    let available: u64 = ordered.iter().map(|lot| lot.available_micro_dollars).sum();
-    if available < amount {
+    let available: u128 = ordered
+        .iter()
+        .map(|lot| u128::from(lot.available_micro_dollars))
+        .sum();
+    if available < u128::from(amount) {
         return Err(DrawRefusal::InsufficientCredit {
-            available,
+            available: u64::try_from(available).unwrap_or(u64::MAX),
             requested: amount,
         });
     }
@@ -233,6 +236,19 @@ mod tests {
         assert_eq!(
             decide_trial(policy, false, true),
             TrialDecision::AlreadyGrantedToEmail
+        );
+    }
+
+    #[test]
+    fn plan_draw_handles_lots_whose_sum_exceeds_u64_max_without_overflow() {
+        let lots = [
+            lot(1, LotClass::Purchased, 1, u64::MAX),
+            lot(2, LotClass::Purchased, 2, u64::MAX),
+        ];
+        let portions = plan_draw(100, &lots).expect("draw must not overflow");
+        assert_eq!(
+            portions,
+            vec![(LotId::from_array([1; 16]), LotClass::Purchased, 100)]
         );
     }
 }

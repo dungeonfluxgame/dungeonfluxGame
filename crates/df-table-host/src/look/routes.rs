@@ -37,8 +37,10 @@ use super::request::{
 use crate::blocking::run_tracked;
 use crate::dev_http::{parse_body, read_query, reply};
 use crate::imagegen::ImageGenerator;
+#[cfg(feature = "dev-surfaces")]
+use crate::seat::key::dev_wait;
 use crate::seat::{
-    key::{KeyHash, SeatCaller, dev_wait},
+    key::{KeyHash, SeatCaller},
     routes::still_holds,
 };
 use crate::state::AppState;
@@ -223,8 +225,12 @@ where
             return Err(LookError::Stopped);
         }
         // Only the developer's command line waits for a picture (`DEV_WAIT_HEADER`, refused on
-        // the player listener); a phone never does.
-        let done = run(Arc::clone(&state), seat, ask, dev_wait(&headers), work).await;
+        // the player listener and compiled out of production builds); a phone never does.
+        #[cfg(feature = "dev-surfaces")]
+        let wait = dev_wait(&headers);
+        #[cfg(not(feature = "dev-surfaces"))]
+        let wait = false;
+        let done = run(Arc::clone(&state), seat, ask, wait, work).await;
         delivered(&state, caller, true, done).await
     }
     .await;

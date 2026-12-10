@@ -10,11 +10,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use countersplat_ecs::{Entity, Value, World};
+use countersplat_ecs::{Entity, MAX_DYNAMIC_RESOURCES, Value, World};
 
 use crate::{
     dice::SeededDice,
     host_api::{Draws, HostState},
+    limits::FEED_EVENTS,
     snapshot::Feed,
 };
 
@@ -86,10 +87,16 @@ pub(crate) fn capture(state: &HostState, started: bool) -> BattleCheckpoint {
 /// Replaces the world, dice, draws and feed with `checkpoint`'s. Nothing changes when the
 /// checkpoint does not hold together (a slot twice, a parent that is not saved).
 pub(crate) fn restore(state: &HostState, checkpoint: &BattleCheckpoint) -> Result<(), String> {
+    if checkpoint.feed.len() > FEED_EVENTS {
+        return Err(format!(
+            "the checkpoint exceeds the maximum feed event count ({FEED_EVENTS})"
+        ));
+    }
+    let draws = checkpoint.draws.validated_for_restore()?;
     let world = rebuild_world(checkpoint)?;
     *state.world.borrow_mut() = world;
     *state.dice.borrow_mut() = SeededDice::new(checkpoint.dice);
-    *state.draws.borrow_mut() = checkpoint.draws.clone();
+    *state.draws.borrow_mut() = draws;
     *state.feed.borrow_mut() = checkpoint.feed.clone();
     Ok(())
 }
@@ -103,6 +110,11 @@ fn rebuild_world(checkpoint: &BattleCheckpoint) -> Result<World, String> {
     if checkpoint.entities.len() > MAX_CHECKPOINT_ENTITIES {
         return Err(format!(
             "the checkpoint exceeds the maximum entity count ({MAX_CHECKPOINT_ENTITIES})"
+        ));
+    }
+    if checkpoint.resources.len() > MAX_DYNAMIC_RESOURCES {
+        return Err(format!(
+            "the checkpoint exceeds the maximum dynamic resource count ({MAX_DYNAMIC_RESOURCES})"
         ));
     }
     let mut world = World::new();
@@ -156,7 +168,7 @@ fn rebuild_world(checkpoint: &BattleCheckpoint) -> Result<World, String> {
         }
     }
     for (name, value) in &checkpoint.resources {
-        world.set_dynamic_resource(name, renamed(value, &names));
+        world.try_set_dynamic_resource(name, renamed(value, &names))?;
     }
     Ok(world)
 }

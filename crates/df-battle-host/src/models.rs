@@ -23,7 +23,7 @@ use df_rig::{Conventions, RigProfile, RiggedModel, StandardClip};
 use crate::dice::{DicePoll, HoldClock};
 use crate::feed::{HIDDEN_EVENTS, actor_of, cue_of, path_of, target_of};
 use crate::limits::SQUARE_M;
-use crate::routes::{BattleHost, sanitize_log_token, send_file};
+use crate::routes::{BattleHost, sanitize_log_token, send_file_within};
 use crate::view::combatant_view;
 
 /// The models' folder in the battle assets folder.
@@ -85,8 +85,9 @@ pub async fn file(State(host): State<Arc<BattleHost>>, Path(file): Path<String>)
         ));
     }
     let fresh = !file.ends_with(".glb");
-    let path: PathBuf = host.assets_directory().join(MODELS_DIRECTORY).join(&file);
-    send_file(path, &file, fresh).await
+    let root = host.assets_directory().join(MODELS_DIRECTORY);
+    let path: PathBuf = root.join(&file);
+    send_file_within(root, path, &file, fresh).await
 }
 
 /// How the page times the modelled figures, read once per battle from the models manifest, its

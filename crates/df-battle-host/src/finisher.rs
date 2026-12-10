@@ -483,6 +483,11 @@ impl FinisherDirector {
         }
     }
 
+    /// The folder where cached finisher clips are stored.
+    pub fn clips_directory(&self) -> &Path {
+        &self.inner.settings.clips_directory
+    }
+
     /// Where clip `clip` is cached, when it is.
     pub fn clip_path(&self, clip: &str) -> Option<PathBuf> {
         (is_clip_id(clip) && self.inner.lock().cached.contains_key(clip))

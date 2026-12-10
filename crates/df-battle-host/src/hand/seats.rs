@@ -20,9 +20,12 @@ pub const BATTLE_SEAT_GRANT_HEADER: &str = "x-dungeonflux-battle-seat-grant";
 /// Role marker in the `<hero>` slot authorizing host-only battle routes (such as advancing
 /// gauntlet waves) and telemetry routes, never hero hand control.
 pub const BATTLE_ROLE_HOST: &str = "*host";
-/// Role marker in the `<hero>` slot authorizing battle telemetry log routes only, never host
-/// routes or hero hand control.
+/// Role marker in the `<hero>` slot authorizing TV display and telemetry log routes (including
+/// TV opening-hold reports), never host routes or hero hand control.
 pub const BATTLE_ROLE_DISPLAY: &str = "*display";
+/// Role marker in the `<hero>` slot authorizing battle telemetry/read routes only for a seated
+/// phone without an active hero mapping; never display, host, or hero hand control.
+pub const BATTLE_ROLE_SEAT: &str = "*seat";
 /// Minimum trimmed byte length required for [`BATTLE_SEAT_SECRET_ENV`].
 pub const MIN_BATTLE_SEAT_SECRET_BYTES: usize = 16;
 
@@ -42,8 +45,14 @@ pub trait HeroSeats: Send + Sync {
         Box::pin(ready(Err(HandError::NotYourHero)))
     }
 
+    /// Decides whether the request carries TV display or host authorization (e.g. reporting TV
+    /// opening-sequence completion or skip). Fails closed by default.
+    fn check_display_or_host<'a>(&'a self, _headers: &'a HeaderMap) -> SeatCheck<'a> {
+        Box::pin(ready(Err(HandError::NotYourHero)))
+    }
+
     /// Decides whether the request carries seated-player or display authorization for battle
-    /// telemetry log routes. Fails closed by default.
+    /// telemetry log and read routes. Fails closed by default.
     fn check_telemetry<'a>(&'a self, _headers: &'a HeaderMap) -> SeatCheck<'a> {
         Box::pin(ready(Err(HandError::NotYourHero)))
     }
@@ -58,6 +67,10 @@ impl HeroSeats for OpenSeats {
     }
 
     fn check_host<'a>(&'a self, _: &'a HeaderMap) -> SeatCheck<'a> {
+        Box::pin(ready(Ok(())))
+    }
+
+    fn check_display_or_host<'a>(&'a self, _: &'a HeaderMap) -> SeatCheck<'a> {
         Box::pin(ready(Ok(())))
     }
 
@@ -113,6 +126,9 @@ impl SignedBattleSeats {
         let Some(seat) = parse_canonical_u64(seat_str) else {
             return Err(HandError::NotYourHero);
         };
+        if seat == 0 && hero_str != BATTLE_ROLE_DISPLAY {
+            return Err(HandError::NotYourHero);
+        }
         let Some(exp_ms) = parse_canonical_u64(exp_str) else {
             return Err(HandError::NotYourHero);
         };
@@ -164,12 +180,28 @@ impl SignedBattleSeats {
         }
     }
 
-    /// Verifies `grant` for battle telemetry log routes at `now_ms`. Accepts display, host,
-    /// wildcard, or any seated hero grant.
+    /// Verifies `grant` for TV display or host actions (such as reporting TV opening completion or
+    /// skip) at `now_ms`. Rejects normal seated heroes and `*seat` grants.
+    pub fn verify_display_or_host_grant_at(
+        &self,
+        grant: &str,
+        now_ms: u64,
+    ) -> Result<(), HandError> {
+        let hero_str = self.verify_grant_token_at(grant, now_ms)?;
+        if hero_str == BATTLE_ROLE_DISPLAY || hero_str == BATTLE_ROLE_HOST || hero_str == "*" {
+            Ok(())
+        } else {
+            Err(HandError::NotYourHero)
+        }
+    }
+
+    /// Verifies `grant` for battle telemetry/read routes at `now_ms`. Accepts display, host,
+    /// seated-without-hero (`*seat`), wildcard, or any seated hero grant.
     pub fn verify_telemetry_grant_at(&self, grant: &str, now_ms: u64) -> Result<(), HandError> {
         let hero_str = self.verify_grant_token_at(grant, now_ms)?;
         if hero_str == BATTLE_ROLE_DISPLAY
             || hero_str == BATTLE_ROLE_HOST
+            || hero_str == BATTLE_ROLE_SEAT
             || hero_str == "*"
             || (!hero_str.is_empty() && !hero_str.starts_with('*'))
         {
@@ -181,10 +213,14 @@ impl SignedBattleSeats {
 }
 
 fn grant_header(headers: &HeaderMap) -> Result<&str, HandError> {
-    headers
-        .get(BATTLE_SEAT_GRANT_HEADER)
-        .and_then(|value| value.to_str().ok())
-        .ok_or(HandError::NotYourHero)
+    let mut values = headers.get_all(BATTLE_SEAT_GRANT_HEADER).iter();
+    let Some(first) = values.next() else {
+        return Err(HandError::NotYourHero);
+    };
+    if values.next().is_some() {
+        return Err(HandError::NotYourHero);
+    }
+    first.to_str().map_err(|_| HandError::NotYourHero)
 }
 
 impl HeroSeats for SignedBattleSeats {
@@ -200,6 +236,12 @@ impl HeroSeats for SignedBattleSeats {
         Box::pin(ready(outcome))
     }
 
+    fn check_display_or_host<'a>(&'a self, headers: &'a HeaderMap) -> SeatCheck<'a> {
+        let outcome = grant_header(headers)
+            .and_then(|grant| self.verify_display_or_host_grant_at(grant, now_unix_ms()));
+        Box::pin(ready(outcome))
+    }
+
     fn check_telemetry<'a>(&'a self, headers: &'a HeaderMap) -> SeatCheck<'a> {
         let outcome = grant_header(headers)
             .and_then(|grant| self.verify_telemetry_grant_at(grant, now_unix_ms()));
@@ -209,10 +251,14 @@ impl HeroSeats for SignedBattleSeats {
 
 /// Signs a `v1.<seat>.<hero>.<exp_ms>.<hex_hmac_sha256>` battle seat grant token using `secret`.
 /// Returns `None` if `secret` is shorter than [`MIN_BATTLE_SEAT_SECRET_BYTES`] bytes after
-/// trimming or if `hero` contains disallowed characters.
+/// trimming, if `seat == 0` for any role other than [`BATTLE_ROLE_DISPLAY`], or if `hero` contains
+/// disallowed characters.
 pub fn sign_battle_seat_grant(secret: &str, seat: u64, hero: &str, exp_ms: u64) -> Option<String> {
     let key = secret.trim();
-    if key.len() < MIN_BATTLE_SEAT_SECRET_BYTES || !is_valid_grant_hero(hero) {
+    if key.len() < MIN_BATTLE_SEAT_SECRET_BYTES
+        || (seat == 0 && hero != BATTLE_ROLE_DISPLAY)
+        || !is_valid_grant_hero(hero)
+    {
         return None;
     }
     let payload = format!("DFBATTLEG1\0{seat}\0{hero}\0{exp_ms}");
@@ -531,5 +577,112 @@ mod tests {
             seats.verify_telemetry_grant_at(&expired_display, 1_001),
             Err(HandError::NotYourHero)
         );
+    }
+
+    #[tokio::test]
+    async fn display_or_host_seat_role_duplicate_headers_and_zero_seat_are_enforced() {
+        let open = OpenSeats;
+        assert_eq!(open.check_display_or_host(&HeaderMap::new()).await, Ok(()));
+
+        let seats = SignedBattleSeats::new(Some(SECRET));
+        let future_ms = now_unix_ms().saturating_add(60_000);
+
+        let host_grant = sign_battle_seat_grant(SECRET, 1, BATTLE_ROLE_HOST, future_ms).unwrap();
+        let display_grant =
+            sign_battle_seat_grant(SECRET, 0, BATTLE_ROLE_DISPLAY, future_ms).unwrap();
+        let seat_grant = sign_battle_seat_grant(SECRET, 2, BATTLE_ROLE_SEAT, future_ms).unwrap();
+        let hero_grant = sign_battle_seat_grant(SECRET, 3, "hero-1", future_ms).unwrap();
+        let wildcard_grant = sign_battle_seat_grant(SECRET, 1, "*", future_ms).unwrap();
+
+        // check_display_or_host accepts *display, *host, and *; rejects *seat and <hero>.
+        assert_eq!(
+            seats
+                .check_display_or_host(&header_with_grant(&display_grant))
+                .await,
+            Ok(())
+        );
+        assert_eq!(
+            seats
+                .check_display_or_host(&header_with_grant(&host_grant))
+                .await,
+            Ok(())
+        );
+        assert_eq!(
+            seats
+                .check_display_or_host(&header_with_grant(&wildcard_grant))
+                .await,
+            Ok(())
+        );
+        assert_eq!(
+            seats
+                .check_display_or_host(&header_with_grant(&seat_grant))
+                .await,
+            Err(HandError::NotYourHero)
+        );
+        assert_eq!(
+            seats
+                .check_display_or_host(&header_with_grant(&hero_grant))
+                .await,
+            Err(HandError::NotYourHero)
+        );
+
+        // `*seat` authorizes check_telemetry ONLY, never display_or_host, host, or hero hand.
+        let seat_headers = header_with_grant(&seat_grant);
+        assert_eq!(seats.check_telemetry(&seat_headers).await, Ok(()));
+        assert_eq!(
+            seats.check_host(&seat_headers).await,
+            Err(HandError::NotYourHero)
+        );
+        assert_eq!(
+            seats.check(&seat_headers, "lvl", "hero-1").await,
+            Err(HandError::NotYourHero)
+        );
+        assert_eq!(
+            seats.check(&seat_headers, "lvl", BATTLE_ROLE_SEAT).await,
+            Err(HandError::NotYourHero)
+        );
+
+        // Duplicate grant headers fail closed across all checks even when both are valid.
+        let mut duplicate = header_with_grant(&host_grant);
+        duplicate.append(
+            BATTLE_SEAT_GRANT_HEADER,
+            HeaderValue::from_str(&host_grant).expect("header"),
+        );
+        assert_eq!(
+            seats.check_host(&duplicate).await,
+            Err(HandError::NotYourHero)
+        );
+        assert_eq!(
+            seats.check_display_or_host(&duplicate).await,
+            Err(HandError::NotYourHero)
+        );
+        assert_eq!(
+            seats.check_telemetry(&duplicate).await,
+            Err(HandError::NotYourHero)
+        );
+
+        // Seat 0 is rejected for every role except `*display` at both sign and verify time.
+        for role in ["*", BATTLE_ROLE_HOST, BATTLE_ROLE_SEAT, "hero-1"] {
+            assert_eq!(sign_battle_seat_grant(SECRET, 0, role, future_ms), None);
+            let payload = format!("DFBATTLEG1\00\0{role}\0{future_ms}");
+            let mac = encode_lower_hex_32(&hmac_sha256(SECRET.as_bytes(), payload.as_bytes()));
+            let raw_zero = format!("v1.0.{role}.{future_ms}.{mac}");
+            assert_eq!(
+                seats.verify_telemetry_grant_at(&raw_zero, 1_000),
+                Err(HandError::NotYourHero)
+            );
+            assert_eq!(
+                seats.verify_host_grant_at(&raw_zero, 1_000),
+                Err(HandError::NotYourHero)
+            );
+            assert_eq!(
+                seats.verify_display_or_host_grant_at(&raw_zero, 1_000),
+                Err(HandError::NotYourHero)
+            );
+            assert_eq!(
+                seats.verify_grant_at(&raw_zero, "hero-1", 1_000),
+                Err(HandError::NotYourHero)
+            );
+        }
     }
 }

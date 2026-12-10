@@ -34,6 +34,8 @@ fn policy() -> Policy {
             Meta {
                 kind: Kind::Dir,
                 uid: 0,
+                mode: 0o755,
+                nlink: 2,
             },
         );
     }
@@ -42,6 +44,8 @@ fn policy() -> Policy {
         Meta {
             kind: Kind::File,
             uid: 20001,
+            mode: 0o460,
+            nlink: 1,
         },
     );
     map.insert(
@@ -49,12 +53,15 @@ fn policy() -> Policy {
         Meta {
             kind: Kind::Dir,
             uid: 20001,
+            mode: 0o570,
+            nlink: 2,
         },
     );
     Policy::standard(vec![IMAGE.to_string()], Arc::new(Fs(map)))
 }
 
-/// A compliant create body as text, with `{host}` standing for the HostConfig object text and `{extra}` for extra top-level members.
+/// A compliant create body as text, with `{host}` standing for the HostConfig object text and
+/// `{extra}` for extra top-level members.
 fn body_text(host: &str, extra: &str) -> String {
     format!(
         r#"{{"Image":"{IMAGE}","User":"20001:10002","Labels":{{"com.dungeonflux.role":"runtime"}},{extra}"HostConfig":{host}}}"#
@@ -62,8 +69,9 @@ fn body_text(host: &str, extra: &str) -> String {
 }
 
 const COMPLIANT_HOST: &str = concat!(
-    r#"{"CapDrop":["ALL"],"NetworkMode":"df-slot-1","ReadonlyRootfs":true,"#,
-    r#""SecurityOpt":["no-new-privileges:true"],"Memory":1610612736,"NanoCpus":1000000000,"#,
+    r#"{"CapDrop":["ALL"],"CgroupnsMode":"private","NetworkMode":"df-slot-1","#,
+    r#""ReadonlyRootfs":true,"SecurityOpt":["no-new-privileges:true"],"#,
+    r#""Memory":1610612736,"MemorySwap":1610612736,"NanoCpus":1000000000,"#,
     r#""PidsLimit":256,"Tmpfs":{"/tmp":"rw,noexec,nosuid,nodev,size=64m"}}"#,
 );
 const BAD_HOST: &str = r#"{"Privileged":true,"CapAdd":["SYS_ADMIN"]}"#;

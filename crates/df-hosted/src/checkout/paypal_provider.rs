@@ -194,6 +194,201 @@ pub(super) fn dollars(cents: u32) -> String {
     format!("{}.{:02}", cents / 100, cents % 100)
 }
 
+/// Maximum allowed skew (seconds) between PayPal's `paypal-transmission-time` header and our
+/// clock, matching Stripe's 300-second webhook replay window.
+pub(super) const WEBHOOK_REPLAY_WINDOW_SECS: u64 = 300;
+
+/// Validated PayPal webhook headers required before any outbound verification API call.
+pub(super) struct WebhookHeaders<'a> {
+    pub(super) auth_algo: &'a str,
+    pub(super) cert_url: &'a str,
+    pub(super) transmission_id: &'a str,
+    pub(super) transmission_sig: &'a str,
+    pub(super) transmission_time: &'a str,
+}
+
+/// Strictly validates PayPal's `paypal-cert-url` against the exact HTTPS origin allowlist
+/// (`api.sandbox.paypal.com` in sandbox/test mode, `api.paypal.com` in live mode) with no port,
+/// userinfo, query, fragment, or path traversal.
+pub(super) fn validate_cert_url(cert_url: &str, is_test_mode: bool) -> Result<(), Error> {
+    let url = reqwest::Url::parse(cert_url).map_err(|_| Error::Mismatch)?;
+    let expected_host = if is_test_mode {
+        "api.sandbox.paypal.com"
+    } else {
+        "api.paypal.com"
+    };
+    let path = url.path();
+    if url.scheme() != "https"
+        || url.host_str() != Some(expected_host)
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || path.len() <= 1
+        || !path.starts_with('/')
+        || path.contains("..")
+        || cert_url.contains('\\')
+        || cert_url.contains("%2e")
+        || cert_url.contains("%2E")
+        || cert_url.contains("%2f")
+        || cert_url.contains("%2F")
+    {
+        return Err(Error::Mismatch);
+    }
+    Ok(())
+}
+
+/// Parses an RFC 3339 timestamp (`YYYY-MM-DDTHH:MM:SS[.fff](Z|+HH:MM|-HH:MM)`) into Unix seconds.
+pub(super) fn parse_rfc3339_utc_seconds(text: &str) -> Option<u64> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 20
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return None;
+    }
+    if !matches!(bytes[10], b'T' | b't') {
+        return None;
+    }
+    let digits = |start: usize, len: usize| -> Option<u32> {
+        let slice = text.get(start..start + len)?;
+        if !slice.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        slice.parse().ok()
+    };
+    let year = digits(0, 4)?;
+    let month = digits(5, 2)?;
+    let day = digits(8, 2)?;
+    let hour = digits(11, 2)?;
+    let minute = digits(14, 2)?;
+    let second = digits(17, 2)?;
+    if !(1970..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return None;
+    }
+    let leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if !(1..=max_day).contains(&day) {
+        return None;
+    }
+    let mut rest = text.get(19..)?;
+    if let Some(after_dot) = rest.strip_prefix('.') {
+        let frac_len = after_dot.bytes().take_while(u8::is_ascii_digit).count();
+        if frac_len == 0 || frac_len > 9 {
+            return None;
+        }
+        rest = after_dot.get(frac_len..)?;
+    }
+    let offset_secs: i64 = if rest == "Z" || rest == "z" {
+        0
+    } else if rest.len() == 6 && rest.as_bytes()[3] == b':' {
+        let sign = match rest.as_bytes()[0] {
+            b'+' => 1_i64,
+            b'-' => -1_i64,
+            _ => return None,
+        };
+        let tz_h = rest.get(1..3)?.parse::<u32>().ok()?;
+        let tz_m = rest.get(4..6)?.parse::<u32>().ok()?;
+        if tz_h > 23 || tz_m > 59 {
+            return None;
+        }
+        sign * (i64::from(tz_h) * 3600 + i64::from(tz_m) * 60)
+    } else {
+        return None;
+    };
+    let y = i64::from(year) - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400) as u64;
+    let m = u64::from(month);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + u64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe as i64 - 719_468;
+    let local_secs = days
+        .checked_mul(86_400)?
+        .checked_add(i64::from(hour) * 3600 + i64::from(minute) * 60 + i64::from(second))?;
+    let utc_secs = local_secs.checked_sub(offset_secs)?;
+    u64::try_from(utc_secs).ok()
+}
+
+/// Validates `paypal-transmission-time` is a valid RFC 3339 timestamp within `±300s` of `now_s`.
+pub(super) fn validate_transmission_time(value: &str, now_s: u64) -> Result<(), Error> {
+    let ts = parse_rfc3339_utc_seconds(value).ok_or(Error::Mismatch)?;
+    if ts.abs_diff(now_s) > WEBHOOK_REPLAY_WINDOW_SECS {
+        return Err(Error::Mismatch);
+    }
+    Ok(())
+}
+
+/// Validates all 5 PayPal webhook headers, `paypal-cert-url` origin, and `±300s` replay window
+/// before any outbound verification call is issued.
+pub(super) fn validate_webhook_headers(
+    headers: &HeaderMap,
+    is_test_mode: bool,
+    now_s: u64,
+) -> Result<WebhookHeaders<'_>, Error> {
+    let header = |name| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .filter(|value| !value.is_empty() && value.len() <= 4096)
+            .ok_or(Error::Mismatch)
+    };
+    let auth_algo = header("paypal-auth-algo")?;
+    let cert_url = header("paypal-cert-url")?;
+    let transmission_id = header("paypal-transmission-id")?;
+    let transmission_sig = header("paypal-transmission-sig")?;
+    let transmission_time = header("paypal-transmission-time")?;
+    validate_cert_url(cert_url, is_test_mode)?;
+    validate_transmission_time(transmission_time, now_s)?;
+    Ok(WebhookHeaders {
+        auth_algo,
+        cert_url,
+        transmission_id,
+        transmission_sig,
+        transmission_time,
+    })
+}
+
+/// Builds the PayPal `verify-webhook-signature` JSON envelope while preserving the exact verbatim
+/// webhook JSON bytes (`raw_body`) without re-serializing through `serde_json::Value`.
+pub(super) fn build_verify_payload(
+    headers: &WebhookHeaders<'_>,
+    webhook_id: &str,
+    raw_body: &[u8],
+) -> Result<String, Error> {
+    let raw_event = std::str::from_utf8(raw_body)
+        .map_err(|_| Error::Mismatch)?
+        .trim();
+    if !raw_event.starts_with('{') || !raw_event.ends_with('}') {
+        return Err(Error::Mismatch);
+    }
+    Ok(format!(
+        "{{\"auth_algo\":{},\"cert_url\":{},\"transmission_id\":{},\
+         \"transmission_sig\":{},\"transmission_time\":{},\"webhook_id\":{},\
+         \"webhook_event\":{raw_event}}}",
+        serde_json::to_string(headers.auth_algo).map_err(|_| Error::Mismatch)?,
+        serde_json::to_string(headers.cert_url).map_err(|_| Error::Mismatch)?,
+        serde_json::to_string(headers.transmission_id).map_err(|_| Error::Mismatch)?,
+        serde_json::to_string(headers.transmission_sig).map_err(|_| Error::Mismatch)?,
+        serde_json::to_string(headers.transmission_time).map_err(|_| Error::Mismatch)?,
+        serde_json::to_string(webhook_id).map_err(|_| Error::Mismatch)?,
+    ))
+}
+
 impl Provider {
     pub(super) fn new(settings: Settings, origin: &str) -> Result<Self, Error> {
         let base = if settings.is_test_mode {
@@ -310,6 +505,23 @@ impl Provider {
         decode(request.send().await.map_err(Error::Transport)?).await
     }
 
+    async fn request_raw_json<T: DeserializeOwned>(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        raw_json: String,
+    ) -> Result<T, Error> {
+        let token = self.token().await?;
+        let request = self
+            .client
+            .request(method, self.url(path)?)
+            .bearer_auth(token)
+            .header("Prefer", "return=representation")
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(raw_json);
+        decode(request.send().await.map_err(Error::Transport)?).await
+    }
+
     pub(super) async fn create(
         &self,
         operation: &str,
@@ -411,34 +623,20 @@ impl Provider {
         .await
     }
 
-    pub(super) async fn verify(&self, headers: &HeaderMap, event: &Value) -> Result<(), Error> {
+    pub(super) async fn verify(&self, headers: &HeaderMap, raw_body: &[u8]) -> Result<(), Error> {
         let webhook_id = self.settings.webhook_id.as_ref().ok_or(Error::Mismatch)?;
-        let header = |name| {
-            headers
-                .get(name)
-                .and_then(|value| value.to_str().ok())
-                .filter(|value| !value.is_empty() && value.len() <= 4096)
-                .ok_or(Error::Mismatch)
-        };
-        let body = json!({
-            "auth_algo":header("paypal-auth-algo")?,
-            "cert_url":header("paypal-cert-url")?,
-            "transmission_id":header("paypal-transmission-id")?,
-            "transmission_sig":header("paypal-transmission-sig")?,
-            "transmission_time":header("paypal-transmission-time")?,
-            "webhook_id":webhook_id,
-            "webhook_event":event
-        });
+        let now_s = df_customer::Clock::now_ms(&df_customer::SystemClock) / 1000;
+        let validated = validate_webhook_headers(headers, self.settings.is_test_mode, now_s)?;
+        let payload = build_verify_payload(&validated, webhook_id, raw_body)?;
         #[derive(Deserialize)]
         struct Verification {
             verification_status: String,
         }
         let verified: Verification = self
-            .request(
+            .request_raw_json(
                 reqwest::Method::POST,
                 "v1/notifications/verify-webhook-signature",
-                None,
-                Some(&body),
+                payload,
             )
             .await
             // A reply that cannot be read says nothing about the signature: it is retried.
@@ -509,8 +707,8 @@ impl super::processor::OrderGateway for Provider {
     fn verify<'a>(
         &'a self,
         headers: &'a HeaderMap,
-        event: &'a Value,
+        raw_body: &'a [u8],
     ) -> super::processor::Boxed<'a, Result<(), Error>> {
-        Box::pin(Provider::verify(self, headers, event))
+        Box::pin(Provider::verify(self, headers, raw_body))
     }
 }

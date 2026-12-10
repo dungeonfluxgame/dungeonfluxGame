@@ -518,7 +518,8 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
             currency: opening.currency,
             policy: opening.policy,
             now_ms: self.clock.now_ms(),
-        });
+        })
+        .map_err(FinanceError::Funding)?;
         self.record_event(&plan).await
     }
 
@@ -535,6 +536,21 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
         email_grant_key: [u8; 32],
         currency: CurrencyTag,
     ) -> Result<TrialOutcome, FinanceError> {
+        self.grant_trial_decision_with_reserved_query(payer, email_grant_key, currency, None)
+            .await
+    }
+
+    /// Same as [`Self::grant_trial_decision`], additionally querying `reserved_micro_dollars_sql`
+    /// (taking `$1` = 16-byte payer id, returning `bigint` micro-dollars of reserved headroom such
+    /// as unclosed checkout receipts) inside the same payer-locked transaction before enforcing
+    /// the closed-loop per-account balance cap.
+    pub async fn grant_trial_decision_with_reserved_query(
+        &mut self,
+        payer: PayerId,
+        email_grant_key: [u8; 32],
+        currency: CurrencyTag,
+        reserved_micro_dollars_sql: Option<&str>,
+    ) -> Result<TrialOutcome, FinanceError> {
         let request = TrialRequest {
             event_id: EventId::from_array(self.id()),
             lot: LotId::from_array(self.id()),
@@ -545,31 +561,48 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
             policy: self.config.trial,
             now_ms: self.clock.now_ms(),
         };
+        let balance_cap = self.config.account_balance_cap_micro_dollars;
         let args = json!({
             "payer": payer.hex(),
             "email_grant_key": df_commerce::finance_ids::hex(&email_grant_key),
         });
-        let mut refused = None;
-        let committed = self
-            .run_flow("trial", args, |snapshot| {
-                match plan_trial(parse_trial_snapshot(snapshot), request) {
-                    Ok(plan) => Ok(Some(plan)),
-                    Err(FundingRefusal::Trial(decision)) => {
-                        refused = Some(decision);
-                        Ok(None)
-                    }
-                    Err(refusal) => Err(FinanceError::Funding(refusal)),
-                }
-            })
-            .await;
-        match (committed, refused) {
-            (Ok(Some(committed)), _) => Ok(TrialOutcome::Granted(committed)),
-            (Ok(None), Some(decision)) => Ok(TrialOutcome::LedgerRefused(decision)),
-            (Ok(None), None) => Err(FinanceError::Stale),
-            (Err(error), _) if error.sqlstate() == Some(TRIAL_CLAIM_REFUSED) => {
+        let transaction = self.begin().await?;
+        let snapshot = Self::lock(&transaction, "trial", args).await?;
+        let mut parsed = parse_trial_snapshot(&snapshot);
+        let current_liability = query_payer_liability_micro_dollars(&transaction, payer).await?;
+        let reserved = match reserved_micro_dollars_sql {
+            Some(sql) => {
+                let raw: i64 = transaction
+                    .query_one(sql, &[&&payer.as_bytes()[..]])
+                    .await?
+                    .try_get(0)?;
+                u64::try_from(raw).map_err(|_| bad_sql("negative reserved trial exposure"))?
+            }
+            None => 0,
+        };
+        parsed.current_balance_micro_dollars = current_liability.saturating_add(reserved);
+        parsed.balance_cap_micro_dollars = balance_cap;
+        let plan = match plan_trial(parsed, request) {
+            Ok(plan) => plan,
+            Err(FundingRefusal::Trial(decision)) => {
+                transaction.rollback().await?;
+                return Ok(TrialOutcome::LedgerRefused(decision));
+            }
+            Err(refusal) => {
+                transaction.rollback().await?;
+                return Err(FinanceError::Funding(refusal));
+            }
+        };
+        match Self::commit_plan(&transaction, &plan).await {
+            Ok(committed) => {
+                transaction.commit().await?;
+                Ok(TrialOutcome::Granted(committed))
+            }
+            Err(error) if error.sqlstate() == Some(TRIAL_CLAIM_REFUSED) => {
+                let _ = transaction.rollback().await;
                 Ok(TrialOutcome::AccountRefused)
             }
-            (Err(error), _) => Err(error),
+            Err(error) => Err(error),
         }
     }
 

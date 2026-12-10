@@ -449,7 +449,7 @@ fn operator_endpoint_paths_preserve_safe_uri_escapes_and_refuse_ambiguous_routes
         "/v1/%252e%252e/escape",
     ] {
         assert_eq!(
-            super::check_endpoint_url(&format!("https://api.example.test{path}")),
+            super::check_endpoint_url(&format!("https://api.openai.com{path}")),
             Err(ApiError::InvalidRequest),
             "{path}"
         );

@@ -79,23 +79,7 @@ impl SystemOneChoiceProvider {
                 NativeHttpCause::InvalidCredential,
             ));
         }
-        let url = reqwest::Url::parse(base_url)
-            .map_err(|_| SystemOneError::Transport(NativeHttpCause::InvalidEndpoint))?;
-        let loopback = url.scheme() == "http"
-            && url.host_str().is_some_and(|host| {
-                host.trim_matches(['[', ']'])
-                    .parse::<std::net::IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback())
-            });
-        if (url.scheme() != "https" && !loopback)
-            || url.host_str().is_none()
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-        {
-            return Err(SystemOneError::Transport(NativeHttpCause::InvalidEndpoint));
-        }
+        let (canonical_base, allow_http) = validate_base_url(base_url)?;
         let http = NativeHttp::new(
             NativeHttpLimits {
                 connect_timeout: DEADLINE,
@@ -106,12 +90,12 @@ impl SystemOneChoiceProvider {
                 maximum_header_bytes: MAXIMUM_HEADER_BYTES,
                 maximum_chunks: MAXIMUM_CHUNKS,
             },
-            loopback,
+            allow_http,
         )
         .map_err(|failure| SystemOneError::Transport(failure.cause))?;
         Ok(Self {
             http,
-            endpoint: format!("{}/v1/systemone", base_url.trim_end_matches('/')),
+            endpoint: format!("{canonical_base}/v1/systemone"),
             credential: credential.to_owned(),
             meter: MeterSlot::new(meter),
         })
@@ -194,6 +178,80 @@ impl SystemOneChoiceProvider {
     }
 }
 
+/// Validates the SystemOne base URL: allows verified loopback (`http`/`https`) for local tests,
+/// or HTTPS public non-IP domain names; rejects userinfo, query, fragment, and private/link-local
+/// or non-loopback IP literals.
+fn validate_base_url(base_url: &str) -> Result<(String, bool), SystemOneError> {
+    let invalid = || SystemOneError::Transport(NativeHttpCause::InvalidEndpoint);
+    let trimmed = base_url.trim();
+    if trimmed.is_empty()
+        || trimmed.bytes().any(|byte| !(0x21..=0x7e).contains(&byte))
+        || has_raw_userinfo(trimmed)
+    {
+        return Err(invalid());
+    }
+    let url = reqwest::Url::parse(trimmed).map_err(|_| invalid())?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.cannot_be_a_base()
+    {
+        return Err(invalid());
+    }
+    let host = url.host_str().ok_or_else(invalid)?;
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or(host);
+    let allow_http = if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
+        if !ip.is_loopback() {
+            return Err(invalid());
+        }
+        url.scheme() == "http"
+    } else if host.eq_ignore_ascii_case("localhost") {
+        url.scheme() == "http"
+    } else {
+        if url.scheme() != "https" || !is_public_domain(host) {
+            return Err(invalid());
+        }
+        false
+    };
+    Ok((url.as_str().trim_end_matches('/').to_owned(), allow_http))
+}
+
+fn has_raw_userinfo(raw_url: &str) -> bool {
+    let Some((_, rest)) = raw_url.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    authority.contains('@')
+}
+
+fn is_public_domain(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 || !host.contains('.') {
+        return false;
+    }
+    let lower = host.to_ascii_lowercase();
+    if lower.ends_with(".local")
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".internal")
+        || lower.ends_with(".home.arpa")
+    {
+        return false;
+    }
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    })
+}
+
 /// The zero-based option a Jev answer names, if it names one of `criteria` and nothing else.
 fn choice_of(response: &Value, criteria: &[String]) -> Result<usize, SystemOneError> {
     let answers = response
@@ -260,5 +318,47 @@ mod tests {
                 output_tokens: None
             }
         );
+    }
+
+    #[test]
+    fn constructor_rejects_ssrf_ips_userinfo_and_internal_domains() {
+        for allowed in [
+            "https://api.schemaflux.com",
+            "https://api.example.com/prefix/",
+            "http://127.0.0.1:8080",
+            "https://127.0.0.1:8443",
+            "http://[::1]:8080",
+            "http://localhost:8080",
+        ] {
+            assert!(
+                validate_base_url(allowed).is_ok(),
+                "expected allowed base_url: {allowed}"
+            );
+        }
+        for rejected in [
+            "https://169.254.169.254",
+            "https://169.254.169.254/latest/meta-data",
+            "https://10.0.0.1",
+            "https://192.168.1.10",
+            "https://172.16.0.1",
+            "https://[fc00::1]",
+            "https://[fe80::1]",
+            "https://[::ffff:169.254.169.254]",
+            "https://8.8.8.8",
+            "https://user:pass@api.schemaflux.com",
+            "https://@api.schemaflux.com",
+            "https://api.schemaflux.com?x=1",
+            "https://api.schemaflux.com#frag",
+            "http://api.schemaflux.com",
+            "https://metadata.google.internal",
+            "https://redis.local",
+            "https://internal",
+        ] {
+            assert_eq!(
+                validate_base_url(rejected).err(),
+                Some(SystemOneError::Transport(NativeHttpCause::InvalidEndpoint)),
+                "expected rejected base_url: {rejected}"
+            );
+        }
     }
 }

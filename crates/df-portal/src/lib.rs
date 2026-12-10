@@ -38,7 +38,7 @@ use df_customer::DevOutbox;
 use df_customer::{AccountStore, CustomerService, EmailSender};
 
 pub use client_ip::{ClientIpRefusal, NetworkRefusal, TrustedProxies, client_ip};
-pub use security::{ClientAddressPolicy, PRESESSION_COOKIE, SESSION_COOKIE};
+pub use security::{ClientAddressPolicy, ClientInfo, PRESESSION_COOKIE, SESSION_COOKIE};
 
 /// Largest accepted form body (plan 6.1).
 pub const MAXIMUM_FORM_BYTES: usize = 16 * 1024;

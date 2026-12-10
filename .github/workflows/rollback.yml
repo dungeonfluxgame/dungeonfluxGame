@@ -132,10 +132,10 @@ jobs:
             local source_ref="${image}:${tag}"
             local digest
             digest="$(docker buildx imagetools inspect "$source_ref" --format '{{json .Manifest.Digest}}' | tr -d '"')"
-            case "$digest" in
-              sha256:????????????????????????????????????????????????????????????????) ;;
-              *) echo "Could not resolve immutable digest for $source_ref" >&2; exit 1 ;;
-            esac
+            if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "Could not resolve immutable digest for $source_ref" >&2
+              exit 1
+            fi
             check_not_revoked "$digest"
             local pinned="${image}@${digest}"
             if [[ "$image" == "ghcr.io/dungeonfluxgame/dungeonflux-portal" ]]; then

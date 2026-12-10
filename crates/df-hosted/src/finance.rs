@@ -290,6 +290,21 @@ struct Inner {
     trial_cursor: std::sync::Mutex<Option<AccountId>>,
 }
 
+/// Authoritative sum of unclosed (`replayable`) checkout receipts across every known processor
+/// (`hosted.stripe_checkout`, `hosted.paypal_checkout`, `hosted.development_receipt`) for account
+/// `$1` (`bytea`, 16 bytes), in micro-dollars.
+const PENDING_CHECKOUTS_MICRO_USD_SQL: &str = "\
+    SELECT (coalesce(sum(amount_cents), 0)::bigint * 10000)::bigint FROM (\
+        SELECT amount_cents::bigint AS amount_cents FROM hosted.stripe_checkout \
+         WHERE account_id = $1 AND replayable \
+        UNION ALL \
+        SELECT amount_cents::bigint AS amount_cents FROM hosted.paypal_checkout \
+         WHERE account_id = $1 AND replayable \
+        UNION ALL \
+        SELECT amount_cents::bigint AS amount_cents FROM hosted.development_receipt \
+         WHERE account_id = $1 AND replayable\
+    ) p";
+
 impl Finance {
     /// The ledger adapter over one finance connection and the account store. Without
     /// [`Self::with_reconnect`] a closed connection stays closed and every ledger call fails
@@ -578,10 +593,11 @@ impl Finance {
         let outcome = {
             let mut service = self.inner.service.lock().await;
             service
-                .grant_trial_decision(
+                .grant_trial_decision_with_reserved_query(
                     PayerId::from_array(*account.as_bytes()),
                     key,
                     CurrencyTag::USD,
+                    Some(PENDING_CHECKOUTS_MICRO_USD_SQL),
                 )
                 .await
                 .map_err(|error| TrialFailure::Port(finance_error(error)))?
@@ -874,11 +890,15 @@ fn trial_outcome_label(outcome: &TrialOutcome) -> &'static str {
 }
 
 fn finance_error(error: df_finance::service::FinanceError) -> PortError {
+    use df_commerce::dispute::DisputeRefusal;
     use df_commerce::funding_flows::FundingRefusal;
+    use df_commerce::settlement::SettleRefusal;
     match error {
         df_finance::service::FinanceError::Funding(
             FundingRefusal::BalanceCapExceeded | FundingRefusal::SessionPoolCapExceeded,
-        ) => {
+        )
+        | df_finance::service::FinanceError::Dispute(DisputeRefusal::BalanceCapExceeded)
+        | df_finance::service::FinanceError::Settle(SettleRefusal::BalanceCapExceeded) => {
             df_observe::record_audit_line(
                 "hosted.finance_balance_cap_exceeded",
                 "SPEND finance_balance_cap_exceeded".to_owned(),

@@ -55,4 +55,14 @@ grep -Fq 'proxy_set_header Host $server_name;' "$config"
   printf '%s\n' 'unpinned proxy_set_header Host $host still present in dungeonflux.conf' >&2; exit 1
 }
 
+# R4-33: every proxied location sets X-Real-IP and strips client-supplied Forwarded headers.
+proxy_count=$(grep -Fc 'proxy_pass ' "$config")
+x_real_ip_count=$(grep -Fc 'proxy_set_header X-Real-IP $remote_addr;' "$config")
+forwarded_strip_count=$(grep -Fc 'proxy_set_header Forwarded "";' "$config")
+[[ "$proxy_count" -ge 6 && "$x_real_ip_count" -eq "$proxy_count" && "$forwarded_strip_count" -eq "$proxy_count" ]] || {
+  printf 'proxy header mismatch: proxy_pass=%s X-Real-IP=%s Forwarded=""=%s\n' \
+    "$proxy_count" "$x_real_ip_count" "$forwarded_strip_count" >&2
+  exit 1
+}
+
 printf '%s\n' 'nginx account fallback config test passed'

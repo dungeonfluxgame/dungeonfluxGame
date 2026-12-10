@@ -425,9 +425,13 @@ pub async fn generate(
     .await;
     let elapsed = started.elapsed();
     let delivered = match outcome {
-        CodexOutcome::Ready { receipt, usage } => read_delivered(receipt.path().to_owned())
-            .await
-            .map(|bytes| (bytes, usage.input_tokens(), usage.output_tokens())),
+        CodexOutcome::Ready { receipt, usage } => read_delivered(
+            receipt.path().to_owned(),
+            receipt.digest_sha256_hex().to_owned(),
+            receipt.byte_len() as u64,
+        )
+        .await
+        .map(|bytes| (bytes, usage.input_tokens(), usage.output_tokens())),
         CodexOutcome::Failed { error, .. } => Err(map_failure(error)),
         CodexOutcome::Unknown { reason, .. } => Err(map_unknown(reason)),
     };
@@ -530,14 +534,24 @@ fn cleanup_line(failure: CleanupError, error: &OneShotError) -> String {
     )
 }
 
-/// Reads the verified artifact's bytes on a blocking thread.
-async fn read_delivered(path: PathBuf) -> Result<Vec<u8>, OneShotError> {
-    tokio::task::spawn_blocking(move || std::fs::read(path))
-        .await
-        .map_err(|_| OneShotError::Internal)?
-        .map_err(|error| OneShotError::Unreadable {
-            kind: format!("{:?}", error.kind()),
-        })
+/// Reads the verified artifact's bytes on a blocking thread with strict size and SHA-256 checks.
+async fn read_delivered(
+    path: PathBuf,
+    expected_digest_hex: String,
+    max_bytes: u64,
+) -> Result<Vec<u8>, OneShotError> {
+    tokio::task::spawn_blocking(move || {
+        crate::backends::codex_cli::artifact::read_verified_bytes(
+            &path,
+            &expected_digest_hex,
+            max_bytes,
+        )
+    })
+    .await
+    .map_err(|_| OneShotError::Internal)?
+    .map_err(|error| OneShotError::Unreadable {
+        kind: format!("{error:?}"),
+    })
 }
 
 fn map_unknown(reason: UnknownReason) -> OneShotError {
@@ -876,5 +890,37 @@ mod tests {
             map_work_folder_failure(std::io::ErrorKind::ReadOnlyFilesystem),
             OneShotError::InvalidConfig("the work folder is on a read-only file system")
         );
+    }
+
+    #[tokio::test]
+    async fn read_delivered_enforces_size_bound_and_sha256_digest() {
+        let work_root = attempt_work_root("read-delivered");
+        let (folder, attempt) = AttemptFolder::create(&work_root).await.unwrap();
+        let file = attempt.outputs().join("delivered.png");
+        let bytes = tiny_png();
+        let digest = crate::lower_hex(&Sha256::digest(&bytes));
+        std::fs::write(&file, &bytes).unwrap();
+
+        let ok = read_delivered(file.clone(), digest.clone(), bytes.len() as u64)
+            .await
+            .unwrap();
+        assert_eq!(ok, bytes);
+
+        // Oversized file beyond the receipt's byte length is rejected.
+        assert!(matches!(
+            read_delivered(file.clone(), digest.clone(), (bytes.len() - 1) as u64).await,
+            Err(OneShotError::Unreadable { .. })
+        ));
+
+        // Tampered file failing SHA-256 re-verification is rejected.
+        let mut tampered = bytes.clone();
+        tampered[0] ^= 0xff;
+        std::fs::write(&file, &tampered).unwrap();
+        assert!(matches!(
+            read_delivered(file, digest, bytes.len() as u64).await,
+            Err(OneShotError::Unreadable { .. })
+        ));
+
+        let _ = folder.remove().await;
     }
 }

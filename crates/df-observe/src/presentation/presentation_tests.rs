@@ -486,3 +486,21 @@ fn every_closed_key_round_trips_and_is_unique() {
         VisualPlateState::from_key,
     );
 }
+
+#[test]
+fn timing_log_line_sanitizes_control_chars_whitespace_and_unicode_line_separators() {
+    let text = line().log_line(
+        "DISPLAY\r\nFAKE",
+        123_456,
+        "prod\u{2028}evil\u{2029}x y\t\x00",
+        1,
+    );
+    assert!(!text.contains('\n'), "newline leaked: {text:?}");
+    assert!(!text.contains('\r'), "CR leaked: {text:?}");
+    assert!(!text.contains('\0'), "NUL leaked: {text:?}");
+    assert!(!text.contains('\t'), "TAB leaked: {text:?}");
+    assert!(!text.contains('\u{2028}'), "U+2028 leaked: {text:?}");
+    assert!(!text.contains('\u{2029}'), "U+2029 leaked: {text:?}");
+    assert!(text.starts_with("DISPLAY\\r\\nFAKE line "));
+    assert!(text.contains("producer=prod\\u2028evil\\u2029x_y\\t_ "));
+}

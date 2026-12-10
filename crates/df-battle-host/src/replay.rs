@@ -198,6 +198,11 @@ pub enum ReplayLine {
     },
 }
 
+/// Maximum recorded steps retained in memory per [`Recording`].
+pub const MAX_RECORDED_STEPS: usize = 4_096;
+/// Maximum checkpoints retained in memory per [`Recording`] (step 0 is always retained).
+pub const MAX_RECORDED_CHECKPOINTS: usize = 256;
+
 /// A whole recording in memory.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Recording {
@@ -213,18 +218,56 @@ pub struct Recording {
 impl Recording {
     /// The last recorded step.
     pub fn end(&self) -> u32 {
-        u32::try_from(self.steps.len()).unwrap_or(u32::MAX)
+        self.steps.last().map_or(0, |step| step.step)
     }
 
-    /// Recorded step `step` (from 1).
-    fn step(&self, step: u32) -> &RecordedStep {
-        &self.steps[step as usize - 1]
+    /// Looks up retained step `step` (from 1), returning `None` if not retained.
+    pub(crate) fn find_step(&self, step: u32) -> Option<&RecordedStep> {
+        let first = self.steps.first()?.step;
+        let index = usize::try_from(step.checked_sub(first)?).ok()?;
+        self.steps.get(index).filter(|entry| entry.step == step)
+    }
+
+    /// Appends `recorded` while keeping [`Self::steps`] bounded at [`MAX_RECORDED_STEPS`],
+    /// evicting oldest entries when over capacity.
+    pub(crate) fn push_step(&mut self, recorded: RecordedStep) {
+        self.steps.push(recorded);
+        if self.steps.len() > MAX_RECORDED_STEPS {
+            let drop_count = self.steps.len() - MAX_RECORDED_STEPS;
+            self.steps.drain(..drop_count);
+            if let Some(oldest) = self.steps.first().map(|step| step.step) {
+                self.narrations.retain(|&step, _| step >= oldest);
+                let carry = self
+                    .revisions
+                    .range(..oldest)
+                    .next_back()
+                    .map(|(&step, rev)| (step, rev.clone()));
+                self.revisions.retain(|&step, _| step >= oldest);
+                if let Some((step, rev)) = carry {
+                    self.revisions.insert(step, rev);
+                }
+            }
+        }
+    }
+
+    /// Inserts `checkpoint` at `step` while keeping [`Self::checkpoints`] bounded at
+    /// [`MAX_RECORDED_CHECKPOINTS`], always preserving step 0.
+    pub(crate) fn insert_checkpoint(&mut self, step: u32, checkpoint: BattleCheckpoint) {
+        self.checkpoints.insert(step, checkpoint);
+        while self.checkpoints.len() > MAX_RECORDED_CHECKPOINTS {
+            let Some(&evict) = self.checkpoints.keys().find(|&&key| key > 0) else {
+                break;
+            };
+            self.checkpoints.remove(&evict);
+        }
     }
 
     fn mark_at(&self, position: u32) -> &TurnMark {
         match position {
             0 => &self.header.opening,
-            step => &self.step(step).turn,
+            step => self
+                .find_step(step)
+                .map_or(&self.header.opening, |entry| &entry.turn),
         }
     }
 
@@ -465,7 +508,12 @@ impl Timeline {
         if self.position < self.recording.end() {
             let step = self.position + 1;
             let matched = self.resimulate(runtime, step)?;
-            let played = self.recording.step(step);
+            let Some(played) = self.recording.find_step(step) else {
+                return Err(ReplayError::Unreadable {
+                    id: self.id().to_owned(),
+                    reason: format!("step {step} is no longer retained"),
+                });
+            };
             if matched {
                 record(format!(
                     "BATTLE replay step id={} at={step} end={} actor={} events={}",
@@ -485,7 +533,11 @@ impl Timeline {
         }
         let played = self.play_live(runtime, Vec::new())?;
         Ok(Advance {
-            error: played.and_then(|step| self.recording.step(step).trace.error.clone()),
+            error: played.and_then(|step| {
+                self.recording
+                    .find_step(step)
+                    .and_then(|entry| entry.trace.error.clone())
+            }),
             diverged: false,
         })
     }
@@ -503,7 +555,9 @@ impl Timeline {
             let Some(step) = self.play_live(runtime, Vec::new())? else {
                 return Ok(());
             };
-            let played = self.recording.step(step);
+            let Some(played) = self.recording.find_step(step) else {
+                return Ok(());
+            };
             if let Some(message) = &played.trace.error {
                 return Err(BattleError::Script {
                     message: message.clone(),
@@ -695,7 +749,12 @@ resimulated={resimulated} diverged={} ms={}",
     /// Plays recorded `step` again (the battle is at the step before it) and checks it; false
     /// when it differed, which is then the divergence shown.
     fn resimulate(&mut self, runtime: &BattleRuntime, step: u32) -> Result<bool, ReplayError> {
-        let recorded = self.recording.step(step);
+        let Some(recorded) = self.recording.find_step(step) else {
+            return Err(ReplayError::Unreadable {
+                id: self.id().to_owned(),
+                reason: format!("step {step} is no longer retained"),
+            });
+        };
         for write in &recorded.writes {
             runtime.set_resource(&write.resource, write.value.clone())?;
         }
@@ -714,7 +773,10 @@ scripts_changed={}",
             view.found,
             self.scripts_changed()
         ));
-        let writes = self.recording.step(step).writes.clone();
+        let writes = self
+            .recording
+            .find_step(step)
+            .map_or_else(Vec::new, |entry| entry.writes.clone());
         self.divergence = Some(Divergence {
             view,
             trace,
@@ -784,7 +846,7 @@ scripts_changed={}",
             trace,
         };
         self.write(&ReplayLine::Step(recorded.clone()));
-        self.recording.steps.push(recorded);
+        self.recording.push_step(recorded);
         self.position = step;
         if turn_start {
             self.checkpoint(runtime, step)?;
@@ -808,7 +870,7 @@ scripts_changed={}",
             step,
             checkpoint: checkpoint.clone(),
         });
-        self.recording.checkpoints.insert(step, checkpoint);
+        self.recording.insert_checkpoint(step, checkpoint);
         record(format!(
             "BATTLE replay saved id={} step={step} round={} turns={} checkpoint_bytes={} \
 file_bytes={} ms={}",
@@ -833,7 +895,7 @@ file_bytes={} ms={}",
         header.parent = Some(parent.clone());
         header.id = new_replay_id(&header.level);
         header.recorded_at_ms = now_ms();
-        self.recording.steps.truncate(shared as usize);
+        self.recording.steps.retain(|entry| entry.step <= shared);
         self.recording.checkpoints.retain(|step, _| *step <= shared);
         self.recording.revisions.retain(|step, _| *step <= shared);
         self.recording.narrations.retain(|step, _| *step <= shared);
@@ -1051,7 +1113,7 @@ pub fn read_replay(directory: &Path, id: &str) -> Result<Recording, ReplayError>
         let line = line.map_err(|error| unreadable(error.to_string()))?;
         match serde_json::from_str::<ReplayLine>(&line) {
             Ok(ReplayLine::Step(step)) if step.step == recording.end() + 1 => {
-                recording.steps.push(step);
+                recording.push_step(step);
             }
             Ok(ReplayLine::Step(step)) => {
                 return Err(unreadable(format!(
@@ -1060,7 +1122,7 @@ pub fn read_replay(directory: &Path, id: &str) -> Result<Recording, ReplayError>
                 )));
             }
             Ok(ReplayLine::Checkpoint { step, checkpoint }) if step <= recording.end() => {
-                recording.checkpoints.insert(step, checkpoint);
+                recording.insert_checkpoint(step, checkpoint);
             }
             Ok(ReplayLine::Checkpoint { step, .. }) => {
                 return Err(unreadable(format!(

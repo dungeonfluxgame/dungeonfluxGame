@@ -10,8 +10,8 @@ use df_battlefield::wire::{BattleView, DevReply, GridSource, LevelList};
 use crate::catalog::LevelCatalog;
 use crate::catalog_tests::catalog_directory;
 use crate::hand::seats::{
-    BATTLE_ROLE_DISPLAY, BATTLE_ROLE_HOST, BATTLE_SEAT_GRANT_HEADER, HeroSeats, OpenSeats,
-    SignedBattleSeats, sign_battle_seat_grant,
+    BATTLE_ROLE_DISPLAY, BATTLE_ROLE_HOST, BATTLE_ROLE_SEAT, BATTLE_SEAT_GRANT_HEADER, HeroSeats,
+    OpenSeats, SignedBattleSeats, sign_battle_seat_grant,
 };
 use crate::routes::{BattleHost, BattleHostError, BattleOutcome, BattleSettings, play_router};
 use crate::serve::dev_server_router;
@@ -601,4 +601,361 @@ async fn signed_seats_gate_gauntlet_and_telemetry_post_routes() {
         .await,
         403
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signed_seats_gate_omitted_hero_hand_and_read_routes_and_dev_router_sets_sec_headers() {
+    const SECRET: &str = "0123456789abcdef-read-routes-secret";
+    let seats: Arc<dyn HeroSeats> = Arc::new(SignedBattleSeats::new(Some(SECRET)));
+    let (host, _folders) = host_with_seats(Duration::from_secs(3600), TURNS, seats);
+    let address = listen(dev_server_router(Arc::new(host))).await;
+
+    let future_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .saturating_add(60_000);
+    let display_grant = sign_battle_seat_grant(SECRET, 0, BATTLE_ROLE_DISPLAY, future_ms).unwrap();
+    let seat_grant = sign_battle_seat_grant(SECRET, 2, BATTLE_ROLE_SEAT, future_ms).unwrap();
+
+    // Unauthenticated GETs to omitted-hero hand and all battle read routes MUST return 403.
+    for path in [
+        "/battle/hand/aaaaaaaa",
+        "/battle/state/aaaaaaaa",
+        "/battle/inspect/aaaaaaaa?col=0&row=0",
+        "/battle/timeline/aaaaaaaa",
+        "/battle/gauntlet/aaaaaaaa",
+        "/battle/finisher/aaaaaaaa",
+    ] {
+        assert_eq!(
+            request_with_grant(address, "GET", path, "", None).await,
+            403,
+            "unauthenticated GET {path} must fail closed with 403"
+        );
+    }
+
+    // Valid `*seat` and `*display` grants pass read-route authorization.
+    assert_eq!(
+        request_with_grant(
+            address,
+            "GET",
+            "/battle/hand/aaaaaaaa",
+            "",
+            Some(&seat_grant)
+        )
+        .await,
+        200
+    );
+    assert_eq!(
+        request_with_grant(
+            address,
+            "GET",
+            "/battle/state/aaaaaaaa",
+            "",
+            Some(&display_grant)
+        )
+        .await,
+        200
+    );
+    assert_eq!(
+        request_with_grant(
+            address,
+            "GET",
+            "/battle/inspect/aaaaaaaa?col=0&row=0",
+            "",
+            Some(&display_grant),
+        )
+        .await,
+        200
+    );
+    assert_eq!(
+        request_with_grant(
+            address,
+            "GET",
+            "/battle/timeline/aaaaaaaa",
+            "",
+            Some(&display_grant),
+        )
+        .await,
+        200
+    );
+    assert_eq!(
+        request_with_grant(
+            address,
+            "GET",
+            "/battle/finisher/aaaaaaaa",
+            "",
+            Some(&display_grant),
+        )
+        .await,
+        200
+    );
+    // No gauntlet started, so passing auth reaches 404 (not 403).
+    assert_eq!(
+        request_with_grant(
+            address,
+            "GET",
+            "/battle/gauntlet/aaaaaaaa",
+            "",
+            Some(&display_grant),
+        )
+        .await,
+        404
+    );
+
+    // dev_router responses carry security headers (nosniff + CSP).
+    let mut stream = TcpStream::connect(address).await.expect("connect");
+    let raw = "GET /dev/battle/replays HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+    stream.write_all(raw.as_bytes()).await.expect("send");
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.expect("read");
+    let head = String::from_utf8_lossy(&response).to_ascii_lowercase();
+    assert!(
+        head.contains("x-content-type-options: nosniff"),
+        "dev_router must include nosniff: {head}"
+    );
+    assert!(
+        head.contains("content-security-policy:"),
+        "dev_router must include CSP: {head}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vfx_log_restricts_intro_opening_cancellation_to_display_or_host_and_caps_entries() {
+    const SECRET: &str = "0123456789abcdef-vfx-intro-auth-secret";
+    const OPENING_TURNS: &str = r#"local turns = {}
+function turns.start(encounter)
+    for _, spec in ipairs(encounter) do
+        local entity = ecs.spawn()
+        ecs.set(entity, "Combatant", { id = spec.id, name = spec.name, side = spec.side,
+            kind = spec.id, size = "medium" })
+        ecs.set(entity, "Position", { col = spec.col, row = spec.row })
+        ecs.set(entity, "Health", { hp = 7, max = 7, temp = 0 })
+    end
+    ecs.set_resource("battle.turn", { round = 1, order = { "hero", "goblin" }, index = 1,
+        active = "hero", initiative = { hero = { total = 15 }, goblin = { total = 10 } } })
+    ecs.set_resource("battle.state", { phase = "running" })
+    host.event("battle_start", { heroes = 1, foes = 1 })
+    host.event("initiative", { who = "hero", faces = { 15 }, kept = 15, bonus = 0, total = 15 })
+    host.event("initiative", { who = "goblin", faces = { 10 }, kept = 10, bonus = 0, total = 10 })
+end
+function turns.tick() end
+return turns"#;
+
+    let seats: Arc<dyn HeroSeats> = Arc::new(SignedBattleSeats::new(Some(SECRET)));
+    let (host, _folders) = host_with_seats(Duration::from_secs(3600), OPENING_TURNS, seats);
+    let host = Arc::new(host);
+    host.start(LEVEL, Vec::new()).await.expect("start");
+    let arena = host.running(LEVEL).await.expect("arena");
+    assert!(arena.holds_opening(), "opening hold starts active");
+    let number = arena.opening(&[]).expect("opening").number;
+    let address = listen(play_router(Arc::clone(&host))).await;
+
+    let future_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .saturating_add(60_000);
+    let hero_grant = sign_battle_seat_grant(SECRET, 2, "hero", future_ms).unwrap();
+    let seat_grant = sign_battle_seat_grant(SECRET, 3, BATTLE_ROLE_SEAT, future_ms).unwrap();
+    let display_grant = sign_battle_seat_grant(SECRET, 0, BATTLE_ROLE_DISPLAY, future_ms).unwrap();
+
+    let intro_skip = serde_json::json!({
+        "entries": [{
+            "phase": "end",
+            "seq": number,
+            "recipe": "intro",
+            "part": "skip",
+            "at_ms": 100.0,
+            "duration_ms": 100.0
+        }]
+    })
+    .to_string();
+
+    // Seated hero and `*seat` grants CANNOT send intro reports or cancel TV opening hold.
+    assert_eq!(
+        request_with_grant(
+            address,
+            "POST",
+            "/battle/vfx-log/aaaaaaaa",
+            &intro_skip,
+            Some(&hero_grant),
+        )
+        .await,
+        403
+    );
+    assert!(arena.holds_opening(), "hero grant must not clear hold");
+
+    assert_eq!(
+        request_with_grant(
+            address,
+            "POST",
+            "/battle/vfx-log/aaaaaaaa",
+            &intro_skip,
+            Some(&seat_grant),
+        )
+        .await,
+        403
+    );
+    assert!(arena.holds_opening(), "*seat grant must not clear hold");
+
+    // `*display` grant CAN report intro end/skip and release the TV opening hold.
+    assert_eq!(
+        request_with_grant(
+            address,
+            "POST",
+            "/battle/vfx-log/aaaaaaaa",
+            &intro_skip,
+            Some(&display_grant),
+        )
+        .await,
+        204
+    );
+    assert!(!arena.holds_opening(), "*display grant releases hold");
+
+    // Flood with > MOST_LOG_ENTRIES intro entries is bounded and accepted cleanly for display.
+    let mut entries = Vec::with_capacity(crate::vfx::MOST_LOG_ENTRIES + 20);
+    for seq in 0..(crate::vfx::MOST_LOG_ENTRIES + 20) {
+        entries.push(serde_json::json!({
+            "phase": "start",
+            "seq": seq,
+            "recipe": "intro",
+            "part": "card",
+            "at_ms": 1.0,
+            "duration_ms": 1.0
+        }));
+    }
+    let flood = serde_json::json!({ "entries": entries }).to_string();
+    assert_eq!(
+        request_with_grant(
+            address,
+            "POST",
+            "/battle/vfx-log/aaaaaaaa",
+            &flood,
+            Some(&display_grant),
+        )
+        .await,
+        204
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_gauntlet_next_requests_cannot_skip_a_wave() {
+    const GAUNTLET_TURNS: &str = r#"local turns = {}
+function turns.start(encounter)
+    for _, spec in ipairs(encounter) do
+        local entity = ecs.spawn()
+        ecs.set(entity, "Combatant", { id = spec.id, name = spec.name, side = spec.side,
+            kind = spec.id, size = "medium" })
+        ecs.set(entity, "Position", { col = spec.col, row = spec.row })
+        ecs.set(entity, "Health", { hp = 7, max = 7, temp = 0 })
+    end
+    ecs.set_resource("battle.turn", { round = 1, order = { "hero", "goblin" }, index = 1,
+        active = "hero" })
+    local cfg = ecs.get_resource("battle.config") or {}
+    if cfg.preset == "gauntlet_w1_ambush" then
+        ecs.set_resource("battle.state",
+            { phase = "ended", winner = "heroes", reason = "enemies_defeated" })
+    else
+        ecs.set_resource("battle.state", { phase = "running" })
+    end
+end
+function turns.tick() end
+return turns"#;
+
+    let (host, _folders) = host(Duration::from_secs(3600), GAUNTLET_TURNS);
+    let address = listen(dev_server_router(Arc::new(host))).await;
+    let (start_status, _, _) =
+        request(address, "POST", "/dev/battle/gauntlet/aaaaaaaa/start").await;
+    assert_eq!(start_status, 200);
+
+    let (s1, s2) = tokio::join!(
+        request_with_grant(address, "POST", "/battle/gauntlet/aaaaaaaa/next", "", None),
+        request_with_grant(address, "POST", "/battle/gauntlet/aaaaaaaa/next", "", None),
+    );
+    let mut statuses = [s1, s2];
+    statuses.sort_unstable();
+    assert_eq!(
+        statuses,
+        [200, 409],
+        "concurrent advance must accept one (200) and reject the second (409)"
+    );
+
+    let (status, _, body) = get(address, "/battle/gauntlet/aaaaaaaa").await;
+    assert_eq!(status, 200);
+    let view: serde_json::Value = serde_json::from_slice(&body).expect("gauntlet json");
+    assert_eq!(
+        view["wave_number"],
+        serde_json::json!(2),
+        "gauntlet must advance to wave 2, never skipping to wave 3"
+    );
+}
+
+#[test]
+fn csrf_guard_header_validation_rejects_non_ascii_and_spoofed_forwarded_proto() {
+    use axum::http::{HeaderMap, HeaderValue, header};
+
+    let mut spoofed = HeaderMap::new();
+    spoofed.insert(header::HOST, HeaderValue::from_static("dungeonflux.com"));
+    spoofed.insert(
+        header::ORIGIN,
+        HeaderValue::from_static("http://dungeonflux.com"),
+    );
+    spoofed.insert("x-forwarded-proto", HeaderValue::from_static("http, https"));
+    assert!(crate::routes::validate_mutating_request_headers(&spoofed).is_err());
+
+    let mut non_ascii_ct = HeaderMap::new();
+    non_ascii_ct.insert(header::HOST, HeaderValue::from_static("localhost"));
+    non_ascii_ct.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_bytes(b"text/plain\xff").expect("bytes"),
+    );
+    assert!(crate::routes::validate_mutating_request_headers(&non_ascii_ct).is_err());
+
+    let mut dup_host = HeaderMap::new();
+    dup_host.append(header::HOST, HeaderValue::from_static("localhost"));
+    dup_host.append(header::HOST, HeaderValue::from_static("evil.example"));
+    assert!(crate::routes::validate_mutating_request_headers(&dup_host).is_err());
+}
+
+#[test]
+fn read_bounded_within_enforces_root_containment_regular_files_and_size_limit() {
+    let outer = tempfile::tempdir().expect("outer");
+    let root = outer.path().join("root");
+    std::fs::create_dir_all(&root).expect("root");
+    let inside = root.join("ok.txt");
+    std::fs::write(&inside, b"hello").expect("write inside");
+    let outside = outer.path().join("secret.txt");
+    std::fs::write(&outside, b"top-secret").expect("write outside");
+
+    // File inside root succeeds.
+    assert_eq!(
+        crate::routes::read_bounded_within(&root, &inside, 64),
+        Ok(b"hello".to_vec())
+    );
+    // Size limit enforced.
+    assert_eq!(
+        crate::routes::read_bounded_within(&root, &inside, 4),
+        Err(crate::routes::SendError::TooLarge)
+    );
+    // Directory is rejected.
+    assert_eq!(
+        crate::routes::read_bounded_within(&root, &root, 64),
+        Err(crate::routes::SendError::Missing)
+    );
+    // Escape via `..` outside root is rejected.
+    assert_eq!(
+        crate::routes::read_bounded_within(&root, &root.join("../secret.txt"), 64),
+        Err(crate::routes::SendError::Missing)
+    );
+    // Symlink pointing outside root is rejected when the OS allows creating symlinks.
+    let link = root.join("escape.txt");
+    #[cfg(unix)]
+    let link_created = std::os::unix::fs::symlink(&outside, &link).is_ok();
+    #[cfg(windows)]
+    let link_created = std::os::windows::fs::symlink_file(&outside, &link).is_ok();
+    if link_created {
+        assert_eq!(
+            crate::routes::read_bounded_within(&root, &link, 64),
+            Err(crate::routes::SendError::Missing)
+        );
+    }
 }

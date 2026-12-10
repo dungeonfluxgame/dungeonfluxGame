@@ -11,7 +11,7 @@ use serde::Deserialize;
 
 use df_battlefield::finisher::{FinisherList, FinisherLogReport};
 
-use crate::routes::{BattleHost, send_file};
+use crate::routes::{BattleHost, send_file_within};
 use crate::view::{combatant_view, number_shared_names};
 
 fn record(line: String) {
@@ -19,7 +19,18 @@ fn record(line: String) {
 }
 
 /// GET `finisher::path::LIST`: `level`'s newest finishers.
-pub async fn list(State(host): State<Arc<BattleHost>>, Path(level): Path<String>) -> Response {
+pub async fn list(
+    State(host): State<Arc<BattleHost>>,
+    Path(level): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if host.seats().check_telemetry(&headers).await.is_err() {
+        return (
+            StatusCode::FORBIDDEN,
+            "seat or display authorization required",
+        )
+            .into_response();
+    }
     match host.finisher() {
         Some(finisher) => Json(finisher.list(&level)).into_response(),
         None => Json(FinisherList::default()).into_response(),
@@ -28,13 +39,13 @@ pub async fn list(State(host): State<Arc<BattleHost>>, Path(level): Path<String>
 
 /// GET `finisher::path::CLIP`: a cached clip.
 pub async fn clip(State(host): State<Arc<BattleHost>>, Path(clip): Path<String>) -> Response {
-    let Some(path) = host
-        .finisher()
-        .and_then(|finisher| finisher.clip_path(&clip))
-    else {
+    let Some((root, path)) = host.finisher().and_then(|finisher| {
+        let path = finisher.clip_path(&clip)?;
+        Some((finisher.clips_directory().to_path_buf(), path))
+    }) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    send_file(path, "clip.mp4", false).await
+    send_file_within(root, path, "clip.mp4", false).await
 }
 
 /// POST `finisher::path::LOG`: records what the page did with `level`'s clips.

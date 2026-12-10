@@ -185,6 +185,12 @@ impl LevelCatalog {
         self.levels.iter().find(|level| level.entry.id == id)
     }
 
+    /// The folder on disk containing served level `id`'s files.
+    pub fn level_directory(&self, id: &str) -> Option<PathBuf> {
+        self.level(id)
+            .map(|level| self.directory.join(&level.entry.id))
+    }
+
     /// The level list the page is sent.
     pub fn list(&self) -> LevelList {
         LevelList {

@@ -17,7 +17,9 @@ use crate::closeup::{CloseUp, scene_closeup};
 use crate::dom::{append, element, set_style, text_element};
 use crate::fixture::TvScene;
 use crate::home::glyph::HomeIcon;
-use crate::image_layout::{ImageLayout, anchored_place, marker_place, percent_text, speaker_masks};
+use crate::image_layout::{
+    ImageLayout, anchored_place, marker_place, percent_text, speaker_masks, valid_mask_data_uri,
+};
 use crate::kit::KitPanels;
 use crate::kit::caption_bar::CaptionBar;
 use crate::kit::speaker::SpeakerPanel;
@@ -117,6 +119,9 @@ pub fn anchored(document: &Document, scene: &TvScene) -> Result<Option<Element>,
     let fit = PlateFit::of_picture(layout.picture());
     // The speakers' outlines come first, so every bubble is over them.
     for (character, mask) in speaker_masks(&card.bubbles, Some(layout)) {
+        if !valid_mask_data_uri(mask) {
+            continue;
+        }
         append(&root, &outline_element(document, character, mask, fit)?)?;
         any = true;
     }

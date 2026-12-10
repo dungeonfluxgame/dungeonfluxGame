@@ -29,6 +29,9 @@ pub enum DisputeRefusal {
     ResolutionOutOfRange,
     /// The operation of a review resolution already committed a different decision.
     ResolutionConflict,
+    /// Restoring credit would push the payer's total credit liability balance above the
+    /// closed-loop balance ceiling (FinCEN / Florida Ch. 560).
+    BalanceCapExceeded,
     Entry(EntryRefusal),
     Plan(PlanRefusal),
 }
@@ -87,6 +90,12 @@ pub struct DisputeSnapshot {
     pub payment_disputed_micro_dollars: u64,
     pub payment_object_revision: i64,
     pub payment_revision: i64,
+    /// Payer's authoritative total credit liability across all lot-scoped liability buckets
+    /// (`2110`, `2120`, `2130`, `2140`, `2150`, `2160`, `2210`, `2220`, `2230`, `2500`).
+    pub payer_liability_micro_dollars: u64,
+    /// Configured per-account balance cap in micro-dollars, hard-clamped to
+    /// [`crate::margin::FINCEN_CLOSED_LOOP_MAX_MICRO_USD`].
+    pub balance_cap_micro_dollars: u64,
 }
 
 #[derive(Debug, Clone)]

@@ -236,6 +236,12 @@ pub(crate) fn routes(
     audience: Audience,
     traffic: Arc<PlayerTraffic>,
 ) -> Router {
+    if matches!(audience, Audience::Table { https: true, .. }) {
+        state.set_audience_https(true);
+    }
+    if matches!(audience, Audience::Table { .. }) {
+        state.spend().set_enforced(true);
+    }
     let guard = ListenerGuard::new(Arc::clone(&state), audience);
     let reads = Router::new()
         // A phone is sent the frame as a phone draws it, never the shared screen's whole frame.

@@ -2,10 +2,12 @@
 
 use std::io::Cursor;
 
-use image::{DynamicImage, ImageFormat, ImageReader};
+use image::{DynamicImage, ImageFormat, ImageReader, Limits};
 
 pub const MAX_UPLOAD_BYTES: usize = 10 * 1024 * 1024;
 pub const MAX_IMAGE_PIXELS: u64 = 20_000_000;
+/// Hard cap on decoder allocations inside `validate_image_with_limits` (128 MiB).
+const MAX_DECODE_ALLOC_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageRejection {
@@ -75,7 +77,10 @@ pub fn validate_image_with_limits(
     if is_animated(bytes, format)? {
         return Err(ImageRejection::Animated);
     }
-    let reader = ImageReader::with_format(Cursor::new(bytes), format);
+    let mut probe_limits = Limits::default();
+    probe_limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
+    reader.limits(probe_limits);
     let (width_px, height_px) = reader
         .into_dimensions()
         .map_err(|_| ImageRejection::InvalidHeader)?;
@@ -85,8 +90,13 @@ pub fn validate_image_with_limits(
     if pixels == 0 || pixels > max_pixels {
         return Err(ImageRejection::TooManyPixels);
     }
-    let decoded = image::load_from_memory_with_format(bytes, format)
-        .map_err(|_| ImageRejection::DecodeFailed)?;
+    let mut decode_limits = Limits::default();
+    decode_limits.max_image_width = Some(width_px);
+    decode_limits.max_image_height = Some(height_px);
+    decode_limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
+    let mut decoder = ImageReader::with_format(Cursor::new(bytes), format);
+    decoder.limits(decode_limits);
+    let decoded = decoder.decode().map_err(|_| ImageRejection::DecodeFailed)?;
     let output = encode_without_metadata(decoded, format)?;
     Ok(ValidatedImage {
         bytes: output,
@@ -372,6 +382,29 @@ mod tests {
         let validated = validate_image(&bytes, "image/png", "png").expect("valid image");
 
         assert!(!validated.bytes.windows(3).any(|window| window == b"GPS"));
+    }
+
+    #[test]
+    fn rgba16_png_exceeding_decode_alloc_cap_is_rejected_without_oom() {
+        // 4100 x 4100 = 16.81M pixels (<= MAX_IMAGE_PIXELS), but 16-bit RGBA requires
+        // ~134.5 MiB (> MAX_DECODE_ALLOC_BYTES = 128 MiB). Explicit `image::Limits`
+        // rejects it cleanly before allocating the pixel buffer.
+        let mut ihdr = Vec::with_capacity(13);
+        ihdr.extend_from_slice(&4100_u32.to_be_bytes());
+        ihdr.extend_from_slice(&4100_u32.to_be_bytes());
+        ihdr.push(16); // bit depth = 16
+        ihdr.push(6); // color type = RGBA
+        ihdr.extend_from_slice(&[0, 0, 0]);
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.extend_from_slice(&png_chunk(b"IHDR", &ihdr));
+        let idat = [0x78, 0x9c, 0x03, 0x00, 0x00, 0x00, 0x00, 1];
+        bytes.extend_from_slice(&png_chunk(b"IDAT", &idat));
+        bytes.extend_from_slice(&png_chunk(b"IEND", &[]));
+
+        assert_eq!(
+            validate_image(&bytes, "image/png", "png"),
+            Err(ImageRejection::DecodeFailed)
+        );
     }
 
     fn png_crc32(bytes: &[u8]) -> u32 {

@@ -8,11 +8,11 @@
 //! as the same bytes, and the signal that wakes the host's clock when something starts to move. It
 //! decides nothing about requests: `server` and `playground` own their routes.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 #[cfg(feature = "dev-surfaces")]
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -64,6 +64,59 @@ pub(crate) fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
         .zip(right.iter())
         .fold(0_u8, |acc, (a, b)| acc | (a ^ b))
         == 0
+}
+
+/// Bounds concurrent live WebSocket tunnels per principal or peer IP key, releasing on drop.
+#[derive(Debug)]
+pub(crate) struct PrincipalTunnelLimiter {
+    max_per_key: usize,
+    counts: Mutex<HashMap<String, usize>>,
+}
+
+/// RAII slot guard held for the lifetime of a WebSocket tunnel under [`PrincipalTunnelLimiter`].
+#[derive(Debug)]
+pub(crate) struct PrincipalTunnelGuard {
+    limiter: Arc<PrincipalTunnelLimiter>,
+    key: String,
+}
+
+impl PrincipalTunnelLimiter {
+    pub(crate) fn new(max_per_key: usize) -> Self {
+        Self {
+            max_per_key,
+            counts: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub(crate) fn try_acquire(self: &Arc<Self>, key: String) -> Option<PrincipalTunnelGuard> {
+        let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
+        let entry = counts.entry(key.clone()).or_insert(0);
+        if *entry >= self.max_per_key {
+            return None;
+        }
+        *entry += 1;
+        Some(PrincipalTunnelGuard {
+            limiter: Arc::clone(self),
+            key,
+        })
+    }
+}
+
+impl Drop for PrincipalTunnelGuard {
+    fn drop(&mut self) {
+        let mut counts = self
+            .limiter
+            .counts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = counts.get_mut(&self.key) {
+            if *count <= 1 {
+                counts.remove(&self.key);
+            } else {
+                *count -= 1;
+            }
+        }
+    }
 }
 
 /// Extracts the trimmed value of cookie `name` from any `Cookie` header in `headers`.
@@ -335,16 +388,19 @@ pub struct AppState {
     battle_session: crate::battle_session::BattleSession,
     /// Per-host CSPRNG (or `DF_DISPLAY_TOKEN`) bearer token authorizing shared TV frames.
     display_token: String,
+    /// Whether the player listener serves an HTTPS public table audience (`Audience::Table`).
+    audience_https: AtomicBool,
     /// Bounded live concurrency semaphore for `/playground/grpc` WebSocket tunnels.
     grpc_live_permits: Arc<Semaphore>,
-    /// Bounded admission handle for player-only gRPC-over-WebSocket tunnels (`/playground/grpc`).
-    grpc_admission: df_rpc_bridge::NativeAdmission,
-    /// One-shot Tonic incoming stream for player-only WS upgrades.
-    grpc_incoming: Mutex<Option<df_rpc_bridge::NativeIncoming>>,
-    /// Bounded admission handle for shared-authorized gRPC-over-WebSocket tunnels.
-    grpc_authorized_admission: df_rpc_bridge::NativeAdmission,
-    /// One-shot Tonic incoming stream for shared-authorized WS upgrades (dev or TV/host).
-    grpc_authorized_incoming: Mutex<Option<df_rpc_bridge::NativeIncoming>>,
+    /// Bounded sub-pool capping unauthenticated `/playground/grpc` tunnels so seated players
+    /// and TV displays can never be starved.
+    grpc_unauth_permits: Arc<Semaphore>,
+    /// Per-principal/IP cap for concurrent live `/playground/grpc` WebSocket tunnels.
+    grpc_principal_limiter: Arc<PrincipalTunnelLimiter>,
+    /// Bounded live concurrency semaphore for `/battle/grpc` WebSocket proxy tunnels.
+    battle_ws_permits: Arc<Semaphore>,
+    /// Per-principal/IP cap for concurrent live `/battle/grpc` WebSocket proxy tunnels.
+    battle_ws_principal_limiter: Arc<PrincipalTunnelLimiter>,
     /// The seat actions' work, on tasks of their own that shutdown waits for.
     owned: crate::blocking::OwnedWork,
 }
@@ -376,14 +432,19 @@ impl AppState {
             &playground.snapshot().controls,
             sink.level() == crate::observe::EventLevel::Verbose,
         ));
-        let grpc_cap = std::num::NonZeroUsize::new(crate::grpc::MAX_PLAYGROUND_GRPC_TUNNELS)
-            .expect("non-zero gRPC tunnel capacity");
-        let (grpc_admission, grpc_incoming) = df_rpc_bridge::NativeIncoming::bounded(grpc_cap)
-            .expect("gRPC tunnel capacity is within Tokio semaphore limit");
-        let (grpc_authorized_admission, grpc_authorized_incoming) =
-            df_rpc_bridge::NativeIncoming::bounded(grpc_cap)
-                .expect("gRPC tunnel capacity is within Tokio semaphore limit");
         let grpc_live_permits = Arc::new(Semaphore::new(crate::grpc::MAX_PLAYGROUND_GRPC_TUNNELS));
+        let grpc_unauth_permits = Arc::new(Semaphore::new(
+            crate::grpc::MAX_UNAUTHENTICATED_GRPC_TUNNELS,
+        ));
+        let grpc_principal_limiter = Arc::new(PrincipalTunnelLimiter::new(
+            crate::grpc::MAX_GRPC_TUNNELS_PER_PRINCIPAL,
+        ));
+        let battle_ws_permits = Arc::new(Semaphore::new(
+            crate::battle_proxy::MAX_WS_PROXY_CONNECTIONS,
+        ));
+        let battle_ws_principal_limiter = Arc::new(PrincipalTunnelLimiter::new(
+            crate::battle_proxy::MAX_BATTLE_WS_PER_PRINCIPAL,
+        ));
         let display_token = resolve_display_token();
         Self {
             canvas: Mutex::new(canvas),
@@ -430,11 +491,12 @@ impl AppState {
             toggles,
             battle_session: crate::battle_session::BattleSession::default(),
             display_token,
+            audience_https: AtomicBool::new(false),
             grpc_live_permits,
-            grpc_admission,
-            grpc_incoming: Mutex::new(Some(grpc_incoming)),
-            grpc_authorized_admission,
-            grpc_authorized_incoming: Mutex::new(Some(grpc_authorized_incoming)),
+            grpc_unauth_permits,
+            grpc_principal_limiter,
+            battle_ws_permits,
+            battle_ws_principal_limiter,
             owned: crate::blocking::OwnedWork::default(),
         }
     }
@@ -627,30 +689,32 @@ impl AppState {
         self.seat_of_headers(headers).await == Some(host_seat)
     }
 
+    pub(crate) fn set_audience_https(&self, https: bool) {
+        self.audience_https.store(https, Ordering::Relaxed);
+    }
+
+    pub(crate) fn audience_is_https(&self) -> bool {
+        self.audience_https.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn grpc_live_permits(&self) -> &Arc<Semaphore> {
         &self.grpc_live_permits
     }
 
-    pub(crate) fn grpc_admission(&self) -> &df_rpc_bridge::NativeAdmission {
-        &self.grpc_admission
+    pub(crate) fn grpc_unauth_permits(&self) -> &Arc<Semaphore> {
+        &self.grpc_unauth_permits
     }
 
-    pub(crate) fn take_grpc_incoming(&self) -> Option<df_rpc_bridge::NativeIncoming> {
-        self.grpc_incoming
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
+    pub(crate) fn grpc_principal_limiter(&self) -> &Arc<PrincipalTunnelLimiter> {
+        &self.grpc_principal_limiter
     }
 
-    pub(crate) fn grpc_authorized_admission(&self) -> &df_rpc_bridge::NativeAdmission {
-        &self.grpc_authorized_admission
+    pub(crate) fn battle_ws_permits(&self) -> &Arc<Semaphore> {
+        &self.battle_ws_permits
     }
 
-    pub(crate) fn take_grpc_authorized_incoming(&self) -> Option<df_rpc_bridge::NativeIncoming> {
-        self.grpc_authorized_incoming
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
+    pub(crate) fn battle_ws_principal_limiter(&self) -> &Arc<PrincipalTunnelLimiter> {
+        &self.battle_ws_principal_limiter
     }
 
     /// Records a structured runtime log event into the bounded ring buffer and emits it to

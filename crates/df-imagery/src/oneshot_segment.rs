@@ -49,8 +49,8 @@ pub const DEFAULT_ENDPOINT: &str = "https://queue.fal.run";
 pub const DEFAULT_MODEL: &str = "fal-ai/sam-3-1/image-rle";
 /// The most instances one scan returns (the supplier contract's bound).
 pub const MAXIMUM_MASKS: u32 = 32;
-/// The largest answer read, in bytes: the native HTTP client's own ceiling.
-pub const MAXIMUM_RESPONSE_BYTES: usize = df_providers::MAXIMUM_BODY_BYTES;
+/// The largest JSON answer read from a segmentation scan, in bytes (16 MiB).
+pub const MAXIMUM_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 /// The longest a scan may take: the native HTTP client's own ceiling.
 pub const MAXIMUM_TIMEOUT: Duration = df_providers::MAXIMUM_EXCHANGE_TIME;
 /// The most decoded picture memory the preparation may use, in bytes.
@@ -274,8 +274,7 @@ pub async fn segment(
     if answer.status == RATE_LIMITED_STATUS {
         return Err(answered(SegmentCause::RateLimited));
     }
-    let malformed = |_| answered(SegmentCause::Malformed);
-    let value: serde_json::Value = serde_json::from_slice(&answer.body).map_err(malformed)?;
+    let value = parse_segmentation_json(&answer.body).map_err(answered)?;
     let masks = parse_segmentation(&value, prompt, width_px, height_px, maximum_masks)
         .map_err(|_| answered(SegmentCause::Malformed))?;
     Ok(Segmented {
@@ -290,6 +289,23 @@ pub async fn segment(
 
 /// The HTTP status a supplier rate limit answers with.
 const RATE_LIMITED_STATUS: u16 = 429;
+/// Maximum JSON nesting depth accepted in a segmentation response.
+const MAXIMUM_JSON_DEPTH: usize = 16;
+/// Maximum JSON nodes accepted in a segmentation response.
+const MAXIMUM_JSON_NODES: usize = 262_144;
+
+/// Parses a segmentation response JSON body under strict byte, depth, node, and unique-key caps.
+fn parse_segmentation_json(bytes: &[u8]) -> Result<serde_json::Value, SegmentCause> {
+    df_providers::parse_unique_json(
+        bytes,
+        df_providers::TextSchemaLimits {
+            maximum_schema_bytes: MAXIMUM_RESPONSE_BYTES,
+            maximum_depth: MAXIMUM_JSON_DEPTH,
+            maximum_nodes: MAXIMUM_JSON_NODES,
+        },
+    )
+    .map_err(|_| SegmentCause::Malformed)
+}
 
 /// How far a submit that returned no answer got: refused before sending, or possibly sent.
 fn submit_send_state(error: &RuntimeError) -> SendState {
@@ -817,5 +833,26 @@ mod tests {
     fn the_config_never_prints_its_key() {
         let text = format!("{:?}", config(DEFAULT_MODEL, "very-secret-key"));
         assert!(!text.contains("very-secret-key"));
+    }
+
+    #[test]
+    fn parse_segmentation_json_rejects_deep_nesting_duplicate_keys_and_oversized_bodies() {
+        assert!(parse_segmentation_json(br#"{"rle":[],"scores":[]}"#).is_ok());
+
+        // Duplicate keys must be rejected.
+        assert_eq!(
+            parse_segmentation_json(br#"{"rle":[],"rle":[]}"#),
+            Err(SegmentCause::Malformed)
+        );
+
+        // Deeply nested JSON exceeding MAXIMUM_JSON_DEPTH must be rejected.
+        let deep = format!("{}{}", "[".repeat(32), "]".repeat(32));
+        assert_eq!(
+            parse_segmentation_json(deep.as_bytes()),
+            Err(SegmentCause::Malformed)
+        );
+
+        // Response cap is strictly bounded below 256 MiB (16 MiB).
+        assert_eq!(MAXIMUM_RESPONSE_BYTES, 16 * 1024 * 1024);
     }
 }

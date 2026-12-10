@@ -30,7 +30,7 @@ services:
     secrets:
       - db_password
     tmpfs:
-      - /tmp:rw,noexec,nosuid,size=96m,mode=1777
+      - /tmp:rw,noexec,nosuid,nodev,size=96m,mode=1777
     healthcheck:
       test: [CMD, /usr/bin/curl, --fail, --silent, --show-error, http://127.0.0.1:63309/gameplay]
       interval: 30s

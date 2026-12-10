@@ -1181,15 +1181,25 @@ async fn codex(
         codex_cli::CodexOutcome::Ready { receipt, usage } => {
             let observed = codex_usage(usage);
             let path = receipt.path().to_owned();
+            let expected_digest = receipt.digest_sha256_hex().to_owned();
+            let max_bytes = receipt.byte_len() as u64;
             let unread = |error| DispatchFailure {
                 error,
                 usage: Some(codex_usage(usage)),
                 api: None,
             };
-            let bytes = tokio::task::spawn_blocking(move || std::fs::read(path))
-                .await
-                .map_err(|_| unread(RuntimeError::WorkerFailed))?
-                .map_err(|_| unread(RuntimeError::StorageUnavailable))?;
+            let bytes = tokio::task::spawn_blocking(move || {
+                codex_cli::artifact::read_verified_bytes(&path, &expected_digest, max_bytes)
+            })
+            .await
+            .map_err(|_| unread(RuntimeError::WorkerFailed))?
+            .map_err(|error| match error {
+                codex_cli::artifact::ArtifactError::DigestMismatch
+                | codex_cli::artifact::ArtifactError::TooLarge { .. } => unread(
+                    RuntimeError::SupplierFailure(crate::execution::FailureCause::InvalidOutput),
+                ),
+                _ => unread(RuntimeError::StorageUnavailable),
+            })?;
             Ok(ExecutedImage {
                 bytes,
                 units: observed.units,

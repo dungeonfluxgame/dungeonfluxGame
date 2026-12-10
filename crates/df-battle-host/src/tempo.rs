@@ -33,7 +33,7 @@ use df_tempo::presentation::TempoPhase;
 use df_tempo::run::TempoRun;
 use df_types::RevisionLabel;
 
-use crate::routes::{BattleHost, send_file};
+use crate::routes::{BattleHost, send_file_within};
 use crate::view::combatant_view;
 
 pub mod compose;
@@ -737,15 +737,31 @@ pub fn read_table(assets_directory: &std::path::Path) -> Option<MusicTable> {
     }
 }
 
-/// The file of music track `track`: the table's, else the composed pool's.
-fn track_path(assets_directory: &std::path::Path, track: &str) -> Option<PathBuf> {
+/// The containment root and file of music track `track`: the table's, else the composed pool's.
+fn track_path(assets_directory: &std::path::Path, track: &str) -> Option<(PathBuf, PathBuf)> {
     let table_path = assets_directory.join(MUSIC_TABLE_FILE);
     let from_table = MusicTable::read(&table_path).ok().and_then(|table| {
-        table_path
-            .parent()
-            .and_then(|directory| table.track_file(directory, track))
+        let directory = table_path.parent()?;
+        let path = table.track_file(directory, track)?;
+        let music_root = directory.join(&table.music_directory);
+        let allowed_base = if table.music_directory == table::SHIPPED_MUSIC_DIRECTORY {
+            assets_directory.parent().unwrap_or(assets_directory)
+        } else {
+            directory
+        };
+        let canonical_base = std::fs::canonicalize(allowed_base).ok()?;
+        let canonical_root = std::fs::canonicalize(&music_root).ok()?;
+        if !canonical_root.starts_with(&canonical_base) {
+            return None;
+        }
+        Some((canonical_root, path))
     });
-    from_table.or_else(|| compose::installed().and_then(|composer| composer.track_file(track)))
+    from_table.or_else(|| {
+        compose::installed().and_then(|composer| {
+            let path = composer.track_file(track)?;
+            Some((composer.directory().to_path_buf(), path))
+        })
+    })
 }
 
 /// `GET` a music track by id ([`df_battlefield::wire::path::MUSIC_FILE`]).
@@ -763,12 +779,12 @@ pub(crate) async fn music_file(
     let wanted = track.clone();
     let found = tokio::task::spawn_blocking(move || track_path(&assets, &wanted)).await;
     match found {
-        Ok(Some(path)) => {
+        Ok(Some((root, path))) => {
             let file = path
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            send_file(path, &file, false).await
+            send_file_within(root, path, &file, false).await
         }
         Ok(None) => {
             record(format!(

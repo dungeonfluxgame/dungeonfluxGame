@@ -116,16 +116,48 @@ pub(crate) fn decode_bounded_beside(
     if has_icc_profile(bytes, format) {
         return Err(RasterError::UnsupportedColorProfile);
     }
-    let (width_px, height_px) = ImageReader::with_format(Cursor::new(bytes), format)
-        .into_dimensions()
+    let decoder = ImageReader::with_format(Cursor::new(bytes), format)
+        .into_decoder()
         .map_err(|_| RasterError::DecodeFailed)?;
+    let (width_px, height_px) = decoder.dimensions();
+    let decoded_bytes = decoder.total_bytes();
+    let color_type = decoder.color_type();
     budget.check_pixels(width_px, height_px)?;
-    budget.check_retained(resident_bytes, rgba_bytes(width_px, height_px))?;
-    let decoded = image::load_from_memory_with_format(bytes, format)
-        .map_err(|_| RasterError::DecodeFailed)?;
-    let mut rgba = decoded.to_rgba8();
-    if format == ImageFormat::Jpeg {
-        rgba = apply_orientation(rgba, parse_exif_orientation(bytes));
+    let working_bytes = rgba_bytes(width_px, height_px);
+    // `.into_rgba8()` moves `Rgba8` without copying; other formats (e.g., 16-bit RGBA or RGB)
+    // hold both the decoded buffer and the converted RGBA8 raster simultaneously.
+    let conversion_peak = if color_type == image::ColorType::Rgba8 {
+        decoded_bytes.max(working_bytes)
+    } else {
+        decoded_bytes.saturating_add(working_bytes)
+    };
+    let orientation = if format == ImageFormat::Jpeg {
+        parse_exif_orientation(bytes)
+    } else {
+        1
+    };
+    let peak_bytes = if orientation != 1 {
+        conversion_peak.max(working_bytes.saturating_mul(2))
+    } else {
+        conversion_peak
+    };
+    budget.check_retained(resident_bytes, peak_bytes)?;
+
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(width_px);
+    limits.max_image_height = Some(height_px);
+    // Cap decoder allocation to the admitted decoded buffer plus row-filter/header overhead.
+    limits.max_alloc = Some(
+        decoded_bytes
+            .saturating_add(u64::from(height_px))
+            .saturating_add(64 * 1024),
+    );
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
+    reader.limits(limits);
+    let decoded = reader.decode().map_err(|_| RasterError::DecodeFailed)?;
+    let mut rgba = decoded.into_rgba8();
+    if orientation != 1 {
+        rgba = apply_orientation(rgba, orientation);
     }
     Ok(rgba)
 }
@@ -317,5 +349,39 @@ pub(crate) fn apply_orientation(image: RgbaImage, orientation: u8) -> RgbaImage 
         7 => flip_vertical(&rotate_90_clockwise(&image)),
         8 => rotate_270_counter_clockwise(&image),
         _ => image,
+    }
+}
+
+#[cfg(test)]
+mod decode_budget_tests {
+    use super::*;
+
+    #[test]
+    fn rgba16_png_charges_full_12_bytes_per_pixel_peak_before_decode() {
+        let img16 = image::ImageBuffer::from_pixel(32, 32, image::Rgba([65_535u16, 0, 0, 65_535]));
+        let mut encoded = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba16(img16)
+            .write_to(&mut encoded, ImageFormat::Png)
+            .unwrap();
+        let bytes = encoded.into_inner();
+        let peak_expected = 32 * 32 * 12;
+
+        // 4 bytes/pixel (RGBA8) and even 8 bytes/pixel (RGBA16) are below the 12 Bpp peak.
+        let mut limits = crate::ImageConfig::defaults().unwrap().transforms;
+        limits.max_decoded_bytes = peak_expected - 1;
+        let tight = LiveBudget::new(&limits).unwrap();
+        assert_eq!(
+            decode_bounded(&bytes, &tight),
+            Err(RasterError::LiveBudgetExceeded {
+                needed_bytes: peak_expected,
+            })
+        );
+
+        // At the exact 12 Bpp peak budget, decoding succeeds cleanly.
+        limits.max_decoded_bytes = peak_expected;
+        let exact = LiveBudget::new(&limits).unwrap();
+        let decoded = decode_bounded(&bytes, &exact).unwrap();
+        assert_eq!(decoded.dimensions(), (32, 32));
+        assert_eq!(decoded.get_pixel(0, 0).0, [255, 0, 0, 255]);
     }
 }

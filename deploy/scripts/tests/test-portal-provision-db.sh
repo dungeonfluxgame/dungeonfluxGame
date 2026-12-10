@@ -18,6 +18,7 @@ assert_contains() {
 }
 
 sql=$(provision_sql migratorpw runtimepw)
+assert_contains "SET log_statement = 'none';" "$sql"
 assert_contains 'CREATE ROLE df_portal_owner NOLOGIN' "$sql"
 assert_contains 'CREATE ROLE df_portal_migrator LOGIN' "$sql"
 assert_contains 'CREATE ROLE df_portal_runtime LOGIN' "$sql"

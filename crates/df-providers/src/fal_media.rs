@@ -642,9 +642,11 @@ impl NativeFalMediaProvider {
         // fal names a request under its endpoint's path, or under the owner and app that hold it
         // (`fal-ai/kling-video/requests/{id}` for `fal-ai/kling-video/o1/image-to-video`). Either
         // is this request on the queue host, so either is accepted; anything else is refused.
-        let status = confined_url(&value, "status_url", Some("status"), &id)?;
-        let result = confined_url(&value, "response_url", None, &id)?;
-        let cancel = confined_url(&value, "cancel_url", Some("cancel"), &id)?;
+        let model = self.config.model();
+        let fixture = self.config.fixture_api;
+        let status = confined_url(&value, "status_url", Some("status"), &id, model, fixture)?;
+        let result = confined_url(&value, "response_url", None, &id, model, fixture)?;
+        let cancel = confined_url(&value, "cancel_url", Some("cancel"), &id, model, fixture)?;
         Ok(FalMediaJob {
             provider: self,
             request,
@@ -793,7 +795,7 @@ impl<Semantic: Eq> FalMediaJob<'_, Semantic> {
             .provider
             .execute(
                 QueueCall::Status,
-                queue_path(&self.status)?,
+                queue_path(&self.status, self.provider.config.fixture_api)?,
                 Vec::new(),
                 deadline,
                 cancellation,
@@ -851,7 +853,7 @@ impl<Semantic: Eq> FalMediaJob<'_, Semantic> {
             .provider
             .execute(
                 QueueCall::Cancel,
-                queue_path(&self.cancel)?,
+                queue_path(&self.cancel, self.provider.config.fixture_api)?,
                 Vec::new(),
                 deadline,
                 cancellation,
@@ -893,7 +895,7 @@ impl<'a, Semantic: Eq> FalMediaJob<'a, Semantic> {
             .provider
             .execute(
                 QueueCall::Result,
-                queue_path(&self.result)?,
+                queue_path(&self.result, self.provider.config.fixture_api)?,
                 Vec::new(),
                 deadline,
                 cancellation.as_mut(),
@@ -1348,29 +1350,77 @@ fn valid_id(id: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
-/// Whether `url` is this request on fal's queue host:
-/// `https://queue.fal.run/<owner>/<app>[/...]/requests/<id>`, then nothing or the expected
-/// `suffix`. Any query, fragment or traversal, any other host, and any other request id is
-/// refused. `suffix` of `None` is the result, which fal names as the request itself or as
-/// `.../response`.
-fn queue_url_confined(url: &str, id: &ProviderRequestId, suffix: Option<&str>) -> bool {
-    let Some(tail) = url.strip_prefix("https://queue.fal.run/") else {
-        return false;
-    };
-    if tail.contains(['?', '#']) || tail.contains("..") {
+/// Maximum admitted length of a fal queue callback URL.
+const MAXIMUM_QUEUE_URL_BYTES: usize = 2_048;
+
+/// Strips the permitted queue origin (`https://queue.fal.run`, or the configured loopback fixture
+/// origin in tests) from `url`, returning the leading-slash path.
+fn strip_queue_origin<'a>(url: &'a str, fixture_api: Option<SocketAddr>) -> Option<&'a str> {
+    if let Some(rest) = url.strip_prefix("https://queue.fal.run")
+        && rest.starts_with('/')
+    {
+        return Some(rest);
+    }
+    if let Some(address) = fixture_api {
+        let prefix = format!("http://{address}");
+        if let Some(rest) = url.strip_prefix(&prefix)
+            && rest.starts_with('/')
+        {
+            return Some(rest);
+        }
+    }
+    None
+}
+
+/// Whether `url` is this request on fal's queue host (or the configured loopback fixture in tests):
+/// `<origin>/<model-or-base-app>/requests/<id>`, then nothing or the expected `suffix`.
+/// Enforces max length (`<= 2_048`), rejects `%`, `\`, control chars, userinfo, queries,
+/// fragments, and dot path segments (`.` / `..`), and binds the path prefix to `model`.
+fn queue_url_confined(
+    url: &str,
+    id: &ProviderRequestId,
+    suffix: Option<&str>,
+    model: &str,
+    fixture_api: Option<SocketAddr>,
+) -> bool {
+    if url.is_empty()
+        || url.len() > MAXIMUM_QUEUE_URL_BYTES
+        || url.bytes().any(|b| !(0x21..=0x7e).contains(&b))
+        || url.contains(['?', '#', '\\', '%', '@'])
+    {
         return false;
     }
-    let needle = format!("/requests/{}", id.as_str());
-    let Some(position) = tail.rfind(&needle) else {
+    let Some(raw_path) = strip_queue_origin(url, fixture_api) else {
         return false;
     };
-    let (app, rest) = (&tail[..position], &tail[position + needle.len()..]);
-    let is_app = app.split('/').count() >= 2 && app.split('/').all(|part| !part.is_empty());
-    let rest_ok = match suffix {
-        Some(expected) => rest == format!("/{expected}"),
-        None => rest.is_empty() || rest == "/response",
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
     };
-    is_app && rest_ok
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return false;
+    }
+    let tail = &raw_path[1..];
+    if tail
+        .split('/')
+        .any(|part| part.is_empty() || matches!(part, "." | ".."))
+    {
+        return false;
+    }
+    let Some((app, rest)) = tail.rsplit_once("/requests/") else {
+        return false;
+    };
+    let base_model = model.split('/').take(2).collect::<Vec<_>>().join("/");
+    if app != model && app != base_model {
+        return false;
+    }
+    match suffix {
+        Some(expected) => rest == format!("{}/{expected}", id.as_str()),
+        None => rest == id.as_str() || rest == format!("{}/response", id.as_str()),
+    }
 }
 
 /// The queue URL a reply names in `field`, when it is confined to this request (see
@@ -1380,19 +1430,21 @@ fn confined_url(
     field: &str,
     suffix: Option<&str>,
     id: &ProviderRequestId,
+    model: &str,
+    fixture_api: Option<SocketAddr>,
 ) -> Result<String, FalMediaError> {
     let url = value
         .get(field)
         .and_then(Value::as_str)
         .ok_or_else(|| error(FalMediaCause::QueueUrls, Some(id)))?;
-    if !queue_url_confined(url, id, suffix) {
+    if !queue_url_confined(url, id, suffix, model, fixture_api) {
         return Err(error(FalMediaCause::QueueUrls, Some(id)));
     }
     Ok(url.to_owned())
 }
-fn queue_path(url: &str) -> Result<&str, FalMediaError> {
-    url.strip_prefix("https://queue.fal.run")
-        .ok_or_else(|| error(FalMediaCause::QueueUrls, None))
+
+fn queue_path(url: &str, fixture_api: Option<SocketAddr>) -> Result<&str, FalMediaError> {
+    strip_queue_origin(url, fixture_api).ok_or_else(|| error(FalMediaCause::QueueUrls, None))
 }
 fn parse_json(
     response: &NativeHttpResponse,
@@ -1473,5 +1525,83 @@ mod frame_shape_tests {
             "portrait is another shape"
         );
         assert!(!same_frame_shape((1280, 720), (0, 0)));
+    }
+
+    #[test]
+    fn queue_url_confined_enforces_length_encoding_dots_origin_and_model_prefix() {
+        use super::{KLING_O1_IMAGE_TO_VIDEO, ProviderRequestId, queue_path, queue_url_confined};
+
+        let id = ProviderRequestId::new("req_123").unwrap();
+        let model = KLING_O1_IMAGE_TO_VIDEO;
+        let loopback: std::net::SocketAddr = "127.0.0.1:18080".parse().unwrap();
+
+        // Exact model and owner/app base prefix are accepted on queue.fal.run.
+        assert!(queue_url_confined(
+            "https://queue.fal.run/fal-ai/kling-video/o1/image-to-video/requests/req_123/status",
+            &id,
+            Some("status"),
+            model,
+            None,
+        ));
+        assert!(queue_url_confined(
+            "https://queue.fal.run/fal-ai/kling-video/requests/req_123",
+            &id,
+            None,
+            model,
+            None,
+        ));
+        assert!(queue_url_confined(
+            "https://queue.fal.run/fal-ai/kling-video/requests/req_123/response",
+            &id,
+            None,
+            model,
+            None,
+        ));
+        // Configured loopback base is accepted in tests, and queue_path strips it.
+        let local_url = "http://127.0.0.1:18080/fal-ai/kling-video/requests/req_123/status";
+        assert!(queue_url_confined(
+            local_url,
+            &id,
+            Some("status"),
+            model,
+            Some(loopback),
+        ));
+        assert_eq!(
+            queue_path(local_url, Some(loopback)).unwrap(),
+            "/fal-ai/kling-video/requests/req_123/status"
+        );
+        // Loopback URL is refused when no fixture is configured.
+        assert!(!queue_url_confined(
+            local_url,
+            &id,
+            Some("status"),
+            model,
+            None,
+        ));
+
+        let overlong = format!(
+            "https://queue.fal.run/fal-ai/kling-video/{}/requests/req_123/status",
+            "a".repeat(2_048)
+        );
+        for rejected in [
+            overlong.as_str(),
+            // Wrong model / arbitrary app prefix on queue.fal.run.
+            "https://queue.fal.run/other-owner/other-app/requests/req_123/status",
+            // Percent encoding, backslash, control char, dot segments, userinfo, query/fragment.
+            "https://queue.fal.run/fal-ai/kling-video/%2e%2e/requests/req_123/status",
+            "https://queue.fal.run/fal-ai/kling-video/./requests/req_123/status",
+            "https://queue.fal.run/fal-ai/kling-video/../requests/req_123/status",
+            "https://queue.fal.run/fal-ai\\kling-video/requests/req_123/status",
+            "https://queue.fal.run/fal-ai/kling-video/requests/req_123/status\x07",
+            "https://queue.fal.run@evil.example/fal-ai/kling-video/requests/req_123/status",
+            "https://queue.fal.run/fal-ai/kling-video/requests/req_123/status?x=1",
+            "https://queue.fal.run/fal-ai/kling-video/requests/req_123/status#frag",
+            "http://queue.fal.run/fal-ai/kling-video/requests/req_123/status",
+        ] {
+            assert!(
+                !queue_url_confined(rejected, &id, Some("status"), model, Some(loopback)),
+                "expected rejected queue URL: {rejected:?}"
+            );
+        }
     }
 }

@@ -28,8 +28,8 @@ pub const OPENAI_IMAGE_DEFAULT_MODEL: &str = "gpt-image-2.6-flare";
 pub const OPENAI_IMAGE_DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 /// The sole remote host allowed to receive the OpenAI API credential.
 const OPENAI_PRODUCTION_HOST: &str = "api.openai.com";
-/// Multipart boundary prefix (ASCII, safe against random PNG bytes).
-const MULTIPART_BOUNDARY: &str = "----DungeonFluxOpenAiImageBoundary7f3a9c2e";
+/// Prefix used when generating per-request multipart boundaries.
+const MULTIPART_BOUNDARY_PREFIX: &str = "----DungeonFluxOpenAi";
 
 /// Configuration for [`OpenAiImageClient`].
 #[derive(Clone, PartialEq, Eq)]
@@ -254,15 +254,16 @@ impl OpenAiImageClient {
             (url, "application/json".to_owned(), body)
         } else {
             let url = format!("{}/images/edits", self.config.base_url);
-            let body = build_edits_multipart(
+            let (boundary, body) = build_edits_multipart(
                 &self.config.model,
                 &request.prompt,
                 &request.size,
                 &request.images,
-            );
+                MAXIMUM_BODY_BYTES,
+            )?;
             (
                 url,
-                format!("multipart/form-data; boundary={MULTIPART_BOUNDARY}"),
+                format!("multipart/form-data; boundary={boundary}"),
                 body,
             )
         };
@@ -456,55 +457,157 @@ fn check_openai_policy_with(
     Ok(())
 }
 
+/// Validates `mime_type` against the closed OpenAI image edit allowlist.
+fn validated_image_mime(mime_type: &str) -> Result<&'static str, OpenAiImageError> {
+    if mime_type.eq_ignore_ascii_case("image/png") {
+        Ok("image/png")
+    } else if mime_type.eq_ignore_ascii_case("image/jpeg") {
+        Ok("image/jpeg")
+    } else if mime_type.eq_ignore_ascii_case("image/webp") {
+        Ok("image/webp")
+    } else {
+        Err(OpenAiImageError::new(
+            OpenAiImageCause::InvalidRequest,
+            "unsupported or invalid image MIME type",
+        ))
+    }
+}
+
+/// Generates a per-request random multipart boundary verified absent from every part.
+fn generate_multipart_boundary(parts: &[&[u8]]) -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher as _, Hasher as _};
+
+    loop {
+        let state = RandomState::new();
+        let mut text = String::from(MULTIPART_BOUNDARY_PREFIX);
+        for round in 0..2u8 {
+            let mut hasher = state.build_hasher();
+            hasher.write_u8(round);
+            text.push_str(&format!("{:016x}", hasher.finish()));
+        }
+        let needle = text.as_bytes();
+        if !parts
+            .iter()
+            .any(|part| part.windows(needle.len()).any(|window| window == needle))
+        {
+            return text;
+        }
+    }
+}
+
+fn checked_multipart_len(
+    boundary_len: usize,
+    fields: &[(&str, &str)],
+    images: &[(&OpenAiImageInput, &'static str)],
+) -> Option<usize> {
+    const FIELD_PREFIX: usize = b"\r\nContent-Disposition: form-data; name=\"".len();
+    const FIELD_MIDDLE: usize = b"\"\r\n\r\n".len();
+    const IMAGE_PREFIX: usize =
+        b"\r\nContent-Disposition: form-data; name=\"image[]\"; filename=\"".len();
+    const IMAGE_MIDDLE: usize = b"\"\r\nContent-Type: ".len();
+    const HEADER_END: usize = b"\r\n\r\n".len();
+    const CRLF: usize = b"\r\n".len();
+
+    let mut total = 0usize;
+    for (name, value) in fields {
+        let part = 2usize
+            .checked_add(boundary_len)?
+            .checked_add(FIELD_PREFIX)?
+            .checked_add(name.len())?
+            .checked_add(FIELD_MIDDLE)?
+            .checked_add(value.len())?
+            .checked_add(CRLF)?;
+        total = total.checked_add(part)?;
+    }
+    for (image, mime) in images {
+        let part = 2usize
+            .checked_add(boundary_len)?
+            .checked_add(IMAGE_PREFIX)?
+            .checked_add(image.filename.len())?
+            .checked_add(IMAGE_MIDDLE)?
+            .checked_add(mime.len())?
+            .checked_add(HEADER_END)?
+            .checked_add(image.bytes.len())?
+            .checked_add(CRLF)?;
+        total = total.checked_add(part)?;
+    }
+    // `--{boundary}--\r\n`
+    total.checked_add(boundary_len)?.checked_add(6)
+}
+
 /// Builds a `multipart/form-data` payload for `POST /v1/images/edits`.
 fn build_edits_multipart(
     model: &str,
     prompt: &str,
     size: &str,
     images: &[OpenAiImageInput],
-) -> Vec<u8> {
+    max_body_bytes: usize,
+) -> Result<(String, Vec<u8>), OpenAiImageError> {
     use std::io::Write as _;
 
-    let estimated_bytes = 512
-        + model.len()
-        + prompt.len()
-        + size.len()
-        + images
-            .iter()
-            .map(|image| image.bytes.len() + image.filename.len() + image.mime_type.len() + 192)
-            .sum::<usize>();
-    let mut body = Vec::with_capacity(estimated_bytes);
-    let push_field = |buf: &mut Vec<u8>, name: &str, value: &str| {
-        let _ = write!(
-            buf,
-            "--{MULTIPART_BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n"
-        );
-        buf.extend_from_slice(value.as_bytes());
-        buf.extend_from_slice(b"\r\n");
-    };
-    push_field(&mut body, "model", model);
-    push_field(&mut body, "prompt", prompt);
-    push_field(&mut body, "size", size);
-    push_field(&mut body, "output_format", "png");
+    let mut validated_images = Vec::with_capacity(images.len());
     for image in images {
+        let mime = validated_image_mime(&image.mime_type)?;
+        validated_images.push((image, mime));
+    }
+    let fields = [
+        ("model", model),
+        ("prompt", prompt),
+        ("size", size),
+        ("output_format", "png"),
+    ];
+    let mut parts: Vec<&[u8]> = Vec::with_capacity(fields.len() + validated_images.len() * 2);
+    for (_, value) in fields {
+        parts.push(value.as_bytes());
+    }
+    for (image, _) in &validated_images {
+        parts.push(image.filename.as_bytes());
+        parts.push(&image.bytes);
+    }
+    let boundary = generate_multipart_boundary(&parts);
+    let estimated_bytes = checked_multipart_len(boundary.len(), &fields, &validated_images)
+        .filter(|&bytes| bytes <= max_body_bytes)
+        .ok_or_else(|| {
+            OpenAiImageError::new(
+                OpenAiImageCause::InvalidRequest,
+                "image request body exceeds maximum size",
+            )
+        })?;
+    let mut body = Vec::with_capacity(estimated_bytes);
+    for (name, value) in fields {
         let _ = write!(
             body,
-            "--{MULTIPART_BOUNDARY}\r\n\
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n"
+        );
+        body.extend_from_slice(value.as_bytes());
+        body.extend_from_slice(b"\r\n");
+    }
+    for (image, mime) in validated_images {
+        let _ = write!(
+            body,
+            "--{boundary}\r\n\
              Content-Disposition: form-data; name=\"image[]\"; filename=\""
         );
         for byte in image.filename.bytes() {
-            body.push(if matches!(byte, b'"' | b'\r' | b'\n') {
+            body.push(if byte.is_ascii_control() || matches!(byte, b'"' | b'\\') {
                 b'_'
             } else {
                 byte
             });
         }
-        let _ = write!(body, "\"\r\nContent-Type: {}\r\n\r\n", image.mime_type);
+        let _ = write!(body, "\"\r\nContent-Type: {mime}\r\n\r\n");
         body.extend_from_slice(&image.bytes);
         body.extend_from_slice(b"\r\n");
     }
-    let _ = write!(body, "--{MULTIPART_BOUNDARY}--\r\n");
-    body
+    let _ = write!(body, "--{boundary}--\r\n");
+    if body.len() > max_body_bytes {
+        return Err(OpenAiImageError::new(
+            OpenAiImageCause::InvalidRequest,
+            "image request body exceeds maximum size",
+        ));
+    }
+    Ok((boundary, body))
 }
 
 fn extract_api_error(bytes: &[u8]) -> Option<String> {
@@ -791,5 +894,86 @@ mod tests {
         assert!(received.starts_with("POST /v1/images/edits HTTP/1.1"));
         assert!(received.contains("multipart/form-data"));
         assert!(received.contains("name=\"image[]\""));
+    }
+
+    #[test]
+    fn edits_multipart_uses_unique_boundary_avoiding_payload_collisions() {
+        let images = vec![OpenAiImageInput {
+            filename: "base.png".to_owned(),
+            mime_type: "image/png".to_owned(),
+            bytes: TINY_PNG.to_vec(),
+        }];
+        let prompt = "Injected ----DungeonFluxOpenAiImageBoundary7f3a9c2e\r\n--end";
+        let (first_boundary, first_body) =
+            build_edits_multipart("gpt-image-1", prompt, "1024x1024", &images, 16_384).unwrap();
+        let (second_boundary, _) =
+            build_edits_multipart("gpt-image-1", prompt, "1024x1024", &images, 16_384).unwrap();
+        assert_ne!(first_boundary, second_boundary);
+        assert!(!prompt.contains(&first_boundary));
+        assert!(
+            !TINY_PNG
+                .windows(first_boundary.len())
+                .any(|w| w == first_boundary.as_bytes())
+        );
+        let needle = format!("--{first_boundary}");
+        let occurrences = first_body
+            .windows(needle.len())
+            .filter(|w| *w == needle.as_bytes())
+            .count();
+        // 4 text fields + 1 image part + 1 closing delimiter = 6 boundary markers.
+        assert_eq!(occurrences, 6);
+    }
+
+    #[test]
+    fn edits_multipart_rejects_crlf_and_unknown_mime_types() {
+        for bad_mime in [
+            "image/png\r\nX-Injected: yes",
+            "image/png\nX-Injected: yes",
+            "image/png\r",
+            "image/svg+xml",
+            "text/plain",
+            "image/png; charset=utf-8",
+            "",
+        ] {
+            let images = vec![OpenAiImageInput {
+                filename: "base.png".to_owned(),
+                mime_type: bad_mime.to_owned(),
+                bytes: TINY_PNG.to_vec(),
+            }];
+            let err = build_edits_multipart("gpt-image-1", "test", "1024x1024", &images, 16_384)
+                .expect_err("bad MIME must be rejected");
+            assert_eq!(err.cause, OpenAiImageCause::InvalidRequest, "{bad_mime:?}");
+        }
+        for (raw, canonical) in [
+            ("image/png", "image/png"),
+            ("IMAGE/JPEG", "image/jpeg"),
+            ("Image/WebP", "image/webp"),
+        ] {
+            let images = vec![OpenAiImageInput {
+                filename: "base.img".to_owned(),
+                mime_type: raw.to_owned(),
+                bytes: TINY_PNG.to_vec(),
+            }];
+            let (_, body) =
+                build_edits_multipart("gpt-image-1", "test", "1024x1024", &images, 16_384)
+                    .expect("allowed MIME must succeed");
+            let header = format!("Content-Type: {canonical}\r\n\r\n");
+            assert!(
+                body.windows(header.len()).any(|w| w == header.as_bytes()),
+                "expected canonical header for {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn edits_multipart_rejects_oversized_body_before_allocation() {
+        let images = vec![OpenAiImageInput {
+            filename: "base.png".to_owned(),
+            mime_type: "image/png".to_owned(),
+            bytes: vec![0u8; 256],
+        }];
+        let err = build_edits_multipart("gpt-image-1", "test", "1024x1024", &images, 200)
+            .expect_err("body exceeding cap must fail before allocation");
+        assert_eq!(err.cause, OpenAiImageCause::InvalidRequest);
     }
 }

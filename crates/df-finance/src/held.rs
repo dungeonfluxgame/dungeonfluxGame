@@ -134,7 +134,8 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
         }
     }
 
-    /// 12.5: an operator credit of a charge, returned to its original lots.
+    /// 12.5: an operator credit of a charge, returned to its original lots, enforcing the
+    /// per-account closed-loop balance cap inside the locked transaction.
     pub async fn credit(&mut self, command: CreditCommand) -> Result<Committed, FinanceError> {
         let request = CreditRequest {
             event_id: EventId::from_array(self.id()),
@@ -147,16 +148,27 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
             approver_id: command.approver_id,
             now_ms: self.clock.now_ms(),
         };
+        let balance_cap = self.config.account_balance_cap_micro_dollars;
         let args = json!({"usage_event": command.usage_event.hex()});
-        let committed = self
-            .run_flow("credit", args, |document| {
-                let snapshot = parse_credit_snapshot(document)?;
-                plan_credit(&snapshot, &request)
-                    .map(Some)
-                    .map_err(FinanceError::Settle)
-            })
-            .await?;
-        committed.ok_or(FinanceError::Stale)
+        let transaction = self.begin().await?;
+        let document = Self::lock(&transaction, "credit", args).await?;
+        let mut snapshot = parse_credit_snapshot(&document)?;
+        let mut payers: Vec<df_commerce::finance_ids::PayerId> =
+            snapshot.shares.iter().map(|entry| entry.payer).collect();
+        payers.sort_unstable();
+        payers.dedup();
+        for payer in payers {
+            let liability =
+                crate::service::query_payer_liability_micro_dollars(&transaction, payer).await?;
+            snapshot
+                .payer_liabilities_micro_dollars
+                .insert(payer, liability);
+        }
+        snapshot.balance_cap_micro_dollars = balance_cap;
+        let plan = plan_credit(&snapshot, &request).map_err(FinanceError::Settle)?;
+        let committed = Self::commit_plan(&transaction, &plan).await?;
+        transaction.commit().await?;
+        Ok(committed)
     }
 
     /// Generic attempt mutations cannot bypass the canonical stage's durable protocol proof.

@@ -548,16 +548,75 @@ async fn pricing_margin_requires_operator_authorization_and_updates_dynamically(
         .await;
     assert_eq!(denied_write.status, StatusCode::FORBIDDEN);
 
-    // Full operator updates margin dynamically and sees the new value immediately.
-    let updated = console
+    // Missing or blank reason and missing operation are rejected without mutating margin.
+    let op_missing_reason = console.operator.operation().await;
+    let missing_reason = console
+        .operator
+        .post(
+            "/app/api/admin/pricing/margin",
+            &json!({"profit_margin_bps": 3_500, "operation": op_missing_reason}),
+        )
+        .await;
+    assert_eq!(missing_reason.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(missing_reason.json()["refusal"], json!("reason_required"));
+
+    let op_blank_reason = console.operator.operation().await;
+    let blank_reason = console
+        .operator
+        .post(
+            "/app/api/admin/pricing/margin",
+            &json!({
+                "profit_margin_bps": 3_500,
+                "reason": "   ",
+                "operation": op_blank_reason,
+            }),
+        )
+        .await;
+    assert_eq!(blank_reason.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(blank_reason.json()["refusal"], json!("reason_required"));
+
+    let missing_op = console
         .operator
         .post(
             "/app/api/admin/pricing/margin",
             &json!({"profit_margin_bps": 3_500, "reason": "holiday promotion adjustment"}),
         )
+        .await;
+    assert_eq!(missing_op.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(missing_op.code(), "invalid");
+    assert_eq!(
+        console
+            .operator
+            .get("/app/api/admin/pricing/margin")
+            .await
+            .json()["profit_margin_bps"],
+        json!(2_000)
+    );
+
+    // Full operator updates margin dynamically, sees the new value, and writes a durable audit row.
+    let op_update = console.operator.operation().await;
+    let updated = console
+        .operator
+        .post(
+            "/app/api/admin/pricing/margin",
+            &json!({
+                "profit_margin_bps": 3_500,
+                "reason": "holiday promotion adjustment",
+                "operation": op_update,
+            }),
+        )
         .await
         .json();
     assert_eq!(updated["profit_margin_bps"], json!(3_500));
+
+    let audit = console.operator.get("/app/api/admin/audit").await.json();
+    assert!(
+        audit.as_array().unwrap().iter().any(|row| {
+            row["target"] == json!("pricing_margin:2000->3500")
+                && row["reason"] == json!("holiday promotion adjustment")
+        }),
+        "expected durable pricing margin audit entry: {audit}"
+    );
 
     let confirmed = console
         .operator
@@ -567,31 +626,46 @@ async fn pricing_margin_requires_operator_authorization_and_updates_dynamically(
     assert_eq!(confirmed["profit_margin_bps"], json!(3_500));
 
     // Boundary values 0 and 10_000 succeed; 10_001 is rejected.
+    let op_zero = console.operator.operation().await;
     let zero = console
         .operator
         .post(
             "/app/api/admin/pricing/margin",
-            &json!({"profit_margin_bps": 0}),
+            &json!({
+                "profit_margin_bps": 0,
+                "reason": "zero margin pilot",
+                "operation": op_zero,
+            }),
         )
         .await
         .json();
     assert_eq!(zero["profit_margin_bps"], json!(0));
 
+    let op_max = console.operator.operation().await;
     let max = console
         .operator
         .post(
             "/app/api/admin/pricing/margin",
-            &json!({"profit_margin_bps": 10_000}),
+            &json!({
+                "profit_margin_bps": 10_000,
+                "reason": "upper bound test",
+                "operation": op_max,
+            }),
         )
         .await
         .json();
     assert_eq!(max["profit_margin_bps"], json!(10_000));
 
+    let op_too_high = console.operator.operation().await;
     let too_high = console
         .operator
         .post(
             "/app/api/admin/pricing/margin",
-            &json!({"profit_margin_bps": 10_001}),
+            &json!({
+                "profit_margin_bps": 10_001,
+                "reason": "above cap",
+                "operation": op_too_high,
+            }),
         )
         .await;
     assert_eq!(too_high.status, StatusCode::UNPROCESSABLE_ENTITY);

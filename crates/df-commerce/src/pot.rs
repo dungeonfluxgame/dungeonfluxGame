@@ -75,7 +75,11 @@ pub fn split_capped<K: Copy + Ord>(
     let mut open_indices: Vec<usize> = Vec::with_capacity(weights.len());
     let mut open_weights: Vec<(K, u64)> = Vec::with_capacity(weights.len());
     loop {
-        let fixed_total: u64 = fixed.iter().flatten().sum();
+        let fixed_total = fixed
+            .iter()
+            .flatten()
+            .try_fold(0_u64, |acc, &v| acc.checked_add(v))
+            .ok_or(SplitRefusal::Overflow)?;
         open_indices.clear();
         open_weights.clear();
         for (index, (key, weight, _)) in weights.iter().enumerate() {
@@ -197,5 +201,18 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn split_capped_handles_overflowing_fixed_caps_without_panicking() {
+        let res = split_capped(
+            u64::MAX,
+            &[
+                (1_u8, 100, u64::MAX - 10),
+                (2, 100, u64::MAX - 10),
+                (3, 1, u64::MAX),
+            ],
+        );
+        assert!(res.is_ok() || matches!(res, Err(SplitRefusal::Overflow)));
     }
 }

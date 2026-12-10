@@ -233,7 +233,7 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
                 restore_loss_micro_dollars: correction.loss,
                 now_ms,
             };
-            Self::correct_dispute_in(&transaction, lot, &request).await?;
+            Self::correct_dispute_in(&transaction, lot, &request, balance_cap).await?;
         }
         if has_loss_work {
             let (_, charged_back, refunded) = Self::lot_numbers(&transaction, lot).await?;

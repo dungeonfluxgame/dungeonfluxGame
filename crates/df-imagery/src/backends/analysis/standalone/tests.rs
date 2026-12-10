@@ -215,7 +215,7 @@ fn head_policy_retains_closed_target_filtering_plausibility_and_legacy_question(
         body["messages"][0]["content"][0]["text"]
             .as_str()
             .unwrap()
-            .contains("hero-1: red-bearded dwarf")
+            .contains(r#"hero-1: "red-bearded dwarf""#)
     );
     let content = concat!(
         "```json\n",

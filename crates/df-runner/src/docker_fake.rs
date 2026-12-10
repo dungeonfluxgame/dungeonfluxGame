@@ -56,9 +56,19 @@ fn tmpfs_size(value: &str) -> Option<u64> {
     digits.parse::<u64>().ok()?.checked_mul(factor)
 }
 
+fn tmpfs_mode_allowed(mount_path: &str, value: &str) -> bool {
+    if value.is_empty() || value.len() > 4 || !value.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
+        return false;
+    }
+    let Ok(mode) = u32::from_str_radix(value, 8) else {
+        return false;
+    };
+    mode <= 0o0777 || (mount_path == "/tmp" && mode == 0o1777)
+}
+
 /// Every option is one of rw, size, uid, gid, mode, noexec, nosuid, nodev with this slot's ids,
 /// and a size of at most 1 GiB plus noexec, nosuid, and nodev are all present.
-fn tmpfs_options_allowed(options: &str, uid: u32) -> bool {
+fn tmpfs_options_allowed(mount_path: &str, options: &str, uid: u32) -> bool {
     let mut sized = false;
     let mut noexec = false;
     let mut nosuid = false;
@@ -72,10 +82,7 @@ fn tmpfs_options_allowed(options: &str, uid: u32) -> bool {
             }
             Some(("uid", value)) if value == uid.to_string() => {}
             Some(("gid", value)) if value == RUNTIME_GID.to_string() => {}
-            Some(("mode", value))
-                if !value.is_empty()
-                    && value.len() <= 4
-                    && value.bytes().all(|b| (b'0'..=b'7').contains(&b)) => {}
+            Some(("mode", value)) if tmpfs_mode_allowed(mount_path, value) => {}
             None => match option {
                 "rw" => {}
                 "noexec" => noexec = true,
@@ -132,6 +139,12 @@ impl FakeDockerProxy {
             format!("{root}/descriptor.toml:{DESCRIPTOR_MOUNT}:ro"),
             format!("{root}/secrets:{SECRETS_MOUNT}:ro"),
         ];
+        let suffix = format!("-slot{slot}");
+        let single_slot_ok = body.name.strip_suffix(&suffix).is_some_and(|prefix| {
+            prefix.len() > "df-rt-".len()
+                && prefix.starts_with("df-rt-")
+                && !prefix.contains("-slot")
+        });
         let name_ok = body.name.len() >= 8
             && body.name.len() <= MAXIMUM_NAME_LENGTH
             && body.name.starts_with("df-rt-")
@@ -139,8 +152,7 @@ impl FakeDockerProxy {
                 .name
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            && (body.name.ends_with(&format!("-slot{slot}"))
-                || body.name.contains(&format!("-slot{slot}-")));
+            && single_slot_ok;
         let label_ok = body
             .labels
             .iter()
@@ -156,7 +168,7 @@ impl FakeDockerProxy {
         let tmpfs_options_ok = host
             .tmpfs
             .iter()
-            .all(|(_, options)| tmpfs_options_allowed(options, uid));
+            .all(|(path, options)| tmpfs_options_allowed(path, options, uid));
         let rules = [
             (!image_allowed, PolicyRule::ImageNotAllowListed),
             (!name_ok, PolicyRule::NameMustCarryTheSlot),
@@ -181,6 +193,10 @@ impl FakeDockerProxy {
                 !(host.ipc_mode.is_empty() || host.ipc_mode == "private"),
                 PolicyRule::IpcNamespaceNotPrivate,
             ),
+            (
+                host.cgroupns_mode != "private",
+                PolicyRule::CgroupNamespaceNotPrivate,
+            ),
             (!host.readonly_rootfs, PolicyRule::RootNotReadOnly),
             (
                 host.network_mode != format!("{SLOT_NETWORK_PREFIX}{slot}"),
@@ -199,7 +215,7 @@ impl FakeDockerProxy {
                 PolicyRule::MemoryUnsetOrAboveMaximum,
             ),
             (
-                host.memory_swap_bytes != host.memory_bytes && host.memory_swap_bytes != 0,
+                host.memory_swap_bytes != host.memory_bytes,
                 PolicyRule::SwapNotEqualToMemory,
             ),
             (

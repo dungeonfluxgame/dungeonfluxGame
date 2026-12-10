@@ -189,26 +189,42 @@ fn port_of(authority: &str) -> Option<u16> {
 }
 
 /// The scheme and authority of an `Origin` header such as `https://127.0.0.1:7878`. Only `http`
-/// and `https` schemes with a non-empty authority are accepted; `null` and anything else give
-/// `None`.
+/// and `https` schemes with a strict authority (no path, query, fragment, userinfo, whitespace,
+/// or control characters) are accepted; `null` and anything else give `None`.
 fn origin_parts(origin: &str) -> Option<(&str, &str)> {
     let (scheme, rest) = origin.trim().split_once("://")?;
     if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
         return None;
     }
-    let authority = rest.split('/').next()?;
-    if authority.is_empty() {
+    if rest.is_empty()
+        || rest
+            .chars()
+            .any(|ch| matches!(ch, '/' | '?' | '#' | '@') || ch.is_whitespace() || ch.is_control())
+    {
         return None;
     }
-    Some((scheme, authority))
+    Some((scheme, rest))
 }
 
-fn forwarded_proto_is_https(headers: &HeaderMap) -> bool {
-    headers
-        .get("x-forwarded-proto")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(',').next())
-        .is_some_and(|proto| proto.trim().eq_ignore_ascii_case("https"))
+/// Additional developer header prefix refused on non-developer listeners as defense-in-depth.
+const ALT_DEV_HEADER_PREFIX: &str = "x-dungeonflux-dev-";
+
+/// Reads the rightmost comma-separated `X-Forwarded-Proto` value (the entry appended by the
+/// reverse proxy closest to this host). Returns `Ok(None)` when absent, `Ok(Some(true/false))`
+/// for `https`/`http`, and `Err(())` on non-ASCII or unrecognised values (fail closed).
+pub(crate) fn rightmost_forwarded_proto_https(headers: &HeaderMap) -> Result<Option<bool>, ()> {
+    let Some(last) = headers.get_all("x-forwarded-proto").into_iter().last() else {
+        return Ok(None);
+    };
+    let text = last.to_str().map_err(|_| ())?;
+    let rightmost = text.rsplit(',').next().unwrap_or("").trim();
+    if rightmost.eq_ignore_ascii_case("https") {
+        Ok(Some(true))
+    } else if rightmost.eq_ignore_ascii_case("http") {
+        Ok(Some(false))
+    } else {
+        Err(())
+    }
 }
 
 /// Who a listener answers: the host names a request may give and an origin may have.
@@ -269,10 +285,22 @@ impl Audience {
 
     /// Whether `scheme` from an `Origin` header is valid for `authority` under this audience and
     /// request headers (rejecting `http://` downgrade on HTTPS / public tables).
-    fn accepts_origin_scheme(&self, scheme: &str, authority: &str, headers: &HeaderMap) -> bool {
+    fn accepts_origin_scheme(
+        &self,
+        scheme: &str,
+        authority: &str,
+        headers: &HeaderMap,
+        peer_ip: Option<IpAddr>,
+    ) -> bool {
         let origin_https = scheme.eq_ignore_ascii_case("https");
-        if forwarded_proto_is_https(headers) && !origin_https {
-            return false;
+        let trust_forwarded =
+            matches!(self, Self::Table { .. }) || peer_ip.is_none_or(|ip| ip.is_loopback());
+        if trust_forwarded {
+            match rightmost_forwarded_proto_https(headers) {
+                Ok(Some(true)) if !origin_https => return false,
+                Err(()) => return false,
+                _ => {}
+            }
         }
         match self {
             Self::Table { https: true, .. } => origin_https,
@@ -305,6 +333,18 @@ pub fn check_for(
     path: &str,
     headers: &HeaderMap,
 ) -> Result<(), GuardError> {
+    check_for_peer(audience, method, path, headers, None)
+}
+
+/// Applies the rules of the listener that answers `audience` to one request for `path`,
+/// using `peer_ip` (when known from `ConnectInfo`) to gate trust in `X-Forwarded-Proto`.
+pub fn check_for_peer(
+    audience: &Audience,
+    method: &Method,
+    path: &str,
+    headers: &HeaderMap,
+    peer_ip: Option<IpAddr>,
+) -> Result<(), GuardError> {
     let host = header_text(headers, header::HOST).ok_or(GuardError::ForeignHost)?;
     if !audience.accepts(host) {
         return Err(GuardError::ForeignHost);
@@ -312,8 +352,9 @@ pub fn check_for(
     // Acting as a seat by its number is the developer's (the `dev` command line), never a phone's.
     if !matches!(audience, Audience::Developer)
         && headers.keys().any(|name| {
-            name.as_str()
-                .starts_with(crate::seat::key::DEV_HEADER_PREFIX)
+            let lower = name.as_str();
+            lower.starts_with(crate::seat::key::DEV_HEADER_PREFIX)
+                || lower.starts_with(ALT_DEV_HEADER_PREFIX)
         })
     {
         return Err(GuardError::DevHeader);
@@ -329,20 +370,25 @@ pub fn check_for(
     if !sent_as_body {
         return Err(body.refusal());
     }
-    if let Some(origin) = header_text(headers, header::ORIGIN)
-        && !origin_parts(origin).is_some_and(|(scheme, authority)| {
+    if let Some(origin_header) = headers.get(header::ORIGIN) {
+        let origin = origin_header
+            .to_str()
+            .map_err(|_| GuardError::ForeignOrigin)?;
+        let allowed = origin_parts(origin).is_some_and(|(scheme, authority)| {
             audience.accepts(authority)
-                && audience.accepts_origin_scheme(scheme, authority, headers)
-        })
-    {
-        return Err(GuardError::ForeignOrigin);
+                && audience.accepts_origin_scheme(scheme, authority, headers, peer_ip)
+        });
+        if !allowed {
+            return Err(GuardError::ForeignOrigin);
+        }
     }
-    if let Some(site) = headers
-        .get("sec-fetch-site")
-        .and_then(|value| value.to_str().ok())
-        && !matches!(site, "same-origin" | "none")
-    {
-        return Err(GuardError::CrossSiteRequest);
+    if let Some(site_header) = headers.get("sec-fetch-site") {
+        let site = site_header
+            .to_str()
+            .map_err(|_| GuardError::CrossSiteRequest)?;
+        if !matches!(site.trim(), "same-origin" | "none") {
+            return Err(GuardError::CrossSiteRequest);
+        }
     }
     Ok(())
 }

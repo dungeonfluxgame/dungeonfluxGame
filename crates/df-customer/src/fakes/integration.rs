@@ -34,11 +34,9 @@ impl PersonalTokenStore for MemoryAccountStore {
         let mut state = self.state();
         let account = token.metadata.account;
         let now = token.metadata.created_at_ms;
-        if !state
-            .accounts
-            .get(&account)
-            .is_some_and(|a| a.status == AccountStatus::Active && a.is_verified)
-        {
+        if !state.accounts.get(&account).is_some_and(|a| {
+            a.status == AccountStatus::Active && a.is_verified && !a.is_suspended
+        }) {
             return Ok(CreateTokenOutcome::InactiveAccount);
         }
         if state
@@ -125,11 +123,9 @@ impl PersonalTokenStore for MemoryAccountStore {
         let Some(account) = state.personal_tokens.get(&id.0).map(|t| t.metadata.account) else {
             return Ok(false);
         };
-        if !state
-            .accounts
-            .get(&account)
-            .is_some_and(|a| a.status == AccountStatus::Active && a.is_verified)
-        {
+        if !state.accounts.get(&account).is_some_and(|a| {
+            a.status == AccountStatus::Active && a.is_verified && !a.is_suspended
+        }) {
             return Ok(false);
         }
         let Some(token) = state.personal_tokens.get_mut(&id.0).filter(|t| {

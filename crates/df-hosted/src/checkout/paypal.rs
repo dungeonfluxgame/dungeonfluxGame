@@ -534,20 +534,28 @@ impl Paypal {
     /// have approved elsewhere, and an approved or completed order is left to settle. A cancelled
     /// mark never blocks a later capture; a paid receipt stays paid.
     pub(super) async fn cancel(&self, operation: CheckoutId) -> Result<(), Error> {
-        let order: Option<String> = {
+        let (order, paid, closed, capture_started): (Option<String>, bool, bool, bool) = {
             let connection = self.connection.lock().await;
-            connection
+            let row = connection
                 .client
                 .query_opt(
-                    "SELECT paypal_order_id FROM hosted.paypal_checkout WHERE operation_id=$1",
+                    "SELECT paypal_order_id, paid, closed, capture_started_at IS NOT NULL \
+                     FROM hosted.paypal_checkout WHERE operation_id=$1",
                     &[&&operation.as_bytes()[..]],
                 )
                 .await
                 .map_err(Error::Database)?
-                .ok_or(Error::Mismatch)?
-                .try_get(0)
-                .map_err(Error::Database)?
+                .ok_or(Error::Mismatch)?;
+            (
+                row.try_get(0).map_err(Error::Database)?,
+                row.try_get(1).map_err(Error::Database)?,
+                row.try_get(2).map_err(Error::Database)?,
+                row.try_get(3).map_err(Error::Database)?,
+            )
         };
+        if paid || closed || capture_started {
+            return Ok(());
+        }
         let Some(order) = order else {
             return Ok(());
         };
@@ -563,6 +571,91 @@ impl Paypal {
             ),
         );
         Ok(())
+    }
+
+    /// Claims a `CHECKOUT.ORDER.APPROVED` webhook event in `hosted.paypal_event` before issuing
+    /// outbound capture/inspect calls. Returns `Ok(true)` if the caller should proceed, `Ok(false)`
+    /// if this exact event was already completed (deduplicated replay), or `Err(Error::Mismatch)`
+    /// if the event id is already bound to a different checkout/order/kind.
+    pub(super) async fn claim_approved_event(
+        &self,
+        event: &str,
+        operation: CheckoutId,
+        order_id: &str,
+    ) -> Result<bool, Error> {
+        let mut connection = self.connection.lock().await;
+        let transaction = connection
+            .client
+            .transaction()
+            .await
+            .map_err(Error::Database)?;
+        let row = transaction
+            .query_one(
+                "INSERT INTO hosted.paypal_event(event_id,operation_id,capture_id,event_kind) \
+                 VALUES($1,$2,$3,'APPROVED') \
+                 ON CONFLICT(event_id) DO UPDATE SET event_id=excluded.event_id \
+                 RETURNING operation_id,capture_id,event_kind,credited",
+                &[&event, &&operation.as_bytes()[..], &order_id],
+            )
+            .await
+            .map_err(Error::Database)?;
+        if row.try_get::<_, Vec<u8>>(0).map_err(Error::Database)? != operation.as_bytes()
+            || row.try_get::<_, String>(1).map_err(Error::Database)? != order_id
+            || row.try_get::<_, String>(2).map_err(Error::Database)? != "APPROVED"
+        {
+            return Err(Error::Mismatch);
+        }
+        let credited: bool = row.try_get(3).map_err(Error::Database)?;
+        transaction.commit().await.map_err(Error::Database)?;
+        Ok(!credited)
+    }
+
+    /// Marks an already-claimed webhook event row in `hosted.paypal_event` as completed so
+    /// subsequent replays are deduplicated without outbound PayPal calls.
+    pub(super) async fn mark_event_credited(&self, event: &str) -> Result<(), Error> {
+        let connection = self.connection.lock().await;
+        connection
+            .client
+            .execute(
+                "UPDATE hosted.paypal_event SET credited=true WHERE event_id=$1",
+                &[&event],
+            )
+            .await
+            .map_err(Error::Database)?;
+        Ok(())
+    }
+
+    /// Checks whether a `PAYMENT.CAPTURE.COMPLETED` event id is already recorded in
+    /// `hosted.paypal_event` before issuing outbound `provider.inspect`. Returns `Ok(true)` if
+    /// processing should continue, `Ok(false)` if this exact event was already completed, or
+    /// `Err(Error::Mismatch)` if the event id belongs to another operation/capture/kind.
+    pub(super) async fn check_completed_event(
+        &self,
+        event: &str,
+        operation: CheckoutId,
+        capture_id: &str,
+    ) -> Result<bool, Error> {
+        let connection = self.connection.lock().await;
+        let row = connection
+            .client
+            .query_opt(
+                "SELECT operation_id,capture_id,event_kind,credited \
+                 FROM hosted.paypal_event WHERE event_id=$1",
+                &[&event],
+            )
+            .await
+            .map_err(Error::Database)?;
+        let Some(row) = row else {
+            return Ok(true);
+        };
+        if row.try_get::<_, Vec<u8>>(0).map_err(Error::Database)? != operation.as_bytes()
+            || row.try_get::<_, String>(1).map_err(Error::Database)? != capture_id
+            || row.try_get::<_, String>(2).map_err(Error::Database)? != "COMPLETED"
+        {
+            return Err(Error::Mismatch);
+        }
+        let credited: bool = row.try_get(3).map_err(Error::Database)?;
+        Ok(!credited)
     }
 
     /// Writes what PayPal's reading of the order (`status`) allows the cancel link to mean, and
@@ -628,7 +721,8 @@ impl Paypal {
         let row = transaction
             .query_opt(
                 "SELECT account_id,amount_cents,currency,is_test_mode,paypal_order_id,capture_id,\
-                 paid,capture_marker FROM hosted.paypal_checkout WHERE operation_id=$1 FOR UPDATE",
+                 paid,capture_marker,closed,on_hold FROM hosted.paypal_checkout \
+                 WHERE operation_id=$1 FOR UPDATE",
                 &[&&operation.as_bytes()[..]],
             )
             .await
@@ -638,6 +732,8 @@ impl Paypal {
         let cents = u32::try_from(cents).map_err(|_| Error::Mismatch)?;
         let previous_capture: Option<String> = row.try_get(5).map_err(Error::Database)?;
         let marker: Option<String> = row.try_get(7).map_err(Error::Database)?;
+        let closed: bool = row.try_get(8).map_err(Error::Database)?;
+        let on_hold: bool = row.try_get(9).map_err(Error::Database)?;
         if capture.amount.value != dollars(cents)
             || capture.amount.currency_code
                 != row.try_get::<_, String>(2).map_err(Error::Database)?
@@ -658,6 +754,10 @@ impl Paypal {
             bind_event(&transaction, event, operation, &capture.id, "COMPLETED").await?;
         }
         let paid: bool = row.try_get(6).map_err(Error::Database)?;
+        if !paid && closed && on_hold {
+            transaction.commit().await.map_err(Error::Database)?;
+            return Ok(());
+        }
         let updated_capture = transaction
             .execute(
                 "UPDATE hosted.paypal_checkout SET capture_id=$2 WHERE operation_id=$1 \
@@ -705,7 +805,7 @@ impl Paypal {
             // this receipt, so the credit is never spendable before they apply.
             let account: Vec<u8> = row.try_get(0).map_err(Error::Database)?;
             let facts = settlement::facts(&transaction, &receipt).await?;
-            let ledger = finance
+            let ledger = match finance
                 .paypal_purchase(
                     AccountId::from_bytes(&account).map_err(|_| Error::Mismatch)?,
                     cents,
@@ -714,7 +814,35 @@ impl Paypal {
                     &facts,
                 )
                 .await
-                .map_err(Error::Finance)?;
+            {
+                Ok(ledger) => ledger,
+                Err(PortError::Refused(df_account_app::wire::Refusal::AmountOutOfRange)) => {
+                    // Terminal balance-cap collision at settlement: keep `paid = false` (no credit
+                    // granted), close `replayable` (`closed = true`) and flag `on_hold = true` for
+                    // operator refund/remediation, and commit `hosted.paypal_event` (with
+                    // `credited = false`) so PayPal stops infinite 503 retry storms.
+                    transaction
+                        .execute(
+                            "UPDATE hosted.paypal_checkout \
+                             SET paid = false, closed = true, on_hold = true \
+                             WHERE operation_id=$1",
+                            &[&&operation.as_bytes()[..]],
+                        )
+                        .await
+                        .map_err(Error::Database)?;
+                    transaction.commit().await.map_err(Error::Database)?;
+                    df_observe::record_audit_line(
+                        "hosted.paypal_settlement_balance_cap_exceeded",
+                        format!(
+                            "SPEND paypal_settlement_balance_cap_exceeded operation={reference} \
+                             capture={} cents={cents} action=operator_review_required",
+                            capture.id
+                        ),
+                    );
+                    return Err(Error::BalanceCapExceeded);
+                }
+                Err(err) => return Err(Error::Finance(err)),
+            };
             let settled = settlement::Settled::of(ledger, &facts);
             if !settled.ledger.found {
                 return Err(Error::Finance(PortError::Unavailable));

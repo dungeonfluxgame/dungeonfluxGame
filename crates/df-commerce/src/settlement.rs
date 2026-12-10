@@ -46,6 +46,9 @@ pub enum SettleRefusal {
         requested: u64,
     },
     NothingToCredit,
+    /// Crediting a charge back would push a payer's total credit liability balance above the
+    /// closed-loop balance ceiling (FinCEN / Florida Ch. 560).
+    BalanceCapExceeded,
     Arithmetic,
     Entry(EntryRefusal),
     Plan(PlanRefusal),
@@ -377,17 +380,33 @@ fn share_changes(
                 .uint("released_micro_dollars", outcome.released),
             share.revision,
         ));
-        charged_total += outcome.charged;
-        released_total += outcome.released;
+        charged_total = charged_total
+            .checked_add(outcome.charged)
+            .ok_or(SettleRefusal::Arithmetic)?;
+        released_total = released_total
+            .checked_add(outcome.released)
+            .ok_or(SettleRefusal::Arithmetic)?;
         let lot_entry = lot_consumed.entry(share.lot).or_default();
-        lot_entry.0 += outcome.charged;
+        lot_entry.0 = lot_entry
+            .0
+            .checked_add(outcome.charged)
+            .ok_or(SettleRefusal::Arithmetic)?;
         if *target == ReturnTarget::ChargebackRecovery {
-            lot_entry.1 += outcome.released;
+            lot_entry.1 = lot_entry
+                .1
+                .checked_add(outcome.released)
+                .ok_or(SettleRefusal::Arithmetic)?;
         }
         let allocation_entry = allocation_totals.entry(share.allocation).or_default();
-        allocation_entry.0 += outcome.charged;
+        allocation_entry.0 = allocation_entry
+            .0
+            .checked_add(outcome.charged)
+            .ok_or(SettleRefusal::Arithmetic)?;
         if *target != ReturnTarget::Allocated {
-            allocation_entry.1 += outcome.released;
+            allocation_entry.1 = allocation_entry
+                .1
+                .checked_add(outcome.released)
+                .ok_or(SettleRefusal::Arithmetic)?;
         }
     }
     plan.changes.push(RowChange::update(
@@ -420,11 +439,15 @@ fn share_changes(
                 .bytes("lot_id", lot.as_bytes())
                 .uint(
                     "consumed_micro_dollars",
-                    row.consumed_micro_dollars + consumed,
+                    row.consumed_micro_dollars
+                        .checked_add(consumed)
+                        .ok_or(SettleRefusal::Arithmetic)?,
                 )
                 .uint(
                     "extinguished_micro_dollars",
-                    row.extinguished_micro_dollars + extinguished,
+                    row.extinguished_micro_dollars
+                        .checked_add(extinguished)
+                        .ok_or(SettleRefusal::Arithmetic)?,
                 ),
             row.revision,
         ));
@@ -438,10 +461,17 @@ fn share_changes(
             ChangeKind::AllocationUpdate,
             Row::new()
                 .bytes("allocation_id", allocation.as_bytes())
-                .uint("charged_micro_dollars", row.charged_micro_dollars + charged)
+                .uint(
+                    "charged_micro_dollars",
+                    row.charged_micro_dollars
+                        .checked_add(charged)
+                        .ok_or(SettleRefusal::Arithmetic)?,
+                )
                 .uint(
                     "returned_micro_dollars",
-                    row.returned_micro_dollars + returned,
+                    row.returned_micro_dollars
+                        .checked_add(returned)
+                        .ok_or(SettleRefusal::Arithmetic)?,
                 ),
             row.revision,
         ));
@@ -493,15 +523,15 @@ fn charge_shares(snapshot: &HeldSnapshot, charge: u64) -> Result<Vec<u64>, Settl
     let weights: Vec<(AllocationId, u64)> = by_allocation
         .iter()
         .map(|(allocation, indexes)| {
-            (
-                *allocation,
-                indexes
-                    .iter()
-                    .map(|&i| snapshot.shares[i].held_micro_dollars)
-                    .sum(),
-            )
+            let total = indexes
+                .iter()
+                .try_fold(0_u64, |acc, &i| {
+                    acc.checked_add(snapshot.shares[i].held_micro_dollars)
+                })
+                .ok_or(SettleRefusal::Arithmetic)?;
+            Ok((*allocation, total))
         })
-        .collect();
+        .collect::<Result<_, SettleRefusal>>()?;
     let per_payer = split_exactly(charge, &weights).map_err(|_| SettleRefusal::Arithmetic)?;
     for (allocation, payer_charge) in per_payer {
         let mut indexes = by_allocation.get(&allocation).cloned().unwrap_or_default();
@@ -552,7 +582,10 @@ fn charge_lines(
         match share.class {
             LotClass::Purchased => {
                 out.lines.credit(keys.revenue_ai_usage(), taken)?;
-                out.purchased_charge += taken;
+                out.purchased_charge = out
+                    .purchased_charge
+                    .checked_add(taken)
+                    .ok_or(SettleRefusal::Arithmetic)?;
             }
             LotClass::Promotional => {
                 let source = snapshot
@@ -561,7 +594,10 @@ fn charge_lines(
                     .as_deref()
                     .ok_or(SettleRefusal::MissingRow)?;
                 out.lines.credit(keys.promotional_offset(source), taken)?;
-                out.promotional_charge += taken;
+                out.promotional_charge = out
+                    .promotional_charge
+                    .checked_add(taken)
+                    .ok_or(SettleRefusal::Arithmetic)?;
             }
         }
         let target = post_return(&mut out.lines, keys, snapshot, share, released)?;
@@ -912,6 +948,12 @@ pub struct CreditSnapshot {
     pub attempt: AttemptRow,
     pub shares: Vec<CreditShare>,
     pub lots: Vec<LotRow>,
+    /// Each payer's authoritative total credit liability across all lot-scoped liability buckets
+    /// (`2110`, `2120`, `2130`, `2140`, `2150`, `2160`, `2210`, `2220`, `2230`, `2500`).
+    pub payer_liabilities_micro_dollars: BTreeMap<PayerId, u64>,
+    /// Configured per-account balance cap in micro-dollars, hard-clamped to
+    /// [`crate::margin::FINCEN_CLOSED_LOOP_MAX_MICRO_USD`].
+    pub balance_cap_micro_dollars: u64,
 }
 
 /// Why an operator credits a charge; each is a closed code in the sealed journal (22.1).
@@ -1027,11 +1069,18 @@ fn credit_lines(
                 .bytes("lot_id", entry.share.lot.as_bytes())
                 .uint(
                     "reversed_micro_dollars",
-                    entry.share.reversed_micro_dollars + part,
+                    entry
+                        .share
+                        .reversed_micro_dollars
+                        .checked_add(part)
+                        .ok_or(SettleRefusal::Arithmetic)?,
                 ),
             entry.share.revision,
         ));
-        *lot_credit.entry(entry.share.lot).or_default() += part;
+        let lot_slot = lot_credit.entry(entry.share.lot).or_default();
+        *lot_slot = lot_slot
+            .checked_add(part)
+            .ok_or(SettleRefusal::Arithmetic)?;
     }
     for (lot, credited) in lot_credit {
         let row = snapshot
@@ -1071,17 +1120,48 @@ pub fn plan_credit(
         });
     }
     let parts = credit_parts(snapshot, request.amount_micro_dollars, remaining)?;
+    let effective_cap =
+        crate::margin::clamped_balance_cap_micro_usd(snapshot.balance_cap_micro_dollars);
+    let mut payer_additions: BTreeMap<PayerId, u64> = BTreeMap::new();
+    for entry in &snapshot.shares {
+        let part = parts
+            .iter()
+            .find(|((allocation, lot), _)| {
+                *allocation == entry.share.allocation && *lot == entry.share.lot
+            })
+            .map_or(0, |(_, part)| *part);
+        if part == 0 {
+            continue;
+        }
+        let slot = payer_additions.entry(entry.payer).or_default();
+        *slot = slot.checked_add(part).ok_or(SettleRefusal::Arithmetic)?;
+    }
+    for (payer, addition) in payer_additions {
+        let current = snapshot
+            .payer_liabilities_micro_dollars
+            .get(&payer)
+            .copied()
+            .unwrap_or(0);
+        let projected = current
+            .checked_add(addition)
+            .ok_or(SettleRefusal::BalanceCapExceeded)?;
+        if projected > effective_cap {
+            return Err(SettleRefusal::BalanceCapExceeded);
+        }
+    }
     let mut plan = FinancePlan::new(request.event_id, EventKind::CreditApplied);
     let lines = credit_lines(snapshot, &parts, &mut plan)?;
     let reason = request.reason.entry_reason();
+    let reversed_after = snapshot
+        .usage
+        .reversed_micro_dollars
+        .checked_add(request.amount_micro_dollars)
+        .ok_or(SettleRefusal::Arithmetic)?;
     plan.changes.push(RowChange::update(
         ChangeKind::UsageEventUpdate,
         Row::new()
             .bytes("usage_event_id", snapshot.usage.usage_event.as_bytes())
-            .uint(
-                "reversed_micro_dollars",
-                snapshot.usage.reversed_micro_dollars + request.amount_micro_dollars,
-            ),
+            .uint("reversed_micro_dollars", reversed_after),
         snapshot.usage.revision,
     ));
     plan.changes.push(RowChange::insert(
@@ -1123,4 +1203,135 @@ pub fn plan_credit(
     });
     plan.check().map_err(SettleRefusal::Plan)?;
     Ok(plan)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::finance_ids::{
+        AttemptId, CampaignKey, PriceVersionId, ReservationId, SessionKey, TenantKey,
+    };
+    use crate::funding::LotState;
+    use crate::ledger::CurrencyTag;
+    use crate::margin::{
+        DEFAULT_PILOT_BALANCE_CAP_MICRO_USD, FINCEN_CLOSED_LOOP_MAX_MICRO_USD, MICRO_USD_PER_DOLLAR,
+    };
+
+    fn credit_snapshot(liability: u64, cap: u64) -> CreditSnapshot {
+        let payer = PayerId::from_array([1; 16]);
+        let lot = LotId::from_array([2; 16]);
+        let allocation = AllocationId::from_array([3; 16]);
+        let reservation = ReservationId::from_array([4; 16]);
+        let price_version = PriceVersionId::from_array([5; 16]);
+        let session = SessionKey::from_array([6; 16]);
+        let attempt = AttemptId::from_array([10; 16]);
+        let mut payer_liabilities = BTreeMap::new();
+        payer_liabilities.insert(payer, liability);
+        CreditSnapshot {
+            session: SessionState {
+                session,
+                tenant: TenantKey::from_array([7; 16]),
+                campaign: CampaignKey::from_array([8; 16]),
+                price_version,
+                currency: CurrencyTag::USD,
+                open: true,
+                hourly_ceiling_micro_dollars: 50 * MICRO_USD_PER_DOLLAR,
+                session_ceiling_micro_dollars: Some(500 * MICRO_USD_PER_DOLLAR),
+                per_request_threshold_micro_dollars: 50 * MICRO_USD_PER_DOLLAR,
+                charged_total_micro_dollars: 20 * MICRO_USD_PER_DOLLAR,
+                current_epoch: 1,
+                revision: 1,
+            },
+            usage: UsageRow {
+                usage_event: UsageEventId::from_array([9; 16]),
+                attempt,
+                session,
+                retail_micro_dollars: 20 * MICRO_USD_PER_DOLLAR,
+                reversed_micro_dollars: 0,
+                price_version,
+                revision: 1,
+            },
+            attempt: AttemptRow {
+                attempt,
+                reservation,
+                provider: "fake".to_owned(),
+                model: "m".to_owned(),
+                supplier_exposure_micro_dollars: 10 * MICRO_USD_PER_DOLLAR,
+                dispatch: DispatchState::ResultKnown,
+                customer_held: false,
+                supplier_open: false,
+                media_asset: None,
+                campaign: Some(CampaignKey::from_array([8; 16])),
+                revision: 1,
+            },
+            shares: vec![CreditShare {
+                share: ShareRow {
+                    reservation,
+                    allocation,
+                    lot,
+                    class: LotClass::Purchased,
+                    held_micro_dollars: 20 * MICRO_USD_PER_DOLLAR,
+                    charged_micro_dollars: 20 * MICRO_USD_PER_DOLLAR,
+                    released_micro_dollars: 0,
+                    reversed_micro_dollars: 0,
+                    revision: 1,
+                },
+                payer,
+                allocation_status: AllocationStatus::Active,
+            }],
+            lots: vec![LotRow {
+                lot,
+                payer,
+                class: LotClass::Purchased,
+                promo_source: None,
+                processor: Some("stripe".to_owned()),
+                tax_jurisdiction: None,
+                currency: CurrencyTag::USD,
+                state: LotState::Active,
+                original_micro_dollars: 100 * MICRO_USD_PER_DOLLAR,
+                consumed_micro_dollars: 20 * MICRO_USD_PER_DOLLAR,
+                refunded_micro_dollars: 0,
+                charged_back_micro_dollars: 0,
+                extinguished_micro_dollars: 0,
+                held_back_owed_micro_dollars: 0,
+                created_at_ms: 1,
+                revision: 1,
+            }],
+            payer_liabilities_micro_dollars: payer_liabilities,
+            balance_cap_micro_dollars: cap,
+        }
+    }
+
+    fn credit_request(amount: u64) -> CreditRequest {
+        CreditRequest {
+            event_id: EventId::from_array([11; 16]),
+            entry_id: EntryId::from_array([12; 16]),
+            operation: OperationKey::from_array([13; 16]),
+            amount_micro_dollars: amount,
+            reason: CreditReason::BillingError,
+            actor_id: [14; 16],
+            case_ref: "case-1".to_owned(),
+            approver_id: None,
+            now_ms: 100,
+        }
+    }
+
+    #[test]
+    fn plan_credit_refuses_when_credit_would_exceed_pilot_or_fincen_cap() {
+        let pilot = DEFAULT_PILOT_BALANCE_CAP_MICRO_USD;
+        let near_pilot = credit_snapshot(pilot - 5 * MICRO_USD_PER_DOLLAR, pilot);
+        assert!(plan_credit(&near_pilot, &credit_request(5 * MICRO_USD_PER_DOLLAR)).is_ok());
+        assert_eq!(
+            plan_credit(&near_pilot, &credit_request(6 * MICRO_USD_PER_DOLLAR)),
+            Err(SettleRefusal::BalanceCapExceeded)
+        );
+
+        let hard = FINCEN_CLOSED_LOOP_MAX_MICRO_USD;
+        let misconfigured_cap = 5_000 * MICRO_USD_PER_DOLLAR;
+        let at_hard = credit_snapshot(hard, misconfigured_cap);
+        assert_eq!(
+            plan_credit(&at_hard, &credit_request(MICRO_USD_PER_DOLLAR)),
+            Err(SettleRefusal::BalanceCapExceeded)
+        );
+    }
 }

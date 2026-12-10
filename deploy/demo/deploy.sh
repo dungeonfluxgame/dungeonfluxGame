@@ -8,13 +8,11 @@ readonly repository_dir="$(cd -- "$script_dir/../.." && pwd)"
 readonly temporary_dir="$(mktemp -d)"
 remote_upload_dir=
 cleanup() {
-  if [[ -n "$remote_upload_dir" ]]; then
+  if [[ -n "$remote_upload_dir" && "$remote_upload_dir" =~ ^/tmp/df-demo-upload\.[A-Za-z0-9]+$ ]]; then
     ssh -i "$ssh_key" "$host" bash -s -- "$remote_upload_dir" >/dev/null 2>&1 <<'CLEANUP' || true
 set -Eeuo pipefail
-case $1 in
-  /tmp/df-demo-upload.*) rm -rf -- "$1" ;;
-  *) exit 1 ;;
-esac
+[[ "$1" =~ ^/tmp/df-demo-upload\.[A-Za-z0-9]+$ ]] || exit 1
+rm -rf -- "$1"
 CLEANUP
   fi
   rm -rf "$temporary_dir"
@@ -108,7 +106,7 @@ HTML
   tar -C "$app_dir" -czf "$temporary_dir/app.tar.gz" .
 fi
 
-remote_upload_dir="$(ssh -i "$ssh_key" "$host" bash -s <<'PREPARE'
+candidate_upload_dir="$(ssh -i "$ssh_key" "$host" bash -s <<'PREPARE'
 set -Eeuo pipefail
 umask 077
 upload_dir="$(mktemp -d /tmp/df-demo-upload.XXXXXX)"
@@ -117,7 +115,8 @@ chmod 0700 "$upload_dir"
 printf '%s\n' "$upload_dir"
 PREPARE
 )"
-[[ "$remote_upload_dir" =~ ^/tmp/df-demo-upload\.[A-Za-z0-9]+$ ]] || fail 'Host returned an invalid private upload directory.'
+[[ "$candidate_upload_dir" =~ ^/tmp/df-demo-upload\.[A-Za-z0-9]+$ ]] || fail 'Host returned an invalid private upload directory.'
+remote_upload_dir="$candidate_upload_dir"
 if [[ "$mode" == deploy ]]; then
   scp -i "$ssh_key" "$script_dir/compose.yml" "$host:$remote_upload_dir/compose.yml"
   scp -i "$ssh_key" "$script_dir/../scripts/render-site.sh" "$host:$remote_upload_dir/render-site.sh"
@@ -206,12 +205,21 @@ portal_unit=/etc/systemd/system/df-portal-hosted.service
 # effective published price version in the database). It runs in a transient unit that copies the service's
 # Environment=, EnvironmentFile= and forced `/usr/bin/env` assignments, so it sees what the service sees.
 portal_readiness() {
-  local line forced
-  local -a properties=()
+  local line forced token
+  local -a properties=() forced_args=()
   while IFS= read -r line; do properties+=(-p "$line"); done < <(grep -E '^(Environment|EnvironmentFile)=' "$portal_unit")
   forced=$(sed -n 's|^ExecStart=/usr/bin/env \(.*\) /opt/dungeonflux/bin/df-portal-hosted$|\1|p' "$portal_unit")
+  if [[ -n "$forced" ]]; then
+    read -r -a forced_args <<< "$forced"
+    for token in "${forced_args[@]}"; do
+      [[ "$token" =~ ^[A-Z][A-Z0-9_]*=[A-Za-z0-9_./:@+-]+$ ]] || {
+        echo "Invalid forced environment assignment in $portal_unit: $token" >&2
+        return 1
+      }
+    done
+  fi
   timeout 60 systemd-run --quiet --pipe --wait --collect -p User=dungeonflux -p WorkingDirectory=/opt/dungeonflux -p RuntimeMaxSec=45 \
-    "${properties[@]}" /usr/bin/env $forced /opt/dungeonflux/bin/df-portal-hosted --check-config
+    "${properties[@]}" /usr/bin/env "${forced_args[@]}" /opt/dungeonflux/bin/df-portal-hosted --check-config
 }
 
 # Renders the uploaded site against the live configuration. It runs after the portal-deploy lock is held,

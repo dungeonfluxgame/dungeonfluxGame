@@ -366,6 +366,14 @@ impl Paging {
     }
 }
 
+fn account_standing(account: &df_customer::AccountRecord) -> &'static str {
+    if account.is_suspended {
+        "suspended"
+    } else {
+        account.status.label()
+    }
+}
+
 async fn account<S: AccountStore + PersonalTokenStore, M: EmailSender, R: IntegrationReads>(
     State(state): State<ApiState<S, M, R>>,
     h: HeaderMap,
@@ -378,7 +386,7 @@ async fn account<S: AccountStore + PersonalTokenStore, M: EmailSender, R: Integr
         "account_id": TokenId(*account.id.as_bytes()).text(),
         "display_name": account.display_name.as_ref().map(|n| n.as_str()),
         "verified": account.is_verified,
-        "standing": "active",
+        "standing": account_standing(account),
         "created_at": timestamp(account.created_at_ms),
     });
     if principal.token.scopes.contains(&Scope::Email) && account.is_verified {

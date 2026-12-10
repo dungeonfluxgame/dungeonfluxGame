@@ -95,8 +95,10 @@ impl PersonalTokenStore for PostgresAccountStore {
             let account = transaction
                 .query_opt(
                     concat!(
-                        "SELECT status, email_verified_at_ms IS NOT NULL ",
-                        "FROM account WHERE account_id = $1 FOR UPDATE",
+                        "SELECT a.status, a.email_verified_at_ms IS NOT NULL, ",
+                        "EXISTS (SELECT 1 FROM account_suspension s ",
+                        "WHERE s.account_id = a.account_id AND s.ended_at_ms IS NULL) ",
+                        "FROM account a WHERE a.account_id = $1 FOR UPDATE",
                     ),
                     &[&owner],
                 )
@@ -107,6 +109,7 @@ impl PersonalTokenStore for PostgresAccountStore {
             };
             if account.try_get::<_, &str>(0).map_err(unavailable)? != "active"
                 || !account.try_get::<_, bool>(1).map_err(unavailable)?
+                || account.try_get::<_, bool>(2).map_err(unavailable)?
             {
                 return Ok(CreateTokenOutcome::InactiveAccount);
             }
@@ -252,7 +255,9 @@ impl PersonalTokenStore for PostgresAccountStore {
                         "WHERE token_id = $1 AND secret_digest = $2 AND revoked_at_ms IS NULL ",
                         "AND expires_at_ms > $5 AND EXISTS (SELECT 1 FROM account a ",
                         "WHERE a.account_id = t.account_id AND a.status = 'active' ",
-                        "AND a.email_verified_at_ms IS NOT NULL)",
+                        "AND a.email_verified_at_ms IS NOT NULL ",
+                        "AND NOT EXISTS (SELECT 1 FROM account_suspension s ",
+                        "WHERE s.account_id = a.account_id AND s.ended_at_ms IS NULL))",
                     ),
                     &[
                         &id.0.as_slice(),

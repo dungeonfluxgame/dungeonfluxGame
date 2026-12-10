@@ -504,3 +504,106 @@ fn origin_check_enforces_scheme_consistency_and_rejects_https_downgrade() {
         Ok(())
     );
 }
+
+#[test]
+fn origin_and_sec_fetch_site_fail_closed_on_non_ascii_paths_userinfo_and_spoofed_xfp() {
+    use crate::guard::check_for_peer;
+
+    // Non-ASCII Origin must fail closed with ForeignOrigin (never silently skipped).
+    let mut bad_origin = headers(&[
+        ("host", "192.168.1.20:7880"),
+        ("content-type", "application/json"),
+    ]);
+    bad_origin.insert(
+        header::ORIGIN,
+        HeaderValue::from_bytes(b"http://192.168.1.20:7880\xff").unwrap(),
+    );
+    assert_eq!(
+        check_for(&players(), &Method::POST, "/play/hello", &bad_origin),
+        Err(GuardError::ForeignOrigin)
+    );
+
+    // Non-ASCII Sec-Fetch-Site must fail closed with CrossSiteRequest.
+    let mut bad_site = headers(&[
+        ("host", "192.168.1.20:7880"),
+        ("content-type", "application/json"),
+        ("origin", "http://192.168.1.20:7880"),
+    ]);
+    bad_site.insert(
+        header::HeaderName::from_static("sec-fetch-site"),
+        HeaderValue::from_bytes(b"cross\xffsite").unwrap(),
+    );
+    assert_eq!(
+        check_for(&players(), &Method::POST, "/play/hello", &bad_site),
+        Err(GuardError::CrossSiteRequest)
+    );
+
+    // Origin with path, query, fragment, or userinfo must be rejected (no truncation at '/').
+    for tricky in [
+        "http://192.168.1.20:7880/path",
+        "http://192.168.1.20:7880?q=1",
+        "http://192.168.1.20:7880#frag",
+        "http://192.168.1.20:7880@evil.test",
+        "http://user@192.168.1.20:7880",
+    ] {
+        assert_eq!(
+            check_for(
+                &players(),
+                &Method::POST,
+                "/play/hello",
+                &headers(&[
+                    ("host", "192.168.1.20:7880"),
+                    ("content-type", "application/json"),
+                    ("origin", tricky),
+                ]),
+            ),
+            Err(GuardError::ForeignOrigin),
+            "expected ForeignOrigin for {tricky}"
+        );
+    }
+
+    // Leftmost client-spoofed `X-Forwarded-Proto: http, https` uses rightmost (`https`),
+    // rejecting `http://` Origin downgrade.
+    let spoofed_xfp = headers(&[
+        ("host", "192.168.1.20:7880"),
+        ("content-type", "application/json"),
+        ("x-forwarded-proto", "http, https"),
+        ("origin", "http://192.168.1.20:7880"),
+    ]);
+    assert_eq!(
+        check_for_peer(
+            &players(),
+            &Method::POST,
+            "/play/hello",
+            &spoofed_xfp,
+            Some(std::net::IpAddr::from([127, 0, 0, 1])),
+        ),
+        Err(GuardError::ForeignOrigin)
+    );
+
+    // Non-loopback peer on Players audience cannot spoof X-Forwarded-Proto.
+    assert_eq!(
+        check_for_peer(
+            &players(),
+            &Method::POST,
+            "/play/hello",
+            &spoofed_xfp,
+            Some(std::net::IpAddr::from([192, 168, 1, 55])),
+        ),
+        Ok(())
+    );
+
+    // Alternative dev header prefix `x-dungeonflux-dev-*` is refused on non-Developer audiences.
+    assert_eq!(
+        check_for(
+            &players(),
+            &Method::GET,
+            "/play/seat/view",
+            &headers(&[
+                ("host", "192.168.1.20:7880"),
+                ("x-dungeonflux-dev-seat", "1"),
+            ]),
+        ),
+        Err(GuardError::DevHeader)
+    );
+}

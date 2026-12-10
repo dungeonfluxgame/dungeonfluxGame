@@ -203,6 +203,12 @@ impl<S: AccountStore + PersonalTokenStore, M: EmailSender> CustomerService<S, M>
         if let Err(refusal) = validate(label, &scopes, days) {
             return Ok(IssueToken::Refused(refusal));
         }
+        if caller.account.status != AccountStatus::Active
+            || !caller.account.is_verified
+            || caller.account.is_suspended
+        {
+            return Ok(IssueToken::Refused(TokenRefusal::InactiveAccount));
+        }
         if caller.signed_in_at_ms > self.now_ms()
             || !self
                 .is_reauthenticated(caller, proof, crate::CLOSURE_REAUTHENTICATION_MS)
@@ -292,7 +298,10 @@ impl<S: AccountStore + PersonalTokenStore, M: EmailSender> CustomerService<S, M>
         let Some(account) = read(self.shared.store.account(stored.metadata.account)).await? else {
             return Ok(None);
         };
-        if account.status != AccountStatus::Active || !account.is_verified {
+        if account.status != AccountStatus::Active
+            || !account.is_verified
+            || account.is_suspended
+        {
             return Ok(None);
         }
         if !write(self.shared.store.used_personal_token(
@@ -346,5 +355,100 @@ mod tests {
         for days in [7, 30, 90, 180, 365] {
             assert!(validate("tool", &[Scope::Account, Scope::Email], days).is_ok());
         }
+    }
+
+    #[tokio::test]
+    async fn suspended_account_pat_is_rejected_and_cannot_mint_new_pats() {
+        let store = crate::fakes::MemoryAccountStore::new();
+        let harness = crate::contract::Harness::start(store).await;
+        let (staff, _) = harness.verified_account("staff@example.test").await;
+        let (robin, _) = harness.verified_account("robin@example.test").await;
+        let peppers = Peppers::new(1, [7; 32], None).unwrap();
+
+        let issued = match harness
+            .service
+            .issue_personal_token(
+                &robin,
+                Reauthentication::Password(crate::contract::PASSWORD),
+                &peppers,
+                "cli-tool",
+                vec![Scope::Account],
+                30,
+            )
+            .await
+            .unwrap()
+        {
+            IssueToken::Issued(issued) => issued,
+            IssueToken::Refused(other) => panic!("expected issued token, got {other:?}"),
+        };
+        let bearer = issued.secret.reveal();
+        assert!(
+            harness
+                .service
+                .integration_principal(&bearer, &peppers)
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        let suspend_op = df_types::OperationId::from_bytes(&[0x71; 16]).unwrap();
+        harness
+            .service
+            .staff_suspend(robin.account.id, suspend_op, staff.account.id, None)
+            .await
+            .unwrap();
+
+        // Active PAT must be rejected while the account is suspended.
+        assert!(
+            harness
+                .service
+                .integration_principal(&bearer, &peppers)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // Even a stale Authenticated handle cannot mint a new PAT for a suspended account.
+        let mint_while_suspended = harness
+            .service
+            .issue_personal_token(
+                &robin,
+                Reauthentication::Password(crate::contract::PASSWORD),
+                &peppers,
+                "second-tool",
+                vec![Scope::Account],
+                30,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            mint_while_suspended,
+            IssueToken::Refused(TokenRefusal::InactiveAccount)
+        ));
+
+        // Direct store-level used_personal_token must also refuse while suspended.
+        let stored = harness
+            .service
+            .shared
+            .store
+            .personal_token(issued.metadata.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            !harness
+                .service
+                .shared
+                .store
+                .used_personal_token(
+                    issued.metadata.id,
+                    stored.digest,
+                    peppers.active_id(),
+                    stored.digest,
+                    harness.service.now_ms(),
+                )
+                .await
+                .unwrap()
+        );
     }
 }

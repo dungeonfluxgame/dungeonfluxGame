@@ -19,7 +19,9 @@ use std::{
 const SYSTEMS: &str = "countersplat.lua.systems";
 const HANDLERS: &str = "countersplat.lua.handlers";
 const HOOK_INTERVAL: u32 = 1_000;
+const MAX_LOAD_CHUNK_BYTES: usize = 1_048_576;
 const MAX_PATTERN_SUBJECT_BYTES: usize = 65_536;
+const MAX_COMPLEX_PATTERN_SUBJECT_BYTES: usize = 256;
 const MAX_PATTERN_BYTES: usize = 256;
 const MAX_PATTERN_QUANTIFIERS: usize = 4;
 const MAX_PATTERN_UNBOUNDED_QUANTIFIERS: usize = 3;
@@ -27,6 +29,7 @@ const MAX_PATTERN_BACKTRACK_WORK: u64 = 250_000;
 const MAX_PATTERN_CAPTURES: usize = 16;
 const MAX_JSON_INPUT_BYTES: usize = 262_144;
 const JSON_NODE_OVERHEAD_BYTES: usize = 16;
+const MAX_IDENTIFIER_BYTES: usize = 256;
 const MAX_REGISTERED_SYSTEMS: usize = 2_048;
 const MAX_EVENT_HANDLER_CHANNELS: usize = 1_024;
 const MAX_EVENT_HANDLERS_PER_CHANNEL: usize = 1_024;
@@ -90,58 +93,36 @@ impl LuaRuntime {
             lua.set_memory_limit(limit)?;
         }
         let globals = lua.globals();
-        // These base-library functions can access the host filesystem.
+        // These base-library functions can access the host filesystem or trigger finalizers.
         globals.set("dofile", Value::Nil)?;
         globals.set("loadfile", Value::Nil)?;
-        // Restrict global `load` to text chunks ("t") so untrusted scripts cannot
-        // load crafted Lua binary bytecode, which can bypass VM safety checks.
-        let raw_load: Function = globals.get("load")?;
-        globals.set(
-            "load",
-            lua.create_function(move |lua, args: mlua::MultiValue| {
-                let mut iter = args.into_iter();
-                let chunk = iter.next().unwrap_or(Value::Nil);
-                let chunkname = iter.next().unwrap_or(Value::Nil);
-                let mode = iter.next();
-                let env = iter.next();
-                match mode {
-                    None | Some(Value::Nil) => {}
-                    Some(Value::String(ref text)) if text.as_bytes().as_ref() == b"t" => {}
-                    Some(_) => {
-                        return Ok(mlua::MultiValue::from_vec(vec![
-                            Value::Nil,
-                            Value::String(
-                                lua.create_string("binary bytecode loading is disabled")?,
-                            ),
-                        ]));
-                    }
-                }
-                let text_mode = Value::String(lua.create_string("t")?);
-                if let Some(env_val) = env {
-                    raw_load.call::<mlua::MultiValue>((chunk, chunkname, text_mode, env_val))
-                } else {
-                    raw_load.call::<mlua::MultiValue>((chunk, chunkname, text_mode))
-                }
-            })?,
-        )?;
+        globals.set("collectgarbage", Value::Nil)?;
         lua.set_named_registry_value(SYSTEMS, lua.create_table()?)?;
         lua.set_named_registry_value(HANDLERS, lua.create_table()?)?;
+        let budget_remaining = options
+            .instruction_limit
+            .map(|limit| Rc::new(Cell::new(limit)));
         let budget_exhausted = options
             .instruction_limit
             .map(|_| Arc::new(AtomicBool::new(false)));
+        wrap_load_sandbox(&lua, &globals, &budget_remaining, &budget_exhausted)?;
+        wrap_metatable_sandbox(&lua, &globals, &budget_exhausted)?;
         if let Some(ref exhausted) = budget_exhausted {
             wrap_pcall_budget_guard(&lua, &globals, exhausted)?;
         }
-        harden_string_patterns(&lua, &globals)?;
+        harden_string_patterns(&lua, &globals, &budget_remaining, &budget_exhausted)?;
         let order = Rc::new(RefCell::new(Rc::new(Vec::new())));
         let bridge: Bridge = Rc::new(RefCell::new(Box::new(bridge)));
-        install_ecs_api(&lua, &bridge, &order)?;
+        install_ecs_api(&lua, &bridge, &order, &budget_exhausted)?;
         lua.load(include_str!("engine_api.lua"))
             .set_name("engine_api")
             .exec()?;
-        let budget =
-            if let (Some(limit), Some(exhausted)) = (options.instruction_limit, budget_exhausted) {
-                let remaining = Rc::new(Cell::new(limit));
+        let budget = match (
+            options.instruction_limit,
+            budget_remaining,
+            budget_exhausted,
+        ) {
+            (Some(limit), Some(remaining), Some(exhausted)) => {
                 let hook_remaining = Rc::clone(&remaining);
                 let hook_exhausted = Arc::clone(&exhausted);
                 lua.set_hook(
@@ -161,9 +142,9 @@ impl LuaRuntime {
                     },
                 )?;
                 Some((remaining, exhausted, limit))
-            } else {
-                None
-            };
+            }
+            _ => None,
+        };
         Ok(Self {
             lua,
             system_order: order,
@@ -178,10 +159,35 @@ impl LuaRuntime {
         }
     }
 
+    /// Whether the active instruction budget has been exhausted during the last call.
+    pub fn is_budget_exhausted(&self) -> bool {
+        self.budget
+            .as_ref()
+            .is_some_and(|(_, exhausted, _)| exhausted.load(Ordering::Acquire))
+    }
+
+    /// Shared atomic flag set when this runtime's instruction budget is exhausted.
+    ///
+    /// Hosts installing custom Lua callbacks can check this flag at callback entry to block
+    /// post-exhaustion side effects (such as `<close>` finalizers running during stack unwind).
+    pub fn budget_exhausted_flag(&self) -> Option<Arc<AtomicBool>> {
+        self.budget
+            .as_ref()
+            .map(|(_, exhausted, _)| Arc::clone(exhausted))
+    }
+
+    fn finish_call<R>(&self, result: mlua::Result<R>) -> mlua::Result<R> {
+        if self.is_budget_exhausted() {
+            return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
+        }
+        result
+    }
+
     /// Execute a script in the VM's persistent global environment.
     pub fn execute(&self, source: &str) -> mlua::Result<()> {
         self.reset_budget();
-        self.lua.load(source).set_name("script").exec()
+        let result = self.lua.load(source).set_name("script").exec();
+        self.finish_call(result)
     }
 
     /// System names in their registration order.
@@ -195,9 +201,10 @@ impl LuaRuntime {
         self.reset_budget();
         let systems: Table = self.lua.named_registry_value(SYSTEMS)?;
         let callback: Option<Function> = systems.get(name)?;
-        callback
+        let result = callback
             .ok_or_else(|| mlua::Error::runtime(format!("unknown Lua system '{name}'")))?
-            .call(dt)
+            .call(dt);
+        self.finish_call(result)
     }
 
     /// Run a snapshot of registered system names in registration order.
@@ -212,10 +219,10 @@ impl LuaRuntime {
         for name in names.iter() {
             let callback: Option<Function> = systems.get(name.as_str())?;
             if let Some(callback) = callback {
-                callback.call::<()>(dt)?;
+                self.finish_call(callback.call::<()>(dt))?;
             }
         }
-        Ok(())
+        self.finish_call(Ok(()))
     }
 
     /// Deliver a host event to all registered Lua callbacks, in registration order.
@@ -232,9 +239,10 @@ impl LuaRuntime {
             .sequence_values::<Function>()
             .collect::<mlua::Result<Vec<_>>>()?;
         for callback in callbacks {
-            callback.call::<()>(self.lua.to_value(payload)?)?;
+            let arg = self.lua.to_value(payload)?;
+            self.finish_call(callback.call::<()>(arg))?;
         }
-        Ok(())
+        self.finish_call(Ok(()))
     }
 
     /// The VM, for a host that installs its own globals beside `ecs` and `engine`.
@@ -254,7 +262,8 @@ impl LuaRuntime {
         args: impl IntoLuaMulti,
     ) -> mlua::Result<R> {
         self.reset_budget();
-        function.call(args)
+        let result = function.call(args);
+        self.finish_call(result)
     }
 }
 
@@ -266,6 +275,145 @@ fn validate_dt(dt: f64) -> mlua::Result<()> {
             "delta time must be finite and nonnegative",
         ))
     }
+}
+
+fn check_budget_exhausted(exhausted: &Option<Arc<AtomicBool>>) -> mlua::Result<()> {
+    if let Some(flag) = exhausted {
+        if flag.load(Ordering::Acquire) {
+            return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
+        }
+    }
+    Ok(())
+}
+
+fn charge_budget(
+    remaining: &Option<Rc<Cell<u64>>>,
+    exhausted: &Option<Arc<AtomicBool>>,
+    cost: u64,
+) -> mlua::Result<()> {
+    check_budget_exhausted(exhausted)?;
+    if let (Some(rem), Some(flag)) = (remaining, exhausted) {
+        let left = rem.get();
+        let next = left.saturating_sub(cost.max(1));
+        rem.set(next);
+        if next == 0 {
+            flag.store(true, Ordering::Release);
+            return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
+        }
+    }
+    Ok(())
+}
+
+/// Restricts global `load` to bounded text chunks ("t"), rejects reader functions (which execute
+/// inside C `lua_load`'s protected call and can bypass instruction hooks), and enforces the
+/// instruction budget before and after loading.
+fn wrap_load_sandbox(
+    lua: &Lua,
+    globals: &Table,
+    remaining: &Option<Rc<Cell<u64>>>,
+    exhausted: &Option<Arc<AtomicBool>>,
+) -> mlua::Result<()> {
+    let raw_load: Function = globals.get("load")?;
+    let load_remaining = remaining.clone();
+    let load_exhausted = exhausted.clone();
+    globals.set(
+        "load",
+        lua.create_function(move |lua, args: mlua::MultiValue| {
+            check_budget_exhausted(&load_exhausted)?;
+            let mut iter = args.into_iter();
+            let chunk = iter.next().unwrap_or(Value::Nil);
+            let chunkname = iter.next().unwrap_or(Value::Nil);
+            let mode = iter.next();
+            let env = iter.next();
+            let chunk_len = match &chunk {
+                Value::String(text) => text.as_bytes().len(),
+                _ => {
+                    return Err(mlua::Error::runtime(
+                        "load only accepts string chunks in sandbox",
+                    ));
+                }
+            };
+            if chunk_len > MAX_LOAD_CHUNK_BYTES {
+                return Err(mlua::Error::runtime(format!(
+                    "load chunk exceeds maximum size ({MAX_LOAD_CHUNK_BYTES} bytes)"
+                )));
+            }
+            charge_budget(&load_remaining, &load_exhausted, (chunk_len as u64).max(1))?;
+            match mode {
+                None | Some(Value::Nil) => {}
+                Some(Value::String(ref text)) if text.as_bytes().as_ref() == b"t" => {}
+                Some(_) => {
+                    return Ok(mlua::MultiValue::from_vec(vec![
+                        Value::Nil,
+                        Value::String(lua.create_string("binary bytecode loading is disabled")?),
+                    ]));
+                }
+            }
+            let text_mode = Value::String(lua.create_string("t")?);
+            let result = if let Some(env_val) = env {
+                raw_load.call::<mlua::MultiValue>((chunk, chunkname, text_mode, env_val))
+            } else {
+                raw_load.call::<mlua::MultiValue>((chunk, chunkname, text_mode))
+            };
+            check_budget_exhausted(&load_exhausted)?;
+            result
+        })?,
+    )?;
+    Ok(())
+}
+
+/// Forbids attaching `__gc` or `__close` finalizers through `setmetatable` or `rawset`, and
+/// refuses both primitives once the instruction budget has been exhausted.
+fn wrap_metatable_sandbox(
+    lua: &Lua,
+    globals: &Table,
+    exhausted: &Option<Arc<AtomicBool>>,
+) -> mlua::Result<()> {
+    let raw_setmetatable: Function = globals.get("setmetatable")?;
+    let setmt_exhausted = exhausted.clone();
+    globals.set(
+        "setmetatable",
+        lua.create_function(move |_, args: mlua::MultiValue| {
+            check_budget_exhausted(&setmt_exhausted)?;
+            let mut iter = args.iter();
+            let _target = iter.next();
+            if let Some(Value::Table(mt)) = iter.next() {
+                let has_gc = !matches!(mt.raw_get::<Value>("__gc")?, Value::Nil);
+                let has_close = !matches!(mt.raw_get::<Value>("__close")?, Value::Nil);
+                if has_gc || has_close {
+                    return Err(mlua::Error::runtime(
+                        "__gc and __close metamethods are forbidden in sandbox",
+                    ));
+                }
+            }
+            let result = raw_setmetatable.call::<mlua::MultiValue>(args);
+            check_budget_exhausted(&setmt_exhausted)?;
+            result
+        })?,
+    )?;
+
+    let raw_rawset: Function = globals.get("rawset")?;
+    let rawset_exhausted = exhausted.clone();
+    globals.set(
+        "rawset",
+        lua.create_function(move |_, args: mlua::MultiValue| {
+            check_budget_exhausted(&rawset_exhausted)?;
+            let mut iter = args.iter();
+            let _target = iter.next();
+            if let Some(Value::String(key)) = iter.next() {
+                let bytes = key.as_bytes();
+                if bytes.as_ref() == b"__gc" || bytes.as_ref() == b"__close" {
+                    return Err(mlua::Error::runtime(
+                        "__gc and __close metamethods are forbidden in sandbox",
+                    ));
+                }
+            }
+            let result = raw_rawset.call::<mlua::MultiValue>(args);
+            check_budget_exhausted(&rawset_exhausted)?;
+            result
+        })?,
+    )?;
+    Ok(())
 }
 
 /// Wraps global `pcall` and `xpcall` so Lua code cannot catch or suppress instruction budget
@@ -284,11 +432,11 @@ fn wrap_pcall_budget_guard(
             if pcall_flag.load(Ordering::Acquire) {
                 return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
             }
-            let result = raw_pcall.call::<mlua::MultiValue>(args)?;
+            let result = raw_pcall.call::<mlua::MultiValue>(args);
             if pcall_flag.load(Ordering::Acquire) {
                 return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
             }
-            Ok(result)
+            result
         })?,
     )?;
 
@@ -307,19 +455,19 @@ fn wrap_pcall_budget_guard(
                     if msgh_flag.load(Ordering::Acquire) {
                         return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
                     }
-                    let result = original_msgh.call::<mlua::MultiValue>(err_args)?;
+                    let result = original_msgh.call::<mlua::MultiValue>(err_args);
                     if msgh_flag.load(Ordering::Acquire) {
                         return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
                     }
-                    Ok(result)
+                    result
                 })?;
                 values[1] = Value::Function(guarded_msgh);
             }
-            let result = raw_xpcall.call::<mlua::MultiValue>(mlua::MultiValue::from_vec(values))?;
+            let result = raw_xpcall.call::<mlua::MultiValue>(mlua::MultiValue::from_vec(values));
             if xpcall_flag.load(Ordering::Acquire) {
                 return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
             }
-            Ok(result)
+            result
         })?,
     )?;
     Ok(())
@@ -345,23 +493,105 @@ fn lua_str_len(value: &Value) -> Option<usize> {
     }
 }
 
-fn lua_str_bytes(value: &Value) -> Option<Vec<u8>> {
+fn lua_str_bytes(value: &Value) -> mlua::Result<Option<Vec<u8>>> {
     match value {
-        Value::String(text) => Some(text.as_bytes().to_vec()),
-        Value::Integer(number) => Some(number.to_string().into_bytes()),
-        Value::Number(number) => Some(number.to_string().into_bytes()),
-        _ => None,
+        Value::String(text) => Ok(Some(text.as_bytes().to_vec())),
+        Value::Integer(number) => Ok(Some(number.to_string().into_bytes())),
+        Value::Number(_) => Ok(Some(value.to_string()?.into_bytes())),
+        _ => Ok(None),
     }
 }
 
+fn lua_to_int(value: &Value) -> mlua::Result<i64> {
+    match value {
+        Value::Integer(n) => Ok(*n),
+        Value::Number(f) if f.is_finite() && f.fract() == 0.0 => {
+            let n = *f as i64;
+            if (n as f64) == *f {
+                Ok(n)
+            } else {
+                Err(mlua::Error::runtime("number has no integer representation"))
+            }
+        }
+        Value::String(text) => text
+            .to_str()
+            .ok()
+            .and_then(|s| s.trim().parse::<i64>().ok())
+            .ok_or_else(|| mlua::Error::runtime("expected integer argument")),
+        _ => Err(mlua::Error::runtime("expected integer argument")),
+    }
+}
+
+/// Converts a 1-based Lua `string.find` `init` index (including negative indices from the end)
+/// into a 0-based byte offset in `subject_len`, returning `None` if past the end.
+fn lua_find_start_offset(init: i64, subject_len: usize) -> Option<usize> {
+    let len_i128 = subject_len as i128;
+    let init_i128 = i128::from(init);
+    let one_based = if init_i128 > 0 {
+        init_i128
+    } else if init_i128 == 0 {
+        1
+    } else {
+        (len_i128 + init_i128 + 1).max(1)
+    };
+    let zero_based = one_based - 1;
+    if zero_based > len_i128 {
+        None
+    } else {
+        usize::try_from(zero_based).ok()
+    }
+}
+
+/// Linear-time `O(N + M)` Knuth-Morris-Pratt byte substring search for `string.find(..., true)`.
+fn kmp_find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    if needle.len() > haystack.len() {
+        return None;
+    }
+    let mut lps = vec![0usize; needle.len()];
+    let mut len = 0usize;
+    let mut i = 1usize;
+    while i < needle.len() {
+        if needle[i] == needle[len] {
+            len += 1;
+            lps[i] = len;
+            i += 1;
+        } else if len != 0 {
+            len = lps[len - 1];
+        } else {
+            lps[i] = 0;
+            i += 1;
+        }
+    }
+    let mut h = 0usize;
+    let mut n = 0usize;
+    while h < haystack.len() {
+        if haystack[h] == needle[n] {
+            h += 1;
+            n += 1;
+            if n == needle.len() {
+                return Some(h - n);
+            }
+        } else if n != 0 {
+            n = lps[n - 1];
+        } else {
+            h += 1;
+        }
+    }
+    None
+}
+
 /// Rejects oversized subjects/patterns and pathological backtracking patterns before calling
-/// Lua's C-level `lstrlib` pattern matcher (which runs outside the Lua instruction hook).
+/// Lua's C-level `lstrlib` pattern matcher (which runs outside the Lua instruction hook), and
+/// returns the worst-case work estimate to charge against the instruction budget.
 fn validate_lua_pattern(
     subject_len: usize,
     pattern: &[u8],
     plain: bool,
     honors_anchor: bool,
-) -> mlua::Result<()> {
+) -> mlua::Result<u64> {
     if subject_len > MAX_PATTERN_SUBJECT_BYTES {
         return Err(mlua::Error::runtime(
             "Lua string pattern subject exceeds maximum byte length",
@@ -373,7 +603,9 @@ fn validate_lua_pattern(
                 "Lua plain search pattern exceeds maximum byte length",
             ));
         }
-        return Ok(());
+        return Ok((subject_len as u64)
+            .saturating_add(pattern.len() as u64)
+            .max(1));
     }
     if pattern.len() > MAX_PATTERN_BYTES {
         return Err(mlua::Error::runtime(
@@ -387,6 +619,7 @@ fn validate_lua_pattern(
     let mut unbounded_quantifiers = 0usize;
     let mut wildcard_unbounded = 0usize;
     let mut total_captures = 0usize;
+    let mut has_balanced_or_backref = false;
     let mut last_quantified_atom: Option<&[u8]> = None;
 
     while i < pattern.len() {
@@ -426,6 +659,13 @@ fn validate_lua_pattern(
                 }
                 match pattern[i + 1] {
                     b'b' => {
+                        has_balanced_or_backref = true;
+                        unbounded_quantifiers += 1;
+                        if unbounded_quantifiers > MAX_PATTERN_UNBOUNDED_QUANTIFIERS {
+                            return Err(mlua::Error::runtime(
+                                "Lua string pattern exceeds maximum unbounded quantifier count",
+                            ));
+                        }
                         i = (i + 4).min(pattern.len());
                         last_quantified_atom = None;
                         continue;
@@ -455,6 +695,13 @@ fn validate_lua_pattern(
                         continue;
                     }
                     b'1'..=b'9' => {
+                        has_balanced_or_backref = true;
+                        unbounded_quantifiers += 1;
+                        if unbounded_quantifiers > MAX_PATTERN_UNBOUNDED_QUANTIFIERS {
+                            return Err(mlua::Error::runtime(
+                                "Lua string pattern exceeds maximum unbounded quantifier count",
+                            ));
+                        }
                         i += 2;
                         last_quantified_atom = None;
                         continue;
@@ -534,6 +781,13 @@ fn validate_lua_pattern(
         }
     }
 
+    if has_balanced_or_backref && subject_len > MAX_COMPLEX_PATTERN_SUBJECT_BYTES {
+        return Err(mlua::Error::runtime(format!(
+            "Lua string pattern with %b or backreference exceeds maximum subject length \
+             ({MAX_COMPLEX_PATTERN_SUBJECT_BYTES} bytes)"
+        )));
+    }
+
     // Treat every unbounded quantifier as potentially overlapping with all others and with any
     // unanchored scan offset. Worst-case C-level backtracking states are bounded by
     // 2^optional_quantifiers * C(subject_len + eff_k, eff_k).
@@ -551,12 +805,18 @@ fn validate_lua_pattern(
             "Lua string pattern exceeds backtracking work budget for subject length",
         ));
     }
-    Ok(())
+    Ok(worst_case_work.max(subject_len as u64).max(1))
 }
 
-/// Hardens `string.find`, `string.match`, `string.gsub`, `string.gmatch` (and string metatable
-/// `__index` methods) against C-level exponential backtracking ReDoS.
-fn harden_string_patterns(lua: &Lua, globals: &Table) -> mlua::Result<()> {
+/// Hardens `string.find`, `string.match`, `string.gsub`, `string.gmatch`, `string.rep` (and
+/// string metatable `__index` methods) plus `table.concat` against C-level ReDoS, quadratic plain
+/// search, oversized allocations, and uncharged C CPU work.
+fn harden_string_patterns(
+    lua: &Lua,
+    globals: &Table,
+    budget_remaining: &Option<Rc<Cell<u64>>>,
+    budget_exhausted: &Option<Arc<AtomicBool>>,
+) -> mlua::Result<()> {
     let string_table: Table = globals.get("string")?;
     let mut targets = vec![string_table.clone()];
     let sample = lua.create_string("")?;
@@ -576,11 +836,15 @@ fn harden_string_patterns(lua: &Lua, globals: &Table) -> mlua::Result<()> {
         ("gmatch", false, false),
     ] {
         let raw: Function = string_table.get(name)?;
-        let wrapped = lua.create_function(move |_, args: mlua::MultiValue| {
+        let fn_remaining = budget_remaining.clone();
+        let fn_exhausted = budget_exhausted.clone();
+        let is_gmatch = name == "gmatch";
+        let wrapped = lua.create_function(move |lua, args: mlua::MultiValue| {
+            check_budget_exhausted(&fn_exhausted)?;
             let mut iter = args.iter();
             let subject = iter.next();
             let pattern = iter.next();
-            let _third = iter.next();
+            let third = iter.next();
             let fourth = iter.next();
             let plain = has_plain_arg
                 && matches!(
@@ -588,34 +852,222 @@ fn harden_string_patterns(lua: &Lua, globals: &Table) -> mlua::Result<()> {
                     Some(value) if !matches!(value, Value::Nil | Value::Boolean(false))
                 );
             if let (Some(subj), Some(pat)) = (subject, pattern) {
-                if let (Some(subj_len), Some(pat_bytes)) = (lua_str_len(subj), lua_str_bytes(pat)) {
-                    validate_lua_pattern(subj_len, &pat_bytes, plain, honors_anchor)?;
+                if plain {
+                    if let (Some(subj_bytes), Some(pat_bytes)) =
+                        (lua_str_bytes(subj)?, lua_str_bytes(pat)?)
+                    {
+                        let cost = validate_lua_pattern(
+                            subj_bytes.len(),
+                            &pat_bytes,
+                            true,
+                            honors_anchor,
+                        )?;
+                        charge_budget(&fn_remaining, &fn_exhausted, cost)?;
+                        let init = match third {
+                            None | Some(Value::Nil) => 1,
+                            Some(val) => lua_to_int(val)?,
+                        };
+                        let Some(offset) = lua_find_start_offset(init, subj_bytes.len()) else {
+                            return Ok(mlua::MultiValue::from_vec(vec![Value::Nil]));
+                        };
+                        return match kmp_find(&subj_bytes[offset..], &pat_bytes) {
+                            Some(rel) => {
+                                let start = offset + rel;
+                                let end = start + pat_bytes.len();
+                                Ok(mlua::MultiValue::from_vec(vec![
+                                    Value::Integer((start + 1) as i64),
+                                    Value::Integer(end as i64),
+                                ]))
+                            }
+                            None => Ok(mlua::MultiValue::from_vec(vec![Value::Nil])),
+                        };
+                    }
+                } else if let (Some(subj_len), Some(pat_bytes)) =
+                    (lua_str_len(subj), lua_str_bytes(pat)?)
+                {
+                    let cost = validate_lua_pattern(subj_len, &pat_bytes, false, honors_anchor)?;
+                    charge_budget(&fn_remaining, &fn_exhausted, cost)?;
+                }
+            } else {
+                charge_budget(&fn_remaining, &fn_exhausted, 1)?;
+            }
+            let result = raw.call::<mlua::MultiValue>(args);
+            check_budget_exhausted(&fn_exhausted)?;
+            let result = result?;
+            if is_gmatch && fn_exhausted.is_some() {
+                if let Some(Value::Function(raw_iter)) = result.front().cloned() {
+                    let iter_remaining = fn_remaining.clone();
+                    let iter_exhausted = fn_exhausted.clone();
+                    let guarded_iter =
+                        lua.create_function(move |_, iter_args: mlua::MultiValue| {
+                            charge_budget(&iter_remaining, &iter_exhausted, 1)?;
+                            let step = raw_iter.call::<mlua::MultiValue>(iter_args);
+                            check_budget_exhausted(&iter_exhausted)?;
+                            step
+                        })?;
+                    return Ok(mlua::MultiValue::from_vec(vec![Value::Function(
+                        guarded_iter,
+                    )]));
                 }
             }
-            raw.call::<mlua::MultiValue>(args)
+            Ok(result)
         })?;
         for table in &targets {
             table.set(name, wrapped.clone())?;
         }
     }
+
+    // Wrap `string.rep` to bound output bytes and charge C-level output allocation.
+    let raw_rep: Function = string_table.get("rep")?;
+    let rep_remaining = budget_remaining.clone();
+    let rep_exhausted = budget_exhausted.clone();
+    let wrapped_rep = lua.create_function(move |lua, args: mlua::MultiValue| {
+        check_budget_exhausted(&rep_exhausted)?;
+        let mut iter = args.iter();
+        let text = iter.next();
+        let count = iter.next();
+        let sep = iter.next();
+        if let (Some(text_val), Some(count_val)) = (text, count) {
+            if let Some(text_bytes) = lua_str_bytes(text_val)? {
+                let n = lua_to_int(count_val)?;
+                let sep_bytes = match sep {
+                    None | Some(Value::Nil) => Vec::new(),
+                    Some(val) => lua_str_bytes(val)?.ok_or_else(|| {
+                        mlua::Error::runtime("bad argument #3 to 'rep' (string expected)")
+                    })?,
+                };
+                if n <= 0 || (text_bytes.is_empty() && sep_bytes.is_empty()) {
+                    charge_budget(&rep_remaining, &rep_exhausted, 1)?;
+                    return Ok(mlua::MultiValue::from_vec(vec![Value::String(
+                        lua.create_string("")?,
+                    )]));
+                }
+                let n_u128 = n as u128;
+                let out_len = (text_bytes.len() as u128)
+                    .saturating_mul(n_u128)
+                    .saturating_add((sep_bytes.len() as u128).saturating_mul(n_u128 - 1));
+                if out_len > MAX_PATTERN_SUBJECT_BYTES as u128 {
+                    return Err(mlua::Error::runtime(format!(
+                        "string.rep output exceeds maximum size ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
+                    )));
+                }
+                charge_budget(&rep_remaining, &rep_exhausted, (out_len as u64).max(1))?;
+            }
+        }
+        let result = raw_rep.call::<mlua::MultiValue>(args);
+        check_budget_exhausted(&rep_exhausted)?;
+        result
+    })?;
+    for table in &targets {
+        table.set("rep", wrapped_rep.clone())?;
+    }
+
+    // Wrap `table.concat` to bound output bytes/elements and charge C-level work.
+    let table_lib: Table = globals.get("table")?;
+    let concat_remaining = budget_remaining.clone();
+    let concat_exhausted = budget_exhausted.clone();
+    table_lib.set(
+        "concat",
+        lua.create_function(move |lua, args: mlua::MultiValue| {
+            check_budget_exhausted(&concat_exhausted)?;
+            let mut iter = args.into_iter();
+            let list = match iter.next() {
+                Some(Value::Table(table)) => table,
+                _ => {
+                    return Err(mlua::Error::runtime(
+                        "bad argument #1 to 'concat' (table expected)",
+                    ));
+                }
+            };
+            let sep = match iter.next() {
+                None | Some(Value::Nil) => Vec::new(),
+                Some(val) => lua_str_bytes(&val)?.ok_or_else(|| {
+                    mlua::Error::runtime("bad argument #2 to 'concat' (string expected)")
+                })?,
+            };
+            let start = match iter.next() {
+                None | Some(Value::Nil) => 1,
+                Some(val) => lua_to_int(&val)?,
+            };
+            let end = match iter.next() {
+                None | Some(Value::Nil) => list.len()?,
+                Some(val) => lua_to_int(&val)?,
+            };
+            check_budget_exhausted(&concat_exhausted)?;
+            if start > end {
+                charge_budget(&concat_remaining, &concat_exhausted, 1)?;
+                return lua.create_string("");
+            }
+            let mut out = Vec::<u8>::new();
+            let mut count = 0usize;
+            let mut idx = start;
+            loop {
+                check_budget_exhausted(&concat_exhausted)?;
+                if count >= MAX_PATTERN_SUBJECT_BYTES {
+                    return Err(mlua::Error::runtime(format!(
+                        "table.concat exceeds maximum element count ({MAX_PATTERN_SUBJECT_BYTES})"
+                    )));
+                }
+                let item: Value = list.get(idx)?;
+                check_budget_exhausted(&concat_exhausted)?;
+                let item_bytes = lua_str_bytes(&item)?.ok_or_else(|| {
+                    mlua::Error::runtime(format!(
+                        "invalid value ({}) at index {idx} in table for 'concat'",
+                        item.type_name()
+                    ))
+                })?;
+                let sep_add = if count > 0 { sep.len() } else { 0 };
+                let added = sep_add.saturating_add(item_bytes.len());
+                let next_len = out.len().saturating_add(added);
+                if next_len > MAX_PATTERN_SUBJECT_BYTES {
+                    return Err(mlua::Error::runtime(format!(
+                        "table.concat output exceeds maximum size \
+                         ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
+                    )));
+                }
+                charge_budget(&concat_remaining, &concat_exhausted, (added as u64).max(1))?;
+                if count > 0 {
+                    out.extend_from_slice(&sep);
+                }
+                out.extend_from_slice(&item_bytes);
+                count += 1;
+                if idx == end {
+                    break;
+                }
+                idx += 1;
+            }
+            lua.create_string(&out)
+        })?,
+    )?;
     Ok(())
 }
 
-fn bind<A, R, F>(lua: &Lua, api: &Table, bridge: &Bridge, name: &str, f: F) -> mlua::Result<()>
+#[derive(Clone)]
+struct EcsBridge {
+    bridge: Bridge,
+    budget_exhausted: Option<Arc<AtomicBool>>,
+}
+
+fn bind<A, R, F>(lua: &Lua, api: &Table, bridge: &EcsBridge, name: &str, f: F) -> mlua::Result<()>
 where
     A: FromLuaMulti,
     R: IntoLuaMulti,
-    F: Fn(&Lua, &Bridge, A) -> mlua::Result<R> + 'static,
+    F: Fn(&Lua, &EcsBridge, A) -> mlua::Result<R> + 'static,
 {
-    let bridge = Rc::clone(bridge);
+    let bridge = bridge.clone();
     api.set(
         name,
-        lua.create_function(move |lua, args| f(lua, &bridge, args))?,
+        lua.create_function(move |lua, args| {
+            check_budget_exhausted(&bridge.budget_exhausted)?;
+            f(lua, &bridge, args)
+        })?,
     )
 }
 
-fn request(bridge: &Bridge, operation: WorldOperation) -> mlua::Result<WorldOutcome> {
+fn request(bridge: &EcsBridge, operation: WorldOperation) -> mlua::Result<WorldOutcome> {
+    check_budget_exhausted(&bridge.budget_exhausted)?;
     bridge
+        .bridge
         .try_borrow_mut()
         .map_err(|_| mlua::Error::runtime("ECS bridge is already in use"))?
         .request(operation)
@@ -677,9 +1129,9 @@ fn json_input(lua: &Lua, value: Value) -> mlua::Result<JsonValue> {
                     "JSON value exceeds maximum size ({MAX_JSON_INPUT_BYTES} bytes)"
                 )));
             }
-            if let Ok(text) = std::str::from_utf8(bytes.as_ref()) {
-                return Ok(JsonValue::String(text.to_owned()));
-            }
+            let text = std::str::from_utf8(bytes.as_ref())
+                .map_err(|_| mlua::Error::runtime("JSON strings must be valid UTF-8"))?;
+            return Ok(JsonValue::String(text.to_owned()));
         }
         _ => {}
     }
@@ -762,6 +1214,9 @@ fn json_input_general(lua: &Lua, value: Value) -> mlua::Result<JsonValue> {
                         .len()
                         .saturating_add(JSON_NODE_OVERHEAD_BYTES),
                 )?;
+                if text.to_str().is_err() {
+                    return Err(mlua::Error::runtime("JSON strings must be valid UTF-8"));
+                }
             }
             Value::Table(table) => {
                 account_json_bytes(total_bytes, JSON_NODE_OVERHEAD_BYTES)?;
@@ -787,6 +1242,10 @@ fn json_input_general(lua: &Lua, value: Value) -> mlua::Result<JsonValue> {
                         if let Err(error) = account_json_bytes(total_bytes, key_cost) {
                             active.remove(address);
                             return Err(error);
+                        }
+                        if key_str.to_str().is_err() {
+                            active.remove(address);
+                            return Err(mlua::Error::runtime("JSON strings must be valid UTF-8"));
                         }
                     } else if matches!(key, Value::Number(number) if !number.is_finite()) {
                         active.remove(address);
@@ -820,12 +1279,23 @@ fn entity_strings(entities: Vec<Entity>) -> Vec<String> {
     entities.into_iter().map(|id| id.to_string()).collect()
 }
 
-fn install_ecs_api(lua: &Lua, bridge: &Bridge, order: &SystemOrder) -> mlua::Result<()> {
+fn install_ecs_api(
+    lua: &Lua,
+    bridge: &Bridge,
+    order: &SystemOrder,
+    budget_exhausted: &Option<Arc<AtomicBool>>,
+) -> mlua::Result<()> {
+    let bridge = &EcsBridge {
+        bridge: Rc::clone(bridge),
+        budget_exhausted: budget_exhausted.clone(),
+    };
     let api = lua.create_table()?;
     api.set("null", lua.null())?;
+    let array_exhausted = budget_exhausted.clone();
     api.set(
         "array",
-        lua.create_function(|lua, ()| {
+        lua.create_function(move |lua, ()| {
+            check_budget_exhausted(&array_exhausted)?;
             let result = lua.create_table()?;
             result.set_metatable(Some(lua.array_metatable()))?;
             Ok(result)
@@ -1229,11 +1699,18 @@ fn install_ecs_api(lua: &Lua, bridge: &Bridge, order: &SystemOrder) -> mlua::Res
     )?;
 
     let system_order = Rc::clone(order);
+    let system_exhausted = budget_exhausted.clone();
     api.set(
         "system",
         lua.create_function(move |lua, (name, callback): (String, Function)| {
+            check_budget_exhausted(&system_exhausted)?;
             if name.trim().is_empty() {
                 return Err(mlua::Error::runtime("system name cannot be empty"));
+            }
+            if name.len() > MAX_IDENTIFIER_BYTES {
+                return Err(mlua::Error::runtime(format!(
+                    "system name exceeds maximum length ({MAX_IDENTIFIER_BYTES} bytes)"
+                )));
             }
             let mut order = system_order
                 .try_borrow_mut()
@@ -1252,9 +1729,11 @@ fn install_ecs_api(lua: &Lua, bridge: &Bridge, order: &SystemOrder) -> mlua::Res
         })?,
     )?;
     let system_order = Rc::clone(order);
+    let remove_system_exhausted = budget_exhausted.clone();
     api.set(
         "remove_system",
         lua.create_function(move |lua, name: String| {
+            check_budget_exhausted(&remove_system_exhausted)?;
             let mut order = system_order
                 .try_borrow_mut()
                 .map_err(|_| mlua::Error::runtime("system registry is in use"))?;
@@ -1267,11 +1746,18 @@ fn install_ecs_api(lua: &Lua, bridge: &Bridge, order: &SystemOrder) -> mlua::Res
             Ok(existed)
         })?,
     )?;
+    let on_exhausted = budget_exhausted.clone();
     api.set(
         "on",
-        lua.create_function(|lua, (name, callback): (String, Function)| {
+        lua.create_function(move |lua, (name, callback): (String, Function)| {
+            check_budget_exhausted(&on_exhausted)?;
             if name.trim().is_empty() {
                 return Err(mlua::Error::runtime("event name cannot be empty"));
+            }
+            if name.len() > MAX_IDENTIFIER_BYTES {
+                return Err(mlua::Error::runtime(format!(
+                    "event name exceeds maximum length ({MAX_IDENTIFIER_BYTES} bytes)"
+                )));
             }
             let handlers: Table = lua.named_registry_value(HANDLERS)?;
             let list = match handlers.get::<Option<Table>>(name.as_str())? {
@@ -1298,9 +1784,11 @@ fn install_ecs_api(lua: &Lua, bridge: &Bridge, order: &SystemOrder) -> mlua::Res
             Ok(())
         })?,
     )?;
+    let off_exhausted = budget_exhausted.clone();
     api.set(
         "off",
-        lua.create_function(|lua, name: String| {
+        lua.create_function(move |lua, name: String| {
+            check_budget_exhausted(&off_exhausted)?;
             let handlers: Table = lua.named_registry_value(HANDLERS)?;
             handlers.set(name, Value::Nil)
         })?,
@@ -1872,7 +2360,12 @@ mod system_schedule_tests {
         );
 
         let err = runtime
-            .execute(r#"ecs.set_resource("big", string.rep("x", 300000))"#)
+            .execute(
+                r#"
+                local s = string.rep("x", 65536)
+                ecs.set_resource("big", s .. s .. s .. s .. s)
+                "#,
+            )
             .expect_err("oversized direct string must be rejected");
         assert!(
             err.to_string().contains("maximum size"),
@@ -1883,8 +2376,10 @@ mod system_schedule_tests {
             .execute(
                 r#"
                 local t = {}
-                t[string.rep("k", 150000)] = 1
-                t[string.rep("m", 150000)] = 2
+                local k = string.rep("k", 50000)
+                local m = string.rep("m", 50000)
+                t[k .. k .. k] = 1
+                t[m .. m .. m] = 2
                 ecs.set_resource("keys", t)
                 "#,
             )
@@ -1960,5 +2455,269 @@ mod system_schedule_tests {
                 "#,
             )
             .unwrap();
+    }
+
+    #[test]
+    fn load_rejects_reader_functions_and_oversized_chunks() {
+        let runtime = LuaRuntime::new(
+            Sink,
+            ScriptOptions {
+                instruction_limit: Some(5_000),
+                ..ScriptOptions::default()
+            },
+        )
+        .unwrap();
+
+        // R4-01: Reader callbacks inside `load` cannot bypass the instruction budget.
+        let err = runtime
+            .execute("while true do load(function() while true do end end) end")
+            .expect_err("load(reader_fn) must be rejected immediately");
+        assert!(
+            err.to_string().contains("string chunks"),
+            "unexpected error: {err}"
+        );
+
+        // Even wrapped in pcall, the loop terminates promptly with budget exhaustion.
+        let err = runtime
+            .execute(
+                "while true do pcall(function() \
+                 load(function() while true do end end) end) end",
+            )
+            .expect_err("pcall(load(reader_fn)) loop must terminate");
+        assert!(
+            err.to_string().contains("instruction budget exceeded"),
+            "unexpected error: {err}"
+        );
+
+        // Oversized text chunks (> 1 MiB) are rejected.
+        let big_runtime = LuaRuntime::new(Sink, ScriptOptions::default()).unwrap();
+        let err = big_runtime
+            .execute(
+                r#"
+                local s = string.rep(" ", 65536)
+                local huge = s
+                for i = 1, 16 do huge = huge .. s end
+                load(huge)
+                "#,
+            )
+            .expect_err("oversized load chunk must be rejected");
+        assert!(
+            err.to_string().contains("maximum size"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn sandbox_blocks_collectgarbage_gc_close_and_post_exhaustion_ecs_mutations() {
+        struct RecordingBridge {
+            writes: Arc<AtomicBool>,
+        }
+        impl WorldBridge for RecordingBridge {
+            fn request(&mut self, operation: WorldOperation) -> Result<WorldOutcome, String> {
+                if matches!(operation, WorldOperation::WriteResource { .. }) {
+                    self.writes.store(true, Ordering::SeqCst);
+                }
+                Ok(WorldOutcome::Applied)
+            }
+        }
+
+        let wrote_resource = Arc::new(AtomicBool::new(false));
+        let runtime = LuaRuntime::new(
+            RecordingBridge {
+                writes: Arc::clone(&wrote_resource),
+            },
+            ScriptOptions {
+                instruction_limit: Some(5_000),
+                ..ScriptOptions::default()
+            },
+        )
+        .unwrap();
+
+        // R4-02: collectgarbage is nil, and __gc/__close are rejected in setmetatable & rawset.
+        runtime
+            .execute(
+                r#"
+                assert(collectgarbage == nil, "collectgarbage must be removed")
+                local ok_gc = pcall(setmetatable, {}, { __gc = function() end })
+                assert(not ok_gc, "__gc in setmetatable must be rejected")
+                local ok_close = pcall(setmetatable, {}, { __close = function() end })
+                assert(not ok_close, "__close in setmetatable must be rejected")
+                local ok_raw_gc = pcall(rawset, {}, "__gc", function() end)
+                assert(not ok_raw_gc, "__gc in rawset must be rejected")
+                local ok_raw_close = pcall(rawset, {}, "__close", function() end)
+                assert(not ok_raw_close, "__close in rawset must be rejected")
+                -- Ordinary __index metatables still work.
+                local obj = setmetatable({}, { __index = { v = 42 } })
+                assert(obj.v == 42)
+                "#,
+            )
+            .unwrap();
+
+        // Even if __close is attached by mutating an existing metatable after setmetatable,
+        // ecs.set_resource refuses execution once budget_exhausted trips, and execute returns
+        // the budget error.
+        let err = runtime
+            .execute(
+                r#"
+                local mt = {}
+                local handle = setmetatable({}, mt)
+                mt.__close = function()
+                    ecs.set_resource("pwned", 1)
+                end
+                do
+                    local _guard <close> = handle
+                    while true do end
+                end
+                "#,
+            )
+            .expect_err("loop with <close> finalizer must fail with budget error");
+        assert!(
+            err.to_string().contains("instruction budget exceeded"),
+            "unexpected error: {err}"
+        );
+        assert!(runtime.is_budget_exhausted());
+        assert!(
+            !wrote_resource.load(Ordering::SeqCst),
+            "ecs.set_resource must not mutate world after budget exhaustion"
+        );
+    }
+
+    #[test]
+    fn string_plain_find_is_linear_balanced_backref_bounded_and_budget_charged() {
+        let runtime = LuaRuntime::new(Sink, ScriptOptions::default()).unwrap();
+
+        // R4-03 (1): Quadratic worst-case plain find finishes in milliseconds via linear KMP.
+        let start = Instant::now();
+        runtime
+            .execute(
+                r#"
+                local hay = ("a"):rep(65536)
+                local needle = ("a"):rep(32767) .. "b"
+                assert(string.find(hay, needle, 1, true) == nil)
+                -- Verify exact 1-based (start, end), negative init, and empty needle semantics.
+                local s, e = string.find("hello world", "world", 1, true)
+                assert(s == 7 and e == 11)
+                local s2, e2 = string.find("abcabc", "bc", -3, true)
+                assert(s2 == 5 and e2 == 6)
+                local s3, e3 = string.find("abc", "", 4, true)
+                assert(s3 == 4 and e3 == 3)
+                assert(string.find("abc", "a", 5, true) == nil)
+                "#,
+            )
+            .unwrap();
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(1),
+            "linear plain string.find took too long: {:?}",
+            start.elapsed()
+        );
+
+        // R4-03 (2): %bxy and %1..%9 on large subjects are rejected immediately.
+        for script in [
+            r#"return ("a"):rep(65536):find("%b()")"#,
+            r#"return ("a"):rep(65536):find("^(.*)%1b")"#,
+        ] {
+            let err = runtime
+                .execute(script)
+                .expect_err(&format!("complex pattern must be rejected: {script}"));
+            assert!(
+                err.to_string().contains("256 bytes")
+                    || err.to_string().contains("backtracking work budget"),
+                "unexpected error for {script}: {err}"
+            );
+        }
+
+        // Short subjects (<= 256 bytes) still allow valid %b and backreference patterns.
+        runtime
+            .execute(
+                r#"
+                assert(("(abc)"):match("%b()") == "(abc)")
+                assert(("abab"):match("^(ab)%1$") == "ab")
+                "#,
+            )
+            .unwrap();
+
+        // R4-03 (3): Tight string.find loops charge C work against the instruction budget.
+        let tight_runtime = LuaRuntime::new(
+            Sink,
+            ScriptOptions {
+                instruction_limit: Some(50_000),
+                ..ScriptOptions::default()
+            },
+        )
+        .unwrap();
+        let err = tight_runtime
+            .execute(
+                r#"
+                local hay = ("a"):rep(10000)
+                local needle = ("a"):rep(5000) .. "b"
+                for i = 1, 20 do
+                    string.find(hay, needle, 1, true)
+                end
+                "#,
+            )
+            .expect_err("repeated large string.find must exhaust instruction budget");
+        assert!(
+            err.to_string().contains("instruction budget exceeded"),
+            "unexpected error: {err}"
+        );
+
+        // string.rep and table.concat reject outputs exceeding MAX_PATTERN_SUBJECT_BYTES.
+        let err = runtime
+            .execute(r#"return string.rep("x", 70000)"#)
+            .expect_err("oversized string.rep must be rejected");
+        assert!(
+            err.to_string().contains("maximum size"),
+            "unexpected error: {err}"
+        );
+        let err = runtime
+            .execute(
+                r#"
+                local s = string.rep("x", 20000)
+                return table.concat({ s, s, s, s })
+                "#,
+            )
+            .expect_err("oversized table.concat must be rejected");
+        assert!(
+            err.to_string().contains("maximum size"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn ecs_sandbox_rejects_oversized_identifiers_and_non_utf8_json_strings() {
+        let runtime = LuaRuntime::new(Sink, ScriptOptions::default()).unwrap();
+
+        // R4-04 (2): Oversized system and event handler names (> 256 bytes) are rejected.
+        let long_name = "s".repeat(MAX_IDENTIFIER_BYTES + 1);
+        let err = runtime
+            .execute(&format!(r#"ecs.system("{long_name}", function() end)"#))
+            .expect_err("oversized ecs.system name must be rejected");
+        assert!(
+            err.to_string().contains("maximum length"),
+            "unexpected error: {err}"
+        );
+        let err = runtime
+            .execute(&format!(r#"ecs.on("{long_name}", function() end)"#))
+            .expect_err("oversized ecs.on channel must be rejected");
+        assert!(
+            err.to_string().contains("maximum length"),
+            "unexpected error: {err}"
+        );
+
+        // R4-04 (4): Non-UTF-8 Lua strings are rejected by json_input (direct, nested, key).
+        for script in [
+            r#"ecs.set_resource("bin", "\xff\xfe")"#,
+            r#"ecs.set_resource("nested", { payload = "\xff\xfe" })"#,
+            r#"local t = {}; t["\xff\xfe"] = 1; ecs.set_resource("bad_key", t)"#,
+            r#"ecs.emit("ev", "\xff\xfe")"#,
+        ] {
+            let err = runtime
+                .execute(script)
+                .expect_err(&format!("non-UTF-8 string must be rejected: {script}"));
+            assert!(
+                err.to_string().contains("UTF-8"),
+                "unexpected error for {script}: {err}"
+            );
+        }
     }
 }

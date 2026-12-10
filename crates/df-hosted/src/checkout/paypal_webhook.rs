@@ -1,5 +1,11 @@
 //! PayPal verifies every notification remotely before a capture may reach FinanceService.
 
+use std::{
+    collections::{HashMap, VecDeque},
+    net::{IpAddr, Ipv4Addr},
+    sync::{Arc, Mutex},
+};
+
 use axum::{
     Router,
     body::Bytes,
@@ -10,23 +16,135 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::Value;
+use tokio::sync::Semaphore;
 
 use super::{
     Checkout,
     paypal::{Completion, Fact, Paypal, order_refunds, verified_capture},
-    paypal_provider::{Capture, Dispute, Refund, cents},
+    paypal_provider::{Capture, Dispute, Refund, cents, validate_webhook_headers},
     provider::Error,
     settlement::{self, Recorded},
 };
 use crate::finance::DisputeStage;
 
+const MAX_CONCURRENT_VERIFICATIONS: usize = 16;
+const MAX_CONCURRENT_CANCELS: usize = 16;
+const RATE_WINDOW_MS: u64 = 60_000;
+const MAX_TRACKED_IPS: usize = 4_096;
+const WEBHOOK_PER_IP_PER_MINUTE: usize = 60;
+const WEBHOOK_GLOBAL_PER_MINUTE: usize = 240;
+const CANCEL_PER_IP_PER_MINUTE: usize = 20;
+const CANCEL_GLOBAL_PER_MINUTE: usize = 120;
+
+#[derive(Default)]
+struct WindowLimiter {
+    global: VecDeque<u64>,
+    per_ip: HashMap<IpAddr, VecDeque<u64>>,
+}
+
+impl WindowLimiter {
+    fn admit(
+        &mut self,
+        ip: Option<IpAddr>,
+        now_ms: u64,
+        per_ip_limit: usize,
+        global_limit: usize,
+    ) -> bool {
+        let cutoff = now_ms.saturating_sub(RATE_WINDOW_MS);
+        while self.global.front().is_some_and(|&ts| ts <= cutoff) {
+            self.global.pop_front();
+        }
+        if self.global.len() >= global_limit {
+            return false;
+        }
+        let key = ip.unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        if self.per_ip.len() >= MAX_TRACKED_IPS && !self.per_ip.contains_key(&key) {
+            self.per_ip.retain(|_, entries| {
+                while entries.front().is_some_and(|&ts| ts <= cutoff) {
+                    entries.pop_front();
+                }
+                !entries.is_empty()
+            });
+            if self.per_ip.len() >= MAX_TRACKED_IPS {
+                return false;
+            }
+        }
+        let bucket = self.per_ip.entry(key).or_default();
+        while bucket.front().is_some_and(|&ts| ts <= cutoff) {
+            bucket.pop_front();
+        }
+        if bucket.len() >= per_ip_limit {
+            return false;
+        }
+        bucket.push_back(now_ms);
+        self.global.push_back(now_ms);
+        true
+    }
+}
+
+struct PaypalRouteGuard {
+    verify_slots: Arc<Semaphore>,
+    cancel_slots: Arc<Semaphore>,
+    webhook_limits: Mutex<WindowLimiter>,
+    cancel_limits: Mutex<WindowLimiter>,
+}
+
+impl PaypalRouteGuard {
+    fn new() -> Self {
+        Self {
+            verify_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_VERIFICATIONS)),
+            cancel_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_CANCELS)),
+            webhook_limits: Mutex::new(WindowLimiter::default()),
+            cancel_limits: Mutex::new(WindowLimiter::default()),
+        }
+    }
+
+    fn admit_webhook(&self, ip: Option<IpAddr>, now_ms: u64) -> bool {
+        self.webhook_limits
+            .lock()
+            .map(|mut limiter| {
+                limiter.admit(
+                    ip,
+                    now_ms,
+                    WEBHOOK_PER_IP_PER_MINUTE,
+                    WEBHOOK_GLOBAL_PER_MINUTE,
+                )
+            })
+            .unwrap_or(false)
+    }
+
+    fn admit_cancel(&self, ip: Option<IpAddr>, now_ms: u64) -> bool {
+        self.cancel_limits
+            .lock()
+            .map(|mut limiter| {
+                limiter.admit(
+                    ip,
+                    now_ms,
+                    CANCEL_PER_IP_PER_MINUTE,
+                    CANCEL_GLOBAL_PER_MINUTE,
+                )
+            })
+            .unwrap_or(false)
+    }
+}
+
+#[derive(Clone)]
+struct PaypalRouteState {
+    checkout: Checkout,
+    guard: Arc<PaypalRouteGuard>,
+}
+
 pub(super) fn router(checkout: Checkout) -> Router {
+    let state = PaypalRouteState {
+        checkout,
+        guard: Arc::new(PaypalRouteGuard::new()),
+    };
     Router::new()
         .route("/app/api/payments/paypal/webhook", post(receive))
         .route("/app/api/payments/paypal/return", get(return_page))
         .route("/app/api/payments/paypal/cancel", get(cancel_page))
         .layer(DefaultBodyLimit::max(262_144))
-        .with_state(checkout)
+        .with_state(state)
 }
 
 fn query(uri: &Uri) -> Result<(df_types::CheckoutId, Option<String>), StatusCode> {
@@ -57,18 +175,25 @@ fn destination(operation: df_types::CheckoutId) -> Redirect {
     ))
 }
 
-/// The answer to a notification: 503 for what may pass (PayPal retries every non-2xx answer, up
-/// to its own limit) and 400 for what is wrong with the notification itself, from the error's type.
+/// The answer to a notification: 200 for terminal balance-cap collisions (already recorded and
+/// flagged `on_hold` for operator remediation so PayPal stops infinite 503 retry storms), 400 for
+/// what is wrong with the notification itself, and 503 for transient errors PayPal should retry.
 fn refusal(error: &Error) -> StatusCode {
     error.audit_for("paypal");
-    if matches!(error, Error::Mismatch | Error::Rejected) {
+    if matches!(error, Error::BalanceCapExceeded) {
+        StatusCode::OK
+    } else if matches!(error, Error::Mismatch | Error::Rejected) {
         StatusCode::BAD_REQUEST
     } else {
         StatusCode::SERVICE_UNAVAILABLE
     }
 }
 
-async fn return_page(State(checkout): State<Checkout>, uri: Uri) -> Result<Redirect, StatusCode> {
+async fn return_page(
+    State(state): State<PaypalRouteState>,
+    uri: Uri,
+) -> Result<Redirect, StatusCode> {
+    let checkout = &state.checkout;
     let paypal = checkout
         .paypal
         .as_ref()
@@ -87,12 +212,24 @@ async fn return_page(State(checkout): State<Checkout>, uri: Uri) -> Result<Redir
     Ok(destination(operation))
 }
 
-async fn cancel_page(State(checkout): State<Checkout>, uri: Uri) -> Result<Redirect, StatusCode> {
-    let paypal = checkout
+async fn cancel_page(
+    State(state): State<PaypalRouteState>,
+    df_portal::ClientInfo(client): df_portal::ClientInfo,
+    uri: Uri,
+) -> Result<Redirect, StatusCode> {
+    let paypal = state
+        .checkout
         .paypal
         .as_ref()
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let (operation, _) = query(&uri)?;
+    let now_ms = df_customer::Clock::now_ms(&df_customer::SystemClock);
+    if !state.guard.admit_cancel(client.ip, now_ms) {
+        return Err(StatusCode::TOO_MANY_REQUESTS);
+    }
+    let Ok(_permit) = state.guard.cancel_slots.clone().try_acquire_owned() else {
+        return Err(StatusCode::TOO_MANY_REQUESTS);
+    };
     // PayPal's reading of the order decides whether this is a cancellation; if it cannot be read
     // the checkout stays pending and the customer still returns to it.
     if let Err(error) = paypal.cancel(operation).await {
@@ -111,14 +248,42 @@ struct Event {
     resource: Value,
 }
 
-async fn receive(State(checkout): State<Checkout>, headers: HeaderMap, body: Bytes) -> StatusCode {
+async fn receive(
+    State(state): State<PaypalRouteState>,
+    df_portal::ClientInfo(client): df_portal::ClientInfo,
+    headers: HeaderMap,
+    body: Bytes,
+) -> StatusCode {
+    let checkout = &state.checkout;
     let Some(paypal) = checkout.paypal.as_ref() else {
         return StatusCode::SERVICE_UNAVAILABLE;
     };
-    let Ok(value) = serde_json::from_slice::<Value>(&body) else {
+    // Parse and validate the event shape, PayPal certificate origin allowlist, and ±300s
+    // transmission-time replay window BEFORE issuing any outbound PayPal verification call.
+    let Ok(event) = serde_json::from_slice::<Event>(&body) else {
         return StatusCode::BAD_REQUEST;
     };
-    if let Err(error) = paypal.provider.verify(&headers, &value).await {
+    if event.id.is_empty() || event.id.len() > 255 {
+        return StatusCode::BAD_REQUEST;
+    }
+    let now_ms = df_customer::Clock::now_ms(&df_customer::SystemClock);
+    let now_s = now_ms / 1000;
+    if validate_webhook_headers(&headers, paypal.provider.is_test_mode(), now_s).is_err() {
+        df_observe::record_audit_line(
+            "hosted.paypal_signature_refused",
+            "SPEND paypal_refused error=header_validation".to_owned(),
+        );
+        return StatusCode::BAD_REQUEST;
+    }
+    if !state.guard.admit_webhook(client.ip, now_ms) {
+        return StatusCode::TOO_MANY_REQUESTS;
+    }
+    let Ok(permit) = state.guard.verify_slots.clone().try_acquire_owned() else {
+        return StatusCode::TOO_MANY_REQUESTS;
+    };
+    let verified = paypal.provider.verify(&headers, &body).await;
+    drop(permit);
+    if let Err(error) = verified {
         // Only PayPal's own verdict that the signature does not match refuses the notification.
         // Anything else (the verifier unreachable, our credentials refused, an unreadable reply)
         // is ours to fix: PayPal must retry, not drop the event.
@@ -132,13 +297,7 @@ async fn receive(State(checkout): State<Checkout>, headers: HeaderMap, body: Byt
         error.audit_for("paypal");
         return StatusCode::SERVICE_UNAVAILABLE;
     }
-    let Ok(event) = serde_json::from_value::<Event>(value) else {
-        return StatusCode::BAD_REQUEST;
-    };
-    if event.id.is_empty() || event.id.len() > 255 {
-        return StatusCode::BAD_REQUEST;
-    }
-    match settle(paypal, &checkout, event).await {
+    match settle(paypal, checkout, event).await {
         Ok(()) => StatusCode::OK,
         Err(error) => refusal(&error),
     }
@@ -150,7 +309,7 @@ async fn settle(paypal: &Paypal, checkout: &Checkout, event: Event) -> Result<()
     match event.event_type.as_str() {
         // The customer approved but may never have returned (closed the tab, or the return's
         // capture failed): capture now, idempotently, from the durable receipt.
-        "CHECKOUT.ORDER.APPROVED" => approved(paypal, &event.resource, finance).await,
+        "CHECKOUT.ORDER.APPROVED" => approved(paypal, &event.id, &event.resource, finance).await,
         "PAYMENT.CAPTURE.COMPLETED" => {
             let capture: Capture = decode(event.resource)?;
             completed(paypal, &event.id, capture, finance).await
@@ -355,6 +514,7 @@ async fn resolved_stage(
 
 async fn approved(
     paypal: &Paypal,
+    event_id: &str,
     resource: &Value,
     finance: &crate::finance::Finance,
 ) -> Result<(), Error> {
@@ -362,10 +522,17 @@ async fn approved(
         .get("id")
         .and_then(Value::as_str)
         .ok_or(Error::Mismatch)?;
-    match paypal.operation_for_order(order).await? {
-        Some(operation) => finished(paypal.complete(operation, order, finance).await?),
-        None => Ok(()),
+    let Some(operation) = paypal.operation_for_order(order).await? else {
+        return Ok(());
+    };
+    if !paypal
+        .claim_approved_event(event_id, operation, order)
+        .await?
+    {
+        return Ok(());
     }
+    finished(paypal.complete(operation, order, finance).await?)?;
+    paypal.mark_event_credited(event_id).await
 }
 
 /// A payment PayPal has not finished is retried by PayPal; a settled or closed one is done.
@@ -388,6 +555,13 @@ async fn completed(
         .ok_or(Error::Mismatch)?
         .related_ids
         .order_id;
+    if let Some(operation) = paypal.operation_for_order(order_id).await?
+        && !paypal
+            .check_completed_event(event, operation, &capture.id)
+            .await?
+    {
+        return Ok(());
+    }
     // Real capture notifications may omit custom_id. Always inspect the authenticated order,
     // binding the notification's capture to its canonical server-created purchase unit.
     let order = paypal.provider.inspect(order_id).await?;
@@ -416,4 +590,127 @@ async fn completed(
             finance,
         )
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::checkout::paypal_provider::{
+        build_verify_payload, parse_rfc3339_utc_seconds, validate_cert_url,
+        validate_transmission_time,
+    };
+
+    #[test]
+    fn cert_url_enforces_exact_paypal_https_origin_and_blocks_traversal() {
+        assert!(
+            validate_cert_url(
+                "https://api.sandbox.paypal.com/v1/notifications/certs/CERT",
+                true
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_cert_url("https://api.paypal.com/v1/notifications/certs/CERT", false).is_ok()
+        );
+
+        for (bad, is_test) in [
+            ("https://api.paypal.com/v1/notifications/certs/CERT", true),
+            (
+                "https://api.sandbox.paypal.com/v1/notifications/certs/CERT",
+                false,
+            ),
+            ("http://api.paypal.com/v1/notifications/certs/CERT", false),
+            ("https://evil.example/v1/notifications/certs/CERT", false),
+            ("https://api.paypal.com.evil.example/cert", false),
+            ("https://user@api.paypal.com/cert", false),
+            ("https://api.paypal.com:8443/cert", false),
+            ("https://api.paypal.com/cert?x=1", false),
+            ("https://api.paypal.com/cert#frag", false),
+            ("https://api.paypal.com/../secret", false),
+            ("https://api.paypal.com/%2e%2e/secret", false),
+            ("https://api.paypal.com/", false),
+        ] {
+            assert!(
+                validate_cert_url(bad, is_test).is_err(),
+                "expected cert_url refusal for {bad} (test={is_test})"
+            );
+        }
+    }
+
+    #[test]
+    fn transmission_time_enforces_rfc3339_and_300s_replay_window() {
+        assert_eq!(parse_rfc3339_utc_seconds("1970-01-01T00:00:00Z"), Some(0));
+        let base = parse_rfc3339_utc_seconds("2026-10-25T12:00:00Z").unwrap();
+        assert_eq!(
+            parse_rfc3339_utc_seconds("2026-10-25T12:00:00.123Z"),
+            Some(base)
+        );
+        assert_eq!(
+            parse_rfc3339_utc_seconds("2026-10-25T14:00:00+02:00"),
+            Some(base)
+        );
+        assert!(validate_transmission_time("2026-10-25T12:00:00Z", base).is_ok());
+        assert!(validate_transmission_time("2026-10-25T12:00:00Z", base + 300).is_ok());
+        assert!(validate_transmission_time("2026-10-25T12:00:00Z", base - 300).is_ok());
+        // Stale (> 300s old) or too far in the future (> 300s ahead) must be refused.
+        assert!(validate_transmission_time("2026-10-25T12:00:00Z", base + 301).is_err());
+        assert!(validate_transmission_time("2026-10-25T12:00:00Z", base - 301).is_err());
+        assert!(validate_transmission_time("not-a-timestamp", base).is_err());
+        assert!(validate_transmission_time("2026-02-29T00:00:00Z", base).is_err());
+    }
+
+    #[test]
+    fn verify_payload_preserves_exact_raw_json_body_bytes() {
+        let now_s = parse_rfc3339_utc_seconds("2026-10-25T12:00:00Z").unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert("paypal-auth-algo", "SHA256withRSA".parse().unwrap());
+        headers.insert(
+            "paypal-cert-url",
+            "https://api.sandbox.paypal.com/cert/1".parse().unwrap(),
+        );
+        headers.insert("paypal-transmission-id", "tx-1".parse().unwrap());
+        headers.insert("paypal-transmission-sig", "sig-1".parse().unwrap());
+        headers.insert(
+            "paypal-transmission-time",
+            "2026-10-25T12:00:00Z".parse().unwrap(),
+        );
+        let validated = validate_webhook_headers(&headers, true, now_s).unwrap();
+        // Non-alphabetical key order and 1.00 float formatting that Value would alter.
+        let raw = br#"{"z_field": 1.00, "id": "WH-1", "a_field": true}"#;
+        let payload = build_verify_payload(&validated, "WHID-1", raw).unwrap();
+        let expected_fragment =
+            r#""webhook_event":{"z_field": 1.00, "id": "WH-1", "a_field": true}"#;
+        assert!(payload.contains(expected_fragment), "payload={payload}");
+        let parsed: Value = serde_json::from_str(&payload).expect("valid JSON envelope");
+        assert_eq!(parsed["webhook_id"], "WHID-1");
+        assert_eq!(parsed["webhook_event"]["id"], "WH-1");
+    }
+
+    #[test]
+    fn route_guard_rate_limits_webhook_and_cancel_routes() {
+        let guard = PaypalRouteGuard::new();
+        let ip = Some(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 7)));
+        for _ in 0..CANCEL_PER_IP_PER_MINUTE {
+            assert!(guard.admit_cancel(ip, 10_000));
+        }
+        assert!(!guard.admit_cancel(ip, 10_000));
+        // Recovers once the 60s window passes.
+        assert!(guard.admit_cancel(ip, 70_001));
+
+        for _ in 0..WEBHOOK_PER_IP_PER_MINUTE {
+            assert!(guard.admit_webhook(ip, 10_000));
+        }
+        assert!(!guard.admit_webhook(ip, 10_000));
+        assert!(guard.admit_webhook(ip, 70_001));
+    }
+
+    #[test]
+    fn refusal_maps_balance_cap_exceeded_to_terminal_200_ok() {
+        assert_eq!(refusal(&Error::BalanceCapExceeded), StatusCode::OK);
+        assert_eq!(refusal(&Error::Mismatch), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            refusal(&Error::Unavailable),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
 }

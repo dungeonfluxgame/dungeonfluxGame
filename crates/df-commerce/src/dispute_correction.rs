@@ -67,7 +67,20 @@ pub fn plan_dispute_correction(
     let held_back = request
         .restore_held_back_micro_dollars
         .min(extinguished - credit);
-    let restored = credit + held_back;
+    let restored = credit
+        .checked_add(held_back)
+        .ok_or(DisputeRefusal::Arithmetic)?;
+    if restored > 0 {
+        let effective_cap =
+            crate::margin::clamped_balance_cap_micro_usd(snapshot.balance_cap_micro_dollars);
+        let projected = snapshot
+            .payer_liability_micro_dollars
+            .checked_add(restored)
+            .ok_or(DisputeRefusal::BalanceCapExceeded)?;
+        if projected > effective_cap {
+            return Err(DisputeRefusal::BalanceCapExceeded);
+        }
+    }
     // The explained parts reduce what the lot counts as charged back, never below zero; what
     // they cannot account for (beyond what the lot counts as extinguished or charged back, or
     // `unbooked_micro_dollars`) is booked apart as a recovered loss and reviewed, and leaves the
@@ -268,4 +281,94 @@ fn review_raise(
                 .int("raised_at_ms", request.now_ms),
         ),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::finance_ids::{LotId, PayerId};
+    use crate::ledger::CurrencyTag;
+    use crate::margin::{
+        DEFAULT_PILOT_BALANCE_CAP_MICRO_USD, FINCEN_CLOSED_LOOP_MAX_MICRO_USD, MICRO_USD_PER_DOLLAR,
+    };
+    use crate::snapshot::LotRow;
+
+    fn snapshot_with_balance(liability: u64, cap: u64) -> DisputeSnapshot {
+        let payer = PayerId::from_array([4; 16]);
+        let lot = LotId::from_array([5; 16]);
+        DisputeSnapshot {
+            payer,
+            currency: CurrencyTag::USD,
+            lot: LotRow {
+                lot,
+                payer,
+                class: LotClass::Purchased,
+                promo_source: None,
+                processor: Some("stripe".to_owned()),
+                tax_jurisdiction: None,
+                currency: CurrencyTag::USD,
+                state: LotState::Active,
+                original_micro_dollars: 50 * MICRO_USD_PER_DOLLAR,
+                consumed_micro_dollars: 0,
+                refunded_micro_dollars: 0,
+                charged_back_micro_dollars: 50 * MICRO_USD_PER_DOLLAR,
+                extinguished_micro_dollars: 50 * MICRO_USD_PER_DOLLAR,
+                held_back_owed_micro_dollars: 0,
+                created_at_ms: 1,
+                revision: 1,
+            },
+            available_micro_dollars: 0,
+            frozen_micro_dollars: 0,
+            held_back_micro_dollars: 0,
+            reviews: Vec::new(),
+            dispute_settlements: Vec::new(),
+            allocations: Vec::new(),
+            refund_lots: Vec::new(),
+            dispute_exists: true,
+            dispute_open: false,
+            dispute_revision: 1,
+            disputed_micro_dollars: 50 * MICRO_USD_PER_DOLLAR,
+            payment_ref: Some("pay_1".to_owned()),
+            payment_disputed_micro_dollars: 50 * MICRO_USD_PER_DOLLAR,
+            payment_object_revision: 1,
+            payment_revision: 1,
+            payer_liability_micro_dollars: liability,
+            balance_cap_micro_dollars: cap,
+        }
+    }
+
+    fn request(restore_credit: u64) -> DisputeCorrectionRequest {
+        DisputeCorrectionRequest {
+            event_id: EventId::from_array([1; 16]),
+            entry_id: EntryId::from_array([2; 16]),
+            processor: "stripe".to_owned(),
+            dispute_ref: "dp_1".to_owned(),
+            correction_key: "corr_1".to_owned(),
+            restore_credit_micro_dollars: restore_credit,
+            restore_held_back_micro_dollars: 0,
+            restore_loss_micro_dollars: 0,
+            unbooked_micro_dollars: 0,
+            unbooked_entry_id: EntryId::from_array([3; 16]),
+            now_ms: 100,
+        }
+    }
+
+    #[test]
+    fn dispute_correction_refuses_when_restoring_credit_exceeds_pilot_or_fincen_cap() {
+        let pilot = DEFAULT_PILOT_BALANCE_CAP_MICRO_USD;
+        let at_pilot = snapshot_with_balance(pilot - 5 * MICRO_USD_PER_DOLLAR, pilot);
+        assert!(plan_dispute_correction(&at_pilot, &request(5 * MICRO_USD_PER_DOLLAR)).is_ok());
+        assert_eq!(
+            plan_dispute_correction(&at_pilot, &request(6 * MICRO_USD_PER_DOLLAR)),
+            Err(DisputeRefusal::BalanceCapExceeded)
+        );
+
+        let hard = FINCEN_CLOSED_LOOP_MAX_MICRO_USD;
+        let misconfigured_cap = 5_000 * MICRO_USD_PER_DOLLAR;
+        let at_hard = snapshot_with_balance(hard, misconfigured_cap);
+        assert_eq!(
+            plan_dispute_correction(&at_hard, &request(MICRO_USD_PER_DOLLAR)),
+            Err(DisputeRefusal::BalanceCapExceeded)
+        );
+    }
 }

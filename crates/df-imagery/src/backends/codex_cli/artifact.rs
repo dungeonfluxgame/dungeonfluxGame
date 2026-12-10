@@ -308,6 +308,13 @@ pub(crate) fn contained_path(raw: &str, root: &Path) -> Result<PathBuf, Artifact
 /// `TooLarge` therefore reports the observed `max_bytes + 1` prefix length, a
 /// truthful lower bound on the file length, not the full length.
 pub(crate) fn read_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, ArtifactError> {
+    let link_meta = std::fs::symlink_metadata(path).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => ArtifactError::Missing,
+        _ => ArtifactError::Unreadable,
+    })?;
+    if !link_meta.is_file() {
+        return Err(ArtifactError::Unreadable);
+    }
     let file = File::open(path).map_err(|error| match error.kind() {
         std::io::ErrorKind::NotFound => ArtifactError::Missing,
         _ => ArtifactError::Unreadable,
@@ -336,6 +343,21 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     crate::lower_hex(&Sha256::digest(bytes))
 }
 
+/// Re-reads an artifact under a strict byte cap and verifies its SHA-256 digest matches
+/// `expected_sha256_hex`, returning the verified bytes.
+pub(crate) fn read_verified_bytes(
+    path: &Path,
+    expected_sha256_hex: &str,
+    max_bytes: u64,
+) -> Result<Vec<u8>, ArtifactError> {
+    let bytes = read_bounded(path, max_bytes)?;
+    if sha256_hex(&bytes) == expected_sha256_hex {
+        Ok(bytes)
+    } else {
+        Err(ArtifactError::DigestMismatch)
+    }
+}
+
 /// Re-reads a staged reference and compares it against the digest the service
 /// recorded when staging, so substituted bytes fail before any CLI launch.
 pub(crate) fn check_staged_bytes(
@@ -343,12 +365,7 @@ pub(crate) fn check_staged_bytes(
     expected_sha256_hex: &str,
     max_bytes: u64,
 ) -> Result<(), ArtifactError> {
-    let bytes = read_bounded(path, max_bytes)?;
-    if sha256_hex(&bytes) == expected_sha256_hex {
-        Ok(())
-    } else {
-        Err(ArtifactError::DigestMismatch)
-    }
+    read_verified_bytes(path, expected_sha256_hex, max_bytes).map(|_| ())
 }
 
 fn extension_claim(file_name: &str) -> Result<(&'static str, &'static str), ArtifactError> {

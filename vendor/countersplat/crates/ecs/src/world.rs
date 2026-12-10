@@ -31,6 +31,8 @@ pub const MAX_EVENTS_PER_CHANNEL: usize = 4_096;
 /// Maximum cumulative JSON payload bytes retained across dynamic components, dynamic resources,
 /// and queued events in a single world.
 pub const MAX_WORLD_PAYLOAD_BYTES: usize = 32 * 1024 * 1024;
+/// Maximum lifecycle notifications buffered per world when lifecycle tracking is enabled.
+pub const MAX_LIFECYCLE_EVENTS: usize = 65_536;
 const JSON_NODE_OVERHEAD_BYTES: usize = 16;
 
 /// Optional lifecycle notifications. Tracking is disabled until explicitly enabled on a world.
@@ -1585,6 +1587,9 @@ impl World {
     }
     fn record_lifecycle(&mut self, event: LifecycleEvent) {
         if let Some(events) = self.lifecycle.as_mut() {
+            if events.len() >= MAX_LIFECYCLE_EVENTS {
+                events.pop_front();
+            }
             events.push_back(event);
         }
     }
@@ -2042,5 +2047,27 @@ mod event_poll_tests {
             world.remove_dynamic_resource(&name);
         }
         assert_eq!(world.payload_bytes, 0);
+    }
+
+    #[test]
+    fn world_lifecycle_queue_is_bounded_at_max_lifecycle_events() {
+        let mut world = World::new();
+        world.set_lifecycle_tracking(true);
+        let extra = 200usize;
+        // Each spawn + despawn produces 2 lifecycle events.
+        let pairs = (MAX_LIFECYCLE_EVENTS / 2) + extra;
+        let mut last_entity = None;
+        for _ in 0..pairs {
+            let entity = world.spawn();
+            assert!(world.despawn(entity));
+            last_entity = Some(entity);
+        }
+        let drained = world.drain_lifecycle();
+        assert_eq!(drained.len(), MAX_LIFECYCLE_EVENTS);
+        assert_eq!(
+            drained.last().copied(),
+            Some(LifecycleEvent::Despawned(last_entity.unwrap()))
+        );
+        assert!(world.drain_lifecycle().is_empty());
     }
 }

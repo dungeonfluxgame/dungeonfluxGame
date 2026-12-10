@@ -388,3 +388,31 @@ async fn a_restart_keeps_the_claims_without_playing_a_tick_before_the_opening() 
     arena.step().await.expect("a turn");
     assert!(moved(&arena.snapshot().await.expect("a snapshot")));
 }
+
+#[test]
+fn intro_log_line_sanitizes_part_and_level_tokens_and_caps_length() {
+    let entry = df_battlefield::wire::VfxLogEntry {
+        phase: df_battlefield::wire::VfxPhase::Start,
+        seq: 7,
+        recipe: df_battlefield::intro::INTRO_RECIPE.to_owned(),
+        part: format!("end\r\nFAKE op=9 {}", "a".repeat(200)),
+        at_ms: 120.0,
+        duration_ms: 500.0,
+        hit: None,
+        play_ms: None,
+    };
+    let line = crate::intro::log_line("lvl\r\nINJECT seat=0", &entry);
+    assert!(!line.contains('\r'));
+    assert!(!line.contains('\n'));
+    assert!(line.contains("level=lvl__INJECT_seat_0 "));
+    let part_token = line
+        .strip_prefix("BATTLE intro ")
+        .and_then(|rest| rest.split(' ').next())
+        .expect("part token");
+    assert!(
+        part_token.chars().count() <= 96,
+        "part token must be capped at 96 chars, got {}",
+        part_token.chars().count()
+    );
+    assert!(!part_token.contains('='));
+}

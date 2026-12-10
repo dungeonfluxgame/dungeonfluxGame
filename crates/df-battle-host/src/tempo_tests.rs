@@ -599,3 +599,45 @@ fn a_stinger_and_the_cue_it_brings_mark_the_event_whose_dice_they_wait_for() {
     let cue = view.cue.expect("a cue");
     assert!(cue.at_seq <= fight.seq);
 }
+
+#[test]
+fn music_table_rejects_traversal_absolute_curdir_and_backslash_music_directories() {
+    use crate::tempo::table::{MusicTableError, TableCause};
+
+    let raw = std::fs::read_to_string(assets().join(MUSIC_TABLE_FILE)).expect("music.json");
+    let mut base: Value = serde_json::from_str(&raw).expect("valid json");
+
+    for bad in [
+        "",
+        "/etc",
+        "../secret",
+        "../../etc",
+        "../../../etc/passwd",
+        "./music",
+        "tracks/../secret",
+        "tracks\\sub",
+        "C:/Windows/System32",
+        "music\n/bad",
+    ] {
+        base["music_directory"] = json!(bad);
+        let bytes = serde_json::to_vec(&base).expect("encode");
+        assert!(
+            matches!(
+                MusicTable::from_json(&bytes),
+                Err(MusicTableError::Invalid {
+                    cause: TableCause::InvalidMusicDirectory
+                })
+            ),
+            "music_directory={bad:?} must be rejected"
+        );
+    }
+
+    for good in ["music", "tracks/battle", "../../music"] {
+        base["music_directory"] = json!(good);
+        let bytes = serde_json::to_vec(&base).expect("encode");
+        assert!(
+            MusicTable::from_json(&bytes).is_ok(),
+            "music_directory={good:?} must be accepted"
+        );
+    }
+}

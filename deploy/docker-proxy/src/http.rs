@@ -86,10 +86,12 @@ pub fn parse_head(raw: &[u8]) -> Result<Head, BadRequest> {
 /// The head that is forwarded: the same request line, a fixed set of headers, and `Connection: close` so the daemon never
 /// keeps the connection open for a second request.
 pub fn forward_head(head: &Head, content_length: usize) -> Vec<u8> {
-    let mut out = format!(
-        "{} {} HTTP/1.1\r\nHost: docker\r\nConnection: close\r\n",
-        head.method, head.target
-    );
+    forward_head_with_target(&head.method, &head.target, content_length)
+}
+
+/// Rebuilds the forwarded HTTP/1.1 request head using an explicitly validated canonical target.
+pub fn forward_head_with_target(method: &str, target: &str, content_length: usize) -> Vec<u8> {
+    let mut out = format!("{method} {target} HTTP/1.1\r\nHost: docker\r\nConnection: close\r\n");
     if content_length > 0 {
         out.push_str("Content-Type: application/json\r\n");
     }

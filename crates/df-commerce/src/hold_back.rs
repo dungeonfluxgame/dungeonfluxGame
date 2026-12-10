@@ -503,6 +503,8 @@ mod tests {
             payment_disputed_micro_dollars: 0,
             payment_object_revision: 1,
             payment_revision: 1,
+            payer_liability_micro_dollars: 0,
+            balance_cap_micro_dollars: crate::margin::DEFAULT_PILOT_BALANCE_CAP_MICRO_USD,
         }
     }
 

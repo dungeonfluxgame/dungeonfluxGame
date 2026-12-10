@@ -42,6 +42,35 @@ pub const MAXIMUM_ZOOM_PERCENT: u16 = 10_000;
 pub const REGION_TARGET_PREFIX: &str = "region:";
 /// The longest character name, in characters.
 pub const MAXIMUM_NAME_CHARS: usize = 256;
+/// The required prefix for a region mask PNG data URL.
+const MASK_DATA_URI_PREFIX: &str = "data:image/png;base64,";
+/// Maximum byte length of a region mask PNG data URL (2 MiB).
+pub const MAX_MASK_DATA_URI_BYTES: usize = 2 * 1024 * 1024;
+
+/// Whether `mask` is a safe, bounded base64 PNG data URL (`data:image/png;base64,<base64>`).
+///
+/// Rejects non-PNG media types (such as SVG), external URIs, whitespace, quotes, parentheses,
+/// semicolons, control characters, invalid base64 length/padding, and payloads over
+/// [`MAX_MASK_DATA_URI_BYTES`].
+pub fn valid_mask_data_uri(mask: &str) -> bool {
+    if mask.len() > MAX_MASK_DATA_URI_BYTES {
+        return false;
+    }
+    let Some(payload) = mask.strip_prefix(MASK_DATA_URI_PREFIX) else {
+        return false;
+    };
+    if payload.is_empty() || !payload.len().is_multiple_of(4) {
+        return false;
+    }
+    let trimmed = payload.trim_end_matches('=');
+    let padding = payload.len() - trimmed.len();
+    if padding > 2 || trimmed.is_empty() {
+        return false;
+    }
+    trimmed
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'+' || byte == b'/')
+}
 
 /// The picture a layout was made from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -273,10 +302,10 @@ impl TryFrom<SceneRegionRecord> for SceneRegion {
             head_x_permille: record.head_x_permille,
             head_y_permille: record.head_y_permille,
         };
-        Ok(Self::new(record.id, geometry, record.score_permille)?
+        Self::new(record.id, geometry, record.score_permille)?
             .with_label(record.label)
             .with_display_name(record.display_name)
-            .with_mask(record.mask))
+            .try_with_mask(record.mask)
     }
 }
 
@@ -345,9 +374,24 @@ impl SceneRegion {
         self
     }
 
-    /// This region with the mask `mask` (a PNG data URL), or none.
-    pub fn with_mask(mut self, mask: Option<String>) -> Self {
+    /// This region with the mask `mask` (a validated base64 PNG data URL), or none.
+    ///
+    /// Returns [`SceneRegionError::InvalidMask`] when `mask` fails [`valid_mask_data_uri`].
+    pub fn try_with_mask(mut self, mask: Option<String>) -> Result<Self, SceneRegionError> {
+        if let Some(ref value) = mask
+            && !valid_mask_data_uri(value)
+        {
+            return Err(SceneRegionError::InvalidMask);
+        }
         self.mask = mask;
+        Ok(self)
+    }
+
+    /// This region with the mask `mask` (a validated base64 PNG data URL), or none.
+    ///
+    /// Invalid mask values are stripped to `None`; use [`Self::try_with_mask`] to observe errors.
+    pub fn with_mask(mut self, mask: Option<String>) -> Self {
+        self.mask = mask.filter(|value| valid_mask_data_uri(value));
         self
     }
 
@@ -439,6 +483,8 @@ pub enum SceneRegionError {
     },
     /// The score is more than the whole.
     InvalidScore { score_permille: u16 },
+    /// The mask is not a valid bounded base64 PNG data URL.
+    InvalidMask,
 }
 
 impl Display for SceneRegionError {
@@ -465,6 +511,9 @@ impl Display for SceneRegionError {
                 formatter,
                 "scene region score {score_permille} is more than {FULL_PERMILLE} thousandths"
             ),
+            Self::InvalidMask => {
+                formatter.write_str("scene region mask is not a valid base64 PNG data URL")
+            }
         }
     }
 }

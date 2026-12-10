@@ -6,7 +6,7 @@
 //! per-player account balances and contributions. Persisted atomically to
 //! `<assets>/players/session-pool.json`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -29,13 +29,23 @@ pub const PROFIT_MARGIN_BPS_VARIABLE: &str = "DF_PROFIT_MARGIN_BPS";
 
 /// Optional env var overriding whether session pool enforcement is active (`true|1` or `false|0`).
 ///
-/// In production builds (`--no-default-features`, without `dev-surfaces`), enforcement is always
-/// active and cannot be disabled by environment variable or persisted state.
+/// In production builds (`--no-default-features`, without `dev-surfaces`) or when
+/// `DF_PROFILE=production`, enforcement is always active and cannot be disabled by environment
+/// variable or persisted state.
 pub const SPEND_ENFORCED_VARIABLE: &str = "DF_SPEND_ENFORCED";
+
+/// Optional runtime profile environment variable (`production` forces spend enforcement).
+pub const PROFILE_VARIABLE: &str = "DF_PROFILE";
 
 /// Whether session pool balance enforcement defaults to enabled for this build.
 pub const fn default_enforced() -> bool {
     cfg!(not(feature = "dev-surfaces"))
+}
+
+fn is_production_runtime() -> bool {
+    cfg!(not(feature = "dev-surfaces"))
+        || crate::environment::text(PROFILE_VARIABLE)
+            .is_some_and(|raw| raw.trim().eq_ignore_ascii_case("production"))
 }
 
 fn resolve_enforced(persisted: bool, env_value: Option<&str>, is_prod: bool) -> bool {
@@ -56,6 +66,12 @@ fn resolve_enforced(persisted: bool, env_value: Option<&str>, is_prod: bool) -> 
 
 /// Maximum itemized spend entries retained in the persisted ledger (FIFO eviction).
 pub const MAX_SPEND_ENTRIES: usize = 500;
+
+/// Maximum recent contribution idempotency keys retained in the persisted ledger (FIFO eviction).
+pub const MAX_APPLIED_CONTRIBUTION_OPS: usize = 512;
+
+/// Maximum accepted length of a client-supplied contribution `operation_id`.
+const MAX_OPERATION_ID_LEN: usize = 128;
 
 /// Maximum single player pool contribution in cents (`$500.00`).
 pub const MAX_CONTRIBUTION_CENTS: u64 = 50_000;
@@ -173,6 +189,8 @@ impl std::error::Error for PoolContributeError {}
 pub struct SessionPoolSnapshot {
     pub profit_margin_bps: u32,
     pub pool_balance_micro_usd: u64,
+    #[serde(default)]
+    pub pool_deficit_micro_usd: u64,
     pub total_contributed_micro_usd: u64,
     pub total_supplier_micro_usd: u64,
     pub total_margin_micro_usd: u64,
@@ -181,6 +199,8 @@ pub struct SessionPoolSnapshot {
     pub contributions: BTreeMap<String, u64>,
     pub account_balances: BTreeMap<String, u64>,
     pub entries: Vec<SpendEntry>,
+    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
+    pub applied_contribution_ops: VecDeque<String>,
 }
 
 impl Default for SessionPoolSnapshot {
@@ -188,6 +208,7 @@ impl Default for SessionPoolSnapshot {
         Self {
             profit_margin_bps: DEFAULT_PROFIT_MARGIN_BPS,
             pool_balance_micro_usd: 0,
+            pool_deficit_micro_usd: 0,
             total_contributed_micro_usd: 0,
             total_supplier_micro_usd: 0,
             total_margin_micro_usd: 0,
@@ -196,6 +217,7 @@ impl Default for SessionPoolSnapshot {
             contributions: BTreeMap::new(),
             account_balances: BTreeMap::new(),
             entries: Vec::new(),
+            applied_contribution_ops: VecDeque::new(),
         }
     }
 }
@@ -204,6 +226,18 @@ impl Default for SessionPoolSnapshot {
 struct LedgerState {
     snapshot: SessionPoolSnapshot,
     reserved_micro_usd: u64,
+    applied_ops_index: HashSet<String>,
+}
+
+impl LedgerState {
+    fn from_snapshot(snapshot: SessionPoolSnapshot) -> Self {
+        let applied_ops_index = snapshot.applied_contribution_ops.iter().cloned().collect();
+        Self {
+            snapshot,
+            reserved_micro_usd: 0,
+            applied_ops_index,
+        }
+    }
 }
 
 /// RAII hold on the session pool while a paid model call is in flight.
@@ -286,14 +320,11 @@ impl SessionSpendLedger {
         persisted.enforced = resolve_enforced(
             persisted.enforced,
             env_enforced.as_deref(),
-            cfg!(not(feature = "dev-surfaces")),
+            is_production_runtime(),
         );
         Self {
             path,
-            state: Mutex::new(LedgerState {
-                snapshot: persisted,
-                reserved_micro_usd: 0,
-            }),
+            state: Mutex::new(LedgerState::from_snapshot(persisted)),
             last_persist_error: Mutex::new(None),
         }
     }
@@ -303,10 +334,7 @@ impl SessionSpendLedger {
         let persisted = load_pool(&path);
         Self {
             path,
-            state: Mutex::new(LedgerState {
-                snapshot: persisted,
-                reserved_micro_usd: 0,
-            }),
+            state: Mutex::new(LedgerState::from_snapshot(persisted)),
             last_persist_error: Mutex::new(None),
         }
     }
@@ -355,9 +383,10 @@ impl SessionSpendLedger {
 
     /// Enables or disables strict session pool balance enforcement and persists.
     ///
-    /// In production builds (without `dev-surfaces`), enforcement cannot be disabled.
+    /// In production builds (without `dev-surfaces`) or `DF_PROFILE=production`, enforcement
+    /// cannot be disabled.
     pub fn set_enforced(&self, enforced: bool) {
-        let effective = enforced || cfg!(not(feature = "dev-surfaces"));
+        let effective = enforced || is_production_runtime();
         let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         guard.snapshot.enforced = effective;
         self.persist_pool(&guard.snapshot);
@@ -370,6 +399,15 @@ impl SessionSpendLedger {
             .unwrap_or_else(PoisonError::into_inner)
             .snapshot
             .pool_balance_micro_usd
+    }
+
+    /// Uncovered post-call overage deficit owed by the session pool in micro-dollars.
+    pub fn pool_deficit_micro_usd(&self) -> u64 {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .snapshot
+            .pool_deficit_micro_usd
     }
 
     /// Total micro-dollars currently reserved by in-flight [`PoolReservation`] guards.
@@ -412,6 +450,20 @@ impl SessionSpendLedger {
         payer_id: &str,
         amount_cents: u64,
     ) -> Result<SessionPoolSnapshot, PoolContributeError> {
+        self.contribute_idempotent(payer_id, amount_cents, None)
+    }
+
+    /// Idempotently contributes `amount_cents` from `payer_id` into the shared session pool.
+    ///
+    /// When `operation_id` is supplied and matches a recently applied operation for `payer_id`,
+    /// returns the current snapshot without double-debiting `account_balances`. Any outstanding
+    /// `pool_deficit_micro_usd` is paid down before crediting `pool_balance_micro_usd`.
+    pub fn contribute_idempotent(
+        &self,
+        payer_id: &str,
+        amount_cents: u64,
+        operation_id: Option<&str>,
+    ) -> Result<SessionPoolSnapshot, PoolContributeError> {
         if amount_cents == 0 {
             return Err(PoolContributeError::ZeroAmount);
         }
@@ -423,12 +475,27 @@ impl SessionSpendLedger {
         let amount_micro_usd = amount_cents
             .checked_mul(MICRO_USD_PER_CENT)
             .ok_or(PoolContributeError::Overflow)?;
+        let op_key = operation_id
+            .map(str::trim)
+            .filter(|id| {
+                !id.is_empty()
+                    && id.len() <= MAX_OPERATION_ID_LEN
+                    && !id.chars().any(char::is_control)
+            })
+            .map(|id| format!("{payer_id}:{id}"));
 
         let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(ref key) = op_key
+            && guard.applied_ops_index.contains(key)
+        {
+            return Ok(guard.snapshot.clone());
+        }
+        let deficit_paid = guard.snapshot.pool_deficit_micro_usd.min(amount_micro_usd);
+        let net_to_pool = amount_micro_usd - deficit_paid;
         let resulting_pool = guard
             .snapshot
             .pool_balance_micro_usd
-            .checked_add(amount_micro_usd)
+            .checked_add(net_to_pool)
             .ok_or(PoolContributeError::Overflow)?;
         if resulting_pool > MAX_SESSION_POOL_MICRO_USD {
             return Err(PoolContributeError::BalanceCapExceeded {
@@ -436,7 +503,7 @@ impl SessionSpendLedger {
                 max_micro_usd: MAX_SESSION_POOL_MICRO_USD,
             });
         }
-        let require_backed_account = guard.snapshot.enforced || cfg!(not(feature = "dev-surfaces"));
+        let require_backed_account = guard.snapshot.enforced || is_production_runtime();
         if let Some(available) = guard.snapshot.account_balances.get(payer_id).copied() {
             if available < amount_micro_usd {
                 return Err(PoolContributeError::InsufficientAccountBalance {
@@ -455,6 +522,7 @@ impl SessionSpendLedger {
             });
         }
 
+        guard.snapshot.pool_deficit_micro_usd -= deficit_paid;
         guard.snapshot.pool_balance_micro_usd = resulting_pool;
         guard.snapshot.total_contributed_micro_usd = guard
             .snapshot
@@ -466,6 +534,15 @@ impl SessionSpendLedger {
             .entry(payer_id.to_owned())
             .or_insert(0);
         *contributed = contributed.saturating_add(amount_micro_usd);
+        if let Some(key) = op_key {
+            while guard.snapshot.applied_contribution_ops.len() >= MAX_APPLIED_CONTRIBUTION_OPS {
+                if let Some(evicted) = guard.snapshot.applied_contribution_ops.pop_front() {
+                    guard.applied_ops_index.remove(&evicted);
+                }
+            }
+            guard.applied_ops_index.insert(key.clone());
+            guard.snapshot.applied_contribution_ops.push_back(key);
+        }
 
         let snapshot = guard.snapshot.clone();
         self.persist_pool(&guard.snapshot);
@@ -485,6 +562,14 @@ impl SessionSpendLedger {
             guard.snapshot.profit_margin_bps,
         )
         .map_err(SpendRefusal::InvalidMargin)?;
+        if guard.snapshot.enforced && guard.snapshot.pool_deficit_micro_usd > 0 {
+            return Err(SpendRefusal::InsufficientPool {
+                balance_micro_usd: 0,
+                required_micro_usd: billed
+                    .billed_micro_usd
+                    .saturating_add(guard.snapshot.pool_deficit_micro_usd),
+            });
+        }
         let available = guard
             .snapshot
             .pool_balance_micro_usd
@@ -513,6 +598,14 @@ impl SessionSpendLedger {
             guard.snapshot.profit_margin_bps,
         )
         .map_err(SpendRefusal::InvalidMargin)?;
+        if guard.snapshot.enforced && guard.snapshot.pool_deficit_micro_usd > 0 {
+            return Err(SpendRefusal::InsufficientPool {
+                balance_micro_usd: 0,
+                required_micro_usd: billed
+                    .billed_micro_usd
+                    .saturating_add(guard.snapshot.pool_deficit_micro_usd),
+            });
+        }
         let available = guard
             .snapshot
             .pool_balance_micro_usd
@@ -547,18 +640,33 @@ impl SessionSpendLedger {
         guard: &mut LedgerState,
         charge: SpendCharge,
     ) -> (SpendEntry, u64) {
-        let billed =
-            apply_profit_margin(charge.supplier_micro_usd, guard.snapshot.profit_margin_bps)
-                .unwrap_or(BilledCost {
-                    supplier_micro_usd: charge.supplier_micro_usd,
-                    margin_bps: guard.snapshot.profit_margin_bps,
-                    margin_micro_usd: 0,
-                    billed_micro_usd: charge.supplier_micro_usd,
-                });
+        // Fail closed on margin overflow: saturate to maximum billable cost so an overflowing
+        // charge can never silently bypass profit margin or pool deficit enforcement.
+        let billed = match apply_profit_margin(
+            charge.supplier_micro_usd,
+            guard.snapshot.profit_margin_bps,
+        ) {
+            Ok(billed) => billed,
+            Err(_) => BilledCost {
+                supplier_micro_usd: charge.supplier_micro_usd,
+                margin_bps: guard.snapshot.profit_margin_bps,
+                margin_micro_usd: u64::MAX.saturating_sub(charge.supplier_micro_usd),
+                billed_micro_usd: u64::MAX,
+            },
+        };
+        let uncovered = billed
+            .billed_micro_usd
+            .saturating_sub(guard.snapshot.pool_balance_micro_usd);
         guard.snapshot.pool_balance_micro_usd = guard
             .snapshot
             .pool_balance_micro_usd
             .saturating_sub(billed.billed_micro_usd);
+        if uncovered > 0 {
+            guard.snapshot.pool_deficit_micro_usd = guard
+                .snapshot
+                .pool_deficit_micro_usd
+                .saturating_add(uncovered);
+        }
         guard.snapshot.total_supplier_micro_usd = guard
             .snapshot
             .total_supplier_micro_usd
@@ -676,11 +784,23 @@ fn load_pool(path: &Path) -> SessionPoolSnapshot {
     };
     match serde_json::from_slice::<SessionPoolSnapshot>(&bytes) {
         Ok(mut snapshot) => {
+            let over_cap = snapshot.pool_balance_micro_usd > MAX_SESSION_POOL_MICRO_USD
+                || snapshot
+                    .account_balances
+                    .values()
+                    .any(|&balance| balance > MAX_SESSION_POOL_MICRO_USD);
+            if over_cap {
+                let _backup = backup_corrupt_pool(path);
+                return fail_closed_snapshot();
+            }
             if validate_margin_bps(snapshot.profit_margin_bps).is_err() {
                 snapshot.profit_margin_bps = DEFAULT_PROFIT_MARGIN_BPS;
             }
-            if cfg!(not(feature = "dev-surfaces")) {
+            if is_production_runtime() {
                 snapshot.enforced = true;
+            }
+            while snapshot.applied_contribution_ops.len() > MAX_APPLIED_CONTRIBUTION_OPS {
+                snapshot.applied_contribution_ops.pop_front();
             }
             snapshot
         }
@@ -1165,5 +1285,135 @@ mod tests {
                 required_micro_usd: 48_000,
             })
         );
+    }
+
+    #[test]
+    fn contribution_idempotency_prevents_double_debit_and_persists_across_reload() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join(SESSION_POOL_FILE_NAME);
+        let ledger = SessionSpendLedger::open(path.clone());
+        ledger.set_enforced(true);
+        ledger.set_account_balance("seat-1", 10_000_000);
+
+        let first = ledger
+            .contribute_idempotent("seat-1", 200, Some("op-retry-1"))
+            .expect("first contribution applies");
+        assert_eq!(first.pool_balance_micro_usd, 2_000_000);
+        assert_eq!(ledger.account_balance("seat-1"), Some(8_000_000));
+
+        // Replaying the same operation_id returns current state without debiting again.
+        let replay = ledger
+            .contribute_idempotent("seat-1", 200, Some("op-retry-1"))
+            .expect("replay is idempotent");
+        assert_eq!(replay.pool_balance_micro_usd, 2_000_000);
+        assert_eq!(ledger.account_balance("seat-1"), Some(8_000_000));
+
+        // Idempotency key survives ledger reload from disk.
+        let reloaded = SessionSpendLedger::open(path);
+        let replay_after_reload = reloaded
+            .contribute_idempotent("seat-1", 200, Some("op-retry-1"))
+            .expect("reloaded replay is idempotent");
+        assert_eq!(replay_after_reload.pool_balance_micro_usd, 2_000_000);
+        assert_eq!(reloaded.account_balance("seat-1"), Some(8_000_000));
+
+        // A distinct operation_id debits normally.
+        let second = reloaded
+            .contribute_idempotent("seat-1", 100, Some("op-retry-2"))
+            .expect("new op applies");
+        assert_eq!(second.pool_balance_micro_usd, 3_000_000);
+        assert_eq!(reloaded.account_balance("seat-1"), Some(7_000_000));
+    }
+
+    #[test]
+    fn pool_deficit_blocks_new_reservations_until_repaid_by_contributions() {
+        let dir = TempDir::new().unwrap();
+        let ledger = SessionSpendLedger::open(dir.path().join(SESSION_POOL_FILE_NAME));
+        ledger.set_enforced(true);
+        ledger.set_account_balance("seat-1", 10_000_000);
+        // Fund $0.05 (50_000 micro-USD).
+        ledger.contribute("seat-1", 5).unwrap();
+
+        // Actual call costs 100_000 supplier @ 20% = 120_000 billed -> 70_000 deficit!
+        let (entry, bal) = ledger.record_call(SpendCharge {
+            kind: ModelKind::Text,
+            provider: "responses".into(),
+            model: "gpt-6-luna".into(),
+            supplier_micro_usd: 100_000,
+            seat: Some("seat-1".into()),
+        });
+        assert_eq!(entry.billed_micro_usd, 120_000);
+        assert_eq!(bal, 0);
+        assert_eq!(ledger.pool_deficit_micro_usd(), 70_000);
+
+        // Even a 0-cost or small reservation is blocked while deficit > 0.
+        assert!(ledger.check_pool(100).is_err());
+        assert!(ledger.reserve_pool(100).is_err());
+
+        // Partial repayment ($0.05 = 50_000) reduces deficit to 20_000, pool stays 0.
+        let snap_partial = ledger.contribute("seat-1", 5).unwrap();
+        assert_eq!(snap_partial.pool_deficit_micro_usd, 20_000);
+        assert_eq!(snap_partial.pool_balance_micro_usd, 0);
+        assert!(ledger.reserve_pool(100).is_err());
+
+        // Full repayment + surplus ($0.10 = 100_000) clears 20_000 deficit and credits 80_000.
+        let snap_clear = ledger.contribute("seat-1", 10).unwrap();
+        assert_eq!(snap_clear.pool_deficit_micro_usd, 0);
+        assert_eq!(snap_clear.pool_balance_micro_usd, 80_000);
+        assert!(ledger.reserve_pool(10_000).is_ok());
+    }
+
+    #[test]
+    fn margin_overflow_fails_closed_instead_of_falling_back_to_zero_margin() {
+        let dir = TempDir::new().unwrap();
+        let ledger = SessionSpendLedger::open(dir.path().join(SESSION_POOL_FILE_NAME));
+        ledger.set_enforced(true);
+        ledger.set_account_balance("seat-1", 10_000_000);
+        ledger.contribute("seat-1", 100).unwrap(); // 1_000_000 micro-USD
+
+        let (entry, bal) = ledger.record_call(SpendCharge {
+            kind: ModelKind::Text,
+            provider: "responses".into(),
+            model: "gpt-6-luna".into(),
+            supplier_micro_usd: u64::MAX - 10,
+            seat: Some("seat-1".into()),
+        });
+        assert_eq!(entry.billed_micro_usd, u64::MAX);
+        assert_eq!(bal, 0);
+        assert!(ledger.pool_deficit_micro_usd() > 0);
+        assert!(ledger.reserve_pool(1).is_err());
+    }
+
+    #[test]
+    fn tampered_over_cap_persisted_pool_backs_up_and_fails_closed() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join(SESSION_POOL_FILE_NAME);
+        let tampered_pool = serde_json::json!({
+            "profit_margin_bps": 2000,
+            "pool_balance_micro_usd": MAX_SESSION_POOL_MICRO_USD + 1,
+            "enforced": false,
+        });
+        std::fs::write(&path, serde_json::to_vec(&tampered_pool).unwrap()).unwrap();
+
+        let ledger = SessionSpendLedger::open(path.clone());
+        assert!(ledger.enforced());
+        assert_eq!(ledger.pool_balance_micro_usd(), 0);
+        assert!(!path.exists(), "tampered pool file should be quarantined");
+
+        // Also test tampered over-cap account_balances entry.
+        let tampered_account = serde_json::json!({
+            "profit_margin_bps": 2000,
+            "pool_balance_micro_usd": 1000,
+            "enforced": false,
+            "account_balances": {
+                "seat-1": MAX_SESSION_POOL_MICRO_USD + 500
+            }
+        });
+        std::fs::write(&path, serde_json::to_vec(&tampered_account).unwrap()).unwrap();
+
+        let ledger2 = SessionSpendLedger::open(path.clone());
+        assert!(ledger2.enforced());
+        assert_eq!(ledger2.pool_balance_micro_usd(), 0);
+        assert_eq!(ledger2.account_balance("seat-1"), None);
+        assert!(!path.exists(), "tampered account balance file quarantined");
     }
 }

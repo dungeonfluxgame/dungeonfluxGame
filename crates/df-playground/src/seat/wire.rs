@@ -500,11 +500,14 @@ pub struct SessionPoolView {
     pub contributors: Vec<PoolContributor>,
 }
 
-/// `path::PLAY_SEAT_POOL_CONTRIBUTE` request body: amount in whole US cents to add to the pool.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// `path::PLAY_SEAT_POOL_CONTRIBUTE` request body: amount in whole US cents to add to the pool,
+/// with an optional client-generated idempotency key (`operation_id`) to prevent double-debits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PoolContributeRequest {
     pub amount_cents: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
 }
 
 /// Summary of one saved adventure shown on the host's Continue screen.

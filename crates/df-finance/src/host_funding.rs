@@ -342,24 +342,22 @@ async fn open(
     if quote.cap_micro_dollars > max_pool_cap {
         return Err(Error::InvalidConsent);
     }
-    post(
-        &tx,
-        &plan_open_session(OpenSession {
-            event_id: EventId::from_array(stable_id(session, b"open")),
-            session,
-            tenant: state.tenant,
-            campaign,
-            price_version: quote.price_version,
-            currency: CurrencyTag::USD,
-            policy: SessionPolicy {
-                hourly_ceiling_micro_dollars: quote.hourly_micro_dollars,
-                session_ceiling_micro_dollars: Some(quote.cap_micro_dollars),
-                per_request_threshold_micro_dollars: quote.cap_micro_dollars,
-            },
-            now_ms,
-        }),
-    )
-    .await?;
+    let open_plan = plan_open_session(OpenSession {
+        event_id: EventId::from_array(stable_id(session, b"open")),
+        session,
+        tenant: state.tenant,
+        campaign,
+        price_version: quote.price_version,
+        currency: CurrencyTag::USD,
+        policy: SessionPolicy {
+            hourly_ceiling_micro_dollars: quote.hourly_micro_dollars,
+            session_ceiling_micro_dollars: Some(quote.cap_micro_dollars),
+            per_request_threshold_micro_dollars: quote.cap_micro_dollars,
+        },
+        now_ms,
+    })
+    .map_err(|err| Error::Finance(FinanceError::Funding(err)))?;
+    post(&tx, &open_plan).await?;
     // The pace the table opens at, from the campaign's setting at this moment, kept with the
     // funding.
     tx.execute(

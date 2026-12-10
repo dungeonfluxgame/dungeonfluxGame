@@ -772,6 +772,7 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
         transaction: &tokio_postgres::Transaction<'_>,
         lot: LotId,
         request: &df_commerce::dispute_correction::DisputeCorrectionRequest,
+        balance_cap_micro_dollars: u64,
     ) -> Result<Option<Committed>, FinanceError> {
         let key = business_key(
             "dispute_correction",
@@ -801,9 +802,13 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
         if booked {
             return Ok(None);
         }
-        let Some(snapshot) = parse_dispute_snapshot(&document)? else {
+        let Some(mut snapshot) = parse_dispute_snapshot(&document)? else {
             return Err(FinanceError::Stale);
         };
+        snapshot.payer_liability_micro_dollars =
+            crate::service::query_payer_liability_micro_dollars(transaction, snapshot.payer)
+                .await?;
+        snapshot.balance_cap_micro_dollars = balance_cap_micro_dollars;
         match df_commerce::dispute_correction::plan_dispute_correction(&snapshot, request)
             .map_err(FinanceError::Dispute)?
         {

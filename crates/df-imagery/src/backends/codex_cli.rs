@@ -465,7 +465,6 @@ impl ArtifactReceipt {
         &self.path
     }
 
-    #[cfg(test)]
     pub fn digest_sha256_hex(&self) -> &str {
         &self.digest_sha256_hex
     }
@@ -485,7 +484,6 @@ impl ArtifactReceipt {
         self.height_px
     }
 
-    #[cfg(test)]
     pub fn byte_len(&self) -> usize {
         self.byte_len
     }

@@ -1285,7 +1285,7 @@ async fn maximum_fal_model_and_supplier_id_roundtrip_after_submit() {
         checkpoint
     );
     join_bounded(server, Duration::from_secs(3));
-    let origin_prefix = "https://queue.example.test/";
+    let origin_prefix = "https://queue.fal.run/";
     checkpoint.origin = format!("{origin_prefix}{}", "b".repeat(8192 - origin_prefix.len()));
     assert_eq!(checkpoint.origin.len(), 8192);
     assert_eq!(
@@ -1336,14 +1336,10 @@ async fn observed_queue_decline_is_closed_and_accepted_poll_never_reauthorizes_s
                     200,
                     concat!(
                         r#"{"request_id":"req-1","#,
-                        r#""status_url":concat!(
-                "https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/",
-                "req-1/status",
-            ),"#,
-                        r#""response_url":concat!(
-                "https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra/requests/",
-                "req-1/response",
-            )}"#,
+                        r#""status_url":"https://queue.fal.run/fal-ai/flux-pro/"#,
+                        r#"v1.1-ultra/requests/req-1/status","#,
+                        r#""response_url":"https://queue.fal.run/fal-ai/flux-pro/"#,
+                        r#"v1.1-ultra/requests/req-1/response"}"#,
                     )
                     .as_bytes(),
                 );

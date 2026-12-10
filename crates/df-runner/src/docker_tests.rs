@@ -90,8 +90,12 @@ async fn the_create_body_meets_every_proxy_policy_rule_for_its_slot() {
     assert_eq!(host.security_opt, ["no-new-privileges:true"]);
     assert_eq!(host.network_mode, "df-slot-3");
     assert_eq!(
-        (host.pid_mode.as_str(), host.ipc_mode.as_str()),
-        ("", "private")
+        (
+            host.pid_mode.as_str(),
+            host.ipc_mode.as_str(),
+            host.cgroupns_mode.as_str(),
+        ),
+        ("", "private", "private")
     );
     assert_eq!(
         host.binds,
@@ -249,6 +253,40 @@ async fn the_fake_refuses_what_the_real_proxy_refuses() {
             .tmpfs
             .push(("/etc".to_string(), "size=1".to_string()))),
         Some(PolicyRule::TmpfsPathNotAllowed)
+    );
+    assert_eq!(
+        refusal(&|b| b.host_config.cgroupns_mode = "host".to_string()),
+        Some(PolicyRule::CgroupNamespaceNotPrivate)
+    );
+    assert_eq!(
+        refusal(&|b| b.host_config.cgroupns_mode.clear()),
+        Some(PolicyRule::CgroupNamespaceNotPrivate)
+    );
+    assert_eq!(
+        refusal(&|b| b.host_config.memory_swap_bytes = 0),
+        Some(PolicyRule::SwapNotEqualToMemory)
+    );
+    assert_eq!(
+        refusal(&|b| b.name = "df-rt-x-slot3-slot4".to_string()),
+        Some(PolicyRule::NameMustCarryTheSlot)
+    );
+    assert_eq!(
+        refusal(&|b| b.name = "df-rt-x-slot4-slot3".to_string()),
+        Some(PolicyRule::NameMustCarryTheSlot)
+    );
+    assert_eq!(
+        refusal(&|b| {
+            b.host_config.tmpfs[1].1 =
+                "rw,noexec,nosuid,nodev,size=1024,uid=20003,gid=10002,mode=4700".to_string();
+        }),
+        Some(PolicyRule::TmpfsOptionNotAllowed)
+    );
+    assert_eq!(
+        refusal(&|b| {
+            b.host_config.tmpfs[1].1 =
+                "rw,noexec,nosuid,nodev,size=1024,uid=20003,gid=10002,mode=1777".to_string();
+        }),
+        Some(PolicyRule::TmpfsOptionNotAllowed)
     );
 }
 

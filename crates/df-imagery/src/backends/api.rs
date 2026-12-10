@@ -276,8 +276,49 @@ fn hex_digit(byte: u8) -> Option<u8> {
     }
 }
 
+/// Known remote HTTPS provider hosts permitted by `check_endpoint_url`.
+const ALLOWED_PROVIDER_HOSTS: &[&str] = &[
+    "api.openai.com",
+    "queue.fal.run",
+    "fal.run",
+    "api.fal.ai",
+    "api.bfl.ai",
+    "generativelanguage.googleapis.com",
+    "api.anthropic.com",
+    "api.groq.com",
+    "api.elevenlabs.io",
+    "api.worldlabs.ai",
+    "api.schemaflux.com",
+    "api.systemone.ai",
+];
+
+fn is_allowed_provider_host(host: &str) -> bool {
+    if ALLOWED_PROVIDER_HOSTS
+        .iter()
+        .any(|allowed| host.eq_ignore_ascii_case(allowed))
+    {
+        return true;
+    }
+    // BFL regional polling endpoints follow `api.<region>.bfl.ai` (single DNS label region).
+    let lower = host.to_ascii_lowercase();
+    if let Some(region) = lower
+        .strip_prefix("api.")
+        .and_then(|rest| rest.strip_suffix(".bfl.ai"))
+    {
+        return !region.is_empty()
+            && region.len() <= 63
+            && !region.contains('.')
+            && !region.starts_with('-')
+            && !region.ends_with('-')
+            && region
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
+    }
+    false
+}
+
 fn validate_authority(authority: &str, require_loopback: bool) -> Result<(), ApiError> {
-    if authority.is_empty() || authority.len() > 253 {
+    if authority.is_empty() || authority.len() > 253 || authority.contains('@') {
         return Err(ApiError::InvalidRequest);
     }
     if let Some(bracketed) = authority.strip_prefix('[') {
@@ -292,7 +333,7 @@ fn validate_authority(authority: &str, require_loopback: bool) -> Result<(), Api
             return Err(ApiError::InvalidRequest);
         }
         let address: std::net::IpAddr = inside.parse().map_err(|_| ApiError::InvalidRequest)?;
-        if require_loopback && !address.is_loopback() {
+        if !address.is_loopback() {
             return Err(ApiError::InvalidRequest);
         }
         if remainder.is_empty() {
@@ -321,7 +362,7 @@ fn validate_authority(authority: &str, require_loopback: bool) -> Result<(), Api
         return Ok(());
     }
     if let Ok(address) = host.parse::<std::net::IpAddr>() {
-        if require_loopback && !address.is_loopback() {
+        if !address.is_loopback() {
             return Err(ApiError::InvalidRequest);
         }
         return Ok(());
@@ -329,7 +370,11 @@ fn validate_authority(authority: &str, require_loopback: bool) -> Result<(), Api
     if require_loopback {
         return Err(ApiError::InvalidRequest);
     }
-    validate_dns_host(host)
+    validate_dns_host(host)?;
+    if !is_allowed_provider_host(host) {
+        return Err(ApiError::InvalidRequest);
+    }
+    Ok(())
 }
 
 fn validate_port(port: &str) -> Result<(), ApiError> {
@@ -571,5 +616,50 @@ mod credentialed_origin_tests {
             check_credentialed_origin("http://api.openai.com/v1/images/edits", "api.openai.com")
                 .is_err()
         );
+    }
+
+    #[test]
+    fn check_endpoint_url_rejects_non_loopback_ips_userinfo_and_unlisted_domains() {
+        for allowed in [
+            "https://api.openai.com/v1/images/generations",
+            "https://queue.fal.run/fal-ai/sam-3-1",
+            "https://fal.run/fal-ai/model",
+            "https://api.bfl.ai/v1/get_result",
+            "https://api.us1.bfl.ai/v1/get_result",
+            "https://generativelanguage.googleapis.com/v1beta/models",
+            "http://127.0.0.1:8080/v1",
+            "https://127.0.0.1:8443/v1",
+            "http://[::1]:8080/v1",
+            "http://localhost:8080/v1",
+        ] {
+            assert!(
+                super::check_endpoint_url(allowed).is_ok(),
+                "expected allowed endpoint: {allowed}"
+            );
+        }
+        for rejected in [
+            "https://169.254.169.254/latest/meta-data",
+            "https://10.0.0.1/v1",
+            "https://192.168.1.1/v1",
+            "https://172.16.0.1/v1",
+            "https://[fc00::1]/v1",
+            "https://[fe80::1]/v1",
+            "https://[::ffff:169.254.169.254]/v1",
+            "https://8.8.8.8/v1",
+            "https://evil.example/v1",
+            "https://api.openai.com.evil.example/v1",
+            "https://api.a.b.bfl.ai/v1/get_result",
+            "https://user@api.openai.com/v1",
+            "https://@api.openai.com/v1",
+            "https://user@[::1]:8443/v1",
+            "https://api.openai.com/v1?x=1",
+            "https://api.openai.com/v1#frag",
+        ] {
+            assert_eq!(
+                super::check_endpoint_url(rejected),
+                Err(super::ApiError::InvalidRequest),
+                "expected rejected endpoint: {rejected}"
+            );
+        }
     }
 }

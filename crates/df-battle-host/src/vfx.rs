@@ -12,10 +12,11 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 
+use df_battlefield::intro::INTRO_RECIPE;
 use df_battlefield::vfx::VfxManifest;
 use df_battlefield::wire::{VFX_MANIFEST_FILE, VfxLogEntry, VfxLogReport};
 
-use crate::routes::{BattleHost, sanitize_log_token, send_file};
+use crate::routes::{BattleHost, sanitize_log_token, send_file_within};
 
 /// The effect library's folder in the battle assets folder.
 pub const VFX_DIRECTORY: &str = "vfx";
@@ -176,8 +177,9 @@ pub async fn file(State(host): State<Arc<BattleHost>>, Path(file): Path<String>)
             missing.join(","),
         ));
     }
-    let path: PathBuf = host.assets_directory().join(VFX_DIRECTORY).join(&file);
-    send_file(path, &file, true).await
+    let root = host.assets_directory().join(VFX_DIRECTORY);
+    let path: PathBuf = root.join(&file);
+    send_file_within(root, path, &file, true).await
 }
 
 /// POST `wire::path::VFX_LOG`: records the page's played effects on `level`.
@@ -197,7 +199,7 @@ pub async fn log(
     if host.catalog().level(&level).is_none() {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let report: VfxLogReport = match serde_json::from_str(&body) {
+    let mut report: VfxLogReport = match serde_json::from_str(&body) {
         Ok(report) => report,
         Err(error) => {
             record(format!(
@@ -208,12 +210,24 @@ pub async fn log(
             return StatusCode::BAD_REQUEST.into_response();
         }
     };
-    // The opening's beats are `BATTLE intro` lines, and its end releases the battle's hold.
-    let report = crate::intro::take_page_reports(&host, &level, report).await;
-    for entry in report.entries.iter().take(MOST_LOG_ENTRIES) {
-        record(log_line(&level, entry));
+    let has_intro = report
+        .entries
+        .iter()
+        .any(|entry| entry.recipe == INTRO_RECIPE);
+    if has_intro && host.seats().check_display_or_host(&headers).await.is_err() {
+        return (
+            StatusCode::FORBIDDEN,
+            "display or host authorization required for intro reports",
+        )
+            .into_response();
     }
     let dropped = report.entries.len().saturating_sub(MOST_LOG_ENTRIES);
+    report.entries.truncate(MOST_LOG_ENTRIES);
+    // The opening's beats are `BATTLE intro` lines, and its end releases the battle's hold.
+    let report = crate::intro::take_page_reports(&host, &level, report).await;
+    for entry in &report.entries {
+        record(log_line(&level, entry));
+    }
     if dropped > 0 {
         record(format!(
             "BATTLE vfx log_dropped level={} entries={dropped}",

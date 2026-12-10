@@ -26,6 +26,7 @@ use super::routes::path;
 use crate::command::{CommandError, bad_choice};
 use crate::dev::DevError;
 use crate::dev_client::{self, get_json, get_json_with, post_json, post_json_with};
+#[cfg(feature = "dev-surfaces")]
 use crate::seat::key::{DEV_SEAT_HEADER, DEV_WAIT_HEADER};
 
 /// Every `look` verb, for the usage refusal and the help.
@@ -342,11 +343,19 @@ async fn post_as<Request: Serialize, Reply: DeserializeOwned>(
     route: &str,
     request: &Request,
 ) -> Result<Reply, DevError> {
+    #[cfg(feature = "dev-surfaces")]
     let seat = seat.to_string();
-    let mut headers = vec![(DEV_SEAT_HEADER, seat.as_str())];
-    if wait {
-        headers.push((DEV_WAIT_HEADER, "true"));
+    #[cfg_attr(not(feature = "dev-surfaces"), allow(unused_mut))]
+    let mut headers: Vec<(&str, &str)> = Vec::new();
+    #[cfg(feature = "dev-surfaces")]
+    {
+        headers.push((DEV_SEAT_HEADER, seat.as_str()));
+        if wait {
+            headers.push((DEV_WAIT_HEADER, "true"));
+        }
     }
+    #[cfg(not(feature = "dev-surfaces"))]
+    let _ = (seat, wait);
     let reply: LookReply<Reply> = post_json_with(port, route, &headers, request).await?;
     dev_client::reply_value(reply)
 }
@@ -357,9 +366,16 @@ async fn get_as<Reply: DeserializeOwned>(
     seat: u64,
     route: &str,
 ) -> Result<Reply, DevError> {
+    #[cfg(feature = "dev-surfaces")]
     let seat = seat.to_string();
-    let reply: LookReply<Reply> =
-        get_json_with(port, route, &[(DEV_SEAT_HEADER, seat.as_str())]).await?;
+    #[cfg(feature = "dev-surfaces")]
+    let headers = [(DEV_SEAT_HEADER, seat.as_str())];
+    #[cfg(not(feature = "dev-surfaces"))]
+    let headers: [(&str, &str); 0] = {
+        let _ = seat;
+        []
+    };
+    let reply: LookReply<Reply> = get_json_with(port, route, &headers).await?;
     dev_client::reply_value(reply)
 }
 

@@ -386,3 +386,261 @@ async fn grpc_active_tunnel_semaphore_enforces_limit_and_releases_on_drop() {
         "dropping a tunnel must release its slot"
     );
 }
+
+#[test]
+fn grpc_origin_guard_uses_rightmost_forwarded_proto_and_rejects_malformed_or_non_ascii() {
+    use axum::http::{HeaderMap, HeaderValue, header};
+
+    // Client-spoofed leftmost `http` + proxy-appended rightmost `https`: http Origin rejected!
+    let mut spoofed = HeaderMap::new();
+    spoofed.insert(header::HOST, HeaderValue::from_static("dungeonflux.com"));
+    spoofed.insert(
+        header::ORIGIN,
+        HeaderValue::from_static("http://dungeonflux.com"),
+    );
+    spoofed.insert("x-forwarded-proto", HeaderValue::from_static("http, https"));
+    assert!(!crate::grpc::ws_origin_allowed(&spoofed));
+
+    // Same rightmost `https` with matching https Origin is accepted.
+    spoofed.insert(
+        header::ORIGIN,
+        HeaderValue::from_static("https://dungeonflux.com"),
+    );
+    assert!(crate::grpc::ws_origin_allowed(&spoofed));
+
+    // Repeated X-Forwarded-Proto headers: rightmost header wins.
+    let mut multi_proto = HeaderMap::new();
+    multi_proto.insert(header::HOST, HeaderValue::from_static("dungeonflux.com"));
+    multi_proto.insert(
+        header::ORIGIN,
+        HeaderValue::from_static("http://dungeonflux.com"),
+    );
+    multi_proto.append("x-forwarded-proto", HeaderValue::from_static("http"));
+    multi_proto.append("x-forwarded-proto", HeaderValue::from_static("https"));
+    assert!(!crate::grpc::ws_origin_allowed(&multi_proto));
+
+    // Malformed Origin with `/`, `?`, `#`, or `@` must be rejected.
+    for bad_origin in [
+        "https://dungeonflux.com/",
+        "https://dungeonflux.com?foo=bar",
+        "https://dungeonflux.com#frag",
+        "https://evil.example@dungeonflux.com",
+    ] {
+        let mut h = HeaderMap::new();
+        h.insert(header::HOST, HeaderValue::from_static("dungeonflux.com"));
+        h.insert(
+            header::ORIGIN,
+            HeaderValue::from_str(bad_origin).expect("header"),
+        );
+        assert!(
+            !crate::grpc::ws_origin_allowed(&h),
+            "malformed Origin {bad_origin:?} must be refused"
+        );
+    }
+
+    // Non-ASCII Origin or Sec-Fetch-Site must fail closed.
+    let non_ascii = HeaderValue::from_bytes(b"https://dungeonflux.com\xff").expect("bytes");
+    let mut bad_o = HeaderMap::new();
+    bad_o.insert(header::HOST, HeaderValue::from_static("dungeonflux.com"));
+    bad_o.insert(header::ORIGIN, non_ascii);
+    assert!(!crate::grpc::ws_origin_allowed(&bad_o));
+
+    let mut bad_sfs = HeaderMap::new();
+    bad_sfs.insert(
+        "sec-fetch-site",
+        HeaderValue::from_bytes(b"same-origin\xff").expect("bytes"),
+    );
+    assert!(!crate::grpc::ws_origin_allowed(&bad_sfs));
+}
+
+#[tokio::test]
+async fn grpc_per_key_tunnel_cap_and_unauthed_ws_upgrade_rejection_protect_slots() {
+    use crate::hand::seats::{SignedBattleSeats, sign_battle_seat_grant};
+
+    const SECRET: &str = "0123456789abcdef-tunnel-cap-secret";
+    let (host, _folders) = test_host();
+    let mut key_a = Vec::new();
+    for _ in 0..crate::grpc::MAX_ACTIVE_GRPC_TUNNELS_PER_KEY {
+        key_a.push(
+            host.try_acquire_grpc_tunnel_for("grant:v1.1.hero")
+                .expect("within per-key limit"),
+        );
+    }
+    assert!(
+        host.try_acquire_grpc_tunnel_for("grant:v1.1.hero")
+            .is_none(),
+        "must reject tunnels past per-key limit"
+    );
+    // A distinct key can still acquire its own tunnel slot.
+    let key_b = host
+        .try_acquire_grpc_tunnel_for("grant:v1.2.other")
+        .expect("separate key has its own budget");
+    drop(key_b);
+    key_a.pop();
+    assert!(
+        host.try_acquire_grpc_tunnel_for("grant:v1.1.hero")
+            .is_some(),
+        "dropping a per-key permit frees its slot"
+    );
+    drop(key_a);
+
+    // Under SignedBattleSeats, unauthenticated WebSocket upgrade gets 403 before taking a slot.
+    let levels = catalog_directory();
+    let package = tempfile::tempdir().expect("tmp");
+    let assets = tempfile::tempdir().expect("tmp");
+    write_file(assets.path(), "scripts/encounter.lua", ENCOUNTER);
+    write_file(assets.path(), "scripts/turns.lua", TURNS);
+    let catalog = LevelCatalog::load(levels.path()).expect("catalog");
+    let settings = BattleSettings {
+        assets_directory: assets.path().to_owned(),
+        seed: 1,
+        tick: Duration::from_secs(60),
+        preset: None,
+        party: None,
+        replays_directory: package.path().join("replays"),
+    };
+    let signed_host = Arc::new(BattleHost::new(
+        catalog,
+        settings,
+        package.path().to_owned(),
+        Vec::new(),
+        Arc::new(SignedBattleSeats::new(Some(SECRET))),
+    ));
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let address = listener.local_addr().expect("addr");
+    let router = play_router(Arc::clone(&signed_host));
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    // Send a valid WebSocket upgrade request WITHOUT a seat grant header -> 403 Forbidden.
+    let mut stream = tokio::net::TcpStream::connect(address)
+        .await
+        .expect("connect");
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let raw = format!(
+        "GET {GRPC_PATH} HTTP/1.1\r\n\
+         Host: localhost\r\n\
+         Upgrade: websocket\r\n\
+         Connection: Upgrade\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+         Sec-WebSocket-Version: 13\r\n\r\n"
+    );
+    stream.write_all(raw.as_bytes()).await.expect("write");
+    let mut resp = [0u8; 256];
+    let n = stream.read(&mut resp).await.expect("read");
+    let head = String::from_utf8_lossy(&resp[..n]);
+    assert!(head.starts_with("HTTP/1.1 403"), "expected 403, got {head}");
+    let _ = sign_battle_seat_grant(SECRET, 1, "hero", u64::MAX);
+}
+
+#[tokio::test]
+async fn watch_hand_and_watch_battle_enforce_auth_and_recheck_grant_expiry_on_push() {
+    use crate::hand::seats::{BATTLE_ROLE_DISPLAY, SignedBattleSeats, sign_battle_seat_grant};
+    use axum::http::HeaderValue;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    const SECRET: &str = "0123456789abcdef-expiry-stream-secret";
+    let levels = catalog_directory();
+    let package = tempfile::tempdir().expect("tmp");
+    let assets = tempfile::tempdir().expect("tmp");
+    write_file(assets.path(), "scripts/encounter.lua", ENCOUNTER);
+    write_file(assets.path(), "scripts/turns.lua", TURNS);
+    let catalog = LevelCatalog::load(levels.path()).expect("catalog");
+    let settings = BattleSettings {
+        assets_directory: assets.path().to_owned(),
+        seed: 1,
+        tick: Duration::from_secs(60),
+        preset: None,
+        party: None,
+        replays_directory: package.path().join("replays"),
+    };
+    let host = Arc::new(BattleHost::new(
+        catalog,
+        settings,
+        package.path().to_owned(),
+        Vec::new(),
+        Arc::new(SignedBattleSeats::new(Some(SECRET))),
+    ));
+    host.start(LEVEL, Vec::new()).await.expect("start battle");
+    let arena = host.running(LEVEL).await.expect("arena");
+    arena.set_paused(Some(true));
+    arena.reset().await.expect("reset");
+
+    // Unauthenticated WatchBattle is rejected under SignedBattleSeats.
+    let unauthed = BattleGrpcService::new(Arc::downgrade(&host));
+    let err = unauthed
+        .watch_battle(Request::new(WatchBattleRequest {
+            level: LEVEL.to_owned(),
+        }))
+        .await
+        .err()
+        .expect("unauthenticated watch_battle must fail");
+    assert_eq!(err.code(), tonic::Code::PermissionDenied);
+
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+    let short_hero = sign_battle_seat_grant(SECRET, 1, "hero", now_ms + 150).expect("hero grant");
+    let short_display =
+        sign_battle_seat_grant(SECRET, 0, BATTLE_ROLE_DISPLAY, now_ms + 150).expect("disp grant");
+
+    let hand_svc = BattleGrpcService::with_upgrade_seat_grant(
+        Arc::downgrade(&host),
+        Some(HeaderValue::from_str(&short_hero).expect("header")),
+    );
+    let battle_svc = BattleGrpcService::with_upgrade_seat_grant(
+        Arc::downgrade(&host),
+        Some(HeaderValue::from_str(&short_display).expect("header")),
+    );
+
+    let mut hand_stream = hand_svc
+        .watch_hand(Request::new(WatchHandRequest {
+            level: LEVEL.to_owned(),
+            actor_id: "hero".to_owned(),
+        }))
+        .await
+        .expect("initial hand open")
+        .into_inner();
+    let mut battle_stream = battle_svc
+        .watch_battle(Request::new(WatchBattleRequest {
+            level: LEVEL.to_owned(),
+        }))
+        .await
+        .expect("initial battle open")
+        .into_inner();
+
+    // Initial snapshots arrive while grants are still valid.
+    assert!(hand_stream.next().await.expect("item").is_ok());
+    assert!(battle_stream.next().await.expect("item").is_ok());
+
+    // Wait past expiry, then mutate state to trigger push re-check.
+    tokio::time::sleep(Duration::from_millis(220)).await;
+    arena.step().await.expect("step");
+
+    let hand_next = tokio::time::timeout(Duration::from_secs(2), hand_stream.next())
+        .await
+        .expect("hand push arrives")
+        .expect("stream yields error");
+    assert_eq!(
+        hand_next.err().expect("must fail after expiry").code(),
+        tonic::Code::PermissionDenied
+    );
+    assert!(
+        hand_stream.next().await.is_none(),
+        "stream must terminate cleanly after permission denied"
+    );
+
+    let battle_next = tokio::time::timeout(Duration::from_secs(2), battle_stream.next())
+        .await
+        .expect("battle push arrives")
+        .expect("stream yields error");
+    assert_eq!(
+        battle_next.err().expect("must fail after expiry").code(),
+        tonic::Code::PermissionDenied
+    );
+    assert!(
+        battle_stream.next().await.is_none(),
+        "battle stream must terminate cleanly after permission denied"
+    );
+}

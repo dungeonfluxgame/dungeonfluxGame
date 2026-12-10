@@ -124,3 +124,51 @@ fn a_character_of_a_species_the_heights_table_lacks_at_its_size_is_refused() {
         })
     );
 }
+
+#[test]
+fn manifest_rejects_traversal_absolute_backslash_and_control_paths() {
+    let bad_paths = [
+        "",
+        "../secret.json",
+        "clips/../../secret.json",
+        "/etc/passwd",
+        "./skeletons.json",
+        "clips\\walk.clip.json",
+        "C:/Windows/win.ini",
+        "clips/walk\n.json",
+        "clips/walk\0.json",
+    ];
+    for bad in bad_paths {
+        let mut m = manifest(&whole(r#""idle": { "procedural": "breathe" }"#));
+        m.skeletons = bad.to_owned();
+        assert!(
+            matches!(
+                m.validate(),
+                Err(ModelManifestError::BadPath { ref field, .. }) if field == "skeletons"
+            ),
+            "skeletons={bad:?} must be rejected"
+        );
+
+        let mut m = manifest(&whole(r#""idle": { "procedural": "breathe" }"#));
+        m.characters.get_mut("maren").expect("maren").model = bad.to_owned();
+        assert!(
+            matches!(
+                m.validate(),
+                Err(ModelManifestError::BadPath { ref field, .. })
+                    if field == "characters.maren.model"
+            ),
+            "model={bad:?} must be rejected"
+        );
+
+        let mut m = manifest(&whole(r#""idle": { "procedural": "breathe" }"#));
+        m.clips.get_mut("walk").expect("walk").file = bad.to_owned();
+        assert!(
+            matches!(
+                m.validate(),
+                Err(ModelManifestError::BadPath { ref field, .. })
+                    if field == "clips.walk.file"
+            ),
+            "clip file={bad:?} must be rejected"
+        );
+    }
+}

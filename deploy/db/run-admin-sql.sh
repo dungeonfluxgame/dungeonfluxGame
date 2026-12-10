@@ -42,12 +42,23 @@ done
 [ "${#files[@]}" -gt 0 ] || { echo "give at least one SQL file" >&2; exit 2; }
 [ -s "$admin_file" ] || { echo "empty or missing --admin-password-file" >&2; exit 1; }
 for f in "${files[@]}"; do [ -s "$f" ] || { echo "empty or missing SQL file: $f" >&2; exit 1; }; done
-case "$set_db" in *[!A-Za-z0-9_]*) echo "bad --set-db name" >&2; exit 2 ;; esac
+[[ "$ssh_host" =~ ^[A-Za-z0-9._@-]+$ && "$ssh_host" != -* ]] || { echo "bad --ssh-host" >&2; exit 2; }
+[[ "$db_host" =~ ^[A-Za-z0-9._:-]+$ && "$db_host" != -* ]] || { echo "bad --host" >&2; exit 2; }
+[[ "$db_port" =~ ^[0-9]{1,5}$ ]] && (( 10#$db_port >= 1 && 10#$db_port <= 65535 )) || { echo "bad --port" >&2; exit 2; }
+[[ "$dbname" =~ ^[A-Za-z_][A-Za-z0-9_-]*$ ]] || { echo "bad --dbname" >&2; exit 2; }
+[[ "$db_user" =~ ^[A-Za-z_][A-Za-z0-9_-]*$ ]] || { echo "bad --user" >&2; exit 2; }
+[[ -z "$set_db" || "$set_db" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { echo "bad --set-db name" >&2; exit 2; }
+
+remote_cmd=$(printf '%q ' sudo /usr/local/sbin/df-deploy psql \
+  --host "$db_host" --port "$db_port" --dbname "$dbname" --user "$db_user")
+ssh_opts=()
+if [ -n "${SSH_OPTS:-}" ]; then
+  read -r -a ssh_opts <<< "$SSH_OPTS"
+fi
 
 # stdin = password line, then the SQL.
 {
   tr -d '\r\n' < "$admin_file"; printf '\n'
   if [ -n "$set_db" ]; then printf "\\\\set db '%s'\n" "$set_db"; fi
   cat "${files[@]}"
-} | ssh -T -o RequestTTY=no -o ClearAllForwardings=yes ${SSH_OPTS:-} "$ssh_host" sudo /usr/local/sbin/df-deploy psql \
-      --host "$db_host" --port "$db_port" --dbname "$dbname" --user "$db_user"
+} | ssh -T -o RequestTTY=no -o ClearAllForwardings=yes "${ssh_opts[@]}" -- "$ssh_host" "$remote_cmd"

@@ -3,7 +3,7 @@
 //! phones' requests), [`dev_router`] the development controls it does not mount (reset, step,
 //! pause, seek, resume and loading a replay). [`BattleHost`] is also what the table calls to
 //! start, read and stop a battle (planning/battle-integration.md).
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path as FilePath, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,7 +28,7 @@ use crate::audio;
 use crate::catalog::{CatalogLevel, FileError, LevelCatalog};
 use crate::finisher::{self, FinisherDirector};
 use crate::floor::{FloorGrid, GridFit};
-use crate::gauntlet::GauntletBook;
+use crate::gauntlet::{AdvanceBeginError, GauntletBook};
 use crate::hand;
 use crate::hand::seats::HeroSeats;
 use crate::limits::MAXIMUM_LEVEL_FILE_BYTES;
@@ -92,10 +92,35 @@ pub struct BattleHost {
     battle_view_cache: tokio::sync::Mutex<BTreeMap<String, (u64, Arc<Vec<u8>>)>>,
     /// Active-tunnel permit semaphore capping concurrent live `/battle/grpc` WebSocket sessions.
     grpc_tunnel_slots: Arc<tokio::sync::Semaphore>,
+    /// Per-key (peer IP or seat grant bucket) live `/battle/grpc` tunnel counters.
+    grpc_tunnels_by_key: Arc<std::sync::Mutex<HashMap<String, usize>>>,
     /// Bounded structured log ring buffer forwarding to `df-observe` and queryable via MCP.
     log_sink: Arc<LogSink>,
     /// Live battle and dynamic custom toggles managed via MCP.
     toggles: Arc<ToggleRegistry>,
+}
+
+/// Owned reservation of one global + per-key `/battle/grpc` WebSocket tunnel slot, released on
+/// drop.
+pub(crate) struct GrpcTunnelPermit {
+    _global: tokio::sync::OwnedSemaphorePermit,
+    per_key: Arc<std::sync::Mutex<HashMap<String, usize>>>,
+    key: String,
+}
+
+impl Drop for GrpcTunnelPermit {
+    fn drop(&mut self) {
+        let mut counts = self
+            .per_key
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(count) = counts.get_mut(&self.key) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                counts.remove(&self.key);
+            }
+        }
+    }
 }
 
 /// Maximum character length of one untrusted token interpolated into a `BATTLE` audit line.
@@ -238,6 +263,7 @@ rows={rows}",
             grpc_tunnel_slots: Arc::new(tokio::sync::Semaphore::new(
                 crate::grpc::MAX_ACTIVE_GRPC_TUNNELS,
             )),
+            grpc_tunnels_by_key: Arc::new(std::sync::Mutex::new(HashMap::new())),
             log_sink: Arc::new(LogSink::new()),
             toggles: Arc::new(ToggleRegistry::new()),
         }
@@ -294,6 +320,26 @@ rows={rows}",
     /// Reserves one active `/battle/grpc` WebSocket tunnel slot, released when the permit drops.
     pub(crate) fn try_acquire_grpc_tunnel(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
         Arc::clone(&self.grpc_tunnel_slots).try_acquire_owned().ok()
+    }
+
+    /// Reserves both a global and per-key `/battle/grpc` WebSocket tunnel slot, capping each peer
+    /// or seat grant bucket at [`crate::grpc::MAX_ACTIVE_GRPC_TUNNELS_PER_KEY`].
+    pub(crate) fn try_acquire_grpc_tunnel_for(&self, key: &str) -> Option<GrpcTunnelPermit> {
+        let mut counts = self
+            .grpc_tunnels_by_key
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let active = counts.get(key).copied().unwrap_or(0);
+        if active >= crate::grpc::MAX_ACTIVE_GRPC_TUNNELS_PER_KEY {
+            return None;
+        }
+        let global = self.try_acquire_grpc_tunnel()?;
+        counts.insert(key.to_owned(), active + 1);
+        Some(GrpcTunnelPermit {
+            _global: global,
+            per_key: Arc::clone(&self.grpc_tunnels_by_key),
+            key: key.to_owned(),
+        })
     }
 
     /// The host with `finisher` making clips of its battles' finishing moves.
@@ -472,6 +518,11 @@ rows={rows}",
 
     pub fn catalog(&self) -> &LevelCatalog {
         &self.catalog
+    }
+
+    /// The page package directory.
+    pub(crate) fn package_directory(&self) -> &FilePath {
+        &self.package_directory
     }
 
     /// `file` of the page package.
@@ -660,11 +711,12 @@ rows={rows}",
 /// has no voxel files or they are refused (logged). `None` (logged) when neither can be laid.
 fn floor_of(catalog: &LevelCatalog, level: &CatalogLevel, fit: &GridFit) -> Option<FloorGrid> {
     let id = &level.entry.id;
+    let level_root = catalog.level_directory(id)?;
     let read = |file: &str| {
         catalog
             .file_path(id, file)
             .ok()
-            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|path| read_bounded_within(&level_root, &path, MAXIMUM_LEVEL_FILE_BYTES).ok())
     };
     if let (Some(json), Some(bin)) = (read(VOXEL_METADATA_FILE), read(VOXEL_TREE_FILE)) {
         match FloorGrid::from_voxels(&json, &bin, fit) {
@@ -711,8 +763,12 @@ pub(crate) const BATTLE_CSP: &str = "default-src 'self'; \
     object-src 'none'; \
     base-uri 'self'";
 
-fn validate_mutating_request_headers(headers: &HeaderMap) -> Result<(), &'static str> {
-    if let Some(raw_host) = headers.get(header::HOST) {
+pub(crate) fn validate_mutating_request_headers(headers: &HeaderMap) -> Result<(), &'static str> {
+    let mut host_values = headers.get_all(header::HOST).iter();
+    if let Some(raw_host) = host_values.next() {
+        if host_values.next().is_some() {
+            return Err("invalid Host header");
+        }
         let Ok(host) = raw_host.to_str() else {
             return Err("invalid Host header");
         };
@@ -729,9 +785,14 @@ fn validate_mutating_request_headers(headers: &HeaderMap) -> Result<(), &'static
     } else {
         false
     };
-    if let Some(raw_ct) = headers.get(header::CONTENT_TYPE)
-        && let Ok(ct) = raw_ct.to_str()
-    {
+    let mut ct_values = headers.get_all(header::CONTENT_TYPE).iter();
+    if let Some(raw_ct) = ct_values.next() {
+        if ct_values.next().is_some() {
+            return Err("invalid Content-Type header");
+        }
+        let Ok(ct) = raw_ct.to_str() else {
+            return Err("invalid Content-Type header");
+        };
         let media_type = ct.split(';').next().unwrap_or("").trim();
         let simple_form = media_type.eq_ignore_ascii_case("application/x-www-form-urlencoded")
             || media_type.eq_ignore_ascii_case("multipart/form-data")
@@ -844,23 +905,37 @@ pub fn dev_router(host: Arc<BattleHost>) -> Router {
         )
         .layer(DefaultBodyLimit::max(BATTLE_ROUTE_BODY_LIMIT_BYTES))
         .layer(middleware::from_fn(csrf_guard))
+        .layer(middleware::from_fn(security_headers))
         .with_state(host)
 }
 
 /// Why a file could not be sent.
-enum SendError {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SendError {
     Missing,
     TooLarge,
 }
 
-fn read_bounded(path: &FilePath) -> Result<Vec<u8>, SendError> {
-    let length = std::fs::metadata(path)
-        .map_err(|_| SendError::Missing)?
-        .len();
-    if length > MAXIMUM_LEVEL_FILE_BYTES {
+/// Reads `candidate` only if its canonicalized path remains inside canonicalized `root`, is a
+/// regular file (never following symlinks outside `root`), and does not exceed `max_bytes`.
+pub(crate) fn read_bounded_within(
+    root: &FilePath,
+    candidate: &FilePath,
+    max_bytes: u64,
+) -> Result<Vec<u8>, SendError> {
+    let canonical_root = std::fs::canonicalize(root).map_err(|_| SendError::Missing)?;
+    let canonical_candidate = std::fs::canonicalize(candidate).map_err(|_| SendError::Missing)?;
+    if !canonical_candidate.starts_with(&canonical_root) {
+        return Err(SendError::Missing);
+    }
+    let metadata = std::fs::metadata(&canonical_candidate).map_err(|_| SendError::Missing)?;
+    if !metadata.is_file() {
+        return Err(SendError::Missing);
+    }
+    if metadata.len() > max_bytes {
         return Err(SendError::TooLarge);
     }
-    std::fs::read(path).map_err(|_| SendError::Missing)
+    std::fs::read(&canonical_candidate).map_err(|_| SendError::Missing)
 }
 
 fn content_type(file: &str) -> &'static str {
@@ -880,9 +955,18 @@ fn content_type(file: &str) -> &'static str {
     }
 }
 
-/// Sends the file at `path` (named `file` for its type); `fresh` asks the browser not to cache it.
-pub(crate) async fn send_file(path: PathBuf, file: &str, fresh: bool) -> Response {
-    let read = tokio::task::spawn_blocking(move || read_bounded(&path)).await;
+/// Sends the file at `candidate` after verifying canonical containment inside `root` (named `file`
+/// for its Content-Type); `fresh` asks the browser not to cache it.
+pub(crate) async fn send_file_within(
+    root: PathBuf,
+    candidate: PathBuf,
+    file: &str,
+    fresh: bool,
+) -> Response {
+    let read = tokio::task::spawn_blocking(move || {
+        read_bounded_within(&root, &candidate, MAXIMUM_LEVEL_FILE_BYTES)
+    })
+    .await;
     match read {
         Ok(Ok(bytes)) => {
             let mut response =
@@ -901,7 +985,13 @@ pub(crate) async fn send_file(path: PathBuf, file: &str, fresh: bool) -> Respons
 }
 
 async fn page(State(host): State<Arc<BattleHost>>) -> Response {
-    send_file(host.package_directory.join(PAGE_FILE), PAGE_FILE, true).await
+    send_file_within(
+        host.package_directory.clone(),
+        host.package_directory.join(PAGE_FILE),
+        PAGE_FILE,
+        true,
+    )
+    .await
 }
 
 async fn package_file(State(host): State<Arc<BattleHost>>, Path(file): Path<String>) -> Response {
@@ -913,7 +1003,7 @@ async fn package_file(State(host): State<Arc<BattleHost>>, Path(file): Path<Stri
         return StatusCode::BAD_REQUEST.into_response();
     }
     let path = host.package_directory.join(&file);
-    send_file(path, &file, true).await
+    send_file_within(host.package_directory.clone(), path, &file, true).await
 }
 
 /// The served levels, the default level first: the pages show the first when asked for none.
@@ -935,7 +1025,12 @@ async fn level_file(
     Path((level, file)): Path<(String, String)>,
 ) -> Response {
     match host.catalog.file_path(&level, &file) {
-        Ok(path) => send_file(path, &file, false).await,
+        Ok(path) => {
+            let Some(root) = host.catalog.level_directory(&level) else {
+                return StatusCode::NOT_FOUND.into_response();
+            };
+            send_file_within(root, path, &file, false).await
+        }
         Err(error) => {
             let reason = match error {
                 FileError::UnknownLevel => "unknown_level",
@@ -1088,7 +1183,18 @@ impl BattleHost {
     }
 }
 
-async fn battle_state(State(host): State<Arc<BattleHost>>, Path(level): Path<String>) -> Response {
+async fn battle_state(
+    State(host): State<Arc<BattleHost>>,
+    Path(level): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if host.seats().check_telemetry(&headers).await.is_err() {
+        return (
+            StatusCode::FORBIDDEN,
+            "seat or display authorization required",
+        )
+            .into_response();
+    }
     let view = match host.build_battle_view(&level).await {
         Ok(view) => view,
         Err(refusal) => return refused(&level, refusal),
@@ -1119,7 +1225,15 @@ async fn inspect(
     State(host): State<Arc<BattleHost>>,
     Path(level): Path<String>,
     Query(query): Query<InspectQuery>,
+    headers: HeaderMap,
 ) -> Response {
+    if host.seats().check_telemetry(&headers).await.is_err() {
+        return (
+            StatusCode::FORBIDDEN,
+            "seat or display authorization required",
+        )
+            .into_response();
+    }
     let arena = match host.arena(&level).await {
         Ok(arena) => arena,
         Err(refusal) => return refused(&level, refusal),
@@ -1316,7 +1430,18 @@ fn replay_refused(action: &str, level: &str, refusal: BattleHostError) -> Respon
     (status, reason).into_response()
 }
 
-async fn timeline_view(State(host): State<Arc<BattleHost>>, Path(level): Path<String>) -> Response {
+async fn timeline_view(
+    State(host): State<Arc<BattleHost>>,
+    Path(level): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if host.seats().check_telemetry(&headers).await.is_err() {
+        return (
+            StatusCode::FORBIDDEN,
+            "seat or display authorization required",
+        )
+            .into_response();
+    }
     let arena = match host.arena(&level).await {
         Ok(arena) => arena,
         Err(refusal) => return replay_refused("timeline", &level, refusal),
@@ -1468,13 +1593,25 @@ async fn gauntlet_start(
         format!("gauntlet started on {level} wave 1"),
         fields,
     );
-    gauntlet_status(State(host), Path(level)).await
+    gauntlet_status_reply(host, level).await
 }
 
 async fn gauntlet_status(
     State(host): State<Arc<BattleHost>>,
     Path(level): Path<String>,
+    headers: HeaderMap,
 ) -> Response {
+    if host.seats().check_telemetry(&headers).await.is_err() {
+        return (
+            StatusCode::FORBIDDEN,
+            "seat or display authorization required",
+        )
+            .into_response();
+    }
+    gauntlet_status_reply(host, level).await
+}
+
+async fn gauntlet_status_reply(host: Arc<BattleHost>, level: String) -> Response {
     if !host.gauntlets.lock().await.contains(&level) {
         return (StatusCode::NOT_FOUND, "no gauntlet active on this level").into_response();
     }
@@ -1494,6 +1631,37 @@ async fn gauntlet_status(
     Json(session.observe(&snapshot)).into_response()
 }
 
+/// RAII guard clearing `GauntletSession::advancing` if an advance request is cancelled mid-flight.
+struct AdvanceGuard {
+    host: Arc<BattleHost>,
+    level: String,
+    armed: bool,
+}
+
+impl Drop for AdvanceGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if let Ok(mut book) = self.host.gauntlets.try_lock() {
+            if let Some(session) = book.get_mut(&self.level) {
+                session.cancel_advance();
+            }
+            return;
+        }
+        let host = Arc::clone(&self.host);
+        let level = std::mem::take(&mut self.level);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let mut book = host.gauntlets.lock().await;
+                if let Some(session) = book.get_mut(&level) {
+                    session.cancel_advance();
+                }
+            });
+        }
+    }
+}
+
 /// Player-facing wave advance: only allows advancing once the current wave has ended with a
 /// hero victory (`winner == "heroes"`), preventing mid-fight skips.
 async fn gauntlet_play_next(
@@ -1504,32 +1672,44 @@ async fn gauntlet_play_next(
     if host.seats().check_host(&headers).await.is_err() {
         return (StatusCode::FORBIDDEN, "host authorization required").into_response();
     }
-    let Some(arena) = host.running(&level).await else {
-        return (StatusCode::NOT_FOUND, "no battle running for this gauntlet").into_response();
-    };
-    let snapshot = match arena.snapshot().await {
-        Ok(snap) => snap,
-        Err(error) => {
-            return (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response();
-        }
-    };
-    let won = BattleOutcome::of(&snapshot).is_some_and(|outcome| outcome.winner == "heroes");
-    if !won {
-        return (
-            StatusCode::CONFLICT,
-            "the current wave must be won before advancing",
-        )
-            .into_response();
-    }
-    gauntlet_next(State(host), Path(level)).await
+    gauntlet_advance(host, level, true).await
 }
 
 async fn gauntlet_next(State(host): State<Arc<BattleHost>>, Path(level): Path<String>) -> Response {
-    let pre_snapshot = match host.running(&level).await {
-        Some(arena) => arena.snapshot().await.ok(),
-        None => None,
+    gauntlet_advance(host, level, false).await
+}
+
+async fn gauntlet_advance(
+    host: Arc<BattleHost>,
+    level: String,
+    require_hero_victory: bool,
+) -> Response {
+    let pre_snapshot = if require_hero_victory {
+        let Some(arena) = host.running(&level).await else {
+            return (StatusCode::NOT_FOUND, "no battle running for this gauntlet").into_response();
+        };
+        let snapshot = match arena.snapshot().await {
+            Ok(snap) => snap,
+            Err(error) => {
+                return (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response();
+            }
+        };
+        let won = BattleOutcome::of(&snapshot).is_some_and(|outcome| outcome.winner == "heroes");
+        if !won {
+            return (
+                StatusCode::CONFLICT,
+                "the current wave must be won before advancing",
+            )
+                .into_response();
+        }
+        Some(snapshot)
+    } else {
+        match host.running(&level).await {
+            Some(arena) => arena.snapshot().await.ok(),
+            None => None,
+        }
     };
-    let next_preset = {
+    let (expected_wave, preset) = {
         let mut book = host.gauntlets.lock().await;
         let Some(session) = book.get_mut(&level) else {
             return (StatusCode::NOT_FOUND, "no gauntlet active on this level").into_response();
@@ -1537,26 +1717,42 @@ async fn gauntlet_next(State(host): State<Arc<BattleHost>>, Path(level): Path<St
         if let Some(snapshot) = &pre_snapshot {
             let _ = session.observe(snapshot);
         }
-        session.next_preset()
+        match session.begin_advance() {
+            Ok(reserved) => reserved,
+            Err(AdvanceBeginError::AlreadyAdvancing) => {
+                return (
+                    StatusCode::CONFLICT,
+                    "gauntlet wave advance already in progress",
+                )
+                    .into_response();
+            }
+            Err(AdvanceBeginError::NoNextWave) => {
+                return (StatusCode::CONFLICT, "no further gauntlet waves remain").into_response();
+            }
+        }
     };
-    let Some(preset) = next_preset else {
-        return (StatusCode::CONFLICT, "no further gauntlet waves remain").into_response();
+    let mut guard = AdvanceGuard {
+        host: Arc::clone(&host),
+        level: level.clone(),
+        armed: true,
     };
     if let Err(error) = host
         .start_preset(&level, preset.clone(), host.party())
         .await
     {
+        if let Some(session) = host.gauntlets.lock().await.get_mut(&level) {
+            session.cancel_advance();
+        }
+        guard.armed = false;
         return refused(&level, error);
     }
     let wave_number = {
         let mut book = host.gauntlets.lock().await;
-        if let Some(session) = book.get_mut(&level) {
-            let _ = session.advance();
-            session.current_wave + 1
-        } else {
-            0
-        }
+        book.get_mut(&level)
+            .and_then(|session| session.complete_advance(expected_wave))
+            .unwrap_or(0)
     };
+    guard.armed = false;
     host.notify_state_changed();
     let mut fields = serde_json::Map::new();
     fields.insert("level".to_owned(), serde_json::json!(level));
@@ -1569,5 +1765,5 @@ async fn gauntlet_next(State(host): State<Arc<BattleHost>>, Path(level): Path<St
         format!("gauntlet advanced on {level} to wave {wave_number}"),
         fields,
     );
-    gauntlet_status(State(host), Path(level)).await
+    gauntlet_status_reply(host, level).await
 }

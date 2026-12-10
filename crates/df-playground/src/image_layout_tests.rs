@@ -170,7 +170,12 @@ fn the_page_and_the_layout_crate_agree_on_the_zoom_range() {
 }
 
 fn masked(label: &str, head_x: u16) -> LayoutRegion {
-    region(Some(label), head_x, 300).with_mask(Some(format!("data:image/png;base64,{label}")))
+    let payload = match label {
+        "innkeeper" => "aW5ua2VlcGVy",
+        "hero" => "aGVybw==",
+        _ => "AAAA",
+    };
+    region(Some(label), head_x, 300).with_mask(Some(format!("data:image/png;base64,{payload}")))
 }
 
 fn speaking(region: &str, tone: BubbleTone) -> Bubble {
@@ -198,8 +203,25 @@ fn the_speaker_with_a_mask_is_outlined_once_and_a_thinker_is_not() {
     ];
     assert_eq!(
         speaker_masks(&bubbles, Some(&layout)),
-        vec![("innkeeper", "data:image/png;base64,innkeeper")]
+        vec![("innkeeper", "data:image/png;base64,aW5ua2VlcGVy")]
     );
     assert!(speaker_masks(&bubbles, None).is_empty());
     assert!(speaker_masks(&[], Some(&layout)).is_empty());
+}
+
+#[test]
+fn invalid_css_injected_or_svg_masks_are_rejected_from_regions_and_outlines() {
+    let injected = region(Some("innkeeper"), 300, 200).with_mask(Some(
+        "data:image/png;base64,AAAA\");background:url(https://evil.test/x.png)".to_owned(),
+    ));
+    assert_eq!(injected.mask(), None);
+    let svg = region(Some("hero"), 600, 200)
+        .with_mask(Some("data:image/svg+xml;base64,PHN2Zz4=".to_owned()));
+    assert_eq!(svg.mask(), None);
+    let scene = layout(vec![injected, svg]);
+    let bubbles = vec![
+        speaking("innkeeper", BubbleTone::Npc),
+        speaking("hero", BubbleTone::Npc),
+    ];
+    assert!(speaker_masks(&bubbles, Some(&scene)).is_empty());
 }
