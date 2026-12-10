@@ -34,6 +34,10 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      demo_digest: ${{ steps.image.outputs.digest }}
+      portal_digest: ${{ steps.portal-image.outputs.digest }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -225,3 +229,237 @@ jobs:
       - name: Log out of GHCR
         if: always()
         run: docker logout ghcr.io
+
+  auto-deploy:
+    name: auto-deploy (docker, gated on CI tests)
+    needs: [release]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      actions: read
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Wait for CI test workflow to pass for this commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          deadline=$(( $(date +%s) + 1500 ))
+          while true; do
+            run_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${HEAD_SHA}&per_page=5" \
+              --jq '.workflow_runs | sort_by(.run_number) | last // empty')"
+            if [[ -z "$run_json" ]]; then
+              echo "Waiting for CI workflow run for ${HEAD_SHA:0:12} to appear..."
+            else
+              status="$(jq -r '.status' <<<"$run_json")"
+              conclusion="$(jq -r '.conclusion // ""' <<<"$run_json")"
+              run_id="$(jq -r '.id' <<<"$run_json")"
+              echo "CI run ${run_id} for ${HEAD_SHA:0:12}: status=${status} conclusion=${conclusion}"
+              if [[ "$status" == "completed" ]]; then
+                if [[ "$conclusion" == "success" ]]; then
+                  echo "CI tests passed; proceeding to Docker deployment."
+                  break
+                fi
+                echo "CI run ${run_id} finished with conclusion=${conclusion}; refusing to deploy." >&2
+                exit 1
+              fi
+            fi
+            if (( $(date +%s) >= deadline )); then
+              echo "Timed out waiting for CI workflow for ${HEAD_SHA:0:12}." >&2
+              exit 1
+            fi
+            sleep 15
+          done
+
+      - name: Download built web bundle artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: demo-web
+          path: ${{ runner.temp }}/demo-web
+
+      - name: Configure SSH deploy credentials
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${DEPLOY_SSH_KEY}" || -z "${DEPLOY_KNOWN_HOSTS}" ]]; then
+            echo "DEPLOY_SSH_KEY / DEPLOY_KNOWN_HOSTS secrets not configured; skipping auto-deploy." >&2
+            exit 1
+          fi
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+      - name: Deploy Docker containers & web bundle to alpha host
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+          DEMO_DIGEST: ${{ needs.release.outputs.demo_digest }}
+          PORTAL_DIGEST: ${{ needs.release.outputs.portal_digest }}
+          VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          target="${DEPLOY_USER}@${DEPLOY_HOST}"
+          ssh_opts=(-i ~/.ssh/deploy_key -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts)
+          upload_dir="$(ssh "${ssh_opts[@]}" "$target" 'umask 077 && mktemp -d /tmp/df-ci-deploy.XXXXXX')"
+          cleanup() {
+            ssh "${ssh_opts[@]}" "$target" "docker logout ghcr.io >/dev/null 2>&1 || true; rm -rf -- '$upload_dir'" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          scp "${ssh_opts[@]}" \
+            deploy/demo/compose.alpha.yml \
+            "${RUNNER_TEMP}/demo-web/demo-web.tar.gz" \
+            "${target}:${upload_dir}/"
+
+          printf '%s' "$GHCR_TOKEN" | ssh "${ssh_opts[@]}" "$target" \
+            "docker login ghcr.io --username '${GHCR_USER}' --password-stdin"
+
+          ssh "${ssh_opts[@]}" "$target" bash -s -- "$upload_dir" "$DEMO_DIGEST" "$PORTAL_DIGEST" "$VERSION" <<'REMOTE'
+          set -Eeuo pipefail
+          upload_dir=$1
+          demo_digest=$2
+          portal_digest=$3
+          version=$4
+          demo_dir=/opt/dungeonflux/demo
+
+          mkdir -p "$demo_dir" /var/lib/dungeonflux-portal/telemetry
+          chown -R 10001:10001 /var/lib/dungeonflux-portal
+          chmod 0700 /var/lib/dungeonflux-portal
+
+          prev_demo=""
+          if [[ -s "$demo_dir/current.digest" ]]; then
+            prev_demo="$(tr -d '\r\n' < "$demo_dir/current.digest")"
+          fi
+          prev_portal=""
+          if [[ -s "$demo_dir/portal-current.digest" ]]; then
+            prev_portal="$(tr -d '\r\n' < "$demo_dir/portal-current.digest")"
+          fi
+
+          install -o root -g root -m 0644 "$upload_dir/compose.alpha.yml" "$demo_dir/compose.alpha.yml"
+
+          # Publish web bundle atomically if present.
+          stage_web="$(mktemp -d /opt/dungeonflux/web-stage.XXXXXX)"
+          tar -xzf "$upload_dir/demo-web.tar.gz" -C "$stage_web"
+          if [[ -d "$stage_web/site" ]]; then
+            rm -rf /opt/dungeonflux/site.previous
+            [[ -d /opt/dungeonflux/site ]] && mv /opt/dungeonflux/site /opt/dungeonflux/site.previous
+            mv "$stage_web/site" /opt/dungeonflux/site
+          fi
+          if [[ -d "$stage_web/app" ]]; then
+            rm -rf /opt/dungeonflux/app.previous
+            [[ -d /opt/dungeonflux/app ]] && mv /opt/dungeonflux/app /opt/dungeonflux/app.previous
+            mv "$stage_web/app" /opt/dungeonflux/app
+          fi
+          rm -rf "$stage_web"
+
+          # Pull both digest-pinned images from GHCR.
+          docker pull "ghcr.io/dungeonfluxgame/dungeonflux-demo@${demo_digest}"
+          docker pull "ghcr.io/dungeonfluxgame/dungeonflux-portal@${portal_digest}"
+
+          # Start/update the game container via Docker Compose with health verification and auto-rollback.
+          cat > "$demo_dir/.env" <<EOF
+          DEMO_DIGEST=${demo_digest}
+          PORTAL_DIGEST=${portal_digest}
+          EOF
+          chmod 0600 "$demo_dir/.env"
+
+          docker compose --env-file "$demo_dir/.env" -f "$demo_dir/compose.alpha.yml" up -d --remove-orphans game
+
+          game_ok=0
+          for _ in $(seq 1 36); do
+            if curl -fsS --max-time 3 http://127.0.0.1:63309/gameplay >/dev/null 2>&1; then
+              game_ok=1
+              break
+            fi
+            sleep 3
+          done
+          if [[ "$game_ok" != "1" ]]; then
+            echo "Game container failed healthcheck; showing logs and rolling back." >&2
+            docker logs --tail 60 dungeonflux-demo-game >&2 || true
+            if [[ -n "$prev_demo" && "$prev_demo" != "$demo_digest" ]]; then
+              sed -i "s|^DEMO_DIGEST=.*|DEMO_DIGEST=${prev_demo}|" "$demo_dir/.env"
+              docker compose --env-file "$demo_dir/.env" -f "$demo_dir/compose.alpha.yml" up -d game || true
+            fi
+            exit 1
+          fi
+          [[ -n "$prev_demo" ]] && printf '%s\n' "$prev_demo" > "$demo_dir/previous.digest"
+          printf '%s\n' "$demo_digest" > "$demo_dir/current.digest"
+          echo "Game container healthy (v${version}, ${demo_digest})."
+
+          # Start/update the portal Docker container if required hosted auth/mail keys are configured.
+          has_portal_keys=0
+          if [[ -f /etc/dungeonflux/portal.env ]] \
+            && grep -Eq '^DF_RESEND_API_KEY=.+' /etc/dungeonflux/portal.env \
+            && grep -Eq '^DF_WORKOS_CLIENT_ID=.+' /etc/dungeonflux/portal.env \
+            && grep -Eq '^DF_WORKOS_API_KEY=.+' /etc/dungeonflux/portal.env; then
+            has_portal_keys=1
+          fi
+          if [[ "$has_portal_keys" == "1" ]]; then
+            # Run bounded one-shot migration container with root-only migrator URL, then start runtime portal.
+            if [[ -f /etc/dungeonflux/portal-migrator.env ]]; then
+              docker run --rm --network host --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+                --env-file /etc/dungeonflux/demo.env \
+                --env-file /etc/dungeonflux/portal.env \
+                --env-file /etc/dungeonflux/portal-migrator.env \
+                -e DF_PORTAL_LISTEN=127.0.0.1:18099 \
+                -e DF_OPERATOR_TUNNEL=false \
+                -v /var/lib/dungeonflux-portal:/var/lib/dungeonflux-portal \
+                --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777 \
+                "ghcr.io/dungeonfluxgame/dungeonflux-portal@${portal_digest}" &
+              mig_pid=$!
+              mig_ok=0
+              for _ in $(seq 1 20); do
+                if curl -fsS --max-time 2 http://127.0.0.1:18099/app/healthz >/dev/null 2>&1; then
+                  mig_ok=1
+                  break
+                fi
+                sleep 2
+              done
+              kill "$mig_pid" >/dev/null 2>&1 || true
+              wait "$mig_pid" >/dev/null 2>&1 || true
+              [[ "$mig_ok" == "1" ]] || { echo "Portal migration failed." >&2; exit 1; }
+            fi
+            docker compose --env-file "$demo_dir/.env" -f "$demo_dir/compose.alpha.yml" --profile portal up -d portal
+            portal_ok=0
+            for _ in $(seq 1 24); do
+              if curl -fsS --max-time 3 http://127.0.0.1:8099/app/healthz >/dev/null 2>&1; then
+                portal_ok=1
+                break
+              fi
+              sleep 3
+            done
+            if [[ "$portal_ok" != "1" ]]; then
+              echo "Portal container failed healthcheck; logs:" >&2
+              docker logs --tail 60 dungeonflux-alpha-portal >&2 || true
+              if [[ -n "$prev_portal" && "$prev_portal" != "$portal_digest" ]]; then
+                sed -i "s|^PORTAL_DIGEST=.*|PORTAL_DIGEST=${prev_portal}|" "$demo_dir/.env"
+                docker compose --env-file "$demo_dir/.env" -f "$demo_dir/compose.alpha.yml" --profile portal up -d portal || true
+              fi
+              exit 1
+            fi
+            [[ -n "$prev_portal" ]] && printf '%s\n' "$prev_portal" > "$demo_dir/portal-previous.digest"
+            printf '%s\n' "$portal_digest" > "$demo_dir/portal-current.digest"
+            echo "Portal container healthy (v${version}, ${portal_digest})."
+          else
+            echo "Portal image staged (${portal_digest}); waiting on DF_RESEND_API_KEY + DF_WORKOS_{CLIENT_ID,API_KEY} in /etc/dungeonflux/portal.env to boot portal container."
+          fi
+
+          # Prune old unused images so 60 GB disk stays clean.
+          docker image prune -f >/dev/null 2>&1 || true
+          curl -fsS --max-time 5 https://dungeonfluxdnd.com/healthz
+          docker ps --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
+          REMOTE

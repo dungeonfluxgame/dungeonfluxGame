@@ -1,0 +1,80 @@
+services:
+  game:
+    image: ghcr.io/dungeonfluxgame/dungeonflux-demo@${DEMO_DIGEST:?Set DEMO_DIGEST to a sha256 image digest}
+    container_name: dungeonflux-demo-game
+    restart: unless-stopped
+    init: true
+    read_only: true
+    network_mode: bridge
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:63309:63309"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    mem_limit: 512m
+    memswap_limit: 1024m
+    cpus: 1.5
+    pids_limit: 192
+    env_file:
+      - /etc/dungeonflux/demo.env
+    environment:
+      DF_GAMEPLAY_LISTEN: 0.0.0.0:63309
+      DF_GAMEPLAY_PUBLIC_URL: ${DF_ALPHA_PUBLIC_URL:-https://dungeonfluxdnd.com}
+      DF_GAMEPLAY_ALLOWED_ORIGINS: https://dungeonfluxdnd.com,https://www.dungeonfluxdnd.com,https://alpha.dungeonflux.com,https://dungeonflux.com,https://www.dungeonflux.com
+      DF_GAMEPLAY_DATABASE_HOST: 172.31.255.1
+      DF_GAMEPLAY_DATABASE_PORT: "5432"
+      DF_GAMEPLAY_DATABASE_PASSWORD_FILE: /run/secrets/db_password
+      DF_GAMEPLAY_LOAD_DOTENV: "off"
+    secrets:
+      - db_password
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777
+    healthcheck:
+      test: [CMD, /usr/bin/curl, --fail, --silent, --show-error, http://127.0.0.1:63309/gameplay]
+      interval: 30s
+      timeout: 5s
+      start_period: 90s
+      retries: 3
+
+  portal:
+    profiles: ["portal"]
+    image: ghcr.io/dungeonfluxgame/dungeonflux-portal@${PORTAL_DIGEST:?Set PORTAL_DIGEST to a sha256 image digest}
+    container_name: dungeonflux-alpha-portal
+    restart: unless-stopped
+    init: true
+    read_only: true
+    network_mode: host
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 384m
+    memswap_limit: 512m
+    cpus: 1.0
+    pids_limit: 128
+    env_file:
+      - /etc/dungeonflux/demo.env
+      - /etc/dungeonflux/portal.env
+    environment:
+      DF_PORTAL_LISTEN: 127.0.0.1:8099
+      DF_PORTAL_BUNDLE_DIR: /opt/dungeonflux/app
+      DF_PORTAL_CONFIG: /opt/dungeonflux/app/content/portal.json
+      DF_ADVENTURE_CATALOG: /opt/dungeonflux/app/content/adventures.json
+      DF_TELEMETRY_DIR: /var/lib/dungeonflux-portal/telemetry
+      DF_OPERATOR_TUNNEL: "false"
+      MALLOC_ARENA_MAX: "2"
+    volumes:
+      - /var/lib/dungeonflux-portal:/var/lib/dungeonflux-portal
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+    healthcheck:
+      test: [CMD, /usr/bin/curl, --fail, --silent, --show-error, http://127.0.0.1:8099/app/healthz]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+
+secrets:
+  db_password:
+    file: /etc/dungeonflux/db_password
