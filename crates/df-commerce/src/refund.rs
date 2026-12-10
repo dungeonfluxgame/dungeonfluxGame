@@ -16,8 +16,23 @@ use crate::plan::{ChangeKind, EventKind, FinancePlan, PlanRefusal, Row, RowChang
 
 /// One cent in micro-dollars: cash refunds are whole cents per lot (14.1).
 pub const CENT_MICRO_DOLLARS: u64 = 10_000;
+/// Closed-loop prepaid credit packs are eligible for standard self-service refund only while
+/// untouched and within 14 days of purchase.
+pub const FOURTEEN_DAYS_MS: i64 = 14 * 24 * 60 * 60 * 1000;
 /// Lots older than this are paid manually, not through the processor (14.1).
 pub const PROCESSOR_WINDOW_MS: i64 = 180 * 24 * 3_600_000;
+
+/// Policy governing which purchased lots [`plan_refund_request`] may refund.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RefundPolicy {
+    /// Standard closed-loop policy: only untouched lots (`available == original`) purchased
+    /// within [`FOURTEEN_DAYS_MS`] of `now_ms`.
+    #[default]
+    StandardFourteenDayUntouched,
+    /// Explicit operator remedy for verified service defects or platform shutdown: permits
+    /// refunding remaining unspent purchased balance regardless of partial consumption or age.
+    DefectOrShutdownOverride,
+}
 
 fn floor_cent(amount_micro_dollars: u64) -> u64 {
     amount_micro_dollars / CENT_MICRO_DOLLARS * CENT_MICRO_DOLLARS
@@ -27,6 +42,10 @@ fn floor_cent(amount_micro_dollars: u64) -> u64 {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RefundRefusal {
     NothingToRefund,
+    /// Standard refund refused because eligible purchased lots were partially consumed.
+    PartiallyConsumed,
+    /// Standard refund refused because eligible purchased lots are older than 14 days.
+    OutsideRefundWindow,
     BlockedByDispute,
     RefundLotNotPayable,
     Arithmetic,
@@ -79,6 +98,7 @@ pub struct RefundRequest {
     pub refund_lot_ids: Vec<RefundLotId>,
     pub operation: OperationKey,
     pub amount_micro_dollars: u64,
+    pub policy: RefundPolicy,
     pub now_ms: i64,
 }
 
@@ -95,7 +115,7 @@ pub fn plan_refund_request(
     if need == 0 {
         return Err(RefundRefusal::NothingToRefund);
     }
-    let mut eligible: Vec<&RefundLotState> = snapshot
+    let active_purchased: Vec<&RefundLotState> = snapshot
         .lots
         .iter()
         .filter(|lot| {
@@ -104,6 +124,32 @@ pub fn plan_refund_request(
                 && lot.available_micro_dollars >= CENT_MICRO_DOLLARS
         })
         .collect();
+    let mut eligible: Vec<&RefundLotState> = match request.policy {
+        RefundPolicy::StandardFourteenDayUntouched => active_purchased
+            .iter()
+            .copied()
+            .filter(|lot| {
+                lot.available_micro_dollars == lot.original_micro_dollars
+                    && request.now_ms.saturating_sub(lot.created_at_ms) <= FOURTEEN_DAYS_MS
+            })
+            .collect(),
+        RefundPolicy::DefectOrShutdownOverride => active_purchased.clone(),
+    };
+    if eligible.is_empty() {
+        if request.policy == RefundPolicy::StandardFourteenDayUntouched
+            && !active_purchased.is_empty()
+        {
+            let any_within_window_but_consumed = active_purchased.iter().any(|lot| {
+                request.now_ms.saturating_sub(lot.created_at_ms) <= FOURTEEN_DAYS_MS
+                    && lot.available_micro_dollars < lot.original_micro_dollars
+            });
+            if any_within_window_but_consumed {
+                return Err(RefundRefusal::PartiallyConsumed);
+            }
+            return Err(RefundRefusal::OutsideRefundWindow);
+        }
+        return Err(RefundRefusal::NothingToRefund);
+    }
     eligible.sort_by(|a, b| {
         b.created_at_ms
             .cmp(&a.created_at_ms)
@@ -229,7 +275,9 @@ pub struct RefundLotSnapshot {
     pub refund_lot: RefundLotId,
     pub lot: LotId,
     pub lot_state: LotState,
+    pub lot_original_micro_dollars: u64,
     pub lot_refunded_micro_dollars: u64,
+    pub lot_charged_back_micro_dollars: u64,
     pub lot_revision: i64,
     pub principal_micro_dollars: u64,
     pub tax_micro_dollars: u64,
@@ -280,6 +328,17 @@ pub fn plan_refund_paid(
         .ok_or(RefundRefusal::RefundLotNotPayable)?;
     let keys = Keys::new(snapshot.currency);
     let principal = snapshot.principal_micro_dollars;
+    let new_refunded = snapshot
+        .lot_refunded_micro_dollars
+        .checked_add(principal)
+        .ok_or(RefundRefusal::Arithmetic)?;
+    if new_refunded
+        .checked_add(snapshot.lot_charged_back_micro_dollars)
+        .ok_or(RefundRefusal::Arithmetic)?
+        > snapshot.lot_original_micro_dollars
+    {
+        return Err(RefundRefusal::BlockedByDispute);
+    }
     let mut lines = vec![
         Line::debit(keys.refund_payable(snapshot.lot), principal)?,
         Line::credit(
@@ -430,6 +489,14 @@ pub fn plan_refund_returned(
     if snapshot.state != "failed_review" {
         return Err(RefundRefusal::RefundLotNotPayable);
     }
+    let restorable_ceiling = snapshot.lot_original_micro_dollars.saturating_sub(
+        snapshot
+            .lot_charged_back_micro_dollars
+            .saturating_add(snapshot.lot_refunded_micro_dollars),
+    );
+    if snapshot.principal_micro_dollars > restorable_ceiling {
+        return Err(RefundRefusal::RefundLotNotPayable);
+    }
     let keys = Keys::new(snapshot.currency);
     let credit = match snapshot.lot_state {
         LotState::Active => keys.available(LotClass::Purchased, snapshot.payer, snapshot.lot),
@@ -473,4 +540,174 @@ pub fn plan_refund_returned(
     });
     plan.check().map_err(RefundRefusal::Plan)?;
     Ok(Some(plan))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_lot(original: u64, available: u64, created_at_ms: i64) -> RefundLotState {
+        RefundLotState {
+            lot: LotId::from_array([10; 16]),
+            currency: CurrencyTag::USD,
+            class: LotClass::Purchased,
+            state: LotState::Active,
+            processor: Some("stripe".to_owned()),
+            payment_ref: Some("pay_1".to_owned()),
+            original_micro_dollars: original,
+            tax_micro_dollars: 0,
+            tax_jurisdiction: None,
+            created_at_ms,
+            available_micro_dollars: available,
+        }
+    }
+
+    fn sample_request(amount: u64, policy: RefundPolicy, now_ms: i64) -> RefundRequest {
+        RefundRequest {
+            event_id: EventId::from_array([1; 16]),
+            entry_id: EntryId::from_array([2; 16]),
+            refund: RefundId::from_array([3; 16]),
+            refund_lot_ids: vec![RefundLotId::from_array([4; 16])],
+            operation: OperationKey::from_array([5; 16]),
+            amount_micro_dollars: amount,
+            policy,
+            now_ms,
+        }
+    }
+
+    fn sample_lot_snapshot(
+        original: u64,
+        refunded: u64,
+        charged_back: u64,
+        principal: u64,
+        state: &str,
+    ) -> RefundLotSnapshot {
+        RefundLotSnapshot {
+            payer: PayerId::from_array([1; 16]),
+            currency: CurrencyTag::USD,
+            refund: RefundId::from_array([2; 16]),
+            refund_state: "pending".to_owned(),
+            refund_revision: 1,
+            refund_lot: RefundLotId::from_array([3; 16]),
+            lot: LotId::from_array([4; 16]),
+            lot_state: LotState::Active,
+            lot_original_micro_dollars: original,
+            lot_refunded_micro_dollars: refunded,
+            lot_charged_back_micro_dollars: charged_back,
+            lot_revision: 1,
+            principal_micro_dollars: principal,
+            tax_micro_dollars: 0,
+            tax_jurisdiction: None,
+            processor: Some("stripe".to_owned()),
+            state: state.to_owned(),
+            object_revision: 1,
+            revision: 1,
+            siblings_paid: true,
+            payment_ref: Some("pay_1".to_owned()),
+            payment_refunded_total_micro_dollars: refunded,
+            payment_object_revision: 1,
+            payment_revision: 1,
+            outbox_attempts: 1,
+            outbox_revision: 1,
+        }
+    }
+
+    #[test]
+    fn standard_refund_enforces_fourteen_day_untouched_pack_policy() {
+        let base_ms = 1_700_000_000_000_i64;
+        // Untouched pack within exact 14-day boundary succeeds.
+        let untouched = RefundRequestSnapshot {
+            payer: PayerId::from_array([1; 16]),
+            currency: CurrencyTag::USD,
+            lots: vec![sample_lot(20_000_000, 20_000_000, base_ms)],
+            existing_refund: None,
+        };
+        assert!(
+            plan_refund_request(
+                &untouched,
+                &sample_request(
+                    20_000_000,
+                    RefundPolicy::StandardFourteenDayUntouched,
+                    base_ms + FOURTEEN_DAYS_MS,
+                ),
+            )
+            .expect("exact 14-day untouched pack must be refundable")
+            .is_some()
+        );
+
+        // Partially consumed pack within 14 days is refused under standard policy.
+        let consumed = RefundRequestSnapshot {
+            payer: PayerId::from_array([1; 16]),
+            currency: CurrencyTag::USD,
+            lots: vec![sample_lot(20_000_000, 15_000_000, base_ms)],
+            existing_refund: None,
+        };
+        assert_eq!(
+            plan_refund_request(
+                &consumed,
+                &sample_request(
+                    15_000_000,
+                    RefundPolicy::StandardFourteenDayUntouched,
+                    base_ms + 1_000,
+                ),
+            ),
+            Err(RefundRefusal::PartiallyConsumed)
+        );
+
+        // Untouched pack older than 14 days is refused under standard policy.
+        assert_eq!(
+            plan_refund_request(
+                &untouched,
+                &sample_request(
+                    20_000_000,
+                    RefundPolicy::StandardFourteenDayUntouched,
+                    base_ms + FOURTEEN_DAYS_MS + 1,
+                ),
+            ),
+            Err(RefundRefusal::OutsideRefundWindow)
+        );
+
+        // Explicit defect/shutdown override permits both partially consumed and >14-day lots.
+        assert!(
+            plan_refund_request(
+                &consumed,
+                &sample_request(
+                    15_000_000,
+                    RefundPolicy::DefectOrShutdownOverride,
+                    base_ms + FOURTEEN_DAYS_MS + 86_400_000,
+                ),
+            )
+            .expect("defect/shutdown override must permit partial/older lots")
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn refund_paid_and_returned_enforce_cash_out_ceiling() {
+        let paid_over = sample_lot_snapshot(100_000_000, 0, 99_000_000, 100_000_000, "pending");
+        assert_eq!(
+            plan_refund_paid(
+                &paid_over,
+                &RefundPaidRequest {
+                    event_id: EventId::from_array([6; 16]),
+                    entry_id: EntryId::from_array([7; 16]),
+                    processor_refund_ref: "re_1".to_owned(),
+                    now_ms: 10_000,
+                },
+            ),
+            Err(RefundRefusal::BlockedByDispute)
+        );
+
+        let return_over =
+            sample_lot_snapshot(100_000_000, 0, 99_000_000, 10_000_000, "failed_review");
+        assert_eq!(
+            plan_refund_returned(
+                &return_over,
+                EventId::from_array([8; 16]),
+                EntryId::from_array([9; 16]),
+                10_000,
+            ),
+            Err(RefundRefusal::RefundLotNotPayable)
+        );
+    }
 }

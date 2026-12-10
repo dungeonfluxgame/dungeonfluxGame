@@ -20,6 +20,10 @@ pub const CLIP_FORMAT: &str = "df-rig standard clip 1";
 /// Below this, in hip heights a second, a clip's planted foot does not travel: it is not
 /// locomotion.
 const LEAST_PLANTED_SPEED: f32 = 0.05;
+/// Hard ceiling on frames in a standard clip (10 minutes at 60 fps).
+const MAX_STANDARD_CLIP_FRAMES: usize = 36_000;
+/// Fallback frame interval when a caller passes a non-finite or non-positive step.
+const FALLBACK_FRAME_S: f32 = 1.0 / 30.0;
 
 /// A standard clip (see the module).
 #[derive(Debug, Clone, PartialEq)]
@@ -56,8 +60,25 @@ impl StandardClip {
     /// `clip` as a standard clip named `id`, sampled every `frame_s` seconds through `profile`,
     /// the profile of the clip's own node tree ([`RigClip::rig`]).
     pub fn import(id: &str, clip: &RigClip, profile: &RigProfile, frame_s: f32) -> Self {
-        let frame_s = frame_s.max(1e-3);
-        let count = (clip.duration_s() / frame_s).round() as usize + 1;
+        let frame_s = if frame_s.is_finite() && frame_s > 0.0 {
+            frame_s.max(1e-3)
+        } else {
+            FALLBACK_FRAME_S
+        };
+        let duration_s = clip.duration_s();
+        let count = if duration_s.is_finite()
+            && (0.0..=crate::rig::MAX_CLIP_DURATION_S).contains(&duration_s)
+        {
+            let steps = (duration_s / frame_s).round();
+            if steps.is_finite() && steps >= 0.0 {
+                let bounded = steps.min((MAX_STANDARD_CLIP_FRAMES - 1) as f32) as usize;
+                bounded + 1
+            } else {
+                1
+            }
+        } else {
+            1
+        };
         let rig = clip.rig();
         let mut locals = Vec::new();
         let mut worlds = Vec::new();
@@ -91,7 +112,14 @@ impl StandardClip {
         if record.format != CLIP_FORMAT {
             return Err(invalid(ClipCause::UnknownFormat));
         }
-        if record.frames.is_empty() || record.frame_s.is_nan() || record.frame_s <= 0.0 {
+        if record.frames.is_empty()
+            || record.frames.len() > MAX_STANDARD_CLIP_FRAMES
+            || !record.frame_s.is_finite()
+            || record.frame_s <= 0.0
+            || record
+                .planted_speed_hip_heights_per_s
+                .is_some_and(|speed| !speed.is_finite())
+        {
             return Err(invalid(ClipCause::Empty));
         }
         let bones = record

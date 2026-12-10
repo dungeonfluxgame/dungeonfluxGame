@@ -820,6 +820,7 @@ fn aspect_ratio(width: u32, height: u32) -> &'static str {
 fn safety_tolerance(moderation: ImageModeration) -> &'static str {
     match moderation {
         ImageModeration::Low => "5",
+        ImageModeration::Medium => "3",
         ImageModeration::Auto => "2",
     }
 }

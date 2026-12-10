@@ -321,7 +321,13 @@ fn prepare_picture(
         @ (image::ImageFormat::Png | image::ImageFormat::Jpeg | image::ImageFormat::WebP) => format,
         _ => return Err(RuntimeError::UnsupportedCapability),
     };
-    let (width, height) = image::ImageReader::with_format(Cursor::new(bytes), format)
+    let mut probe_limits = image::Limits::default();
+    probe_limits.max_image_width = Some(16_384);
+    probe_limits.max_image_height = Some(16_384);
+    probe_limits.max_alloc = Some(128 * 1024 * 1024);
+    let mut probe = image::ImageReader::with_format(Cursor::new(bytes), format);
+    probe.limits(probe_limits);
+    let (width, height) = probe
         .into_dimensions()
         .map_err(|_| RuntimeError::InvalidRecord)?;
     let (width_px, height_px, pixels) =

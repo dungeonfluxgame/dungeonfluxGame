@@ -17,13 +17,18 @@ use df_customer::operator_contract::{
     OperatorCapability, OperatorError, OperatorMfaState, OperatorReason, StaffMember, StaffRoles,
 };
 use df_customer::staff::StaffCaller;
-use df_customer::staff_actions::{ActionStart, ActionTicket, StaffActionRequest};
+use df_customer::staff_actions::{
+    ActionStart, ActionTicket, ConsoleAuditOutcome, StaffActionRequest,
+};
 use df_customer::{AccountStore, Authenticated, EmailSender};
 use df_types::OperationId;
 
 use super::{
     guard::{ApiBody, ApiFailure, ApiResult, SessionPost, SignedIn, reply},
-    ports::{ActionAdmission, AuditEntry, OperatorDirectory, OperatorGrant, PortError, Ports},
+    ports::{
+        ActionAdmission, AuditAppendOutcome, AuditEntry, OperatorDirectory, OperatorGrant,
+        PortError, Ports,
+    },
     state::AppApiState,
 };
 
@@ -150,12 +155,12 @@ pub fn staff_port_error(error: OperatorError) -> PortError {
         OperatorError::SelfTarget => PortError::Refused(Refusal::StaffActionOnSelf),
         OperatorError::StaffTarget => PortError::Refused(Refusal::StaffActionOnStaff),
         OperatorError::HourlyLimit => PortError::Refused(Refusal::StaffHourlyLimit),
+        OperatorError::PayloadConflict => PortError::OPERATION_REUSED,
         OperatorError::InvalidReason
         | OperatorError::InvalidCapabilities
         | OperatorError::InvalidExpiry
         | OperatorError::InvalidTarget
         | OperatorError::InvalidPage
-        | OperatorError::PayloadConflict
         | OperatorError::AlreadyEnrolled
         | OperatorError::Unavailable
         | OperatorError::InvalidRecord => PortError::Unavailable,
@@ -352,9 +357,22 @@ pub async fn append_console_audit<
     service: &df_customer::OperatorService<A, S>,
     entry: AuditEntry,
 ) -> Result<String, PortError> {
+    match append_console_audit_outcome(service, entry).await? {
+        AuditAppendOutcome::Recorded(id) | AuditAppendOutcome::Replayed(id) => Ok(id),
+    }
+}
+
+/// `append_audit_outcome` over the staff service, distinguishing newly recorded rows from replays.
+pub async fn append_console_audit_outcome<
+    A: AccountStore,
+    S: df_customer::operator_ports::OperatorStore,
+>(
+    service: &df_customer::OperatorService<A, S>,
+    entry: AuditEntry,
+) -> Result<AuditAppendOutcome, PortError> {
     let reason = OperatorReason::parse(&entry.reason).map_err(staff_port_error)?;
-    service
-        .record_console_event(
+    match service
+        .record_console_event_outcome(
             entry.caller,
             audit_action_code(entry.action),
             entry.target,
@@ -362,8 +380,15 @@ pub async fn append_console_audit<
             entry.operation,
         )
         .await
-        .map(|record| record.id.0.to_string())
-        .map_err(staff_port_error)
+        .map_err(staff_port_error)?
+    {
+        ConsoleAuditOutcome::Recorded(record) => {
+            Ok(AuditAppendOutcome::Recorded(record.id.0.to_string()))
+        }
+        ConsoleAuditOutcome::Replayed(record) => {
+            Ok(AuditAppendOutcome::Replayed(record.id.0.to_string()))
+        }
+    }
 }
 
 /// The kinds a reverse undoes (`planning/admin-controls.md` section 13): suspend, unsuspend and a

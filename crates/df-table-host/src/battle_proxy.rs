@@ -335,7 +335,7 @@ async fn authorize_battle_ws(
 ) -> Result<(BattleWsAuth, (u64, String), String), Response> {
     let status = state.battle_session().status();
     if state.has_valid_display_token(headers) {
-        let ip = peer_ip
+        let ip = crate::guard::client_ip_for_peer(peer_ip, headers)
             .map(|ip| ip.to_string())
             .unwrap_or_else(|| "local".to_owned());
         return Ok((
@@ -2270,5 +2270,60 @@ mod tests {
         state.battle_session().clear_test_active();
         assert!(!is_battle_ws_still_authorized(&state, &seat1_auth).await);
         assert!(!is_battle_ws_still_authorized(&state, &disp_auth).await);
+    }
+
+    #[tokio::test]
+    async fn battle_ws_display_principal_uses_forwarded_ip_only_behind_loopback() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = crate::playground::PlaygroundFiles::new(
+            dir.path().join("assets"),
+            dir.path().join("pkg"),
+        );
+        let log = Arc::new(crate::event_log::EventLog::default());
+        let state = Arc::new(AppState::new(
+            df_table::canvas::Canvas::new(df_table::kind::KindRegistry::default()),
+            crate::observe::HostEventSink::new(log, Arc::new(crate::observe::WallClock)),
+            None,
+            dir.path().to_path_buf(),
+            files,
+        ));
+
+        let loopback: IpAddr = "127.0.0.1".parse().unwrap();
+        let direct: IpAddr = "198.51.100.77".parse().unwrap();
+
+        let mut headers_a = HeaderMap::new();
+        headers_a.insert(
+            HeaderName::from_static(crate::state::DISPLAY_TOKEN_HEADER),
+            HeaderValue::from_str(state.display_token()).unwrap(),
+        );
+        headers_a.insert(
+            HeaderName::from_static("x-forwarded-for"),
+            HeaderValue::from_static("10.0.0.5, 203.0.113.10"),
+        );
+
+        let mut headers_b = HeaderMap::new();
+        headers_b.insert(
+            HeaderName::from_static(crate::state::DISPLAY_TOKEN_HEADER),
+            HeaderValue::from_str(state.display_token()).unwrap(),
+        );
+        headers_b.insert(
+            HeaderName::from_static("x-forwarded-for"),
+            HeaderValue::from_static("203.0.113.11"),
+        );
+
+        let (_, _, key_a) = authorize_battle_ws(&state, &headers_a, Some(loopback))
+            .await
+            .expect("display A behind loopback");
+        let (_, _, key_b) = authorize_battle_ws(&state, &headers_b, Some(loopback))
+            .await
+            .expect("display B behind loopback");
+        assert_eq!(key_a, "display:203.0.113.10");
+        assert_eq!(key_b, "display:203.0.113.11");
+
+        // Non-loopback peer cannot spoof X-Forwarded-For.
+        let (_, _, key_direct) = authorize_battle_ws(&state, &headers_a, Some(direct))
+            .await
+            .expect("direct display");
+        assert_eq!(key_direct, "display:198.51.100.77");
     }
 }

@@ -113,6 +113,18 @@ impl FakeFinance {
             return Ok(first);
         }
         let micro = u64::from(amount_cents) * MICRO_DOLLARS_PER_CENT;
+        let current_total = {
+            let wallet = state.wallet(account);
+            wallet
+                .purchased_micro
+                .saturating_add(wallet.promotional_micro)
+                .saturating_add(wallet.allocated_micro)
+        };
+        if current_total.saturating_add(micro)
+            > df_commerce::margin::DEFAULT_PILOT_BALANCE_CAP_MICRO_USD
+        {
+            return Err(PortError::Refused(Refusal::AmountOutOfRange));
+        }
         state.wallet(account).promotional_micro += micro;
         let line = self.line_for(StatementCategory::GoodwillCredit, Direction::Credit, micro);
         let entry = self.entry_for(LedgerKind::GoodwillCredit, micro);

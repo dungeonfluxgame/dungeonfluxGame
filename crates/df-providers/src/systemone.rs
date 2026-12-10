@@ -25,6 +25,8 @@ const MAXIMUM_HEADER_BYTES: usize = 16 * 1024;
 const MAXIMUM_CHUNKS: usize = 65_536;
 /// The model every call asks for.
 const MODEL: &str = "jev-latest";
+/// Closed allowlist of remote HTTPS hosts permitted for SystemOne requests.
+const ALLOWED_PUBLIC_HOSTS: [&str; 2] = ["api.systemone.ai", "api.schemaflux.com"];
 
 /// A closed failure vocabulary that never includes credentials, URLs or payloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +58,7 @@ impl std::error::Error for SystemOneError {}
 pub struct SystemOneChoiceProvider {
     http: NativeHttp,
     endpoint: String,
+    remote_host: Option<String>,
     credential: String,
     meter: MeterSlot,
 }
@@ -79,7 +82,7 @@ impl SystemOneChoiceProvider {
                 NativeHttpCause::InvalidCredential,
             ));
         }
-        let (canonical_base, allow_http) = validate_base_url(base_url)?;
+        let (canonical_base, allow_http, remote_host) = validate_base_url(base_url)?;
         let http = NativeHttp::new(
             NativeHttpLimits {
                 connect_timeout: DEADLINE,
@@ -96,6 +99,7 @@ impl SystemOneChoiceProvider {
         Ok(Self {
             http,
             endpoint: format!("{canonical_base}/v1/systemone"),
+            remote_host,
             credential: credential.to_owned(),
             meter: MeterSlot::new(meter),
         })
@@ -125,6 +129,9 @@ impl SystemOneChoiceProvider {
             "state": state,
         }))
         .map_err(|_| SystemOneError::InvalidAnswer)?;
+        if let Some(host) = &self.remote_host {
+            verify_public_dns(host).await?;
+        }
         let body_bytes = body.len();
         let request = HttpRequest::bearer_native(
             &self.endpoint,
@@ -178,10 +185,28 @@ impl SystemOneChoiceProvider {
     }
 }
 
+/// Verifies that every DNS answer for a remote allowlisted host is a public IP address.
+async fn verify_public_dns(host: &str) -> Result<(), SystemOneError> {
+    let resolved: Vec<std::net::SocketAddr> =
+        tokio::time::timeout(DEADLINE, tokio::net::lookup_host((host, 443)))
+            .await
+            .map_err(|_| SystemOneError::Timeout)?
+            .map_err(|_| SystemOneError::Transport(NativeHttpCause::Unknown))?
+            .collect();
+    if resolved.is_empty()
+        || resolved
+            .iter()
+            .any(|addr| !crate::output_fetch::is_public(addr.ip()))
+    {
+        return Err(SystemOneError::Transport(NativeHttpCause::InvalidEndpoint));
+    }
+    Ok(())
+}
+
 /// Validates the SystemOne base URL: allows verified loopback (`http`/`https`) for local tests,
-/// or HTTPS public non-IP domain names; rejects userinfo, query, fragment, and private/link-local
-/// or non-loopback IP literals.
-fn validate_base_url(base_url: &str) -> Result<(String, bool), SystemOneError> {
+/// or HTTPS default-port (`443`) hosts in [`ALLOWED_PUBLIC_HOSTS`]; rejects arbitrary public
+/// domains, non-443 remote ports, userinfo, query, fragment, and non-loopback IP literals.
+fn validate_base_url(base_url: &str) -> Result<(String, bool, Option<String>), SystemOneError> {
     let invalid = || SystemOneError::Transport(NativeHttpCause::InvalidEndpoint);
     let trimmed = base_url.trim();
     if trimmed.is_empty()
@@ -205,20 +230,27 @@ fn validate_base_url(base_url: &str) -> Result<(String, bool), SystemOneError> {
         .strip_prefix('[')
         .and_then(|rest| rest.strip_suffix(']'))
         .unwrap_or(host);
-    let allow_http = if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
+    let (allow_http, remote_host) = if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
         if !ip.is_loopback() {
             return Err(invalid());
         }
-        url.scheme() == "http"
+        (url.scheme() == "http", None)
     } else if host.eq_ignore_ascii_case("localhost") {
-        url.scheme() == "http"
+        (url.scheme() == "http", None)
     } else {
-        if url.scheme() != "https" || !is_public_domain(host) {
+        if url.scheme() != "https"
+            || !matches!(url.port(), None | Some(443))
+            || !is_allowed_public_host(host)
+        {
             return Err(invalid());
         }
-        false
+        (false, Some(host.to_ascii_lowercase()))
     };
-    Ok((url.as_str().trim_end_matches('/').to_owned(), allow_http))
+    Ok((
+        url.as_str().trim_end_matches('/').to_owned(),
+        allow_http,
+        remote_host,
+    ))
 }
 
 fn has_raw_userinfo(raw_url: &str) -> bool {
@@ -229,27 +261,10 @@ fn has_raw_userinfo(raw_url: &str) -> bool {
     authority.contains('@')
 }
 
-fn is_public_domain(host: &str) -> bool {
-    if host.is_empty() || host.len() > 253 || !host.contains('.') {
-        return false;
-    }
-    let lower = host.to_ascii_lowercase();
-    if lower.ends_with(".local")
-        || lower.ends_with(".localhost")
-        || lower.ends_with(".internal")
-        || lower.ends_with(".home.arpa")
-    {
-        return false;
-    }
-    host.split('.').all(|label| {
-        !label.is_empty()
-            && label.len() <= 63
-            && !label.starts_with('-')
-            && !label.ends_with('-')
-            && label
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-    })
+fn is_allowed_public_host(host: &str) -> bool {
+    ALLOWED_PUBLIC_HOSTS
+        .iter()
+        .any(|allowed| host.eq_ignore_ascii_case(allowed))
 }
 
 /// The zero-based option a Jev answer names, if it names one of `criteria` and nothing else.
@@ -321,10 +336,13 @@ mod tests {
     }
 
     #[test]
-    fn constructor_rejects_ssrf_ips_userinfo_and_internal_domains() {
+    fn constructor_rejects_ssrf_ips_userinfo_non_allowlisted_domains_and_ports() {
         for allowed in [
             "https://api.schemaflux.com",
-            "https://api.example.com/prefix/",
+            "https://api.schemaflux.com:443",
+            "https://API.SCHEMAFLUX.COM/prefix/",
+            "https://api.systemone.ai",
+            "https://api.systemone.ai:443",
             "http://127.0.0.1:8080",
             "https://127.0.0.1:8443",
             "http://[::1]:8080",
@@ -336,6 +354,12 @@ mod tests {
             );
         }
         for rejected in [
+            "https://api.example.com",
+            "https://api.example.com/prefix/",
+            "https://api.schemaflux.com:8443",
+            "https://api.systemone.ai:8443",
+            "https://evil.api.schemaflux.com",
+            "https://api.schemaflux.com.evil.com",
             "https://169.254.169.254",
             "https://169.254.169.254/latest/meta-data",
             "https://10.0.0.1",
@@ -350,6 +374,7 @@ mod tests {
             "https://api.schemaflux.com?x=1",
             "https://api.schemaflux.com#frag",
             "http://api.schemaflux.com",
+            "http://api.systemone.ai",
             "https://metadata.google.internal",
             "https://redis.local",
             "https://internal",

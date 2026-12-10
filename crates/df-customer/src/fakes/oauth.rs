@@ -227,6 +227,7 @@ impl GoogleStore for MemoryAccountStore {
             }
             if !state.accounts.get(&account).is_some_and(|row| {
                 row.status == AccountStatus::Active
+                    && !row.is_suspended
                     && row.credential_generation == session.credential_generation
             }) {
                 return Ok(false);

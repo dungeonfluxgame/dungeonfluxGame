@@ -3308,7 +3308,8 @@ async fn balance_cap_collision_at_paypal_settlement_acknowledges_200_and_flags_o
             .await
             .client
             .query_one(
-                "SELECT paid, closed, on_hold FROM hosted.paypal_checkout WHERE operation_id=$1",
+                "SELECT paid, closed, on_hold, status FROM hosted.paypal_checkout \
+                 WHERE operation_id=$1",
                 &[&&op.as_bytes()[..]],
             )
             .await
@@ -3316,6 +3317,69 @@ async fn balance_cap_collision_at_paypal_settlement_acknowledges_200_and_flags_o
         assert!(!row.get::<_, bool>(0));
         assert!(row.get::<_, bool>(1));
         assert!(row.get::<_, bool>(2));
+        assert_eq!(row.get::<_, String>(3), "on_hold");
+        assert_eq!(
+            checkout.status(account(), op).await.unwrap().status,
+            super::CheckoutStatus::OnHold
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn paypal_return_does_not_stamp_unapproved_order_and_paid_return_skips_inspect() {
+    with_fixture(async |fixture, fake| {
+        let (checkout, gateway, id) = fake_orders_checkout(fixture, fake).await;
+        let (unapproved_id, unapproved_order) = another_order(&checkout, &gateway, 95, false).await;
+        let app = super::router(checkout.clone());
+
+        // Visiting /return for an unapproved order must NOT stamp capture_started_at.
+        assert_eq!(
+            return_for(&app, &unapproved_id, &unapproved_order).await,
+            StatusCode::SEE_OTHER
+        );
+        let unapproved_op = CheckoutId::from_hex(&unapproved_id).unwrap();
+        let started: bool = fixture
+            .connection()
+            .await
+            .client
+            .query_one(
+                "SELECT capture_started_at IS NOT NULL FROM hosted.paypal_checkout \
+                 WHERE operation_id=$1",
+                &[&&unapproved_op.as_bytes()[..]],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert!(
+            !started,
+            "unapproved order visit on /return must not stamp capture_started_at"
+        );
+
+        // Complete an approved order via /return, then replay /return on the already-paid receipt:
+        // it must return immediately without outbound inspect or capture calls.
+        let order = gateway.order_of(&id);
+        assert_eq!(return_for(&app, &id, &order).await, StatusCode::SEE_OTHER);
+        assert_eq!(status_of(&checkout, &id).await, super::CheckoutStatus::Paid);
+        let inspects_before = gateway
+            .inspect_calls
+            .load(std::sync::atomic::Ordering::SeqCst);
+        let captures_before = gateway
+            .capture_calls
+            .load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(return_for(&app, &id, &order).await, StatusCode::SEE_OTHER);
+        assert_eq!(
+            gateway
+                .inspect_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            inspects_before
+        );
+        assert_eq!(
+            gateway
+                .capture_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            captures_before
+        );
     })
     .await;
 }

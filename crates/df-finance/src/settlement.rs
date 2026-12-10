@@ -96,6 +96,19 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
         purchase: Option<PurchaseCommand<'_>>,
         facts: &PaymentFacts<'_>,
     ) -> Result<Settled, FinanceError> {
+        self.settle_payment_with_reserved_query(purchase, facts, None)
+            .await
+    }
+
+    /// Same as [`Self::settle_payment`], additionally querying `reserved_micro_dollars_sql`
+    /// (taking `$1` = 16-byte payer id, returning `bigint` micro-dollars of reserved headroom such
+    /// as unclosed checkout receipts) before restoring credit on dispute corrections.
+    pub async fn settle_payment_with_reserved_query(
+        &mut self,
+        purchase: Option<PurchaseCommand<'_>>,
+        facts: &PaymentFacts<'_>,
+        reserved_micro_dollars_sql: Option<&str>,
+    ) -> Result<Settled, FinanceError> {
         let now_ms = self.clock.now_ms();
         let balance_cap = self.config.account_balance_cap_micro_dollars;
         let mut ids: Vec<[u8; 16]> = (0..8 * (facts.disputes.len() + facts.refunds.len() + 4))
@@ -233,7 +246,14 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
                 restore_loss_micro_dollars: correction.loss,
                 now_ms,
             };
-            Self::correct_dispute_in(&transaction, lot, &request, balance_cap).await?;
+            Self::correct_dispute_in(
+                &transaction,
+                lot,
+                &request,
+                balance_cap,
+                reserved_micro_dollars_sql,
+            )
+            .await?;
         }
         if has_loss_work {
             let (_, charged_back, refunded) = Self::lot_numbers(&transaction, lot).await?;
@@ -731,9 +751,9 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
             }
         }
         let credit = frozen
-            .saturating_sub(released)
             .checked_add(payable)
-            .ok_or_else(|| bad_sql("loss parts overflow"))?;
+            .ok_or_else(|| bad_sql("loss parts overflow"))?
+            .saturating_sub(released);
         Ok((credit, held_back, consumed))
     }
 

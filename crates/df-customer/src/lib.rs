@@ -367,4 +367,278 @@ mod memory_contract {
             );
         });
     }
+
+    #[tokio::test]
+    async fn suspended_and_closing_accounts_cannot_verify_confirm_email_or_mint_sessions() {
+        use df_types::{AccountId, OperationId, WebSessionId};
+
+        use crate::{
+            AccountEvent, CsrfSecret, DeviceLabel, EmailAddress, EmailChangeDecision,
+            EmailChangeResult, EmailConfirmResult, GoogleResolution, GoogleResolved, GoogleSession,
+            GoogleStore, MailPurpose, NewSession, NewToken, OAuthIntent, SecretToken, StoreError,
+            TokenPurpose, VerifyOutcome, VerifyWithPasswordOutcome,
+            contract::{NEW_PASSWORD, PASSWORD},
+        };
+
+        let store = MemoryAccountStore::default();
+        let harness = crate::contract::Harness::start(store.clone()).await;
+        let (staff, _) = harness.verified_account("staff@example.test").await;
+
+        // 1. Unverified account suspended before verification: pending token is revoked and
+        //    verify_email_and_set_password refuses without verifying or minting a session.
+        let before = harness.mail.messages().len();
+        assert_eq!(
+            harness.sign_up("unverified@example.test").await,
+            SignupOutcome::CheckYourEmail
+        );
+        harness.mail.wait_for(before + 1).await;
+        let verify_token = harness
+            .mail
+            .last_token("unverified@example.test", MailPurpose::VerifyEmail)
+            .expect("verify token");
+        let unverified = store
+            .account_by_email("unverified@example.test")
+            .await
+            .expect("read")
+            .expect("account");
+        let suspend_op = OperationId::from_bytes(&[0x31; 16]).expect("op");
+        harness
+            .service
+            .staff_suspend(unverified.id, suspend_op, staff.account.id, None)
+            .await
+            .expect("suspended");
+        let verify_result = harness
+            .service
+            .verify_email_and_set_password(&verify_token, NEW_PASSWORD, NEW_PASSWORD, client(2))
+            .await
+            .expect("checked");
+        assert!(matches!(
+            verify_result,
+            VerifyWithPasswordOutcome::InvalidLink
+        ));
+        assert!(
+            !store
+                .account(unverified.id)
+                .await
+                .expect("read")
+                .expect("account")
+                .is_verified
+        );
+        // Even with a fresh unconsumed token inserted directly in the store, verification_target,
+        // verify_email, and create_session all refuse a suspended account.
+        let fresh = SecretToken::generate().expect("token");
+        store
+            .issue_token(NewToken {
+                id: [0x41; 16],
+                digest: fresh.digest(),
+                account: unverified.id,
+                purpose: TokenPurpose::VerifyEmail,
+                email_change: None,
+                credential_generation: unverified.credential_generation,
+                created_at_ms: START_MS,
+                expires_at_ms: START_MS + 3_600_000,
+                attempt_limit: 5,
+            })
+            .await
+            .expect("issued");
+        assert!(
+            store
+                .verification_target(fresh.digest(), START_MS)
+                .await
+                .expect("target")
+                .is_none()
+        );
+        assert_eq!(
+            store
+                .verify_email(fresh.digest(), START_MS, None)
+                .await
+                .expect("verify"),
+            VerifyOutcome::Invalid
+        );
+        let session_digest = SecretToken::generate().expect("session token").digest();
+        let suspended_session = store
+            .create_session(
+                NewSession {
+                    id: WebSessionId::from_bytes(&[0x51; 16]).expect("sid"),
+                    digest: session_digest,
+                    account: unverified.id,
+                    credential_generation: unverified.credential_generation,
+                    created_at_ms: START_MS,
+                    absolute_expires_at_ms: START_MS + 3_600_000,
+                    csrf_secret: CsrfSecret::from_bytes([0x61; 32]),
+                    device: DeviceLabel::Desktop,
+                },
+                None,
+            )
+            .await;
+        assert_eq!(suspended_session, Err(StoreError::Unavailable));
+        assert!(
+            store
+                .session_by_digest(session_digest)
+                .await
+                .expect("read")
+                .is_none()
+        );
+
+        // 2. Verified account with an open email change: suspension revokes the change and tokens.
+        let (robin, _) = harness.verified_account("robin@example.test").await;
+        let mail_before = harness.mail.messages().len();
+        let requested = harness
+            .service
+            .request_email_change(&robin, PASSWORD, "robin2@example.test", harness.operation())
+            .await
+            .expect("requested");
+        assert_eq!(requested, EmailChangeResult::ConfirmationSent);
+        harness.mail.wait_for(mail_before + 2).await;
+        let old_tok = harness
+            .mail
+            .last_token("robin@example.test", MailPurpose::EmailChangeOld)
+            .expect("old token");
+        let new_tok = harness
+            .mail
+            .last_token("robin2@example.test", MailPurpose::EmailChangeNew)
+            .expect("new token");
+        harness
+            .service
+            .staff_suspend(
+                robin.account.id,
+                OperationId::from_bytes(&[0x32; 16]).expect("op"),
+                staff.account.id,
+                None,
+            )
+            .await
+            .expect("suspended");
+        for tok in [&old_tok, &new_tok] {
+            let outcome = harness
+                .service
+                .confirm_email_change(tok, EmailChangeDecision::Confirm, client(3))
+                .await
+                .expect("checked");
+            assert_eq!(outcome, EmailConfirmResult::InvalidLink);
+        }
+        assert_eq!(
+            store
+                .account(robin.account.id)
+                .await
+                .expect("read")
+                .expect("account")
+                .email
+                .expect("email")
+                .normalized(),
+            "robin@example.test"
+        );
+
+        // 3. Closing account: open email change, verification, and session creation are refused.
+        let (closing_user, _) = harness.verified_account("closing@example.test").await;
+        let mail_before = harness.mail.messages().len();
+        assert_eq!(
+            harness
+                .service
+                .request_email_change(
+                    &closing_user,
+                    PASSWORD,
+                    "closing2@example.test",
+                    harness.operation(),
+                )
+                .await
+                .expect("requested"),
+            EmailChangeResult::ConfirmationSent
+        );
+        harness.mail.wait_for(mail_before + 2).await;
+        let close_new_tok = harness
+            .mail
+            .last_token("closing2@example.test", MailPurpose::EmailChangeNew)
+            .expect("new token");
+        store
+            .close_account(
+                closing_user.account.id,
+                START_MS,
+                START_MS + 86_400_000,
+                None,
+            )
+            .await
+            .expect("closed");
+        assert_eq!(
+            harness
+                .service
+                .confirm_email_change(&close_new_tok, EmailChangeDecision::Confirm, client(4))
+                .await
+                .expect("checked"),
+            EmailConfirmResult::InvalidLink
+        );
+        let closing_session = store
+            .create_session(
+                NewSession {
+                    id: WebSessionId::from_bytes(&[0x52; 16]).expect("sid"),
+                    digest: SecretToken::generate().expect("tok").digest(),
+                    account: closing_user.account.id,
+                    credential_generation: closing_user.account.credential_generation,
+                    created_at_ms: START_MS,
+                    absolute_expires_at_ms: START_MS + 3_600_000,
+                    csrf_secret: CsrfSecret::from_bytes([0x62; 32]),
+                    device: DeviceLabel::Desktop,
+                },
+                None,
+            )
+            .await;
+        assert_eq!(closing_session, Err(StoreError::Unavailable));
+
+        // 4. R5-29: create_google_session refuses a suspended Google-linked account.
+        let google_account = AccountId::from_bytes(&[0x77; 16]).expect("account");
+        let resolved = store
+            .resolve(GoogleResolution {
+                subject: "google-sub-77".to_owned(),
+                email: EmailAddress::parse("google77@example.test").expect("email"),
+                intent: OAuthIntent::SignUp,
+                account: None,
+                credential_generation: None,
+                originating_session: None,
+                idle_before_ms: START_MS,
+                new_account: google_account,
+                terms_version: Some("terms-2026-10".to_owned()),
+                accepted_at_ms: START_MS,
+                now_ms: START_MS,
+            })
+            .await
+            .expect("resolved");
+        let created = match resolved {
+            GoogleResolved::Created(record) => record,
+            _ => panic!("expected GoogleResolved::Created"),
+        };
+        harness
+            .service
+            .staff_suspend(
+                created.id,
+                OperationId::from_bytes(&[0x33; 16]).expect("op"),
+                staff.account.id,
+                None,
+            )
+            .await
+            .expect("suspended");
+        let google_created = store
+            .create_google_session(GoogleSession {
+                session: NewSession {
+                    id: WebSessionId::from_bytes(&[0x53; 16]).expect("sid"),
+                    digest: SecretToken::generate().expect("tok").digest(),
+                    account: created.id,
+                    credential_generation: created.credential_generation,
+                    created_at_ms: START_MS,
+                    absolute_expires_at_ms: START_MS + 3_600_000,
+                    csrf_secret: CsrfSecret::from_bytes([0x63; 32]),
+                    device: DeviceLabel::Desktop,
+                },
+                subject: "google-sub-77".to_owned(),
+                reauthentication_expires_at_ms: None,
+                originating_session: None,
+                idle_before_ms: START_MS,
+                event: AccountEvent {
+                    kind: EventKind::LoggedIn,
+                    at_ms: START_MS,
+                    device: DeviceLabel::Desktop,
+                },
+            })
+            .await
+            .expect("checked");
+        assert!(!google_created);
+    }
 }

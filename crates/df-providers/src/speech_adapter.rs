@@ -1352,8 +1352,8 @@ fn sha256(data: &[u8]) -> [u8; 32] {
     ];
     fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
         let mut w = [0u32; 64];
-        for (i, chunk) in block.chunks_exact(4).enumerate() {
-            w[i] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        for (i, &chunk) in block.as_chunks::<4>().0.iter().enumerate() {
+            w[i] = u32::from_be_bytes(chunk);
         }
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
@@ -1390,13 +1390,10 @@ fn sha256(data: &[u8]) -> [u8; 32] {
     }
 
     let mut state = H0;
-    let mut chunks = data.chunks_exact(64);
-    for chunk in &mut chunks {
-        let mut block = [0u8; 64];
-        block.copy_from_slice(chunk);
-        compress(&mut state, &block);
+    let (chunks, rem) = data.as_chunks::<64>();
+    for chunk in chunks {
+        compress(&mut state, chunk);
     }
-    let rem = chunks.remainder();
     let mut block = [0u8; 64];
     block[..rem.len()].copy_from_slice(rem);
     block[rem.len()] = 0x80;

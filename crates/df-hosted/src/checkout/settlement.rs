@@ -323,6 +323,22 @@ impl Settled {
     }
 }
 
+/// Maps a finance port error during settlement reconciliation so terminal closed-loop balance-cap
+/// collisions become [`Error::BalanceCapExceeded`] (200 OK + `on_hold` for operator review)
+/// instead of looping 503 retries forever.
+fn map_finance_error(error: df_portal::app_api::ports::PortError) -> Error {
+    if matches!(
+        error,
+        df_portal::app_api::ports::PortError::Refused(
+            df_account_app::wire::Refusal::AmountOutOfRange
+        )
+    ) {
+        Error::BalanceCapExceeded
+    } else {
+        Error::Finance(error)
+    }
+}
+
 /// Reconciles the ledger to every fact of the receipt. The caller holds the receipt's row lock
 /// (`SELECT ... FOR UPDATE` in `transaction`) until it commits the receipt flags this returns.
 pub(super) async fn reconcile(
@@ -338,6 +354,25 @@ pub(super) async fn reconcile(
             &facts,
         )
         .await
-        .map_err(Error::Finance)?;
+        .map_err(map_finance_error)?;
     Ok(Settled::of(ledger, &facts))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use df_account_app::wire::Refusal;
+    use df_portal::app_api::ports::PortError;
+
+    #[test]
+    fn reconcile_maps_amount_out_of_range_to_terminal_balance_cap_exceeded() {
+        assert!(matches!(
+            map_finance_error(PortError::Refused(Refusal::AmountOutOfRange)),
+            Error::BalanceCapExceeded
+        ));
+        assert!(matches!(
+            map_finance_error(PortError::Unavailable),
+            Error::Finance(PortError::Unavailable)
+        ));
+    }
 }

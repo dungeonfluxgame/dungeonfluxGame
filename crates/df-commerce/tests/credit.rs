@@ -608,7 +608,96 @@ fn exact_arithmetic_overflow_underflow_and_zero_events_are_explicit() {
 
 #[test]
 fn maximum_exact_principal_round_trips_through_consumption_and_reversal() {
-    let full = CreditState {
+    let pilot_cap = u128::from(df_commerce::margin::DEFAULT_PILOT_BALANCE_CAP_MICRO_USD);
+    let full_pilot = CreditState {
+        currency: currency(),
+        revision: 1,
+        topup_principal: money(pilot_cap),
+        deferred_credit: money(pilot_cap),
+        earned_credit: money(0),
+        refunded_principal: money(0),
+        refund_hold: money(0),
+    };
+    let consumption = CreditReceipt {
+        operation: operation(3),
+        event: CreditEvent::Consume {
+            amount: money(pilot_cap),
+        },
+    };
+    let earned = propose_credit_adjustment(full_pilot, consumption, observation(full_pilot))
+        .expect("full pilot cap consumption must succeed");
+    assert_eq!(earned.next.earned_credit, money(pilot_cap));
+    assert_eq!(earned.next.deferred_credit, money(0));
+    let reversed = propose_credit_adjustment(
+        earned.next,
+        CreditReceipt {
+            operation: operation(4),
+            event: CreditEvent::ReverseConsumption {
+                original_operation: consumption.operation,
+                amount: money(pilot_cap),
+            },
+        },
+        CreditObservation {
+            reversible_charge: Some(OriginalCharge {
+                operation: consumption.operation,
+                remaining_reversible: money(pilot_cap),
+            }),
+            ..observation(earned.next)
+        },
+    )
+    .expect("full pilot cap reversal must round-trip cleanly");
+    assert_eq!(reversed.next.deferred_credit, money(pilot_cap));
+    assert_eq!(reversed.next.earned_credit, money(0));
+    conserved(reversed.next);
+
+    // The FinCEN closed-loop ceiling ($1,999.00) also round-trips cleanly via explicit cap,
+    // while u128::MAX consumption never overflows and over-cap reversal is strictly refused.
+    let fincen_cap = u128::from(df_commerce::margin::FINCEN_CLOSED_LOOP_MAX_MICRO_USD);
+    let full_fincen = CreditState {
+        currency: currency(),
+        revision: 1,
+        topup_principal: money(fincen_cap),
+        deferred_credit: money(fincen_cap),
+        earned_credit: money(0),
+        refunded_principal: money(0),
+        refund_hold: money(0),
+    };
+    let fincen_consume = CreditReceipt {
+        operation: operation(5),
+        event: CreditEvent::Consume {
+            amount: money(fincen_cap),
+        },
+    };
+    let fincen_earned = df_commerce::propose_credit_adjustment_with_cap(
+        full_fincen,
+        fincen_consume,
+        observation(full_fincen),
+        u64::MAX,
+    )
+    .expect("full FinCEN cap consumption must succeed");
+    let fincen_reversed = df_commerce::propose_credit_adjustment_with_cap(
+        fincen_earned.next,
+        CreditReceipt {
+            operation: operation(6),
+            event: CreditEvent::ReverseConsumption {
+                original_operation: fincen_consume.operation,
+                amount: money(fincen_cap),
+            },
+        },
+        CreditObservation {
+            reversible_charge: Some(OriginalCharge {
+                operation: fincen_consume.operation,
+                remaining_reversible: money(fincen_cap),
+            }),
+            ..observation(fincen_earned.next)
+        },
+        u64::MAX,
+    )
+    .expect("full FinCEN cap reversal must round-trip cleanly");
+    assert_eq!(fincen_reversed.next.deferred_credit, money(fincen_cap));
+    conserved(fincen_reversed.next);
+
+    let full_u128 = CreditState {
         currency: currency(),
         revision: 1,
         topup_principal: money(u128::MAX),
@@ -617,36 +706,36 @@ fn maximum_exact_principal_round_trips_through_consumption_and_reversal() {
         refunded_principal: money(0),
         refund_hold: money(0),
     };
-    let consumption = CreditReceipt {
-        operation: operation(3),
+    let max_consume = CreditReceipt {
+        operation: operation(7),
         event: CreditEvent::Consume {
             amount: money(u128::MAX),
         },
     };
-    let earned = propose_credit_adjustment(full, consumption, observation(full)).unwrap();
-    assert_eq!(earned.next.earned_credit, money(u128::MAX));
-    assert_eq!(earned.next.deferred_credit, money(0));
-    let reversed = propose_credit_adjustment(
-        earned.next,
-        CreditReceipt {
-            operation: operation(4),
-            event: CreditEvent::ReverseConsumption {
-                original_operation: consumption.operation,
-                amount: money(u128::MAX),
+    let max_earned =
+        propose_credit_adjustment(full_u128, max_consume, observation(full_u128)).unwrap();
+    assert_eq!(max_earned.next.earned_credit, money(u128::MAX));
+    assert_eq!(max_earned.next.deferred_credit, money(0));
+    assert_eq!(
+        propose_credit_adjustment(
+            max_earned.next,
+            CreditReceipt {
+                operation: operation(8),
+                event: CreditEvent::ReverseConsumption {
+                    original_operation: max_consume.operation,
+                    amount: money(u128::MAX),
+                },
             },
-        },
-        CreditObservation {
-            reversible_charge: Some(OriginalCharge {
-                operation: consumption.operation,
-                remaining_reversible: money(u128::MAX),
-            }),
-            ..observation(earned.next)
-        },
-    )
-    .unwrap();
-    assert_eq!(reversed.next.deferred_credit, money(u128::MAX));
-    assert_eq!(reversed.next.earned_credit, money(0));
-    conserved(reversed.next);
+            CreditObservation {
+                reversible_charge: Some(OriginalCharge {
+                    operation: max_consume.operation,
+                    remaining_reversible: money(u128::MAX),
+                }),
+                ..observation(max_earned.next)
+            },
+        ),
+        Err(CreditRefusal::BalanceCapExceeded)
+    );
 }
 
 #[test]

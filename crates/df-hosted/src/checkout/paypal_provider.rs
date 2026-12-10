@@ -228,11 +228,11 @@ pub(super) fn validate_cert_url(cert_url: &str, is_test_mode: bool) -> Result<()
         || path.len() <= 1
         || !path.starts_with('/')
         || path.contains("..")
+        || cert_url.contains("..")
+        || cert_url.contains("/./")
+        || cert_url.ends_with("/.")
         || cert_url.contains('\\')
-        || cert_url.contains("%2e")
-        || cert_url.contains("%2E")
-        || cert_url.contains("%2f")
-        || cert_url.contains("%2F")
+        || cert_url.contains('%')
     {
         return Err(Error::Mismatch);
     }

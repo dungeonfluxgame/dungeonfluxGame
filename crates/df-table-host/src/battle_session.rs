@@ -272,6 +272,12 @@ impl BattleSession {
         Some(battle)
     }
 
+    /// Removes `seat` from the active battle's seat-to-hero mapping, if a battle is active.
+    pub fn remove_seat(&self, seat: u64) -> Option<String> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.active.as_mut()?.seat_actors.remove(&seat)
+    }
+
     /// Returns the internal upstream `df-battle` URL for server-to-server HTTP/WS proxying.
     pub fn upstream_url(&self) -> String {
         if let Ok(guard) = self.inner.lock()
@@ -926,10 +932,7 @@ fn parse_http_response(raw: &[u8]) -> Result<(u16, String), BattleSessionError> 
 
 fn decode_chunked(mut data: &[u8]) -> Result<Vec<u8>, BattleSessionError> {
     let mut out = Vec::new();
-    loop {
-        let Some(pos) = data.windows(2).position(|w| w == b"\r\n") else {
-            break;
-        };
+    while let Some(pos) = data.windows(2).position(|w| w == b"\r\n") {
         let size_str = std::str::from_utf8(&data[..pos])
             .map_err(|e| BattleSessionError::BadPayload(e.to_string()))?
             .split(';')

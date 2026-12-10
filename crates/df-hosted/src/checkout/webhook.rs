@@ -197,6 +197,10 @@ async fn take_back(
     };
     match stripe.take_back(finance, kind, object).await {
         Ok(()) => StatusCode::OK,
+        Err(Error::BalanceCapExceeded) => {
+            Error::BalanceCapExceeded.audit();
+            StatusCode::OK
+        }
         Err(error) => {
             error.audit();
             match error {

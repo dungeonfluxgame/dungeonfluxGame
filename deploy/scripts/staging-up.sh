@@ -22,7 +22,32 @@ compose=(docker compose
 # One source for the site path: DF_STAGING_SITE_DIR (the environment, else staging.env), resolved once to an
 # absolute path that the build, the stamp check and compose all use.
 configured_site_dir=${DF_STAGING_SITE_DIR:-$(sed -n 's/^DF_STAGING_SITE_DIR=//p' "$root/deploy/compose/staging.env")}
-site_dir=$(cd "$root/deploy/compose" && realpath -m "$configured_site_dir")
+allowed_tmp_root=$(realpath -m "$root/artifacts/tmp")
+[ -n "$configured_site_dir" ] || { echo "refusing: DF_STAGING_SITE_DIR must not be empty" >&2; exit 1; }
+case "$configured_site_dir" in
+  *[[:space:]]*|*'*'*|*'?'*|*'['*|*']'*)
+    echo "refusing: DF_STAGING_SITE_DIR contains whitespace or glob characters: $configured_site_dir" >&2
+    exit 1
+    ;;
+esac
+site_dir=$(cd "$root/deploy/compose" && realpath -m -- "$configured_site_dir")
+case "$site_dir" in
+  /*) ;;
+  *) echo "refusing: DF_STAGING_SITE_DIR must resolve to an absolute path (got: $site_dir)" >&2; exit 1 ;;
+esac
+case "$site_dir" in
+  "$allowed_tmp_root"/?*) ;;
+  *)
+    echo "refusing: DF_STAGING_SITE_DIR must resolve strictly beneath $allowed_tmp_root/ (got: $site_dir)" >&2
+    exit 1
+    ;;
+esac
+case "$site_dir" in
+  *..*|*[[:space:]]*|*'*'*|*'?'*|*'['*|*']'*)
+    echo "refusing: suspicious DF_STAGING_SITE_DIR path: $site_dir" >&2
+    exit 1
+    ;;
+esac
 export DF_STAGING_SITE_DIR="$site_dir"
 # The edge's CSP style and font origins, derived from the font entry of the site assets file.
 site_origins() {
@@ -45,9 +70,9 @@ ensure_site() {
   local stamp
   stamp=$(site_source_stamp)
   if [ ! -s "$site_dir/index.html" ] || [ "$(cat "$site_dir.stamp" 2>/dev/null)" != "$stamp" ]; then
-    rm -rf "$site_dir.new"
+    rm -rf -- "$site_dir.new"
     bash "$root/deploy/scripts/build-site.sh" "$root/docs" "$site_dir.new" "$root/deploy/demo/site-release.env"
-    rm -rf "$site_dir"
+    rm -rf -- "$site_dir"
     mv "$site_dir.new" "$site_dir"
     printf '%s' "$stamp" > "$site_dir.stamp"
   fi

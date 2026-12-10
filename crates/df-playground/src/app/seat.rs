@@ -48,7 +48,8 @@ use crate::path::{
     PLAY_HELLO, PLAY_HERO_ACCOUNT, PLAY_HERO_CHRONICLE, PLAY_HERO_DELETE, PLAY_HERO_EXPORT,
     PLAY_HERO_IMPORT, PLAY_HERO_RENAME, PLAY_HEROES, PLAY_JOIN, PLAY_JOIN_CODE, PLAY_JOIN_STATUS,
     PLAY_ROOM, PLAY_SEAT_ACTION, PLAY_SEAT_HOST, PLAY_SEAT_HOST_KICK, PLAY_SEAT_HOST_SKIP,
-    PLAY_SEAT_POOL_CONTRIBUTE, PLAY_SEAT_PRIVACY, PLAY_SEAT_VIEW, query_value,
+    PLAY_SEAT_POOL_CONTRIBUTE, PLAY_SEAT_PRIVACY, PLAY_SEAT_VIEW, scrub_secret_query_params,
+    url_param_value,
 };
 use crate::phone_kit::shell::PhoneHeader;
 use crate::seat::play::{RollSeen, play_of};
@@ -73,6 +74,8 @@ const CODE_FIELD_ID: &str = "ph-join-code";
 const CODE_QUERY_KEY: &str = "code";
 /// The page address's query key of the host key a host link carries.
 const HOST_QUERY_KEY: &str = "host";
+/// The page address's query key of an account grant token a sign-in link carries.
+const ACCOUNT_TOKEN_QUERY_KEY: &str = "account_token";
 /// What the player is told when the typed code is not six of the code's letters and digits.
 const CODE_SHAPE_WORDS: &str = "A room code is six letters and digits, as on the screen.";
 /// The join screens of this page.
@@ -85,10 +88,13 @@ struct SeatPage {
     look_drawn: Option<u64>,
     /// The picture of the player's hero the lobby shows full screen, when one is open.
     viewing: Option<String>,
-    /// The room code a new way in carries: the link's, or the one typed; none until one is.
+    /// The room code a new way in carries: the link's, or the one typed; cleared once consumed.
     code: Option<String>,
-    /// The host key the page's link carries (`?host=`), kept for the page's life.
+    /// The host key the page's link carried (`?host=` / `#host=`), cleared once claimed/refused.
     host_key: Option<String>,
+    /// Account grant token read once from the page link (`?account_token=` / `#account_token=`)
+    /// and cleared from memory once consumed.
+    account_token: Option<String>,
     /// Whether the host seat was claimed with that key, or the host refused it: asked once.
     host_asked: bool,
     /// Why the last code was not taken.
@@ -279,26 +285,36 @@ fn on_key(event: &Event) {
     }
 }
 
-/// The room code the page's link carries (`?code=`), when it is one.
-fn linked_code(window: &Window) -> Option<String> {
-    let query = window.location().search().ok()?;
-    room_code(query_value(&query, CODE_QUERY_KEY)?)
-}
-
-/// The host key the page's link carries (`?host=`), when it carries one.
-fn linked_host_key(window: &Window) -> Option<String> {
-    let query = window.location().search().ok()?;
-    query_value(&query, HOST_QUERY_KEY)
+/// Reads `?code=`, `?host=`, and `?account_token=` (or their `#...` fragment equivalents) once
+/// during phone boot and immediately scrubs those sensitive parameters from the browser address
+/// bar via `history.replaceState` so they do not persist in browser history, Referer, or shoulder-
+/// surfed URLs.
+fn take_and_scrub_url_secrets(window: &Window) -> (Option<String>, Option<String>, Option<String>) {
+    let location = window.location();
+    let search = location.search().unwrap_or_default();
+    let hash = location.hash().unwrap_or_default();
+    let code = url_param_value(&search, &hash, CODE_QUERY_KEY).and_then(room_code);
+    let host_key = url_param_value(&search, &hash, HOST_QUERY_KEY)
         .map(str::trim)
         .filter(|key| !key.is_empty())
-        .map(str::to_owned)
+        .map(str::to_owned);
+    let account_token = url_param_value(&search, &hash, ACCOUNT_TOKEN_QUERY_KEY)
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .map(str::to_owned);
+    if let Ok(pathname) = location.pathname()
+        && let Some(cleaned) = scrub_secret_query_params(&pathname, &search, &hash)
+        && let Ok(history) = window.history()
+    {
+        let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&cleaned));
+    }
+    (code, host_key, account_token)
 }
 
 /// Starts the join screens over a real phone's page, and the loop that follows the host.
 pub fn start(document: &Document, window: &Window) -> Result<(), JsValue> {
     let key = kept_seat_key(window)?;
-    let code = linked_code(window);
-    let host_key = linked_host_key(window);
+    let (code, host_key, account_token) = take_and_scrub_url_secrets(window);
     // The join screens are the phone's first screen, before the page draws: they need the kit's
     // look from their first draw.
     crate::phone_kit::draw::ensure_style(document)?;
@@ -331,6 +347,7 @@ pub fn start(document: &Document, window: &Window) -> Result<(), JsValue> {
             viewing: None,
             code,
             host_key,
+            account_token,
             host_asked: false,
             code_problem: None,
             name: None,
@@ -1251,10 +1268,16 @@ async fn claim_host() {
     };
     match post::<_, HostClaimReply>(PLAY_SEAT_HOST, &HostClaimRequest { key }).await {
         Ok(HostClaimReply {}) => {
-            with_seat(|page| page.host_asked = true);
+            with_seat(|page| {
+                page.host_asked = true;
+                page.host_key = None;
+            });
         }
         Err(CallError::Refused(rejection)) => {
-            with_seat(|page| page.host_asked = true);
+            with_seat(|page| {
+                page.host_asked = true;
+                page.host_key = None;
+            });
             apply(SeatEvent::Refused {
                 kind: rejection.kind,
                 message: refusal_words(rejection.kind),
@@ -1265,7 +1288,8 @@ async fn claim_host() {
 }
 
 /// Asks for a seat the way `request` says. A code the host refuses is forgotten, and the code
-/// screen asks again with the reason.
+/// screen asks again with the reason. Consumed join secrets (`code`, `account_token`) are cleared
+/// from memory once the request settles.
 async fn join(request: &JoinRequest) {
     let answer = post(PLAY_JOIN, request).await;
     if let Err(CallError::Refused(rejection)) = &answer
@@ -1282,6 +1306,16 @@ async fn join(request: &JoinRequest) {
         draw();
         return;
     }
+    if answer.is_ok() {
+        with_seat(|page| {
+            page.code = None;
+            page.account_token = None;
+        });
+    } else if matches!(answer, Err(CallError::Refused(_)))
+        && matches!(request, JoinRequest::Account { .. })
+    {
+        with_seat(|page| page.account_token = None);
+    }
     settle(answer, SeatEvent::JoinAnswered);
 }
 
@@ -1292,9 +1326,8 @@ async fn on_tap(tap: SeatTap) {
         SeatTap::Friend => apply(SeatEvent::ChoseFriend),
         SeatTap::SignIn => {
             apply(SeatEvent::ChoseSignIn);
-            let token = web_sys::window()
-                .and_then(|window| window.location().search().ok())
-                .and_then(|search| query_value(&search, "account_token").map(str::to_owned))
+            let token = with_seat(|page| page.account_token.clone())
+                .flatten()
                 .or_else(|| {
                     typed_name()
                         .map(|text| text.trim().to_owned())

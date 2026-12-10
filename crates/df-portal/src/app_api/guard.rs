@@ -57,7 +57,7 @@ pub const fn status_of(code: ErrorCode) -> StatusCode {
     }
 }
 
-/// Headers every API response carries, so no reply is cached, sniffed or leaks a referrer.
+/// Headers every API response carries, so no reply is cached, sniffed, framed or leaks a referrer.
 pub fn apply_headers(headers: &mut HeaderMap) {
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers.insert(
@@ -68,6 +68,12 @@ pub fn apply_headers(headers: &mut HeaderMap) {
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
     );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers
+        .entry(header::CONTENT_SECURITY_POLICY)
+        .or_insert(HeaderValue::from_static(
+            "default-src 'none'; frame-ancestors 'none'",
+        ));
 }
 
 fn json_response(status: StatusCode, body: &impl Serialize, cookies: Vec<HeaderValue>) -> Response {

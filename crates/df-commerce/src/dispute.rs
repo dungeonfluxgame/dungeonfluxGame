@@ -372,9 +372,22 @@ pub fn plan_dispute_close(
         DisputeOutcome::Lost {
             disputed_micro_dollars: taken,
         } => {
+            let charged_back = snapshot
+                .lot
+                .charged_back_micro_dollars
+                .checked_add(taken)
+                .ok_or(DisputeRefusal::Arithmetic)?;
+            let total_cash_out = charged_back
+                .checked_add(snapshot.lot.refunded_micro_dollars)
+                .ok_or(DisputeRefusal::Arithmetic)?;
+            if total_cash_out > snapshot.lot.original_micro_dollars {
+                return Err(DisputeRefusal::Arithmetic);
+            }
             let x1 = frozen.min(taken);
             let mut remainder = taken - x1;
             let mut x2: u64 = 0;
+            let mut released_from_refunds: u64 = 0;
+            let mut cancelled_refund_lots: Vec<RefundLotId> = Vec::new();
             for refund_lot in &snapshot.refund_lots {
                 if remainder == 0 {
                     break;
@@ -386,12 +399,18 @@ pub fn plan_dispute_close(
                         | "failed_review"
                         | "manual_pending"
                         | "blocked_by_dispute"
-                ) && remainder >= refund_lot.principal_micro_dollars
-                {
-                    x2 = x2
-                        .checked_add(refund_lot.principal_micro_dollars)
+                ) {
+                    let take = remainder.min(refund_lot.principal_micro_dollars);
+                    if take == 0 {
+                        continue;
+                    }
+                    let returned = refund_lot.principal_micro_dollars - take;
+                    x2 = x2.checked_add(take).ok_or(DisputeRefusal::Arithmetic)?;
+                    released_from_refunds = released_from_refunds
+                        .checked_add(returned)
                         .ok_or(DisputeRefusal::Arithmetic)?;
-                    remainder -= refund_lot.principal_micro_dollars;
+                    remainder -= take;
+                    cancelled_refund_lots.push(refund_lot.refund_lot);
                     plan.changes.push(RowChange::update(
                         ChangeKind::RefundLotUpdate,
                         Row::new()
@@ -401,6 +420,46 @@ pub fn plan_dispute_close(
                             .int("updated_at_ms", request.now_ms),
                         refund_lot.revision,
                     ));
+                }
+            }
+            let lot_state = if total_cash_out >= snapshot.lot.original_micro_dollars {
+                LotState::ChargedBack
+            } else {
+                LotState::Active
+            };
+            // Any remaining blocked refund lot that exceeds the lot's remaining refundable
+            // capacity (original - consumed - refunded - new_charged_back) must be cancelled
+            // (2500 -> 2110) rather than unblocked, preventing double recovery.
+            if lot_state == LotState::Active {
+                let mut remaining_refundable = snapshot.lot.original_micro_dollars.saturating_sub(
+                    snapshot
+                        .lot
+                        .consumed_micro_dollars
+                        .saturating_add(total_cash_out),
+                );
+                for refund_lot in &snapshot.refund_lots {
+                    if refund_lot.state != "blocked_by_dispute"
+                        || cancelled_refund_lots.contains(&refund_lot.refund_lot)
+                    {
+                        continue;
+                    }
+                    if refund_lot.principal_micro_dollars <= remaining_refundable {
+                        remaining_refundable -= refund_lot.principal_micro_dollars;
+                    } else {
+                        released_from_refunds = released_from_refunds
+                            .checked_add(refund_lot.principal_micro_dollars)
+                            .ok_or(DisputeRefusal::Arithmetic)?;
+                        cancelled_refund_lots.push(refund_lot.refund_lot);
+                        plan.changes.push(RowChange::update(
+                            ChangeKind::RefundLotUpdate,
+                            Row::new()
+                                .bytes("refund_lot_id", refund_lot.refund_lot.as_bytes())
+                                .text("state", "cancelled_dispute_lost")
+                                .int("object_revision", refund_lot.object_revision + 1)
+                                .int("updated_at_ms", request.now_ms),
+                            refund_lot.revision,
+                        ));
+                    }
                 }
             }
             // Held-back credit has no cash behind it, so a loss consumes it after the frozen funds
@@ -420,13 +479,21 @@ pub fn plan_dispute_close(
                     )?);
             }
             let x3 = remainder;
-            let released = frozen - x1;
+            let refund_payable_debit = x2
+                .checked_add(released_from_refunds)
+                .ok_or(DisputeRefusal::Arithmetic)?;
+            let released = (frozen - x1)
+                .checked_add(released_from_refunds)
+                .ok_or(DisputeRefusal::Arithmetic)?;
             let mut lines = Vec::new();
             if frozen > 0 {
                 lines.push(Line::debit(keys.frozen(snapshot.lot.lot), frozen)?);
             }
-            if x2 > 0 {
-                lines.push(Line::debit(keys.refund_payable(snapshot.lot.lot), x2)?);
+            if refund_payable_debit > 0 {
+                lines.push(Line::debit(
+                    keys.refund_payable(snapshot.lot.lot),
+                    refund_payable_debit,
+                )?);
             }
             if xh > 0 {
                 lines.push(Line::debit(
@@ -444,20 +511,6 @@ pub fn plan_dispute_close(
                     released,
                 )?);
             }
-            let charged_back = snapshot
-                .lot
-                .charged_back_micro_dollars
-                .checked_add(taken)
-                .ok_or(DisputeRefusal::Arithmetic)?;
-            let lot_state = if charged_back
-                .checked_add(snapshot.lot.refunded_micro_dollars)
-                .ok_or(DisputeRefusal::Arithmetic)?
-                >= snapshot.lot.original_micro_dollars
-            {
-                LotState::ChargedBack
-            } else {
-                LotState::Active
-            };
             (
                 EntryKind::DisputeLost,
                 EntryReason::DisputeResolved,
@@ -473,6 +526,13 @@ pub fn plan_dispute_close(
         }
     };
     if lot_state == LotState::Active {
+        let mut remaining_refundable = snapshot.lot.original_micro_dollars.saturating_sub(
+            snapshot
+                .lot
+                .consumed_micro_dollars
+                .saturating_add(snapshot.lot.refunded_micro_dollars)
+                .saturating_add(charged_back),
+        );
         for refund_lot in &snapshot.refund_lots {
             let cancelled = plan.changes.iter().any(|change| {
                 change.kind == ChangeKind::RefundLotUpdate
@@ -481,7 +541,11 @@ pub fn plan_dispute_close(
                             refund_lot.refund_lot.as_bytes().to_vec(),
                         ))
             });
-            if refund_lot.state == "blocked_by_dispute" && !cancelled {
+            if refund_lot.state == "blocked_by_dispute"
+                && !cancelled
+                && refund_lot.principal_micro_dollars <= remaining_refundable
+            {
+                remaining_refundable -= refund_lot.principal_micro_dollars;
                 plan.changes.push(RowChange::update(
                     ChangeKind::RefundLotUpdate,
                     Row::new()
@@ -552,5 +616,170 @@ fn lot_state_label(state: LotState) -> &'static str {
         LotState::ChargedBack => "charged_back",
         LotState::Closed => "closed",
         LotState::Forfeited => "forfeited",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::finance_ids::LotId;
+    use crate::ledger::AccountCode;
+    use crate::plan::Value;
+
+    fn sample_snapshot(
+        original: u64,
+        frozen: u64,
+        refund_lots: Vec<DisputeRefundLot>,
+    ) -> DisputeSnapshot {
+        let payer = PayerId::from_array([1; 16]);
+        let lot_id = LotId::from_array([2; 16]);
+        DisputeSnapshot {
+            payer,
+            currency: CurrencyTag::USD,
+            lot: LotRow {
+                lot: lot_id,
+                payer,
+                class: LotClass::Purchased,
+                promo_source: None,
+                processor: Some("stripe".to_owned()),
+                tax_jurisdiction: None,
+                currency: CurrencyTag::USD,
+                state: LotState::Frozen,
+                original_micro_dollars: original,
+                consumed_micro_dollars: 0,
+                refunded_micro_dollars: 0,
+                charged_back_micro_dollars: 0,
+                extinguished_micro_dollars: 0,
+                held_back_owed_micro_dollars: 0,
+                created_at_ms: 1_000,
+                revision: 2,
+            },
+            available_micro_dollars: 0,
+            frozen_micro_dollars: frozen,
+            held_back_micro_dollars: 0,
+            reviews: Vec::new(),
+            dispute_settlements: Vec::new(),
+            allocations: Vec::new(),
+            refund_lots,
+            dispute_exists: true,
+            dispute_open: true,
+            dispute_revision: 1,
+            disputed_micro_dollars: 99_000_000,
+            payment_ref: Some("pay_100".to_owned()),
+            payment_disputed_micro_dollars: 99_000_000,
+            payment_object_revision: 1,
+            payment_revision: 1,
+            payer_liability_micro_dollars: original,
+            balance_cap_micro_dollars: crate::margin::DEFAULT_PILOT_BALANCE_CAP_MICRO_USD,
+        }
+    }
+
+    #[test]
+    fn partial_dispute_loss_cancels_oversized_blocked_refund_and_prevents_double_recovery() {
+        // $100 deposit with $100 blocked refund lot, then $99 partial dispute loss:
+        // $99 of refund_payable (2500) extinguishes the loss and $1 returns to available (2110);
+        // the $100 refund lot is cancelled (never unblocked to pending), so $199 out on $100 in
+        // is impossible.
+        let refund_lot_id = RefundLotId::from_array([3; 16]);
+        let snapshot = sample_snapshot(
+            100_000_000,
+            0,
+            vec![DisputeRefundLot {
+                refund_lot: refund_lot_id,
+                principal_micro_dollars: 100_000_000,
+                state: "blocked_by_dispute".to_owned(),
+                object_revision: 2,
+                revision: 2,
+            }],
+        );
+        let request = DisputeCloseRequest {
+            event_id: EventId::from_array([4; 16]),
+            entry_id: EntryId::from_array([5; 16]),
+            processor: "stripe".to_owned(),
+            dispute_ref: "dp_99".to_owned(),
+            outcome: DisputeOutcome::Lost {
+                disputed_micro_dollars: 99_000_000,
+            },
+            now_ms: 2_000,
+        };
+        let plan = plan_dispute_close(&snapshot, &request)
+            .expect("partial loss must plan cleanly")
+            .expect("plan emitted");
+
+        let refund_updates: Vec<&RowChange> = plan
+            .changes
+            .iter()
+            .filter(|change| change.kind == ChangeKind::RefundLotUpdate)
+            .collect();
+        assert_eq!(refund_updates.len(), 1);
+        assert_eq!(
+            refund_updates[0].row.get("state"),
+            Some(&Value::Text("cancelled_dispute_lost".to_owned())),
+            "oversized blocked refund lot must be cancelled, never unblocked"
+        );
+
+        let entry = &plan.entries[0];
+        let debit_2500: i64 = entry
+            .lines
+            .iter()
+            .filter(|line| line.key.code == AccountCode::RefundPayable)
+            .map(|line| line.amount_micro_dollars)
+            .sum();
+        let credit_1150: i64 = entry
+            .lines
+            .iter()
+            .filter(|line| line.key.code == AccountCode::DisputeFundsWithheld)
+            .map(|line| line.amount_micro_dollars)
+            .sum();
+        let credit_2110: i64 = entry
+            .lines
+            .iter()
+            .filter(|line| line.key.code == AccountCode::PurchasedAvailable)
+            .map(|line| line.amount_micro_dollars)
+            .sum();
+        let debit_5500: i64 = entry
+            .lines
+            .iter()
+            .filter(|line| line.key.code == AccountCode::ChargebackLoss)
+            .map(|line| line.amount_micro_dollars)
+            .sum();
+        assert_eq!(debit_2500, 100_000_000);
+        assert_eq!(credit_1150, -99_000_000);
+        assert_eq!(credit_2110, -1_000_000);
+        assert_eq!(debit_5500, 0);
+
+        let lot_update = plan
+            .changes
+            .iter()
+            .find(|change| change.kind == ChangeKind::FundingLotDisputeUpdate)
+            .expect("funding lot update");
+        assert_eq!(
+            lot_update.row.get("charged_back_micro_dollars"),
+            Some(&Value::Int(99_000_000))
+        );
+        assert_eq!(
+            lot_update.row.get("extinguished_micro_dollars"),
+            Some(&Value::Int(99_000_000))
+        );
+    }
+
+    #[test]
+    fn dispute_loss_refuses_charged_back_plus_refunded_over_original() {
+        let mut snapshot = sample_snapshot(100_000_000, 0, Vec::new());
+        snapshot.lot.refunded_micro_dollars = 50_000_000;
+        let request = DisputeCloseRequest {
+            event_id: EventId::from_array([6; 16]),
+            entry_id: EntryId::from_array([7; 16]),
+            processor: "stripe".to_owned(),
+            dispute_ref: "dp_over".to_owned(),
+            outcome: DisputeOutcome::Lost {
+                disputed_micro_dollars: 50_000_001,
+            },
+            now_ms: 2_000,
+        };
+        assert_eq!(
+            plan_dispute_close(&snapshot, &request),
+            Err(DisputeRefusal::Arithmetic)
+        );
     }
 }

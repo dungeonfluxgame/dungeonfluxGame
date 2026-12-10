@@ -506,16 +506,19 @@ impl PostgresAccountStore {
                 .map_err(|_| StoreError::Unavailable)?;
             client
                 .query(
-                    "SELECT account_id FROM account WHERE status = 'active' AND NOT trial_barred \
-                     AND account_id > $2 \
-                     AND (trial_retry_after_ms IS NULL OR trial_retry_after_ms <= $3) \
-                     AND (trial_due OR (trial_granted_key IS NULL \
-                                        AND email_verified_at_ms IS NOT NULL \
-                                        AND email_normalized IS NOT NULL \
-                                        AND (verified_email_key IS NULL \
-                                             OR verified_key_address IS DISTINCT FROM \
-                                                email_normalized))) \
-                     ORDER BY account_id LIMIT $1",
+                    "SELECT a.account_id FROM account a WHERE a.status = 'active' \
+                     AND NOT a.trial_barred \
+                     AND NOT EXISTS (SELECT 1 FROM account_suspension s \
+                                     WHERE s.account_id = a.account_id AND s.ended_at_ms IS NULL) \
+                     AND a.account_id > $2 \
+                     AND (a.trial_retry_after_ms IS NULL OR a.trial_retry_after_ms <= $3) \
+                     AND (a.trial_due OR (a.trial_granted_key IS NULL \
+                                          AND a.email_verified_at_ms IS NOT NULL \
+                                          AND a.email_normalized IS NOT NULL \
+                                          AND (a.verified_email_key IS NULL \
+                                               OR a.verified_key_address IS DISTINCT FROM \
+                                                  a.email_normalized))) \
+                     ORDER BY a.account_id LIMIT $1",
                     &[
                         &i64::from(limit),
                         &after.as_ref().map_or(&[][..], |id| &id.as_bytes()[..]),

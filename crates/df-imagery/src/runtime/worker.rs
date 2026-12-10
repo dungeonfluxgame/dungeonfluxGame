@@ -1354,6 +1354,7 @@ where
         };
         let moderation = match dispatch::moderation(config, intent) {
             crate::backends::api::ImageModeration::Auto => "auto",
+            crate::backends::api::ImageModeration::Medium => "medium",
             crate::backends::api::ImageModeration::Low => "low",
         };
         let rating = intent

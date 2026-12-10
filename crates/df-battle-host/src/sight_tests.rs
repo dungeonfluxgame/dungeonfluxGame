@@ -138,3 +138,52 @@ fn a_pillar_in_the_voxels_gives_partial_cover() {
         "a pillar hides part of the target: {cover:?}"
     );
 }
+
+#[test]
+fn ray_blocked_handles_extreme_and_non_finite_heights_without_hanging() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use crate::sight::MAX_RAY_SAMPLES;
+
+    let calls = Arc::new(AtomicU32::new(0));
+    let counter = Arc::clone(&calls);
+    let grid = voxel_floor(6, move |_| {
+        counter.fetch_add(1, Ordering::Relaxed);
+        false
+    });
+    // Reset counter after wall discovery during `with_solids`.
+    calls.store(0, Ordering::Relaxed);
+
+    // Non-finite coordinates return false immediately with zero voxel queries.
+    assert!(!grid.ray_blocked([0.5, f32::INFINITY, 0.5], [5.0, 1.5, 0.5], (0, 0), (5, 0)));
+    assert!(!grid.ray_blocked(
+        [0.5, 1.5, 0.5],
+        [5.0, f32::NEG_INFINITY, 0.5],
+        (0, 0),
+        (5, 0)
+    ));
+    assert!(!grid.ray_blocked([0.5, f32::NAN, 0.5], [5.0, 1.5, 0.5], (0, 0), (5, 0)));
+    assert!(grid.sight3d((0, 0), f32::INFINITY, (5, 0), 1.5));
+    assert_eq!(
+        grid.cover3d((0, 0), f32::INFINITY, (5, 0), 1.5),
+        Cover::None
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+
+    // Disjoint extreme heights (1e10) are clipped out by the voxel AABB with zero queries.
+    assert!(!grid.ray_blocked([0.5, 1e10, 0.5], [5.0, 1e10, 0.5], (0, 0), (5, 0)));
+    assert!(grid.sight3d((0, 0), 1e10, (5, 0), 1e10));
+    assert_eq!(grid.cover3d((0, 0), 1e10, (5, 0), 1e10), Cover::None);
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+
+    // A ray starting inside the grid and shooting to 1e10 height is clipped to the AABB and
+    // strictly bounded by MAX_RAY_SAMPLES.
+    assert!(!grid.ray_blocked([0.5, 1.0, 0.5], [5.0, 1e10, 0.5], (0, 0), (5, 0)));
+    let evaluated = calls.load(Ordering::Relaxed);
+    assert!(
+        evaluated <= MAX_RAY_SAMPLES,
+        "ray march exceeded MAX_RAY_SAMPLES: {evaluated}"
+    );
+    assert!(grid.sight3d((0, 0), 1.0, (5, 0), 1e10));
+}

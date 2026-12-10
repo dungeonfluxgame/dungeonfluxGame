@@ -20,11 +20,22 @@ CLEANUP
 trap cleanup EXIT
 
 fail() { printf 'deploy: %s\n' "$1" >&2; exit 1; }
+check_not_revoked() {
+  local candidate=$1 revoked_file="$repository_dir/deploy/images/revoked-images" line
+  [[ -f "$revoked_file" ]] || return 0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line=${line%$'\r'}
+    [[ -z "$line" || "$line" =~ ^[[:space:]]*(#.*)?$ ]] && continue
+    [[ "$line" =~ ^sha256:[0-9a-f]{64}$ ]] || fail "Malformed entry in deploy/images/revoked-images: $line"
+    if [[ "$line" == "$candidate" ]]; then
+      fail "Refusing revoked image digest listed in deploy/images/revoked-images: $candidate"
+    fi
+  done < "$revoked_file"
+}
 if [[ $# -ne 1 ]]; then
   printf '%s\n' 'usage: deploy/demo/deploy.sh <sha256:digest|vX.Y.Z|latest|--rollback>' >&2
   exit 2
 fi
-[[ -r "$ssh_key" ]] || fail "SSH key is missing or unreadable: $ssh_key"
 
 mode=deploy
 digest=$1
@@ -44,6 +55,10 @@ elif [[ "$digest" =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alph
 fi
 if [[ "$mode" == deploy ]]; then
   [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || fail 'Expected a sha256 digest, SemVer tag (vX.Y.Z), or latest.'
+  check_not_revoked "$digest"
+fi
+[[ -r "$ssh_key" ]] || fail "SSH key is missing or unreadable: $ssh_key"
+if [[ "$mode" == deploy ]]; then
 
   public_dir="$temporary_dir/public"
   mkdir -p "$public_dir"

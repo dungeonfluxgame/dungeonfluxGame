@@ -209,11 +209,48 @@ fn origin_parts(origin: &str) -> Option<(&str, &str)> {
 /// Additional developer header prefix refused on non-developer listeners as defense-in-depth.
 const ALT_DEV_HEADER_PREFIX: &str = "x-dungeonflux-dev-";
 
+/// Reads the rightmost valid IP address from `X-Forwarded-For` (the hop appended by a trusted
+/// local reverse proxy, never a client-forged leftmost entry), falling back to `X-Real-IP`.
+pub(crate) fn rightmost_forwarded_ip(headers: &HeaderMap) -> Option<IpAddr> {
+    for value in headers.get_all("x-forwarded-for").iter().rev() {
+        if let Ok(raw) = value.to_str() {
+            for part in raw.split(',').rev() {
+                if let Ok(ip) = part.trim().parse::<IpAddr>() {
+                    return Some(ip);
+                }
+            }
+        }
+    }
+    if let Some(raw) = headers
+        .get("x-real-ip")
+        .and_then(|value| value.to_str().ok())
+        && let Ok(ip) = raw.trim().parse::<IpAddr>()
+    {
+        return Some(ip);
+    }
+    None
+}
+
+/// Resolves the effective client IP for per-client rate limiting and concurrency caps.
+///
+/// When `peer_ip` is loopback (`127.0.0.1` / `::1`, i.e. a trusted local reverse proxy), extracts
+/// the rightmost valid `IpAddr` from `X-Forwarded-For` (falling back to `X-Real-IP`, then
+/// `peer_ip`). For any non-loopback peer, forwarded headers are untrusted and ignored.
+pub(crate) fn client_ip_for_peer(peer_ip: Option<IpAddr>, headers: &HeaderMap) -> Option<IpAddr> {
+    let peer = peer_ip?;
+    if peer.is_loopback()
+        && let Some(forwarded) = rightmost_forwarded_ip(headers)
+    {
+        return Some(forwarded);
+    }
+    Some(peer)
+}
+
 /// Reads the rightmost comma-separated `X-Forwarded-Proto` value (the entry appended by the
 /// reverse proxy closest to this host). Returns `Ok(None)` when absent, `Ok(Some(true/false))`
 /// for `https`/`http`, and `Err(())` on non-ASCII or unrecognised values (fail closed).
 pub(crate) fn rightmost_forwarded_proto_https(headers: &HeaderMap) -> Result<Option<bool>, ()> {
-    let Some(last) = headers.get_all("x-forwarded-proto").into_iter().last() else {
+    let Some(last) = headers.get_all("x-forwarded-proto").into_iter().next_back() else {
         return Ok(None);
     };
     let text = last.to_str().map_err(|_| ())?;
@@ -391,4 +428,63 @@ pub fn check_for_peer(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod client_ip_tests {
+    use std::net::IpAddr;
+
+    use axum::http::{HeaderMap, HeaderValue};
+
+    use super::client_ip_for_peer;
+
+    #[test]
+    fn client_ip_for_peer_uses_rightmost_forwarded_only_for_loopback_proxies() {
+        let loopback_v4: IpAddr = "127.0.0.1".parse().unwrap();
+        let loopback_v6: IpAddr = "::1".parse().unwrap();
+        let direct_peer: IpAddr = "198.51.100.50".parse().unwrap();
+        let client_a: IpAddr = "203.0.113.10".parse().unwrap();
+        let client_b: IpAddr = "203.0.113.11".parse().unwrap();
+
+        let mut xff_a = HeaderMap::new();
+        xff_a.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("10.0.0.1, 203.0.113.10"),
+        );
+        let mut xff_b = HeaderMap::new();
+        xff_b.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.11"));
+        let mut real_ip = HeaderMap::new();
+        real_ip.insert("x-real-ip", HeaderValue::from_static("203.0.113.10"));
+
+        // Loopback proxy honors rightmost XFF and falls back to X-Real-IP, then peer_ip.
+        assert_eq!(
+            client_ip_for_peer(Some(loopback_v4), &xff_a),
+            Some(client_a)
+        );
+        assert_eq!(
+            client_ip_for_peer(Some(loopback_v6), &xff_b),
+            Some(client_b)
+        );
+        assert_eq!(
+            client_ip_for_peer(Some(loopback_v4), &real_ip),
+            Some(client_a)
+        );
+        assert_eq!(
+            client_ip_for_peer(Some(loopback_v4), &HeaderMap::new()),
+            Some(loopback_v4)
+        );
+
+        // Non-loopback peers cannot spoof X-Forwarded-For or X-Real-IP.
+        assert_eq!(
+            client_ip_for_peer(Some(direct_peer), &xff_a),
+            Some(direct_peer)
+        );
+        assert_eq!(
+            client_ip_for_peer(Some(direct_peer), &real_ip),
+            Some(direct_peer)
+        );
+
+        // Absent peer_ip never trusts forwarded headers.
+        assert_eq!(client_ip_for_peer(None, &xff_a), None);
+    }
 }

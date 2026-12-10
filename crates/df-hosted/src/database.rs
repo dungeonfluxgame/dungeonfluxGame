@@ -361,6 +361,10 @@ pub(crate) const MIGRATIONS: &[(i32, &str)] = &[
         include_str!("../migrations/0114_account_records_round4.sql"),
     ),
     (
+        115,
+        include_str!("../migrations/0115_checkout_on_hold_status.sql"),
+    ),
+    (
         58,
         include_str!("../../df-persistence/migrations/0058_portal_runtime_media_read.sql"),
     ),
@@ -453,6 +457,10 @@ pub(crate) const MIGRATIONS: &[(i32, &str)] = &[
     (
         92,
         include_str!("../../df-persistence/migrations/0092_finance_balance_cap_invariant.sql"),
+    ),
+    (
+        93,
+        include_str!("../../df-persistence/migrations/0093_finance_r5_invariants.sql"),
     ),
 ];
 

@@ -235,23 +235,44 @@ impl Paypal {
     /// order decides everything: an approved order is captured however long ago it was approved, a
     /// completed one is verified and credited, one awaiting approval or with a pending capture
     /// stays pending, and a voided one is closed. The capture call itself is idempotent, so every
-    /// caller (the browser return, the webhooks and the sweep) may repeat this safely.
+    /// caller (the webhooks and the sweep) may repeat this safely.
     pub(super) async fn complete(
         &self,
         operation: CheckoutId,
         order_id: &str,
         finance: &Finance,
     ) -> Result<Completion, Error> {
-        let account = {
+        self.complete_inner(operation, order_id, finance, false)
+            .await
+    }
+
+    /// Browser-return completion path: skips DB writes and synchronous outbound `inspect` calls
+    /// when the receipt is already `paid`, and never stamps `capture_started_at` until PayPal
+    /// confirms the order is `APPROVED` or `COMPLETED`.
+    pub(super) async fn complete_from_return(
+        &self,
+        operation: CheckoutId,
+        order_id: &str,
+        finance: &Finance,
+    ) -> Result<Completion, Error> {
+        self.complete_inner(operation, order_id, finance, true)
+            .await
+    }
+
+    async fn complete_inner(
+        &self,
+        operation: CheckoutId,
+        order_id: &str,
+        finance: &Finance,
+        from_return: bool,
+    ) -> Result<Completion, Error> {
+        let (account, already_paid, closed, capture_marker) = {
             let connection = self.connection.lock().await;
             let row = connection
                 .client
                 .query_opt(
-                    "UPDATE hosted.paypal_checkout SET \
-                     capture_started_at=coalesce(capture_started_at,clock_timestamp()), \
-                     cancelled = cancelled AND closed \
-                     WHERE operation_id=$1 AND paypal_order_id=$2 AND is_test_mode=$3 \
-                     RETURNING account_id,paid,capture_marker,closed",
+                    "SELECT account_id,paid,capture_marker,closed FROM hosted.paypal_checkout \
+                     WHERE operation_id=$1 AND paypal_order_id=$2 AND is_test_mode=$3",
                     &[
                         &&operation.as_bytes()[..],
                         &order_id,
@@ -261,30 +282,35 @@ impl Paypal {
                 .await
                 .map_err(Error::Database)?
                 .ok_or(Error::Mismatch)?;
-            if row.try_get::<_, bool>(1).map_err(Error::Database)? {
-                // Already credited: the order is still read, so a refund or a reversal PayPal has
-                // made since is applied, not skipped because the browser came back.
-                drop(connection);
-                self.reconcile_refunds(finance, order_id).await?;
-                return Ok(Completion::Credited);
-            }
-            if row.try_get::<_, bool>(3).map_err(Error::Database)? {
-                return Ok(Completion::Void);
-            }
-            match row
-                .try_get::<_, Option<String>>(2)
-                .map_err(Error::Database)?
-                .as_deref()
-            {
-                None => {}
-                // The payment was taken back: the checkout is over, which is not a refusal.
-                Some("REVERSED") => return Ok(Completion::Void),
-                Some(_) => return Err(Error::Mismatch),
-            }
             let account: Vec<u8> = row.try_get(0).map_err(Error::Database)?;
             let account: [u8; 16] = account.try_into().map_err(|_| Error::Mismatch)?;
-            account
+            (
+                account,
+                row.try_get::<_, bool>(1).map_err(Error::Database)?,
+                row.try_get::<_, bool>(3).map_err(Error::Database)?,
+                row.try_get::<_, Option<String>>(2)
+                    .map_err(Error::Database)?,
+            )
         };
+        if already_paid {
+            if from_return {
+                // Already credited: return immediately from browser return without issuing a DB
+                // UPDATE or synchronous outbound PayPal inspect call (webhooks and the hourly
+                // sweep handle post-payment refund reconciliation).
+                return Ok(Completion::Credited);
+            }
+            self.reconcile_refunds(finance, order_id).await?;
+            return Ok(Completion::Credited);
+        }
+        if closed {
+            return Ok(Completion::Void);
+        }
+        match capture_marker.as_deref() {
+            None => {}
+            // The payment was taken back: the checkout is over, which is not a refusal.
+            Some("REVERSED") => return Ok(Completion::Void),
+            Some(_) => return Err(Error::Mismatch),
+        }
         let _claim = claim_settlement(&self.creations, account, *operation.as_bytes())?;
         let operation_hex = df_commerce::finance_ids::hex(operation.as_bytes());
         match self.provider.capture(order_id, &operation_hex).await {
@@ -292,14 +318,26 @@ impl Paypal {
             // The processor refused the capture (an order it already captured answers this way, as
             // does one that was never approved): the authoritative order read below decides.
             Err(Error::Rejected) => {}
-            Err(error) => return Err(error),
+            Err(error) => {
+                // Only stamp `capture_started_at` if PayPal confirms the order is actually
+                // APPROVED or COMPLETED, so transient capture failures on approved orders remain
+                // sweepable while unapproved visits never stamp `capture_started_at`.
+                if let Ok(order) = self.provider.inspect(order_id).await
+                    && matches!(order.status.as_str(), "APPROVED" | "COMPLETED")
+                {
+                    let _ = self.mark_capture_started(operation).await;
+                }
+                return Err(error);
+            }
         }
         // Inspect also supplies custom_id when the capture response omits purchase-unit details.
         let order = self.provider.inspect(order_id).await?;
         match order.status.as_str() {
-            "COMPLETED" => {}
-            // Awaiting approval: nothing to write. The approval marker stays, so the sweep keeps
-            // asking, and a cancellation that raced an approval cannot hide the order.
+            "COMPLETED" => {
+                self.mark_capture_started(operation).await?;
+            }
+            // Awaiting approval: never stamp `capture_started_at` or clear `cancelled` on an
+            // unapproved order visit.
             "CREATED" | "PAYER_ACTION_REQUIRED" | "SAVED" | "PENDING_APPROVAL" => {
                 return Ok(Completion::Pending);
             }
@@ -307,8 +345,11 @@ impl Paypal {
                 self.close(operation).await?;
                 return Ok(Completion::Void);
             }
-            // Approved but not captured yet: the next attempt captures it.
-            "APPROVED" => return Ok(Completion::Pending),
+            // Approved but not captured yet: stamp `capture_started_at` so the sweep recovers it.
+            "APPROVED" => {
+                self.mark_capture_started(operation).await?;
+                return Ok(Completion::Pending);
+            }
             _ => return Err(Error::Mismatch),
         }
         let Some(capture) = verified_capture(&order, order_id, &operation_hex)? else {
@@ -324,6 +365,24 @@ impl Paypal {
         )
         .await?;
         Ok(Completion::Credited)
+    }
+
+    /// Stamps `capture_started_at` and clears any non-closed cancellation only after PayPal
+    /// confirms the order is `APPROVED` or `COMPLETED`.
+    async fn mark_capture_started(&self, operation: CheckoutId) -> Result<(), Error> {
+        let connection = self.connection.lock().await;
+        connection
+            .client
+            .execute(
+                "UPDATE hosted.paypal_checkout SET \
+                 capture_started_at=coalesce(capture_started_at,clock_timestamp()), \
+                 cancelled = cancelled AND closed \
+                 WHERE operation_id=$1",
+                &[&&operation.as_bytes()[..]],
+            )
+            .await
+            .map_err(Error::Database)?;
+        Ok(())
     }
 
     /// Ends an attempt whose approval page was never stored, in one conditional statement: `None`
@@ -1074,7 +1133,33 @@ impl Paypal {
             .try_get(0)
             .map_err(Error::Database)?;
         if !matches!(fact, Fact::Denied) {
-            let settled = settlement::reconcile(&transaction, finance, &receipt).await?;
+            let settled = match settlement::reconcile(&transaction, finance, &receipt).await {
+                Ok(settled) => settled,
+                Err(Error::BalanceCapExceeded) => {
+                    // Terminal balance-cap collision on dispute reversal/correction: flag `on_hold`
+                    // for operator remediation and commit so PayPal stops 503 retry storms.
+                    transaction
+                        .execute(
+                            "UPDATE hosted.paypal_checkout SET on_hold = true \
+                             WHERE operation_id=$1",
+                            &[&&operation.as_bytes()[..]],
+                        )
+                        .await
+                        .map_err(Error::Database)?;
+                    transaction.commit().await.map_err(Error::Database)?;
+                    df_observe::record_audit_line(
+                        "hosted.paypal_reconcile_balance_cap_exceeded",
+                        format!(
+                            "SPEND paypal_reconcile_balance_cap_exceeded operation={} \
+                             status={} action=operator_review_required",
+                            df_commerce::finance_ids::hex(operation.as_bytes()),
+                            fact.kind()
+                        ),
+                    );
+                    return Err(Error::BalanceCapExceeded);
+                }
+                Err(error) => return Err(error),
+            };
             if settled.ledger.found {
                 // A lot exists whether or not the acknowledgement of its posting ever committed
                 // (the posting and the receipt are two commits), so the credit is real and the

@@ -19,8 +19,8 @@ use df_commerce::hold_back::{
 use df_commerce::ledger::CurrencyTag;
 use df_commerce::plan::{ChangeKind, EventKind, FinancePlan, Row, RowChange};
 use df_commerce::refund::{
-    RefundPaidRequest, RefundRefusal, RefundRequest, plan_refund_observed, plan_refund_paid,
-    plan_refund_request, plan_refund_returned,
+    RefundPaidRequest, RefundPolicy, RefundRefusal, RefundRequest, plan_refund_observed,
+    plan_refund_paid, plan_refund_request, plan_refund_returned,
 };
 
 use crate::ports::{FencePort, MediaPort, MemberPort, RefundCall, RefundProcessor};
@@ -166,7 +166,8 @@ enum RefundClaim {
 }
 
 impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
-    /// 14.1: requests a refund of unspent purchased credit, newest lots first.
+    /// 14.1: requests a refund of unspent purchased credit, newest lots first, enforcing the
+    /// standard 14-day untouched-pack refund policy.
     /// Idempotent by `(payer, operation)`: a retry returns the first refund's id.
     pub async fn request_refund(
         &mut self,
@@ -174,6 +175,26 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
         operation: OperationKey,
         amount_micro_dollars: u64,
         currency: CurrencyTag,
+    ) -> Result<RefundId, FinanceError> {
+        self.request_refund_with_policy(
+            payer,
+            operation,
+            amount_micro_dollars,
+            currency,
+            RefundPolicy::StandardFourteenDayUntouched,
+        )
+        .await
+    }
+
+    /// Same as [`Self::request_refund`], with an explicit [`RefundPolicy`] so operator defect or
+    /// shutdown remedies can override the 14-day untouched-pack constraint.
+    pub async fn request_refund_with_policy(
+        &mut self,
+        payer: PayerId,
+        operation: OperationKey,
+        amount_micro_dollars: u64,
+        currency: CurrencyTag,
+        policy: RefundPolicy,
     ) -> Result<RefundId, FinanceError> {
         let refund = RefundId::from_array(self.id());
         let request = RefundRequest {
@@ -185,6 +206,7 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
                 .collect(),
             operation,
             amount_micro_dollars,
+            policy,
             now_ms: self.clock.now_ms(),
         };
         let args = json!({"payer": payer.hex(), "operation": operation.hex()});
@@ -773,6 +795,7 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
         lot: LotId,
         request: &df_commerce::dispute_correction::DisputeCorrectionRequest,
         balance_cap_micro_dollars: u64,
+        reserved_micro_dollars_sql: Option<&str>,
     ) -> Result<Option<Committed>, FinanceError> {
         let key = business_key(
             "dispute_correction",
@@ -805,9 +828,16 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
         let Some(mut snapshot) = parse_dispute_snapshot(&document)? else {
             return Err(FinanceError::Stale);
         };
-        snapshot.payer_liability_micro_dollars =
+        let liability =
             crate::service::query_payer_liability_micro_dollars(transaction, snapshot.payer)
                 .await?;
+        let reserved = crate::service::query_reserved_micro_dollars(
+            transaction,
+            snapshot.payer,
+            reserved_micro_dollars_sql,
+        )
+        .await?;
+        snapshot.payer_liability_micro_dollars = liability.saturating_add(reserved);
         snapshot.balance_cap_micro_dollars = balance_cap_micro_dollars;
         match df_commerce::dispute_correction::plan_dispute_correction(&snapshot, request)
             .map_err(FinanceError::Dispute)?

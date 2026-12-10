@@ -520,15 +520,7 @@ impl NativeFalMediaProvider {
                 "duration": p.duration_seconds.to_string(),
             })
         } else {
-            json!({
-                "prompt": semantic.prompt,
-                "image_url": frame.locator,
-                "duration": p.duration_seconds.to_string(),
-                "resolution": p.resolution,
-                "seed": p.seed,
-                "enable_safety_checker": p.safety,
-                "enable_prompt_expansion": p.prompt_expansion,
-            })
+            wan_video_body(&semantic.prompt, p, &frame.locator)
         };
         self.submit(
             request.checked(),
@@ -570,13 +562,7 @@ impl NativeFalMediaProvider {
             Duration::from_secs(u64::from(p.duration_seconds)),
             UsageUnit::AudioMillisecond,
         )?;
-        let body = json!({
-            "prompt": semantic.intent,
-            "seconds_total": p.duration_seconds,
-            "num_inference_steps": p.steps,
-            "seed": p.seed,
-            "enable_safety_checker": p.safety,
-        });
+        let body = sound_body(&semantic.intent, p);
         let expected = ExpectedMedia::Sound(p.clone(), semantic.loop_metadata);
         self.submit(request.checked(), owner, body, expected, cancellation)
             .await
@@ -1221,6 +1207,30 @@ fn validate_output(
     }
 }
 
+/// Builds a WAN video submission body with the safety checker unconditionally enabled.
+fn wan_video_body(prompt: &str, profile: &FalVideoProfile, image_url: &str) -> Value {
+    json!({
+        "prompt": prompt,
+        "image_url": image_url,
+        "duration": profile.duration_seconds.to_string(),
+        "resolution": profile.resolution,
+        "seed": profile.seed,
+        "enable_safety_checker": true,
+        "enable_prompt_expansion": profile.prompt_expansion,
+    })
+}
+
+/// Builds a sound submission body with the safety checker unconditionally enabled.
+fn sound_body(intent: &str, profile: &FalSoundProfile) -> Value {
+    json!({
+        "prompt": intent,
+        "seconds_total": profile.duration_seconds,
+        "num_inference_steps": profile.steps,
+        "seed": profile.seed,
+        "enable_safety_checker": true,
+    })
+}
+
 /// The Seedance 2 request body: the profile's resolution, duration and aspect ratio, and its
 /// pictures as `input` takes them. The codec is H.264, the one video codec the container check
 /// accepts; audio is on (an AAC track, which Seedance's clips may carry) and costs the same.
@@ -1355,7 +1365,7 @@ const MAXIMUM_QUEUE_URL_BYTES: usize = 2_048;
 
 /// Strips the permitted queue origin (`https://queue.fal.run`, or the configured loopback fixture
 /// origin in tests) from `url`, returning the leading-slash path.
-fn strip_queue_origin<'a>(url: &'a str, fixture_api: Option<SocketAddr>) -> Option<&'a str> {
+fn strip_queue_origin(url: &str, fixture_api: Option<SocketAddr>) -> Option<&str> {
     if let Some(rest) = url.strip_prefix("https://queue.fal.run")
         && rest.starts_with('/')
     {
@@ -1603,5 +1613,42 @@ mod frame_shape_tests {
                 "expected rejected queue URL: {rejected:?}"
             );
         }
+    }
+
+    #[test]
+    fn fal_payloads_unconditionally_enable_safety_checker() {
+        use super::{FalSoundProfile, FalVideoProfile, sound_body, wan_video_body};
+        use serde_json::Value;
+        use std::time::Duration;
+
+        let video = FalVideoProfile {
+            model: "fal-ai/wan-25-preview/image-to-video".to_owned(),
+            duration_seconds: 5,
+            resolution: "480p".to_owned(),
+            width: 640,
+            height: 480,
+            accepted_duration_min: Duration::from_secs(5),
+            accepted_duration_max: Duration::from_secs(5),
+            seed: 1,
+            safety: false,
+            prompt_expansion: false,
+        };
+        let video_payload = wan_video_body("Lanterns sway", &video, "https://fal.media/a.png");
+        assert_eq!(video_payload["enable_safety_checker"], Value::Bool(true));
+
+        let sound = FalSoundProfile {
+            model: "fal-ai/stable-audio-25/text-to-audio".to_owned(),
+            duration_seconds: 2,
+            steps: 20,
+            seed: 1,
+            safety: false,
+            sample_rate: 8000,
+            channels: 1,
+            bits_per_sample: 16,
+            accepted_duration_min: Duration::from_secs(1),
+            accepted_duration_max: Duration::from_secs(5),
+        };
+        let sound_payload = sound_body("Rain on stone", &sound);
+        assert_eq!(sound_payload["enable_safety_checker"], Value::Bool(true));
     }
 }

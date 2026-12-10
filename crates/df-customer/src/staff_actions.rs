@@ -79,6 +79,15 @@ pub enum ActionStart {
     Ready(ActionTicket),
 }
 
+/// Outcome of recording a console audit event under an `operation`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConsoleAuditOutcome {
+    /// Newly recorded under `operation`; the caller may apply the mutation.
+    Recorded(OperatorAuditRecord),
+    /// An identical earlier request already recorded under `operation`; do not mutate again.
+    Replayed(OperatorAuditRecord),
+}
+
 /// An admitted action, from `begin_action` to `finish_action`.
 #[derive(Debug)]
 pub struct ActionTicket {
@@ -283,6 +292,22 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
         if proof.fingerprint != fingerprint || proof.basis.account != basis.account {
             return Err(OperatorError::PayloadConflict);
         }
+        let now_ms = self.clock.now_ms();
+        if proof.consumed_at_ms.is_some() || proof.expires_at_ms <= now_ms {
+            return Err(OperatorError::CodeRefused);
+        }
+        if proof.basis.session != basis.session
+            || proof.basis.enrolment_generation != basis.enrolment_generation
+            || proof.basis.credential_generation != basis.credential_generation
+        {
+            return Err(OperatorError::ConfirmedMfaRequired);
+        }
+        if request.target == basis.account {
+            return Err(OperatorError::SelfTarget);
+        }
+        if self.holds_grant(request.target).await? {
+            return Err(OperatorError::StaffTarget);
+        }
         Ok(Some(ActionStart::Ready(ActionTicket {
             request: request.clone(),
             basis: proof.basis,
@@ -308,8 +333,9 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
 
     /// Records one console action that has no code step (refunds, credits, reviews, provider
     /// switches, an email shown): on the caller's live second step, keyed by `operation`. A
-    /// repeat by the same operator returns the first row; another operator's is
-    /// `PayloadConflict`. A reason about a customer account goes to the reason store.
+    /// repeat by the same operator with the same action, target and reason returns the first row;
+    /// another operator or any differing payload is `PayloadConflict`. A reason about a customer
+    /// account goes to the reason store.
     pub async fn record_console_event(
         &self,
         caller: StaffCaller,
@@ -318,20 +344,59 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
         reason: OperatorReason,
         operation: OperationId,
     ) -> Result<OperatorAuditRecord, OperatorError> {
+        Ok(
+            match self
+                .record_console_event_outcome(caller, action, target, reason, operation)
+                .await?
+            {
+                ConsoleAuditOutcome::Recorded(record) | ConsoleAuditOutcome::Replayed(record) => {
+                    record
+                }
+            },
+        )
+    }
+
+    /// Like [`Self::record_console_event`], but distinguishes a newly recorded audit row from an
+    /// identical replay so callers never re-apply non-idempotent side effects on replay.
+    pub async fn record_console_event_outcome(
+        &self,
+        caller: StaffCaller,
+        action: OperatorAuditAction,
+        target: OperatorAuditTarget,
+        reason: OperatorReason,
+        operation: OperationId,
+    ) -> Result<ConsoleAuditOutcome, OperatorError> {
         let (_, basis) = self
             .session_grant(caller)
             .await?
             .ok_or(OperatorError::ConfirmedMfaRequired)?;
         if let Some(first) = self.store.audit_for_operation(operation).await? {
-            return match first.event.basis {
-                OperatorAuditBasis::Session(known) if known.account == caller.account => Ok(first),
-                _ => Err(OperatorError::PayloadConflict),
+            let same_operator = matches!(
+                first.event.basis,
+                OperatorAuditBasis::Session(known) if known.account == caller.account
+            );
+            let same_reason = match &target {
+                OperatorAuditTarget::Account(_) => self
+                    .store
+                    .reason(operation)
+                    .await?
+                    .is_some_and(|stored| !stored.is_redacted && stored.text == reason.as_str()),
+                _ => first.event.reason == reason,
             };
+            if same_operator
+                && first.event.action == action
+                && first.event.target == target
+                && same_reason
+            {
+                return Ok(ConsoleAuditOutcome::Replayed(first));
+            }
+            return Err(OperatorError::PayloadConflict);
         }
         let mut hash = Sha256::new();
         hash.update(b"dungeonflux.console-event/1");
         hash.update((action as i16).to_be_bytes());
         hash.update(operation.as_bytes());
+        hash.update(reason.as_str().as_bytes());
         let now_ms = self.clock.now_ms();
         let account_reason = match target {
             OperatorAuditTarget::Account(account) => Some(account),
@@ -353,7 +418,7 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
             at_ms: now_ms,
             reverses: None,
         };
-        match account_reason {
+        let record = match account_reason {
             Some(target_account) => {
                 self.store
                     .finish_action(
@@ -365,16 +430,17 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
                         },
                         now_ms,
                     )
-                    .await
+                    .await?
             }
             None => {
                 let id = self
                     .store
                     .record_audit(caller.account, audit.clone())
                     .await?;
-                Ok(OperatorAuditRecord { id, event: audit })
+                OperatorAuditRecord { id, event: audit }
             }
-        }
+        };
+        Ok(ConsoleAuditOutcome::Recorded(record))
     }
 
     /// One audit row by id, and the operation of a reverse of it that applied (or may have: an

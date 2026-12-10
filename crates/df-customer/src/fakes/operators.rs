@@ -84,6 +84,18 @@ impl MemoryOperatorStore {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn mark_action_proof_consumed(&self, operation: OperationId, at_ms: u64) {
+        if let Some(proof) = self
+            .lock()
+            .action_proofs
+            .iter_mut()
+            .find(|proof| proof.operation == operation)
+        {
+            proof.consumed_at_ms = Some(at_ms);
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }

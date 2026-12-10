@@ -571,10 +571,11 @@ async fn revoked_expired_and_stale_sessions_are_concealed() {
     let stale = harness_with(
         FakeSource::answering(Err(DraftDeliveryError::NotFound), Ok(())),
         START_MS,
-        99,
+        1,
         START_MS + 30 * DAY_MS,
     )
     .await;
+    stale.store.bump_credential_generation(stale.owner);
     let reply = stale
         .send(
             Method::GET,

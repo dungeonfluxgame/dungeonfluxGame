@@ -671,3 +671,240 @@ async fn pricing_margin_requires_operator_authorization_and_updates_dynamically(
     assert_eq!(too_high.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(too_high.code(), "invalid");
 }
+
+#[tokio::test]
+async fn pricing_margin_rejects_operation_reuse_with_different_payload_without_mutating() {
+    let harness = Harness::new().await;
+    let mut console = console(&harness).await;
+
+    let op_first = console.operator.operation().await;
+    let updated = console
+        .operator
+        .post(
+            "/app/api/admin/pricing/margin",
+            &json!({
+                "profit_margin_bps": 3_500,
+                "reason": "holiday promotion adjustment",
+                "operation": op_first,
+            }),
+        )
+        .await;
+    assert_eq!(updated.status, StatusCode::OK);
+    assert_eq!(updated.json()["profit_margin_bps"], json!(3_500));
+
+    // Reusing the same operation id with a different margin returns 409 Conflict and never mutates.
+    let diff_margin = console
+        .operator
+        .post(
+            "/app/api/admin/pricing/margin",
+            &json!({
+                "profit_margin_bps": 5_000,
+                "reason": "holiday promotion adjustment",
+                "operation": op_first,
+            }),
+        )
+        .await;
+    assert_eq!(diff_margin.status, StatusCode::CONFLICT);
+    assert_eq!(diff_margin.code(), "stale_form");
+    assert_eq!(diff_margin.json()["reason"], json!("operation_reused"));
+    assert_eq!(
+        console
+            .operator
+            .get("/app/api/admin/pricing/margin")
+            .await
+            .json()["profit_margin_bps"],
+        json!(3_500)
+    );
+
+    // Reusing the same operation id with a different reason also returns 409 Conflict.
+    let diff_reason = console
+        .operator
+        .post(
+            "/app/api/admin/pricing/margin",
+            &json!({
+                "profit_margin_bps": 3_500,
+                "reason": "altered audit reason",
+                "operation": op_first,
+            }),
+        )
+        .await;
+    assert_eq!(diff_reason.status, StatusCode::CONFLICT);
+    assert_eq!(diff_reason.code(), "stale_form");
+    assert_eq!(
+        console
+            .operator
+            .get("/app/api/admin/pricing/margin")
+            .await
+            .json()["profit_margin_bps"],
+        json!(3_500)
+    );
+
+    // Exact replay of a same-value operation succeeds idempotently without adding another row.
+    let op_noop = console.operator.operation().await;
+    let noop_first = console
+        .operator
+        .post(
+            "/app/api/admin/pricing/margin",
+            &json!({
+                "profit_margin_bps": 3_500,
+                "reason": "confirm current margin",
+                "operation": op_noop,
+            }),
+        )
+        .await;
+    assert_eq!(noop_first.status, StatusCode::OK);
+    let audit_before = console
+        .operator
+        .get("/app/api/admin/audit")
+        .await
+        .json()
+        .as_array()
+        .unwrap()
+        .len();
+    let noop_replay = console
+        .operator
+        .post(
+            "/app/api/admin/pricing/margin",
+            &json!({
+                "profit_margin_bps": 3_500,
+                "reason": "confirm current margin",
+                "operation": op_noop,
+            }),
+        )
+        .await;
+    assert_eq!(noop_replay.status, StatusCode::OK);
+    let audit_after = console
+        .operator
+        .get("/app/api/admin/audit")
+        .await
+        .json()
+        .as_array()
+        .unwrap()
+        .len();
+    assert_eq!(audit_before, audit_after);
+}
+
+#[tokio::test]
+async fn refund_and_goodwill_credit_reject_self_target_and_enforce_closed_loop_cap() {
+    let harness = Harness::new().await;
+    let mut console = console(&harness).await;
+    let operator_account = console.operator.account_id().await;
+    let operator_id = account_text(operator_account);
+    harness
+        .ports
+        .finance
+        .credit_purchase(operator_account, 2_000, "self-seed");
+    let operator_detail = console
+        .operator
+        .get(&format!("/app/api/admin/accounts/{operator_id}"))
+        .await
+        .json();
+    let operator_lot = operator_detail["refundable_lots"][0]["lot_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let operator_balance_before = harness
+        .ports
+        .finance
+        .operator_balance(operator_account)
+        .await
+        .unwrap();
+
+    // Self-target refund is forbidden.
+    let op_self_refund = console.operator.operation().await;
+    let self_refund = console
+        .operator
+        .post(
+            "/app/api/admin/refunds",
+            &json!({
+                "account_id": operator_id,
+                "lot_id": operator_lot,
+                "amount_cents": 500,
+                "reason": "self refund attempt",
+                "operation": op_self_refund,
+            }),
+        )
+        .await;
+    assert_eq!(self_refund.status, StatusCode::FORBIDDEN);
+    assert_eq!(self_refund.code(), "forbidden");
+    assert_eq!(self_refund.json()["refusal"], json!("staff_action_on_self"));
+
+    // Self-target goodwill credit is forbidden.
+    let op_self_credit = console.operator.operation().await;
+    let self_credit = console
+        .operator
+        .post(
+            "/app/api/admin/credits",
+            &json!({
+                "account_id": operator_id,
+                "amount_cents": 500,
+                "reason": "self credit attempt",
+                "support_case": "CASE-SELF",
+                "operation": op_self_credit,
+            }),
+        )
+        .await;
+    assert_eq!(self_credit.status, StatusCode::FORBIDDEN);
+    assert_eq!(self_credit.code(), "forbidden");
+    assert_eq!(self_credit.json()["refusal"], json!("staff_action_on_self"));
+    assert_eq!(
+        harness
+            .ports
+            .finance
+            .operator_balance(operator_account)
+            .await
+            .unwrap(),
+        operator_balance_before
+    );
+
+    // Goodwill credit exceeding the $500 closed-loop pilot cap (50_000 cents) is refused.
+    let customer_balance_before = harness
+        .ports
+        .finance
+        .operator_balance(console.customer)
+        .await
+        .unwrap();
+    let op_over_cap = console.operator.operation().await;
+    let over_cap = console
+        .operator
+        .post(
+            "/app/api/admin/credits",
+            &json!({
+                "account_id": console.customer_id,
+                "amount_cents": 50_001,
+                "reason": "over pilot cap",
+                "support_case": "CASE-CAP",
+                "operation": op_over_cap,
+            }),
+        )
+        .await;
+    assert_eq!(over_cap.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(over_cap.json()["refusal"], json!("amount_out_of_range"));
+
+    // Cumulative balance push over $500 (customer already has $30; +$480 = $510) is also refused.
+    let op_cumulative = console.operator.operation().await;
+    let cumulative = console
+        .operator
+        .post(
+            "/app/api/admin/credits",
+            &json!({
+                "account_id": console.customer_id,
+                "amount_cents": 48_000,
+                "reason": "cumulative cap test",
+                "support_case": "CASE-CUMULATIVE",
+                "operation": op_cumulative,
+            }),
+        )
+        .await;
+    assert_eq!(cumulative.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(cumulative.json()["refusal"], json!("amount_out_of_range"));
+    assert_eq!(
+        harness
+            .ports
+            .finance
+            .operator_balance(console.customer)
+            .await
+            .unwrap(),
+        customer_balance_before
+    );
+}

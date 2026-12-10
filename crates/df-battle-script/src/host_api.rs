@@ -25,6 +25,23 @@ pub(crate) const MAX_JSON_BYTES: usize = 262_144;
 pub(crate) const MAX_IDENTIFIER_BYTES: usize = 256;
 /// Maximum log lines buffered while a tick is held for a phone roll.
 pub(crate) const MAX_HELD_LINES: usize = 4_096;
+/// Maximum absolute height (in metres above a square's floor) accepted by 3D sight/cover queries.
+pub(crate) const MAX_SIGHT_HEIGHT_M: f64 = 1_000.0;
+/// Maximum character length of a sanitized `host.log` field key.
+const MAX_LOG_KEY_LEN: usize = 64;
+/// Structured `df-observe` audit context keys that Lua scripts must never spoof or suppress.
+const RESERVED_AUDIT_KEYS: &[&str] = &[
+    "op",
+    "seat",
+    "room",
+    "rev",
+    "ms",
+    "operation_hash",
+    "seat_hash",
+    "elapsed_ms",
+    "duration_ms",
+    "commit_ms",
+];
 
 fn check_budget_exhausted(exhausted: &Option<Arc<AtomicBool>>) -> mlua::Result<()> {
     if exhausted
@@ -635,10 +652,15 @@ fn sight_points(
     grid: &dyn BattleGrid,
     (from_col, from_row, from_h, to_col, to_row, to_h): (i64, i64, f64, i64, i64, f64),
 ) -> mlua::Result<Option<(GridSquare, f32, GridSquare, f32)>> {
-    if !from_h.is_finite() || !to_h.is_finite() {
-        return Err(mlua::Error::runtime(
-            "sight heights must be finite numbers of metres",
-        ));
+    if !from_h.is_finite()
+        || !to_h.is_finite()
+        || from_h.abs() > MAX_SIGHT_HEIGHT_M
+        || to_h.abs() > MAX_SIGHT_HEIGHT_M
+    {
+        return Err(mlua::Error::runtime(format!(
+            "sight heights must be finite numbers within [-{MAX_SIGHT_HEIGHT_M}, \
+             {MAX_SIGHT_HEIGHT_M}] metres"
+        )));
     }
     let squares = square_pair(grid, (from_col, from_row, to_col, to_row));
     // Metres above a floor fit an f32; the narrowing only rounds.
@@ -713,6 +735,27 @@ pub(crate) fn write_line(head: &str, fields: &JsonValue) {
     df_observe::record_audit_line("BATTLE", line_text(head, fields));
 }
 
+/// Sanitizes a `host.log` field key to strictly `[A-Za-z0-9_.-]` (capped at [`MAX_LOG_KEY_LEN`])
+/// and prefixes reserved `df-observe` audit context keys with `field_` so scripts cannot spoof or
+/// suppress structured audit metadata.
+fn sanitize_log_key(key: &str) -> String {
+    let mut sanitized = String::with_capacity(key.len().min(MAX_LOG_KEY_LEN));
+    for ch in key.chars().take(MAX_LOG_KEY_LEN) {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '-') {
+            sanitized.push(ch);
+        } else {
+            sanitized.push('_');
+        }
+    }
+    if sanitized.is_empty() {
+        return "field".to_owned();
+    }
+    if RESERVED_AUDIT_KEYS.contains(&sanitized.as_str()) {
+        return format!("field_{sanitized}");
+    }
+    sanitized
+}
+
 /// `BATTLE <head> k=v ...`, keys in order.
 fn line_text(head: &str, fields: &JsonValue) -> String {
     let extra = match fields {
@@ -723,27 +766,30 @@ fn line_text(head: &str, fields: &JsonValue) -> String {
     line.push_str("BATTLE ");
     line.push_str(head);
     if let JsonValue::Object(map) = fields {
-        let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
-        keys.sort_unstable();
-        for key in keys {
+        let mut entries: Vec<(String, &str, &JsonValue)> = map
+            .iter()
+            .map(|(key, value)| (sanitize_log_key(key), key.as_str(), value))
+            .collect();
+        entries.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+        for (key, _, value) in entries {
             line.push(' ');
-            line.push_str(key);
+            line.push_str(&key);
             line.push('=');
-            write_field_text(&mut line, &map[key]);
+            write_field_text(&mut line, value);
         }
     }
     line
 }
 
-/// A plain word stays bare; text with spaces, quotes or `=` is JSON-quoted so the line still splits
-/// into `key=value` fields.
+/// A plain word stays bare; text with spaces, control chars, quotes or `=` is JSON-quoted so the
+/// line still splits into `key=value` fields.
 fn write_field_text(out: &mut String, value: &JsonValue) {
     match value {
         JsonValue::String(text)
             if !text.is_empty()
-                && !text
-                    .chars()
-                    .any(|letter| letter.is_whitespace() || "\"=".contains(letter)) =>
+                && !text.chars().any(|letter| {
+                    letter.is_whitespace() || letter.is_ascii_control() || "\"=".contains(letter)
+                }) =>
         {
             out.push_str(text);
         }
@@ -1022,6 +1068,7 @@ mod bounded_json_tests {
         install_host_api(runtime.lua(), &state, runtime.budget_exhausted_flag())
             .expect("install host api");
 
+        // R5-13 blocks attaching __close on a metatable even after setmetatable.
         let err = runtime
             .execute(
                 r#"
@@ -1031,16 +1078,38 @@ mod bounded_json_tests {
                     host.log("pwned", { ok = true })
                     host.event("pwned", { ok = true })
                 end
-                do
-                    local _guard <close> = handle
-                    while true do end
-                end
                 "#,
             )
-            .expect_err("loop with <close> finalizer must fail with budget error");
+            .expect_err("post-setmetatable __close attachment must be rejected");
         assert!(
-            err.to_string().contains("instruction budget exceeded"),
+            err.to_string().contains("__gc and __close"),
             "unexpected error: {err}"
+        );
+
+        // Even if budget_exhausted is already set, host.log and host.event refuse execution.
+        runtime
+            .budget_exhausted_flag()
+            .expect("budget flag")
+            .store(true, Ordering::Release);
+        let log_err = runtime
+            .lua()
+            .load(r#"host.log("pwned", { ok = true })"#)
+            .exec()
+            .expect_err("host.log must fail after budget exhaustion");
+        assert!(
+            log_err.to_string().contains("instruction budget exceeded"),
+            "unexpected error: {log_err}"
+        );
+        let event_err = runtime
+            .lua()
+            .load(r#"host.event("pwned", { ok = true })"#)
+            .exec()
+            .expect_err("host.event must fail after budget exhaustion");
+        assert!(
+            event_err
+                .to_string()
+                .contains("instruction budget exceeded"),
+            "unexpected error: {event_err}"
         );
         let held = state.held.borrow_mut().take().expect("held tick");
         assert!(
@@ -1050,6 +1119,116 @@ mod bounded_json_tests {
         assert!(
             state.feed.borrow().events().is_empty(),
             "host.event must refuse execution after budget exhaustion"
+        );
+    }
+
+    #[test]
+    fn r5_03_sight_points_rejects_non_finite_and_out_of_range_heights() {
+        let lua = Lua::new();
+        let state = test_state();
+        install_host_api(&lua, &state, None).expect("install host api");
+
+        // Valid heights within [-MAX_SIGHT_HEIGHT_M, MAX_SIGHT_HEIGHT_M] succeed.
+        lua.load(
+            r#"
+            assert(host.grid.sight3d(0, 0, 1.5, 3, 3, 1.5) == true)
+            assert(host.grid.sight3d(0, 0, 1000.0, 3, 3, 1000.0) == true)
+            assert(type(host.grid.sight3d(0, 0, -1000.0, 3, 3, 1000.0)) == "boolean")
+            assert(type(host.grid.cover3d(0, 0, 0.0, 3, 3, 1000.0)) == "string")
+            "#,
+        )
+        .exec()
+        .expect("bounded finite heights must succeed");
+
+        // NaN, +/-Inf, and heights exceeding +/-1000m are rejected cleanly.
+        for script in [
+            "return host.grid.sight3d(0, 0, 0/0, 3, 3, 1.5)",
+            "return host.grid.sight3d(0, 0, 1.5, 3, 3, math.huge)",
+            "return host.grid.sight3d(0, 0, -math.huge, 3, 3, 1.5)",
+            "return host.grid.sight3d(0, 0, 1000.1, 3, 3, 1.5)",
+            "return host.grid.sight3d(0, 0, 1.5, 3, 3, -1000.1)",
+            "return host.grid.cover3d(0, 0, 1e30, 3, 3, 1.5)",
+            "return host.grid.cover3d(0, 0, 1.5, 3, 3, -1e30)",
+        ] {
+            let err = lua
+                .load(script)
+                .exec()
+                .expect_err(&format!("invalid sight height must be rejected: {script}"));
+            assert!(
+                err.to_string()
+                    .contains("sight heights must be finite numbers"),
+                "unexpected error for {script}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn r5_28_host_log_sanitizes_keys_and_prefixes_reserved_audit_fields() {
+        let lua = Lua::new();
+        let state = test_state();
+        *state.held.borrow_mut() = Some(HeldTick::default());
+        install_host_api(&lua, &state, None).expect("install host api");
+
+        lua.load(
+            r#"
+            local fields = {}
+            fields["op"] = 999
+            fields["seat"] = 42
+            fields["room"] = 7
+            fields["rev"] = "spoof"
+            fields["ms"] = 0
+            fields["operation_hash"] = 123
+            fields["seat_hash"] = 456
+            fields["elapsed_ms"] = 1
+            fields["duration_ms"] = 2
+            fields["commit_ms"] = 3
+            fields["bad key=1 op=888\nINJECT"] = "val"
+            fields[""] = "empty_key"
+            fields[string.rep("k", 90)] = "long_key"
+            fields["normal_key-1.a"] = "ok"
+            host.log("audit_test", fields)
+            "#,
+        )
+        .exec()
+        .expect("host.log with crafted keys must sanitize safely");
+
+        let held = state.held.borrow_mut().take().expect("held tick");
+        assert_eq!(held.lines.len(), 1);
+        let line = &held.lines[0];
+        assert!(line.starts_with("BATTLE audit_test "), "got: {line}");
+        assert!(!line.contains('\n'), "newline must never appear: {line}");
+
+        let tokens: Vec<&str> = line.split_ascii_whitespace().skip(2).collect();
+        for reserved in RESERVED_AUDIT_KEYS {
+            let bare_prefix = format!("{reserved}=");
+            assert!(
+                !tokens.iter().any(|tok| tok.starts_with(&bare_prefix)),
+                "reserved audit key '{reserved}' must never appear unprefixed in: {line}"
+            );
+            let prefixed = format!("field_{reserved}=");
+            assert!(
+                tokens.iter().any(|tok| tok.starts_with(&prefixed)),
+                "reserved audit key '{reserved}' must be prefixed with field_ in: {line}"
+            );
+        }
+        assert!(
+            tokens.contains(&"normal_key-1.a=ok"),
+            "valid key must stay intact in: {line}"
+        );
+        assert!(
+            tokens.contains(&"field=empty_key"),
+            "empty key must map to 'field' in: {line}"
+        );
+        assert!(
+            tokens.contains(&"bad_key_1_op_888_INJECT=val"),
+            "invalid chars in key must be replaced with '_' in: {line}"
+        );
+        let long_prefix = format!("{}=", "k".repeat(MAX_LOG_KEY_LEN));
+        assert!(
+            tokens
+                .iter()
+                .any(|tok| tok.starts_with(&long_prefix) && tok.ends_with("=long_key")),
+            "oversized key must be capped at {MAX_LOG_KEY_LEN} chars in: {line}"
         );
     }
 }

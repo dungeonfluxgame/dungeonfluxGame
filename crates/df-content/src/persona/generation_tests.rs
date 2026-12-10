@@ -45,6 +45,22 @@ fn the_instruction_ends_by_calling_quoted_fields_data() {
 }
 
 #[test]
+fn persona_generation_instructions_enforce_nsfw_prohibition() {
+    for instruction in [
+        INSTRUCTION,
+        super::backfill::BACKFILL_INSTRUCTION,
+        super::voice::VOICE_INSTRUCTION,
+        super::emotion_generation::TEMPERAMENT_INSTRUCTION,
+    ] {
+        let lower = instruction.to_ascii_lowercase();
+        assert!(
+            lower.contains("sexually explicit") && lower.contains("nsfw"),
+            "instruction must carry explicit NSFW prohibition: {instruction}"
+        );
+    }
+}
+
+#[test]
 fn the_facts_hold_caller_text_as_data_and_leave_the_character_out_of_the_other_cast() {
     let facts = facts(&request());
     assert_eq!(facts["character"], "elf");

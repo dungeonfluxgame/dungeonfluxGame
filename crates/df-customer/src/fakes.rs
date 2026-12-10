@@ -269,6 +269,19 @@ impl State {
         revoked
     }
 
+    fn revoke_open_tokens(&mut self, account: AccountId) {
+        for change in self.changes.values_mut() {
+            if change.account == account && change.is_open {
+                change.is_open = false;
+            }
+        }
+        for row in self.tokens.values_mut() {
+            if row.token.account == account && !row.is_consumed {
+                row.is_consumed = true;
+            }
+        }
+    }
+
     fn insert_session(&mut self, session: NewSession) {
         self.sessions.insert(
             session.id,
@@ -804,14 +817,19 @@ impl AccountStore for MemoryAccountStore {
             return Ok(None);
         }
         let account = row.token.account;
-        let already_verified = state
-            .accounts
-            .get(&account)
-            .is_some_and(|account| account.is_verified);
+        let Some(record) = state.accounts.get(&account) else {
+            return Ok(None);
+        };
+        if record.status != AccountStatus::Active || record.is_suspended {
+            return Ok(None);
+        }
+        let already_verified = record.is_verified;
         let is_open = !row.is_consumed && now_ms < row.token.expires_at_ms;
         Ok((already_verified || is_open).then_some(VerificationTarget {
             account,
             already_verified,
+            status: record.status,
+            is_suspended: record.is_suspended,
         }))
     }
 
@@ -831,10 +849,13 @@ impl AccountStore for MemoryAccountStore {
         }
         let account = row.token.account;
         let is_open = !row.is_consumed && now_ms < row.token.expires_at_ms;
-        let is_verified = state
-            .accounts
-            .get(&account)
-            .is_some_and(|account| account.is_verified);
+        let Some(record) = state.accounts.get(&account) else {
+            return Ok(VerifyOutcome::Invalid);
+        };
+        if record.status != AccountStatus::Active || record.is_suspended {
+            return Ok(VerifyOutcome::Invalid);
+        }
+        let is_verified = record.is_verified;
         if is_verified {
             return Ok(VerifyOutcome::AlreadyVerified(account));
         }
@@ -867,6 +888,14 @@ impl AccountStore for MemoryAccountStore {
     ) -> StoreResult<()> {
         let mut state = self.state();
         let account = session.account;
+        let eligible = state.accounts.get(&account).is_some_and(|row| {
+            row.status == AccountStatus::Active
+                && !row.is_suspended
+                && row.credential_generation == session.credential_generation
+        });
+        if !eligible {
+            return Err(crate::StoreError::Unavailable);
+        }
         state.insert_session(session);
         if let Some(event) = event {
             state.events.entry(account).or_default().push(event);
@@ -1073,14 +1102,24 @@ impl AccountStore for MemoryAccountStore {
         ) else {
             return Ok(ConfirmChangeOutcome::Invalid);
         };
-        let Some(change) = state
+        let Some(account_id) = state
             .changes
-            .get_mut(&change_id)
+            .get(&change_id)
             .filter(|change| change.is_open && now_ms < change.expires_at_ms)
+            .map(|change| change.account)
         else {
             return Ok(ConfirmChangeOutcome::Invalid);
         };
-        let account_id = change.account;
+        if !state
+            .accounts
+            .get(&account_id)
+            .is_some_and(|account| account.status == AccountStatus::Active && !account.is_suspended)
+        {
+            return Ok(ConfirmChangeOutcome::Invalid);
+        }
+        let Some(change) = state.changes.get_mut(&change_id) else {
+            return Ok(ConfirmChangeOutcome::Invalid);
+        };
         if decision == EmailChangeDecision::Cancel {
             change.is_open = false;
             state.consume_change_tokens(change_id);
@@ -1194,6 +1233,7 @@ impl AccountStore for MemoryAccountStore {
             }
         }
         state.revoke(account, RevokeScope::All, now_ms);
+        state.revoke_open_tokens(account);
         state.event(account, EventKind::Closed, now_ms, DeviceLabel::Unknown);
         Ok(CloseOutcome::Closed {
             delete_after_ms,
@@ -1552,6 +1592,7 @@ impl AccountStore for MemoryAccountStore {
             record.is_suspended = true;
         }
         let revoked = state.revoke(account, RevokeScope::All, now_ms);
+        state.revoke_open_tokens(account);
         Ok(crate::SuspendOutcome::Suspended { revoked })
     }
 

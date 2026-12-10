@@ -261,15 +261,45 @@ impl KeyedFiles {
     }
 
     fn read(&self, object: &StoredObject) -> Result<Vec<u8>, ObjectStoreError> {
+        let ceiling = self.max_object_bytes.max(MAXIMUM_HEAD_BYTES);
+        self.read_with_limit(object, ceiling)
+    }
+
+    fn read_with_limit(
+        &self,
+        object: &StoredObject,
+        max_bytes: u64,
+    ) -> Result<Vec<u8>, ObjectStoreError> {
+        if object.manifest.byte_len > max_bytes {
+            return Err(ObjectStoreError::TooLarge);
+        }
         let generation = generation_of(&object.version).ok_or(ObjectStoreError::NotFound)?;
-        let file = fs::File::open(
-            self.object_dir(&object.key)
-                .join(version_file_name(generation)),
-        )
-        .map_err(|error| io_error(&error))?;
+        let path = self
+            .object_dir(&object.key)
+            .join(version_file_name(generation));
+        let metadata = fs::symlink_metadata(&path).map_err(|error| io_error(&error))?;
+        if !metadata.is_file() {
+            return Err(ObjectStoreError::Denied);
+        }
+        if metadata.len() > max_bytes {
+            return Err(ObjectStoreError::TooLarge);
+        }
+        let file = fs::File::open(&path).map_err(|error| io_error(&error))?;
+        let opened_meta = file.metadata().map_err(|error| io_error(&error))?;
+        if !opened_meta.is_file() {
+            return Err(ObjectStoreError::Denied);
+        }
+        if opened_meta.len() > max_bytes {
+            return Err(ObjectStoreError::TooLarge);
+        }
+        let limit = object
+            .manifest
+            .byte_len
+            .checked_add(1)
+            .ok_or(ObjectStoreError::TooLarge)?;
         let mut bytes = Vec::new();
         // One byte past the recorded length is enough to see that the file grew.
-        file.take(object.manifest.byte_len.saturating_add(1))
+        file.take(limit)
             .read_to_end(&mut bytes)
             .map_err(|error| io_error(&error))?;
         if manifest_of(&bytes) != object.manifest {
@@ -650,6 +680,58 @@ mod head_stream_tests {
         let next_version = dir.join(version_file_name(2));
         fs::create_dir(&next_version).unwrap();
         assert_eq!(files.head(&key), Err(ObjectStoreError::Denied));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn read_enforces_size_limit_and_rejects_non_regular_and_symlink_entries() {
+        let root = temp_root("read-bounds");
+        let files = KeyedFiles {
+            root: root.clone(),
+            max_object_bytes: 1024,
+        };
+        let key = ObjectKey::from_stored(StorageDomain::PublicStatic, "sprites/hero").unwrap();
+        let body = b"regular-object-bytes".to_vec();
+        let stored = files.put(&key, None, &body, manifest_of(&body)).unwrap();
+
+        assert_eq!(files.read(&stored).unwrap(), body);
+
+        // Oversized manifest is rejected before opening or allocating.
+        let mut huge_manifest = stored.clone();
+        huge_manifest.manifest.byte_len = MAXIMUM_HEAD_BYTES + 1;
+        assert_eq!(files.read(&huge_manifest), Err(ObjectStoreError::TooLarge));
+
+        // Tight per-read limit rejects both manifest and on-disk file exceeding the ceiling.
+        assert_eq!(
+            files.read_with_limit(&stored, (body.len() - 1) as u64),
+            Err(ObjectStoreError::TooLarge)
+        );
+
+        // A directory at the version file path is rejected as non-regular.
+        let dir_path = files.object_dir(&key).join(version_file_name(2));
+        fs::create_dir(&dir_path).unwrap();
+        let dir_object = StoredObject {
+            key: key.clone(),
+            version: version_of(2).unwrap(),
+            manifest: manifest_of(&body),
+        };
+        assert_eq!(files.read(&dir_object), Err(ObjectStoreError::Denied));
+
+        // On Unix, a symlink pointing to an outside file is also rejected before opening.
+        #[cfg(unix)]
+        {
+            let outside = root.join("outside.bin");
+            fs::write(&outside, &body).unwrap();
+            let link_path = files.object_dir(&key).join(version_file_name(3));
+            std::os::unix::fs::symlink(&outside, &link_path).unwrap();
+            let link_object = StoredObject {
+                key: key.clone(),
+                version: version_of(3).unwrap(),
+                manifest: manifest_of(&body),
+            };
+            assert_eq!(files.read(&link_object), Err(ObjectStoreError::Denied));
+        }
 
         let _ = fs::remove_dir_all(&root);
     }

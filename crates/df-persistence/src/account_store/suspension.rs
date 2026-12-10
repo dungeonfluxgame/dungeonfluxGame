@@ -10,7 +10,7 @@ use df_customer::{
 };
 use df_types::{AccountId, OperationId};
 
-use super::rows::{account_id, revoke, to_i64, to_u64, unavailable};
+use super::rows::{account_id, revoke, revoke_open_tokens, to_i64, to_u64, unavailable};
 
 pub(super) async fn suspend(
     transaction: &Transaction<'_>,
@@ -86,6 +86,7 @@ pub(super) async fn suspend(
         now_ms,
     )
     .await?;
+    revoke_open_tokens(transaction, account, now_ms).await?;
     Ok(SuspendOutcome::Suspended { revoked })
 }
 

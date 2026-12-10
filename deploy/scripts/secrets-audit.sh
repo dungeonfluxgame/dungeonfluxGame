@@ -73,11 +73,16 @@ $stray"
   host)
     command -v jq >/dev/null 2>&1 || { echo "missing tool: jq" >&2; exit 1; }
     host=${2:?usage: secrets-audit.sh host user@host}
+    [[ "$host" =~ ^[A-Za-z0-9._@-]+$ && "$host" != -* ]] || { echo "invalid host: $host" >&2; exit 2; }
     # The consumer directories are 0750 root:dfs-<consumer>, unreadable to the operator, so the host side lists them
     # itself: `sudo df-secrets-install --audit` (read-only, root) prints  <type> <mode> <owner:group> <path>  per entry and
     # a docker-config-on-disk line for any registry token on the disk. Each directory must be 750 root:dfs-<consumer>,
     # each file 440 root:dfs-<consumer>; no other directory may exist.
-    out=$(ssh -T -o RequestTTY=no -o ClearAllForwardings=yes ${SSH_OPTS:-} "$host" sudo /usr/local/sbin/df-secrets-install --audit) \
+    ssh_opts=()
+    if [[ -n "${SSH_OPTS:-}" ]]; then
+      read -r -a ssh_opts <<< "$SSH_OPTS"
+    fi
+    out=$(ssh -T -o RequestTTY=no -o ClearAllForwardings=yes "${ssh_opts[@]}" -- "$host" sudo /usr/local/sbin/df-secrets-install --audit) \
       || { finding "cannot run the secrets audit on $host"; out=""; }
     mapfile -t known < <(jq -r '.consumers | keys[]' "$manifest")
     while read -r kind perm owner path; do

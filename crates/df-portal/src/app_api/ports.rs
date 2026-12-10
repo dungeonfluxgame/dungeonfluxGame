@@ -855,6 +855,13 @@ pub enum ActionAdmission {
     Ready(Box<df_customer::staff_actions::ActionTicket>),
 }
 
+/// Whether an audit entry was newly recorded or replayed an identical earlier request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuditAppendOutcome {
+    Recorded(String),
+    Replayed(String),
+}
+
 /// Operator grants, staff two-step (`planning/staff-access.md`) and the audit log.
 pub trait OperatorDirectory: Send + Sync + 'static {
     /// What this sign-in session may do: the capabilities of the account's grant, with
@@ -892,6 +899,18 @@ pub trait OperatorDirectory: Send + Sync + 'static {
 
     /// Appends the entry; a repeated operation id returns the first entry's id.
     fn append_audit(&self, entry: AuditEntry) -> impl Future<Output = PortResult<String>> + Send;
+
+    /// Appends the entry and reports whether it was newly recorded or an identical replay.
+    fn append_audit_outcome(
+        &self,
+        entry: AuditEntry,
+    ) -> impl Future<Output = PortResult<AuditAppendOutcome>> + Send {
+        async move {
+            self.append_audit(entry)
+                .await
+                .map(AuditAppendOutcome::Recorded)
+        }
+    }
 
     /// The newest audit rows, newest first.
     fn audit(&self) -> impl Future<Output = PortResult<Vec<AuditRow>>> + Send;

@@ -62,6 +62,8 @@ pub struct FloorGrid {
     /// The level's solid voxels and their cell size, for walls, sight and cover; none on a flat
     /// grid, which sees across its squares only.
     solids: Option<(Solids, f32)>,
+    /// World-space `[min, max]` AABB of the solid voxels, when known (from `from_voxels`).
+    solids_bounds: Option<([f32; 3], [f32; 3])>,
 }
 
 impl fmt::Debug for FloorGrid {
@@ -150,14 +152,16 @@ impl FloorGrid {
             })
             .collect();
         let grid = Self::from_floor_columns(&columns, cell_m, fit)?;
-        let (grid_min, octree) = (meta.grid_min, Arc::new(octree));
+        let (grid_min, grid_max, octree) = (meta.grid_min, meta.grid_max, Arc::new(octree));
         // Points far outside the voxels saturate to cells outside them, which are empty.
         let solid = move |point: [f32; 3]| {
             octree.is_solid(std::array::from_fn(|axis| {
                 ((point[axis] - grid_min[axis]) / cell_m).floor() as i32
             }))
         };
-        Ok(grid.with_solids(Arc::new(solid), cell_m))
+        let mut grid = grid.with_solids(Arc::new(solid), cell_m);
+        grid.solids_bounds = Some((grid_min, grid_max));
+        Ok(grid)
     }
 
     /// The grid over floor columns `[x, top of floor, z]` (world metres), each `column_m` wide,
@@ -225,6 +229,7 @@ impl FloorGrid {
             drape_m,
             source: GridSource::Voxels,
             solids: None,
+            solids_bounds: None,
         })
     }
 
@@ -240,6 +245,25 @@ impl FloorGrid {
     /// The solids and their cell size, when the grid has voxels.
     pub(crate) fn solids(&self) -> Option<&(Solids, f32)> {
         self.solids.as_ref()
+    }
+
+    /// World-space `[min, max]` AABB covering this grid's solid voxels (the octree's exact bounds
+    /// when loaded from voxels, or the floor's footprint with generous vertical bounds otherwise).
+    pub(crate) fn solids_aabb(&self) -> ([f32; 3], [f32; 3]) {
+        if let Some(bounds) = self.solids_bounds {
+            return bounds;
+        }
+        let (low_y, high_y) = self
+            .height_range()
+            .unwrap_or((self.origin_m[1], self.origin_m[1]));
+        (
+            [self.origin_m[0], low_y - 32.0, self.origin_m[2]],
+            [
+                self.origin_m[0] + f32::from(self.cols) * SQUARE_M,
+                high_y + 64.0,
+                self.origin_m[2] + f32::from(self.rows) * SQUARE_M,
+            ],
+        )
     }
 
     /// The world point `height_m` above the floor of square (`col`, `row`) at (`x`, `z`) in
@@ -337,6 +361,7 @@ impl FloorGrid {
             walls: vec![0; count],
             source: GridSource::Flat,
             solids: None,
+            solids_bounds: None,
         })
     }
 

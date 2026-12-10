@@ -42,6 +42,11 @@ assert_contains 'MemorySwapMax=0' "$service_unit"
 assert_contains 'StateDirectory=dungeonflux-portal' "$service_unit"
 assert_contains 'ReadWritePaths=/var/lib/dungeonflux-portal' "$service_unit"
 
+! grep -Fq '\x27' "$deploy_script" || {
+  printf '%s\n' 'portal deploy still contains broken POSIX ERE escape \x27' >&2
+  exit 1
+}
+
 # Argument handling fails before any SSH work.
 if bash "$deploy_script" >/dev/null 2>&1; then
   printf '%s\n' 'portal deploy accepted no arguments' >&2
@@ -55,5 +60,30 @@ if bash "$deploy_script" sha256:xyz >/dev/null 2>&1; then
   printf '%s\n' 'portal deploy accepted a short digest' >&2
   exit 1
 fi
+
+# Revoked digests listed in deploy/images/revoked-images are refused before SSH (R5-33).
+tmp_repo=$(mktemp -d)
+trap 'rm -rf "$tmp_repo"' EXIT
+mkdir -p "$tmp_repo/deploy/demo" "$tmp_repo/deploy/images" "$tmp_repo/empty-home"
+cp "$deploy_script" "$tmp_repo/deploy/demo/deploy-portal.sh"
+revoked_digest="sha256:$(printf '%064d' 7)"
+commented_digest="sha256:$(printf '%064d' 8)"
+allowed_digest="sha256:$(printf '%064d' 9)"
+printf '# comment line\n\n# %s\n%s\n' "$commented_digest" "$revoked_digest" > "$tmp_repo/deploy/images/revoked-images"
+if out=$(HOME="$tmp_repo/empty-home" bash "$tmp_repo/deploy/demo/deploy-portal.sh" "$revoked_digest" 2>&1); then
+  printf '%s\n' 'portal deploy accepted a revoked digest' >&2
+  exit 1
+fi
+grep -Fq 'Refusing revoked image digest' <<< "$out" || {
+  printf 'expected revoked-digest error, got: %s\n' "$out" >&2
+  exit 1
+}
+for ok_digest in "$commented_digest" "$allowed_digest"; do
+  out=$(HOME="$tmp_repo/empty-home" bash "$tmp_repo/deploy/demo/deploy-portal.sh" "$ok_digest" 2>&1) || true
+  grep -Fq 'SSH key is missing or unreadable' <<< "$out" || {
+    printf 'non-revoked digest did not pass revocation check (%s): %s\n' "$ok_digest" "$out" >&2
+    exit 1
+  }
+done
 
 printf '%s\n' 'portal deploy checks passed'

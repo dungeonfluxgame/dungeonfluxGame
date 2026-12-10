@@ -41,6 +41,7 @@ done
 case "$env_name" in staging|production) ;; *) echo "--env staging|production required" >&2; exit 2 ;; esac
 case "$as" in operator|ci) ;; *) echo "--as operator|ci" >&2; exit 2 ;; esac
 [ -n "$roles" ] && [ -n "$host" ] && [ -n "$from_dir" ] || { echo "--roles, --host and --from-dir required" >&2; exit 2; }
+[[ "$host" =~ ^[A-Za-z0-9._@-]+$ && "$host" != -* ]] || { echo "invalid --host: $host" >&2; exit 2; }
 for tool in jq ssh tar grep; do command -v "$tool" >/dev/null 2>&1 || { echo "missing tool: $tool" >&2; exit 1; }; done
 [ -d "$from_dir" ] || { echo "not a directory: $from_dir" >&2; exit 1; }
 
@@ -109,8 +110,14 @@ fi
 if [ "$apply" -ne 1 ]; then echo "dry run only; add --apply (and DF_DEPLOY_CONFIRM=$env_name) to push ${#send[@]} file(s)"; exit 0; fi
 [ "${DF_DEPLOY_CONFIRM:-}" = "$env_name" ] || { echo "set DF_DEPLOY_CONFIRM=$env_name to confirm" >&2; exit 1; }
 
-# shellcheck disable=SC2086
-if [ "$as" = ci ]; then remote=secrets-install; else remote="sudo /usr/local/sbin/df-secrets-install"; fi
-# shellcheck disable=SC2086
-tar -C "$from_dir" -cf - "${send[@]}" | ssh -T -o RequestTTY=no -o ClearAllForwardings=yes ${SSH_OPTS:-} "$host" $remote
+ssh_opts=()
+if [[ -n "${SSH_OPTS:-}" ]]; then
+  read -r -a ssh_opts <<< "$SSH_OPTS"
+fi
+if [ "$as" = ci ]; then
+  remote_cmd=(secrets-install)
+else
+  remote_cmd=(sudo /usr/local/sbin/df-secrets-install)
+fi
+tar -C "$from_dir" -cf - "${send[@]}" | ssh -T -o RequestTTY=no -o ClearAllForwardings=yes "${ssh_opts[@]}" -- "$host" "${remote_cmd[@]}"
 echo "pushed ${#send[@]} file(s) to $host"

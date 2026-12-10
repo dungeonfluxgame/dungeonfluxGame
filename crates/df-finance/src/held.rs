@@ -137,6 +137,18 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
     /// 12.5: an operator credit of a charge, returned to its original lots, enforcing the
     /// per-account closed-loop balance cap inside the locked transaction.
     pub async fn credit(&mut self, command: CreditCommand) -> Result<Committed, FinanceError> {
+        self.credit_with_reserved_query(command, None).await
+    }
+
+    /// Same as [`Self::credit`], additionally querying `reserved_micro_dollars_sql` (taking
+    /// `$1` = 16-byte payer id, returning `bigint` micro-dollars of reserved headroom such as
+    /// unclosed checkout receipts) inside the same payer-locked transaction before enforcing
+    /// the closed-loop per-account balance cap.
+    pub async fn credit_with_reserved_query(
+        &mut self,
+        command: CreditCommand,
+        reserved_micro_dollars_sql: Option<&str>,
+    ) -> Result<Committed, FinanceError> {
         let request = CreditRequest {
             event_id: EventId::from_array(self.id()),
             entry_id: EntryId::from_array(self.id()),
@@ -160,9 +172,15 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
         for payer in payers {
             let liability =
                 crate::service::query_payer_liability_micro_dollars(&transaction, payer).await?;
+            let reserved = crate::service::query_reserved_micro_dollars(
+                &transaction,
+                payer,
+                reserved_micro_dollars_sql,
+            )
+            .await?;
             snapshot
                 .payer_liabilities_micro_dollars
-                .insert(payer, liability);
+                .insert(payer, liability.saturating_add(reserved));
         }
         snapshot.balance_cap_micro_dollars = balance_cap;
         let plan = plan_credit(&snapshot, &request).map_err(FinanceError::Settle)?;

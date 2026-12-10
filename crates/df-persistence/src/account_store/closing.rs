@@ -94,6 +94,7 @@ impl PostgresAccountStore {
                 now_ms,
             )
             .await?;
+            revoke_open_tokens(&transaction, account, now_ms).await?;
             insert_event(
                 &transaction,
                 account,

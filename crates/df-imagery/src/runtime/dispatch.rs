@@ -134,7 +134,7 @@ pub(super) fn moderation(config: &ImageConfig, intent: &DecodedIntent) -> ImageM
             .pipeline()
             .is_some_and(|pipeline| pipeline.rating == crate::ImageContentRating::Mature) =>
         {
-            ImageModeration::Low
+            ImageModeration::Medium
         }
         None => ImageModeration::Auto,
     }
@@ -1353,5 +1353,67 @@ fn codex_outcome_event(
         codex_cli::CodexOutcome::Unknown { .. } => {
             ImageEvent::new(EventKind::Unknown, context).failed(FailureKind::ProviderUnknown)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use df_assets::Audience;
+    use df_types::{CampaignId, RunId};
+
+    use super::*;
+    use crate::{
+        Dimensions, Encoding, ExecutionMode, Freshness, GenerateSpec, ImageContentRating,
+        ImageOwner, ImagePipeline, OutputProfile, Purpose, PurposedUse, RasterOutputSpec,
+        TextPrompt, VariantRole,
+    };
+
+    fn intent_with_rating(rating: ImageContentRating) -> DecodedIntent {
+        let campaign = CampaignId::from_bytes(&[1; 16]).unwrap();
+        let run = RunId::from_bytes(&[2; 16]).unwrap();
+        let prompt = TextPrompt::new("a fantasy ranger at dusk", 1)
+            .unwrap()
+            .with_pipeline(ImagePipeline {
+                revision: 1,
+                moderation: None,
+                rating,
+                creator: None,
+                inspection: None,
+            })
+            .unwrap();
+        DecodedIntent {
+            owner: ImageOwner::Run { campaign, run },
+            purpose: PurposedUse {
+                purpose: Purpose::CanonicalPerson,
+                role: VariantRole::Primary,
+            },
+            operation: ImageOperation::Generate(GenerateSpec {
+                prompt,
+                references: Vec::new(),
+            }),
+            execution: ExecutionMode::Live,
+            freshness: Freshness::ReuseCompatible,
+            audience: Audience::CampaignShared(campaign),
+            expected_source_revision: 1,
+            output: OutputProfile::provider(
+                Dimensions::new(1024, 1024).unwrap(),
+                RasterOutputSpec::new(
+                    Dimensions::new(512, 512).unwrap(),
+                    AlphaHandling::Opaque,
+                    Encoding::Png,
+                )
+                .unwrap(),
+            ),
+        }
+    }
+
+    #[test]
+    fn mature_content_rating_maps_to_medium_moderation_instead_of_low() {
+        let config = ImageConfig::defaults().unwrap();
+        let mature = intent_with_rating(ImageContentRating::Mature);
+        assert_eq!(moderation(&config, &mature), ImageModeration::Medium);
+
+        let restrained = intent_with_rating(ImageContentRating::Restrained);
+        assert_eq!(moderation(&config, &restrained), ImageModeration::Auto);
     }
 }

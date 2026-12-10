@@ -204,7 +204,8 @@ fn require_available(state: CreditState, amount: Money) -> Result<(), CreditRefu
     Ok(())
 }
 
-/// Proposes exact principal accounting from supplied verified current facts.
+/// Proposes exact principal accounting from supplied verified current facts using the default
+/// closed-loop pilot balance cap (`$500.00`, always clamped below `$2,000.00`).
 /// A topup remains fully deferred until verified consumption. Refund uncertainty keeps the
 /// full held principal unavailable; only known reconciliation can pay or release that hold.
 /// Exact receipt replay returns AlreadyRecorded for native lookup of its original result.
@@ -214,6 +215,22 @@ pub fn propose_credit_adjustment(
     state: CreditState,
     receipt: CreditReceipt,
     observation: CreditObservation,
+) -> Result<CreditTransition, CreditRefusal> {
+    propose_credit_adjustment_with_cap(
+        state,
+        receipt,
+        observation,
+        crate::margin::DEFAULT_PILOT_BALANCE_CAP_MICRO_USD,
+    )
+}
+
+/// Same as [`propose_credit_adjustment`], with an explicit configured closed-loop balance cap in
+/// micro-dollars that is hard-clamped to [`crate::margin::FINCEN_CLOSED_LOOP_MAX_MICRO_USD`].
+pub fn propose_credit_adjustment_with_cap(
+    state: CreditState,
+    receipt: CreditReceipt,
+    observation: CreditObservation,
+    balance_cap_micro_usd: u64,
 ) -> Result<CreditTransition, CreditRefusal> {
     match observation.authority {
         ObservationAuthority::Unverified => return Err(CreditRefusal::Unverified),
@@ -236,6 +253,7 @@ pub fn propose_credit_adjustment(
             CreditRefusal::ConflictingOperation
         });
     }
+    let effective_cap = crate::margin::clamped_balance_cap_micro_usd(balance_cap_micro_usd);
     let mut next_state = state;
     let adjustment = match receipt.event {
         CreditEvent::UnknownTopup => return Err(CreditRefusal::UnknownPayment),
@@ -243,13 +261,7 @@ pub fn propose_credit_adjustment(
             require_amount(state, amount)?;
             next_state.topup_principal = state.topup_principal.checked_add(amount)?;
             next_state.deferred_credit = state.deferred_credit.checked_add(amount)?;
-            const _: () = assert!(
-                crate::margin::DEFAULT_PILOT_BALANCE_CAP_MICRO_USD
-                    <= crate::margin::FINCEN_CLOSED_LOOP_MAX_MICRO_USD
-            );
-            if next_state.deferred_credit.micros()
-                > u128::from(crate::margin::DEFAULT_PILOT_BALANCE_CAP_MICRO_USD)
-            {
+            if next_state.deferred_credit.micros() > u128::from(effective_cap) {
                 return Err(CreditRefusal::BalanceCapExceeded);
             }
             CreditAdjustment::TopupDeferred { amount }
@@ -277,9 +289,6 @@ pub fn propose_credit_adjustment(
             }
             next_state.earned_credit = state.earned_credit.checked_sub(amount)?;
             next_state.deferred_credit = state.deferred_credit.checked_add(amount)?;
-            let effective_cap = crate::margin::clamped_balance_cap_micro_usd(
-                crate::margin::DEFAULT_PILOT_BALANCE_CAP_MICRO_USD,
-            );
             if next_state.deferred_credit.micros() > u128::from(effective_cap) {
                 return Err(CreditRefusal::BalanceCapExceeded);
             }

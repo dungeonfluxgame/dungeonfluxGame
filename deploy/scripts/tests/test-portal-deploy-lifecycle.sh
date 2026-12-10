@@ -140,6 +140,12 @@ run_case() {
   if [[ $name == operator ]]; then
     printf 'DF_OPERATOR_TUNNEL=true\n' >> "$CASE_ROOT/etc/dungeonflux/portal.env"
   fi
+  if [[ $name == operator_single_quoted ]]; then
+    printf "DF_OPERATOR_TUNNEL='true'\n" >> "$CASE_ROOT/etc/dungeonflux/portal.env"
+  fi
+  if [[ $name == operator_double_quoted ]]; then
+    printf 'DF_OPERATOR_TUNNEL="true"\n' >> "$CASE_ROOT/etc/dungeonflux/demo.env"
+  fi
   if [[ $name == migrator_in_portal_env ]]; then
     printf 'DF_PORTAL_MIGRATOR_DATABASE_URL=fixture\n' >> "$CASE_ROOT/etc/dungeonflux/portal.env"
   fi
@@ -228,11 +234,11 @@ run_case() {
 run_case success success
 run_case same_digest success
 run_case rollback success rollback
-for failure in pull bundle restart health health_body operator concurrent first_health rollback_health \
-  fence_refused fence_stays_stopped migrator_in_portal_env migrate_health; do
+for failure in pull bundle restart health health_body operator operator_single_quoted operator_double_quoted \
+  concurrent first_health rollback_health fence_refused fence_stays_stopped migrator_in_portal_env migrate_health; do
   run_case "$failure" failure
 done
 # A fenced release that starts records that no unfenced one may run again.
 run_case fence_started success
 [[ -e "$temporary_dir/fence_started/opt/dungeonflux/demo/fence-required" ]]
-printf 'portal lifecycle: 16 cases passed (all host commands faked)\n'
+printf 'portal lifecycle: 18 cases passed (all host commands faked)\n'

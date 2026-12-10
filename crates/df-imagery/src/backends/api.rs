@@ -474,6 +474,7 @@ pub(crate) enum ImageBackground {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ImageModeration {
     Auto,
+    Medium,
     Low,
 }
 

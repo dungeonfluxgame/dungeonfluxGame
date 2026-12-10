@@ -33,6 +33,9 @@ const MAX_IDENTIFIER_BYTES: usize = 256;
 const MAX_REGISTERED_SYSTEMS: usize = 2_048;
 const MAX_EVENT_HANDLER_CHANNELS: usize = 1_024;
 const MAX_EVENT_HANDLERS_PER_CHANNEL: usize = 1_024;
+const MAX_TABLE_OP_LEN: i64 = 65_536;
+const MAX_CHAR_ARGS: usize = 4_096;
+const MAX_FORMAT_ARGS: usize = 256;
 type Bridge = Rc<RefCell<Box<dyn WorldBridge>>>;
 // Readers hold an immutable snapshot; registration copies only while a pass is active.
 type SystemOrder = Rc<RefCell<Rc<Vec<String>>>>;
@@ -62,6 +65,45 @@ impl Default for ScriptOptions {
     }
 }
 
+struct BudgetState {
+    remaining: Rc<Cell<u64>>,
+    exhausted: Arc<AtomicBool>,
+    hook_tightened: Rc<Cell<bool>>,
+    limit: u64,
+}
+
+#[derive(Clone)]
+struct BudgetTracker {
+    remaining: Option<Rc<Cell<u64>>>,
+    exhausted: Option<Arc<AtomicBool>>,
+    hook_tightened: Option<Rc<Cell<bool>>>,
+}
+
+impl BudgetTracker {
+    fn check(&self) -> mlua::Result<()> {
+        check_budget_exhausted(&self.exhausted)
+    }
+
+    fn charge(&self, lua: &Lua, cost: u64) -> mlua::Result<()> {
+        self.check()?;
+        if let (Some(rem), Some(flag)) = (&self.remaining, &self.exhausted) {
+            let left = rem.get();
+            let next = left.saturating_sub(cost.max(1));
+            rem.set(next);
+            if next == 0 {
+                flag.store(true, Ordering::Release);
+                if let Some(tightened) = &self.hook_tightened {
+                    if !tightened.replace(true) {
+                        let _ = install_exhausted_hook(lua, Arc::clone(flag));
+                    }
+                }
+                return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// A thread-local Lua VM and its bridge to the ECS owner.
 ///
 /// Construct this inside its owner thread or use [crate::ScriptWorker], which
@@ -69,7 +111,7 @@ impl Default for ScriptOptions {
 pub struct LuaRuntime {
     lua: Lua,
     system_order: SystemOrder,
-    budget: Option<(Rc<Cell<u64>>, Arc<AtomicBool>, u64)>,
+    budget: Option<BudgetState>,
 }
 
 impl LuaRuntime {
@@ -105,12 +147,21 @@ impl LuaRuntime {
         let budget_exhausted = options
             .instruction_limit
             .map(|_| Arc::new(AtomicBool::new(false)));
-        wrap_load_sandbox(&lua, &globals, &budget_remaining, &budget_exhausted)?;
+        let hook_tightened = options.instruction_limit.map(|_| Rc::new(Cell::new(false)));
+        let tracker = BudgetTracker {
+            remaining: budget_remaining.clone(),
+            exhausted: budget_exhausted.clone(),
+            hook_tightened: hook_tightened.clone(),
+        };
+        wrap_load_sandbox(&lua, &globals, &tracker)?;
         wrap_metatable_sandbox(&lua, &globals, &budget_exhausted)?;
         if let Some(ref exhausted) = budget_exhausted {
             wrap_pcall_budget_guard(&lua, &globals, exhausted)?;
         }
-        harden_string_patterns(&lua, &globals, &budget_remaining, &budget_exhausted)?;
+        harden_string_patterns(&lua, &globals, &tracker)?;
+        harden_table_ops(&lua, &globals, &tracker)?;
+        harden_utf8_ops(&lua, &globals, &tracker)?;
+        lua.array_metatable().raw_set("__metatable", "protected")?;
         let order = Rc::new(RefCell::new(Rc::new(Vec::new())));
         let bridge: Bridge = Rc::new(RefCell::new(Box::new(bridge)));
         install_ecs_api(&lua, &bridge, &order, &budget_exhausted)?;
@@ -121,27 +172,21 @@ impl LuaRuntime {
             options.instruction_limit,
             budget_remaining,
             budget_exhausted,
+            hook_tightened,
         ) {
-            (Some(limit), Some(remaining), Some(exhausted)) => {
-                let hook_remaining = Rc::clone(&remaining);
-                let hook_exhausted = Arc::clone(&exhausted);
-                lua.set_hook(
-                    HookTriggers::new().every_nth_instruction(HOOK_INTERVAL),
-                    move |_, _| {
-                        if hook_exhausted.load(Ordering::Acquire) {
-                            return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
-                        }
-                        let left = hook_remaining.get();
-                        if left <= HOOK_INTERVAL as u64 {
-                            hook_remaining.set(0);
-                            hook_exhausted.store(true, Ordering::Release);
-                            return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
-                        }
-                        hook_remaining.set(left - HOOK_INTERVAL as u64);
-                        Ok(VmState::Continue)
-                    },
+            (Some(limit), Some(remaining), Some(exhausted), Some(tightened)) => {
+                install_instruction_hook(
+                    &lua,
+                    Rc::clone(&remaining),
+                    Arc::clone(&exhausted),
+                    Rc::clone(&tightened),
                 )?;
-                Some((remaining, exhausted, limit))
+                Some(BudgetState {
+                    remaining,
+                    exhausted,
+                    hook_tightened: tightened,
+                    limit,
+                })
             }
             _ => None,
         };
@@ -153,9 +198,17 @@ impl LuaRuntime {
     }
 
     fn reset_budget(&self) {
-        if let Some((remaining, exhausted, limit)) = &self.budget {
-            remaining.set(*limit);
-            exhausted.store(false, Ordering::Release);
+        if let Some(budget) = &self.budget {
+            budget.remaining.set(budget.limit);
+            budget.exhausted.store(false, Ordering::Release);
+            if budget.hook_tightened.replace(false) {
+                let _ = install_instruction_hook(
+                    &self.lua,
+                    Rc::clone(&budget.remaining),
+                    Arc::clone(&budget.exhausted),
+                    Rc::clone(&budget.hook_tightened),
+                );
+            }
         }
     }
 
@@ -163,7 +216,7 @@ impl LuaRuntime {
     pub fn is_budget_exhausted(&self) -> bool {
         self.budget
             .as_ref()
-            .is_some_and(|(_, exhausted, _)| exhausted.load(Ordering::Acquire))
+            .is_some_and(|budget| budget.exhausted.load(Ordering::Acquire))
     }
 
     /// Shared atomic flag set when this runtime's instruction budget is exhausted.
@@ -173,7 +226,7 @@ impl LuaRuntime {
     pub fn budget_exhausted_flag(&self) -> Option<Arc<AtomicBool>> {
         self.budget
             .as_ref()
-            .map(|(_, exhausted, _)| Arc::clone(exhausted))
+            .map(|budget| Arc::clone(&budget.exhausted))
     }
 
     fn finish_call<R>(&self, result: mlua::Result<R>) -> mlua::Result<R> {
@@ -286,40 +339,55 @@ fn check_budget_exhausted(exhausted: &Option<Arc<AtomicBool>>) -> mlua::Result<(
     Ok(())
 }
 
-fn charge_budget(
-    remaining: &Option<Rc<Cell<u64>>>,
-    exhausted: &Option<Arc<AtomicBool>>,
-    cost: u64,
+fn install_instruction_hook(
+    lua: &Lua,
+    remaining: Rc<Cell<u64>>,
+    exhausted: Arc<AtomicBool>,
+    hook_tightened: Rc<Cell<bool>>,
 ) -> mlua::Result<()> {
-    check_budget_exhausted(exhausted)?;
-    if let (Some(rem), Some(flag)) = (remaining, exhausted) {
-        let left = rem.get();
-        let next = left.saturating_sub(cost.max(1));
-        rem.set(next);
-        if next == 0 {
-            flag.store(true, Ordering::Release);
+    lua.set_hook(
+        HookTriggers::new().every_nth_instruction(HOOK_INTERVAL),
+        move |lua, _| {
+            if exhausted.load(Ordering::Acquire) {
+                if !hook_tightened.replace(true) {
+                    let _ = install_exhausted_hook(lua, Arc::clone(&exhausted));
+                }
+                return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
+            }
+            let left = remaining.get();
+            if left <= u64::from(HOOK_INTERVAL) {
+                remaining.set(0);
+                exhausted.store(true, Ordering::Release);
+                if !hook_tightened.replace(true) {
+                    let _ = install_exhausted_hook(lua, Arc::clone(&exhausted));
+                }
+                return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
+            }
+            remaining.set(left - u64::from(HOOK_INTERVAL));
+            Ok(VmState::Continue)
+        },
+    )
+}
+
+fn install_exhausted_hook(lua: &Lua, exhausted: Arc<AtomicBool>) -> mlua::Result<()> {
+    lua.set_hook(HookTriggers::new().every_nth_instruction(1), move |_, _| {
+        if exhausted.load(Ordering::Acquire) {
             return Err(mlua::Error::runtime("Lua instruction budget exceeded"));
         }
-    }
-    Ok(())
+        Ok(VmState::Continue)
+    })
 }
 
 /// Restricts global `load` to bounded text chunks ("t"), rejects reader functions (which execute
 /// inside C `lua_load`'s protected call and can bypass instruction hooks), and enforces the
 /// instruction budget before and after loading.
-fn wrap_load_sandbox(
-    lua: &Lua,
-    globals: &Table,
-    remaining: &Option<Rc<Cell<u64>>>,
-    exhausted: &Option<Arc<AtomicBool>>,
-) -> mlua::Result<()> {
+fn wrap_load_sandbox(lua: &Lua, globals: &Table, budget: &BudgetTracker) -> mlua::Result<()> {
     let raw_load: Function = globals.get("load")?;
-    let load_remaining = remaining.clone();
-    let load_exhausted = exhausted.clone();
+    let load_budget = budget.clone();
     globals.set(
         "load",
         lua.create_function(move |lua, args: mlua::MultiValue| {
-            check_budget_exhausted(&load_exhausted)?;
+            load_budget.check()?;
             let mut iter = args.into_iter();
             let chunk = iter.next().unwrap_or(Value::Nil);
             let chunkname = iter.next().unwrap_or(Value::Nil);
@@ -338,7 +406,7 @@ fn wrap_load_sandbox(
                     "load chunk exceeds maximum size ({MAX_LOAD_CHUNK_BYTES} bytes)"
                 )));
             }
-            charge_budget(&load_remaining, &load_exhausted, (chunk_len as u64).max(1))?;
+            load_budget.charge(lua, (chunk_len as u64).max(1))?;
             match mode {
                 None | Some(Value::Nil) => {}
                 Some(Value::String(ref text)) if text.as_bytes().as_ref() == b"t" => {}
@@ -355,15 +423,91 @@ fn wrap_load_sandbox(
             } else {
                 raw_load.call::<mlua::MultiValue>((chunk, chunkname, text_mode))
             };
-            check_budget_exhausted(&load_exhausted)?;
+            load_budget.check()?;
             result
         })?,
     )?;
     Ok(())
 }
 
-/// Forbids attaching `__gc` or `__close` finalizers through `setmetatable` or `rawset`, and
-/// refuses both primitives once the instruction budget has been exhausted.
+fn is_forbidden_metamethod_key(key: &Value) -> bool {
+    if let Value::String(text) = key {
+        let bytes = text.as_bytes();
+        return bytes.as_ref() == b"__gc" || bytes.as_ref() == b"__close";
+    }
+    false
+}
+
+fn make_metatable_guard(
+    lua: &Lua,
+    exhausted: &Option<Arc<AtomicBool>>,
+    guard_marker: &Table,
+    existing_mt: Option<&Table>,
+) -> mlua::Result<Table> {
+    let guard = lua.create_table()?;
+    let existing_newindex = match existing_mt {
+        Some(prev) => {
+            for entry in prev.clone().pairs::<Value, Value>() {
+                let (k, v) = entry?;
+                if let Value::String(ref key_str) = k {
+                    let bytes = key_str.as_bytes();
+                    if matches!(
+                        bytes.as_ref(),
+                        b"__gc" | b"__close" | b"__metatable" | b"__newindex"
+                    ) {
+                        continue;
+                    }
+                }
+                guard.raw_set(k, v)?;
+            }
+            let ni: Value = prev.raw_get("__newindex")?;
+            if matches!(ni, Value::Nil) {
+                None
+            } else {
+                Some(ni)
+            }
+        }
+        None => None,
+    };
+    let ni_exhausted = exhausted.clone();
+    guard.raw_set(
+        "__newindex",
+        lua.create_function(move |_, (table, key, value): (Table, Value, Value)| {
+            check_budget_exhausted(&ni_exhausted)?;
+            if is_forbidden_metamethod_key(&key) {
+                return Err(mlua::Error::runtime(
+                    "__gc and __close metamethods are forbidden in sandbox",
+                ));
+            }
+            match &existing_newindex {
+                Some(Value::Function(func)) => {
+                    func.call::<()>((table, key, value))?;
+                    check_budget_exhausted(&ni_exhausted)?;
+                }
+                Some(Value::Table(backing)) => {
+                    backing.set(key, value)?;
+                    check_budget_exhausted(&ni_exhausted)?;
+                }
+                Some(_) => {
+                    return Err(mlua::Error::runtime(
+                        "invalid __newindex metamethod on metatable",
+                    ));
+                }
+                None => {
+                    table.raw_set(key, value)?;
+                }
+            }
+            Ok(())
+        })?,
+    )?;
+    guard.raw_set(guard_marker.clone(), true)?;
+    guard.raw_set("__metatable", "protected")?;
+    Ok(guard)
+}
+
+/// Forbids attaching `__gc` or `__close` finalizers through `setmetatable`, post-`setmetatable`
+/// metatable mutation, or `rawset`, and refuses both primitives once the instruction budget has
+/// been exhausted.
 fn wrap_metatable_sandbox(
     lua: &Lua,
     globals: &Table,
@@ -371,24 +515,52 @@ fn wrap_metatable_sandbox(
 ) -> mlua::Result<()> {
     let raw_setmetatable: Function = globals.get("setmetatable")?;
     let setmt_exhausted = exhausted.clone();
+    let guard_marker = lua.create_table()?;
+    let default_guard = make_metatable_guard(lua, exhausted, &guard_marker, None)?;
     globals.set(
         "setmetatable",
-        lua.create_function(move |_, args: mlua::MultiValue| {
+        lua.create_function(move |lua, args: mlua::MultiValue| {
             check_budget_exhausted(&setmt_exhausted)?;
             let mut iter = args.iter();
             let _target = iter.next();
-            if let Some(Value::Table(mt)) = iter.next() {
-                let has_gc = !matches!(mt.raw_get::<Value>("__gc")?, Value::Nil);
-                let has_close = !matches!(mt.raw_get::<Value>("__close")?, Value::Nil);
-                if has_gc || has_close {
-                    return Err(mlua::Error::runtime(
-                        "__gc and __close metamethods are forbidden in sandbox",
-                    ));
+            let mt_table = match iter.next() {
+                Some(Value::Table(mt)) => {
+                    let has_gc = !matches!(mt.raw_get::<Value>("__gc")?, Value::Nil);
+                    let has_close = !matches!(mt.raw_get::<Value>("__close")?, Value::Nil);
+                    if has_gc || has_close {
+                        return Err(mlua::Error::runtime(
+                            "__gc and __close metamethods are forbidden in sandbox",
+                        ));
+                    }
+                    Some(mt.clone())
+                }
+                _ => None,
+            };
+            let result = raw_setmetatable.call::<mlua::MultiValue>(args)?;
+            check_budget_exhausted(&setmt_exhausted)?;
+            if let Some(mt) = mt_table {
+                match mt.metatable() {
+                    None => {
+                        mt.set_metatable(Some(default_guard.clone()))?;
+                    }
+                    Some(existing) => {
+                        let already_guarded = matches!(
+                            existing.raw_get::<Value>(guard_marker.clone())?,
+                            Value::Boolean(true)
+                        );
+                        if !already_guarded {
+                            let wrapped = make_metatable_guard(
+                                lua,
+                                &setmt_exhausted,
+                                &guard_marker,
+                                Some(&existing),
+                            )?;
+                            mt.set_metatable(Some(wrapped))?;
+                        }
+                    }
                 }
             }
-            let result = raw_setmetatable.call::<mlua::MultiValue>(args);
-            check_budget_exhausted(&setmt_exhausted)?;
-            result
+            Ok(result)
         })?,
     )?;
 
@@ -400,9 +572,8 @@ fn wrap_metatable_sandbox(
             check_budget_exhausted(&rawset_exhausted)?;
             let mut iter = args.iter();
             let _target = iter.next();
-            if let Some(Value::String(key)) = iter.next() {
-                let bytes = key.as_bytes();
-                if bytes.as_ref() == b"__gc" || bytes.as_ref() == b"__close" {
+            if let Some(key) = iter.next() {
+                if is_forbidden_metamethod_key(key) {
                     return Err(mlua::Error::runtime(
                         "__gc and __close metamethods are forbidden in sandbox",
                     ));
@@ -808,39 +979,302 @@ fn validate_lua_pattern(
     Ok(worst_case_work.max(subject_len as u64).max(1))
 }
 
-/// Hardens `string.find`, `string.match`, `string.gsub`, `string.gmatch`, `string.rep` (and
-/// string metatable `__index` methods) plus `table.concat` against C-level ReDoS, quadratic plain
-/// search, oversized allocations, and uncharged C CPU work.
-fn harden_string_patterns(
+fn count_gsub_repl_parts(repl: &[u8]) -> (usize, usize) {
+    let mut literal = 0usize;
+    let mut captures = 0usize;
+    let mut i = 0usize;
+    while i < repl.len() {
+        if repl[i] == b'%' && i + 1 < repl.len() {
+            if repl[i + 1].is_ascii_digit() {
+                captures += 1;
+            } else {
+                literal += 1;
+            }
+            i += 2;
+        } else {
+            literal += 1;
+            i += 1;
+        }
+    }
+    (literal, captures)
+}
+
+fn lua_clamped_slice_range(len: usize, start_i: i64, end_j: i64) -> Option<(usize, usize)> {
+    let len_i128 = len as i128;
+    let s = i128::from(start_i);
+    let e = i128::from(end_j);
+    let start_1 = if s >= 0 {
+        s.max(1)
+    } else {
+        (len_i128 + s + 1).max(1)
+    };
+    let end_1 = if e >= 0 {
+        e.min(len_i128)
+    } else {
+        (len_i128 + e + 1).min(len_i128)
+    };
+    if start_1 > end_1 || start_1 > len_i128 {
+        return None;
+    }
+    let start_0 = usize::try_from(start_1 - 1).ok()?;
+    let end_0_excl = usize::try_from(end_1).ok()?;
+    Some((start_0, end_0_excl))
+}
+
+fn estimate_format_output(fmt: &[u8], args: &[Value]) -> mlua::Result<usize> {
+    let max_estimate = MAX_PATTERN_SUBJECT_BYTES
+        .saturating_mul(4)
+        .saturating_add(16);
+    let mut total = 0usize;
+    let mut arg_idx = 0usize;
+    let mut i = 0usize;
+    while i < fmt.len() {
+        if fmt[i] != b'%' {
+            total = total.saturating_add(1);
+            i += 1;
+            continue;
+        }
+        i += 1;
+        if i >= fmt.len() {
+            break;
+        }
+        if fmt[i] == b'%' {
+            total = total.saturating_add(1);
+            i += 1;
+            continue;
+        }
+        while i < fmt.len() && matches!(fmt[i], b'-' | b'+' | b' ' | b'#' | b'0') {
+            i += 1;
+        }
+        let mut width = 0usize;
+        while i < fmt.len() && fmt[i].is_ascii_digit() {
+            width = width
+                .saturating_mul(10)
+                .saturating_add(usize::from(fmt[i] - b'0'));
+            if width > MAX_PATTERN_SUBJECT_BYTES {
+                return Err(mlua::Error::runtime(format!(
+                    "string.format width exceeds maximum size ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
+                )));
+            }
+            i += 1;
+        }
+        let mut prec = 0usize;
+        if i < fmt.len() && fmt[i] == b'.' {
+            i += 1;
+            while i < fmt.len() && fmt[i].is_ascii_digit() {
+                prec = prec
+                    .saturating_mul(10)
+                    .saturating_add(usize::from(fmt[i] - b'0'));
+                if prec > MAX_PATTERN_SUBJECT_BYTES {
+                    return Err(mlua::Error::runtime(format!(
+                        "string.format precision exceeds maximum size \
+                         ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
+                    )));
+                }
+                i += 1;
+            }
+        }
+        if i >= fmt.len() {
+            break;
+        }
+        let spec = fmt[i];
+        i += 1;
+        let arg = args.get(arg_idx);
+        arg_idx += 1;
+        let piece = match spec {
+            b's' | b'q' => {
+                let arg_len = match arg {
+                    Some(Value::String(s)) => {
+                        let len = s.as_bytes().len();
+                        if len > MAX_PATTERN_SUBJECT_BYTES {
+                            return Err(mlua::Error::runtime(format!(
+                                "string.format argument exceeds maximum size \
+                                 ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
+                            )));
+                        }
+                        if spec == b'q' {
+                            len.saturating_mul(4).saturating_add(2)
+                        } else {
+                            len
+                        }
+                    }
+                    _ => 64,
+                };
+                width.max(arg_len)
+            }
+            _ => width.max(prec).saturating_add(350),
+        };
+        total = total.saturating_add(piece);
+        if total > max_estimate {
+            return Err(mlua::Error::runtime(format!(
+                "string.format output exceeds maximum size ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
+            )));
+        }
+    }
+    Ok(total)
+}
+
+fn wrap_string_gsub(
     lua: &Lua,
-    globals: &Table,
-    budget_remaining: &Option<Rc<Cell<u64>>>,
-    budget_exhausted: &Option<Arc<AtomicBool>>,
-) -> mlua::Result<()> {
+    raw_gsub: Function,
+    budget: BudgetTracker,
+) -> mlua::Result<Function> {
+    lua.create_function(move |lua, args: mlua::MultiValue| {
+        budget.check()?;
+        let mut values: Vec<Value> = args.into_iter().collect();
+        let subj_len = values.first().and_then(lua_str_len);
+        let pat_bytes = match values.get(1) {
+            Some(val) => lua_str_bytes(val)?,
+            None => None,
+        };
+        if let (Some(slen), Some(pbytes)) = (subj_len, pat_bytes) {
+            let cost = validate_lua_pattern(slen, &pbytes, false, true)?;
+            budget.charge(lua, cost)?;
+
+            let n_limit: Option<i64> = match values.get(3) {
+                None | Some(Value::Nil) => None,
+                Some(val) => Some(lua_to_int(val)?),
+            };
+            let n_cap: u128 = match n_limit {
+                Some(n) if n <= 0 => 0,
+                Some(n) => (n as u128).min(slen as u128 + 1),
+                None => slen as u128 + 1,
+            };
+
+            match values.get(2).cloned() {
+                Some(Value::String(_)) | Some(Value::Integer(_)) | Some(Value::Number(_)) => {
+                    if let Some(repl_val) = values.get(2) {
+                        if let Some(repl_bytes) = lua_str_bytes(repl_val)? {
+                            if repl_bytes.len() > MAX_PATTERN_SUBJECT_BYTES {
+                                return Err(mlua::Error::runtime(format!(
+                                    "string.gsub replacement exceeds maximum size \
+                                     ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
+                                )));
+                            }
+                            if n_cap > 0 {
+                                let (lit_len, cap_refs) = count_gsub_repl_parts(&repl_bytes);
+                                let max_expansion =
+                                    n_cap.saturating_mul(lit_len as u128).saturating_add(
+                                        (cap_refs as u128).saturating_mul(slen as u128),
+                                    );
+                                if max_expansion > (MAX_PATTERN_SUBJECT_BYTES as u128) * 2 {
+                                    return Err(mlua::Error::runtime(format!(
+                                        "string.gsub output exceeds maximum size \
+                                         ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
+                                    )));
+                                }
+                            }
+                        }
+                    }
+                }
+                Some(Value::Function(orig_fn)) => {
+                    let cb_budget = budget.clone();
+                    let acc_bytes = Rc::new(Cell::new(0usize));
+                    let guarded = lua.create_function(move |lua, cb_args: mlua::MultiValue| {
+                        cb_budget.check()?;
+                        let res: Value = orig_fn.call(cb_args)?;
+                        cb_budget.check()?;
+                        if matches!(res, Value::Nil | Value::Boolean(false)) {
+                            cb_budget.charge(lua, 1)?;
+                            return Ok(res);
+                        }
+                        if let Some(piece_len) = lua_str_len(&res) {
+                            let next = acc_bytes.get().saturating_add(piece_len);
+                            if next > MAX_PATTERN_SUBJECT_BYTES {
+                                return Err(mlua::Error::runtime(format!(
+                                    "string.gsub output exceeds maximum size \
+                                     ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
+                                )));
+                            }
+                            acc_bytes.set(next);
+                            cb_budget.charge(lua, (piece_len as u64).max(1))?;
+                        }
+                        Ok(res)
+                    })?;
+                    values[2] = Value::Function(guarded);
+                }
+                Some(Value::Table(repl_tbl)) => {
+                    let cb_budget = budget.clone();
+                    let acc_bytes = Rc::new(Cell::new(0usize));
+                    let guarded = lua.create_function(move |lua, cb_args: mlua::MultiValue| {
+                        cb_budget.check()?;
+                        let key = cb_args.front().cloned().unwrap_or(Value::Nil);
+                        let res: Value = repl_tbl.get(key)?;
+                        cb_budget.check()?;
+                        if matches!(res, Value::Nil | Value::Boolean(false)) {
+                            cb_budget.charge(lua, 1)?;
+                            return Ok(res);
+                        }
+                        if let Some(piece_len) = lua_str_len(&res) {
+                            let next = acc_bytes.get().saturating_add(piece_len);
+                            if next > MAX_PATTERN_SUBJECT_BYTES {
+                                return Err(mlua::Error::runtime(format!(
+                                    "string.gsub output exceeds maximum size \
+                                     ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
+                                )));
+                            }
+                            acc_bytes.set(next);
+                            cb_budget.charge(lua, (piece_len as u64).max(1))?;
+                        } else {
+                            return Err(mlua::Error::runtime(format!(
+                                "invalid replacement value (a {})",
+                                res.type_name()
+                            )));
+                        }
+                        Ok(res)
+                    })?;
+                    values[2] = Value::Function(guarded);
+                }
+                _ => {}
+            }
+        } else {
+            budget.charge(lua, 1)?;
+        }
+
+        let result = raw_gsub.call::<mlua::MultiValue>(mlua::MultiValue::from_vec(values));
+        budget.check()?;
+        let result = result?;
+        if let Some(Value::String(out)) = result.front() {
+            let out_len = out.as_bytes().len();
+            if out_len > MAX_PATTERN_SUBJECT_BYTES {
+                return Err(mlua::Error::runtime(format!(
+                    "string.gsub output exceeds maximum size ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
+                )));
+            }
+            budget.charge(lua, (out_len as u64).max(1))?;
+        }
+        Ok(result)
+    })
+}
+
+/// Hardens `string.*` (and string metatable `__index` methods) against C-level ReDoS, quadratic
+/// plain search, oversized allocations, uncharged C CPU work, binary packing/dumping, and shared
+/// string metatable tampering.
+fn harden_string_patterns(lua: &Lua, globals: &Table, budget: &BudgetTracker) -> mlua::Result<()> {
     let string_table: Table = globals.get("string")?;
     let mut targets = vec![string_table.clone()];
     let sample = lua.create_string("")?;
     let getmetatable: Function = globals.get("getmetatable")?;
+    let mut string_mt: Option<Table> = None;
     if let Ok(Some(mt)) = getmetatable.call::<Option<Table>>(sample) {
         if let Ok(Some(index_table)) = mt.get::<Option<Table>>("__index") {
             if index_table.to_pointer() != string_table.to_pointer() {
                 targets.push(index_table);
             }
         }
+        string_mt = Some(mt);
     }
 
     for (name, has_plain_arg, honors_anchor) in [
         ("find", true, true),
         ("match", false, true),
-        ("gsub", false, true),
         ("gmatch", false, false),
     ] {
         let raw: Function = string_table.get(name)?;
-        let fn_remaining = budget_remaining.clone();
-        let fn_exhausted = budget_exhausted.clone();
+        let fn_budget = budget.clone();
         let is_gmatch = name == "gmatch";
         let wrapped = lua.create_function(move |lua, args: mlua::MultiValue| {
-            check_budget_exhausted(&fn_exhausted)?;
+            fn_budget.check()?;
             let mut iter = args.iter();
             let subject = iter.next();
             let pattern = iter.next();
@@ -851,6 +1285,7 @@ fn harden_string_patterns(
                     fourth,
                     Some(value) if !matches!(value, Value::Nil | Value::Boolean(false))
                 );
+            let mut pattern_cost = 1u64;
             if let (Some(subj), Some(pat)) = (subject, pattern) {
                 if plain {
                     if let (Some(subj_bytes), Some(pat_bytes)) =
@@ -862,7 +1297,7 @@ fn harden_string_patterns(
                             true,
                             honors_anchor,
                         )?;
-                        charge_budget(&fn_remaining, &fn_exhausted, cost)?;
+                        fn_budget.charge(lua, cost)?;
                         let init = match third {
                             None | Some(Value::Nil) => 1,
                             Some(val) => lua_to_int(val)?,
@@ -885,25 +1320,35 @@ fn harden_string_patterns(
                 } else if let (Some(subj_len), Some(pat_bytes)) =
                     (lua_str_len(subj), lua_str_bytes(pat)?)
                 {
-                    let cost = validate_lua_pattern(subj_len, &pat_bytes, false, honors_anchor)?;
-                    charge_budget(&fn_remaining, &fn_exhausted, cost)?;
+                    pattern_cost =
+                        validate_lua_pattern(subj_len, &pat_bytes, false, honors_anchor)?;
+                    fn_budget.charge(lua, pattern_cost)?;
                 }
             } else {
-                charge_budget(&fn_remaining, &fn_exhausted, 1)?;
+                fn_budget.charge(lua, 1)?;
             }
             let result = raw.call::<mlua::MultiValue>(args);
-            check_budget_exhausted(&fn_exhausted)?;
+            fn_budget.check()?;
             let result = result?;
-            if is_gmatch && fn_exhausted.is_some() {
+            if is_gmatch {
                 if let Some(Value::Function(raw_iter)) = result.front().cloned() {
-                    let iter_remaining = fn_remaining.clone();
-                    let iter_exhausted = fn_exhausted.clone();
+                    let iter_budget = fn_budget.clone();
+                    let step_cost = pattern_cost.max(1);
+                    let eof = Cell::new(false);
                     let guarded_iter =
-                        lua.create_function(move |_, iter_args: mlua::MultiValue| {
-                            charge_budget(&iter_remaining, &iter_exhausted, 1)?;
+                        lua.create_function(move |lua, iter_args: mlua::MultiValue| {
+                            if eof.get() {
+                                iter_budget.check()?;
+                                return Ok(mlua::MultiValue::from_vec(vec![Value::Nil]));
+                            }
+                            iter_budget.charge(lua, step_cost)?;
                             let step = raw_iter.call::<mlua::MultiValue>(iter_args);
-                            check_budget_exhausted(&iter_exhausted)?;
-                            step
+                            iter_budget.check()?;
+                            let step = step?;
+                            if matches!(step.front(), None | Some(Value::Nil)) {
+                                eof.set(true);
+                            }
+                            Ok(step)
                         })?;
                     return Ok(mlua::MultiValue::from_vec(vec![Value::Function(
                         guarded_iter,
@@ -917,12 +1362,17 @@ fn harden_string_patterns(
         }
     }
 
+    let raw_gsub: Function = string_table.get("gsub")?;
+    let wrapped_gsub = wrap_string_gsub(lua, raw_gsub, budget.clone())?;
+    for table in &targets {
+        table.set("gsub", wrapped_gsub.clone())?;
+    }
+
     // Wrap `string.rep` to bound output bytes and charge C-level output allocation.
     let raw_rep: Function = string_table.get("rep")?;
-    let rep_remaining = budget_remaining.clone();
-    let rep_exhausted = budget_exhausted.clone();
+    let rep_budget = budget.clone();
     let wrapped_rep = lua.create_function(move |lua, args: mlua::MultiValue| {
-        check_budget_exhausted(&rep_exhausted)?;
+        rep_budget.check()?;
         let mut iter = args.iter();
         let text = iter.next();
         let count = iter.next();
@@ -937,7 +1387,7 @@ fn harden_string_patterns(
                     })?,
                 };
                 if n <= 0 || (text_bytes.is_empty() && sep_bytes.is_empty()) {
-                    charge_budget(&rep_remaining, &rep_exhausted, 1)?;
+                    rep_budget.charge(lua, 1)?;
                     return Ok(mlua::MultiValue::from_vec(vec![Value::String(
                         lua.create_string("")?,
                     )]));
@@ -951,25 +1401,236 @@ fn harden_string_patterns(
                         "string.rep output exceeds maximum size ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
                     )));
                 }
-                charge_budget(&rep_remaining, &rep_exhausted, (out_len as u64).max(1))?;
+                rep_budget.charge(lua, (out_len as u64).max(1))?;
             }
         }
         let result = raw_rep.call::<mlua::MultiValue>(args);
-        check_budget_exhausted(&rep_exhausted)?;
+        rep_budget.check()?;
         result
     })?;
     for table in &targets {
         table.set("rep", wrapped_rep.clone())?;
     }
 
-    // Wrap `table.concat` to bound output bytes/elements and charge C-level work.
+    // Remove dangerous/unused binary packing and bytecode dumping primitives.
+    for removed in ["pack", "unpack", "packsize", "dump"] {
+        for table in &targets {
+            table.set(removed, Value::Nil)?;
+        }
+    }
+
+    // Wrap `string.format` to cap input/output bytes and charge C work.
+    let raw_format: Function = string_table.get("format")?;
+    let fmt_budget = budget.clone();
+    let wrapped_format = lua.create_function(move |lua, args: mlua::MultiValue| {
+        fmt_budget.check()?;
+        let values: Vec<Value> = args.into_iter().collect();
+        if values.len() > MAX_FORMAT_ARGS {
+            return Err(mlua::Error::runtime(format!(
+                "string.format exceeds maximum argument count ({MAX_FORMAT_ARGS})"
+            )));
+        }
+        if let Some(fmt_val) = values.first() {
+            if let Some(fmt_bytes) = lua_str_bytes(fmt_val)? {
+                if fmt_bytes.len() > MAX_PATTERN_SUBJECT_BYTES {
+                    return Err(mlua::Error::runtime(format!(
+                        "string.format template exceeds maximum size \
+                         ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
+                    )));
+                }
+                let est = estimate_format_output(&fmt_bytes, &values[1..])?;
+                let charge = fmt_bytes.len().max(est.min(MAX_PATTERN_SUBJECT_BYTES)) as u64;
+                fmt_budget.charge(lua, charge.max(1))?;
+            }
+        } else {
+            fmt_budget.charge(lua, 1)?;
+        }
+        let result = raw_format.call::<mlua::MultiValue>(mlua::MultiValue::from_vec(values));
+        fmt_budget.check()?;
+        let result = result?;
+        if let Some(Value::String(out)) = result.front() {
+            let out_len = out.as_bytes().len();
+            if out_len > MAX_PATTERN_SUBJECT_BYTES {
+                return Err(mlua::Error::runtime(format!(
+                    "string.format output exceeds maximum size ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
+                )));
+            }
+            fmt_budget.charge(lua, (out_len as u64).max(1))?;
+        }
+        Ok(result)
+    })?;
+    for table in &targets {
+        table.set("format", wrapped_format.clone())?;
+    }
+
+    // Wrap O(N) unary transforms: `reverse`, `upper`, `lower`.
+    for name in ["reverse", "upper", "lower"] {
+        let raw: Function = string_table.get(name)?;
+        let fn_budget = budget.clone();
+        let fn_name = name;
+        let wrapped = lua.create_function(move |lua, args: mlua::MultiValue| {
+            fn_budget.check()?;
+            if let Some(first) = args.front() {
+                if let Some(len) = lua_str_len(first) {
+                    if len > MAX_PATTERN_SUBJECT_BYTES {
+                        return Err(mlua::Error::runtime(format!(
+                            "string.{fn_name} input exceeds maximum size \
+                             ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
+                        )));
+                    }
+                    fn_budget.charge(lua, (len as u64).max(1))?;
+                }
+            } else {
+                fn_budget.charge(lua, 1)?;
+            }
+            let result = raw.call::<mlua::MultiValue>(args);
+            fn_budget.check()?;
+            result
+        })?;
+        for table in &targets {
+            table.set(name, wrapped.clone())?;
+        }
+    }
+
+    // Wrap `string.sub` to cap input/output bytes and charge work proportional to slice length.
+    let raw_sub: Function = string_table.get("sub")?;
+    let sub_budget = budget.clone();
+    let wrapped_sub = lua.create_function(move |lua, args: mlua::MultiValue| {
+        sub_budget.check()?;
+        let mut iter = args.iter();
+        let text = iter.next();
+        let start_arg = iter.next();
+        let end_arg = iter.next();
+        if let Some(text_val) = text {
+            if let Some(len) = lua_str_len(text_val) {
+                if len > MAX_PATTERN_SUBJECT_BYTES {
+                    return Err(mlua::Error::runtime(format!(
+                        "string.sub input exceeds maximum size ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
+                    )));
+                }
+                let start_i = match start_arg {
+                    None | Some(Value::Nil) => 1,
+                    Some(val) => lua_to_int(val)?,
+                };
+                let end_j = match end_arg {
+                    None | Some(Value::Nil) => -1,
+                    Some(val) => lua_to_int(val)?,
+                };
+                let slice_len = lua_clamped_slice_range(len, start_i, end_j)
+                    .map_or(0, |(s, e)| e.saturating_sub(s));
+                sub_budget.charge(lua, (slice_len as u64).max(1))?;
+            }
+        } else {
+            sub_budget.charge(lua, 1)?;
+        }
+        let result = raw_sub.call::<mlua::MultiValue>(args);
+        sub_budget.check()?;
+        result
+    })?;
+    for table in &targets {
+        table.set("sub", wrapped_sub.clone())?;
+    }
+
+    // Wrap `string.byte` to cap input length, return arity, and charge work.
+    let raw_byte: Function = string_table.get("byte")?;
+    let byte_budget = budget.clone();
+    let wrapped_byte = lua.create_function(move |lua, args: mlua::MultiValue| {
+        byte_budget.check()?;
+        let mut iter = args.iter();
+        let text = iter.next();
+        let start_arg = iter.next();
+        let end_arg = iter.next();
+        if let Some(text_val) = text {
+            if let Some(len) = lua_str_len(text_val) {
+                if len > MAX_PATTERN_SUBJECT_BYTES {
+                    return Err(mlua::Error::runtime(format!(
+                        "string.byte input exceeds maximum size ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
+                    )));
+                }
+                let start_i = match start_arg {
+                    None | Some(Value::Nil) => 1,
+                    Some(val) => lua_to_int(val)?,
+                };
+                let end_j = match end_arg {
+                    None | Some(Value::Nil) => start_i,
+                    Some(val) => lua_to_int(val)?,
+                };
+                let count = lua_clamped_slice_range(len, start_i, end_j)
+                    .map_or(0, |(s, e)| e.saturating_sub(s));
+                if count > MAX_CHAR_ARGS {
+                    return Err(mlua::Error::runtime(format!(
+                        "string.byte exceeds maximum slice length ({MAX_CHAR_ARGS})"
+                    )));
+                }
+                byte_budget.charge(lua, (count as u64).max(1))?;
+            }
+        } else {
+            byte_budget.charge(lua, 1)?;
+        }
+        let result = raw_byte.call::<mlua::MultiValue>(args);
+        byte_budget.check()?;
+        result
+    })?;
+    for table in &targets {
+        table.set("byte", wrapped_byte.clone())?;
+    }
+
+    // Wrap `string.char` to cap argument count and charge work.
+    let raw_char: Function = string_table.get("char")?;
+    let char_budget = budget.clone();
+    let wrapped_char = lua.create_function(move |lua, args: mlua::MultiValue| {
+        char_budget.check()?;
+        if args.len() > MAX_CHAR_ARGS {
+            return Err(mlua::Error::runtime(format!(
+                "string.char exceeds maximum argument count ({MAX_CHAR_ARGS})"
+            )));
+        }
+        char_budget.charge(lua, (args.len() as u64).max(1))?;
+        let result = raw_char.call::<mlua::MultiValue>(args);
+        char_budget.check()?;
+        result
+    })?;
+    for table in &targets {
+        table.set("char", wrapped_char.clone())?;
+    }
+
+    // Lock the shared string metatable so scripts cannot mutate string methods or attach hooks.
+    if let Some(mt) = string_mt {
+        mt.raw_set("__metatable", "protected")?;
+    }
+    Ok(())
+}
+
+fn checked_table_len(list: &Table, budget: &BudgetTracker) -> mlua::Result<i64> {
+    budget.check()?;
+    if let Some(mt) = list.metatable() {
+        if !matches!(mt.raw_get::<Value>("__len")?, Value::Nil) {
+            return Err(mlua::Error::runtime(
+                "table operations do not allow custom __len metamethods in sandbox",
+            ));
+        }
+    }
+    let raw = i64::try_from(list.raw_len()).unwrap_or(i64::MAX);
+    if raw > MAX_TABLE_OP_LEN {
+        return Err(mlua::Error::runtime(format!(
+            "table length exceeds maximum ({MAX_TABLE_OP_LEN})"
+        )));
+    }
+    Ok(raw)
+}
+
+/// Hardens `table.concat`, `table.move`, `table.insert`, `table.remove`, and `table.sort`
+/// against unbounded C-level loops, pathological `__len` metamethods, oversized allocations,
+/// and uncharged C CPU work.
+fn harden_table_ops(lua: &Lua, globals: &Table, budget: &BudgetTracker) -> mlua::Result<()> {
     let table_lib: Table = globals.get("table")?;
-    let concat_remaining = budget_remaining.clone();
-    let concat_exhausted = budget_exhausted.clone();
+
+    // Wrap `table.concat` to bound output bytes/elements and charge C-level work.
+    let concat_budget = budget.clone();
     table_lib.set(
         "concat",
         lua.create_function(move |lua, args: mlua::MultiValue| {
-            check_budget_exhausted(&concat_exhausted)?;
+            concat_budget.check()?;
             let mut iter = args.into_iter();
             let list = match iter.next() {
                 Some(Value::Table(table)) => table,
@@ -993,23 +1654,23 @@ fn harden_string_patterns(
                 None | Some(Value::Nil) => list.len()?,
                 Some(val) => lua_to_int(&val)?,
             };
-            check_budget_exhausted(&concat_exhausted)?;
+            concat_budget.check()?;
             if start > end {
-                charge_budget(&concat_remaining, &concat_exhausted, 1)?;
+                concat_budget.charge(lua, 1)?;
                 return lua.create_string("");
             }
             let mut out = Vec::<u8>::new();
             let mut count = 0usize;
             let mut idx = start;
             loop {
-                check_budget_exhausted(&concat_exhausted)?;
+                concat_budget.check()?;
                 if count >= MAX_PATTERN_SUBJECT_BYTES {
                     return Err(mlua::Error::runtime(format!(
                         "table.concat exceeds maximum element count ({MAX_PATTERN_SUBJECT_BYTES})"
                     )));
                 }
                 let item: Value = list.get(idx)?;
-                check_budget_exhausted(&concat_exhausted)?;
+                concat_budget.check()?;
                 let item_bytes = lua_str_bytes(&item)?.ok_or_else(|| {
                     mlua::Error::runtime(format!(
                         "invalid value ({}) at index {idx} in table for 'concat'",
@@ -1025,7 +1686,7 @@ fn harden_string_patterns(
                          ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
                     )));
                 }
-                charge_budget(&concat_remaining, &concat_exhausted, (added as u64).max(1))?;
+                concat_budget.charge(lua, (added as u64).max(1))?;
                 if count > 0 {
                     out.extend_from_slice(&sep);
                 }
@@ -1037,6 +1698,329 @@ fn harden_string_patterns(
                 idx += 1;
             }
             lua.create_string(&out)
+        })?,
+    )?;
+
+    // Wrap `table.move(a1, f, e, t [, a2])` to bound span and charge work.
+    let raw_move: Function = table_lib.get("move")?;
+    let move_budget = budget.clone();
+    table_lib.set(
+        "move",
+        lua.create_function(move |lua, args: mlua::MultiValue| {
+            move_budget.check()?;
+            let mut iter = args.iter();
+            let _a1 = iter.next().ok_or_else(|| {
+                mlua::Error::runtime("bad argument #1 to 'move' (table expected)")
+            })?;
+            let f_val = iter.next().ok_or_else(|| {
+                mlua::Error::runtime("bad argument #2 to 'move' (number expected)")
+            })?;
+            let e_val = iter.next().ok_or_else(|| {
+                mlua::Error::runtime("bad argument #3 to 'move' (number expected)")
+            })?;
+            let t_val = iter.next().ok_or_else(|| {
+                mlua::Error::runtime("bad argument #4 to 'move' (number expected)")
+            })?;
+            let f = lua_to_int(f_val)?;
+            let e = lua_to_int(e_val)?;
+            let t = lua_to_int(t_val)?;
+            if e >= f {
+                let span = e.checked_sub(f).and_then(|d| d.checked_add(1));
+                let span = match span {
+                    Some(s) if s <= MAX_TABLE_OP_LEN => s,
+                    _ => {
+                        return Err(mlua::Error::runtime(format!(
+                            "table.move span exceeds maximum ({MAX_TABLE_OP_LEN})"
+                        )));
+                    }
+                };
+                if t.checked_add(span - 1).is_none() {
+                    return Err(mlua::Error::runtime("table.move destination wrap around"));
+                }
+                move_budget.charge(lua, (span as u64).max(1))?;
+            } else {
+                move_budget.charge(lua, 1)?;
+            }
+            let result = raw_move.call::<mlua::MultiValue>(args);
+            move_budget.check()?;
+            result
+        })?,
+    )?;
+
+    // Wrap `table.insert(list, [pos,] value)` to reject pathological `__len` and charge shifts.
+    let raw_insert: Function = table_lib.get("insert")?;
+    let insert_budget = budget.clone();
+    table_lib.set(
+        "insert",
+        lua.create_function(move |lua, args: mlua::MultiValue| {
+            insert_budget.check()?;
+            let mut iter = args.iter();
+            let list = match iter.next() {
+                Some(Value::Table(table)) => table,
+                _ => {
+                    return Err(mlua::Error::runtime(
+                        "bad argument #1 to 'insert' (table expected)",
+                    ));
+                }
+            };
+            let len = checked_table_len(list, &insert_budget)?;
+            match args.len() {
+                2 => {
+                    if len >= MAX_TABLE_OP_LEN {
+                        return Err(mlua::Error::runtime(format!(
+                            "table.insert exceeds maximum length ({MAX_TABLE_OP_LEN})"
+                        )));
+                    }
+                    insert_budget.charge(lua, 1)?;
+                }
+                3 => {
+                    if len >= MAX_TABLE_OP_LEN {
+                        return Err(mlua::Error::runtime(format!(
+                            "table.insert exceeds maximum length ({MAX_TABLE_OP_LEN})"
+                        )));
+                    }
+                    let pos_val = iter.next().ok_or_else(|| {
+                        mlua::Error::runtime("bad argument #2 to 'insert' (number expected)")
+                    })?;
+                    let pos = lua_to_int(pos_val)?;
+                    if !(1..=len + 1).contains(&pos) {
+                        return Err(mlua::Error::runtime(
+                            "bad argument #2 to 'insert' (position out of bounds)",
+                        ));
+                    }
+                    let shift = (len - pos + 1).max(1) as u64;
+                    insert_budget.charge(lua, shift)?;
+                }
+                _ => {
+                    return Err(mlua::Error::runtime(
+                        "wrong number of arguments to 'insert'",
+                    ));
+                }
+            }
+            let result = raw_insert.call::<mlua::MultiValue>(args);
+            insert_budget.check()?;
+            result
+        })?,
+    )?;
+
+    // Wrap `table.remove(list [, pos])` to reject pathological `__len` and charge shifts.
+    let raw_remove: Function = table_lib.get("remove")?;
+    let remove_budget = budget.clone();
+    table_lib.set(
+        "remove",
+        lua.create_function(move |lua, args: mlua::MultiValue| {
+            remove_budget.check()?;
+            let mut iter = args.iter();
+            let list = match iter.next() {
+                Some(Value::Table(table)) => table,
+                _ => {
+                    return Err(mlua::Error::runtime(
+                        "bad argument #1 to 'remove' (table expected)",
+                    ));
+                }
+            };
+            let len = checked_table_len(list, &remove_budget)?;
+            let pos = match iter.next() {
+                None | Some(Value::Nil) => len,
+                Some(val) => lua_to_int(val)?,
+            };
+            if pos != len && !(1..=len + 1).contains(&pos) {
+                return Err(mlua::Error::runtime(
+                    "bad argument #2 to 'remove' (position out of bounds)",
+                ));
+            }
+            let shift = len.saturating_sub(pos).saturating_add(1).max(1) as u64;
+            remove_budget.charge(lua, shift)?;
+            let result = raw_remove.call::<mlua::MultiValue>(args);
+            remove_budget.check()?;
+            result
+        })?,
+    )?;
+
+    // Wrap `table.sort(list [, comp])` to cap length, charge N log N work, and guard comparator.
+    let raw_sort: Function = table_lib.get("sort")?;
+    let sort_budget = budget.clone();
+    table_lib.set(
+        "sort",
+        lua.create_function(move |lua, args: mlua::MultiValue| {
+            sort_budget.check()?;
+            let mut values: Vec<Value> = args.into_iter().collect();
+            let list = match values.first() {
+                Some(Value::Table(table)) => table,
+                _ => {
+                    return Err(mlua::Error::runtime(
+                        "bad argument #1 to 'sort' (table expected)",
+                    ));
+                }
+            };
+            let len = checked_table_len(list, &sort_budget)?;
+            let n = len as u64;
+            let log_n = if n == 0 {
+                1
+            } else {
+                u64::from(64 - n.leading_zeros()).max(1)
+            };
+            let cost = n.saturating_mul(log_n).max(1);
+            sort_budget.charge(lua, cost)?;
+            match values.get(1).cloned() {
+                None | Some(Value::Nil) => {}
+                Some(Value::Function(comp_fn)) => {
+                    let comp_budget = sort_budget.clone();
+                    let guarded_comp =
+                        lua.create_function(move |_, comp_args: mlua::MultiValue| {
+                            comp_budget.check()?;
+                            let res = comp_fn.call::<mlua::MultiValue>(comp_args);
+                            comp_budget.check()?;
+                            res
+                        })?;
+                    values[1] = Value::Function(guarded_comp);
+                }
+                Some(_) => {
+                    return Err(mlua::Error::runtime(
+                        "bad argument #2 to 'sort' (function expected)",
+                    ));
+                }
+            }
+            let result = raw_sort.call::<mlua::MultiValue>(mlua::MultiValue::from_vec(values));
+            sort_budget.check()?;
+            result
+        })?,
+    )?;
+    Ok(())
+}
+
+/// Hardens `utf8.len`, `utf8.offset`, `utf8.codepoint`, `utf8.char`, and `utf8.codes`
+/// against oversized inputs, unbounded stack returns, and uncharged C CPU work.
+fn harden_utf8_ops(lua: &Lua, globals: &Table, budget: &BudgetTracker) -> mlua::Result<()> {
+    let Some(utf8_table) = globals.get::<Option<Table>>("utf8")? else {
+        return Ok(());
+    };
+
+    for name in ["len", "offset"] {
+        let raw: Function = utf8_table.get(name)?;
+        let fn_budget = budget.clone();
+        let fn_name = name;
+        utf8_table.set(
+            name,
+            lua.create_function(move |lua, args: mlua::MultiValue| {
+                fn_budget.check()?;
+                if let Some(first) = args.front() {
+                    if let Some(len) = lua_str_len(first) {
+                        if len > MAX_PATTERN_SUBJECT_BYTES {
+                            return Err(mlua::Error::runtime(format!(
+                                "utf8.{fn_name} input exceeds maximum size \
+                                 ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
+                            )));
+                        }
+                        fn_budget.charge(lua, (len as u64).max(1))?;
+                    }
+                } else {
+                    fn_budget.charge(lua, 1)?;
+                }
+                let result = raw.call::<mlua::MultiValue>(args);
+                fn_budget.check()?;
+                result
+            })?,
+        )?;
+    }
+
+    let raw_codepoint: Function = utf8_table.get("codepoint")?;
+    let cp_budget = budget.clone();
+    utf8_table.set(
+        "codepoint",
+        lua.create_function(move |lua, args: mlua::MultiValue| {
+            cp_budget.check()?;
+            let mut iter = args.iter();
+            let text = iter.next();
+            let start_arg = iter.next();
+            let end_arg = iter.next();
+            if let Some(text_val) = text {
+                if let Some(bytes) = lua_str_bytes(text_val)? {
+                    if bytes.len() > MAX_PATTERN_SUBJECT_BYTES {
+                        return Err(mlua::Error::runtime(format!(
+                            "utf8.codepoint input exceeds maximum size \
+                             ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
+                        )));
+                    }
+                    let start_i = match start_arg {
+                        None | Some(Value::Nil) => 1,
+                        Some(val) => lua_to_int(val)?,
+                    };
+                    let end_j = match end_arg {
+                        None | Some(Value::Nil) => start_i,
+                        Some(val) => lua_to_int(val)?,
+                    };
+                    if let Some((s, e)) = lua_clamped_slice_range(bytes.len(), start_i, end_j) {
+                        let approx_cp = bytes[s..e].iter().filter(|&&b| (b & 0xC0) != 0x80).count();
+                        if approx_cp > MAX_CHAR_ARGS {
+                            return Err(mlua::Error::runtime(format!(
+                                "utf8.codepoint exceeds maximum codepoint count ({MAX_CHAR_ARGS})"
+                            )));
+                        }
+                        cp_budget.charge(lua, ((e - s) as u64).max(1))?;
+                    } else {
+                        cp_budget.charge(lua, 1)?;
+                    }
+                }
+            } else {
+                cp_budget.charge(lua, 1)?;
+            }
+            let result = raw_codepoint.call::<mlua::MultiValue>(args);
+            cp_budget.check()?;
+            result
+        })?,
+    )?;
+
+    let raw_char: Function = utf8_table.get("char")?;
+    let char_budget = budget.clone();
+    utf8_table.set(
+        "char",
+        lua.create_function(move |lua, args: mlua::MultiValue| {
+            char_budget.check()?;
+            if args.len() > MAX_CHAR_ARGS {
+                return Err(mlua::Error::runtime(format!(
+                    "utf8.char exceeds maximum argument count ({MAX_CHAR_ARGS})"
+                )));
+            }
+            char_budget.charge(lua, (args.len() as u64).max(1))?;
+            let result = raw_char.call::<mlua::MultiValue>(args);
+            char_budget.check()?;
+            result
+        })?,
+    )?;
+
+    let raw_codes: Function = utf8_table.get("codes")?;
+    let codes_budget = budget.clone();
+    utf8_table.set(
+        "codes",
+        lua.create_function(move |lua, args: mlua::MultiValue| {
+            codes_budget.check()?;
+            if let Some(first) = args.front() {
+                if let Some(len) = lua_str_len(first) {
+                    if len > MAX_PATTERN_SUBJECT_BYTES {
+                        return Err(mlua::Error::runtime(format!(
+                            "utf8.codes input exceeds maximum size \
+                             ({MAX_PATTERN_SUBJECT_BYTES} bytes)"
+                        )));
+                    }
+                }
+            }
+            codes_budget.charge(lua, 1)?;
+            let result = raw_codes.call::<mlua::MultiValue>(args);
+            codes_budget.check()?;
+            let mut values: Vec<Value> = result?.into_iter().collect();
+            if let Some(Value::Function(raw_iter)) = values.first().cloned() {
+                let iter_budget = codes_budget.clone();
+                let guarded_iter =
+                    lua.create_function(move |lua, iter_args: mlua::MultiValue| {
+                        iter_budget.charge(lua, 1)?;
+                        let step = raw_iter.call::<mlua::MultiValue>(iter_args);
+                        iter_budget.check()?;
+                        step
+                    })?;
+                values[0] = Value::Function(guarded_iter);
+            }
+            Ok(mlua::MultiValue::from_vec(values))
         })?,
     )?;
     Ok(())
@@ -2167,15 +3151,14 @@ mod system_schedule_tests {
                 assert(g() == 10, "custom env should apply")
 
                 -- Raw Lua 5.4 binary bytecode signature must be rejected in default mode.
-                local b1, berr1 = load("\x1bLua\x54\x00\x19\x93\r\n\x1a\n")
+                local raw_bin = "\x1bLua\x54\x00\x19\x93\r\n\x1a\n"
+                local b1, berr1 = load(raw_bin)
                 assert(b1 == nil and type(berr1) == "string", "binary signature must be rejected")
 
-                -- Explicit "b" and "bt" modes must be rejected even for text or dumped bytecode.
-                local dumped = string.dump(function() return 1 end)
-                local b2, berr2 = load(dumped)
-                assert(b2 == nil and type(berr2) == "string", "dumped bytecode must be rejected")
+                -- string.dump is removed from the sandbox, and "b"/"bt" modes are rejected.
+                assert(string.dump == nil, "string.dump must be removed")
 
-                local b3, berr3 = load(dumped, "bin", "b")
+                local b3, berr3 = load(raw_bin, "bin", "b")
                 assert(b3 == nil and type(berr3) == "string", "mode 'b' must be rejected")
 
                 local b4, berr4 = load("return 1", "both", "bt")
@@ -2553,9 +3536,7 @@ mod system_schedule_tests {
             )
             .unwrap();
 
-        // Even if __close is attached by mutating an existing metatable after setmetatable,
-        // ecs.set_resource refuses execution once budget_exhausted trips, and execute returns
-        // the budget error.
+        // R5-13: Post-setmetatable attachment of __close or __gc is rejected immediately.
         let err = runtime
             .execute(
                 r#"
@@ -2564,18 +3545,28 @@ mod system_schedule_tests {
                 mt.__close = function()
                     ecs.set_resource("pwned", 1)
                 end
-                do
-                    local _guard <close> = handle
-                    while true do end
-                end
                 "#,
             )
-            .expect_err("loop with <close> finalizer must fail with budget error");
+            .expect_err("post-setmetatable __close attachment must be rejected");
+        assert!(
+            err.to_string().contains("__gc and __close"),
+            "unexpected error: {err}"
+        );
+
+        // Once budget_exhausted is tripped, ecs.set_resource refuses execution.
+        runtime
+            .budget_exhausted_flag()
+            .expect("budget flag")
+            .store(true, Ordering::Release);
+        let err = runtime
+            .lua()
+            .load(r#"ecs.set_resource("pwned", 1)"#)
+            .exec()
+            .expect_err("ecs.set_resource must fail when budget is exhausted");
         assert!(
             err.to_string().contains("instruction budget exceeded"),
             "unexpected error: {err}"
         );
-        assert!(runtime.is_budget_exhausted());
         assert!(
             !wrote_resource.load(Ordering::SeqCst),
             "ecs.set_resource must not mutate world after budget exhaustion"
@@ -2719,5 +3710,276 @@ mod system_schedule_tests {
                 "unexpected error for {script}: {err}"
             );
         }
+    }
+
+    #[test]
+    fn r5_01_table_move_insert_remove_sort_reject_unbounded_loops_and_charge_budget() {
+        let runtime = LuaRuntime::new(Sink, ScriptOptions::default()).unwrap();
+
+        // Legitimate table operations continue to work normally.
+        runtime
+            .execute(
+                r#"
+                local a = { 3, 1, 2 }
+                table.sort(a)
+                assert(a[1] == 1 and a[2] == 2 and a[3] == 3)
+                table.sort(a, function(x, y) return x > y end)
+                assert(a[1] == 3 and a[2] == 2 and a[3] == 1)
+                table.insert(a, 2, 99)
+                assert(a[2] == 99 and #a == 4)
+                assert(table.remove(a, 2) == 99 and #a == 3)
+                local dst = {}
+                table.move(a, 1, 3, 1, dst)
+                assert(dst[1] == 3 and dst[2] == 2 and dst[3] == 1)
+                assert(table.remove({}) == nil)
+                "#,
+            )
+            .unwrap();
+
+        // Unbounded spans and pathological __len metamethods are rejected immediately.
+        let start = Instant::now();
+        for script in [
+            "table.move({}, 1, math.maxinteger - 1, 1, {})",
+            "table.move({}, -10, math.maxinteger, 1, {})",
+            "table.move({}, 1, 70000, 1, {})",
+            "table.insert(setmetatable({}, { __len = function() \
+             return math.maxinteger - 1 end }), 1, 1)",
+            "table.remove(setmetatable({}, { __len = function() \
+             return math.maxinteger - 1 end }), 1)",
+            "table.sort(setmetatable({}, { __len = function() \
+             return math.maxinteger - 1 end }))",
+        ] {
+            let err = runtime
+                .execute(script)
+                .expect_err(&format!("unbounded table op must be rejected: {script}"));
+            assert!(
+                err.to_string().contains("maximum") || err.to_string().contains("__len"),
+                "unexpected error for {script}: {err}"
+            );
+        }
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(1),
+            "table guard rejections took too long: {:?}",
+            start.elapsed()
+        );
+
+        // Large table.sort / table.move / table.insert / table.remove charge instruction budget.
+        let tight = LuaRuntime::new(
+            Sink,
+            ScriptOptions {
+                instruction_limit: Some(20_000),
+                ..ScriptOptions::default()
+            },
+        )
+        .unwrap();
+        let err = tight
+            .execute(
+                r#"
+                local src, dst = {}, {}
+                for i = 1, 10 do
+                    table.move(src, 1, 5000, 1, dst)
+                end
+                "#,
+            )
+            .expect_err("repeated large table.move must exhaust budget");
+        assert!(
+            err.to_string().contains("instruction budget exceeded"),
+            "unexpected error: {err}"
+        );
+
+        let err = tight
+            .execute(
+                r#"
+                local t = {}
+                for i = 1, 2000 do t[i] = 2001 - i end
+                table.sort(t)
+                "#,
+            )
+            .expect_err("large table.sort must exhaust tight budget");
+        assert!(
+            err.to_string().contains("instruction budget exceeded"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn r5_02_string_gmatch_gsub_pack_and_linear_string_utf8_ops_are_hardened() {
+        let runtime = LuaRuntime::new(Sink, ScriptOptions::default()).unwrap();
+
+        // string.pack, unpack, packsize, and dump are removed from both string and metatable.
+        runtime
+            .execute(
+                r#"
+                assert(string.pack == nil and string.unpack == nil)
+                assert(string.packsize == nil and string.dump == nil)
+                assert(("").pack == nil and ("").unpack == nil)
+                assert(("").packsize == nil and ("").dump == nil)
+                -- Legitimate string and utf8 operations keep working.
+                assert(string.format("%s:%d", "hp", 42) == "hp:42")
+                assert(("abc"):reverse() == "cba")
+                assert(("abc"):upper() == "ABC" and ("ABC"):lower() == "abc")
+                assert(("abcdef"):sub(2, 4) == "bcd")
+                local b1, b2 = ("AB"):byte(1, 2)
+                assert(b1 == 65 and b2 == 66)
+                assert(string.char(65, 66) == "AB")
+                local u = "héllo"
+                assert(utf8.len(u) == 5)
+                assert(utf8.offset(u, 2) == 2)
+                local cp = utf8.codepoint(u, 1, 2)
+                assert(cp == 104)
+                assert(utf8.char(104, 105) == "hi")
+                local seen = 0
+                for _, _ in utf8.codes(u) do seen = seen + 1 end
+                assert(seen == 5)
+                -- gmatch latches EOF so repeated calls after exhaustion return nil cheaply.
+                local it = ("a b"):gmatch("%a")
+                assert(it() == "a" and it() == "b" and it() == nil)
+                assert(it() == nil and it() == nil)
+                "#,
+            )
+            .unwrap();
+
+        // string.gsub output explosion (literal, capture amplification, function, table).
+        for script in [
+            r#"return ("a"):rep(65536):gsub("a", ("x"):rep(500))"#,
+            r#"return ("a"):rep(65536):gsub("^a+", ("%0"):rep(500))"#,
+            r#"local big = ("x"):rep(10000)
+               return ("aaaaaaaa"):gsub("a", function() return big end)"#,
+            r#"local big = ("x"):rep(10000)
+               return ("aaaaaaaa"):gsub("a", { a = big })"#,
+        ] {
+            let err = runtime
+                .execute(script)
+                .expect_err(&format!("gsub explosion must be rejected: {script}"));
+            assert!(
+                err.to_string().contains("maximum size"),
+                "unexpected error for {script}: {err}"
+            );
+        }
+
+        // Oversized string.format / reverse / upper / lower / sub / byte / char / utf8 rejected.
+        for script in [
+            r#"local s = ("a"):rep(40000); return string.format("%s%s", s, s)"#,
+            r#"local s = ("a"):rep(40000) .. ("b"):rep(40000); return s:reverse()"#,
+            r#"local s = ("a"):rep(40000) .. ("b"):rep(40000); return s:upper()"#,
+            r#"local s = ("a"):rep(40000) .. ("b"):rep(40000); return s:lower()"#,
+            r#"local s = ("a"):rep(40000) .. ("b"):rep(40000); return s:sub(1, 10)"#,
+            r#"local s = ("a"):rep(10000); return s:byte(1, 5000)"#,
+            r#"local t = {}; for i = 1, 5000 do t[i] = 65 end;
+               return string.char(table.unpack(t))"#,
+            r#"local s = ("a"):rep(40000) .. ("b"):rep(40000); return utf8.len(s)"#,
+            r#"local s = ("a"):rep(10000); return utf8.codepoint(s, 1, 5000)"#,
+            r#"local t = {}; for i = 1, 5000 do t[i] = 65 end;
+               return utf8.char(table.unpack(t))"#,
+        ] {
+            let err = runtime
+                .execute(script)
+                .expect_err(&format!("oversized string/utf8 op must fail: {script}"));
+            assert!(
+                err.to_string().contains("maximum"),
+                "unexpected error for {script}: {err}"
+            );
+        }
+
+        // gmatch charges pattern step_cost on every iterator call against a tight budget.
+        let tight = LuaRuntime::new(
+            Sink,
+            ScriptOptions {
+                instruction_limit: Some(30_000),
+                ..ScriptOptions::default()
+            },
+        )
+        .unwrap();
+        let err = tight
+            .execute(
+                r#"
+                local s = ("a"):rep(10000)
+                local it = s:gmatch("a")
+                for i = 1, 10 do it() end
+                "#,
+            )
+            .expect_err("gmatch iterator must charge step_cost and exhaust budget");
+        assert!(
+            err.to_string().contains("instruction budget exceeded"),
+            "unexpected error: {err}"
+        );
+
+        // Tight string.reverse loop charges C work against the instruction budget.
+        let err = tight
+            .execute(
+                r#"
+                local s = ("a"):rep(10000)
+                for i = 1, 10 do s = s:reverse() end
+                "#,
+            )
+            .expect_err("repeated string.reverse must exhaust budget");
+        assert!(
+            err.to_string().contains("instruction budget exceeded"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn r5_13_shared_metatables_locked_and_post_setmetatable_finalizer_mutation_blocked() {
+        let runtime = LuaRuntime::new(
+            Sink,
+            ScriptOptions {
+                instruction_limit: Some(5_000),
+                ..ScriptOptions::default()
+            },
+        )
+        .unwrap();
+
+        // Shared string and ecs.array() metatables are protected and cannot be mutated.
+        runtime
+            .execute(
+                r#"
+                assert(getmetatable("") == "protected", "string metatable must be protected")
+                local arr = ecs.array()
+                assert(getmetatable(arr) == "protected", "ecs.array metatable must be protected")
+                local ok_arr = pcall(setmetatable, arr, {})
+                assert(not ok_arr, "cannot overwrite protected ecs.array metatable")
+                -- Ordinary OOP metatables, repeated reuse, and inherited metatables still work.
+                local Foo = {}
+                Foo.__index = Foo
+                local a = setmetatable({}, Foo)
+                local b = setmetatable({}, Foo)
+                Foo.answer = 42
+                assert(a.answer == 42 and b.answer == 42)
+                local Base = { base_val = 7 }
+                local Sub = setmetatable({}, { __index = Base })
+                Sub.__index = Sub
+                local inst = setmetatable({}, Sub)
+                assert(inst.base_val == 7)
+                "#,
+            )
+            .unwrap();
+
+        // Post-setmetatable __close / __gc mutations are rejected (direct, nested, self-mt).
+        for script in [
+            "local mt = {}; local t = setmetatable({}, mt); mt.__close = function() end",
+            "local mt = {}; local t = setmetatable({}, mt); mt.__gc = function() end",
+            "local mt = setmetatable({}, {}); local t = setmetatable({}, mt); \
+             mt.__close = function() end",
+            "local t = {}; setmetatable(t, t); t.__close = function() end",
+        ] {
+            let err = runtime
+                .execute(script)
+                .expect_err(&format!("post-setmetatable finalizer must fail: {script}"));
+            assert!(
+                err.to_string().contains("__gc and __close"),
+                "unexpected error for {script}: {err}"
+            );
+        }
+
+        // After budget exhaustion tightens the hook to interval 1, reset_budget restores normal
+        // execution cleanly on the next call.
+        let err = runtime
+            .execute("while true do end")
+            .expect_err("infinite loop must exhaust budget");
+        assert!(err.to_string().contains("instruction budget exceeded"));
+        runtime
+            .execute("local sum = 0; for i = 1, 100 do sum = sum + i end; assert(sum == 5050)")
+            .unwrap();
     }
 }

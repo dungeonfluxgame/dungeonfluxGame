@@ -312,6 +312,8 @@ pub enum CreateOutcome {
 pub struct VerificationTarget {
     pub account: AccountId,
     pub already_verified: bool,
+    pub status: AccountStatus,
+    pub is_suspended: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

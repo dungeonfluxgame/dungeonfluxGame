@@ -298,3 +298,54 @@ pub fn query_value<'query>(query: &'query str, key: &str) -> Option<&'query str>
         .find(|(name, _)| *name == key)
         .map(|(_, value)| value)
 }
+
+/// Query or fragment keys carrying sensitive join/bearer secrets scrubbed from the browser URL
+/// during phone boot ([`scrub_secret_query_params`]).
+pub const SECRET_QUERY_KEYS: [&str; 3] = ["code", "host", "account_token"];
+
+/// Reads `key` from `hash` (`#key=val`) or `search` (`?key=val`), preferring the fragment when
+/// both are present so secrets passed via `#...` stay out of server access logs.
+pub fn url_param_value<'url>(search: &'url str, hash: &'url str, key: &str) -> Option<&'url str> {
+    query_value(hash.trim_start_matches('#'), key).or_else(|| query_value(search, key))
+}
+
+fn strip_secret_pairs(raw: &str, keys: &[&str]) -> (String, bool) {
+    let mut kept = Vec::new();
+    let mut removed = false;
+    for pair in raw.split('&').filter(|segment| !segment.is_empty()) {
+        let name = pair.split_once('=').map_or(pair, |(name, _)| name);
+        if keys.iter().any(|secret| name.eq_ignore_ascii_case(secret)) {
+            removed = true;
+        } else {
+            kept.push(pair);
+        }
+    }
+    (kept.join("&"), removed)
+}
+
+/// Removes sensitive bearer parameters (`code`, `host`, `account_token`) from a browser URL's
+/// `pathname`, `search`, and `hash`, returning `Some(cleaned_url)` when any secret parameter was
+/// stripped or `None` when none were present. Safe parameters and path are preserved intact.
+pub fn scrub_secret_query_params(pathname: &str, search: &str, hash: &str) -> Option<String> {
+    let (clean_search, search_changed) =
+        strip_secret_pairs(search.trim_start_matches('?'), &SECRET_QUERY_KEYS);
+    let raw_hash = hash.trim_start_matches('#');
+    let (clean_hash, hash_changed) = if raw_hash.contains('=') {
+        strip_secret_pairs(raw_hash, &SECRET_QUERY_KEYS)
+    } else {
+        (raw_hash.to_owned(), false)
+    };
+    if !search_changed && !hash_changed {
+        return None;
+    }
+    let mut cleaned = String::from(pathname);
+    if !clean_search.is_empty() {
+        cleaned.push('?');
+        cleaned.push_str(&clean_search);
+    }
+    if !clean_hash.is_empty() {
+        cleaned.push('#');
+        cleaned.push_str(&clean_hash);
+    }
+    Some(cleaned)
+}

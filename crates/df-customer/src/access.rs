@@ -354,6 +354,9 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
         else {
             return Ok(VerifyWithPasswordOutcome::InvalidLink);
         };
+        if target.is_suspended || target.status != AccountStatus::Active {
+            return Ok(VerifyWithPasswordOutcome::InvalidLink);
+        }
         if target.already_verified {
             return Ok(VerifyWithPasswordOutcome::AlreadyVerified);
         }
@@ -374,6 +377,9 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
                 let Some(account) = read(self.shared.store.account(target.account)).await? else {
                     return Err(ServiceError::InvalidRecord);
                 };
+                if account.is_suspended || account.status != AccountStatus::Active {
+                    return Ok(VerifyWithPasswordOutcome::InvalidLink);
+                }
                 let issued = self
                     .issue_session(&account, client, Some(EventKind::LoggedIn))
                     .await?;

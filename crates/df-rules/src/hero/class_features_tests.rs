@@ -1529,3 +1529,20 @@ fn a_quick_build_takes_each_classs_first_kit_by_its_id() {
         );
     }
 }
+
+#[test]
+fn class_features_never_mention_dungeon_master_and_name_storyteller() {
+    for class in HeroClass::ALL {
+        let sheet = sheet_of(class.key());
+        for (name, description) in &sheet.class_features {
+            assert!(
+                !description.to_ascii_lowercase().contains("dungeon master"),
+                "class {} feature {name} must not mention dungeon master: {description}",
+                class.key()
+            );
+        }
+    }
+    assert!(sheet_of("paladin").class_features["lay_on_hands"].contains("Storyteller"));
+    assert!(sheet_of("warlock").class_features["eldritch_invocations"].contains("Storyteller"));
+    assert!(sheet_of("wizard").class_features["arcane_recovery"].contains("Storyteller"));
+}

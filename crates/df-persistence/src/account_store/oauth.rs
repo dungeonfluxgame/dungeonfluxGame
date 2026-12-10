@@ -479,6 +479,7 @@ impl GoogleStore for PostgresAccountStore {
                     return Ok(false);
                 }
                 if account.status != AccountStatus::Active
+                    || account.is_suspended
                     || account.credential_generation != session.credential_generation
                     || !origin_is_live(
                         &transaction,

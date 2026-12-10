@@ -597,7 +597,9 @@ impl AccountStore for PostgresAccountStore {
             let Some(row) = client
                 .query_opt(
                     "SELECT t.account_id, t.purpose, t.expires_at_ms, t.consumed_at_ms, \
-                     a.email_verified_at_ms FROM account_token t JOIN account a USING (account_id) \
+                     a.email_verified_at_ms, a.status, EXISTS (SELECT 1 FROM account_suspension s \
+                     WHERE s.account_id = a.account_id AND s.ended_at_ms IS NULL) \
+                     FROM account_token t JOIN account a USING (account_id) \
                      WHERE t.token_digest = $1",
                     &[&&digest.as_bytes()[..]],
                 )
@@ -611,13 +613,21 @@ impl AccountStore for PostgresAccountStore {
             let expires: i64 = row.try_get(2).map_err(unavailable)?;
             let consumed: Option<i64> = row.try_get(3).map_err(unavailable)?;
             let verified: Option<i64> = row.try_get(4).map_err(unavailable)?;
-            if TokenPurpose::parse(&purpose) != Some(TokenPurpose::VerifyEmail) {
+            let status_text: String = row.try_get(5).map_err(unavailable)?;
+            let status = AccountStatus::parse(&status_text).ok_or(StoreError::InvalidRecord)?;
+            let is_suspended: bool = row.try_get(6).map_err(unavailable)?;
+            if TokenPurpose::parse(&purpose) != Some(TokenPurpose::VerifyEmail)
+                || status != AccountStatus::Active
+                || is_suspended
+            {
                 return Ok(None);
             }
             let is_open = consumed.is_none() && to_i64(now_ms)? < expires;
             Ok((verified.is_some() || is_open).then_some(VerificationTarget {
                 account,
                 already_verified: verified.is_some(),
+                status,
+                is_suspended,
             }))
         })
     }
@@ -633,7 +643,9 @@ impl AccountStore for PostgresAccountStore {
             let Some(row) = transaction
                 .query_opt(
                     "SELECT t.account_id, t.purpose, t.expires_at_ms, t.consumed_at_ms, \
-                     a.email_verified_at_ms FROM account_token t JOIN account a USING (account_id) \
+                     a.email_verified_at_ms, a.status, EXISTS (SELECT 1 FROM account_suspension s \
+                     WHERE s.account_id = a.account_id AND s.ended_at_ms IS NULL) \
+                     FROM account_token t JOIN account a USING (account_id) \
                      WHERE t.token_digest = $1 FOR UPDATE OF t, a",
                     &[&&digest.as_bytes()[..]],
                 )
@@ -647,7 +659,13 @@ impl AccountStore for PostgresAccountStore {
             let expires: i64 = row.try_get(2).map_err(unavailable)?;
             let consumed: Option<i64> = row.try_get(3).map_err(unavailable)?;
             let verified: Option<i64> = row.try_get(4).map_err(unavailable)?;
-            if TokenPurpose::parse(&purpose) != Some(TokenPurpose::VerifyEmail) {
+            let status_text: String = row.try_get(5).map_err(unavailable)?;
+            let status = AccountStatus::parse(&status_text).ok_or(StoreError::InvalidRecord)?;
+            let is_suspended: bool = row.try_get(6).map_err(unavailable)?;
+            if TokenPurpose::parse(&purpose) != Some(TokenPurpose::VerifyEmail)
+                || status != AccountStatus::Active
+                || is_suspended
+            {
                 return Ok(VerifyOutcome::Invalid);
             }
             if verified.is_some() {
@@ -715,6 +733,23 @@ impl AccountStore for PostgresAccountStore {
     ) -> StoreResult<()> {
         with_client!(self, client => {
             let transaction = begin_transaction(client).await.map_err(unavailable)?;
+            let eligible = transaction
+                .query_opt(
+                    "SELECT 1 FROM account a WHERE a.account_id = $1 AND a.status = 'active' \
+                     AND a.credential_generation = $2 AND NOT EXISTS \
+                     (SELECT 1 FROM account_suspension s \
+                      WHERE s.account_id = a.account_id AND s.ended_at_ms IS NULL) \
+                     FOR SHARE OF a",
+                    &[
+                        &&session.account.as_bytes()[..],
+                        &to_i64(session.credential_generation)?,
+                    ],
+                )
+                .await
+                .map_err(unavailable)?;
+            if eligible.is_none() {
+                return Err(StoreError::Unavailable);
+            }
             insert_session(&transaction, &session).await?;
             if let Some(event) = event {
                 insert_event(&transaction, session.account, event).await?;
@@ -1021,9 +1056,13 @@ impl AccountStore for PostgresAccountStore {
                     "SELECT t.purpose, c.email_change_id, c.account_id, c.new_email_normalized, \
                      c.new_email_display, c.old_confirmed, c.new_confirmed \
                      FROM account_token t JOIN email_change c USING (email_change_id) \
+                     JOIN account a ON a.account_id = c.account_id \
                      WHERE t.token_digest = $1 AND t.consumed_at_ms IS NULL \
                      AND t.expires_at_ms > $2 AND c.is_open AND c.expires_at_ms > $2 \
-                     FOR UPDATE OF t, c",
+                     AND a.status = 'active' AND NOT EXISTS \
+                     (SELECT 1 FROM account_suspension s \
+                      WHERE s.account_id = a.account_id AND s.ended_at_ms IS NULL) \
+                     FOR UPDATE OF a, t, c",
                     &[&&digest.as_bytes()[..], &now],
                 )
                 .await
@@ -1086,8 +1125,11 @@ impl AccountStore for PostgresAccountStore {
             }
             let Some(old_row) = transaction
                 .query_opt(
-                    "SELECT email_normalized, email_display FROM account \
-                     WHERE account_id = $1 FOR UPDATE",
+                    "SELECT a.email_normalized, a.email_display FROM account a \
+                     WHERE a.account_id = $1 AND a.status = 'active' AND NOT EXISTS \
+                     (SELECT 1 FROM account_suspension s \
+                      WHERE s.account_id = a.account_id AND s.ended_at_ms IS NULL) \
+                     FOR UPDATE OF a",
                     &[&&account.as_bytes()[..]],
                 )
                 .await

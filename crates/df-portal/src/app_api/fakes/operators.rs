@@ -7,22 +7,32 @@ use std::{
 };
 
 use df_account_app::wire::{
-    ActionOutcome, AuditRow, OperatorCapability, ReviewDecision, ReviewFlag, ReviewItem, ReviewKind,
+    ActionOutcome, AuditAction, AuditRow, OperatorCapability, ReviewDecision, ReviewFlag,
+    ReviewItem, ReviewKind,
 };
 use df_customer::Clock;
 use df_types::{AccountId, OperationId};
 
 use super::{Receipts, lock};
 use crate::app_api::ports::{
-    AuditEntry, OperatorAct, OperatorDirectory, OperatorGrant, PortError, PortResult, ReviewQueue,
+    AuditAppendOutcome, AuditEntry, OperatorAct, OperatorDirectory, OperatorGrant, PortError,
+    PortResult, ReviewQueue,
 };
+
+struct RecordedAudit {
+    account: AccountId,
+    action: AuditAction,
+    target: String,
+    reason: String,
+    audit_id: String,
+}
 
 #[derive(Default)]
 struct DirectoryState {
     grants: HashMap<AccountId, OperatorGrant>,
     /// Newest first.
     audit: Vec<AuditRow>,
-    audited: HashMap<(AccountId, OperationId), String>,
+    audited: HashMap<OperationId, RecordedAudit>,
 }
 
 /// The staff service over in-memory stores, when the preview turns staff two-step on.
@@ -284,14 +294,27 @@ impl OperatorDirectory for FakeOperators {
     }
 
     async fn append_audit(&self, entry: AuditEntry) -> PortResult<String> {
+        match self.append_audit_outcome(entry).await? {
+            AuditAppendOutcome::Recorded(id) | AuditAppendOutcome::Replayed(id) => Ok(id),
+        }
+    }
+
+    async fn append_audit_outcome(&self, entry: AuditEntry) -> PortResult<AuditAppendOutcome> {
         // A staff member of the staff service records through it, as hosted does.
         if let Some(service) = self.staff_for(entry.caller.account) {
-            return super::super::staff::append_console_audit(&service, entry).await;
+            return super::super::staff::append_console_audit_outcome(&service, entry).await;
         }
         let mut state = lock(&self.state);
-        let key = (entry.caller.account, entry.operation);
-        if let Some(first) = state.audited.get(&key) {
-            return Ok(first.clone());
+        let target = super::super::staff::target_text(&entry.target);
+        if let Some(first) = state.audited.get(&entry.operation) {
+            if first.account == entry.caller.account
+                && first.action == entry.action
+                && first.target == target
+                && first.reason == entry.reason
+            {
+                return Ok(AuditAppendOutcome::Replayed(first.audit_id.clone()));
+            }
+            return Err(PortError::OPERATION_REUSED);
         }
         let audit_id = format!("audit-{}", state.audit.len() + 1);
         state.audit.insert(
@@ -301,14 +324,23 @@ impl OperatorDirectory for FakeOperators {
                 at_ms: self.clock.now_ms(),
                 operator: entry.operator_label,
                 action: entry.action,
-                target: super::super::staff::target_text(&entry.target),
-                reason: entry.reason,
+                target: target.clone(),
+                reason: entry.reason.clone(),
                 reversible: false,
                 reverses: None,
             },
         );
-        state.audited.insert(key, audit_id.clone());
-        Ok(audit_id)
+        state.audited.insert(
+            entry.operation,
+            RecordedAudit {
+                account: entry.caller.account,
+                action: entry.action,
+                target,
+                reason: entry.reason,
+                audit_id: audit_id.clone(),
+            },
+        );
+        Ok(AuditAppendOutcome::Recorded(audit_id))
     }
 
     async fn audit(&self) -> PortResult<Vec<AuditRow>> {

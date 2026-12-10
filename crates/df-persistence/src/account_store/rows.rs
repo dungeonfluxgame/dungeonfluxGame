@@ -176,3 +176,29 @@ pub(super) async fn revoke(
     };
     revoked.map_err(unavailable)
 }
+
+/// Closes open email changes and consumes unused verification/reset/change tokens for `account`.
+pub(super) async fn revoke_open_tokens(
+    client: &impl GenericClient,
+    account: AccountId,
+    now_ms: u64,
+) -> StoreResult<()> {
+    let account = &account.as_bytes()[..];
+    let now = to_i64(now_ms)?;
+    client
+        .execute(
+            "UPDATE email_change SET is_open = false WHERE account_id = $1 AND is_open",
+            &[&account],
+        )
+        .await
+        .map_err(unavailable)?;
+    client
+        .execute(
+            "UPDATE account_token SET consumed_at_ms = $2 \
+             WHERE account_id = $1 AND consumed_at_ms IS NULL",
+            &[&account, &now],
+        )
+        .await
+        .map_err(unavailable)?;
+    Ok(())
+}

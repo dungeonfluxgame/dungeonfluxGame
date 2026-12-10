@@ -320,3 +320,67 @@ fn digests_are_lowercase_hex() {
     assert!(digest.bytes().all(|byte| byte.is_ascii_hexdigit()));
     assert_eq!(digest, digest.to_ascii_lowercase());
 }
+
+fn png_crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffff_u32;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xedb8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+#[test]
+fn verify_artifact_returns_metadata_stripped_reencoded_bytes_and_digest() {
+    let root = scratch_root("strip-metadata");
+    let outputs = root.join("outputs");
+    let path = outputs.join("meta.png");
+    write_png(&path, 4, 2);
+    let clean_raw = fs::read(&path).unwrap();
+
+    // Inject a valid PNG `tEXt` chunk before the 12-byte IEND chunk.
+    let iend_start = clean_raw.len() - 12;
+    assert_eq!(&clean_raw[iend_start + 4..iend_start + 8], b"IEND");
+    let payload = b"Comment\0EXIF-SECRET-GPS-PAYLOAD";
+    let mut chunk_body = Vec::with_capacity(4 + payload.len());
+    chunk_body.extend_from_slice(b"tEXt");
+    chunk_body.extend_from_slice(payload);
+    let mut with_metadata = Vec::new();
+    with_metadata.extend_from_slice(&clean_raw[..iend_start]);
+    with_metadata.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    with_metadata.extend_from_slice(&chunk_body);
+    with_metadata.extend_from_slice(&png_crc32(&chunk_body).to_be_bytes());
+    with_metadata.extend_from_slice(&clean_raw[iend_start..]);
+    fs::write(&path, &with_metadata).unwrap();
+
+    let verified = verify_artifact(
+        &path.to_string_lossy(),
+        &outputs,
+        1024 * 1024,
+        OutputFormat::Png,
+        false,
+    )
+    .unwrap();
+    assert!(
+        !verified.bytes().windows(4).any(|window| window == b"tEXt"),
+        "verified artifact must strip PNG tEXt metadata chunks"
+    );
+    assert!(
+        !verified
+            .bytes()
+            .windows(b"EXIF-SECRET-GPS-PAYLOAD".len())
+            .any(|window| window == b"EXIF-SECRET-GPS-PAYLOAD"),
+        "verified artifact must not retain raw metadata payload"
+    );
+    assert_eq!(verified.byte_len(), verified.bytes().len());
+    assert_eq!(verified.digest_sha256_hex(), sha256_hex(verified.bytes()));
+    assert_ne!(verified.digest_sha256_hex(), sha256_hex(&with_metadata));
+
+    let _ = fs::remove_dir_all(&root);
+}

@@ -383,8 +383,8 @@ fn extension_claim(file_name: &str) -> Result<(&'static str, &'static str), Arti
 }
 
 /// Verifies one claimed artifact: ownership, bounded complete bytes, asset
-/// decoding, dimensions and format against the frozen request, and actual
-/// pixel transparency when the request requires alpha.
+/// decoding, metadata-stripping re-encoding, dimensions and format against
+/// the frozen request, and actual pixel transparency when required.
 pub(crate) fn verify_artifact(
     raw_path: &str,
     outputs_root: &Path,
@@ -393,17 +393,19 @@ pub(crate) fn verify_artifact(
     require_alpha: bool,
 ) -> Result<VerifiedArtifact, ArtifactError> {
     let path = contained_path(raw_path, outputs_root)?;
-    let bytes = read_bounded(&path, max_bytes)?;
+    let raw_bytes = read_bounded(&path, max_bytes)?;
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("");
     let (mime, extension) = extension_claim(file_name)?;
-    let validated = validate_image(&bytes, mime, extension).map_err(ArtifactError::Rejected)?;
+    let validated = validate_image(&raw_bytes, mime, extension).map_err(ArtifactError::Rejected)?;
     if validated.mime != format.mime() {
         return Err(ArtifactError::FormatMismatch);
     }
-    let has_alpha = decoded_has_transparency(&bytes);
+    let bytes = validated.bytes;
+    let has_alpha =
+        decoded_has_transparency(&bytes, format, validated.width_px, validated.height_px);
     if require_alpha && !has_alpha {
         return Err(ArtifactError::AlphaMismatch);
     }
@@ -420,8 +422,27 @@ pub(crate) fn verify_artifact(
     })
 }
 
-fn decoded_has_transparency(bytes: &[u8]) -> bool {
-    let Ok(image) = image::load_from_memory(bytes) else {
+/// Hard cap on decoder allocations when scanning verified pixels for alpha (128 MiB).
+const MAX_ALPHA_SCAN_ALLOC_BYTES: u64 = 128 * 1024 * 1024;
+
+fn decoded_has_transparency(
+    bytes: &[u8],
+    format: OutputFormat,
+    width_px: u32,
+    height_px: u32,
+) -> bool {
+    let image_format = match format {
+        OutputFormat::Png => image::ImageFormat::Png,
+        OutputFormat::Jpeg => image::ImageFormat::Jpeg,
+        OutputFormat::WebP => image::ImageFormat::WebP,
+    };
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(width_px);
+    limits.max_image_height = Some(height_px);
+    limits.max_alloc = Some(MAX_ALPHA_SCAN_ALLOC_BYTES);
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), image_format);
+    reader.limits(limits);
+    let Ok(image) = reader.decode() else {
         return false;
     };
     match image {

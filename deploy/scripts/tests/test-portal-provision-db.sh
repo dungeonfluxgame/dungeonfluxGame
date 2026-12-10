@@ -33,9 +33,34 @@ done
 
 db_sql=$(database_sql)
 assert_contains 'CREATE EXTENSION IF NOT EXISTS vector' "$db_sql"
+assert_contains "FOREACH v_schema IN ARRAY ARRAY['accounts', 'campaigns', 'hosted']" "$db_sql"
 assert_contains 'ALTER DEFAULT PRIVILEGES FOR ROLE df_portal_migrator IN SCHEMA %I GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO df_portal_runtime' "$db_sql"
 assert_contains 'GRANT USAGE ON SCHEMA %I TO df_portal_runtime' "$db_sql"
 assert_contains 'REVOKE CREATE ON SCHEMA public FROM PUBLIC' "$db_sql"
+# Finance schema must NOT receive blanket UPDATE/DELETE or blanket EXECUTE ON ALL FUNCTIONS (R5-12).
+! grep -Eq "ARRAY\[[^]]*'finance'" <<< "$db_sql" || {
+  printf '%s\n' 'finance schema must not be in the blanket DML/EXECUTE schema loop' >&2
+  exit 1
+}
+! grep -Fq 'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA finance' <<< "$db_sql" || {
+  printf '%s\n' 'finance schema must not receive blanket DML on all tables' >&2
+  exit 1
+}
+! grep -Fq 'GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA finance' <<< "$db_sql" || {
+  printf '%s\n' 'finance schema must not receive blanket EXECUTE on all functions' >&2
+  exit 1
+}
+! grep -Fq 'GRANT EXECUTE ON FUNCTION finance.resolve_account_review' <<< "$db_sql" || {
+  printf '%s\n' 'df_portal_runtime must never receive EXECUTE on finance.resolve_account_review' >&2
+  exit 1
+}
+assert_contains 'GRANT USAGE ON SCHEMA finance TO df_portal_runtime;' "$db_sql"
+assert_contains 'REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ALL TABLES IN SCHEMA finance FROM df_portal_runtime;' "$db_sql"
+assert_contains 'REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA finance FROM df_portal_runtime;' "$db_sql"
+assert_contains 'GRANT SELECT ON ALL TABLES IN SCHEMA finance TO df_portal_runtime;' "$db_sql"
+assert_contains 'ALTER DEFAULT PRIVILEGES FOR ROLE df_portal_migrator IN SCHEMA finance GRANT SELECT ON TABLES TO df_portal_runtime;' "$db_sql"
+assert_contains "'finance.lock_flow(text, jsonb)'" "$db_sql"
+assert_contains "'finance.commit_event(jsonb)'" "$db_sql"
 assert_contains 'GRANT USAGE ON SCHEMA media TO df_portal_runtime' "$db_sql"
 assert_contains 'GRANT SELECT ON ALL TABLES IN SCHEMA media TO df_portal_runtime' "$db_sql"
 assert_contains 'ALTER DEFAULT PRIVILEGES FOR ROLE df_portal_migrator IN SCHEMA media GRANT SELECT ON TABLES TO df_portal_runtime' "$db_sql"
@@ -44,6 +69,29 @@ assert_contains 'GRANT SELECT ON ALL TABLES IN SCHEMA library TO df_portal_runti
 assert_contains 'ALTER DEFAULT PRIVILEGES FOR ROLE df_portal_migrator IN SCHEMA library GRANT SELECT ON TABLES TO df_portal_runtime' "$db_sql"
 assert_contains "ALTER ROLE df_portal_runtime SET work_mem = '512kB'" "$sql"
 assert_contains 'ALTER ROLE df_portal_runtime SET max_parallel_workers_per_gather = 0' "$sql"
+
+# SCRAM verifier derivation reads via stdin with zero argv/env leaks, no tempfiles, and fails closed without python3 (R5-25).
+verifier=$(scram_password_verifier "test-portal-secret-0123456789")
+[[ $verifier =~ ^SCRAM-SHA-256\$4096:[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+$ ]] || {
+  printf 'unexpected SCRAM verifier format: %s\n' "$verifier" >&2
+  exit 1
+}
+! grep -Fq 'openssl kdf' "$provision_script" || {
+  printf '%s\n' 'provision-portal-db.sh must not invoke openssl kdf with argv passwords' >&2
+  exit 1
+}
+! grep -Fq 'DF_SCRAM_PW=' "$provision_script" || {
+  printf '%s\n' 'provision-portal-db.sh must not pass passwords in environment variables' >&2
+  exit 1
+}
+! grep -Fq 'mktemp -d' "$provision_script" || {
+  printf '%s\n' 'provision-portal-db.sh must not create uncleaned temp dirs for passwords' >&2
+  exit 1
+}
+if (PATH="/nonexistent" scram_password_verifier "test-secret") >/dev/null 2>&1; then
+  printf '%s\n' 'scram_password_verifier fell back instead of failing closed when python3 is unavailable' >&2
+  exit 1
+fi
 
 # Env writing: provider lines survive, runtime URL goes to portal.env, migrator URL goes ONLY to portal-migrator.env.
 printf '%s\n' 'DF_WORKOS_API_KEY=fixture-only' 'DF_PROFILE=demo' > "$PORTAL_ENV_FILE"

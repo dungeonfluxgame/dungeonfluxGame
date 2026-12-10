@@ -37,9 +37,9 @@ use super::{
     guard::{ApiBody, ApiFailure, ApiResult, SessionPost, SignedIn, reply},
     ids,
     ports::{
-        AccountExtrasPort, AccountReviewSearch, ActionAdmission, AssetsPort, AuditEntry,
-        CampaignDirectory, FinancePort, OperatorAct, OperatorDirectory, OperatorTables, Ports,
-        ReviewQueue,
+        AccountExtrasPort, AccountReviewSearch, ActionAdmission, AssetsPort, AuditAppendOutcome,
+        AuditEntry, CampaignDirectory, FinancePort, OperatorAct, OperatorDirectory, OperatorTables,
+        PortError, Ports, ReviewQueue,
     },
     state::AppApiState,
 };
@@ -54,8 +54,29 @@ struct Operator {
     capabilities: Vec<OperatorCapability>,
 }
 
+/// Maximum single goodwill credit in cents: the closed-loop pilot balance cap ($500, < $2,000).
+const MAX_GOODWILL_CREDIT_CENTS: u32 =
+    (df_commerce::margin::DEFAULT_PILOT_BALANCE_CAP_MICRO_USD / 10_000) as u32;
+
 fn refused(refusal: Refusal) -> ApiFailure {
     ApiFailure::new(ApiError::refused(refusal))
+}
+
+fn self_target_forbidden() -> ApiFailure {
+    ApiFailure::new(ApiError {
+        code: ErrorCode::Forbidden,
+        refusal: Some(Refusal::StaffActionOnSelf),
+        reason: None,
+    })
+}
+
+fn audit_failure(error: PortError) -> ApiFailure {
+    match error {
+        PortError::Because(ErrorCode::StaleForm, _)
+        | PortError::Forbidden
+        | PortError::Refused(_) => error.into(),
+        _ => ApiFailure::of(ErrorCode::UnknownOutcome),
+    }
 }
 
 /// Forbidden unless the caller holds a grant, passed the second factor and has `capability`.
@@ -126,7 +147,7 @@ async fn audited<S: AccountStore, M: EmailSender, P: Ports>(
             operation,
         })
         .await
-        .map_err(|_| ApiFailure::of(ErrorCode::UnknownOutcome))?;
+        .map_err(audit_failure)?;
     reply(AdminActionView { audit_id, outcome })
 }
 
@@ -897,6 +918,9 @@ pub(super) async fn refund<S: AccountStore, M: EmailSender, P: Ports>(
     let operator = operator(&state, &caller, OperatorCapability::Refund).await?;
     let reason = reason_of(&body.reason)?;
     let account = ids::account(&body.account_id)?;
+    if account == operator.account {
+        return Err(self_target_forbidden());
+    }
     let operation = ids::operation(&body.operation)?;
     if body.amount_cents == 0 {
         return Err(refused(Refusal::AmountOutOfRange));
@@ -931,11 +955,14 @@ pub(super) async fn goodwill_credit<S: AccountStore, M: EmailSender, P: Ports>(
     let operator = operator(&state, &caller, OperatorCapability::GoodwillCredit).await?;
     let reason = reason_of(&body.reason)?;
     let account = ids::account(&body.account_id)?;
+    if account == operator.account {
+        return Err(self_target_forbidden());
+    }
     let operation = ids::operation(&body.operation)?;
     if body.support_case.trim().is_empty() {
         return Err(refused(Refusal::SupportCaseRequired));
     }
-    if body.amount_cents == 0 {
+    if body.amount_cents == 0 || body.amount_cents > MAX_GOODWILL_CREDIT_CENTS {
         return Err(refused(Refusal::AmountOutOfRange));
     }
     let outcome = state
@@ -1934,28 +1961,33 @@ pub(super) async fn set_pricing_margin<S: AccountStore, M: EmailSender, P: Ports
         "pricing_margin:{previous}->{}",
         body.profit_margin_bps
     ))?;
-    let _ = audited(
-        &state,
-        &operator,
-        AuditAction::Other,
-        target,
-        reason.clone(),
-        operation,
-        ActionOutcome::Done,
-    )
-    .await?;
-    let _ = state
-        .set_profit_margin_bps(body.profit_margin_bps)
-        .map_err(|_| ApiFailure::of(ErrorCode::Invalid))?;
-    df_observe::record_audit_line(
-        "app_api.admin",
-        format!(
-            "ADMIN margin_updated operator={} previous_bps={previous} profit_margin_bps={} \
-             reason={reason:?}",
-            ids::account_text(operator.account),
-            body.profit_margin_bps
-        ),
-    );
+    let recorded = state
+        .ports
+        .operators()
+        .append_audit_outcome(AuditEntry {
+            caller: operator.caller,
+            operator_label: operator.label.clone(),
+            action: AuditAction::Other,
+            target,
+            reason: reason.clone(),
+            operation,
+        })
+        .await
+        .map_err(audit_failure)?;
+    if matches!(recorded, AuditAppendOutcome::Recorded(_)) {
+        let _ = state
+            .set_profit_margin_bps(body.profit_margin_bps)
+            .map_err(|_| ApiFailure::of(ErrorCode::Invalid))?;
+        df_observe::record_audit_line(
+            "app_api.admin",
+            format!(
+                "ADMIN margin_updated operator={} previous_bps={previous} profit_margin_bps={} \
+                 reason={reason:?}",
+                ids::account_text(operator.account),
+                body.profit_margin_bps
+            ),
+        );
+    }
     reply(PricingMarginView {
         profit_margin_bps: state.profit_margin_bps(),
         default_margin_bps: df_commerce::margin::DEFAULT_PROFIT_MARGIN_BPS,

@@ -423,3 +423,122 @@ async fn share_cleanup_is_bounded_and_purges_old_public_fields_only_after_the_la
     assert_eq!(f.shares.cleanup(30).await.unwrap(), (0, 0));
     f.finish().await;
 }
+
+#[tokio::test]
+async fn share_links_and_previews_refuse_deleted_campaigns_and_suspended_accounts() {
+    let f = Fixture::open().await;
+    seed_session(&f).await;
+    let player = AccountId::from_bytes(&[2; 16]).unwrap();
+    let preview = f
+        .shares
+        .save_preview(f.caller.account.id, SESSION, draft(true))
+        .await
+        .unwrap();
+    f.shares
+        .consent(
+            player,
+            SESSION,
+            ShareConsent {
+                revision: preview.revision.clone(),
+                agrees: true,
+            },
+        )
+        .await
+        .unwrap();
+    let token = LinkToken::generate().unwrap();
+    f.shares
+        .create(
+            f.caller.account.id,
+            SESSION,
+            choices(preview.revision.clone(), false, false),
+            token.digest(),
+        )
+        .await
+        .unwrap();
+    let path = format!("/s/{}", token.text());
+    assert_eq!(public(f.router(), &path).await.0, StatusCode::OK);
+
+    // Suspending a consenting participant hides the public share and blocks participant preview.
+    f.data
+        .client
+        .execute(
+            "INSERT INTO accounts.account_suspension(\
+             account_id,operation_id,suspended_at_ms,suspended_by) VALUES($1,$2,100,$3)",
+            &[
+                &player.as_bytes().as_slice(),
+                &[21_u8; 16].as_slice(),
+                &[99_u8; 16].as_slice(),
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(public(f.router(), &path).await.0, StatusCode::NOT_FOUND);
+    assert!(matches!(
+        f.shares.preview(player, SESSION).await,
+        Err(ShareFailure::NotFound)
+    ));
+    f.data
+        .client
+        .execute(
+            "UPDATE accounts.account_suspension SET ended_at_ms=200,ended_by=$2,\
+             end_operation_id=$3 WHERE operation_id=$1",
+            &[
+                &[21_u8; 16].as_slice(),
+                &[99_u8; 16].as_slice(),
+                &[22_u8; 16].as_slice(),
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(public(f.router(), &path).await.0, StatusCode::OK);
+
+    // Suspending the host hides the public share and blocks host management and previews.
+    f.data
+        .client
+        .execute(
+            "INSERT INTO accounts.account_suspension(\
+             account_id,operation_id,suspended_at_ms,suspended_by) VALUES($1,$2,300,$3)",
+            &[
+                &f.caller.account.id.as_bytes().as_slice(),
+                &[23_u8; 16].as_slice(),
+                &[99_u8; 16].as_slice(),
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(public(f.router(), &path).await.0, StatusCode::NOT_FOUND);
+    assert!(matches!(
+        f.shares.preview(f.caller.account.id, SESSION).await,
+        Err(ShareFailure::NotFound)
+    ));
+    assert!(matches!(
+        f.shares.list(f.caller.account.id, SESSION).await,
+        Err(ShareFailure::NotFound)
+    ));
+    f.data
+        .client
+        .execute(
+            "UPDATE accounts.account_suspension SET ended_at_ms=400,ended_by=$2,\
+             end_operation_id=$3 WHERE operation_id=$1",
+            &[
+                &[23_u8; 16].as_slice(),
+                &[99_u8; 16].as_slice(),
+                &[24_u8; 16].as_slice(),
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(public(f.router(), &path).await.0, StatusCode::OK);
+
+    // Deleting the campaign hides the public share link.
+    f.data
+        .client
+        .execute(
+            "UPDATE campaigns.campaign SET status='deleting' WHERE campaign_id=$1",
+            &[&[8_u8; 16].as_slice()],
+        )
+        .await
+        .unwrap();
+    assert_eq!(public(f.router(), &path).await.0, StatusCode::NOT_FOUND);
+    f.finish().await;
+}

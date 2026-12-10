@@ -47,6 +47,7 @@ pub const PAYER_TOTAL_LIABILITY_SQL: &str = "\
     JOIN finance.account_key k ON k.lot_id = l.lot_id \
     JOIN finance.account_balance b ON b.key_id = k.key_id \
     WHERE l.payer_account_id = $1 \
+      AND k.currency = 'USD' \
       AND k.code IN (2110, 2120, 2130, 2140, 2150, 2160, 2210, 2220, 2230, 2500)";
 
 /// Authoritative sum of live unspent credit currently held in session `$1` (`bytea`, 16 bytes)
@@ -58,6 +59,7 @@ pub const SESSION_POOL_BALANCE_SQL: &str = "\
     JOIN finance.account_key k ON k.allocation_id = a.allocation_id \
     JOIN finance.account_balance b ON b.key_id = k.key_id \
     WHERE a.session_id = $1 \
+      AND k.currency = 'USD' \
       AND k.code IN (2120, 2130, 2220, 2230)";
 
 pub(crate) async fn query_payer_liability_micro_dollars(
@@ -69,6 +71,23 @@ pub(crate) async fn query_payer_liability_micro_dollars(
         .await?
         .try_get(0)?;
     u64::try_from(total).map_err(|_| bad_sql("negative payer liability balance"))
+}
+
+pub(crate) async fn query_reserved_micro_dollars(
+    client: &impl GenericClient,
+    payer: PayerId,
+    reserved_micro_dollars_sql: Option<&str>,
+) -> Result<u64, FinanceError> {
+    match reserved_micro_dollars_sql {
+        Some(sql) => {
+            let raw: i64 = client
+                .query_one(sql, &[&&payer.as_bytes()[..]])
+                .await?
+                .try_get(0)?;
+            u64::try_from(raw).map_err(|_| bad_sql("negative reserved payer exposure"))
+        }
+        None => Ok(0),
+    }
 }
 
 pub(crate) async fn query_session_pool_balance_micro_dollars(
@@ -570,16 +589,8 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
         let snapshot = Self::lock(&transaction, "trial", args).await?;
         let mut parsed = parse_trial_snapshot(&snapshot);
         let current_liability = query_payer_liability_micro_dollars(&transaction, payer).await?;
-        let reserved = match reserved_micro_dollars_sql {
-            Some(sql) => {
-                let raw: i64 = transaction
-                    .query_one(sql, &[&&payer.as_bytes()[..]])
-                    .await?
-                    .try_get(0)?;
-                u64::try_from(raw).map_err(|_| bad_sql("negative reserved trial exposure"))?
-            }
-            None => 0,
-        };
+        let reserved =
+            query_reserved_micro_dollars(&transaction, payer, reserved_micro_dollars_sql).await?;
         parsed.current_balance_micro_dollars = current_liability.saturating_add(reserved);
         parsed.balance_cap_micro_dollars = balance_cap;
         let plan = match plan_trial(parsed, request) {

@@ -16,7 +16,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::Value;
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::{
     Checkout,
@@ -28,11 +28,15 @@ use super::{
 use crate::finance::DisputeStage;
 
 const MAX_CONCURRENT_VERIFICATIONS: usize = 16;
+const MAX_CONCURRENT_VERIFICATIONS_PER_IP: usize = 2;
+const MAX_CONCURRENT_RETURNS: usize = 16;
 const MAX_CONCURRENT_CANCELS: usize = 16;
 const RATE_WINDOW_MS: u64 = 60_000;
 const MAX_TRACKED_IPS: usize = 4_096;
-const WEBHOOK_PER_IP_PER_MINUTE: usize = 60;
-const WEBHOOK_GLOBAL_PER_MINUTE: usize = 240;
+const WEBHOOK_PER_IP_PER_MINUTE: usize = 30;
+const WEBHOOK_VERIFIED_GLOBAL_PER_MINUTE: usize = 240;
+const RETURN_PER_IP_PER_MINUTE: usize = 20;
+const RETURN_GLOBAL_PER_MINUTE: usize = 120;
 const CANCEL_PER_IP_PER_MINUTE: usize = 20;
 const CANCEL_GLOBAL_PER_MINUTE: usize = 120;
 
@@ -43,20 +47,8 @@ struct WindowLimiter {
 }
 
 impl WindowLimiter {
-    fn admit(
-        &mut self,
-        ip: Option<IpAddr>,
-        now_ms: u64,
-        per_ip_limit: usize,
-        global_limit: usize,
-    ) -> bool {
+    fn admit_per_ip(&mut self, ip: Option<IpAddr>, now_ms: u64, per_ip_limit: usize) -> bool {
         let cutoff = now_ms.saturating_sub(RATE_WINDOW_MS);
-        while self.global.front().is_some_and(|&ts| ts <= cutoff) {
-            self.global.pop_front();
-        }
-        if self.global.len() >= global_limit {
-            return false;
-        }
         let key = ip.unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
         if self.per_ip.len() >= MAX_TRACKED_IPS && !self.per_ip.contains_key(&key) {
             self.per_ip.retain(|_, entries| {
@@ -77,15 +69,70 @@ impl WindowLimiter {
             return false;
         }
         bucket.push_back(now_ms);
+        true
+    }
+
+    fn admit_global(&mut self, now_ms: u64, global_limit: usize) -> bool {
+        let cutoff = now_ms.saturating_sub(RATE_WINDOW_MS);
+        while self.global.front().is_some_and(|&ts| ts <= cutoff) {
+            self.global.pop_front();
+        }
+        if self.global.len() >= global_limit {
+            return false;
+        }
+        self.global.push_back(now_ms);
+        true
+    }
+
+    fn admit(
+        &mut self,
+        ip: Option<IpAddr>,
+        now_ms: u64,
+        per_ip_limit: usize,
+        global_limit: usize,
+    ) -> bool {
+        let cutoff = now_ms.saturating_sub(RATE_WINDOW_MS);
+        while self.global.front().is_some_and(|&ts| ts <= cutoff) {
+            self.global.pop_front();
+        }
+        if self.global.len() >= global_limit {
+            return false;
+        }
+        if !self.admit_per_ip(ip, now_ms, per_ip_limit) {
+            return false;
+        }
         self.global.push_back(now_ms);
         true
     }
 }
 
+struct VerifyPermit {
+    _global: OwnedSemaphorePermit,
+    in_flight: Arc<Mutex<HashMap<IpAddr, usize>>>,
+    ip: IpAddr,
+}
+
+impl Drop for VerifyPermit {
+    fn drop(&mut self) {
+        if let Ok(mut in_flight) = self.in_flight.lock()
+            && let Some(count) = in_flight.get_mut(&self.ip)
+        {
+            if *count <= 1 {
+                in_flight.remove(&self.ip);
+            } else {
+                *count -= 1;
+            }
+        }
+    }
+}
+
 struct PaypalRouteGuard {
     verify_slots: Arc<Semaphore>,
+    verify_per_ip: Arc<Mutex<HashMap<IpAddr, usize>>>,
+    return_slots: Arc<Semaphore>,
     cancel_slots: Arc<Semaphore>,
     webhook_limits: Mutex<WindowLimiter>,
+    return_limits: Mutex<WindowLimiter>,
     cancel_limits: Mutex<WindowLimiter>,
 }
 
@@ -93,21 +140,64 @@ impl PaypalRouteGuard {
     fn new() -> Self {
         Self {
             verify_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_VERIFICATIONS)),
+            verify_per_ip: Arc::new(Mutex::new(HashMap::new())),
+            return_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_RETURNS)),
             cancel_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_CANCELS)),
             webhook_limits: Mutex::new(WindowLimiter::default()),
+            return_limits: Mutex::new(WindowLimiter::default()),
             cancel_limits: Mutex::new(WindowLimiter::default()),
         }
     }
 
-    fn admit_webhook(&self, ip: Option<IpAddr>, now_ms: u64) -> bool {
+    /// Pre-authentication webhook rate limit: strictly per-IP only, never charging the shared
+    /// global verified bucket so forged traffic from attacker IPs cannot starve legitimate PayPal
+    /// webhook deliveries.
+    fn admit_webhook_pre_auth(&self, ip: Option<IpAddr>, now_ms: u64) -> bool {
         self.webhook_limits
+            .lock()
+            .map(|mut limiter| limiter.admit_per_ip(ip, now_ms, WEBHOOK_PER_IP_PER_MINUTE))
+            .unwrap_or(false)
+    }
+
+    /// Post-authentication global webhook budget, charged only after PayPal verifies the webhook
+    /// signature.
+    fn admit_webhook_verified(&self, now_ms: u64) -> bool {
+        self.webhook_limits
+            .lock()
+            .map(|mut limiter| limiter.admit_global(now_ms, WEBHOOK_VERIFIED_GLOBAL_PER_MINUTE))
+            .unwrap_or(false)
+    }
+
+    /// Acquires one concurrency slot for PayPal webhook verification, bounded both per-IP and
+    /// globally so a handful of attacker IPs cannot exhaust all global verification slots.
+    fn try_acquire_verify_permit(&self, ip: Option<IpAddr>) -> Option<VerifyPermit> {
+        let key = ip.unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        let mut in_flight = self.verify_per_ip.lock().ok()?;
+        let active = in_flight.get(&key).copied().unwrap_or(0);
+        if active >= MAX_CONCURRENT_VERIFICATIONS_PER_IP {
+            return None;
+        }
+        if active == 0 && in_flight.len() >= MAX_TRACKED_IPS {
+            return None;
+        }
+        let global = self.verify_slots.clone().try_acquire_owned().ok()?;
+        in_flight.insert(key, active + 1);
+        Some(VerifyPermit {
+            _global: global,
+            in_flight: Arc::clone(&self.verify_per_ip),
+            ip: key,
+        })
+    }
+
+    fn admit_return(&self, ip: Option<IpAddr>, now_ms: u64) -> bool {
+        self.return_limits
             .lock()
             .map(|mut limiter| {
                 limiter.admit(
                     ip,
                     now_ms,
-                    WEBHOOK_PER_IP_PER_MINUTE,
-                    WEBHOOK_GLOBAL_PER_MINUTE,
+                    RETURN_PER_IP_PER_MINUTE,
+                    RETURN_GLOBAL_PER_MINUTE,
                 )
             })
             .unwrap_or(false)
@@ -191,6 +281,7 @@ fn refusal(error: &Error) -> StatusCode {
 
 async fn return_page(
     State(state): State<PaypalRouteState>,
+    df_portal::ClientInfo(client): df_portal::ClientInfo,
     uri: Uri,
 ) -> Result<Redirect, StatusCode> {
     let checkout = &state.checkout;
@@ -200,10 +291,20 @@ async fn return_page(
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let (operation, order) = query(&uri)?;
     let order = order.ok_or(StatusCode::BAD_REQUEST)?;
+    let now_ms = df_customer::Clock::now_ms(&df_customer::SystemClock);
+    if !state.guard.admit_return(client.ip, now_ms) {
+        return Err(StatusCode::TOO_MANY_REQUESTS);
+    }
+    let Ok(_permit) = state.guard.return_slots.clone().try_acquire_owned() else {
+        return Err(StatusCode::TOO_MANY_REQUESTS);
+    };
     // A payment PayPal has not finished (pending capture, an unfinished approval) or an error that
     // may pass leaves the checkout pending: the sweep and the webhooks finish it, and the customer
     // is not shown a failure for a wait. Only a mismatch is refused.
-    if let Err(error) = paypal.complete(operation, &order, &checkout.finance).await {
+    if let Err(error) = paypal
+        .complete_from_return(operation, &order, &checkout.finance)
+        .await
+    {
         error.audit_for("paypal");
         if matches!(error, Error::Mismatch) {
             return Err(StatusCode::BAD_REQUEST);
@@ -275,10 +376,10 @@ async fn receive(
         );
         return StatusCode::BAD_REQUEST;
     }
-    if !state.guard.admit_webhook(client.ip, now_ms) {
+    if !state.guard.admit_webhook_pre_auth(client.ip, now_ms) {
         return StatusCode::TOO_MANY_REQUESTS;
     }
-    let Ok(permit) = state.guard.verify_slots.clone().try_acquire_owned() else {
+    let Some(permit) = state.guard.try_acquire_verify_permit(client.ip) else {
         return StatusCode::TOO_MANY_REQUESTS;
     };
     let verified = paypal.provider.verify(&headers, &body).await;
@@ -296,6 +397,9 @@ async fn receive(
         }
         error.audit_for("paypal");
         return StatusCode::SERVICE_UNAVAILABLE;
+    }
+    if !state.guard.admit_webhook_verified(now_ms) {
+        return StatusCode::TOO_MANY_REQUESTS;
     }
     match settle(paypal, checkout, event).await {
         Ok(()) => StatusCode::OK,
@@ -687,7 +791,7 @@ mod tests {
     }
 
     #[test]
-    fn route_guard_rate_limits_webhook_and_cancel_routes() {
+    fn route_guard_rate_limits_webhook_return_and_cancel_routes() {
         let guard = PaypalRouteGuard::new();
         let ip = Some(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 7)));
         for _ in 0..CANCEL_PER_IP_PER_MINUTE {
@@ -697,11 +801,63 @@ mod tests {
         // Recovers once the 60s window passes.
         assert!(guard.admit_cancel(ip, 70_001));
 
-        for _ in 0..WEBHOOK_PER_IP_PER_MINUTE {
-            assert!(guard.admit_webhook(ip, 10_000));
+        for _ in 0..RETURN_PER_IP_PER_MINUTE {
+            assert!(guard.admit_return(ip, 10_000));
         }
-        assert!(!guard.admit_webhook(ip, 10_000));
-        assert!(guard.admit_webhook(ip, 70_001));
+        assert!(!guard.admit_return(ip, 10_000));
+        assert!(guard.admit_return(ip, 70_001));
+
+        for _ in 0..WEBHOOK_PER_IP_PER_MINUTE {
+            assert!(guard.admit_webhook_pre_auth(ip, 10_000));
+        }
+        assert!(!guard.admit_webhook_pre_auth(ip, 10_000));
+        assert!(guard.admit_webhook_pre_auth(ip, 70_001));
+    }
+
+    #[test]
+    fn forged_webhooks_from_multiple_attacker_ips_cannot_starve_legitimate_paypal_ip() {
+        let guard = PaypalRouteGuard::new();
+        let now_ms = 20_000;
+        let legit_ip = Some(IpAddr::V4(Ipv4Addr::new(173, 0, 81, 1)));
+
+        // Ten distinct attacker IPs exhaust their per-IP pre-auth budgets (300 total forged
+        // attempts, exceeding WEBHOOK_VERIFIED_GLOBAL_PER_MINUTE = 240) and four attacker IPs
+        // simultaneously saturate their per-IP verification concurrency permits.
+        let mut held_attacker_permits = Vec::new();
+        for octet in 1..=10_u8 {
+            let attacker = Some(IpAddr::V4(Ipv4Addr::new(203, 0, 113, octet)));
+            for _ in 0..WEBHOOK_PER_IP_PER_MINUTE {
+                assert!(guard.admit_webhook_pre_auth(attacker, now_ms));
+            }
+            assert!(!guard.admit_webhook_pre_auth(attacker, now_ms));
+            if octet <= 4 {
+                for _ in 0..MAX_CONCURRENT_VERIFICATIONS_PER_IP {
+                    held_attacker_permits.push(
+                        guard
+                            .try_acquire_verify_permit(attacker)
+                            .expect("attacker within per-IP concurrency limit"),
+                    );
+                }
+                assert!(
+                    guard.try_acquire_verify_permit(attacker).is_none(),
+                    "attacker IP must be capped at MAX_CONCURRENT_VERIFICATIONS_PER_IP"
+                );
+            }
+        }
+
+        // Legitimate PayPal IP still passes pre-auth rate limit, acquires a verify permit, and
+        // is admitted to the post-auth global verified quota (never starved by forged traffic).
+        assert!(guard.admit_webhook_pre_auth(legit_ip, now_ms));
+        let legit_permit = guard
+            .try_acquire_verify_permit(legit_ip)
+            .expect("legitimate PayPal IP must still acquire verify slot");
+        assert!(guard.admit_webhook_verified(now_ms));
+
+        drop(legit_permit);
+        drop(held_attacker_permits);
+        // Dropping permits releases per-IP tracking cleanly.
+        let attacker_one = Some(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 1)));
+        assert!(guard.try_acquire_verify_permit(attacker_one).is_some());
     }
 
     #[test]

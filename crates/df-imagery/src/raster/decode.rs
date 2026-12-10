@@ -77,13 +77,29 @@ impl std::fmt::Display for SourceHeaderError {
 
 impl std::error::Error for SourceHeaderError {}
 
+/// Hard cap on header probe side length (16-bit container side ceiling; total pixel and byte
+/// budgets are enforced immediately afterward via `Dimensions::new` / `LiveBudget::check_pixels`).
+const MAX_PROBE_SIDE_PX: u32 = 65_535;
+/// Hard cap on decoder allocations during header probing (128 MiB).
+const MAX_PROBE_ALLOC_BYTES: u64 = 128 * 1024 * 1024;
+
+fn header_probe_limits() -> image::Limits {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_PROBE_SIDE_PX);
+    limits.max_image_height = Some(MAX_PROBE_SIDE_PX);
+    limits.max_alloc = Some(MAX_PROBE_ALLOC_BYTES);
+    limits
+}
+
 /// Inspects bounded container headers without decoding pixels or granting source authority.
 pub fn source_header(bytes: &[u8]) -> Result<SourceHeader, SourceHeaderError> {
     let format = sniff_format(bytes).map_err(|_| SourceHeaderError::UnsupportedFormat)?;
     if has_icc_profile(bytes, format) {
         return Err(SourceHeaderError::UnsupportedColorProfile);
     }
-    let decoder = ImageReader::with_format(Cursor::new(bytes), format)
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
+    reader.limits(header_probe_limits());
+    let decoder = reader
         .into_decoder()
         .map_err(|_| SourceHeaderError::DecodeFailed)?;
     let (mut width_px, mut height_px) = decoder.dimensions();
@@ -116,7 +132,9 @@ pub(crate) fn decode_bounded_beside(
     if has_icc_profile(bytes, format) {
         return Err(RasterError::UnsupportedColorProfile);
     }
-    let decoder = ImageReader::with_format(Cursor::new(bytes), format)
+    let mut probe = ImageReader::with_format(Cursor::new(bytes), format);
+    probe.limits(header_probe_limits());
+    let decoder = probe
         .into_decoder()
         .map_err(|_| RasterError::DecodeFailed)?;
     let (width_px, height_px) = decoder.dimensions();

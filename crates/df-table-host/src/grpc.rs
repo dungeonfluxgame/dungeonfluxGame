@@ -427,18 +427,19 @@ pub async fn ws_upgrade(
         )
             .into_response();
     }
+    let client_ip = crate::guard::client_ip_for_peer(peer_ip, &headers);
     let has_display = state.has_valid_display_token(&headers);
     let seat_opt = state.seat_of_headers(&headers).await;
     let is_authenticated = has_display || seat_opt.is_some();
     let principal_key = if let Some(seat) = seat_opt {
         format!("seat:{seat}")
     } else if has_display {
-        let ip = peer_ip
+        let ip = client_ip
             .map(|ip| ip.to_string())
             .unwrap_or_else(|| "local".to_owned());
         format!("display:{ip}")
     } else {
-        let ip = peer_ip
+        let ip = client_ip
             .map(|ip| ip.to_string())
             .unwrap_or_else(|| "unknown".to_owned());
         format!("ip:{ip}")
@@ -871,8 +872,7 @@ mod tests {
             .next()
             .await
             .expect("revocation status")
-            .err()
-            .expect("must fail with PermissionDenied");
+            .expect_err("must fail with PermissionDenied");
         assert_eq!(revoked.code(), tonic::Code::PermissionDenied);
         assert!(
             stream.next().await.is_none(),
@@ -984,6 +984,83 @@ mod tests {
         );
         drop(s_capped);
         drop(ip_guards);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn forwarded_clients_behind_loopback_proxy_get_distinct_principal_buckets() {
+        let (_dir, state) = test_state();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let audience = crate::guard::Audience::Players {
+            addresses: Vec::new(),
+            port,
+        };
+        let app = crate::player::router(Arc::clone(&state), audience)
+            .into_make_service_with_connect_info::<SocketAddr>();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let ws_request_for = |xff: &str| {
+            format!(
+                "GET {GRPC_PATH} HTTP/1.1\r\n\
+                 Host: 127.0.0.1:{port}\r\n\
+                 Origin: http://127.0.0.1:{port}\r\n\
+                 X-Forwarded-For: {xff}\r\n\
+                 Connection: Upgrade\r\n\
+                 Upgrade: websocket\r\n\
+                 Sec-WebSocket-Version: 13\r\n\
+                 Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+            )
+        };
+
+        // Fill per-principal cap for 203.0.113.10 only.
+        let mut guards_a = Vec::with_capacity(MAX_GRPC_TUNNELS_PER_PRINCIPAL);
+        for _ in 0..MAX_GRPC_TUNNELS_PER_PRINCIPAL {
+            guards_a.push(
+                state
+                    .grpc_principal_limiter()
+                    .try_acquire("ip:203.0.113.10".to_owned())
+                    .expect("slot for client A"),
+            );
+        }
+
+        // Client A (rightmost XFF = 203.0.113.10) is capped at 429.
+        let mut s_a = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        s_a.write_all(ws_request_for("198.51.100.1, 203.0.113.10").as_bytes())
+            .await
+            .unwrap();
+        let mut buf = [0_u8; 512];
+        let n = s_a.read(&mut buf).await.unwrap();
+        assert!(
+            std::str::from_utf8(&buf[..n])
+                .unwrap()
+                .starts_with("HTTP/1.1 429"),
+            "client A must hit its own per-IP cap"
+        );
+        drop(s_a);
+
+        // Client B (203.0.113.11) behind the same loopback proxy still upgrades (101).
+        let mut s_b = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        s_b.write_all(ws_request_for("203.0.113.11").as_bytes())
+            .await
+            .unwrap();
+        let n = s_b.read(&mut buf).await.unwrap();
+        assert!(
+            std::str::from_utf8(&buf[..n])
+                .unwrap()
+                .starts_with("HTTP/1.1 101"),
+            "distinct client B behind loopback proxy must not share client A's bucket"
+        );
+        drop(s_b);
+        drop(guards_a);
         server.abort();
     }
 }

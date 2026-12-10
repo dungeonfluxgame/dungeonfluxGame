@@ -6,6 +6,13 @@ use crate::error::{GlbCause, RigError};
 use crate::glb::{self, Glb};
 use crate::math::{Mat4, Quat, Transform, Vec3};
 
+/// Hard ceiling on joints in a single skin.
+const MAX_SKIN_JOINTS: usize = 512;
+/// Hard ceiling on channels in a single animation.
+const MAX_ANIMATION_CHANNELS: usize = 1_024;
+/// Hard ceiling on animation clip duration, in seconds (10 minutes).
+pub(crate) const MAX_CLIP_DURATION_S: f32 = 600.0;
+
 /// A node tree and its rest pose.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Rig {
@@ -302,11 +309,19 @@ impl RiggedModel {
             .skins
             .get(skin)
             .ok_or_else(|| invalid(GlbCause::MissingPart))?;
+        if skin_record.joints.len() > MAX_SKIN_JOINTS {
+            return Err(invalid(GlbCause::OutOfRange));
+        }
         if skin_record.joints.iter().any(|&joint| joint >= rig.len()) {
             return Err(invalid(GlbCause::MissingPart));
         }
         let inverse_binds = match skin_record.inverse_bind_matrices {
-            Some(accessor) => glb.floats::<16>(accessor)?.into_iter().map(Mat4).collect(),
+            Some(accessor) => {
+                if glb.accessor_count(accessor)? != skin_record.joints.len() {
+                    return Err(invalid(GlbCause::OutOfRange));
+                }
+                glb.floats::<16>(accessor)?.into_iter().map(Mat4).collect()
+            }
             None => vec![Mat4::IDENTITY; skin_record.joints.len()],
         };
         if inverse_binds.len() != skin_record.joints.len() {
@@ -458,6 +473,9 @@ impl RigClip {
             .animations
             .first()
             .ok_or(RigError::NoAnimation)?;
+        if animation.channels.len() > MAX_ANIMATION_CHANNELS {
+            return Err(invalid(GlbCause::OutOfRange));
+        }
         let mut tracks = Vec::with_capacity(animation.channels.len());
         let mut duration_s: f32 = 0.0;
         for channel in &animation.channels {
@@ -478,25 +496,35 @@ impl RigClip {
                 .into_iter()
                 .map(|[time]| time)
                 .collect();
+            if times_s.is_empty()
+                || times_s
+                    .iter()
+                    .any(|time| !time.is_finite() || !(0.0..=MAX_CLIP_DURATION_S).contains(time))
+            {
+                return Err(invalid(GlbCause::OutOfRange));
+            }
             let values = match channel.target.path.as_str() {
-                "rotation" => TrackValues::Rotation(
-                    glb.floats::<4>(sampler.output)?
-                        .into_iter()
-                        .map(Quat::from_array)
-                        .collect(),
-                ),
-                "translation" => TrackValues::Translation(
-                    glb.floats::<3>(sampler.output)?
-                        .into_iter()
-                        .map(Vec3::from_array)
-                        .collect(),
-                ),
-                "scale" => TrackValues::Scale(
-                    glb.floats::<3>(sampler.output)?
-                        .into_iter()
-                        .map(Vec3::from_array)
-                        .collect(),
-                ),
+                "rotation" => {
+                    let raw = glb.floats::<4>(sampler.output)?;
+                    if raw.iter().any(|row| row.iter().any(|v| !v.is_finite())) {
+                        return Err(invalid(GlbCause::OutOfRange));
+                    }
+                    TrackValues::Rotation(raw.into_iter().map(Quat::from_array).collect())
+                }
+                "translation" => {
+                    let raw = glb.floats::<3>(sampler.output)?;
+                    if raw.iter().any(|row| row.iter().any(|v| !v.is_finite())) {
+                        return Err(invalid(GlbCause::OutOfRange));
+                    }
+                    TrackValues::Translation(raw.into_iter().map(Vec3::from_array).collect())
+                }
+                "scale" => {
+                    let raw = glb.floats::<3>(sampler.output)?;
+                    if raw.iter().any(|row| row.iter().any(|v| !v.is_finite())) {
+                        return Err(invalid(GlbCause::OutOfRange));
+                    }
+                    TrackValues::Scale(raw.into_iter().map(Vec3::from_array).collect())
+                }
                 // Morph target weights do not move a skeleton.
                 _ => continue,
             };
@@ -504,7 +532,7 @@ impl RigClip {
                 TrackValues::Rotation(values) => values.len(),
                 TrackValues::Translation(values) | TrackValues::Scale(values) => values.len(),
             };
-            if times_s.is_empty() || length != times_s.len() {
+            if length != times_s.len() {
                 return Err(invalid(GlbCause::OutOfRange));
             }
             duration_s = duration_s.max(times_s[times_s.len() - 1]);

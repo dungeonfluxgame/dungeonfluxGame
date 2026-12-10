@@ -300,7 +300,7 @@ fn generation_body(edit: &ImageEdit<'_>) -> Vec<u8> {
         },
         "output_format": edit.output.wire(),
         "moderation": match edit.moderation {
-            ImageModeration::Auto => "auto",
+            ImageModeration::Auto | ImageModeration::Medium => "auto",
             ImageModeration::Low => "low",
         },
         "n": 1,
@@ -329,7 +329,7 @@ fn multipart(edit: &ImageEdit<'_>) -> (String, Vec<u8>) {
         (
             "moderation",
             match edit.moderation {
-                ImageModeration::Auto => "auto",
+                ImageModeration::Auto | ImageModeration::Medium => "auto",
                 ImageModeration::Low => "low",
             },
         ),

@@ -286,7 +286,7 @@ pub(crate) fn routes(
             crate::server::announce_changes,
         ))
         .layer(middleware::from_fn_with_state(
-            Arc::clone(&traffic),
+            (Arc::clone(&state), Arc::clone(&traffic)),
             traffic::bounded_requests,
         ))
         // A route layer: an address no player route has answers 404, whatever its method and

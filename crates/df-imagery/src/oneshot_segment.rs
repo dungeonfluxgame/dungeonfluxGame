@@ -503,13 +503,29 @@ pub fn instance_geometry(
     })
 }
 
+/// Hard ceiling on either side of a rendered mask data URL, in pixels.
+const MAXIMUM_IMAGE_SIDE_PX: u32 = 8_192;
+/// Hard ceiling on total pixels in a rendered mask data URL.
+const MAXIMUM_IMAGE_PIXELS: u64 = crate::output::MAXIMUM_OUTPUT_PIXELS;
+
 /// The mask of one instance as a PNG data URL the size of its mask set's picture: white where the
 /// instance is, fully transparent elsewhere, so a page can paint it with CSS `mask-image`. `None`
-/// for a mask whose runs do not fit the picture.
+/// for a mask whose dimensions exceed safe bounds or whose runs do not fit the picture.
 pub fn mask_data_url(set: &AnalysisMaskSet, mask: &AnalysisMask) -> Option<String> {
     use base64::Engine as _;
-    let total = u64::from(set.width_px) * u64::from(set.height_px);
-    let mut pixels = vec![0u8; usize::try_from(total).ok()?.checked_mul(2)?];
+    if set.width_px == 0
+        || set.height_px == 0
+        || set.width_px > MAXIMUM_IMAGE_SIDE_PX
+        || set.height_px > MAXIMUM_IMAGE_SIDE_PX
+    {
+        return None;
+    }
+    let total = u64::from(set.width_px).checked_mul(u64::from(set.height_px))?;
+    if total > MAXIMUM_IMAGE_PIXELS {
+        return None;
+    }
+    let byte_len = usize::try_from(total).ok()?.checked_mul(2)?;
+    let mut pixels = vec![0u8; byte_len];
     for run in &mask.runs {
         let start = u64::from(run.start);
         let end = start.checked_add(u64::from(run.length))?;
@@ -517,7 +533,7 @@ pub fn mask_data_url(set: &AnalysisMaskSet, mask: &AnalysisMask) -> Option<Strin
             return None;
         }
         for index in start..end {
-            let at = usize::try_from(index).ok()? * 2;
+            let at = usize::try_from(index).ok()?.checked_mul(2)?;
             pixels[at] = 255;
             pixels[at + 1] = 255;
         }
@@ -854,5 +870,35 @@ mod tests {
 
         // Response cap is strictly bounded below 256 MiB (16 MiB).
         assert_eq!(MAXIMUM_RESPONSE_BYTES, 16 * 1024 * 1024);
+    }
+
+    #[test]
+    fn mask_data_url_rejects_extreme_or_zero_dimensions_without_allocating() {
+        let mask = AnalysisMask {
+            index: 0,
+            score: AnalysisUnit::new(0.9).unwrap(),
+            runs: Vec::new(),
+        };
+        for (width_px, height_px) in [
+            (0, 10),
+            (10, 0),
+            (u32::MAX, u32::MAX),
+            (MAXIMUM_IMAGE_SIDE_PX + 1, 1),
+            (1, MAXIMUM_IMAGE_SIDE_PX + 1),
+            // 5,000 x 5,000 = 25,000,000 > MAXIMUM_IMAGE_PIXELS (20,000,000).
+            (5_000, 5_000),
+        ] {
+            let set = AnalysisMaskSet {
+                prompt: SegmentationPrompt::Person,
+                width_px,
+                height_px,
+                instances: Vec::new(),
+            };
+            assert_eq!(
+                mask_data_url(&set, &mask),
+                None,
+                "expected ({width_px}x{height_px}) to be refused before allocation"
+            );
+        }
     }
 }

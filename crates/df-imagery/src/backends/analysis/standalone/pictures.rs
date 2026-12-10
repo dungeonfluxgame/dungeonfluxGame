@@ -40,6 +40,19 @@ impl Write for PictureBuffer {
     }
 }
 
+/// Hard cap on header probe dimensions for analysis pictures.
+const MAX_PROBE_SIDE_PX: u32 = 16_384;
+/// Hard cap on decoder allocations during header probing (128 MiB).
+const MAX_PROBE_ALLOC_BYTES: u64 = 128 * 1024 * 1024;
+
+fn header_probe_limits() -> image::Limits {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_PROBE_SIDE_PX);
+    limits.max_image_height = Some(MAX_PROBE_SIDE_PX);
+    limits.max_alloc = Some(MAX_PROBE_ALLOC_BYTES);
+    limits
+}
+
 fn decode(
     bytes: &[u8],
     limits: &AnalysisPreparationLimits,
@@ -53,7 +66,9 @@ fn decode(
     ) {
         return Err(RuntimeError::UnsupportedCapability);
     }
-    let (width, height) = image::ImageReader::with_format(Cursor::new(bytes), format)
+    let mut probe = image::ImageReader::with_format(Cursor::new(bytes), format);
+    probe.limits(header_probe_limits());
+    let (width, height) = probe
         .into_dimensions()
         .map_err(|_| RuntimeError::InvalidRecord)?;
     let pixels = u64::from(width) * u64::from(height);
@@ -233,10 +248,11 @@ pub(super) fn portrait(
     if bytes.len() as u64 > limits.max_picture_bytes {
         return Err(RuntimeError::InvalidRecord);
     }
-    let (width, height) =
-        image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Jpeg)
-            .into_dimensions()
-            .map_err(|_| RuntimeError::InvalidRecord)?;
+    let mut probe = image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Jpeg);
+    probe.limits(header_probe_limits());
+    let (width, height) = probe
+        .into_dimensions()
+        .map_err(|_| RuntimeError::InvalidRecord)?;
     let pixels = u64::from(width) * u64::from(height);
     if pixels == 0
         || pixels > limits.max_pixels
@@ -261,9 +277,10 @@ pub(super) fn figure(
     retained: u64,
 ) -> Result<(Vec<u8>, u32, u32), RuntimeError> {
     let jpeg = vision(bytes, 1536, limits, memory, retained)?;
-    let (width, height) =
-        image::ImageReader::with_format(Cursor::new(&jpeg), image::ImageFormat::Jpeg)
-            .into_dimensions()
-            .map_err(|_| RuntimeError::InvalidRecord)?;
+    let mut probe = image::ImageReader::with_format(Cursor::new(&jpeg), image::ImageFormat::Jpeg);
+    probe.limits(header_probe_limits());
+    let (width, height) = probe
+        .into_dimensions()
+        .map_err(|_| RuntimeError::InvalidRecord)?;
     Ok((jpeg, width, height))
 }

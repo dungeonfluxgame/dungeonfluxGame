@@ -26,6 +26,15 @@ impl KeyHash {
         Self(hex_digits(&Sha256::digest(key.as_bytes())))
     }
 
+    /// Generates a fresh unguessable CSPRNG key hash so a revoked seat keeps its slot in the
+    /// book while invalidating the previous bearer key immediately.
+    pub(crate) fn random() -> Result<Self, SeatError> {
+        let bytes = df_campaign::secrets::random_bytes::<32>().map_err(|_| SeatError::Storage {
+            cause: crate::io_cause::IoCause::Other,
+        })?;
+        Ok(Self(hex_digits(&Sha256::digest(bytes))))
+    }
+
     /// The hash of the key a request carries, or why it carries none that reads.
     pub(crate) fn from_headers(headers: &HeaderMap) -> Result<Self, SeatError> {
         let value = headers.get(SEAT_KEY_HEADER).ok_or(SeatError::MissingKey)?;

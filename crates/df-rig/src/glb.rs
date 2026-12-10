@@ -3,6 +3,8 @@
 //! picture and animations. The JSON shapes stay private; the rest of the crate sees our types.
 //! It never follows an external `uri` (a rig is one self-contained file) and refuses sparse
 //! accessors and cubic-spline channels, as typed errors.
+use std::cell::Cell;
+
 use serde::Deserialize;
 
 use crate::error::{GlbCause, RigError};
@@ -16,11 +18,16 @@ const UNSIGNED_SHORT: u32 = 5123;
 const UNSIGNED_BYTE: u32 = 5121;
 /// Hard ceiling on elements in any single glTF accessor to prevent OOM on crafted files.
 const MAX_ACCESSOR_COUNT: usize = 1_000_000;
+/// Tighter element ceiling for viewless zero-filled accessors to curb amplification.
+const MAX_VIEWLESS_ACCESSOR_COUNT: usize = 65_536;
+/// Cumulative decoded byte budget across all accessor reads of one GLB (32 MiB).
+const MAX_GLB_DECODED_BYTES: usize = 32 * 1024 * 1024;
 
 /// The parts of a GLB file this crate reads.
 pub(crate) struct Glb<'a> {
     pub(crate) document: Document,
     binary: &'a [u8],
+    decoded_bytes: Cell<usize>,
 }
 
 #[derive(Deserialize)]
@@ -245,7 +252,33 @@ impl<'a> Glb<'a> {
         if document.buffers.iter().any(|buffer| buffer.uri.is_some()) {
             return Err(invalid(GlbCause::ExternalBuffer));
         }
-        Ok(Self { document, binary })
+        Ok(Self {
+            document,
+            binary,
+            decoded_bytes: Cell::new(0),
+        })
+    }
+
+    /// Declared element count of accessor `index`, without decoding or allocating its rows.
+    pub(crate) fn accessor_count(&self, index: usize) -> Result<usize, RigError> {
+        self.document
+            .accessors
+            .get(index)
+            .map(|accessor| accessor.count)
+            .ok_or_else(|| invalid(GlbCause::MissingPart))
+    }
+
+    fn reserve_decoded_bytes(&self, bytes: usize) -> Result<(), RigError> {
+        let total = self
+            .decoded_bytes
+            .get()
+            .checked_add(bytes)
+            .ok_or_else(|| invalid(GlbCause::OutOfRange))?;
+        if total > MAX_GLB_DECODED_BYTES {
+            return Err(invalid(GlbCause::OutOfRange));
+        }
+        self.decoded_bytes.set(total);
+        Ok(())
     }
 
     fn view_bytes(&self, view: usize) -> Result<(&'a [u8], Option<usize>), RigError> {
@@ -308,7 +341,15 @@ impl<'a> Glb<'a> {
         if accessor.count > MAX_ACCESSOR_COUNT {
             return Err(invalid(GlbCause::OutOfRange));
         }
+        let alloc_bytes = accessor
+            .count
+            .checked_mul(std::mem::size_of::<[T; WIDTH]>())
+            .ok_or_else(|| invalid(GlbCause::OutOfRange))?;
         let Some(view) = accessor.buffer_view else {
+            if accessor.count > MAX_VIEWLESS_ACCESSOR_COUNT {
+                return Err(invalid(GlbCause::OutOfRange));
+            }
+            self.reserve_decoded_bytes(alloc_bytes)?;
             // No view: every element is zero (glTF 2.0, 3.6.2.1).
             return Ok(vec![[T::default(); WIDTH]; accessor.count]);
         };
@@ -334,6 +375,7 @@ impl<'a> Glb<'a> {
         if last_end > bytes.len() {
             return Err(invalid(GlbCause::OutOfRange));
         }
+        self.reserve_decoded_bytes(alloc_bytes)?;
         let mut rows = Vec::with_capacity(accessor.count);
         for row in 0..accessor.count {
             let start = row
@@ -526,6 +568,40 @@ mod tests {
         let glb = Glb::parse(&raw).unwrap();
         assert_eq!(
             glb.floats::<3>(0),
+            Err(RigError::InvalidGlb {
+                cause: GlbCause::OutOfRange,
+            })
+        );
+    }
+
+    #[test]
+    fn viewless_accessor_cap_and_cumulative_decoded_budget_prevent_amplification() {
+        // Viewless accessor above MAX_VIEWLESS_ACCESSOR_COUNT is rejected immediately.
+        let over_viewless = format!(
+            r#"{{"accessors":[{{"componentType":5126,"count":{},"type":"SCALAR"}}]}}"#,
+            MAX_VIEWLESS_ACCESSOR_COUNT + 1
+        );
+        let raw = pack_glb(&over_viewless, &[]);
+        let glb = Glb::parse(&raw).unwrap();
+        assert_eq!(
+            glb.floats::<1>(0),
+            Err(RigError::InvalidGlb {
+                cause: GlbCause::OutOfRange,
+            })
+        );
+
+        // Repeated reads of a 65,536-element viewless VEC4 (1 MiB each) fail once 32 MiB is hit.
+        let at_cap = format!(
+            r#"{{"accessors":[{{"componentType":5126,"count":{},"type":"VEC4"}}]}}"#,
+            MAX_VIEWLESS_ACCESSOR_COUNT
+        );
+        let raw = pack_glb(&at_cap, &[]);
+        let glb = Glb::parse(&raw).unwrap();
+        for _ in 0..32 {
+            assert!(glb.floats::<4>(0).is_ok());
+        }
+        assert_eq!(
+            glb.floats::<4>(0),
             Err(RigError::InvalidGlb {
                 cause: GlbCause::OutOfRange,
             })

@@ -67,6 +67,7 @@ pub fn router<S: AccountStore + PersonalTokenStore, M: EmailSender>(
         .layer(axum::extract::DefaultBodyLimit::max(
             super::guard::MAXIMUM_BODY_BYTES,
         ))
+        .layer(axum::middleware::from_fn(super::guard::api_headers))
         .with_state(TokenState {
             service,
             origin,
@@ -163,4 +164,51 @@ async fn revoke<S: AccountStore + PersonalTokenStore, M: EmailSender>(
         return Err(ApiFailure::of(ErrorCode::NotFound));
     }
     reply(RevokedView { revoked: 1 })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use axum::{
+        body::Body,
+        http::{Request, StatusCode, header},
+    };
+    use tower::ServiceExt;
+
+    use super::router;
+    use crate::PortalOrigin;
+    use df_customer::{
+        contract::Harness,
+        fakes::MemoryAccountStore,
+        integration::Peppers,
+    };
+
+    #[tokio::test]
+    async fn developer_tokens_router_sets_security_headers_on_method_not_allowed() {
+        let store = MemoryAccountStore::new();
+        let harness = Harness::start(store).await;
+        let origin = PortalOrigin::parse("http://127.0.0.1:8099").expect("origin");
+        let peppers = Arc::new(Peppers::new(1, [7; 32], None).expect("peppers"));
+        let app = router(harness.service.clone(), origin, peppers);
+
+        let response = app
+            .oneshot(
+                Request::delete("/app/api/developer-tokens")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+        let headers = response.headers();
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+        assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
+        assert_eq!(headers[header::X_FRAME_OPTIONS], "DENY");
+        let csp = headers[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .expect("csp");
+        assert!(csp.contains("default-src 'none'") && csp.contains("frame-ancestors 'none'"));
+    }
 }

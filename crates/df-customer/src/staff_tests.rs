@@ -596,9 +596,12 @@ mod actions {
 
     use super::*;
     use crate::operator_contract::{
-        OperatorAuditAction, OperatorAuditOutcome, STAFF_DESTRUCTIVE_PER_HOUR,
+        OperatorAuditAction, OperatorAuditOutcome, OperatorAuditTarget, OperatorTargetReference,
+        STAFF_ACTION_PROOF_MS, STAFF_DESTRUCTIVE_PER_HOUR,
     };
-    use crate::staff_actions::{ActionStart, ActionTicket, StaffActionRequest};
+    use crate::staff_actions::{
+        ActionStart, ActionTicket, ConsoleAuditOutcome, StaffActionRequest,
+    };
 
     fn operation(byte: u8) -> OperationId {
         OperationId::from_bytes(&[byte; 16]).expect("operation")
@@ -830,6 +833,295 @@ mod actions {
                 .await
                 .err(),
             Some(OperatorError::HourlyLimit)
+        );
+    }
+
+    #[tokio::test]
+    async fn expired_consumed_cross_session_re_enrolled_or_staff_target_proof_cannot_replay() {
+        // 1. Expired proof (past STAFF_ACTION_PROOF_MS) cannot be replayed.
+        let fixture = Fixture::new();
+        let (caller, secret) = admin(&fixture).await;
+        let target = fixture.account(2).await;
+        let req_expired = suspend(target, operation(20), "expire test");
+        ready(
+            fixture
+                .service
+                .begin_action(
+                    caller,
+                    req_expired.clone(),
+                    Some(&secret.code_at(fixture.clock_now())),
+                )
+                .await
+                .expect("admitted"),
+        );
+        fixture.clock.advance_ms(STAFF_ACTION_PROOF_MS);
+        assert_eq!(
+            fixture
+                .service
+                .begin_action(caller, req_expired, None)
+                .await
+                .err(),
+            Some(OperatorError::CodeRefused)
+        );
+
+        // 2. Consumed proof (without an audit row) cannot be replayed.
+        fixture.clock.advance_ms(STEP_MS);
+        let req_consumed = suspend(target, operation(21), "consumed test");
+        ready(
+            fixture
+                .service
+                .begin_action(
+                    caller,
+                    req_consumed.clone(),
+                    Some(&secret.code_at(fixture.clock_now())),
+                )
+                .await
+                .expect("admitted"),
+        );
+        fixture
+            .store
+            .mark_action_proof_consumed(operation(21), fixture.clock_now());
+        assert_eq!(
+            fixture
+                .service
+                .begin_action(caller, req_consumed, None)
+                .await
+                .err(),
+            Some(OperatorError::CodeRefused)
+        );
+
+        // 3. Proof bound to session 1 cannot be replayed from session 2.
+        fixture.clock.advance_ms(STEP_MS);
+        let req_session = suspend(target, operation(22), "session bind test");
+        ready(
+            fixture
+                .service
+                .begin_action(
+                    caller,
+                    req_session.clone(),
+                    Some(&secret.code_at(fixture.clock_now())),
+                )
+                .await
+                .expect("admitted"),
+        );
+        fixture.clock.advance_ms(STEP_MS);
+        let other_session = fixture.caller(caller.account, 9).await;
+        fixture
+            .service
+            .prove_session(other_session, &secret.code_at(fixture.clock_now()))
+            .await
+            .expect("proved session 2");
+        assert_eq!(
+            fixture
+                .service
+                .begin_action(other_session, req_session, None)
+                .await
+                .err(),
+            Some(OperatorError::ConfirmedMfaRequired)
+        );
+
+        // 4. Proof recorded before target became staff is refused on replay.
+        fixture.clock.advance_ms(STEP_MS);
+        let promoted = fixture.account(7).await;
+        let req_promoted = suspend(promoted, operation(23), "promoted test");
+        ready(
+            fixture
+                .service
+                .begin_action(
+                    caller,
+                    req_promoted.clone(),
+                    Some(&secret.code_at(fixture.clock_now())),
+                )
+                .await
+                .expect("admitted"),
+        );
+        fixture.enrol(promoted).await;
+        fixture
+            .service
+            .grant_capabilities(promoted, role("support"), 30, reason("promoted"))
+            .await
+            .expect("granted");
+        assert_eq!(
+            fixture
+                .service
+                .begin_action(caller, req_promoted, None)
+                .await
+                .err(),
+            Some(OperatorError::StaffTarget)
+        );
+
+        // 5. Proof recorded under enrolment generation 1 cannot be replayed under generation 2.
+        let fixture = Fixture::new();
+        let (caller, secret) = admin(&fixture).await;
+        let target = fixture.account(2).await;
+        let req_gen = suspend(target, operation(24), "mfa generation test");
+        ready(
+            fixture
+                .service
+                .begin_action(
+                    caller,
+                    req_gen.clone(),
+                    Some(&secret.code_at(fixture.clock_now())),
+                )
+                .await
+                .expect("admitted"),
+        );
+        fixture
+            .service
+            .reset_enrolment(caller.account, reason("re-enrol"))
+            .await
+            .expect("reset");
+        let new_secret = fixture.enrol(caller.account).await;
+        fixture
+            .service
+            .grant_capabilities(caller.account, role("admin"), 30, reason("re-granted"))
+            .await
+            .expect("granted");
+        let refreshed = fixture.caller(caller.account, 1).await;
+        fixture
+            .service
+            .prove_session(refreshed, &new_secret.code_at(fixture.clock_now()))
+            .await
+            .expect("proved under gen 2");
+        assert_eq!(
+            fixture
+                .service
+                .begin_action(refreshed, req_gen, None)
+                .await
+                .err(),
+            Some(OperatorError::ConfirmedMfaRequired)
+        );
+    }
+
+    #[tokio::test]
+    async fn record_console_event_outcome_rejects_payload_conflicts_and_marks_replays() {
+        let fixture = Fixture::new();
+        let (caller, _) = admin(&fixture).await;
+        let target_a = OperatorAuditTarget::Content(
+            OperatorTargetReference::parse("pricing_margin:2000->3500").expect("ref"),
+        );
+        let target_b = OperatorAuditTarget::Content(
+            OperatorTargetReference::parse("pricing_margin:3500->5000").expect("ref"),
+        );
+        let op = operation(30);
+
+        let first = fixture
+            .service
+            .record_console_event_outcome(
+                caller,
+                OperatorAuditAction::InspectAudit,
+                target_a.clone(),
+                reason("holiday promo"),
+                op,
+            )
+            .await
+            .expect("recorded");
+        let first_id = match first {
+            ConsoleAuditOutcome::Recorded(record) => record.id,
+            ConsoleAuditOutcome::Replayed(other) => panic!("expected Recorded, got {other:?}"),
+        };
+
+        // Identical repeat returns Replayed with the same audit id.
+        let repeat = fixture
+            .service
+            .record_console_event_outcome(
+                caller,
+                OperatorAuditAction::InspectAudit,
+                target_a.clone(),
+                reason("holiday promo"),
+                op,
+            )
+            .await
+            .expect("replayed");
+        match repeat {
+            ConsoleAuditOutcome::Replayed(record) => assert_eq!(record.id, first_id),
+            ConsoleAuditOutcome::Recorded(other) => panic!("expected Replayed, got {other:?}"),
+        }
+
+        // Differing target, reason, or action under the same operation is PayloadConflict.
+        assert_eq!(
+            fixture
+                .service
+                .record_console_event_outcome(
+                    caller,
+                    OperatorAuditAction::InspectAudit,
+                    target_b,
+                    reason("holiday promo"),
+                    op,
+                )
+                .await
+                .err(),
+            Some(OperatorError::PayloadConflict)
+        );
+        assert_eq!(
+            fixture
+                .service
+                .record_console_event_outcome(
+                    caller,
+                    OperatorAuditAction::InspectAudit,
+                    target_a.clone(),
+                    reason("different reason"),
+                    op,
+                )
+                .await
+                .err(),
+            Some(OperatorError::PayloadConflict)
+        );
+        assert_eq!(
+            fixture
+                .service
+                .record_console_event_outcome(
+                    caller,
+                    OperatorAuditAction::ProviderPaused,
+                    target_a,
+                    reason("holiday promo"),
+                    op,
+                )
+                .await
+                .err(),
+            Some(OperatorError::PayloadConflict)
+        );
+
+        // Account-targeted console events also enforce reason equality from the reason store.
+        let customer = fixture.account(9).await;
+        let op_acct = operation(31);
+        let acct_first = fixture
+            .service
+            .record_console_event_outcome(
+                caller,
+                OperatorAuditAction::GoodwillCredit,
+                OperatorAuditTarget::Account(customer),
+                reason("service outage"),
+                op_acct,
+            )
+            .await
+            .expect("recorded");
+        assert!(matches!(acct_first, ConsoleAuditOutcome::Recorded(_)));
+        let acct_replay = fixture
+            .service
+            .record_console_event_outcome(
+                caller,
+                OperatorAuditAction::GoodwillCredit,
+                OperatorAuditTarget::Account(customer),
+                reason("service outage"),
+                op_acct,
+            )
+            .await
+            .expect("replayed");
+        assert!(matches!(acct_replay, ConsoleAuditOutcome::Replayed(_)));
+        assert_eq!(
+            fixture
+                .service
+                .record_console_event_outcome(
+                    caller,
+                    OperatorAuditAction::GoodwillCredit,
+                    OperatorAuditTarget::Account(customer),
+                    reason("tampered reason"),
+                    op_acct,
+                )
+                .await
+                .err(),
+            Some(OperatorError::PayloadConflict)
         );
     }
 }

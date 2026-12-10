@@ -454,6 +454,20 @@ impl Books {
         Some(self.seats.remove(index))
     }
 
+    /// Rotates `seat`'s stored key hash to a fresh unguessable CSPRNG value so the kicked player's
+    /// bearer key is immediately invalid in [`Self::seat_of`] across all HTTP and WebSocket routes
+    /// while preserving the seat's slot and hero record in the active story.
+    pub(crate) fn revoke_seat_key(&mut self, seat: u64) -> Result<(), SeatError> {
+        let fresh = KeyHash::random()?;
+        let record = self
+            .seats
+            .iter_mut()
+            .find(|record| record.seat == seat)
+            .ok_or(SeatError::UnknownSeat { seat })?;
+        record.key = fresh;
+        Ok(())
+    }
+
     #[cfg(feature = "dev-surfaces")]
     /// A request for a seat as friend `profile`. A key that already waits keeps its request, now
     /// for `profile`; a full list first forgets the oldest refusal no phone read, then refuses.

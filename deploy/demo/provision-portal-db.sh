@@ -99,42 +99,36 @@ portal_password() {
 
 sql_password() { printf '%s' "${1//\'/\'\'}"; }
 
-# Computes a PostgreSQL SCRAM-SHA-256 verifier locally so the plaintext password never appears
-# in SQL sent over the wire or in PostgreSQL session logs.
+# Computes a PostgreSQL SCRAM-SHA-256 verifier locally via stdin so the plaintext password never
+# appears in SQL sent over the wire, in PostgreSQL session logs, in process argv/env, or in temp files.
 scram_password_verifier() {
-  local password=$1 script_dir verifier_script tmp_dir pw_file verifier
+  local password=$1 script_dir verifier_script verifier
   script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
   verifier_script="$script_dir/../db/scram-verifier.sh"
-  if [[ -r "$verifier_script" ]] && openssl kdf -help >/dev/null 2>&1; then
-    tmp_dir=$(mktemp -d)
-    chmod 0700 "$tmp_dir"
-    pw_file="$tmp_dir/pw"
-    (umask 077; printf '%s' "$password" > "$pw_file")
-    verifier=$(bash "$verifier_script" "$pw_file")
-    rm -rf -- "$tmp_dir"
-    [[ "$verifier" == SCRAM-SHA-256\$* ]] || fail 'failed to derive SCRAM-SHA-256 verifier'
-    printf '%s' "$verifier"
-    return 0
-  fi
-  if command -v python3 >/dev/null 2>&1; then
-    DF_SCRAM_PW="$password" python3 - <<'PY'
-import base64, hashlib, hmac, os
-pw = os.environ["DF_SCRAM_PW"].encode("utf-8")
+  command -v python3 >/dev/null 2>&1 || fail 'python3 is required to derive SCRAM-SHA-256 verifiers without exposing plaintext passwords'
+  if [[ -r "$verifier_script" ]]; then
+    verifier=$(printf '%s' "$password" | bash "$verifier_script" -)
+  else
+    verifier=$(printf '%s' "$password" | python3 -c '
+import base64, hashlib, hmac, os, sys
+pw = sys.stdin.buffer.read().rstrip(b"\r\n")
+if not pw:
+    sys.stderr.write("empty password\n")
+    sys.exit(1)
 salt = os.urandom(16)
 iterations = 4096
 salted = hashlib.pbkdf2_hmac("sha256", pw, salt, iterations, dklen=32)
 client_key = hmac.new(salted, b"Client Key", hashlib.sha256).digest()
 stored_key = hashlib.sha256(client_key).digest()
 server_key = hmac.new(salted, b"Server Key", hashlib.sha256).digest()
-print(
-    f"SCRAM-SHA-256${iterations}:{base64.b64encode(salt).decode('ascii')}"
-    f"${base64.b64encode(stored_key).decode('ascii')}:{base64.b64encode(server_key).decode('ascii')}",
-    end="",
-)
-PY
-    return 0
+s_b64 = base64.b64encode(salt).decode("ascii")
+k_b64 = base64.b64encode(stored_key).decode("ascii")
+v_b64 = base64.b64encode(server_key).decode("ascii")
+print(f"SCRAM-SHA-256${iterations}:{s_b64}${k_b64}:{v_b64}", end="")
+')
   fi
-  sql_password "$password"
+  [[ "$verifier" == SCRAM-SHA-256\$* ]] || fail 'failed to derive SCRAM-SHA-256 verifier'
+  printf '%s' "$verifier"
 }
 
 provision_sql() {
@@ -195,8 +189,9 @@ REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 DO \$\$
 DECLARE
   v_schema text;
+  v_fn text;
 BEGIN
-  FOREACH v_schema IN ARRAY ARRAY['accounts', 'campaigns', 'finance', 'hosted']
+  FOREACH v_schema IN ARRAY ARRAY['accounts', 'campaigns', 'hosted']
   LOOP
     EXECUTE format('CREATE SCHEMA IF NOT EXISTS %I AUTHORIZATION $portal_migrator_role', v_schema);
     EXECUTE format('GRANT USAGE ON SCHEMA %I TO $portal_runtime_role', v_schema);
@@ -206,6 +201,64 @@ BEGIN
     EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE $portal_migrator_role IN SCHEMA %I GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO $portal_runtime_role', v_schema);
     EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE $portal_migrator_role IN SCHEMA %I GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO $portal_runtime_role', v_schema);
     EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE $portal_migrator_role IN SCHEMA %I GRANT EXECUTE ON FUNCTIONS TO $portal_runtime_role', v_schema);
+  END LOOP;
+  -- Finance schema: mirror the production df_finance least-privilege boundary (migrations 0024,
+  -- 0025, 0031, 0043, 0050, 0062, 0078, 0081). All financial ledger/balance/lot/review writes go
+  -- through SECURITY DEFINER facade functions; never grant blanket DML, sequence updates, or
+  -- EXECUTE ON ALL FUNCTIONS (which would expose operator-only functions such as
+  -- resolve_account_review or internal definer helpers).
+  CREATE SCHEMA IF NOT EXISTS finance AUTHORIZATION $portal_migrator_role;
+  GRANT USAGE ON SCHEMA finance TO $portal_runtime_role;
+  REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ALL TABLES IN SCHEMA finance FROM $portal_runtime_role;
+  REVOKE USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA finance FROM $portal_runtime_role;
+  REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA finance FROM $portal_runtime_role;
+  GRANT SELECT ON ALL TABLES IN SCHEMA finance TO $portal_runtime_role;
+  ALTER DEFAULT PRIVILEGES FOR ROLE $portal_migrator_role IN SCHEMA finance REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLES FROM $portal_runtime_role;
+  ALTER DEFAULT PRIVILEGES FOR ROLE $portal_migrator_role IN SCHEMA finance REVOKE USAGE, SELECT, UPDATE ON SEQUENCES FROM $portal_runtime_role;
+  ALTER DEFAULT PRIVILEGES FOR ROLE $portal_migrator_role IN SCHEMA finance REVOKE EXECUTE ON FUNCTIONS FROM $portal_runtime_role;
+  ALTER DEFAULT PRIVILEGES FOR ROLE $portal_migrator_role IN SCHEMA finance GRANT SELECT ON TABLES TO $portal_runtime_role;
+  -- Bounded campaign-funding consumer metadata tables (0031_host_funding.sql); never ledger rows.
+  IF to_regclass('finance.funding_feed_position') IS NOT NULL THEN
+    GRANT INSERT, UPDATE ON TABLE finance.funding_feed_position TO $portal_runtime_role;
+  END IF;
+  IF to_regclass('finance.funding_effect') IS NOT NULL THEN
+    GRANT INSERT ON TABLE finance.funding_effect TO $portal_runtime_role;
+  END IF;
+  -- Explicit EXECUTE grants ONLY on runtime-facing facade functions (never resolve_account_review
+  -- or internal definer helpers). Checked via to_regprocedure so provisioning stays idempotent
+  -- both before and after migrations run.
+  FOREACH v_fn IN ARRAY ARRAY[
+    'finance.lock_flow(text, jsonb)',
+    'finance.commit_event(jsonb)',
+    'finance.sweep_flow_state()',
+    'finance.extend_period_horizon(integer)',
+    'finance.session_charge_drift()',
+    'finance.now_ms()',
+    'finance.period_for(bigint)',
+    'finance.entry_json(bytea)',
+    'finance.entry_canonical_v1(jsonb)',
+    'finance.entry_hash(smallint, bytea, jsonb)',
+    'finance.hexbytes(jsonb)',
+    'finance.lock_host_session(bytea)',
+    'finance.lock_host_funding(bytea, bytea)',
+    'finance.host_funding_context(bytea, bytea, bigint)',
+    'finance.record_host_consent(bytea, bytea, bytea, bytea, bigint, integer, bigint)',
+    'finance.close_host_funding(bytea, bigint)',
+    'finance.host_funding_host(bytea)',
+    'finance.draft_image_command(bytea, jsonb)',
+    'finance.draft_stage_command(bytea, jsonb)',
+    'finance.image_stage_protocol_required(bytea)',
+    'finance.image_stage_plan_targets(bytea[], bytea[], bytea[])',
+    'finance.lock_image_stage_plan_targets(bytea[], bytea[], bytea[])',
+    'finance.host_lobby_cancel_state(bytea, bytea)',
+    'finance.allocation_member(bytea, bytea)',
+    'finance.record_session_pace(bytea)',
+    'finance.lock_close_payers(bytea)'
+  ]
+  LOOP
+    IF to_regprocedure(v_fn) IS NOT NULL THEN
+      EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO $portal_runtime_role', v_fn);
+    END IF;
   END LOOP;
   -- The campaign overview reads media totals (read only; migration 0058 grants the same on an
   -- existing database).
@@ -288,6 +341,7 @@ main() {
   [[ ${EUID} -eq 0 ]] || fail 'run this script as root on the droplet'
   command -v psql >/dev/null 2>&1 || fail 'psql is missing'
   command -v openssl >/dev/null 2>&1 || fail 'openssl is missing'
+  command -v python3 >/dev/null 2>&1 || fail 'python3 is missing'
   getent group dungeonflux >/dev/null 2>&1 || fail 'dungeonflux group is missing; provision the host first'
   assert_accounts_closed
   local runtime_password migrator_password runtime_verifier migrator_verifier

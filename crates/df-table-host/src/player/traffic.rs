@@ -14,16 +14,17 @@
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use axum::body::{Body, HttpBody, to_bytes};
-use axum::extract::{Request, State};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::header::{
     CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, ETAG, HeaderValue, IF_NONE_MATCH, VARY,
 };
-use axum::http::{Method, StatusCode};
+use axum::http::{HeaderMap, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use tokio::sync::Semaphore;
@@ -32,6 +33,13 @@ use df_playground::limits::{FRAME_REQUEST_TIMEOUT_MS, WORK_REQUEST_TIMEOUT_MS};
 use df_playground::path::{PLAY_LOOK, PLAY_SEAT_ACTION, PLAY_SEAT_TRANSCRIBE, SEAT_KEY_HEADER};
 
 use crate::limits::{MAXIMUM_PLAYER_REQUESTS, MAXIMUM_RESPONSE_BYTES};
+use crate::state::{AppState, PrincipalTunnelLimiter};
+
+/// Maximum concurrent unauthenticated requests allowed on the player listener out of
+/// [`MAXIMUM_PLAYER_REQUESTS`], reserving at least 48 slots for seated players and TV displays.
+pub(crate) const MAX_UNAUTHENTICATED_PLAYER_REQUESTS: usize = 16;
+/// Maximum concurrent unauthenticated requests allowed per client IP address.
+pub(crate) const MAX_UNAUTHENTICATED_REQUESTS_PER_IP: usize = 4;
 
 /// The answers the player listener sent since they were last taken, and the requests it turned
 /// away: too many at once (`busy`) or too long (`timed_out`).
@@ -44,6 +52,11 @@ pub(crate) struct PlayerTraffic {
     timed_out: AtomicU64,
     /// The requests the listener may be answering at once (`MAXIMUM_PLAYER_REQUESTS`).
     slots: Arc<Semaphore>,
+    /// Bounded sub-pool for unauthenticated requests (`MAX_UNAUTHENTICATED_PLAYER_REQUESTS`),
+    /// ensuring unauthenticated long-polls can never starve seated players or TV displays.
+    unauth_slots: Arc<Semaphore>,
+    /// Per-client-IP concurrency cap for unauthenticated requests.
+    unauth_per_ip: Arc<PrincipalTunnelLimiter>,
 }
 
 impl Default for PlayerTraffic {
@@ -55,6 +68,10 @@ impl Default for PlayerTraffic {
             busy: AtomicU64::default(),
             timed_out: AtomicU64::default(),
             slots: Arc::new(Semaphore::new(MAXIMUM_PLAYER_REQUESTS)),
+            unauth_slots: Arc::new(Semaphore::new(MAX_UNAUTHENTICATED_PLAYER_REQUESTS)),
+            unauth_per_ip: Arc::new(PrincipalTunnelLimiter::new(
+                MAX_UNAUTHENTICATED_REQUESTS_PER_IP,
+            )),
         }
     }
 }
@@ -120,16 +137,50 @@ fn deadline_of(method: &Method, path: &str) -> Duration {
     })
 }
 
+/// Whether the request carries a valid seat key or display token (header or cookie).
+///
+/// Verifies credentials against `AppState` so forged headers can never bypass unauthenticated
+/// pool isolation.
+async fn is_authenticated_request(state: &AppState, headers: &HeaderMap) -> bool {
+    if state.has_valid_display_token(headers) {
+        return true;
+    }
+    crate::state::seat_key_from_headers(headers).is_some()
+        && state.seat_of_headers(headers).await.is_some()
+}
+
 /// The player listener's bounds: at most `MAXIMUM_PLAYER_REQUESTS` requests are answered at once
-/// (one past them is a 503 at once), and a request not answered within its deadline
-/// (`deadline_of`) is a 504, its work dropped; a seat action's work runs on a task of its own and
-/// finishes, keeping its outcome for the phone's retry (`seat::routes::once`). Both are counted in
-/// the `PLAYER traffic` line.
+/// (one past them is a 503 at once), unauthenticated requests (including `GET /playground/frame`
+/// long-polls) are isolated in a bounded sub-pool (`MAX_UNAUTHENTICATED_PLAYER_REQUESTS`, and
+/// `MAX_UNAUTHENTICATED_REQUESTS_PER_IP` per client IP) so seated players and TV displays always
+/// retain reserved capacity, and a request not answered within its deadline (`deadline_of`) is a
+/// 504, its work dropped.
 pub(crate) async fn bounded_requests(
-    State(traffic): State<Arc<PlayerTraffic>>,
+    State((state, traffic)): State<(Arc<AppState>, Arc<PlayerTraffic>)>,
     request: Request,
     next: Next,
 ) -> Response {
+    let authenticated = is_authenticated_request(&state, request.headers()).await;
+    let (_unauth_ip_guard, _unauth_slot) = if authenticated {
+        (None, None)
+    } else {
+        let peer_ip = request
+            .extensions()
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|ConnectInfo(addr)| addr.ip());
+        let client_key = crate::guard::client_ip_for_peer(peer_ip, request.headers())
+            .map(|ip| ip.to_string())
+            .unwrap_or_else(|| "unknown".to_owned());
+        let Some(ip_guard) = traffic.unauth_per_ip.try_acquire(client_key) else {
+            traffic.busy.fetch_add(1, Ordering::Relaxed);
+            return StatusCode::TOO_MANY_REQUESTS.into_response();
+        };
+        let Ok(unauth_slot) = Arc::clone(&traffic.unauth_slots).try_acquire_owned() else {
+            traffic.busy.fetch_add(1, Ordering::Relaxed);
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        };
+        (Some(ip_guard), Some(unauth_slot))
+    };
     let Ok(_slot) = Arc::clone(&traffic.slots).try_acquire_owned() else {
         traffic.busy.fetch_add(1, Ordering::Relaxed);
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -215,3 +266,208 @@ pub(crate) async fn conditional_answers(
 
 #[cfg(all(test, feature = "dev-surfaces"))]
 mod traffic_tests;
+
+#[cfg(test)]
+mod unauth_isolation_tests {
+    use std::net::SocketAddr;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    use super::{
+        MAX_UNAUTHENTICATED_PLAYER_REQUESTS, MAX_UNAUTHENTICATED_REQUESTS_PER_IP, PlayerTraffic,
+    };
+    use crate::guard::Audience;
+    use crate::seat::book::{Book, Holder};
+    use crate::seat::key::KeyHash;
+    use crate::state::{AppState, DISPLAY_TOKEN_HEADER};
+
+    async fn read_status_line(stream: &mut TcpStream) -> String {
+        let mut buf = [0_u8; 512];
+        let n = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut buf))
+            .await
+            .expect("response arrives promptly")
+            .expect("read status");
+        String::from_utf8_lossy(&buf[..n]).into_owned()
+    }
+
+    async fn wait_unauth_permits(traffic: &PlayerTraffic, expected: usize) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while traffic.unauth_slots.available_permits() != expected {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for unauth permits={expected}, got={}",
+                traffic.unauth_slots.available_permits()
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn unauthenticated_frame_long_polls_cannot_starve_authenticated_requests() {
+        let dir = tempfile::tempdir().unwrap();
+        let assets = dir.path().join("assets");
+        let pkg = dir.path().join("pkg");
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::create_dir_all(&pkg).unwrap();
+        let files = crate::playground::PlaygroundFiles::new(assets, pkg);
+        let log = Arc::new(crate::event_log::EventLog::default());
+        let state = Arc::new(AppState::new(
+            df_table::canvas::Canvas::new(df_table::kind::KindRegistry::default()),
+            crate::observe::HostEventSink::new(log, Arc::new(crate::observe::WallClock)),
+            None,
+            dir.path().to_path_buf(),
+            files,
+        ));
+
+        let seat_key = "3333333333333333333333333333333333333333333333333333333333333333";
+        {
+            let mut open = state.seats().open().await.unwrap();
+            open.books()
+                .seat(&KeyHash::of(seat_key), 1, Holder::Guest, "Alice", 1);
+            open.save(Book::Seats).await.unwrap();
+        }
+
+        let traffic = Arc::new(PlayerTraffic::default());
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let audience = Audience::Players {
+            addresses: Vec::new(),
+            port,
+        };
+        let app = crate::player::routes(Arc::clone(&state), audience, Arc::clone(&traffic))
+            .into_make_service_with_connect_info::<SocketAddr>();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let frame_poll = |xff: &str, extra: &str| {
+            format!(
+                "GET /playground/frame?after=0 HTTP/1.1\r\n\
+                 Host: 127.0.0.1:{port}\r\n\
+                 X-Forwarded-For: {xff}\r\n\
+                 {extra}\
+                 Connection: close\r\n\r\n"
+            )
+        };
+
+        // 1. Hold MAX_UNAUTHENTICATED_REQUESTS_PER_IP (4) long-polls from one IP.
+        let mut held = Vec::with_capacity(MAX_UNAUTHENTICATED_PLAYER_REQUESTS);
+        for _ in 0..MAX_UNAUTHENTICATED_REQUESTS_PER_IP {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            stream
+                .write_all(frame_poll("203.0.113.1", "").as_bytes())
+                .await
+                .unwrap();
+            held.push(stream);
+        }
+        wait_unauth_permits(
+            &traffic,
+            MAX_UNAUTHENTICATED_PLAYER_REQUESTS - MAX_UNAUTHENTICATED_REQUESTS_PER_IP,
+        )
+        .await;
+
+        // 5th concurrent unauthenticated poll from the same IP gets 429 immediately.
+        let mut per_ip_blocked = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        per_ip_blocked
+            .write_all(frame_poll("203.0.113.1", "").as_bytes())
+            .await
+            .unwrap();
+        let head = read_status_line(&mut per_ip_blocked).await;
+        assert!(
+            head.starts_with("HTTP/1.1 429"),
+            "5th unauth poll from same IP must return 429: {head}"
+        );
+        drop(per_ip_blocked);
+
+        // 2. Fill the remaining unauthenticated sub-pool (up to 16 total) across 3 more IPs.
+        for ip_octet in 2..=4_u8 {
+            let ip = format!("203.0.113.{ip_octet}");
+            for _ in 0..MAX_UNAUTHENTICATED_REQUESTS_PER_IP {
+                let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+                stream
+                    .write_all(frame_poll(&ip, "").as_bytes())
+                    .await
+                    .unwrap();
+                held.push(stream);
+            }
+        }
+        wait_unauth_permits(&traffic, 0).await;
+
+        // 17th unauthenticated long-poll from a brand-new IP gets 503 immediately.
+        let mut pool_blocked = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        pool_blocked
+            .write_all(frame_poll("203.0.113.5", "").as_bytes())
+            .await
+            .unwrap();
+        let head = read_status_line(&mut pool_blocked).await;
+        assert!(
+            head.starts_with("HTTP/1.1 503"),
+            "17th unauth poll must return 503: {head}"
+        );
+        drop(pool_blocked);
+
+        // Forged/unknown seat key cannot bypass unauthenticated pool isolation.
+        let bogus_hdr = format!(
+            "{}: {}\r\n",
+            df_playground::path::SEAT_KEY_HEADER,
+            "f".repeat(64)
+        );
+        let mut forged = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        forged
+            .write_all(frame_poll("203.0.113.6", &bogus_hdr).as_bytes())
+            .await
+            .unwrap();
+        let head = read_status_line(&mut forged).await;
+        assert!(
+            head.starts_with("HTTP/1.1 503"),
+            "forged seat key must still hit unauth 503 cap: {head}"
+        );
+        drop(forged);
+
+        // 3. Authenticated seat and TV display requests still succeed immediately (200 OK).
+        let seat_req = format!(
+            "GET /play/room HTTP/1.1\r\n\
+             Host: 127.0.0.1:{port}\r\n\
+             {}: {seat_key}\r\n\
+             Connection: close\r\n\r\n",
+            df_playground::path::SEAT_KEY_HEADER
+        );
+        let mut seat_stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        seat_stream.write_all(seat_req.as_bytes()).await.unwrap();
+        let head = read_status_line(&mut seat_stream).await;
+        assert!(
+            head.starts_with("HTTP/1.1 200"),
+            "authenticated seat request must not be blocked: {head}"
+        );
+        drop(seat_stream);
+
+        let display_req = format!(
+            "GET /tv/frame HTTP/1.1\r\n\
+             Host: 127.0.0.1:{port}\r\n\
+             {DISPLAY_TOKEN_HEADER}: {}\r\n\
+             Connection: close\r\n\r\n",
+            state.display_token()
+        );
+        let mut display_stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        display_stream
+            .write_all(display_req.as_bytes())
+            .await
+            .unwrap();
+        let head = read_status_line(&mut display_stream).await;
+        assert!(
+            head.starts_with("HTTP/1.1 200"),
+            "authenticated display request must not be blocked: {head}"
+        );
+        drop(display_stream);
+
+        // Wake all held long-polls and shut down cleanly.
+        state.announce_change();
+        drop(held);
+        server.abort();
+    }
+}

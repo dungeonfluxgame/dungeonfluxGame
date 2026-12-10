@@ -29,5 +29,31 @@ for file in compose renderer site app render_config; do
   assert_contains "verify_upload_file \"\$incoming_$file\""
 done
 assert_contains 'trap cleanup_upload_dir EXIT'
+assert_contains 'check_not_revoked "$digest"'
+
+# Revoked digests listed in deploy/images/revoked-images are refused before SSH (R5-33).
+tmp_repo=$(mktemp -d)
+trap 'rm -rf "$tmp_repo"' EXIT
+mkdir -p "$tmp_repo/deploy/demo" "$tmp_repo/deploy/images" "$tmp_repo/empty-home"
+cp "$deploy_script" "$tmp_repo/deploy/demo/deploy.sh"
+revoked_digest="sha256:$(printf '%064d' 7)"
+commented_digest="sha256:$(printf '%064d' 8)"
+allowed_digest="sha256:$(printf '%064d' 9)"
+printf '# comment line\n\n# %s\n%s\n' "$commented_digest" "$revoked_digest" > "$tmp_repo/deploy/images/revoked-images"
+if out=$(HOME="$tmp_repo/empty-home" bash "$tmp_repo/deploy/demo/deploy.sh" "$revoked_digest" 2>&1); then
+  printf '%s\n' 'demo deploy accepted a revoked digest' >&2
+  exit 1
+fi
+grep -Fq 'Refusing revoked image digest' <<< "$out" || {
+  printf 'expected revoked-digest error, got: %s\n' "$out" >&2
+  exit 1
+}
+for ok_digest in "$commented_digest" "$allowed_digest"; do
+  out=$(HOME="$tmp_repo/empty-home" bash "$tmp_repo/deploy/demo/deploy.sh" "$ok_digest" 2>&1) || true
+  grep -Fq 'SSH key is missing or unreadable' <<< "$out" || {
+    printf 'non-revoked digest did not pass revocation check (%s): %s\n' "$ok_digest" "$out" >&2
+    exit 1
+  }
+done
 
 printf '%s\n' 'demo deployment upload security checks passed'

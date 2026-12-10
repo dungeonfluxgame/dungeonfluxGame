@@ -283,34 +283,13 @@ fn caller_address(
     headers: &HeaderMap,
 ) -> String {
     let peer_ip = connection.map(|Extension(ConnectInfo(address))| address.ip());
-    if peer_ip.is_none_or(|ip| ip.is_loopback())
-        && let Some(forwarded) = forwarded_client_ip(headers)
-    {
-        return forwarded;
+    if let Some(ip) = crate::guard::client_ip_for_peer(peer_ip, headers) {
+        return ip.to_string();
     }
-    peer_ip.map_or_else(|| "loopback".to_owned(), |ip| ip.to_string())
-}
-
-fn forwarded_client_ip(headers: &HeaderMap) -> Option<String> {
-    // Prefer the rightmost valid IP in `X-Forwarded-For` (appended by the trusted local reverse
-    // proxy hop) so a client cannot spoof rate-limit buckets with forged leftmost entries.
-    for value in headers.get_all("x-forwarded-for").iter().rev() {
-        if let Ok(raw) = value.to_str() {
-            for part in raw.split(',').rev() {
-                if let Ok(ip) = part.trim().parse::<std::net::IpAddr>() {
-                    return Some(ip.to_string());
-                }
-            }
-        }
+    if let Some(forwarded) = crate::guard::rightmost_forwarded_ip(headers) {
+        return forwarded.to_string();
     }
-    if let Some(raw) = headers
-        .get("x-real-ip")
-        .and_then(|value| value.to_str().ok())
-        && let Ok(ip) = raw.trim().parse::<std::net::IpAddr>()
-    {
-        return Some(ip.to_string());
-    }
-    None
+    "loopback".to_owned()
 }
 
 /// Whether `code`, from `address`, is the room's (`room::RoomDoor::check`), answered at once: a
@@ -1124,12 +1103,15 @@ pub(crate) fn check_sliding_window<K: Eq + std::hash::Hash>(
     Ok(())
 }
 
+type SeatRateBuckets = std::sync::LazyLock<
+    std::sync::Mutex<
+        std::collections::HashMap<(usize, u64), std::collections::VecDeque<std::time::Instant>>,
+    >,
+>;
+
 fn allow_seat_transcribe(app_id: usize, seat: u64) -> Result<(), u64> {
-    static BUCKETS: std::sync::LazyLock<
-        std::sync::Mutex<
-            std::collections::HashMap<(usize, u64), std::collections::VecDeque<std::time::Instant>>,
-        >,
-    > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    static BUCKETS: SeatRateBuckets =
+        std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
     check_sliding_window(
         &BUCKETS,
@@ -1140,11 +1122,8 @@ fn allow_seat_transcribe(app_id: usize, seat: u64) -> Result<(), u64> {
 }
 
 fn allow_seat_action(app_id: usize, seat: u64) -> Result<(), u64> {
-    static BUCKETS: std::sync::LazyLock<
-        std::sync::Mutex<
-            std::collections::HashMap<(usize, u64), std::collections::VecDeque<std::time::Instant>>,
-        >,
-    > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    static BUCKETS: SeatRateBuckets =
+        std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
     check_sliding_window(
         &BUCKETS,
@@ -1155,11 +1134,8 @@ fn allow_seat_action(app_id: usize, seat: u64) -> Result<(), u64> {
 }
 
 fn allow_hero_import(app_id: usize, seat: u64) -> Result<(), u64> {
-    static BUCKETS: std::sync::LazyLock<
-        std::sync::Mutex<
-            std::collections::HashMap<(usize, u64), std::collections::VecDeque<std::time::Instant>>,
-        >,
-    > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    static BUCKETS: SeatRateBuckets =
+        std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
     check_sliding_window(
         &BUCKETS,
@@ -2509,6 +2485,20 @@ async fn host_skip_seat(
     answer_phone(&state, result)
 }
 
+/// Revokes a kicked seat's bearer key, battle mapping, and live stream sessions during active
+/// play while keeping the seat's slot and hero record intact in the story.
+async fn revoke_kicked_seat_in_play(state: &AppState, seat: u64) -> Result<(), SeatError> {
+    {
+        let mut open = state.seats().open().await?;
+        open.books().revoke_seat_key(seat)?;
+        open.save(Book::Seats).await?;
+    }
+    state.battle_session().remove_seat(seat);
+    state.seats().notify_said();
+    state.announce_change();
+    Ok(())
+}
+
 /// `POST PLAY_SEAT_HOST_KICK`: lets the host seat remove a dropped or AFK seat from the table.
 async fn host_kick_seat(
     State(state): State<Arc<AppState>>,
@@ -2546,10 +2536,12 @@ async fn host_kick_seat(
                 SeatIntentReply::Applied | SeatIntentReply::Left => {}
                 SeatIntentReply::Declined { .. } => return Err(SeatError::NotApplied),
             }
+            state.battle_session().remove_seat(seat);
+            state.announce_change();
         } else {
             super::presence::leave_play(&state, seat, now_ms()).await?;
             let _ = crate::persona::check::withdraw_pending_roll(&state, seat);
-            state.seats().notify_said();
+            revoke_kicked_seat_in_play(&state, seat).await?;
         }
         state.record_line_and_echo(format!(
             "SEAT host_kick host={} seat={seat} gathering={gathering}",
@@ -3246,6 +3238,131 @@ mod rate_limit_tests {
             open.books()
                 .add_hero(2, "Bob Hero", "Dwarf", "Cleric")
                 .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn host_kick_in_play_revokes_key_blocks_rejoin_and_removes_battle_seat() {
+        use std::collections::BTreeMap;
+        use std::sync::Arc;
+
+        use axum::http::{HeaderMap, HeaderValue};
+
+        use crate::seat::key::{KeyHash, SeatCaller};
+        use crate::seat::request::SeatError;
+
+        let dir = tempfile::tempdir().unwrap();
+        let files = crate::playground::PlaygroundFiles::new(
+            dir.path().join("assets"),
+            dir.path().join("pkg"),
+        );
+        let log = Arc::new(crate::event_log::EventLog::default());
+        let state = Arc::new(crate::state::AppState::new(
+            df_table::canvas::Canvas::new(df_table::kind::KindRegistry::default()),
+            crate::observe::HostEventSink::new(log, Arc::new(crate::observe::WallClock)),
+            None,
+            dir.path().to_path_buf(),
+            files,
+        ));
+
+        let host_key = "1111111111111111111111111111111111111111111111111111111111111111";
+        let victim_key = "2222222222222222222222222222222222222222222222222222222222222222";
+        let host_hash = KeyHash::of(host_key);
+        let victim_hash = KeyHash::of(victim_key);
+        {
+            let mut open = state.seats().open().await.unwrap();
+            open.books()
+                .seat(&host_hash, 1, crate::seat::book::Holder::Guest, "Host", 1);
+            open.books()
+                .seat(&victim_hash, 2, crate::seat::book::Holder::Guest, "Bob", 2);
+            let hero = open
+                .books()
+                .add_hero(2, "Bramble", "Halfling", "Rogue")
+                .expect("hero");
+            open.books()
+                .choose_hero(&victim_hash, hero.id)
+                .expect("choose hero");
+            open.save(crate::seat::book::Book::Seats).await.unwrap();
+            open.save(crate::seat::book::Book::Heroes).await.unwrap();
+        }
+        let mut mapping = BTreeMap::new();
+        mapping.insert(1, "hero-1".to_owned());
+        mapping.insert(2, "hero-2".to_owned());
+        state.battle_session().set_test_active(mapping);
+
+        let mut host_headers = HeaderMap::new();
+        host_headers.insert(
+            df_playground::path::SEAT_KEY_HEADER,
+            HeaderValue::from_static(host_key),
+        );
+        let mut victim_headers = HeaderMap::new();
+        victim_headers.insert(
+            df_playground::path::SEAT_KEY_HEADER,
+            HeaderValue::from_static(victim_key),
+        );
+
+        assert_eq!(
+            SeatCaller::of(&state, &victim_headers)
+                .await
+                .unwrap()
+                .seat(),
+            2
+        );
+        assert_eq!(
+            state
+                .battle_session()
+                .battle_for_seat(2)
+                .unwrap()
+                .actor_id
+                .as_deref(),
+            Some("hero-2")
+        );
+        let before_changes = state.change_count();
+
+        super::revoke_kicked_seat_in_play(&state, 2)
+            .await
+            .expect("in-play kick revokes seat");
+
+        // Slot and hero record remain in the story book, but the old key is rotated away.
+        {
+            let mut open = state.seats().open().await.unwrap();
+            let slot = open.books().record_at(2).expect("slot preserved");
+            assert_ne!(slot.key, victim_hash);
+            assert!(slot.hero.is_some());
+            assert!(open.books().seat_of(&victim_hash).is_none());
+        }
+
+        // Old key is immediately rejected by SeatCaller::of, JoinRequest::Returning, and headers.
+        assert_eq!(
+            SeatCaller::of(&state, &victim_headers).await.unwrap_err(),
+            SeatError::UnknownKey
+        );
+        assert_eq!(
+            super::rejoin(&state, &victim_hash).await.unwrap_err(),
+            SeatError::UnknownKey
+        );
+        assert_eq!(state.seat_of_headers(&victim_headers).await, None);
+
+        // Battle seat mapping was removed and change announcement fired to kill live streams.
+        assert_eq!(
+            state.battle_session().battle_for_seat(2).unwrap().actor_id,
+            None
+        );
+        assert!(state.change_count() > before_changes);
+
+        // Host seat and its battle actor remain unaffected.
+        assert_eq!(
+            SeatCaller::of(&state, &host_headers).await.unwrap().seat(),
+            1
+        );
+        assert_eq!(
+            state
+                .battle_session()
+                .battle_for_seat(1)
+                .unwrap()
+                .actor_id
+                .as_deref(),
+            Some("hero-1")
         );
     }
 }

@@ -50,7 +50,7 @@ pub use allowance::{
 pub use credit::{
     CreditAdjustment, CreditEvent, CreditObservation, CreditReceipt, CreditRefusal, CreditState,
     CreditTransition, OriginalCharge, RefundObligation, RefundOutcome, RefundStatus,
-    propose_credit_adjustment,
+    propose_credit_adjustment, propose_credit_adjustment_with_cap,
 };
 
 pub use ports::{

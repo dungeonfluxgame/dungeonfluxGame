@@ -415,7 +415,31 @@ impl Stripe {
         // Settled whether or not the receipt was acknowledged paid: the posting and the receipt are
         // two commits, so a lot may exist for a receipt still marked unpaid, and a reversal must
         // reach it, never wait for the acknowledgement.
-        let settled = settlement::reconcile(&transaction, finance, &receipt).await?;
+        let settled = match settlement::reconcile(&transaction, finance, &receipt).await {
+            Ok(settled) => settled,
+            Err(Error::BalanceCapExceeded) => {
+                // Terminal balance-cap collision on dispute reversal/correction: flag `on_hold`
+                // for operator remediation and acknowledge so Stripe stops retrying 503 forever.
+                transaction
+                    .execute(
+                        "UPDATE hosted.stripe_checkout SET on_hold = true WHERE operation_id=$1",
+                        &[&&operation.as_bytes()[..]],
+                    )
+                    .await
+                    .map_err(Error::Database)?;
+                transaction.commit().await.map_err(Error::Database)?;
+                df_observe::record_audit_line(
+                    "hosted.stripe_reconcile_balance_cap_exceeded",
+                    format!(
+                        "SPEND stripe_reconcile_balance_cap_exceeded operation={} kind={kind} \
+                         action=operator_review_required",
+                        df_commerce::finance_ids::hex(operation.as_bytes())
+                    ),
+                );
+                return Err(Error::BalanceCapExceeded);
+            }
+            Err(error) => return Err(error),
+        };
         if settled.ledger.found {
             let is_taken_back = settled.is_taken_back();
             transaction

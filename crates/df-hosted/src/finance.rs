@@ -553,7 +553,7 @@ impl Finance {
             .service
             .lock()
             .await
-            .settle_payment(
+            .settle_payment_with_reserved_query(
                 purchase,
                 &df_finance::settlement::PaymentFacts {
                     processors,
@@ -561,6 +561,7 @@ impl Finance {
                     disputes: &facts.disputes,
                     refunds: &facts.refunds,
                 },
+                Some(PENDING_CHECKOUTS_MICRO_USD_SQL),
             )
             .await
             .map_err(finance_error)?;

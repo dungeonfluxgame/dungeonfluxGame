@@ -22,6 +22,9 @@ use crate::limits::{CORNER_INSET_SHARE, SIGHT_SAMPLES_PER_SQUARE, SIGHT_STEP_M, 
 /// A sample this close to a square's edge is on the edge, in squares.
 const EDGE: f64 = 1e-6;
 
+/// Hard upper bound on samples evaluated along any single 3D visibility ray (`ray_blocked`).
+pub(crate) const MAX_RAY_SAMPLES: u32 = 4_096;
+
 impl BattleGrid for FloorGrid {
     fn size(&self) -> (u16, u16) {
         self.dimensions()
@@ -134,10 +137,54 @@ fn cover_of(blocked: usize) -> Cover {
     }
 }
 
+/// Clips segment `[start, end]` to the axis-aligned box `[min, max]` using `f64` slab
+/// intersection, returning the clamped parametric interval `(t_min, t_max) ⊆ [0.0, 1.0]` or
+/// `None` if disjoint.
+fn clip_segment_aabb(
+    start: [f32; 3],
+    end: [f32; 3],
+    min: [f32; 3],
+    max: [f32; 3],
+) -> Option<(f64, f64)> {
+    let mut t_min = 0.0_f64;
+    let mut t_max = 1.0_f64;
+    for axis in 0..3 {
+        let s = f64::from(start[axis]);
+        let e = f64::from(end[axis]);
+        let lo = f64::from(min[axis]);
+        let hi = f64::from(max[axis]);
+        let d = e - s;
+        if d == 0.0 {
+            if s < lo || s > hi {
+                return None;
+            }
+        } else {
+            let inv = 1.0 / d;
+            if !inv.is_finite() {
+                if s < lo || s > hi {
+                    return None;
+                }
+                continue;
+            }
+            let mut t0 = (lo - s) * inv;
+            let mut t1 = (hi - s) * inv;
+            if t0 > t1 {
+                std::mem::swap(&mut t0, &mut t1);
+            }
+            t_min = t_min.max(t0);
+            t_max = t_max.min(t1);
+            if t_min > t_max {
+                return None;
+            }
+        }
+    }
+    Some((t_min, t_max))
+}
+
 impl FloorGrid {
     /// Whether solid voxels lie on the segment from world point `start` to `end`, outside the
-    /// two ends' squares `from` and `to`. False on a grid without voxels.
-    fn ray_blocked(
+    /// two ends' squares `from` and `to`. False on a grid without voxels or on non-finite input.
+    pub(crate) fn ray_blocked(
         &self,
         start: [f32; 3],
         end: [f32; 3],
@@ -147,16 +194,45 @@ impl FloorGrid {
         let Some((solid, cell_m)) = self.solids() else {
             return false;
         };
-        let step_m = cell_m.max(SIGHT_STEP_M);
-        let length: f32 = (0..3)
-            .map(|axis| (end[axis] - start[axis]).powi(2))
-            .sum::<f32>()
+        if !start.iter().chain(&end).all(|v| v.is_finite()) || !cell_m.is_finite() || *cell_m <= 0.0
+        {
+            return false;
+        }
+        let (aabb_min, aabb_max) = self.solids_aabb();
+        let Some((t_min, t_max)) = clip_segment_aabb(start, end, aabb_min, aabb_max) else {
+            return false;
+        };
+        let clipped_start: [f32; 3] = std::array::from_fn(|axis| {
+            let s = f64::from(start[axis]);
+            let e = f64::from(end[axis]);
+            (s + (e - s) * t_min) as f32
+        });
+        let clipped_end: [f32; 3] = std::array::from_fn(|axis| {
+            let s = f64::from(start[axis]);
+            let e = f64::from(end[axis]);
+            (s + (e - s) * t_max) as f32
+        });
+        let step_m = f64::from(cell_m.max(SIGHT_STEP_M));
+        let length = (0..3)
+            .map(|axis| (f64::from(clipped_end[axis]) - f64::from(clipped_start[axis])).powi(2))
+            .sum::<f64>()
             .sqrt();
-        // A grid is at most 40 squares a side: a few hundred samples.
-        let samples = (length / step_m).ceil().max(1.0) as u32;
+        if !length.is_finite() || length <= 0.0 {
+            return false;
+        }
+        // Clipping to the voxel AABB keeps normal rays to a few hundred samples; cap strictly at
+        // MAX_RAY_SAMPLES so extreme coordinates can never stall the battle loop.
+        let raw_samples = (length / step_m).ceil();
+        let samples = if !raw_samples.is_finite() {
+            MAX_RAY_SAMPLES
+        } else {
+            (raw_samples.max(1.0) as u32).min(MAX_RAY_SAMPLES)
+        };
         (1..samples).any(|step| {
             let t = step as f32 / samples as f32;
-            let point = std::array::from_fn(|axis| start[axis] + (end[axis] - start[axis]) * t);
+            let point = std::array::from_fn(|axis| {
+                clipped_start[axis] + (clipped_end[axis] - clipped_start[axis]) * t
+            });
             let square = self.square_at(point);
             square != Some(from) && square != Some(to) && solid(point)
         })

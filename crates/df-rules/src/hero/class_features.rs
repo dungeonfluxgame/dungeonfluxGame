@@ -6,7 +6,7 @@
 //! with, with a Divine or Primal Order's addition) and `unarmored_defense`. A class's numbers
 //! (hit die, saves, skills, spell counts) are rows of `catalog`; this module only reads them.
 //! Never does: check a pick (`derive` did), compute Armor Class (`numbers` does) or resolve a
-//! feature's effect (rules in play and the dungeon master do).
+//! feature's effect (rules in play and the Storyteller do).
 use super::catalog::{ClassCasting, HeroClass, Invocation, SPELLBOOK_SPELLS};
 use super::choices::FightingStyle;
 use super::derive::Build;
@@ -325,7 +325,7 @@ fn paladin_features(build: &Build, features: &mut ClassFeatures) {
                 counted on the sheet one use per point. As a Bonus Action you touch a creature \
                 to restore any part of the pool, or spend 5 of it to end the Poisoned condition. \
                 The table keeps the pool but does not spend chosen points or end Poisoned for \
-                you yet: the dungeon master applies each use."
+                you yet: the Storyteller applies each use."
         ),
         FeatureStatus::AppliesInCombat,
     );
@@ -426,11 +426,11 @@ fn warlock_features(build: &Build, features: &mut ClassFeatures) {
         ));
     }
     // Armor of Shadows, Pact of the Chain and Pact of the Tome work through the spell list; the
-    // other two have no hosted action yet, so the sheet says so and the dungeon master applies
+    // other two have no hosted action yet, so the sheet says so and the Storyteller applies
     // them.
     let status = match invocation {
         Invocation::EldritchMind | Invocation::PactOfTheBlade => {
-            text.push_str(" Not applied by the table yet: the dungeon master applies it.");
+            text.push_str(" Not applied by the table yet: the Storyteller applies it.");
             FeatureStatus::NotApplied
         }
         // These work through spells, which the table casts only where a consumer applies a cast.
@@ -459,7 +459,7 @@ fn wizard_features(features: &mut ClassFeatures) {
         "arcane_recovery",
         "Once per Long Rest, when you finish a Short Rest, recover expended spell slots whose \
             levels add up to half your Wizard level, rounded up (none of level 6 or higher). The \
-            table has no action for it yet: the dungeon master applies it."
+            table has no action for it yet: the Storyteller applies it."
             .to_owned(),
         FeatureStatus::NotApplied,
     );

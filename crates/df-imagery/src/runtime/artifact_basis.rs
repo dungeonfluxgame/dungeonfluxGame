@@ -26,6 +26,7 @@ pub(crate) fn artifact_executor_basis(
     encoded.push(match dispatch::moderation(config, intent) {
         crate::backends::api::ImageModeration::Auto => 0,
         crate::backends::api::ImageModeration::Low => 1,
+        crate::backends::api::ImageModeration::Medium => 2,
     });
     for revision in [
         crate::backends::codex_cli::ADAPTER_REVISION,
