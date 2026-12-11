@@ -22,13 +22,14 @@ use df_playground::scene::{ImageSlot, SceneChange};
 use df_playground::seat::wire::{AskKind, StoryDraft, SuggestedLine};
 
 use self::scene_plate::{
-    PAINTING_SCENE_TITLE, PlateRenderSpec, build_opening_plate_prompt, build_room_plate_prompt,
-    collect_seated_hero_visuals, spawn_scene_plate_render,
+    CameraShot, PAINTING_SCENE_TITLE, PlateRenderSpec, build_opening_plate_prompt,
+    build_room_plate_prompt, collect_seated_hero_visuals, spawn_scene_plate_render,
 };
 use self::turn_loop::{DmSessionHandle, DmSessionSeed, spawn_dm_loop};
 use crate::persona::story::{Story, StoryRequest, StoryScene};
 use crate::seat::adventure::AdventureMode;
 use crate::seat::book::Book;
+use crate::seat::live_state::WitnessedBeat;
 use crate::seat::talk::Asking;
 use crate::state::AppState;
 use crate::tempo::request::ImpulseRequest;
@@ -885,6 +886,15 @@ impl NarrativeDirector {
         }
         emit_tempo_signal(app, NarrativeSignal::OpeningScene).await;
 
+        let opening_place_id = atlas.party_location.clone();
+        let opening_witnessed = vec![WitnessedBeat {
+            place_id: opening_place_id.clone(),
+            turn: 0,
+            speaker: None,
+            text: opening.narration.clone(),
+        }];
+        let opening_shot = CameraShot::EstablishingWide;
+
         let seed = DmSessionSeed {
             adventure_title: opening.title.clone(),
             adventure_mode: mode.clone(),
@@ -895,6 +905,8 @@ impl NarrativeDirector {
             turns_since_last_plate: 0,
             recent_rolls: Vec::new(),
             scene_npcs: Vec::new(),
+            witnessed_beats: opening_witnessed.clone(),
+            last_camera_shot: Some(opening_shot),
         };
         let handle = spawn_dm_loop(Arc::clone(app), seed);
         let plate_slot = handle.plate_slot();
@@ -903,9 +915,10 @@ impl NarrativeDirector {
         let mut initial_checkpoint = crate::seat::live_state::snapshot_from_state(app, mode.key());
         initial_checkpoint.adventure_title = opening.title.clone();
         initial_checkpoint.current_location = clean_phrase(&opening.place);
+        initial_checkpoint.witnessed_beats = opening_witnessed;
+        initial_checkpoint.last_camera_shot = Some(opening_shot.key().to_owned());
         crate::seat::live_state::save_checkpoint(app, &initial_checkpoint);
 
-        let opening_place_id = atlas.party_location.clone();
         let heroes = collect_seated_hero_visuals(app).await;
         let plate_prompt = match atlas
             .current_node()
@@ -918,6 +931,7 @@ impl NarrativeDirector {
                 &opening.plate_atmosphere,
                 &heroes,
                 false,
+                opening_shot,
             ),
             None => build_opening_plate_prompt(&opening.place, &opening.plate_atmosphere, &heroes),
         };
@@ -1008,6 +1022,11 @@ impl NarrativeDirector {
             turns_since_last_plate: checkpoint.turns_since_last_plate,
             recent_rolls: checkpoint.recent_rolls.clone(),
             scene_npcs,
+            witnessed_beats: checkpoint.witnessed_beats.clone(),
+            last_camera_shot: checkpoint
+                .last_camera_shot
+                .as_deref()
+                .and_then(CameraShot::from_key),
         };
         let handle = spawn_dm_loop(Arc::clone(app), seed);
         let plate_slot = handle.plate_slot();

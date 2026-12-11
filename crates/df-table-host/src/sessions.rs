@@ -1160,6 +1160,8 @@ mod tests {
                 active_ask_prompt: Some("Where do you go next?".to_owned()),
                 active_ask_note: None,
                 world_atlas: None,
+                witnessed_beats: Vec::new(),
+                last_camera_shot: None,
             },
         );
         drop(registry_1);

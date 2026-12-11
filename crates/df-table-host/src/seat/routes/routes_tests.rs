@@ -568,3 +568,179 @@ async fn travel_action_validates_atlas_fog_of_war_and_submits_structured_line() 
         other => panic!("expected inbox line, got {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn story_transcript_preserves_real_speaker_names_and_resolves_persona_ids() {
+    use df_content::persona::Persona;
+    use df_playground::seat::wire::hex_digits;
+
+    use crate::seat::book::{Book, Holder};
+
+    let running = start(&STARTER_FILES).await;
+    let state = Arc::clone(&running.state);
+
+    let key_one = KeyHash::of(&hex_digits(&[0x31; 32]));
+    let key_two = KeyHash::of(&hex_digits(&[0x32; 32]));
+    {
+        let mut open = state.seats().open().await.expect("open books");
+        open.books().seat(&key_one, 1, Holder::Guest, "Player 1", 1);
+        let kaelen = open
+            .books()
+            .add_hero(1, "Kaelen", "human", "fighter")
+            .expect("add kaelen");
+        let _ = open.books().choose_hero(&key_one, kaelen.id);
+        open.books()
+            .bind_persona(1, Some(&format!("hero-{}", kaelen.id)))
+            .expect("bind seat 1 persona");
+
+        open.books().seat(&key_two, 2, Holder::Guest, "Player 2", 2);
+        let bob = open
+            .books()
+            .add_hero(2, "Bob Marley", "human", "bard")
+            .expect("add bob");
+        let _ = open.books().choose_hero(&key_two, bob.id);
+        open.books()
+            .bind_persona(2, Some(&format!("hero-{}", bob.id)))
+            .expect("bind seat 2 persona");
+
+        open.save(Book::Seats).await.expect("save seats");
+        open.save(Book::Heroes).await.expect("save heroes");
+    }
+
+    let persona_dir = state.playground().files().assets().join("personas");
+    let mara: Persona = serde_json::from_value(serde_json::json!({
+        "schema": 1,
+        "id": "mara_fenwick",
+        "display_name": "Mara Fenwick",
+        "job": "Innkeeper at the Wayfarer's Rest.",
+        "personality": ["warm"],
+        "fears": ["empty hearths"],
+        "backstory": "Keeps the Wayfarer's Rest.",
+        "private_backstory": "Hides a chartered ledger."
+    }))
+    .expect("valid persona");
+    crate::persona::write_persona(&persona_dir, &mara).expect("store mara persona");
+
+    {
+        let mut talk = state.seats().talk();
+        talk.hear(None, "Lanterns sway over the square.");
+        talk.hear(Some("Kaelen"), "I grin at Bob's tune.");
+        talk.hear(Some("Bob Marley"), "I strike a warm chord.");
+        talk.hear(Some("Mara Fenwick"), "I'm Mara Fenwick. I keep the Rest.");
+        talk.hear(Some("hero-2"), "Did you see that sign?");
+        talk.hear(Some("seat-2"), "Right behind you.");
+        talk.hear(Some("mara_fenwick"), "Come in out of the rain.");
+    }
+
+    // Seat 1 (Kaelen) sees real display names, seated persona ids resolved to Bob Marley,
+    // and unlearned stored persona id masked by job per privacy rules.
+    let kaelen_story = super::story_of(&state, "hero-1").await;
+    assert_eq!(kaelen_story.hero, "Kaelen");
+    let kaelen_labels: Vec<(Option<&str>, bool)> = kaelen_story
+        .lines
+        .iter()
+        .map(|line| (line.speaker.as_deref(), line.you))
+        .collect();
+    assert_eq!(
+        kaelen_labels,
+        vec![
+            (None, false),
+            (Some("Kaelen"), true),
+            (Some("Bob Marley"), false),
+            (Some("Mara Fenwick"), false),
+            (Some("Bob Marley"), false),
+            (Some("Bob Marley"), false),
+            (Some("The Innkeeper at the Wayfarer's Rest"), false),
+        ]
+    );
+    assert!(
+        kaelen_story
+            .lines
+            .iter()
+            .all(|line| line.speaker.as_deref() != Some("Someone")),
+        "no known speaker should collapse to Someone: {:?}",
+        kaelen_story.lines
+    );
+
+    // Once Kaelen learns mara_fenwick's name, the stored persona id resolves to Mara Fenwick.
+    running.write_asset(
+        "persona-state/hero-1.json",
+        r#"{"id": "hero-1", "known_names": ["mara_fenwick"]}"#,
+    );
+    let after_learning = super::story_of(&state, "hero-1").await;
+    assert_eq!(
+        after_learning.lines[6].speaker.as_deref(),
+        Some("Mara Fenwick")
+    );
+
+    // Seat 2 (Bob Marley) sees their own lines marked `you = true` and Kaelen by name.
+    let bob_story = super::story_of(&state, "hero-2").await;
+    assert_eq!(bob_story.hero, "Bob Marley");
+    assert_eq!(bob_story.lines[1].speaker.as_deref(), Some("Kaelen"));
+    assert!(!bob_story.lines[1].you);
+    assert_eq!(bob_story.lines[2].speaker.as_deref(), Some("Bob Marley"));
+    assert!(bob_story.lines[2].you);
+    assert_eq!(bob_story.lines[4].speaker.as_deref(), Some("Bob Marley"));
+    assert!(bob_story.lines[4].you);
+
+    // Notebook single-line helper matches Story tab resolution and narrator label.
+    let raw_lines = state.seats().talk().story_lines("hero-1");
+    assert_eq!(
+        super::speaker_name(&state, "hero-1", &raw_lines[0]).await,
+        "The story"
+    );
+    assert_eq!(
+        super::speaker_name(&state, "hero-1", &raw_lines[3]).await,
+        "Mara Fenwick"
+    );
+    assert_eq!(
+        super::speaker_name(&state, "hero-1", &raw_lines[4]).await,
+        "Bob Marley"
+    );
+}
+
+#[tokio::test]
+async fn story_speaker_falls_back_to_someone_only_for_blank_or_opaque_unmapped_ids() {
+    let running = start(&STARTER_FILES).await;
+    let state = Arc::clone(&running.state);
+
+    {
+        let mut talk = state.seats().talk();
+        talk.hear(Some(""), "Empty speaker.");
+        talk.hear(Some("   "), "Whitespace speaker.");
+        talk.hear(Some("hero-99"), "Unmapped hero id.");
+        talk.hear(Some("seat-9"), "Unmapped seat id.");
+        talk.hear(Some("npc-4"), "Unmapped npc id.");
+        talk.hear(Some("unmapped_npc"), "Unmapped snake_case persona id.");
+        talk.hear(Some("old-town-smith"), "Unmapped kebab-case persona id.");
+        talk.hear(Some("innkeeper"), "Unmapped lowercase persona id.");
+        talk.hear(Some("12345"), "Numeric id.");
+        talk.hear(Some("Tessa"), "Single capitalized name.");
+        talk.hear(Some("O'Connor"), "Name with apostrophe.");
+        talk.hear(Some("Jean-Luc"), "Hyphenated display name.");
+    }
+
+    let story = super::story_of(&state, "hero-1").await;
+    let speakers: Vec<Option<&str>> = story
+        .lines
+        .iter()
+        .map(|line| line.speaker.as_deref())
+        .collect();
+    assert_eq!(
+        speakers,
+        vec![
+            Some("Someone"),
+            Some("Someone"),
+            Some("Someone"),
+            Some("Someone"),
+            Some("Someone"),
+            Some("Someone"),
+            Some("Someone"),
+            Some("Someone"),
+            Some("Someone"),
+            Some("Tessa"),
+            Some("O'Connor"),
+            Some("Jean-Luc"),
+        ]
+    );
+}

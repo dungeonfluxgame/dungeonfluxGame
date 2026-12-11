@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use tokio::task::JoinHandle;
 
 use df_campaign::table_link::descriptor::ProviderCapability;
@@ -36,7 +37,9 @@ use crate::media_library::media_directory;
 use crate::movement::brief::BriefStyle;
 use crate::speech::Speech;
 use crate::state::AppState;
-use crate::world::atlas::{MAXIMUM_ZONES_PER_ROOM, PartyStaging, RoomBlueprint, RoomState};
+use crate::world::atlas::{
+    CachedPlate, MAXIMUM_ZONES_PER_ROOM, PartyStaging, RoomBlueprint, RoomState,
+};
 
 /// TV banner shown while the opening scene plate is rendering.
 pub(super) const PAINTING_SCENE_TITLE: &str = "Painting the scene...";
@@ -44,8 +47,17 @@ pub(super) const PAINTING_SCENE_TITLE: &str = "Painting the scene...";
 pub(super) const UPDATING_SCENE_TITLE: &str = "Updating the scene...";
 /// Maximum time waited for one live scene-plate render before releasing the waiter task.
 pub(super) const SCENE_PLATE_TIMEOUT: Duration = Duration::from_secs(180);
-/// Safe prompt length cap well below backend text limits (4,000 chars) after direction suffix.
-const MAXIMUM_SCENE_PROMPT_CHARS: usize = 2_400;
+/// Safe prompt length cap well below backend text limits (4,000 chars) so room blueprints,
+/// seated heroes, and photorealism closing rules are never clipped (`ALPHA-068`).
+const MAXIMUM_SCENE_PROMPT_CHARS: usize = 3_400;
+/// Photorealistic live-action 35mm closing directive appended to every scene-plate prompt
+/// (`ALPHA-068`).
+const HOUSE_PHOTOREALISM_CLOSING: &str = concat!(
+    "Unretouched live-action period drama film still shot on real 35mm film; ",
+    "natural skin pores, fine organic grain, matte worn wool/linen/wood, authentic ",
+    "practical light. Strictly NOT a painting, illustration, concept art, digital art, ",
+    "anime, or 3D CGI render. Strictly PG-13 with no explicit content."
+);
 /// Character cap on per-turn `visual_beat` inside [`build_room_plate_prompt`] so locked room
 /// blueprint details and house closing rules are never crowded out.
 const MAXIMUM_VISUAL_BEAT_CHARS: usize = 320;
@@ -632,6 +644,130 @@ fn is_existing_media_picture(media_dir: &Path, picture: &str) -> bool {
     check_picture_name(picture).is_ok() && media_dir.join(picture).is_file()
 }
 
+/// Closed cinematographic camera lens and shot-framing vocabulary (`ALPHA-071`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum CameraShot {
+    #[default]
+    EstablishingWide,
+    MediumEnsemble,
+    TwoShot,
+    TightDramatic,
+    LowAngleHeroic,
+    DetailInsert,
+}
+
+impl CameraShot {
+    pub(super) const ALL: [Self; 6] = [
+        Self::EstablishingWide,
+        Self::MediumEnsemble,
+        Self::TwoShot,
+        Self::TightDramatic,
+        Self::LowAngleHeroic,
+        Self::DetailInsert,
+    ];
+
+    pub(super) const fn key(self) -> &'static str {
+        match self {
+            Self::EstablishingWide => "establishing_wide",
+            Self::MediumEnsemble => "medium_ensemble",
+            Self::TwoShot => "two_shot",
+            Self::TightDramatic => "tight_dramatic",
+            Self::LowAngleHeroic => "low_angle_heroic",
+            Self::DetailInsert => "detail_insert",
+        }
+    }
+
+    pub(super) fn from_key(key: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|variant| variant.key() == key.trim())
+    }
+
+    pub(super) const fn lens_spec(self) -> &'static str {
+        match self {
+            Self::EstablishingWide => {
+                "24mm wide-angle lens at f/5.6, deep focus establishing shot showing the full \
+                 room architecture, exits, and every figure's spatial placement"
+            }
+            Self::MediumEnsemble => {
+                "35mm lens at f/4, candid medium-wide ensemble frame capturing multiple \
+                 characters reacting and moving naturally through the space"
+            }
+            Self::TwoShot => {
+                "50mm lens at f/2.8, natural shallow depth-of-field over-the-shoulder two-shot \
+                 framing an active exchange between characters"
+            }
+            Self::TightDramatic => {
+                "85mm telephoto lens at f/2.0, tight dramatic medium close-up with creamy \
+                 background falloff and sharp skin/eye detail for intense intra-character \
+                 dialogue or confrontation"
+            }
+            Self::LowAngleHeroic => {
+                "28mm lens at f/4, subtle low-angle cinematic still heightening tension, looming \
+                 architecture, or sudden dramatic turns"
+            }
+            Self::DetailInsert => {
+                "50mm lens at f/2.8, close mid-ground character-and-action framing centered on \
+                 hands, props, and faces around a focal object while keeping speakers visible"
+            }
+        }
+    }
+}
+
+/// Deterministically selects the next wall-clock refresh camera shot so every `kind="clock"`
+/// plate refresh uses a distinct lens and angle from `last` (`ALPHA-071`).
+pub(super) fn next_clock_camera_shot(last: Option<CameraShot>, has_npcs: bool) -> CameraShot {
+    const WITH_NPCS: [CameraShot; 4] = [
+        CameraShot::MediumEnsemble,
+        CameraShot::TwoShot,
+        CameraShot::EstablishingWide,
+        CameraShot::LowAngleHeroic,
+    ];
+    const WITHOUT_NPCS: [CameraShot; 3] = [
+        CameraShot::MediumEnsemble,
+        CameraShot::EstablishingWide,
+        CameraShot::LowAngleHeroic,
+    ];
+    let cycle: &[CameraShot] = if has_npcs { &WITH_NPCS } else { &WITHOUT_NPCS };
+    match last.and_then(|prev| cycle.iter().position(|shot| *shot == prev)) {
+        Some(index) => cycle[(index + 1) % cycle.len()],
+        None => cycle[0],
+    }
+}
+
+/// Resolves the continuity base image for a same-location or dirty-revisit refresh, preferring the
+/// room's first clean non-edited `anchor_media` (when on disk and `prefer_anchor` is true) so
+/// chained edits never compound into painterly smoothing (`ALPHA-068`).
+pub(super) fn choose_continuity_base(
+    app: &AppState,
+    plate_slot: &PlateSlot,
+    location: &str,
+    cached_plate: Option<&CachedPlate>,
+    location_changed: bool,
+    prefer_anchor: bool,
+) -> Option<String> {
+    let media_dir = media_directory(app.playground().files());
+    if prefer_anchor
+        && let Some(anchor) = cached_plate
+            .and_then(|plate| plate.anchor_media.as_deref())
+            .filter(|candidate| is_existing_media_picture(&media_dir, candidate))
+    {
+        return Some(anchor.to_owned());
+    }
+    if !location_changed
+        && let Some(slot_media) = plate_slot
+            .continuity_base_for(location)
+            .filter(|candidate| is_existing_media_picture(&media_dir, candidate))
+    {
+        return Some(slot_media);
+    }
+    cached_plate
+        .map(|plate| plate.media.as_str())
+        .filter(|candidate| is_existing_media_picture(&media_dir, candidate))
+        .map(str::to_owned)
+}
+
 /// Builds an opening scene-plate prompt using DungeonFlux's house photography style
 /// (`BriefStyle::default()`), omitting hero proper names so no names appear on signboards.
 pub(super) fn build_opening_plate_prompt(
@@ -642,42 +778,54 @@ pub(super) fn build_opening_plate_prompt(
     let style = BriefStyle::default();
     let place = location.trim();
     let mood = atmosphere.trim();
-    let mut prompt = format!("{} {place}. {mood}", style.direction);
-    append_party_visuals(&mut prompt, heroes);
-    append_house_closing(&mut prompt, &style);
-    truncate_chars(&prompt, MAXIMUM_SCENE_PROMPT_CHARS)
+    let body = format!(
+        "Camera & framing: {}. {} {place}. {mood}",
+        CameraShot::EstablishingWide.lens_spec(),
+        style.direction
+    );
+    append_tail_preserving_heroes_and_closing(&body, heroes, &style)
 }
 
-/// Builds an in-play turn scene-plate prompt using DungeonFlux's house style. When `editing_base`
-/// is true, instructs the model to edit from the previous plate for room and character continuity.
+/// Builds an in-play turn scene-plate prompt using DungeonFlux's house style and requested
+/// [`CameraShot`]. When `editing_base` is true, instructs the model to re-frame the exact same
+/// room from a fresh camera angle for visual continuity without static duplication.
 pub(super) fn build_turn_plate_prompt(
     location: &str,
     visual_prompt: &str,
     heroes: &[SeatedHeroVisual],
     editing_base: bool,
+    camera_shot: CameraShot,
 ) -> String {
     let style = BriefStyle::default();
     let place = location.trim();
     let detail = visual_prompt.trim();
-    let mut prompt = if editing_base {
+    let body = if editing_base {
         format!(
-            "Edit this picture of {place} to show the next beat while keeping the same room, \
-             architecture, lighting, and people consistent: {detail}. {} {place}.",
+            "Re-frame this exact same room, lighting, architecture, and people from a fresh \
+             camera angle using: {}. Edit this picture of {place} to show the next beat while \
+             keeping the same room, architecture, lighting, and people consistent: {detail}. \
+             {} {place}.",
+            camera_shot.lens_spec(),
             style.direction
         )
     } else {
-        format!("{} {place}. {detail}", style.direction)
+        format!(
+            "Camera & framing: {}. {} {place}. {detail}",
+            camera_shot.lens_spec(),
+            style.direction
+        )
     };
-    append_party_visuals(&mut prompt, heroes);
-    append_house_closing_preserving_tail(&prompt, &style)
+    append_tail_preserving_heroes_and_closing(&body, heroes, &style)
 }
 
-/// Deterministically builds a scene-plate prompt grounded in a place's locked [`RoomBlueprint`]
-/// and persistent [`RoomState`] (`ALPHA-062`, `ALPHA-063`):
-/// - Emits house style header (fresh or continuity edit), locked architecture/lighting/palette,
-///   fixed spatial zones, server-tracked [`PartyStaging`], anchored occupants (by visual look
-///   without proper names), persistent `state_changes`, bounded `visual_beat`, seated heroes, and
-///   house closing rules (always preserved before truncation).
+/// Deterministically builds a scene-plate prompt grounded in a place's locked [`RoomBlueprint`],
+/// persistent [`RoomState`], and active [`CameraShot`] (`ALPHA-062`, `ALPHA-063`, `ALPHA-068`,
+/// `ALPHA-071`):
+/// - Emits camera lens/framing header (fresh or continuity re-frame), locked architecture,
+///   lighting, materials/tones, fixed spatial zones, server-tracked [`PartyStaging`], anchored
+///   occupants (by visual look without proper names), persistent `state_changes`, bounded
+///   `visual_beat`, seated heroes, and photorealism closing rules (both heroes and closing always
+///   preserved before truncation).
 pub(super) fn build_room_plate_prompt(
     place_name: &str,
     blueprint: &RoomBlueprint,
@@ -685,17 +833,25 @@ pub(super) fn build_room_plate_prompt(
     visual_beat: &str,
     heroes: &[SeatedHeroVisual],
     editing_base: bool,
+    camera_shot: CameraShot,
 ) -> String {
     let style = BriefStyle::default();
     let place = place_name.trim();
     let mut body = if editing_base {
         format!(
-            "Edit this picture of {place} to show the next beat while preserving the exact room \
-             architecture, exits, lighting, furniture zones, and people: {} {place}.",
+            "Re-frame this exact same room, lighting, architecture, and people from a fresh \
+             camera angle using: {}. Edit this picture of {place} to show the next beat while \
+             preserving the exact room architecture, exits, lighting, furniture zones, and \
+             people: {} {place}.",
+            camera_shot.lens_spec(),
             style.direction
         )
     } else {
-        format!("{} {place}.", style.direction)
+        format!(
+            "Camera & framing: {}. {} {place}.",
+            camera_shot.lens_spec(),
+            style.direction
+        )
     };
 
     if !blueprint.architecture.trim().is_empty() {
@@ -709,7 +865,7 @@ pub(super) fn build_room_plate_prompt(
         body.push('.');
     }
     if !blueprint.palette.trim().is_empty() {
-        body.push_str(" Palette: ");
+        body.push_str(" Materials and tones: ");
         body.push_str(blueprint.palette.trim());
         body.push('.');
     }
@@ -814,16 +970,20 @@ pub(super) fn build_room_plate_prompt(
         }
     }
 
-    append_party_visuals(&mut body, heroes);
-    append_house_closing_preserving_tail(&body, &style)
+    append_tail_preserving_heroes_and_closing(&body, heroes, &style)
 }
 
-fn append_house_closing_preserving_tail(body: &str, style: &BriefStyle) -> String {
-    let mut closing = String::new();
-    append_house_closing(&mut closing, style);
-    let budget = MAXIMUM_SCENE_PROMPT_CHARS.saturating_sub(closing.chars().count());
+fn append_tail_preserving_heroes_and_closing(
+    body: &str,
+    heroes: &[SeatedHeroVisual],
+    style: &BriefStyle,
+) -> String {
+    let mut tail = String::new();
+    append_party_visuals(&mut tail, heroes);
+    append_house_closing(&mut tail, style);
+    let budget = MAXIMUM_SCENE_PROMPT_CHARS.saturating_sub(tail.chars().count());
     let mut prompt = truncate_chars(body, budget);
-    prompt.push_str(&closing);
+    prompt.push_str(&tail);
     prompt
 }
 
@@ -844,7 +1004,8 @@ fn append_party_visuals(prompt: &mut String, heroes: &[SeatedHeroVisual]) {
 fn append_house_closing(prompt: &mut String, style: &BriefStyle) {
     prompt.push(' ');
     prompt.push_str(&style.writing);
-    prompt.push_str(" Strictly family-safe fantasy adventure with no explicit content.");
+    prompt.push(' ');
+    prompt.push_str(HOUSE_PHOTOREALISM_CLOSING);
 }
 
 fn house_avoid_terms() -> Vec<String> {

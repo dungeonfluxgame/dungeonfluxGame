@@ -14,9 +14,10 @@ use df_table::canvas::Canvas;
 use df_table::kind::KindRegistry;
 
 use super::turn_loop::{
-    ArrivalMode, INSUFFICIENT_POOL_NOTICE, NpcSpeech, STORYTELLER_TURN_INSTRUCTION, SceneNpc,
-    VoiceGender, enforce_arrival_staging, parse_turn_response, present_npc_speech,
-    resolve_thinking_region, should_defer_arrival_npc, storyteller_turn_schema,
+    ArrivalMode, INSUFFICIENT_POOL_NOTICE, NPC_DIALOGUE_INSTRUCTION, NpcEpistemicContext,
+    NpcSpeech, PartyHeroSnapshot, STORYTELLER_TURN_INSTRUCTION, SceneNpc, VoiceGender,
+    build_npc_epistemic_facts, enforce_arrival_staging, npc_dialogue_schema, parse_turn_response,
+    present_npc_speech, resolve_thinking_region, should_defer_arrival_npc, storyteller_turn_schema,
 };
 use super::*;
 use crate::event_log::EventLog;
@@ -401,6 +402,7 @@ async fn autonomous_dm_loop_handles_multiple_turns_and_renders_scene_plates() {
                 "location": "Old Lantern Alley",
                 "prompt_for_party": "Do you break the seal or chase the courier down the alley?",
                 "music_mood": "mystery",
+                "camera_shot": "establishing_wide",
                 "render_scene_plate": true,
                 "scene_visual_prompt": "Rain-slicked cobblestone alley lit by iron wall \
                                         lanterns, a wax-sealed letter lying on a stone step, \
@@ -465,6 +467,7 @@ async fn autonomous_dm_loop_handles_multiple_turns_and_renders_scene_plates() {
                 "location": "Old Lantern Alley",
                 "prompt_for_party": "Will you head for the river lockhouse right away?",
                 "music_mood": "exploration",
+                "camera_shot": "detail_insert",
                 "render_scene_plate": false,
                 "scene_visual_prompt": "",
                 "roll_request": null,
@@ -689,6 +692,7 @@ fn turn_schema_and_validator_enforce_closed_bounds() {
         "location": "Wayfarer's Rest",
         "prompt_for_party": "What do you do next?",
         "music_mood": "calm",
+        "camera_shot": "medium_ensemble",
         "render_scene_plate": false,
         "scene_visual_prompt": "ignored when false",
         "roll_request": null,
@@ -711,6 +715,7 @@ fn turn_schema_and_validator_enforce_closed_bounds() {
         "location": "Quarry Rim",
         "prompt_for_party": "Hold tight!",
         "music_mood": "tension",
+        "camera_shot": "low_angle_heroic",
         "render_scene_plate": false,
         "scene_visual_prompt": "",
         "roll_request": {
@@ -742,6 +747,7 @@ fn turn_schema_and_validator_enforce_closed_bounds() {
         "location": "Quarry Rim",
         "prompt_for_party": "Hold tight!",
         "music_mood": "tension",
+        "camera_shot": "low_angle_heroic",
         "render_scene_plate": false,
         "scene_visual_prompt": "",
         "roll_request": {
@@ -773,6 +779,7 @@ fn turn_schema_and_validator_enforce_closed_bounds() {
         "location": "Cellar Stair",
         "prompt_for_party": "What do you hear?",
         "music_mood": "mystery",
+        "camera_shot": "tight_dramatic",
         "render_scene_plate": false,
         "scene_visual_prompt": "",
         "roll_request": {
@@ -804,6 +811,7 @@ fn turn_schema_and_validator_enforce_closed_bounds() {
         "location": "Bridge Tollhouse",
         "prompt_for_party": "Press the advantage?",
         "music_mood": "combat_start",
+        "camera_shot": "low_angle_heroic",
         "render_scene_plate": false,
         "scene_visual_prompt": "",
         "roll_request": {
@@ -985,6 +993,7 @@ async fn scene_plate_attaches_hero_refs_house_style_native_aspect_and_cancels_st
         "Wet stones beneath iron lamps.",
         &heroes,
         false,
+        scene_plate::CameraShot::MediumEnsemble,
     );
     scene_plate::spawn_scene_plate_render(
         Arc::clone(&app),
@@ -1068,6 +1077,7 @@ async fn npc_speech_uses_distinct_non_narrator_voice_and_logs_voice_id() {
             "location": "Wayfarer's Rest",
             "prompt_for_party": "How do you answer Old Garrick?",
             "music_mood": "mystery",
+            "camera_shot": "two_shot",
             "render_scene_plate": false,
             "scene_visual_prompt": "",
             "roll_request": null,
@@ -1360,6 +1370,7 @@ fn turn_schema_parses_scene_npcs_and_voice_gender() {
         "location": "Wayfarer's Rest",
         "prompt_for_party": "Do you join Nella at the counter?",
         "music_mood": "calm",
+        "camera_shot": "two_shot",
         "render_scene_plate": false,
         "scene_visual_prompt": "",
         "roll_request": null,
@@ -1390,6 +1401,7 @@ fn turn_schema_parses_scene_npcs_and_voice_gender() {
         "location": "Wayfarer's Rest",
         "prompt_for_party": "What next?",
         "music_mood": "calm",
+        "camera_shot": "two_shot",
         "render_scene_plate": false,
         "scene_visual_prompt": "",
         "roll_request": null,
@@ -1417,6 +1429,7 @@ fn turn_schema_parses_scene_npcs_and_voice_gender() {
         "location": "Wayfarer's Rest",
         "prompt_for_party": "What next?",
         "music_mood": "mystery",
+        "camera_shot": "medium_ensemble",
         "render_scene_plate": false,
         "scene_visual_prompt": "",
         "roll_request": null,
@@ -1811,6 +1824,7 @@ fn build_room_plate_prompt_is_deterministic_and_preserves_house_closing() {
         "Steam curls from the kettle behind the counter.",
         &heroes,
         false,
+        scene_plate::CameraShot::EstablishingWide,
     );
     let second = scene_plate::build_room_plate_prompt(
         "The Wayfarer's Rest",
@@ -1819,19 +1833,27 @@ fn build_room_plate_prompt_is_deterministic_and_preserves_house_closing() {
         "Steam curls from the kettle behind the counter.",
         &heroes,
         false,
+        scene_plate::CameraShot::EstablishingWide,
     );
     assert_eq!(first, second, "room plate prompt must be deterministic");
     assert!(first.contains("Architecture: Timber-framed common room"));
+    assert!(first.contains("Materials and tones: Smoked oak"));
+    assert!(!first.contains("Palette:"), "painting cue must be removed");
+    assert!(
+        !first.contains("fantasy adventure"),
+        "fantasy adventure cue must be removed"
+    );
     assert!(first.contains("Oak Counter (right)"));
     assert!(first.contains("entrance threshold"));
     assert!(first.contains("Chalk notice tacked beside the bar"));
     assert!(!first.contains("Aria"), "hero proper names must stay out");
     assert!(
-        first.contains("Strictly family-safe fantasy adventure"),
-        "house closing must always be present"
+        first.contains("real 35mm film") && first.contains("Strictly NOT a painting"),
+        "photorealism house closing must always be present: {first}"
     );
 
-    // Even with a huge visual beat and long blueprint text, house closing is never truncated away.
+    // Even with a huge visual beat and long blueprint text, heroes and photorealism closing are
+    // never truncated away.
     let huge_beat = "A".repeat(4_000);
     let edited = scene_plate::build_room_plate_prompt(
         "The Wayfarer's Rest",
@@ -1840,10 +1862,21 @@ fn build_room_plate_prompt_is_deterministic_and_preserves_house_closing() {
         &huge_beat,
         &heroes,
         true,
+        scene_plate::CameraShot::TwoShot,
     );
-    assert!(edited.starts_with("Edit this picture of The Wayfarer's Rest"));
     assert!(
-        edited.ends_with("Strictly family-safe fantasy adventure with no explicit content."),
+        edited.starts_with(
+            "Re-frame this exact same room, lighting, architecture, and people from a fresh \
+             camera angle using: 50mm lens at f/2.8"
+        ),
+        "edit prompt must request a fresh camera angle: {edited}"
+    );
+    assert!(
+        edited.contains("slender elf ranger in a mossy green cloak"),
+        "hero visuals must be preserved before truncation: {edited}"
+    );
+    assert!(
+        edited.ends_with("Strictly PG-13 with no explicit content."),
         "house closing must be preserved before truncation: {edited}"
     );
 }
@@ -2123,4 +2156,549 @@ fn clock_plate_refresh_respects_interval_in_flight_idle_cutoff_and_seated_player
         false,
         true,
     ));
+}
+
+#[test]
+fn npc_epistemic_facts_strictly_exclude_other_places_and_private_hero_details() {
+    use crate::seat::live_state::WitnessedBeat;
+    use crate::world::atlas::{
+        PartyStaging, RoomBlueprint, RoomOccupant, RoomState, RoomZone, ScreenPosition,
+    };
+
+    assert!(NPC_DIALOGUE_INSTRUCTION.contains("ONLY know what you have directly seen or heard"));
+    assert_eq!(npc_dialogue_schema()["additionalProperties"], json!(false));
+
+    let blueprint = RoomBlueprint {
+        architecture: "Low timber tavern hall with hearth and shuttered windows.".to_owned(),
+        lighting: "Warm hearth glow and tallow candles.".to_owned(),
+        palette: "Dark oak, iron, worn wool.".to_owned(),
+        entry_threshold: "Heavy oak tavern door.".to_owned(),
+        zones: vec![RoomZone {
+            id: "oak_bar".to_owned(),
+            name: "Oak Counter".to_owned(),
+            screen_position: ScreenPosition::Right,
+            description: "Long counter lined with pewter mugs and casks.".to_owned(),
+        }],
+    };
+    let room_state = RoomState {
+        party_staging: PartyStaging::Threshold {
+            entrance: "Heavy oak tavern door.".to_owned(),
+        },
+        occupants: vec![RoomOccupant {
+            name: "Mara Fenwick".to_owned(),
+            look: "steady-eyed innkeeper in a patched wool apron".to_owned(),
+            voice_gender: Some("female".to_owned()),
+            zone_id: "oak_bar".to_owned(),
+            activity: "polishing pewter mugs behind the counter".to_owned(),
+        }],
+        state_changes: vec!["Wet boot prints beside the threshold".to_owned()],
+    };
+    let party = vec![PartyHeroSnapshot {
+        seat: 1,
+        name: "Kaelen".to_owned(),
+        species: "Human".to_owned(),
+        class: "Rogue".to_owned(),
+        level: 1,
+        hp: Some(10),
+        max_hp: Some(10),
+        armor_class: Some(14),
+        backstory: "Secretly an exiled royal spy carrying a stolen cipher in a hidden boot."
+            .to_owned(),
+    }];
+    let mut witnessed_beats = vec![
+        WitnessedBeat {
+            place_id: "lantern_crossroads".to_owned(),
+            turn: 1,
+            speaker: Some("Kaelen".to_owned()),
+            text: "I pull the black-wax notice off the charter board and slip it into my pocket."
+                .to_owned(),
+        },
+        WitnessedBeat {
+            place_id: "lantern_crossroads".to_owned(),
+            turn: 1,
+            speaker: None,
+            text: "Kaelen tucks the black-wax notice out of sight beneath his cloak.".to_owned(),
+        },
+    ];
+    // Add 10 beats inside wayfarers_rest to verify both inclusion and 8-beat cap.
+    for turn in 2..=11 {
+        witnessed_beats.push(WitnessedBeat {
+            place_id: "wayfarers_rest".to_owned(),
+            turn,
+            speaker: Some("Kaelen".to_owned()),
+            text: format!("Tavern beat {turn} at the hearth."),
+        });
+    }
+    let npc = NpcSpeech {
+        speaker: "Mara Fenwick".to_owned(),
+        line: "Draft line that must be replaced.".to_owned(),
+        voice_gender: VoiceGender::Female,
+    };
+
+    let (facts, witnessed_count) = build_npc_epistemic_facts(&NpcEpistemicContext {
+        npc: &npc,
+        current_place_id: "wayfarers_rest",
+        place_name: "Wayfarer's Rest",
+        room_blueprint: Some(&blueprint),
+        room_state: Some(&room_state),
+        scene_npcs: &[],
+        party: &party,
+        witnessed_beats: &witnessed_beats,
+        current_action_actor: "Kaelen",
+        current_action_kind: "answer",
+        current_action_text: "Good morning. What news is going around town?",
+        current_action_target: Some("Mara Fenwick"),
+    });
+
+    assert_eq!(witnessed_count, 8, "same-room beats must cap at 8");
+    let serialized = serde_json::to_string(&facts).expect("serialize npc facts");
+    assert!(
+        !serialized.contains("black-wax notice")
+            && !serialized.contains("charter board")
+            && !serialized.contains("lantern_crossroads"),
+        "other-location actions must NEVER appear in NPC epistemic facts: {serialized}"
+    );
+    assert!(
+        !serialized.contains("exiled royal spy")
+            && !serialized.contains("stolen cipher")
+            && !serialized.contains("backstory"),
+        "private hero backstory must NEVER appear in NPC epistemic facts: {serialized}"
+    );
+    assert_eq!(facts["npc"]["name"], json!("Mara Fenwick"));
+    assert_eq!(facts["npc"]["zone"], json!("Oak Counter"));
+    assert_eq!(
+        facts["npc"]["activity"],
+        json!("polishing pewter mugs behind the counter")
+    );
+    assert_eq!(facts["room"]["place_name"], json!("Wayfarer's Rest"));
+    assert!(serialized.contains("Wet boot prints beside the threshold"));
+    assert!(serialized.contains("Tavern beat 11 at the hearth."));
+    assert!(!serialized.contains("Tavern beat 2 at the hearth."));
+    assert!(serialized.contains("What news is going around town?"));
+}
+
+#[tokio::test]
+async fn npc_epistemic_pass_replaces_storyteller_npc_line_with_isolated_reply() {
+    let (_dir, app) = build_test_app();
+    seat_test_hero(&app, 1, "Kaelen").await;
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let script = Arc::new(ScriptedBackend::new(
+        vec![
+            TextReceipt::from(TextOutcome::Answered(json!({
+                "narration": "Mara Fenwick looks up from the pewter mugs behind the oak bar.",
+                "speaker": "Mara Fenwick",
+                "speaker_kind": "npc",
+                "npc_speech": {
+                    "speaker": "Mara Fenwick",
+                    "line": "That black-wax notice in your pocket looks dangerous!",
+                    "voice_gender": "female"
+                },
+                "scene_npcs": [
+                    {
+                        "name": "Mara Fenwick",
+                        "look": "steady-eyed innkeeper in a patched wool apron",
+                        "voice_gender": "female"
+                    }
+                ],
+                "location": "Wayfarer's Rest",
+                "prompt_for_party": "How do you reply to Mara?",
+                "music_mood": "calm",
+                "camera_shot": "two_shot",
+                "render_scene_plate": false,
+                "scene_visual_prompt": "",
+                "roll_request": null,
+                "spatial_update": { "action": "stay" },
+                "discoveries": [],
+                "place_mutations": [],
+                "arrival_mode": "none",
+                "room_blueprint": null,
+                "room_state_delta": null
+            }))),
+            TextReceipt::from(TextOutcome::Answered(json!({
+                "line": "Morning, traveler. Step near the hearth if the road mist chilled you."
+            }))),
+        ],
+        Arc::clone(&calls),
+    ));
+    let text = Arc::new(TextRuntime::new(
+        BackendChoice::Scripted(script, None),
+        Arc::new(|_| {}),
+    ));
+    app.set_text(text);
+
+    app.narrative()
+        .open_opening_scene(&app, AdventureMode::FreeRoam)
+        .await;
+
+    let ask_1 = app.seats().talk().ask_of(1).expect("opening ask").id;
+    app.seats()
+        .say(
+            1,
+            Line {
+                text: "I step up to the bar and wish the innkeeper good morning.".to_owned(),
+                to: Some("Mara Fenwick".to_owned()),
+                kind: SayKind::Answer,
+                thing: None,
+                ask: Some(ask_1),
+            },
+        )
+        .expect("submit turn");
+
+    wait_until(Duration::from_secs(5), || {
+        app.seats()
+            .talk()
+            .ask_of(1)
+            .is_some_and(|ask| ask.id != ask_1)
+    })
+    .await;
+
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "Storyteller turn + bounded epistemic NPC reply must run as two isolated calls"
+    );
+    let heard = app.seats().talk().snapshot_heard();
+    assert!(
+        heard.iter().any(|line| {
+            line.speaker.as_deref() == Some("Mara Fenwick")
+                && line.text.contains("Step near the hearth")
+        }),
+        "clean epistemic NPC reply must be recorded in Story transcript: {heard:?}"
+    );
+    assert!(
+        !heard
+            .iter()
+            .any(|line| line.text.contains("black-wax notice")),
+        "Storyteller leaked draft line must never reach Story transcript: {heard:?}"
+    );
+    let logs: Vec<String> = app
+        .log()
+        .after_sequence(0, usize::MAX)
+        .into_iter()
+        .map(|entry| entry.text)
+        .collect();
+    assert!(
+        logs.iter()
+            .any(|line| line.contains("NARRATIVE npc_epistemic_reply")),
+        "epistemic NPC pass must emit structured audit log: {logs:?}"
+    );
+
+    app.narrative().stop_dm_session();
+}
+
+#[test]
+fn room_plate_prompt_enforces_photorealism_and_preserves_heroes_on_verbose_blueprint() {
+    use crate::world::atlas::{
+        PartyStaging, RoomBlueprint, RoomOccupant, RoomState, RoomZone, ScreenPosition,
+    };
+
+    let zones: Vec<RoomZone> = (1..=8)
+        .map(|index| RoomZone {
+            id: format!("zone_{index}"),
+            name: format!("Carved Timber Alcove {index}"),
+            screen_position: ScreenPosition::ALL[(index - 1) % ScreenPosition::ALL.len()],
+            description: format!(
+                "Weathered oak beams, iron lantern brackets, stacked wool cloaks, stone bench, \
+                 scuffed flagstones, and brass hooks marking alcove number {index} along the hall"
+            ),
+        })
+        .collect();
+    let blueprint = RoomBlueprint {
+        architecture: "Expansive medieval timber-and-stone coaching inn common room with smoke-\
+            darkened oak rafters, uneven flagstones, shuttered casements, and iron chandeliers."
+            .to_owned(),
+        lighting: "Soft overcast daylight filtering through leaded glass mixed with warm hearth \
+            firelight and tallow candles on rough oak tables."
+            .to_owned(),
+        palette: "Smoked oak, muted slate grey, dull iron, worn linen, dry peat brown.".to_owned(),
+        entry_threshold: "Heavy plank double doorway opening off the misty cobbled crossroads."
+            .to_owned(),
+        zones,
+    };
+    let room_state = RoomState {
+        party_staging: PartyStaging::InZone {
+            zone_id: "zone_1".to_owned(),
+            posture: "standing alertly beside the hearth bench".to_owned(),
+        },
+        occupants: vec![RoomOccupant {
+            name: "Mara Fenwick".to_owned(),
+            look: "weathered middle-aged innkeeper with braided hair and patched wool apron"
+                .to_owned(),
+            voice_gender: Some("female".to_owned()),
+            zone_id: "zone_2".to_owned(),
+            activity: "pouring spiced cider from a stoneware pitcher".to_owned(),
+        }],
+        state_changes: vec![
+            "Muddy boot tracks drying near the threshold".to_owned(),
+            "Iron poker resting across the hearth stones".to_owned(),
+        ],
+    };
+    let heroes = vec![
+        scene_plate::SeatedHeroVisual {
+            persona_id: "hero-1".to_owned(),
+            display_name: "Kaelen".to_owned(),
+            species: "Human".to_owned(),
+            class: "Rogue".to_owned(),
+            description: "lean human scout in weathered charcoal wool cloak and scuffed leather"
+                .to_owned(),
+            reference_picture: None,
+        },
+        scene_plate::SeatedHeroVisual {
+            persona_id: "hero-2".to_owned(),
+            display_name: "Bram".to_owned(),
+            species: "Dwarf".to_owned(),
+            class: "Cleric".to_owned(),
+            description: "stocky bearded dwarf in dull mail hauberk and soot-stained surcoat"
+                .to_owned(),
+            reference_picture: None,
+        },
+    ];
+
+    let prompt = scene_plate::build_room_plate_prompt(
+        "The Wayfarer's Rest",
+        &blueprint,
+        &room_state,
+        &"A quiet breeze stirs the hearth ash and candle flames across the hall. ".repeat(10),
+        &heroes,
+        false,
+        scene_plate::CameraShot::EstablishingWide,
+    );
+
+    assert!(
+        prompt.chars().count() <= 3_400,
+        "prompt must remain bounded below backend limit: {}",
+        prompt.chars().count()
+    );
+    assert!(
+        !prompt.contains("fantasy adventure") && !prompt.contains("Palette:"),
+        "painting/fantasy cues must never appear: {prompt}"
+    );
+    assert!(
+        prompt.contains("Materials and tones:"),
+        "renamed materials cue must appear: {prompt}"
+    );
+    assert!(
+        prompt.contains("lean human scout in weathered charcoal wool cloak")
+            && prompt.contains("stocky bearded dwarf in dull mail hauberk"),
+        "both seated heroes must be preserved even with verbose 8-zone blueprints: {prompt}"
+    );
+    assert!(
+        prompt.contains("real 35mm film")
+            && prompt.contains("Strictly NOT a painting, illustration, concept art")
+            && prompt.ends_with("Strictly PG-13 with no explicit content."),
+        "35mm photorealism closing must never be clipped: {prompt}"
+    );
+}
+
+#[test]
+fn choose_continuity_base_prefers_clean_anchor_plate_to_prevent_compounding() {
+    let (dir, app) = build_test_app();
+    let media_dir = dir.path().join("assets").join("media");
+    std::fs::write(media_dir.join("plate-anchor.png"), valid_3x2_png()).unwrap();
+    std::fs::write(media_dir.join("plate-edit-3.png"), valid_3x2_png()).unwrap();
+
+    let mut atlas = crate::world::atlas::WorldAtlas::seed_free_roam();
+    atlas
+        .record_plate("lantern_crossroads", "plate-anchor.png", true, 0)
+        .unwrap();
+    atlas
+        .record_plate("lantern_crossroads", "plate-edit-3.png", true, 3)
+        .unwrap();
+    let cached = atlas
+        .node("lantern_crossroads")
+        .unwrap()
+        .cached_plate
+        .clone()
+        .unwrap();
+    assert_eq!(cached.anchor_media.as_deref(), Some("plate-anchor.png"));
+    assert_eq!(cached.media, "plate-edit-3.png");
+
+    let slot = scene_plate::PlateSlot::new();
+    slot.seed_restored(
+        "Lantern Crossroads".to_owned(),
+        "plate-edit-3.png".to_owned(),
+        None,
+    );
+
+    assert_eq!(
+        scene_plate::choose_continuity_base(
+            &app,
+            &slot,
+            "Lantern Crossroads",
+            Some(&cached),
+            false,
+            true,
+        )
+        .as_deref(),
+        Some("plate-anchor.png"),
+        "normal/clock same-location refreshes must anchor to the clean first plate"
+    );
+    assert_eq!(
+        scene_plate::choose_continuity_base(
+            &app,
+            &slot,
+            "Lantern Crossroads",
+            Some(&cached),
+            false,
+            false,
+        )
+        .as_deref(),
+        Some("plate-edit-3.png"),
+        "dramatic physical state changes may edit from the latest plate"
+    );
+    assert_eq!(
+        scene_plate::choose_continuity_base(&app, &slot, "Brand New Room", None, true, true),
+        None,
+        "first arrival in a new place must render fresh with no continuity base"
+    );
+}
+
+#[test]
+fn camera_shot_schema_clock_rotation_and_focal_length_injection() {
+    use crate::world::atlas::{PartyStaging, RoomBlueprint, RoomState};
+
+    let schema = storyteller_turn_schema();
+    let required = schema["required"].as_array().expect("required array");
+    assert!(required.iter().any(|field| field == "camera_shot"));
+    let enum_values: Vec<&str> = schema["properties"]["camera_shot"]["enum"]
+        .as_array()
+        .expect("camera_shot enum")
+        .iter()
+        .filter_map(|value| value.as_str())
+        .collect();
+    assert_eq!(
+        enum_values,
+        vec![
+            "establishing_wide",
+            "medium_ensemble",
+            "two_shot",
+            "tight_dramatic",
+            "low_angle_heroic",
+            "detail_insert",
+        ]
+    );
+
+    for shot in scene_plate::CameraShot::ALL {
+        let candidate = json!({
+            "narration": "Rain spatters against the shutters.",
+            "speaker": "Storyteller",
+            "speaker_kind": "storyteller",
+            "npc_speech": null,
+            "scene_npcs": [],
+            "location": "Wayfarer's Rest",
+            "prompt_for_party": "What do you do?",
+            "music_mood": "calm",
+            "camera_shot": shot.key(),
+            "render_scene_plate": false,
+            "scene_visual_prompt": "",
+            "roll_request": null,
+            "spatial_update": { "action": "stay" },
+            "discoveries": [],
+            "place_mutations": [],
+            "arrival_mode": "none",
+            "room_blueprint": null,
+            "room_state_delta": null
+        });
+        let parsed = parse_turn_response(&candidate, &[1]).expect("valid camera_shot");
+        assert_eq!(parsed.camera_shot, shot);
+    }
+
+    let invalid = json!({
+        "narration": "Rain spatters against the shutters.",
+        "speaker": "Storyteller",
+        "speaker_kind": "storyteller",
+        "npc_speech": null,
+        "scene_npcs": [],
+        "location": "Wayfarer's Rest",
+        "prompt_for_party": "What do you do?",
+        "music_mood": "calm",
+        "camera_shot": "drone_orbit",
+        "render_scene_plate": false,
+        "scene_visual_prompt": "",
+        "roll_request": null,
+        "spatial_update": { "action": "stay" },
+        "discoveries": [],
+        "place_mutations": [],
+        "arrival_mode": "none",
+        "room_blueprint": null,
+        "room_state_delta": null
+    });
+    assert!(parse_turn_response(&invalid, &[1]).is_err());
+
+    // Clock rotation must ALWAYS differ from last_camera_shot.
+    for shot in scene_plate::CameraShot::ALL {
+        assert_ne!(
+            scene_plate::next_clock_camera_shot(Some(shot), true),
+            shot,
+            "clock shot with NPCs must never repeat {shot:?}"
+        );
+        assert_ne!(
+            scene_plate::next_clock_camera_shot(Some(shot), false),
+            shot,
+            "clock shot without NPCs must never repeat {shot:?}"
+        );
+    }
+    assert_eq!(
+        scene_plate::next_clock_camera_shot(Some(scene_plate::CameraShot::MediumEnsemble), true),
+        scene_plate::CameraShot::TwoShot
+    );
+    assert_eq!(
+        scene_plate::next_clock_camera_shot(Some(scene_plate::CameraShot::MediumEnsemble), false),
+        scene_plate::CameraShot::EstablishingWide
+    );
+
+    let blueprint = RoomBlueprint {
+        architecture: "Timber tavern hall.".to_owned(),
+        lighting: "Candlelight.".to_owned(),
+        palette: "Dark oak.".to_owned(),
+        entry_threshold: "Front door.".to_owned(),
+        zones: Vec::new(),
+    };
+    let room_state = RoomState {
+        party_staging: PartyStaging::Threshold {
+            entrance: "Front door.".to_owned(),
+        },
+        occupants: Vec::new(),
+        state_changes: Vec::new(),
+    };
+    let expected_lenses = [
+        (scene_plate::CameraShot::EstablishingWide, "24mm"),
+        (scene_plate::CameraShot::MediumEnsemble, "35mm"),
+        (scene_plate::CameraShot::TwoShot, "50mm"),
+        (scene_plate::CameraShot::TightDramatic, "85mm"),
+        (scene_plate::CameraShot::LowAngleHeroic, "28mm"),
+        (scene_plate::CameraShot::DetailInsert, "50mm"),
+    ];
+    for (shot, focal) in expected_lenses {
+        let fresh = scene_plate::build_room_plate_prompt(
+            "Wayfarer's Rest",
+            &blueprint,
+            &room_state,
+            "Quiet evening.",
+            &[],
+            false,
+            shot,
+        );
+        assert!(
+            fresh.starts_with(&format!("Camera & framing: {focal}")),
+            "fresh prompt for {shot:?} must lead with {focal}: {fresh}"
+        );
+        let edited = scene_plate::build_room_plate_prompt(
+            "Wayfarer's Rest",
+            &blueprint,
+            &room_state,
+            "Quiet evening.",
+            &[],
+            true,
+            shot,
+        );
+        assert!(
+            edited.starts_with(&format!(
+                "Re-frame this exact same room, lighting, architecture, and people from a fresh \
+                 camera angle using: {focal}"
+            )),
+            "edit prompt for {shot:?} must explicitly re-frame with {focal}: {edited}"
+        );
+    }
 }

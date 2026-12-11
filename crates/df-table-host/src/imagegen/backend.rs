@@ -722,7 +722,7 @@ impl ImageBackend for CodexBackend {
                 .await
                 .map_err(|_| BackendError::Internal)??;
             let one_shot = OneShotRequest {
-                prompt: request.text.clone(),
+                prompt: codex_prompt(request),
                 width_px: request.width_px,
                 height_px: request.height_px,
                 base: request.base.clone(),
@@ -744,6 +744,96 @@ impl ImageBackend for CodexBackend {
             })
         })
     }
+}
+
+/// Separator before folded negative terms when appended to a Codex CLI text prompt.
+const CODEX_AVOID_PREFIX: &str = "\n\nAvoid: ";
+
+/// Builds the Codex CLI prompt from `request`, folding any non-empty `request.negative` terms
+/// into a concise `"Avoid: <terms>."` suffix when not already present in an avoid/negative
+/// clause, while staying within `oneshot::MAXIMUM_PROMPT_CHARS`.
+pub(super) fn codex_prompt(request: &BackendRequest) -> String {
+    codex_prompt_within(request, oneshot::MAXIMUM_PROMPT_CHARS)
+}
+
+/// Pure helper for [`codex_prompt`] parameterized by `maximum_chars` for boundary checks.
+pub(super) fn codex_prompt_within(request: &BackendRequest, maximum_chars: usize) -> String {
+    let Some(raw_negative) = request.negative.as_deref() else {
+        return request.text.clone();
+    };
+    let existing = existing_avoid_terms(&request.text);
+    let mut missing = Vec::new();
+    let mut seen = Vec::new();
+    for part in raw_negative.split(',') {
+        let term = part.trim().trim_end_matches('.').trim();
+        if term.is_empty() {
+            continue;
+        }
+        let lower = term.to_ascii_lowercase();
+        if existing.iter().any(|present| present == &lower)
+            || seen.iter().any(|prior| prior == &lower)
+        {
+            continue;
+        }
+        seen.push(lower);
+        missing.push(term);
+    }
+    if missing.is_empty() {
+        return request.text.clone();
+    }
+    let base = request.text.trim_end();
+    let prefix = if base.is_empty() {
+        "Avoid: "
+    } else {
+        CODEX_AVOID_PREFIX
+    };
+    let base_chars = base.chars().count();
+    let overhead = prefix.chars().count() + 1;
+    let Some(term_budget) = maximum_chars.checked_sub(base_chars.saturating_add(overhead)) else {
+        return request.text.clone();
+    };
+    if term_budget == 0 {
+        return request.text.clone();
+    }
+    let mut fitted = String::new();
+    let mut fitted_chars = 0_usize;
+    for term in missing {
+        let sep_chars = if fitted.is_empty() { 0 } else { 2 };
+        let term_chars = term.chars().count();
+        if fitted_chars + sep_chars + term_chars > term_budget {
+            break;
+        }
+        if !fitted.is_empty() {
+            fitted.push_str(", ");
+        }
+        fitted.push_str(term);
+        fitted_chars += sep_chars + term_chars;
+    }
+    if fitted.is_empty() {
+        return request.text.clone();
+    }
+    format!("{base}{prefix}{fitted}.")
+}
+
+/// Collects lowercased comma-separated terms already present under `"Avoid:"` or `"Never show:"`
+/// clauses in `text` so `codex_prompt` does not duplicate existing negative directives.
+fn existing_avoid_terms(text: &str) -> Vec<String> {
+    let lower = text.to_ascii_lowercase();
+    let mut terms = Vec::new();
+    for marker in ["avoid:", "never show:"] {
+        for (index, _) in lower.match_indices(marker) {
+            let after = &lower[index + marker.len()..];
+            let line = after.split('\n').next().unwrap_or(after);
+            let clause = line.split(". ").next().unwrap_or(line);
+            for part in clause.split(',') {
+                let term = part.trim().trim_end_matches('.').trim();
+                if !term.is_empty() {
+                    terms.push(term.to_owned());
+                }
+            }
+        }
+    }
+    terms
 }
 
 fn backend_error(error: OneShotError) -> BackendError {

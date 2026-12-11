@@ -479,6 +479,10 @@ pub struct RoomStateDelta {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CachedPlate {
     pub media: String,
+    /// First clean non-edited render of this place, kept as the continuity base for same-location
+    /// refreshes so multi-generation edits never compound into painterly smoothing (`ALPHA-068`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor_media: Option<String>,
     pub has_layout: bool,
     pub captured_turn: u64,
     pub dirty: bool,
@@ -1245,8 +1249,24 @@ impl WorldAtlas {
             return Err(AtlasError::EmptyMedia);
         }
         let node = self.require_node_mut(place_id)?;
+        let trimmed = media.trim().to_owned();
+        let anchor_media = node
+            .cached_plate
+            .as_ref()
+            .and_then(|existing| {
+                existing
+                    .anchor_media
+                    .as_deref()
+                    .filter(|name| !name.trim().is_empty())
+                    .or_else(|| {
+                        (!existing.media.trim().is_empty()).then_some(existing.media.as_str())
+                    })
+                    .map(str::to_owned)
+            })
+            .or_else(|| Some(trimmed.clone()));
         node.cached_plate = Some(CachedPlate {
-            media: media.trim().to_owned(),
+            media: trimmed,
+            anchor_media,
             has_layout,
             captured_turn: turn,
             dirty: false,
@@ -3204,6 +3224,7 @@ mod tests {
             lighthouse.summary = "Interior secret summary that must not leak".to_owned();
             lighthouse.cached_plate = Some(CachedPlate {
                 media: "secret-lighthouse.png".to_owned(),
+                anchor_media: Some("secret-lighthouse.png".to_owned()),
                 has_layout: false,
                 captured_turn: 3,
                 dirty: false,
@@ -3264,6 +3285,7 @@ mod tests {
             .unwrap();
         let plate = atlas.current_node().unwrap().cached_plate.as_ref().unwrap();
         assert_eq!(plate.media, "scene-turn-1.png");
+        assert_eq!(plate.anchor_media.as_deref(), Some("scene-turn-1.png"));
         assert!(plate.has_layout);
         assert_eq!(plate.captured_turn, 1);
         assert!(!plate.dirty);
@@ -3284,9 +3306,25 @@ mod tests {
             .unwrap();
         let refreshed = atlas.current_node().unwrap().cached_plate.as_ref().unwrap();
         assert_eq!(refreshed.media, "scene-turn-5.png");
+        assert_eq!(
+            refreshed.anchor_media.as_deref(),
+            Some("scene-turn-1.png"),
+            "anchor_media must stay locked to the room's first clean plate across refreshes"
+        );
         assert!(!refreshed.has_layout);
         assert_eq!(refreshed.captured_turn, 5);
         assert!(!refreshed.dirty);
+
+        atlas
+            .record_plate("lantern_crossroads", "scene-clock-6.png", true, 5)
+            .unwrap();
+        let after_clock = atlas.current_node().unwrap().cached_plate.as_ref().unwrap();
+        assert_eq!(after_clock.media, "scene-clock-6.png");
+        assert_eq!(
+            after_clock.anchor_media.as_deref(),
+            Some("scene-turn-1.png"),
+            "clock refreshes must not overwrite the room's clean anchor_media"
+        );
     }
 
     #[test]

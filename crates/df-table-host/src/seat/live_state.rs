@@ -50,6 +50,18 @@ pub(crate) struct PersistedHeardLine {
     pub(crate) text: String,
 }
 
+/// Observable public speech or action recorded at a specific place id so NPC dialogue generation
+/// stays strictly isolated to beats witnessed in the current room (`ALPHA-069`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct WitnessedBeat {
+    pub(crate) place_id: String,
+    pub(crate) turn: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) speaker: Option<String>,
+    pub(crate) text: String,
+}
+
 /// Atomic JSON checkpoint of a live standalone play session (`<players_dir>/live-state.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -71,6 +83,10 @@ pub(crate) struct LiveSessionCheckpoint {
     pub(crate) active_ask_note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) world_atlas: Option<crate::world::atlas::WorldAtlas>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) witnessed_beats: Vec<WitnessedBeat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) last_camera_shot: Option<String>,
 }
 
 /// Path to `<players_dir>/live-state.json` for `state`.
@@ -128,6 +144,8 @@ pub(crate) fn snapshot_from_state(state: &AppState, adventure_mode: &str) -> Liv
         active_ask_prompt,
         active_ask_note,
         world_atlas: state.narrative().atlas_snapshot(),
+        witnessed_beats: Vec::new(),
+        last_camera_shot: None,
     }
 }
 
@@ -488,6 +506,13 @@ mod tests {
             active_ask_prompt: Some("Bram leans across the counter. What do you say?".to_owned()),
             active_ask_note: Some("He glances toward the cellar door.".to_owned()),
             world_atlas: Some(crate::world::atlas::WorldAtlas::seed_free_roam()),
+            witnessed_beats: vec![WitnessedBeat {
+                place_id: "wayfarers_rest".to_owned(),
+                turn: 4,
+                speaker: Some("hero-1".to_owned()),
+                text: "I ask Bram about the missing bell.".to_owned(),
+            }],
+            last_camera_shot: Some("two_shot".to_owned()),
         };
 
         save_checkpoint(&state, &checkpoint);
@@ -573,6 +598,8 @@ mod tests {
             active_ask_prompt: Some("What do you do next?".to_owned()),
             active_ask_note: Some("Bram awaits your reply.".to_owned()),
             world_atlas: None,
+            witnessed_beats: Vec::new(),
+            last_camera_shot: None,
         };
 
         assert!(restore_live_session(&restarted, &checkpoint).await);

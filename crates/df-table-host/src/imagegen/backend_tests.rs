@@ -16,10 +16,10 @@ use df_providers::{
 
 use super::backend::{
     BackendError, BackendLimits, BackendTuning, CodexBackend, CodexSettings, ForgeImageBackend,
-    ImageBackend, SwitchedOff, backend_for, forge_image_job,
+    ImageBackend, SwitchedOff, backend_for, codex_prompt, codex_prompt_within, forge_image_job,
 };
 use super::limits::{CODEX_MAXIMUM_PICTURES, MAXIMUM_PICTURES};
-use super::model::{BackendRequest, InferenceSteps, PictureSize, Priority};
+use super::model::{BackendRequest, ImageRequest, InferenceSteps, PictureSize, Priority, Purpose};
 use crate::io_cause::IoCause;
 
 /// A signed-in-looking home: the login file is only looked for, so its content is irrelevant.
@@ -592,4 +592,97 @@ async fn openai_moderation_and_safety_refusals_map_to_clear_refusal_message() {
     server.await.expect("server completes");
     assert_eq!(error, BackendError::ModerationBlocked);
     assert_eq!(error.to_string(), IMAGEGEN_MODERATION_REFUSED_MESSAGE);
+}
+
+#[test]
+fn codex_prompt_preserves_negative_avoid_terms_without_duplicating_or_exceeding_limits() {
+    let root = TempDir::new().expect("a temporary folder");
+    let codex_limits = CodexBackend::new(settings(root.path())).limits();
+    let avoid = [
+        "painting".to_owned(),
+        "brushwork".to_owned(),
+        "illustration".to_owned(),
+        "digital art".to_owned(),
+        "fantasy art".to_owned(),
+        "3D render".to_owned(),
+        "airbrushed skin".to_owned(),
+    ];
+    let image_request = ImageRequest::new(
+        "35mm f/4 film still of a rain-slicked tavern interior.",
+        "tavern-opening",
+        Some(Purpose::Plate),
+        None,
+    )
+    .expect("valid request")
+    .avoiding(&avoid);
+    let sent_text = image_request.sent_text(&codex_limits);
+    assert!(sent_text.contains(
+        "Never show: painting, brushwork, illustration, digital art, fantasy art, 3D render, \
+         airbrushed skin."
+    ));
+    assert_eq!(image_request.negative_text(&codex_limits), None);
+
+    // Direct BackendRequest with negative terms gets a concise Avoid suffix.
+    let direct = BackendRequest {
+        text: "35mm f/4 film still of a candlelit hall with a framed painting on the wall."
+            .to_owned(),
+        negative: Some("painting, brushwork, illustration, digital art.".to_owned()),
+        width_px: 1536,
+        height_px: 1024,
+        base: None,
+        references: Vec::new(),
+        priority: Priority::Normal,
+    };
+    assert_eq!(
+        codex_prompt(&direct),
+        concat!(
+            "35mm f/4 film still of a candlelit hall with a framed painting on the wall.",
+            "\n\nAvoid: painting, brushwork, illustration, digital art.",
+        )
+    );
+
+    // Already-present Never show / Avoid clauses are not duplicated.
+    let already_folded = BackendRequest {
+        text: sent_text.clone(),
+        negative: Some(avoid.join(", ")),
+        width_px: 1536,
+        height_px: 1024,
+        base: None,
+        references: Vec::new(),
+        priority: Priority::Normal,
+    };
+    assert_eq!(codex_prompt(&already_folded), sent_text);
+
+    // Partial overlap appends only missing terms, deduplicating case-insensitively.
+    let partial = BackendRequest {
+        text: "35mm film still.\n\nAvoid: Painting, Brushwork.".to_owned(),
+        negative: Some("painting, illustration, Illustration, 3D render".to_owned()),
+        width_px: 1536,
+        height_px: 1024,
+        base: None,
+        references: Vec::new(),
+        priority: Priority::Normal,
+    };
+    assert_eq!(
+        codex_prompt(&partial),
+        "35mm film still.\n\nAvoid: Painting, Brushwork.\n\nAvoid: illustration, 3D render."
+    );
+
+    // Limit enforcement keeps complete highest-priority terms without overflowing maximum_chars.
+    let tight = BackendRequest {
+        text: "35mm film still.".to_owned(),
+        negative: Some("painting, brushwork, illustration".to_owned()),
+        width_px: 1536,
+        height_px: 1024,
+        base: None,
+        references: Vec::new(),
+        priority: Priority::Normal,
+    };
+    // "35mm film still." (16) + "\n\nAvoid: " (9) + "painting, brushwork" (19) + "." (1) = 45
+    let fitted = codex_prompt_within(&tight, 46);
+    assert_eq!(fitted, "35mm film still.\n\nAvoid: painting, brushwork.");
+    assert!(fitted.chars().count() <= 46);
+
+    // If no term fits within maximum_chars, leave the prompt unchanged instead of overflowing.
+    assert_eq!(codex_prompt_within(&tight, 20), tight.text);
 }

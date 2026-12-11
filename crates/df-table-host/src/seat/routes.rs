@@ -5,6 +5,7 @@
 //! from the body; every answer is a `SeatReply`. Each step writes one `SEAT` line with the seat,
 //! the kind or the reason, never the key or its hash and never a name.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -1061,6 +1062,9 @@ pub(crate) async fn party_personas(state: &AppState) -> Vec<String> {
     }
 }
 
+/// Fallback speaker label when a heard line has a blank or unresolvable internal speaker id.
+const UNKNOWN_SPEAKER: &str = "Someone";
+
 /// The name the character `hero` knows the speaker of `line` by: their own name for their own
 /// lines, a name they learned, else what the speaker does ("The innkeeper"); the narrator is "The
 /// story". The one place a speaker's label is made (the phone's story and its notebook).
@@ -1068,25 +1072,32 @@ pub(crate) async fn speaker_name(state: &Arc<AppState>, hero: &str, line: &Story
     speaker_names(state, hero, std::slice::from_ref(line))
         .await
         .pop()
-        .unwrap_or_else(|| "Someone".to_owned())
+        .unwrap_or_else(|| UNKNOWN_SPEAKER.to_owned())
 }
 
-/// [`speaker_name`] of each of `lines`, in order, with the hero's state and the speakers'
-/// personas read once for all of them.
+/// [`speaker_name`] of each of `lines`, in order, with the hero's state, stored personas, and
+/// seated heroes read once for all of them.
 async fn speaker_names(state: &Arc<AppState>, hero: &str, lines: &[StoryLine]) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
-    for id in lines
+    for raw in lines
         .iter()
         .filter(|line| !line.you)
-        .filter_map(|line| line.speaker.as_ref())
+        .filter_map(|line| line.speaker.as_deref())
     {
-        if !ids.contains(id) {
-            ids.push(id.clone());
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && !ids.iter().any(|existing| existing == trimmed) {
+            ids.push(trimmed.to_owned());
         }
     }
+    let has_speakers = !ids.is_empty();
     let summaries = crate::persona::summaries_of(state, ids).await;
     // A state that cannot be read knows no names: the speakers are told by what they do.
     let known = known_to(state, hero).await;
+    let seated = if has_speakers {
+        seated_speaker_names(state).await
+    } else {
+        BTreeMap::new()
+    };
     let own = if lines.iter().any(|line| line.you) {
         Some(hero_name(state, hero).await)
     } else {
@@ -1098,18 +1109,101 @@ async fn speaker_names(state: &Arc<AppState>, hero: &str, lines: &[StoryLine]) -
             if line.you {
                 return own.clone().unwrap_or_else(|| hero.to_owned());
             }
-            let Some(id) = &line.speaker else {
+            let Some(raw) = line.speaker.as_deref() else {
                 return "The story".to_owned();
             };
-            summaries
-                .iter()
-                .find(|summary| summary.id == *id)
-                .map_or_else(
-                    || "Someone".to_owned(),
-                    |summary| label_for(summary, &known),
-                )
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return UNKNOWN_SPEAKER.to_owned();
+            }
+            if let Some(summary) = summaries.iter().find(|summary| summary.id == trimmed) {
+                return label_for(summary, &known);
+            }
+            if let Some(display) = seated.get(trimmed) {
+                return display.clone();
+            }
+            if is_opaque_speaker_id(trimmed) {
+                UNKNOWN_SPEAKER.to_owned()
+            } else {
+                trimmed.to_owned()
+            }
         })
         .collect()
+}
+
+/// Maps seated characters' internal identifiers (`persona`, `hero-<id>`, `seat-<n>`) and display
+/// names to their authoritative hero or seat display name in one lock of the seat book.
+async fn seated_speaker_names(state: &AppState) -> BTreeMap<String, String> {
+    let mut names = BTreeMap::new();
+    let Ok(mut open) = state.seats().open().await else {
+        return names;
+    };
+    let books = open.books();
+    for record in books.records() {
+        let display = record
+            .hero
+            .and_then(|hero| books.hero(hero))
+            .map(|hero| hero.name.trim())
+            .filter(|name| !name.is_empty())
+            .or_else(|| {
+                let name = record.name.trim();
+                (!name.is_empty()).then_some(name)
+            });
+        let Some(display) = display else {
+            continue;
+        };
+        let display = display.to_owned();
+        if let Some(persona) = &record.persona {
+            names.insert(persona.clone(), display.clone());
+        }
+        if let Some(hero_id) = record.hero {
+            names.insert(format!("hero-{hero_id}"), display.clone());
+        }
+        names.insert(format!("seat-{}", record.seat), display.clone());
+        names.insert(display.clone(), display);
+    }
+    names
+}
+
+/// Whether an unmapped speaker string is an opaque internal identifier (`hero-2`, `seat-1`,
+/// `mara_fenwick`, `old-town-smith`) rather than a human display name (`Kaelen`, `Bob Marley`,
+/// `Mara Fenwick`).
+fn is_opaque_speaker_id(speaker: &str) -> bool {
+    let trimmed = speaker.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().any(char::is_control)
+        || !trimmed.chars().any(char::is_alphabetic)
+    {
+        return true;
+    }
+    if is_indexed_internal_id(trimmed) {
+        return true;
+    }
+    if !trimmed.chars().any(char::is_whitespace) {
+        if trimmed.contains('_') {
+            return true;
+        }
+        let all_lower_slug = trimmed
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
+        if all_lower_slug {
+            return true;
+        }
+    }
+    false
+}
+
+/// Matches internal numbered identifiers such as `hero-2`, `seat-1`, or `npc_3` in any ASCII case.
+fn is_indexed_internal_id(text: &str) -> bool {
+    let Some((prefix, suffix)) = text.split_once(['-', '_']) else {
+        return false;
+    };
+    !suffix.is_empty()
+        && suffix.bytes().all(|byte| byte.is_ascii_digit())
+        && matches!(
+            prefix.to_ascii_lowercase().as_str(),
+            "hero" | "seat" | "npc" | "player" | "actor"
+        )
 }
 
 /// The ids whose names the character `hero` knows (`persona::known_names`: the names learned, and
@@ -1178,12 +1272,21 @@ async fn story_of(state: &Arc<AppState>, persona: &str) -> SeatStory {
         .into_iter()
         .zip(names)
         .map(|(line, name)| {
-            let speaker = match (&line.speaker, line.you) {
+            let you = line.you
+                || (line.speaker.is_some()
+                    && name != UNKNOWN_SPEAKER
+                    && !is_opaque_speaker_id(&hero)
+                    && name == hero);
+            let speaker = match (&line.speaker, you) {
                 (None, false) => None,
                 (_, true) => Some(hero.clone()),
                 (Some(_), false) => Some(name),
             };
-            StoryLine { speaker, ..line }
+            StoryLine {
+                you,
+                speaker,
+                ..line
+            }
         })
         .collect();
     SeatStory {
