@@ -310,9 +310,19 @@ const CUE_THOUGHT_WIDTH_PERCENT: u8 = 7;
 const CUE_SPEECH_WIDTH_PERCENT: u8 = 22;
 
 /// The bubble a cue draws for `character`, anchored over its head.
-fn cue_bubble(character: &str, tone: BubbleTone, line: String, width: u8) -> Bubble {
+fn cue_bubble(
+    character: &str,
+    display_name: Option<&str>,
+    tone: BubbleTone,
+    line: String,
+    width: u8,
+) -> Bubble {
     let mut bubble = new_bubble();
-    bubble.speaker = character.to_owned();
+    bubble.speaker = display_name
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(character)
+        .to_owned();
     bubble.line = line;
     bubble.tone = tone;
     bubble.width_percent = width;
@@ -349,6 +359,7 @@ pub(super) fn apply_cue(card: &mut RoleplayScene, cue: &CharacterCue) -> Result<
         CueKind::Quiet => None,
         CueKind::Thinking => Some(cue_bubble(
             &cue.character,
+            cue.display_name.as_deref(),
             BubbleTone::Thought,
             String::new(),
             CUE_THOUGHT_WIDTH_PERCENT,
@@ -358,6 +369,7 @@ pub(super) fn apply_cue(card: &mut RoleplayScene, cue: &CharacterCue) -> Result<
                 .map_err(|_| SceneError::Screen(super::ScreenError::InvalidCue))?;
             Some(cue_bubble(
                 &cue.character,
+                cue.display_name.as_deref(),
                 BubbleTone::Npc,
                 line.clone(),
                 CUE_SPEECH_WIDTH_PERCENT,

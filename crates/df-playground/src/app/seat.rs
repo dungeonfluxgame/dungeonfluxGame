@@ -109,6 +109,12 @@ struct SeatPage {
     stepping: Option<LobbyStep>,
     /// The seat's last roll as Act first saw it, so a result clears with the next ask.
     roll_seen: RollSeen,
+    /// True while a one-tap "Roll Initiative" battle launch request is in flight (`ALPHA-129`).
+    initiative_rolling: bool,
+    /// Last "Roll Initiative" launch failure message shown inside the Roll tab (`ALPHA-129`).
+    initiative_error: Option<String>,
+    /// Last observed `active_battle.is_some()` state so Roll tab refreshes when combat toggles.
+    last_battle_active: bool,
     /// The layer's listeners (and window `popstate`), kept as long as the page.
     _listeners: [Closure<dyn FnMut(Event)>; 8],
 }
@@ -258,6 +264,27 @@ pub(crate) fn in_game() -> bool {
             .as_ref()
             .and_then(|page| page.machine.view())
             .is_some_and(|view| view.story.is_some())
+    })
+}
+
+/// Builds the live Phone `Roll` tab's "Roll Initiative" CTA card model (`ALPHA-129`).
+pub(crate) fn roll_initiative_card() -> Option<crate::phone_kit::roll::InitiativeCard> {
+    use crate::phone_kit::roll::{InitiativeCard, InitiativeState};
+    SEAT.with(|cell| {
+        let borrowed = cell.borrow();
+        let page = borrowed.as_ref()?;
+        let view = page.machine.view()?;
+        let live = view.story.is_some();
+        let state = if view.active_battle.is_some() {
+            InitiativeState::InBattle
+        } else if page.initiative_rolling {
+            InitiativeState::Rolling
+        } else if let Some(error) = &page.initiative_error {
+            InitiativeState::Failed(error.clone())
+        } else {
+            InitiativeState::Ready
+        };
+        InitiativeCard::for_live_play(live, &state)
     })
 }
 
@@ -419,14 +446,101 @@ fn on_change(event: &Event) {
     }
 }
 
-/// Takes a tap's action when it is a seat's (a join screen's, or a suggested line of the play
-/// screen's Act page). Returns whether it was.
+/// Takes a tap's action when it is a seat's (a join screen's, Roll Initiative, or a suggested
+/// line of the play screen's Act page). Returns whether it was.
 pub fn on_action(action: &str) -> bool {
+    if action == crate::phone_kit::roll::ROLL_INITIATIVE_ACTION {
+        trigger_roll_initiative();
+        return true;
+    }
     let Some(tap) = SeatTap::from_action(action) else {
         return false;
     };
     spawn_local(on_tap(tap));
     true
+}
+
+fn trigger_roll_initiative() {
+    let started = with_seat(|page| {
+        let already_in_battle = page
+            .machine
+            .view()
+            .is_some_and(|view| view.active_battle.is_some());
+        if page.initiative_rolling || already_in_battle {
+            return false;
+        }
+        page.initiative_rolling = true;
+        page.initiative_error = None;
+        true
+    });
+    if started != Some(true) {
+        return;
+    }
+    crate::phone_kit::draw::nav::refresh();
+    spawn_local(roll_initiative());
+}
+
+fn battle_error_detail(error: &NetError) -> String {
+    match error {
+        NetError::Status { body, .. } => serde_json::from_str::<serde_json::Value>(body)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("error")
+                    .or_else(|| value.get("message"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|msg| !msg.is_empty())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| SEAT_TROUBLE_WORDS.to_owned()),
+        NetError::TimedOut { .. } => {
+            "Timed out starting the 3D battle. Check the battle server and try again.".to_owned()
+        }
+        _ => SEAT_TROUBLE_WORDS.to_owned(),
+    }
+}
+
+async fn roll_initiative() {
+    let Some(key) = seat_key() else {
+        with_seat(|page| {
+            page.initiative_rolling = false;
+            page.initiative_error = Some(SEAT_TROUBLE_WORDS.to_owned());
+        });
+        crate::phone_kit::draw::nav::refresh();
+        return;
+    };
+    #[derive(serde::Serialize)]
+    struct EmptyBody {}
+    let request = Call::post(
+        crate::phone_kit::roll::PLAY_SEAT_BATTLE_INITIATIVE,
+        &EmptyBody {},
+    )
+    .with_seat_key(&key)
+    .within(WORK_REQUEST_TIMEOUT_MS);
+    match crate::net::text(request).await {
+        Ok(_) => {
+            seat_link_back();
+            with_seat(|page| {
+                page.initiative_rolling = false;
+                page.initiative_error = None;
+            });
+        }
+        Err(error) => {
+            let detail = battle_error_detail(&error);
+            let message = format!("Could not start 3D battle: {detail}");
+            log_error(ErrorSource::Net, &message);
+            with_seat(|page| {
+                page.initiative_rolling = false;
+                page.initiative_error = Some(message.clone());
+            });
+            if in_game() {
+                super::voice::show_refusal(&message);
+            }
+        }
+    }
+    poll_once().await;
+    crate::phone_kit::draw::nav::refresh();
 }
 
 /// Enter in the name field joins as a guest; in the code field it takes the code.
@@ -554,6 +668,9 @@ pub fn start(document: &Document, window: &Window) -> Result<(), JsValue> {
             name: None,
             stepping: None,
             roll_seen: RollSeen::default(),
+            initiative_rolling: false,
+            initiative_error: None,
+            last_battle_active: false,
             _listeners: [
                 click, key_down, changed, typed, zoom, pressed, released, popstate,
             ],
@@ -965,6 +1082,25 @@ fn follow_play() {
     }
     sync_phone_battle_overlay();
     sync_host_table_bar();
+    let battle_toggled = with_seat(|page| {
+        let active = page
+            .machine
+            .view()
+            .is_some_and(|view| view.active_battle.is_some());
+        if page.last_battle_active != active {
+            page.last_battle_active = active;
+            if active {
+                page.initiative_rolling = false;
+                page.initiative_error = None;
+            }
+            true
+        } else {
+            false
+        }
+    });
+    if battle_toggled == Some(true) {
+        crate::phone_kit::draw::nav::refresh();
+    }
 }
 
 /// Keeps a compact collapsible Host Controls drawer on Seat 1's phone during active play so the
@@ -1889,20 +2025,7 @@ async fn on_tap(tap: SeatTap) {
             match crate::net::text(Call::post(route, &EmptyBody {}).with_seat_key(&key)).await {
                 Ok(_) => seat_link_back(),
                 Err(error) => {
-                    let detail = match &error {
-                        NetError::Status { body, .. } => {
-                            serde_json::from_str::<serde_json::Value>(body)
-                                .ok()
-                                .and_then(|v| {
-                                    v.get("error")
-                                        .or_else(|| v.get("message"))
-                                        .and_then(serde_json::Value::as_str)
-                                        .map(str::to_owned)
-                                })
-                                .unwrap_or_else(|| SEAT_TROUBLE_WORDS.to_owned())
-                        }
-                        _ => SEAT_TROUBLE_WORDS.to_owned(),
-                    };
+                    let detail = battle_error_detail(&error);
                     let message = format!("Could not {verb} 3D battle: {detail}");
                     log_error(ErrorSource::Net, &message);
                     if in_game() {

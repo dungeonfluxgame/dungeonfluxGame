@@ -4844,3 +4844,263 @@ fn room_plate_preserves_staging_and_occupants_with_verbose_blueprint_and_heroes_
         "empty InZone prompt must preserve HOUSE_POSTURE_DIRECTION: {in_zone_empty_prompt}"
     );
 }
+
+#[tokio::test]
+async fn alpha_127_plate_swap_and_speaker_switch_clear_orphaned_hero3_bubble() {
+    let (dir, app) = build_test_app();
+    let media_dir = dir.path().join("assets").join("media");
+    std::fs::write(
+        media_dir.join("plate-opening-tavern-1.png"),
+        valid_3x2_png(),
+    )
+    .unwrap();
+    let backend = RecordingImageBackend::new();
+    app.set_image_generator(Arc::new(ImageGenerator::new(
+        Arc::clone(&backend) as Arc<dyn ImageBackend>
+    )));
+
+    let slot = scene_plate::PlateSlot::new();
+    let layout_with_seat3 = sample_layout(
+        "tv-lobby-hall.png",
+        &[
+            ("r00000001", "hero-1", "Kaelen"),
+            ("r00000002", "sela_rook", "Sela Rook"),
+            ("r00000003", "hero-3", "Rihanna"),
+        ],
+    );
+    slot.seed_restored(
+        "Wayfarer's Rest".to_owned(),
+        "tv-lobby-hall.png".to_owned(),
+        Some(layout_with_seat3.clone()),
+    );
+    crate::playground::apply_scene_change(
+        &app,
+        SceneChange::Image {
+            slot: ImageSlot::TvBackdrop,
+            media: "tv-lobby-hall.png".to_owned(),
+            caption: None,
+            rotation_degrees: 0,
+            slide: None,
+            layout: Some(layout_with_seat3),
+            plate: PlateKind::Room,
+        },
+    )
+    .await
+    .expect("seed backdrop");
+
+    // 1. Seat 3 speaks: bubble carries human display name "Rihanna", never raw "hero-3".
+    let anchored = present_player_speech(
+        &app,
+        &slot,
+        3,
+        "Rihanna",
+        "Watch the cellar stair behind the counter.",
+        None,
+    )
+    .await;
+    assert_eq!(anchored.as_deref(), Some("hero-3"));
+    let Edit::Set(roleplay) = app.playground().snapshot().scene.roleplay else {
+        panic!("expected roleplay bubble for Rihanna");
+    };
+    assert_eq!(roleplay.bubbles.len(), 1);
+    assert_eq!(roleplay.bubbles[0].speaker, "Rihanna");
+    assert_eq!(
+        roleplay.bubbles[0].anchor.as_ref().unwrap().region,
+        "hero-3"
+    );
+
+    // 2. Swapping to a newly rendered plate (`layout: None`) must clear the stale anchored bubble
+    //    so it is never promoted into an off-screen Speaker Card.
+    scene_plate::spawn_scene_plate_render(
+        Arc::clone(&app),
+        Arc::clone(&slot),
+        scene_plate::PlateRenderSpec {
+            kind: "turn",
+            title_indicator: scene_plate::UPDATING_SCENE_TITLE,
+            place_id: "wayfarers_rest".to_owned(),
+            turn_number: 2,
+            location: "Wayfarer's Rest".to_owned(),
+            prompt: "Wide shot of the tavern counter in warm lantern light.".to_owned(),
+            heroes: Vec::new(),
+            scene_npcs: Vec::new(),
+            continuity_base: None,
+        },
+    );
+    let rendered = wait_for_backdrop(&app, "plate-turn-").await;
+    assert!(rendered.starts_with("plate-turn-"));
+    if let Edit::Set(card) = app.playground().snapshot().scene.roleplay {
+        assert!(
+            card.bubbles.iter().all(|b| b.anchor.is_none()),
+            "plate swap must clear stale anchored bubbles: {:?}",
+            card.bubbles
+        );
+    }
+
+    // 3. Switching speakers when the current layout omits "hero-3" must STILL quiet "hero-3".
+    let layout_missing_seat3 = sample_layout(
+        &rendered,
+        &[
+            ("r00000001", "hero-1", "Kaelen"),
+            ("r00000002", "sela_rook", "Sela Rook"),
+        ],
+    );
+    slot.seed_restored(
+        "Wayfarer's Rest".to_owned(),
+        rendered.clone(),
+        Some(layout_missing_seat3.clone()),
+    );
+    // Re-inject a stale anchored "hero-3" bubble onto the roleplay overlay.
+    crate::playground::apply_scene_change(
+        &app,
+        SceneChange::Screen {
+            edit: df_playground::lobby::change::ScreenEdit::Cue {
+                cue: df_scene_layout::CharacterCue {
+                    character: "hero-3".to_owned(),
+                    display_name: Some("Rihanna".to_owned()),
+                    kind: df_scene_layout::CueKind::Speaking {
+                        line: "Stale seat 3 line.".to_owned(),
+                    },
+                },
+            },
+        },
+    )
+    .await
+    .expect("inject stale hero-3 bubble");
+
+    // NPC speaks on the new layout (which does NOT contain "hero-3").
+    let npc = NpcSpeech {
+        speaker: "Sela Rook".to_owned(),
+        line: "Nobody goes below without my key.".to_owned(),
+        voice_gender: VoiceGender::Female,
+        npc_knows: Vec::new(),
+        addressed_npc: None,
+    };
+    let npc_match = slot.find_speaker_region(&npc.speaker);
+    assert!(npc_match.is_some());
+    present_npc_speech(&app, &npc, None, None, npc_match).await;
+
+    let Edit::Set(after_npc) = app.playground().snapshot().scene.roleplay else {
+        panic!("expected roleplay card after NPC speech");
+    };
+    assert_eq!(after_npc.bubbles.len(), 1, "{:?}", after_npc.bubbles);
+    assert_eq!(after_npc.bubbles[0].speaker, "Sela Rook");
+    assert_eq!(
+        after_npc.bubbles[0].anchor.as_ref().unwrap().region,
+        "sela_rook"
+    );
+
+    // Re-inject stale "hero-3" bubble and verify `restore_cached_plate` clears it too.
+    crate::playground::apply_scene_change(
+        &app,
+        SceneChange::Screen {
+            edit: df_playground::lobby::change::ScreenEdit::Cue {
+                cue: df_scene_layout::CharacterCue {
+                    character: "hero-3".to_owned(),
+                    display_name: Some("Rihanna".to_owned()),
+                    kind: df_scene_layout::CueKind::Speaking {
+                        line: "Another stale line.".to_owned(),
+                    },
+                },
+            },
+        },
+    )
+    .await
+    .expect("inject stale hero-3 bubble before restore");
+    let restored = scene_plate::restore_cached_plate(
+        &app,
+        &slot,
+        "tavern",
+        "Tavern",
+        "plate-opening-tavern-1.png",
+    )
+    .await;
+    assert!(restored);
+    if let Edit::Set(after_restore) = app.playground().snapshot().scene.roleplay {
+        assert!(
+            after_restore.bubbles.iter().all(|b| b.anchor.is_none()),
+            "restore_cached_plate must clear stale anchored bubbles: {:?}",
+            after_restore.bubbles
+        );
+    }
+}
+
+#[tokio::test]
+async fn alpha_127_three_seated_heroes_plus_continuity_base_attach_all_three_hero_refs() {
+    let (dir, app) = build_test_app();
+    let media_dir = dir.path().join("assets").join("media");
+    for name in ["base-plate.png", "ref-1.png", "ref-2.png", "ref-3.png"] {
+        std::fs::write(media_dir.join(name), valid_3x2_png()).unwrap();
+    }
+    let backend = RecordingImageBackend::new();
+    app.set_image_generator(Arc::new(ImageGenerator::new(
+        Arc::clone(&backend) as Arc<dyn ImageBackend>
+    )));
+    let slot = scene_plate::PlateSlot::new();
+
+    let heroes = vec![
+        scene_plate::SeatedHeroVisual {
+            persona_id: "hero-1".to_owned(),
+            display_name: "Kaelen".to_owned(),
+            species: "Human".to_owned(),
+            class: "Ranger".to_owned(),
+            description: "lean scout in dark wool cloak".to_owned(),
+            reference_picture: Some("ref-1.png".to_owned()),
+        },
+        scene_plate::SeatedHeroVisual {
+            persona_id: "hero-2".to_owned(),
+            display_name: "Bram".to_owned(),
+            species: "Dwarf".to_owned(),
+            class: "Fighter".to_owned(),
+            description: "bearded dwarf in mail hauberk".to_owned(),
+            reference_picture: Some("ref-2.png".to_owned()),
+        },
+        scene_plate::SeatedHeroVisual {
+            persona_id: "hero-3".to_owned(),
+            display_name: "Rihanna".to_owned(),
+            species: "Human".to_owned(),
+            class: "Rogue".to_owned(),
+            description: "human rogue in weathered leather coat".to_owned(),
+            reference_picture: Some("ref-3.png".to_owned()),
+        },
+    ];
+
+    scene_plate::spawn_scene_plate_render(
+        Arc::clone(&app),
+        Arc::clone(&slot),
+        scene_plate::PlateRenderSpec {
+            kind: "turn",
+            title_indicator: scene_plate::UPDATING_SCENE_TITLE,
+            place_id: "market_lane".to_owned(),
+            turn_number: 3,
+            location: "Market Lane".to_owned(),
+            prompt: "Three heroes standing along the cobblestone lane.".to_owned(),
+            heroes,
+            scene_npcs: Vec::new(),
+            continuity_base: Some("base-plate.png".to_owned()),
+        },
+    );
+
+    let rendered = wait_for_backdrop(&app, "plate-turn-").await;
+    assert!(rendered.starts_with("plate-turn-"));
+    let calls = backend.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].has_base, "continuity base plate must be attached");
+    assert_eq!(
+        calls[0].reference_count, 3,
+        "all 3 seated hero ref sheets (including ref-3.png) must attach alongside continuity base"
+    );
+    let logs: Vec<String> = app
+        .log()
+        .newest(50)
+        .into_iter()
+        .map(|entry| entry.text)
+        .collect();
+    assert!(
+        logs.iter().any(|line| {
+            line.starts_with("NARRATIVE scene_plate_request ")
+                && line.contains("base=base-plate.png")
+                && line.contains("count=3 left_out=0")
+        }),
+        "expected count=3 left_out=0 in logs: {logs:?}"
+    );
+}

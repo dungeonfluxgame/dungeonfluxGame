@@ -567,7 +567,7 @@ Live issue tracker for internal alpha playtesting on `https://dungeonfluxdnd.com
 ### `ALPHA-124` — Child / Age-Matched NPC Voices (`voice_age: child | adult | elder`) via ElevenLabs Voice Library
 - **Severity:** Medium (child NPCs like Finn Venn sound like adult men because the premade pool has 0 child voices and schema only tracks `voice_gender`)
 - **Area:** Voice/Audio / Story/DM (`crates/df-table-host/src/speech/service.rs`, `crates/df-table-host/src/narrative/turn_loop.rs`)
-- **Status:** Open
+- **Status:** Speech-layer foundation shipped in `v0.6.3` (`VoiceAge::{Child, Adult, Elder}`, curated ElevenLabs child voices, `speak_as_with_profile`); Storyteller schema wiring queued for `v0.6.4`
 - **Observed (2026-12-11, `session=41e7f720`):** Finn Venn (a small boy in Blue Shutter Bakery) spoke with an adult male premade voice because our ElevenLabs account only has the 21 premade adult voices and NPC voice selection only takes `voice_gender` (`male | female | neutral`) with no age tier.
 - **Expected:** Add dedicated child boy/girl voices from the ElevenLabs Voice Library (e.g., `Austin - Timid and Casual` `Xb3zeLrTi6F4ziIcXdwk`, `Valf` `loY1uopAz31XyhAEhNSa`, `Emmaline - young British girl` `nDJIICjR9zfJExIFeSCN`, `Tilly` `MkTSSXNgnBULS6ek4pon`, `Georgia K` `h5EerLZbdVHFXe9rEGjM`, or bespoke Voice Design child voices) to the ElevenLabs account, extend the closed NPC voice schema with `voice_age: "child" | "adult" | "elder"` (default `"adult"`), and route child NPCs strictly to child voices.
 
@@ -588,7 +588,7 @@ Live issue tracker for internal alpha playtesting on `https://dungeonfluxdnd.com
 ### `ALPHA-127` — Hero Display Name Occasionally Leaks Internal Slug `"hero-3"` / `"Hero 3"` Instead of `"Rihanna"`
 - **Severity:** High (immersion glitch — Seat 3's internal persona id `"hero-3"` gets orphaned as a sticky TV Speaker Card)
 - **Area:** TV / Phone / SAM3 / ImageGen (`crates/df-scene-layout/src/lib.rs`, `crates/df-playground/src/{lobby/change/roleplay.rs, speaker_card.rs}`, `crates/df-table-host/src/{imagegen/limits.rs, narrative/turn_loop.rs, narrative/scene_plate.rs, seat/routes.rs, seat_pages.rs}`)
-- **Status:** Root cause confirmed (`2026-12-11` research); queued for `v0.6.3`
+- **Status:** Fixed in `v0.6.3`
 - **Root Cause (3-part chain hitting Seat 3 specifically):**
   1. `DEFAULT_REFERENCE_CAP = 3` (`imagegen/limits.rs:37`) minus `1` continuity base plate leaves only `2` reference slots, so Seat 3 (`ref-3.png`) is ALWAYS dropped (`left_out=1`) on 3-player continuity plates, causing SAM3 to miss Rihanna on the new plate.
   2. `CharacterCue` / `cue_bubble` stores the raw `"hero-3"` slug in `bubble.speaker`, so when a new plate arrives with `layout: None` (or misses `"hero-3"`), `speaker_card` falls back to `&bubble.speaker` (`"hero-3"`).
@@ -608,9 +608,30 @@ Live issue tracker for internal alpha playtesting on `https://dungeonfluxdnd.com
 ### `ALPHA-129` — One-Tap `"Roll Initiative"` Button in the Phone `Roll` Tab to Start a 3D Battle Instantly
 - **Severity:** Medium (high-value tabletop UX — players naturally look in the `Roll` tab to start combat instead of hunting in Host controls)
 - **Area:** Phone / 3D Battle (`crates/df-playground/src/{pages/screens.rs, phone_kit/, app/seat.rs}`, `crates/df-table-host/src/{battle_session.rs, seat/routes.rs}`)
-- **Status:** Open (queued for `v0.6.3`)
+- **Status:** Fixed in `v0.6.3`
 - **Observed (2026-12-11):** Starting a 3D battle on demand currently requires opening `More -> Host controls -> Launch 3D battle` or waiting for the Storyteller to emit `combat_trigger`.
 - **Expected:** Add a prominent **`Roll Initiative`** button directly inside the Phone `Roll` tab that immediately launches a live 3D battle (`df-battle` sidecar, picking the matching scene/preset for the current location) and transitions the TV and all phones into combat immediately.
+
+### `ALPHA-130` — Look Studio First Render Needs Explicit `"Edit this image"` Option Alongside `"Try again"` & `"Lock in"`
+- **Severity:** Medium (Look Studio UX confusion — players think tapping `"Try again"` is the only way to tweak their generated portrait, tossing a good image instead of editing it)
+- **Area:** Phone / Look Studio (`crates/df-playground/src/{look/studio.rs, app/look.rs}`)
+- **Status:** Open (queued for `v0.6.4`)
+- **Observed (2026-12-11):** After generating a hero portrait (`"Your first look. Keep it, or try again?"`), the visible buttons are only `Keep it` and `Try again` (which discards the image and regenerates from scratch). Players want to keep the generated image as the edit base and tweak specific details without guessing that `Keep it` leads to the editor.
+- **Expected:** Present three unmistakable buttons directly below the rendered portrait: **`Edit this image`** (keeps it as the edit base and immediately opens/focuses `"What should change on this picture?"`), **`Try again`** (discards and generates fresh), and **`Lock in`** (commits the portrait right away if happy).
+
+### `ALPHA-131` — Opening Stinger (`sting-reveal.mp3`) and Intro TTS Start Simultaneously (`0.002ms` Gap)
+- **Severity:** Low (audio polish — intro stinger and Storyteller opening voice play right on top of each other)
+- **Area:** Voice/Audio / Story/DM (`crates/df-table-host/src/narrative.rs`)
+- **Status:** Fixed in `v0.6.3`
+- **Observed (`session=13701670`, `2026-12-11T22:22:59.259Z`):** Live server logs showed `PLAYGROUND sound media=sting-reveal.mp3 cue=2 revision=28` at `.259752Z` and `PLAYGROUND sound media=voice-245.mp3 cue=2 revision=28` at `.259754Z` (`0.002ms` apart — batched in the exact same `apply_scene_changes` call!).
+- **Expected:** Emit `sting-reveal.mp3` first, then hold `OPENING_STINGER_LEAD_DELAY` (`1_800 ms`) before emitting the opening Storyteller TTS `sound_change` clip (and scheduling narration clear once the clip starts) so the reveal stinger lands cleanly 1.8s before the narrator begins speaking.
+
+### `ALPHA-132` — Discovered Clues Should Actively Flavor `Ask` Prompts & `Act` Suggested Actions
+- **Severity:** Low (tabletop continuity & momentum — suggested actions feel richer when grounded in uncovered clues)
+- **Area:** Story/DM (`crates/df-table-host/src/narrative/turn_loop.rs`)
+- **Status:** Fixed in `v0.6.3`
+- **Observed (2026-12-11):** Even though discovered clues are passed in `adventure.active_leads`, `prompt_for_party` (`Ask`) and `suggested_actions` (`Act` cards) don't consistently weave specific uncovered clues into the suggested next moves.
+- **Expected:** Explicitly instruct the Storyteller in `STORYTELLER_TURN_INSTRUCTION` to ground `prompt_for_party` and `suggested_actions` in concrete discovered clues from `adventure.active_leads` (when relevant to the current scene or conversation) alongside the immediate moment.
 
 ---
 

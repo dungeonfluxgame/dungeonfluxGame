@@ -83,3 +83,47 @@ fn two_dice_say_which_one_counted_and_one_die_says_nothing() {
     let one = view(r#"[{"sides":20,"face":14,"role":"test"}]"#, "[]", 14);
     assert_eq!(kept_text(&one), None);
 }
+
+#[test]
+fn initiative_card_shows_roll_cta_when_live_disables_while_rolling_and_hides_in_battle() {
+    use crate::phone_kit::roll::{
+        InitiativeCard, InitiativeState, PLAY_SEAT_BATTLE_INITIATIVE, ROLL_INITIATIVE_ACTION,
+    };
+
+    assert_eq!(PLAY_SEAT_BATTLE_INITIATIVE, "/play/seat/battle/initiative");
+    assert_eq!(
+        InitiativeCard::for_live_play(false, &InitiativeState::Ready),
+        None
+    );
+
+    let ready = InitiativeCard::for_live_play(true, &InitiativeState::Ready)
+        .expect("ready card shown in live play");
+    assert_eq!(ready.button_label, "Roll Initiative");
+    assert_eq!(ready.subtitle, "Start a 3D battle right now");
+    assert!(ready.enabled);
+    assert_eq!(ready.action, Some(ROLL_INITIATIVE_ACTION));
+    assert!(!ready.in_battle);
+
+    let rolling = InitiativeCard::for_live_play(true, &InitiativeState::Rolling)
+        .expect("rolling card shown while launching");
+    assert_eq!(rolling.button_label, "Rolling initiative...");
+    assert!(!rolling.enabled);
+    assert_eq!(rolling.action, None);
+    assert!(!rolling.in_battle);
+
+    let active = InitiativeCard::for_live_play(true, &InitiativeState::InBattle)
+        .expect("active battle banner shown in live play");
+    assert!(active.in_battle);
+    assert_eq!(active.title, "Battle in progress");
+    assert!(!active.enabled);
+    assert_eq!(active.action, None);
+
+    let failed = InitiativeCard::for_live_play(
+        true,
+        &InitiativeState::Failed("Battle server unavailable".to_owned()),
+    )
+    .expect("failed card stays retryable");
+    assert!(failed.enabled);
+    assert_eq!(failed.action, Some(ROLL_INITIATIVE_ACTION));
+    assert_eq!(failed.status.as_deref(), Some("Battle server unavailable"));
+}

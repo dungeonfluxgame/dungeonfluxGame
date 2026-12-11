@@ -211,6 +211,7 @@ fn quiet_change(character: &str) -> SceneChange {
         edit: ScreenEdit::Cue {
             cue: CharacterCue {
                 character: character.to_owned(),
+                display_name: None,
                 kind: CueKind::Quiet,
             },
         },

@@ -226,3 +226,61 @@ fn the_portrait_holds_the_whole_face_with_room_above_the_head() {
     assert!(crop.left_permille < face.left_permille);
     assert!(crop.left_permille + crop.width_permille > face.right_permille);
 }
+
+#[test]
+fn a_cue_with_display_name_shows_the_human_name_even_when_layout_is_missing_or_omits_the_slug() {
+    use crate::fixture::Fixture;
+    use crate::lobby::change::ScreenEdit;
+    use crate::scene::SceneOverlay;
+
+    let fixture = Fixture::parse(
+        r#"{
+            "name": "Base",
+            "tv": {"place": "Here", "status": {"kind": "ok"}, "elements": [], "caption": null},
+            "phone": {"hero": "Rihanna", "status": {"kind": "ok"}}
+        }"#,
+    )
+    .expect("fixture parses");
+    let mut overlay = SceneOverlay::default();
+    overlay
+        .apply_screen(
+            ScreenEdit::Cue {
+                cue: CharacterCue {
+                    character: "hero-3".to_owned(),
+                    display_name: Some("Rihanna".to_owned()),
+                    kind: CueKind::Speaking {
+                        line: "Check the side alley.".to_owned(),
+                    },
+                },
+            },
+            &fixture,
+        )
+        .expect("applies cue");
+    let crate::overlay::Edit::Set(roleplay) = &overlay.roleplay else {
+        panic!("expected roleplay card");
+    };
+
+    // When layout is None (e.g., fresh plate awaiting SAM3), SpeakerCard must show "Rihanna",
+    // never "hero-3".
+    let card_no_layout = speaker_card(&roleplay.bubbles, None, None).expect("off-screen card");
+    assert_eq!(card_no_layout.character, "hero-3");
+    assert_eq!(card_no_layout.name, "Rihanna");
+    assert_ne!(card_no_layout.name, "hero-3");
+    assert_eq!(bubble_name(&roleplay.bubbles[0], None), "Rihanna");
+
+    // When layout exists but lacks "hero-3" (e.g., SAM3 missed seat 3), SpeakerCard still shows
+    // "Rihanna".
+    let room_without_seat3 = room();
+    let card_missing_region = speaker_card(
+        &roleplay.bubbles,
+        Some(&room_without_seat3),
+        Some(&room_without_seat3),
+    )
+    .expect("off-screen card when region omitted");
+    assert_eq!(card_missing_region.name, "Rihanna");
+    assert_ne!(card_missing_region.name, "hero-3");
+    assert_eq!(
+        bubble_name(&roleplay.bubbles[0], Some(&room_without_seat3)),
+        "Rihanna"
+    );
+}

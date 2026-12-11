@@ -14,7 +14,10 @@ use crate::fixture::RollKind;
 use crate::kit::roll_card::{Tone, mode_word, outcome_word};
 use crate::phone_kit::PhonePanels;
 use crate::phone_kit::page::{Block, Chip, Mark, Row, Stat};
-use crate::phone_kit::shell::{EmptyState, PillTone};
+pub use crate::phone_kit::roll::{
+    InitiativeCard, InitiativeState, PLAY_SEAT_BATTLE_INITIATIVE, ROLL_INITIATIVE_ACTION,
+};
+use crate::phone_kit::shell::{ButtonKind, ButtonSpec, EmptyState, PillTone};
 use crate::seat::screen::SeatTap;
 use crate::seat::wire::{PendingRoll, SEAT_TROUBLE_WORDS, SeatCheck, SeatErrorKind, SeatRolled};
 use crate::timeline::cut;
@@ -712,6 +715,33 @@ fn check_row(
     }
 }
 
+/// Builds the Roll tab's Initiative blocks (`Roll Initiative` CTA button, rolling disabled state,
+/// active-battle notice, and failure notice) from an [`InitiativeCard`] (`ALPHA-129`).
+pub fn initiative_blocks(card: &InitiativeCard) -> Vec<Block> {
+    if card.in_battle {
+        return vec![Block::Notice {
+            tone: PillTone::Accent,
+            text: card.title.to_owned(),
+        }];
+    }
+    let mut blocks = vec![Block::Buttons {
+        buttons: vec![ButtonSpec {
+            label: card.button_label.to_owned(),
+            kind: ButtonKind::Primary,
+            enabled: card.enabled,
+            reason: (!card.enabled).then(|| card.subtitle.to_owned()),
+            action: card.action.map(str::to_owned),
+        }],
+    }];
+    if let Some(status) = &card.status {
+        blocks.push(Block::Notice {
+            tone: PillTone::Warn,
+            text: status.clone(),
+        });
+    }
+    blocks
+}
+
 /// The checks the sheet offers: each skill, ability and saving throw with what it adds, and Roll
 /// to ask the table for it (the check judge sets the difficulty, the host rolls); the roll the
 /// table calls for (`called`) and the last roll asked for above them.
@@ -720,6 +750,17 @@ pub fn roll_page(
     shown: Option<&RollShown>,
     called: Option<&PendingRoll>,
 ) -> PhonePanels {
+    roll_page_with_initiative(pages, shown, called, None)
+}
+
+/// Like [`roll_page`], prepending the live-play `"Roll Initiative"` combat launcher blocks when
+/// `initiative` is provided (`ALPHA-129`).
+pub fn roll_page_with_initiative(
+    pages: &SeatPages,
+    shown: Option<&RollShown>,
+    called: Option<&PendingRoll>,
+    initiative: Option<&InitiativeCard>,
+) -> PhonePanels {
     let Some(sheet) = &pages.sheet else {
         return no_sheet();
     };
@@ -727,12 +768,13 @@ pub fn roll_page(
     let called_check = called_check.as_ref();
     let mut skills: Vec<_> = sheet.skills.iter().collect();
     skills.sort_by_key(|skill| (std::cmp::Reverse(skill.bonus), skill.name.clone()));
-    let mut blocks = vec![Block::Heading {
+    let mut blocks = initiative.map(initiative_blocks).unwrap_or_default();
+    blocks.push(Block::Heading {
         text: "Your checks".to_owned(),
         caption: Some(
             "Tap Roll: the table sets what it takes, and the server rolls the dice.".to_owned(),
         ),
-    }];
+    });
     if let Some(called) = called {
         blocks.push(Block::Rows {
             rows: vec![called_row(called)],

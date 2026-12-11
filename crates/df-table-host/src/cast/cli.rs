@@ -44,6 +44,7 @@ pub fn parse_cue(words: &[String]) -> Result<CastCommand, CommandError> {
     };
     Ok(CastCommand::Cue(CharacterCue {
         character: character.clone(),
+        display_name: None,
         kind,
     }))
 }

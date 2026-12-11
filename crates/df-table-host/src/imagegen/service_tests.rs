@@ -982,11 +982,11 @@ async fn the_soft_cap_holds_the_pictures_a_plate_carries_below_the_backend_and_n
     let generator = rig.generator(Arc::clone(&backend));
     let limits = |generator: &ImageGenerator| generator.backend_limits().maximum_pictures;
     let backend_maximum = super::backend::ImageBackend::limits(backend.as_ref()).maximum_pictures;
-    assert!(backend_maximum > 3);
+    assert!(backend_maximum > super::limits::DEFAULT_REFERENCE_CAP);
     assert_eq!(
         limits(&generator),
-        3,
-        "three pictures unless the owner sets another"
+        super::limits::DEFAULT_REFERENCE_CAP,
+        "five pictures unless the owner sets another"
     );
     generator.set_reference_cap(&rig.running.state, 2);
     assert_eq!(limits(&generator), 2);

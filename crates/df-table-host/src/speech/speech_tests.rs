@@ -1471,3 +1471,350 @@ async fn mismatched_persisted_npc_voice_is_recast_once_to_matching_gender() {
         "persisted matching female stock voice is reused with zero extra catalog queries"
     );
 }
+
+#[test]
+fn voice_age_closed_keys_and_default() {
+    use super::service::VoiceAge;
+
+    assert_closed_keys(&VoiceAge::ALL, VoiceAge::key, VoiceAge::from_key);
+    assert_eq!(VoiceAge::default(), VoiceAge::Adult);
+    assert_eq!(VoiceAge::from_key("child"), Some(VoiceAge::Child));
+    assert_eq!(VoiceAge::from_key(" ADULT "), Some(VoiceAge::Adult));
+    assert_eq!(VoiceAge::from_key("Elder"), Some(VoiceAge::Elder));
+    assert_eq!(VoiceAge::from_key("teen"), None);
+    assert_eq!(VoiceAge::from_key("senior"), None);
+    assert_eq!(VoiceAge::from_key(""), None);
+}
+
+#[tokio::test]
+async fn child_npc_selects_listed_child_voice_and_falls_back_cleanly_on_premade_only_accounts() {
+    use std::collections::BTreeMap;
+
+    use df_providers::SupplierVoice;
+
+    use super::provider::VoiceListing;
+    use super::service::{VoiceAge, VoiceGender};
+
+    let make_voice = |id: &str, name: &str, gender: &str, age: &str| {
+        let labels = BTreeMap::from([
+            ("gender".to_owned(), gender.to_owned()),
+            ("age".to_owned(), age.to_owned()),
+        ]);
+        SupplierVoice::new(id, name, labels, None).unwrap()
+    };
+
+    let austin_id = "Xb3zeLrTi6F4ziIcXdwk";
+    let valf_id = "loY1uopAz31XyhAEhNSa";
+    let teddy_id = "XjGYkUkzth8BPs29fmcV";
+    let emmaline_id = "nDJIICjR9zfJExIFeSCN";
+    let tilly_id = "MkTSSXNgnBULS6ek4pon";
+    let georgia_id = "h5EerLZbdVHFXe9rEGjM";
+    let neutral_child_id = "emSmWzY0c0xtx5IFMCVv";
+
+    let brian_id = "nPczCjzI2devNBz1zQrb";
+    let bill_id = "pqHfZKP75CvOlQylNhV4";
+    let liam_id = "TX3LPaxmHKxFdv7VOQHJ";
+    let sarah_id = "EXAVITQu4vr4xnSDxMaL";
+    let alice_id = "Xb7hH8MSUJpSbSDYk0k2";
+
+    let male_child_ids = [austin_id, valf_id, teddy_id];
+    let female_child_ids = [emmaline_id, tilly_id, georgia_id];
+
+    // 1. Account with curated child voices listed alongside adult voices.
+    let full_catalog = vec![
+        make_voice(brian_id, "Brian", "male", "middle_aged"),
+        make_voice(bill_id, "Bill", "male", "old"),
+        make_voice(liam_id, "Liam", "male", "young"),
+        make_voice(sarah_id, "Sarah", "female", "young"),
+        make_voice(alice_id, "Alice", "female", "middle_aged"),
+        make_voice(austin_id, "Austin", "male", "young"),
+        make_voice(valf_id, "Valf", "male", "young"),
+        make_voice(teddy_id, "Teddy Twinkle", "male", "young"),
+        make_voice(emmaline_id, "Emmaline", "female", "young"),
+        make_voice(tilly_id, "Tilly", "female", "young"),
+        make_voice(georgia_id, "Georgia K", "female", "young"),
+        make_voice(neutral_child_id, "Sarah Youthful", "female", "young"),
+    ];
+    let host =
+        speech_host(FakePort::answering().listing(Ok(VoiceListing::Listed(full_catalog)))).await;
+    let speech = speech_over(&host.running.state, &host.fake);
+
+    let finn_first = speech
+        .speak_as_with_profile(
+            "Finn Venn",
+            VoiceGender::Male,
+            VoiceAge::Child,
+            "I saw lantern light by the mill!",
+        )
+        .await
+        .expect("voiced");
+    assert!(matches!(finn_first, Voiced::Played { .. }));
+    let listings_after_finn_first = host.fake.listings();
+
+    let finn_second = speech
+        .speak_as_with_profile(
+            "Finn Venn",
+            VoiceGender::Male,
+            VoiceAge::Child,
+            "Come quick before it goes out!",
+        )
+        .await
+        .expect("voiced");
+    assert!(matches!(finn_second, Voiced::Played { .. }));
+    assert_eq!(
+        host.fake.listings(),
+        listings_after_finn_first,
+        "persisted curated child voice is reused with zero extra catalog queries"
+    );
+
+    let pippa = speech
+        .speak_as_with_profile(
+            "Pippa",
+            VoiceGender::Female,
+            VoiceAge::Child,
+            "Wait for me!",
+        )
+        .await
+        .expect("voiced");
+    assert!(matches!(pippa, Voiced::Played { .. }));
+
+    let mote = speech
+        .speak_as_with_profile(
+            "Mote",
+            VoiceGender::Neutral,
+            VoiceAge::Child,
+            "Who goes there?",
+        )
+        .await
+        .expect("voiced");
+    assert!(matches!(mote, Voiced::Played { .. }));
+
+    // Adult male in the same catalog must NOT be assigned a curated child voice.
+    let bram = speech
+        .speak_as_with_gender("Bram", VoiceGender::Male, "Stand clear of the forge.")
+        .await
+        .expect("voiced");
+    assert!(matches!(bram, Voiced::Played { .. }));
+
+    let spoken = host.fake.voices();
+    assert_eq!(spoken.len(), 5);
+    assert!(
+        male_child_ids.contains(&spoken[0].as_str()),
+        "Finn Venn must receive a listed male child voice, got {}",
+        spoken[0]
+    );
+    assert_eq!(spoken[0], spoken[1], "Finn keeps the same child voice");
+    assert!(
+        female_child_ids.contains(&spoken[2].as_str()),
+        "Pippa must receive a listed female child voice, got {}",
+        spoken[2]
+    );
+    assert_eq!(
+        spoken[3], neutral_child_id,
+        "Neutral child selects the listed neutral child voice"
+    );
+    assert!(
+        !male_child_ids.contains(&spoken[4].as_str()),
+        "Adult male Bram must never be assigned a child voice, got {}",
+        spoken[4]
+    );
+    assert!(
+        host.lines().iter().any(|line| {
+            line.starts_with("SPEECH npc_voice_assigned character=finn_venn gender=male voice_id=")
+                && line.contains(" age=child ")
+                && line.ends_with(" given=true")
+        }),
+        "expected child audit line, got {:?}",
+        host.lines()
+    );
+
+    // 2. Fresh account with ONLY premade adult voices (no library child voices added):
+    //    never emits an unlisted library id (avoiding 404) and picks youthful `young` voice.
+    let premade_only = vec![
+        make_voice(brian_id, "Brian", "male", "middle_aged"),
+        make_voice(bill_id, "Bill", "male", "old"),
+        make_voice(liam_id, "Liam", "male", "young"),
+        make_voice(sarah_id, "Sarah", "female", "young"),
+        make_voice(alice_id, "Alice", "female", "middle_aged"),
+    ];
+    let fresh_host =
+        speech_host(FakePort::answering().listing(Ok(VoiceListing::Listed(premade_only)))).await;
+    let fresh_speech = speech_over(&fresh_host.running.state, &fresh_host.fake);
+
+    let fresh_finn = fresh_speech
+        .speak_as_with_profile(
+            "Finn Venn",
+            VoiceGender::Male,
+            VoiceAge::Child,
+            "Did you hear that?",
+        )
+        .await
+        .expect("voiced");
+    assert!(matches!(fresh_finn, Voiced::Played { .. }));
+    let fresh_pippa = fresh_speech
+        .speak_as_with_profile(
+            "Pippa",
+            VoiceGender::Female,
+            VoiceAge::Child,
+            "Over by the well!",
+        )
+        .await
+        .expect("voiced");
+    assert!(matches!(fresh_pippa, Voiced::Played { .. }));
+
+    let fresh_voices = fresh_host.fake.voices();
+    assert_eq!(
+        fresh_voices[0], liam_id,
+        "fresh account falls back to listed young male voice instead of Brian/Bill or 404 id"
+    );
+    assert_eq!(
+        fresh_voices[1], sarah_id,
+        "fresh account falls back to listed young female voice instead of Alice or 404 id"
+    );
+
+    // 3. Unlisted port: falls back cleanly without error to a premade youthful male voice.
+    let unlisted_host = speech_host(FakePort::answering()).await;
+    let unlisted_speech = speech_over(&unlisted_host.running.state, &unlisted_host.fake);
+    let unlisted_finn = unlisted_speech
+        .speak_as_with_profile("Finn Venn", VoiceGender::Male, VoiceAge::Child, "Hello!")
+        .await
+        .expect("voiced");
+    assert!(matches!(unlisted_finn, Voiced::Played { .. }));
+    let unlisted_voice = &unlisted_host.fake.voices()[0];
+    assert_ne!(unlisted_voice, brian_id);
+    assert!(
+        !male_child_ids.contains(&unlisted_voice.as_str()),
+        "unlisted port must not emit unverified library voice ids, got {unlisted_voice}"
+    );
+
+    // 4. Legacy persisted adult voice for a child NPC upgrades once when a child voice is listed.
+    let upgrade_catalog = vec![
+        make_voice(brian_id, "Brian", "male", "middle_aged"),
+        make_voice(austin_id, "Austin", "male", "young"),
+    ];
+    let upgrade_host =
+        speech_host(FakePort::answering().listing(Ok(VoiceListing::Listed(upgrade_catalog)))).await;
+    upgrade_host.running.write_asset(
+        "voices.json",
+        &format!(r#"{{"default": "voice-default-id", "voices": {{"finn_venn": "{brian_id}"}}}}"#),
+    );
+    let upgrade_speech = speech_over(&upgrade_host.running.state, &upgrade_host.fake);
+    let upgraded = upgrade_speech
+        .speak_as_with_profile("Finn Venn", VoiceGender::Male, VoiceAge::Child, "Look!")
+        .await
+        .expect("voiced");
+    assert!(matches!(upgraded, Voiced::Played { .. }));
+    let after_upgrade = upgrade_speech
+        .speak_as_with_profile("Finn Venn", VoiceGender::Male, VoiceAge::Child, "Up there!")
+        .await
+        .expect("voiced");
+    assert!(matches!(after_upgrade, Voiced::Played { .. }));
+    assert_eq!(
+        upgrade_host.fake.voices(),
+        vec![austin_id.to_owned(), austin_id.to_owned()]
+    );
+    assert_eq!(upgrade_host.fake.listings(), 1);
+}
+
+#[tokio::test]
+async fn elder_npc_prefers_old_then_middle_aged_listed_voices() {
+    use std::collections::BTreeMap;
+
+    use df_providers::SupplierVoice;
+
+    use super::provider::VoiceListing;
+    use super::service::{VoiceAge, VoiceGender};
+
+    let make_voice = |id: &str, name: &str, gender: &str, age: &str| {
+        let labels = BTreeMap::from([
+            ("gender".to_owned(), gender.to_owned()),
+            ("age".to_owned(), age.to_owned()),
+        ]);
+        SupplierVoice::new(id, name, labels, None).unwrap()
+    };
+
+    let liam_id = "TX3LPaxmHKxFdv7VOQHJ";
+    let george_id = "JBFqnCBsd6RMkjVDRZzb";
+    let bill_id = "pqHfZKP75CvOlQylNhV4";
+    let sarah_id = "EXAVITQu4vr4xnSDxMaL";
+    let alice_id = "Xb7hH8MSUJpSbSDYk0k2";
+
+    let catalog = vec![
+        make_voice(liam_id, "Liam", "male", "young"),
+        make_voice(george_id, "George", "male", "middle_aged"),
+        make_voice(bill_id, "Bill", "male", "old"),
+        make_voice(sarah_id, "Sarah", "female", "young"),
+        make_voice(alice_id, "Alice", "female", "middle_aged"),
+    ];
+    let host = speech_host(FakePort::answering().listing(Ok(VoiceListing::Listed(catalog)))).await;
+    let speech = speech_over(&host.running.state, &host.fake);
+
+    let corvus = speech
+        .speak_as_with_profile(
+            "Old Corvus",
+            VoiceGender::Male,
+            VoiceAge::Elder,
+            "I remember when that bridge was stone.",
+        )
+        .await
+        .expect("voiced");
+    assert!(matches!(corvus, Voiced::Played { .. }));
+
+    let vess = speech
+        .speak_as_with_profile(
+            "Grandmother Vess",
+            VoiceGender::Female,
+            VoiceAge::Elder,
+            "Sit by the hearth, child.",
+        )
+        .await
+        .expect("voiced");
+    assert!(matches!(vess, Voiced::Played { .. }));
+
+    let voices = host.fake.voices();
+    assert_eq!(
+        voices[0], bill_id,
+        "male elder must prefer `old` voice Bill over middle_aged/young"
+    );
+    assert_eq!(
+        voices[1], alice_id,
+        "female elder must prefer `middle_aged` voice Alice when no `old` female voice is listed"
+    );
+}
+
+#[test]
+fn child_voice_env_overrides_take_precedence_for_matching_gender() {
+    use super::service::{
+        CHILD_FEMALE_VOICE_VARIABLE, CHILD_MALE_VOICE_VARIABLE, ChildVoiceOverrides, VoiceAge,
+        VoiceGender, VoicePickContext, pick_distinct_npc_voice,
+    };
+
+    assert_eq!(CHILD_MALE_VOICE_VARIABLE, "DF_ELEVENLABS_CHILD_MALE_VOICE");
+    assert_eq!(
+        CHILD_FEMALE_VOICE_VARIABLE,
+        "DF_ELEVENLABS_CHILD_FEMALE_VOICE"
+    );
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let book = VoiceBook::read(&dir.path().join(VOICES_FILE)).unwrap();
+    let overrides = ChildVoiceOverrides {
+        male: Some("custom-boy-voice".to_owned()),
+        female: Some("custom-girl-voice".to_owned()),
+    };
+    let ctx = VoicePickContext {
+        narrator_voice: Some("voice-narrator"),
+        in_use: &[],
+        listed: &[],
+        book: &book,
+        child_overrides: &overrides,
+    };
+
+    assert_eq!(
+        pick_distinct_npc_voice("finn_venn", VoiceGender::Male, VoiceAge::Child, &ctx).as_deref(),
+        Some("custom-boy-voice")
+    );
+    assert_eq!(
+        pick_distinct_npc_voice("pippa", VoiceGender::Female, VoiceAge::Child, &ctx).as_deref(),
+        Some("custom-girl-voice")
+    );
+}

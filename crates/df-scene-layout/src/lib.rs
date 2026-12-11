@@ -985,11 +985,15 @@ pub enum CueKind {
 }
 
 /// One cue about one character, by name. The display resolves the name against the shot's
-/// layout; a name the layout does not have is refused, never drawn somewhere else.
+/// layout; when a cue also carries `display_name`, bubbles and off-screen speaker cards show that
+/// human-readable name instead of leaking the raw region label if the layout omits the character.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CharacterCue {
     /// The character's name, as the layout labels it.
     pub character: String,
+    /// Optional human-readable speaker name shown when the layout cannot resolve `character`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     /// What the character is doing.
     #[serde(flatten)]
     pub kind: CueKind,

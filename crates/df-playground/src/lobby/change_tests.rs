@@ -749,6 +749,7 @@ fn a_cue_gives_a_character_its_own_bubble_and_quiet_takes_it_away() {
             ScreenEdit::Cue {
                 cue: CharacterCue {
                     character: character.to_owned(),
+                    display_name: None,
                     kind,
                 },
             },
@@ -809,6 +810,55 @@ fn a_cue_gives_a_character_its_own_bubble_and_quiet_takes_it_away() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn a_cue_with_display_name_keeps_the_human_name_and_region_anchor_separate() {
+    use crate::image_layout::{CharacterCue, CueKind};
+    let tv = base();
+    let mut overlay = crate::scene::SceneOverlay::default();
+    overlay
+        .apply_screen(
+            ScreenEdit::Cue {
+                cue: CharacterCue {
+                    character: "hero-3".to_owned(),
+                    display_name: Some("Rihanna".to_owned()),
+                    kind: CueKind::Speaking {
+                        line: "Hold the lantern steady.".to_owned(),
+                    },
+                },
+            },
+            &tv,
+        )
+        .expect("speaks");
+    let crate::overlay::Edit::Set(card) = &overlay.roleplay else {
+        panic!("expected roleplay overlay");
+    };
+    assert_eq!(card.bubbles.len(), 1);
+    assert_eq!(card.bubbles[0].speaker, "Rihanna");
+    assert_eq!(
+        card.bubbles[0].anchor.as_ref().unwrap().region,
+        "hero-3",
+        "anchor must keep the SAM3 region slug"
+    );
+
+    // Blank display_name falls back to the character slug.
+    overlay
+        .apply_screen(
+            ScreenEdit::Cue {
+                cue: CharacterCue {
+                    character: "hero-3".to_owned(),
+                    display_name: Some("   ".to_owned()),
+                    kind: CueKind::Thinking,
+                },
+            },
+            &tv,
+        )
+        .expect("thinks");
+    let crate::overlay::Edit::Set(card) = &overlay.roleplay else {
+        panic!("expected roleplay overlay");
+    };
+    assert_eq!(card.bubbles[0].speaker, "hero-3");
 }
 
 #[test]

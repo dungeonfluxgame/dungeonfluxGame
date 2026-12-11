@@ -75,7 +75,7 @@ pub use self::routes::router_with;
 pub(crate) use self::routes::router_with;
 pub(crate) use self::service::sound_change;
 pub use self::service::{
-    Speech, TtsSpeaker, TtsUtterance, VoiceGender, voice_gender_from_presentation,
+    Speech, TtsSpeaker, TtsUtterance, VoiceAge, VoiceGender, voice_gender_from_presentation,
 };
 
 #[cfg(all(test, feature = "dev-surfaces"))]

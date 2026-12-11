@@ -1168,3 +1168,53 @@
   display: block;
   background: #090b10;
 }
+
+/* One-tap "Roll Initiative" battle CTA card in the Phone Roll tab (ALPHA-129). */
+.ph-initiative-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  --rim: var(--ph-rim-lit);
+  --fill: linear-gradient(180deg, #211808e6, #0b0d17eb);
+  --glow: #f1c46a88;
+}
+.ph-initiative-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.ph-initiative-glyph {
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  color: var(--ui-tone-narrator);
+  filter: drop-shadow(0 0 6px #f1c46a99);
+}
+.ph-initiative-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ph-initiative-title {
+  margin: 0;
+  font: 600 var(--ph-t-lead)/1.2 var(--ui-font);
+  color: var(--ui-text-strong);
+  text-shadow: 0 0 12px #f1d9a066, 0 1px 3px #000;
+}
+.ph-initiative-sub {
+  margin: 0;
+  font: 400 var(--ph-t-small)/1.35 var(--ui-font-sans);
+  color: var(--ui-muted-warm);
+}
+.ph-initiative-btn {
+  width: 100%;
+  min-height: 48px;
+  font-weight: 600;
+  letter-spacing: .03em;
+}
+.ph-initiative-status,
+.ph-initiative-active {
+  margin-top: 2px;
+}

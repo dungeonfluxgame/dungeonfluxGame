@@ -99,6 +99,8 @@ pub mod path {
     pub const PLAY_SEAT_HOST_SKIP: &str = "/play/seat/host/skip";
     /// POST a `HostSeatTarget`: host phone removes/kicks another seat from the table.
     pub const PLAY_SEAT_HOST_KICK: &str = "/play/seat/host/kick";
+    /// POST optional battle launch JSON: any seated player rolls initiative to launch a 3D battle.
+    pub const PLAY_SEAT_BATTLE_INITIATIVE: &str = "/play/seat/battle/initiative";
     /// POST a `RunnerResumeState`: checkpoints the running story adventure on disk.
     pub const SAVE: &str = "/dev/players/save";
     /// GET: lists saved adventures and their available dev rewind points.
@@ -3274,42 +3276,18 @@ async fn host_launch_battle(
         Ok(pair) => pair,
         Err(error) => return answer_phone::<()>(&state, Err(error)),
     };
-    let level = match req
-        .scene
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some("barn") => "58d333ae".to_owned(),
-        Some("church") | None => "34eb266d".to_owned(),
-        Some(other) => other.to_owned(),
-    };
-    let preset = req
+    let launch_req = crate::battle_session::resolve_quick_battle_request(
+        req.scene.as_deref(),
+        req.preset.as_deref(),
+        req.title.as_deref(),
+    );
+    let level = launch_req.level.clone();
+    let preset = launch_req
         .preset
         .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("bandit_captain")
+        .unwrap_or(crate::battle_session::DEFAULT_BATTLE_PRESET)
         .to_owned();
-    let title = req
-        .title
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Tactical Skirmish")
-        .to_owned();
-    match crate::battle_session::launch_battle(
-        &state,
-        crate::battle_session::LaunchBattleRequest {
-            level: level.clone(),
-            title: Some(title),
-            encounter_id: None,
-            battle_url: None,
-            preset: Some(preset.clone()),
-        },
-    )
-    .await
-    {
+    match crate::battle_session::launch_battle(&state, launch_req).await {
         Ok(reply) => {
             state.record_line_and_echo(format!(
                 "SEAT host_battle_launch host={host_seat} level={level} preset={preset}"
@@ -3348,6 +3326,156 @@ async fn host_finish_battle(State(state): State<Arc<AppState>>, headers: HeaderM
     let reply = crate::battle_session::finish_battle(&state, None).await;
     state.record_line_and_echo(format!("SEAT host_battle_finish host={host_seat}"));
     (StatusCode::OK, axum::Json(reply)).into_response()
+}
+
+/// Resolves a seated caller from either `x-df-seat-key` header or the `df_seat_key` session cookie.
+async fn seat_caller_from_header_or_cookie(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<SeatCaller, SeatError> {
+    if headers.contains_key(df_playground::path::SEAT_KEY_HEADER) {
+        return SeatCaller::of(state, headers).await;
+    }
+    if let Some(cookie_key) = crate::state::seat_key_from_headers(headers)
+        && let Ok(header_val) = HeaderValue::from_str(cookie_key)
+    {
+        let mut merged = headers.clone();
+        merged.insert(df_playground::path::SEAT_KEY_HEADER, header_val);
+        return SeatCaller::of(state, &merged).await;
+    }
+    SeatCaller::of(state, headers).await
+}
+
+/// `POST path::PLAY_SEAT_BATTLE_INITIATIVE`: allows any seated player in live play to roll
+/// initiative and launch a 3D tactical battle immediately (`ALPHA-129`).
+async fn seat_roll_initiative(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let caller = match seat_caller_from_header_or_cookie(&state, &headers).await {
+        Ok(caller) => caller,
+        Err(error) => {
+            state.record_line(format!("SEAT refused reason={}", error.key()));
+            let status = match error {
+                SeatError::MissingKey
+                | SeatError::InvalidKey
+                | SeatError::UnknownKey
+                | SeatError::UnknownSeat { .. } => StatusCode::UNAUTHORIZED,
+                _ => error.status(),
+            };
+            return (
+                status,
+                axum::Json(serde_json::json!({ "error": error.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    let seat = caller.record.seat;
+    if let Err(error) = check_seat_custody(&state, seat).await {
+        state.record_line(format!("SEAT refused reason={}", error.key()));
+        return (
+            StatusCode::FORBIDDEN,
+            axum::Json(serde_json::json!({ "error": error.to_string() })),
+        )
+            .into_response();
+    }
+    let engine = match state.engine() {
+        Ok(engine) => engine,
+        Err(_) => {
+            return (
+                StatusCode::CONFLICT,
+                axum::Json(serde_json::json!({
+                    "error": "The table is not playing right now."
+                })),
+            )
+                .into_response();
+        }
+    };
+    let view = match table::quiet_view(engine, seat).await {
+        Ok(view) => view,
+        Err(error) => {
+            state.record_line(format!("SEAT refused reason={}", error.key()));
+            return (
+                StatusCode::FORBIDDEN,
+                axum::Json(serde_json::json!({ "error": error.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    if table::is_gathering(&view) {
+        return (
+            StatusCode::CONFLICT,
+            axum::Json(serde_json::json!({
+                "error": "Start the adventure before rolling initiative."
+            })),
+        )
+            .into_response();
+    }
+    if !table::is_seated(&view) {
+        return (
+            StatusCode::FORBIDDEN,
+            axum::Json(serde_json::json!({
+                "error": "Your seat is not currently seated at the table."
+            })),
+        )
+            .into_response();
+    }
+    let req: HostBattleLaunchBody = match body {
+        Ok(raw) if raw.iter().all(u8::is_ascii_whitespace) => HostBattleLaunchBody::default(),
+        other => match read_body(other) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                let seat_err = SeatError::from(error);
+                state.record_line(format!("SEAT refused reason={}", seat_err.key()));
+                return (
+                    seat_err.status(),
+                    axum::Json(serde_json::json!({ "error": seat_err.to_string() })),
+                )
+                    .into_response();
+            }
+        },
+    };
+    let hero = match state.seats().open().await {
+        Ok(mut open) => seat_hero_name(open.books(), seat),
+        Err(_) => caller.record.name.clone(),
+    };
+    let opening_beat = format!("{hero} rolls Initiative — steel flashes as combat erupts!");
+    match crate::battle_session::launch_quick_battle(
+        &state,
+        req.scene.as_deref(),
+        req.preset.as_deref(),
+        req.title.as_deref(),
+        Some(&opening_beat),
+    )
+    .await
+    {
+        Ok(reply) => {
+            let level = reply
+                .battle
+                .as_ref()
+                .map_or("-", |battle| battle.level.as_str());
+            state.record_line_and_echo(format!("SEAT battle_initiative seat={seat} level={level}"));
+            (StatusCode::OK, axum::Json(reply)).into_response()
+        }
+        Err(crate::battle_session::BattleSessionError::AlreadyActive) => (
+            StatusCode::CONFLICT,
+            axum::Json(serde_json::json!({
+                "error": "A 3D battle is already in progress."
+            })),
+        )
+            .into_response(),
+        Err(error) => {
+            state.record_line_and_echo(format!(
+                "SEAT battle_initiative_failed seat={seat} cause={error}"
+            ));
+            (
+                StatusCode::BAD_GATEWAY,
+                axum::Json(serde_json::json!({ "error": error.to_string() })),
+            )
+                .into_response()
+        }
+    }
 }
 
 /// `POST PLAY_HERO_CHRONICLE`: player's end-of-run choice to keep the adventure's story (and
@@ -3791,6 +3919,10 @@ pub(crate) fn player_router(state: Arc<AppState>) -> Router {
         .route(path::PLAY_SEAT_HOST_KICK, post(host_kick_seat))
         .route(PLAY_SEAT_HOST_BATTLE, post(host_launch_battle))
         .route(PLAY_SEAT_HOST_BATTLE_FINISH, post(host_finish_battle))
+        .route(
+            path::PLAY_SEAT_BATTLE_INITIATIVE,
+            post(seat_roll_initiative),
+        )
         // A recording is larger than any other body a phone sends: its route takes the speech
         // service's own bound.
         .route(
@@ -4905,5 +5037,237 @@ mod rate_limit_tests {
         );
 
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn seat_roll_initiative_authenticates_non_host_launches_battle_and_guards_duplicates() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use axum::Json;
+        use axum::routing::{get, post};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::{TcpListener, TcpStream};
+
+        use crate::seat::book::Book;
+        use crate::seat::key::KeyHash;
+        use crate::seat::table;
+        use crate::state::AppState;
+        use df_table::lobby::LobbyAction;
+
+        async fn send_post(addr: std::net::SocketAddr, header_line: &str) -> (u16, String) {
+            let mut stream = TcpStream::connect(addr).await.expect("connect");
+            let uri = super::path::PLAY_SEAT_BATTLE_INITIATIVE;
+            let req = format!(
+                "POST {uri} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\
+                 {header_line}Content-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}"
+            );
+            stream.write_all(req.as_bytes()).await.expect("write");
+            let mut raw = Vec::new();
+            stream.read_to_end(&mut raw).await.expect("read");
+            let text = String::from_utf8_lossy(&raw).into_owned();
+            let status = text
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .and_then(|code| code.parse::<u16>().ok())
+                .expect("status code");
+            let body = text
+                .split_once("\r\n\r\n")
+                .map(|(_, b)| b.to_owned())
+                .unwrap_or_default();
+            (status, body)
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let assets = dir.path().join("assets");
+        let fixtures = assets.join("fixtures");
+        std::fs::create_dir_all(&fixtures).expect("fixtures dir");
+        std::fs::write(
+            fixtures.join("table.json"),
+            concat!(
+                r#"{"name":"T","tv":{"place":"P","status":{"kind":"ok"},"elements":[]},"#,
+                r#""phone":{"hero":"H","status":{"kind":"ok"}}}"#,
+            ),
+        )
+        .expect("write fixture");
+        let files = crate::playground::PlaygroundFiles::new(assets, dir.path().join("pkg"));
+        let log = Arc::new(crate::event_log::EventLog::default());
+        let state = Arc::new(AppState::new(
+            df_table::canvas::Canvas::new(df_table::testkit::registry_from(&[
+                df_table::testkit::MARKER_KIND,
+            ])),
+            crate::observe::HostEventSink::new(log, Arc::new(crate::observe::WallClock)),
+            None,
+            dir.path().to_path_buf(),
+            files,
+        ));
+        crate::playground::reconcile_fixtures(&state).expect("reconcile fixtures");
+        crate::engine::routes::start_standalone_engine(&state).expect("start standalone engine");
+
+        let host_key = "1111111111111111111111111111111111111111111111111111111111111111";
+        let guest_key = "2222222222222222222222222222222222222222222222222222222222222222";
+        let unknown_key = "9999999999999999999999999999999999999999999999999999999999999999";
+        let now = super::now_ms();
+        {
+            let mut open = state.seats().open().await.expect("opens books");
+            open.books().seat(
+                &KeyHash::of(host_key),
+                1,
+                crate::seat::book::Holder::Guest,
+                "Aldric",
+                now,
+            );
+            open.books().seat(
+                &KeyHash::of(guest_key),
+                2,
+                crate::seat::book::Holder::Guest,
+                "Lyra",
+                now,
+            );
+            open.save(Book::Seats).await.expect("saves seats");
+        }
+        let _ = state.seats().take_host(1);
+        let engine = state.engine().expect("engine");
+        table::sit_down(engine, 1).await.expect("seat 1 joins");
+        table::sit_down(engine, 2).await.expect("seat 2 joins");
+
+        // Mock df-battle server counting launches.
+        let launch_count = Arc::new(AtomicUsize::new(0));
+        let counter_for_route = Arc::clone(&launch_count);
+        let mock_battle = axum::Router::new()
+            .route(
+                "/battle/levels.json",
+                get(|| async { Json(serde_json::json!({ "levels": [{ "id": "34eb266d" }] })) }),
+            )
+            .route(
+                "/battle/launch/34eb266d",
+                post(move || {
+                    let count = Arc::clone(&counter_for_route);
+                    async move {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        Json(serde_json::json!({ "ok": true }))
+                    }
+                }),
+            )
+            .route(
+                "/battle/state/34eb266d",
+                get(|| async {
+                    Json(serde_json::json!({
+                        "round": 1,
+                        "phase": "active",
+                        "winner": null,
+                        "combatants": [{
+                            "id": "hero-2",
+                            "name": "Lyra",
+                            "side": "heroes",
+                            "hit_points": 20,
+                            "maximum": 20
+                        }]
+                    }))
+                }),
+            );
+        let battle_listener = TcpListener::bind("127.0.0.1:0").await.expect("battle bind");
+        let battle_addr = battle_listener.local_addr().expect("battle addr");
+        let battle_server = tokio::spawn(async move {
+            let _ = axum::serve(battle_listener, mock_battle).await;
+        });
+        state
+            .battle_session()
+            .set_test_upstream_url(format!("http://{battle_addr}"));
+
+        let router = super::player_router(Arc::clone(&state));
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local_addr");
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        // 1. Missing or unknown seat key is refused with 401 Unauthorized.
+        let (status, _) = send_post(addr, "").await;
+        assert_eq!(status, 401, "missing seat key must be 401");
+        let unknown_hdr = format!(
+            "{}: {unknown_key}\r\n",
+            df_playground::path::SEAT_KEY_HEADER
+        );
+        let (status, _) = send_post(addr, &unknown_hdr).await;
+        assert_eq!(status, 401, "unseated caller must be 401");
+
+        // 2. While still gathering in the lobby, rolling initiative is refused with 409 Conflict.
+        let guest_hdr = format!("{}: {guest_key}\r\n", df_playground::path::SEAT_KEY_HEADER);
+        let (status, _) = send_post(addr, &guest_hdr).await;
+        assert_eq!(status, 409, "lobby gathering must return 409");
+        assert_eq!(launch_count.load(Ordering::SeqCst), 0);
+
+        // 3. Transition the table into live play; non-host Seat 2 launches battle cleanly.
+        assert_eq!(
+            table::act(engine, 1, LobbyAction::Ready)
+                .await
+                .expect("seat 1 ready"),
+            table::ActionResult::Applied
+        );
+        assert_eq!(
+            table::act(engine, 2, LobbyAction::Ready)
+                .await
+                .expect("seat 2 ready"),
+            table::ActionResult::Applied
+        );
+        let start_outcome = match table::act(engine, 1, LobbyAction::Start).await {
+            Err(crate::seat::request::SeatError::Engine {
+                cause: crate::engine::report::EngineError::TooFast { retry_after_ms },
+            }) => {
+                tokio::time::sleep(std::time::Duration::from_millis(
+                    retry_after_ms.unwrap_or(1_000).saturating_add(50),
+                ))
+                .await;
+                table::act(engine, 1, LobbyAction::Start)
+                    .await
+                    .expect("start game after pace window")
+            }
+            other => other.expect("start game"),
+        };
+        assert_eq!(start_outcome, table::ActionResult::Applied);
+        assert!(
+            !crate::seat::lobby::gathering(&state).await,
+            "table must be in live play after LobbyAction::Start"
+        );
+
+        let (status, body) = send_post(addr, &guest_hdr).await;
+        assert_eq!(
+            status, 200,
+            "non-host live play must launch 3D battle: {body}"
+        );
+        assert_eq!(launch_count.load(Ordering::SeqCst), 1);
+        assert!(state.battle_session().status().active);
+        let heard = state.seats().talk().snapshot_heard();
+        assert!(
+            heard.iter().any(|line| {
+                line.text.contains("Lyra rolls Initiative") && line.text.contains("combat erupts")
+            }),
+            "expected initiative transcript beat, got: {heard:?}"
+        );
+
+        // 4. Duplicate launch while battle is active returns 409 Conflict without relaunching.
+        let (dup_status, _) = send_post(addr, &guest_hdr).await;
+        assert_eq!(dup_status, 409, "duplicate launch must return 409 Conflict");
+        assert_eq!(
+            launch_count.load(Ordering::SeqCst),
+            1,
+            "duplicate launch must not invoke df-battle a second time"
+        );
+
+        // 5. After finishing, cookie-based authentication (`df_seat_key`) also works cleanly.
+        let _ = crate::battle_session::finish_battle(&state, None).await;
+        let cookie_hdr = format!("Cookie: {}={guest_key}\r\n", crate::state::SEAT_KEY_COOKIE);
+        let (cookie_status, cookie_body) = send_post(addr, &cookie_hdr).await;
+        assert_eq!(
+            cookie_status, 200,
+            "cookie-authenticated non-host must launch battle: {cookie_body}"
+        );
+        assert_eq!(launch_count.load(Ordering::SeqCst), 2);
+
+        let _ = crate::battle_session::finish_battle(&state, None).await;
+        server.abort();
+        battle_server.abort();
     }
 }

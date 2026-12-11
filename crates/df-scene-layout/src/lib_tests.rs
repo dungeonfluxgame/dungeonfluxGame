@@ -106,6 +106,7 @@ fn cues_read_and_write_as_plain_json() {
     let thinking: CharacterCue =
         serde_json::from_str(r#"{"character":"elf","kind":"thinking"}"#).unwrap();
     assert_eq!(thinking.kind, CueKind::Thinking);
+    assert_eq!(thinking.display_name, None);
     let speaking: CharacterCue =
         serde_json::from_str(r#"{"character":"elf","kind":"speaking","line":"Hello."}"#).unwrap();
     assert_eq!(
@@ -114,6 +115,20 @@ fn cues_read_and_write_as_plain_json() {
             line: "Hello.".to_owned()
         }
     );
+    assert_eq!(speaking.display_name, None);
+    assert!(
+        !serde_json::to_string(&speaking)
+            .unwrap()
+            .contains("display_name")
+    );
+    let named: CharacterCue = serde_json::from_str(
+        r#"{"character":"hero-3","display_name":"Rihanna","kind":"speaking","line":"Stay sharp."}"#,
+    )
+    .unwrap();
+    assert_eq!(named.display_name.as_deref(), Some("Rihanna"));
+    let round_trip: CharacterCue =
+        serde_json::from_str(&serde_json::to_string(&named).unwrap()).unwrap();
+    assert_eq!(round_trip, named);
     assert!(
         serde_json::from_str::<CharacterCue>(r#"{"character":"elf","kind":"shouting"}"#).is_err()
     );

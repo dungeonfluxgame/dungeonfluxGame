@@ -7,6 +7,84 @@ use serde::{Deserialize, Serialize};
 use crate::fixture::{RollMode, RollView};
 use crate::kit::roll_card::{RollCard, mode_word};
 
+/// Action attribute on the Phone `Roll` tab's one-tap "Roll Initiative" button (`ALPHA-129`).
+pub const ROLL_INITIATIVE_ACTION: &str = "seat:roll-initiative";
+/// Seat endpoint that immediately launches a live 3D battle for any seated player (`ALPHA-129`).
+pub const PLAY_SEAT_BATTLE_INITIATIVE: &str = "/play/seat/battle/initiative";
+
+/// Live 3D combat launcher state rendered at the top of the Phone `Roll` tab (`ALPHA-129`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum InitiativeState {
+    /// Live play with no active 3D battle: ready to launch immediately.
+    #[default]
+    Ready,
+    /// Request is currently in flight (`POST /play/seat/battle/initiative`).
+    Rolling,
+    /// A 3D battle is already active on the TV / phones.
+    InBattle,
+    /// Last launch attempt failed; surfaces a clear status message and remains retryable.
+    Failed(String),
+}
+
+/// Pure presentation model for the `Roll` tab's "Roll Initiative" CTA card (`ALPHA-129`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InitiativeCard {
+    pub title: &'static str,
+    pub subtitle: &'static str,
+    pub button_label: &'static str,
+    pub enabled: bool,
+    pub action: Option<&'static str>,
+    pub status: Option<String>,
+    pub in_battle: bool,
+}
+
+impl InitiativeCard {
+    /// Builds the Roll tab's Initiative card model for live play, or `None` outside live play.
+    pub fn for_live_play(in_game: bool, state: &InitiativeState) -> Option<Self> {
+        if !in_game {
+            return None;
+        }
+        Some(match state {
+            InitiativeState::Ready => Self {
+                title: "Roll Initiative",
+                subtitle: "Start a 3D battle right now",
+                button_label: "Roll Initiative",
+                enabled: true,
+                action: Some(ROLL_INITIATIVE_ACTION),
+                status: None,
+                in_battle: false,
+            },
+            InitiativeState::Rolling => Self {
+                title: "Roll Initiative",
+                subtitle: "Start a 3D battle right now",
+                button_label: "Rolling initiative...",
+                enabled: false,
+                action: None,
+                status: None,
+                in_battle: false,
+            },
+            InitiativeState::InBattle => Self {
+                title: "Battle in progress",
+                subtitle: "3D combat is active on the tabletop",
+                button_label: "Battle in progress",
+                enabled: false,
+                action: None,
+                status: None,
+                in_battle: true,
+            },
+            InitiativeState::Failed(message) => Self {
+                title: "Roll Initiative",
+                subtitle: "Start a 3D battle right now",
+                button_label: "Roll Initiative",
+                enabled: true,
+                action: Some(ROLL_INITIATIVE_ACTION),
+                status: Some(message.clone()),
+                in_battle: false,
+            },
+        })
+    }
+}
+
 /// Where the roll stands.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

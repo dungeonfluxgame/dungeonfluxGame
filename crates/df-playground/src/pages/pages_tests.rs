@@ -991,3 +991,118 @@ fn phone_css_keeps_talk_cast_horizontal_transcript_unclipped_and_wait_banner_wra
         ".ph-wait-banner must wrap instead of clipping on one line"
     );
 }
+
+#[test]
+fn roll_tab_renders_roll_initiative_button_when_live_and_hides_it_when_battle_active() {
+    use super::sheet::{
+        InitiativeCard, InitiativeState, ROLL_INITIATIVE_ACTION, roll_page_with_initiative,
+    };
+    use super::wire::{HeroSheetView, SheetAbility, SheetSkill};
+
+    let pages = SeatPages {
+        sheet: Some(HeroSheetView {
+            species: "Human".to_owned(),
+            class: "Fighter".to_owned(),
+            background: "Soldier".to_owned(),
+            alignment: "Neutral Good".to_owned(),
+            level: 3,
+            hit_points: 28,
+            current_hp: Some(28),
+            temp_hp: 0,
+            armor_class: 16,
+            armor_note: "Chain Shirt".to_owned(),
+            initiative: 2,
+            speed_feet: Some(30),
+            size: Some("Medium".to_owned()),
+            proficiency_bonus: 2,
+            passive_perception: 12,
+            abilities: vec![SheetAbility {
+                key: "str".to_owned(),
+                roll_key: "strength".to_owned(),
+                name: "Strength".to_owned(),
+                score: 16,
+                modifier: 3,
+                save: 5,
+                save_proficient: true,
+            }],
+            skills: vec![SheetSkill {
+                key: "athletics".to_owned(),
+                name: "Athletics".to_owned(),
+                ability: "Strength".to_owned(),
+                bonus: 5,
+                source: Some("Fighter".to_owned()),
+                expertise: false,
+                disadvantage: None,
+            }],
+            attacks: Vec::new(),
+            features: Vec::new(),
+            feats: Vec::new(),
+            languages: vec!["Common".to_owned()],
+            tools: Vec::new(),
+            equipment: Vec::new(),
+            coins_gp: 10,
+            hit_dice: Some("3 of 3 d10".to_owned()),
+            uses: Vec::new(),
+            spellcasting: None,
+            backstory: Default::default(),
+            base_backstory: Default::default(),
+            revision: 0,
+            account_id: None,
+            pack: Default::default(),
+            marks: Vec::new(),
+        }),
+        ..SeatPages::default()
+    };
+
+    // Live and not in battle -> renders enabled primary "Roll Initiative" button at top of Roll.
+    let ready_card =
+        InitiativeCard::for_live_play(true, &InitiativeState::Ready).expect("live initiative card");
+    let ready_panels = roll_page_with_initiative(&pages, None, None, Some(&ready_card));
+    assert!(ready_panels.blocks.iter().any(|block| matches!(
+        block,
+        Block::Buttons { buttons } if buttons.iter().any(|btn| {
+            btn.label == "Roll Initiative"
+                && btn.enabled
+                && btn.action.as_deref() == Some(ROLL_INITIATIVE_ACTION)
+        })
+    )));
+
+    // Rolling -> disables button and shows "Rolling initiative...".
+    let rolling_card =
+        InitiativeCard::for_live_play(true, &InitiativeState::Rolling).expect("rolling card");
+    let rolling_panels = roll_page_with_initiative(&pages, None, None, Some(&rolling_card));
+    assert!(rolling_panels.blocks.iter().any(|block| matches!(
+        block,
+        Block::Buttons { buttons } if buttons.iter().any(|btn| {
+            btn.label == "Rolling initiative..." && !btn.enabled && btn.action.is_none()
+        })
+    )));
+
+    // Battle already active -> hides launch button and shows "Battle in progress" notice.
+    let active_card =
+        InitiativeCard::for_live_play(true, &InitiativeState::InBattle).expect("in-battle card");
+    let active_panels = roll_page_with_initiative(&pages, None, None, Some(&active_card));
+    assert!(
+        !active_panels
+            .blocks
+            .iter()
+            .any(|block| matches!(block, Block::Buttons { .. })),
+        "launch button must be hidden while a 3D battle is active"
+    );
+    assert!(active_panels.blocks.iter().any(|block| matches!(
+        block,
+        Block::Notice { text, .. } if text == "Battle in progress"
+    )));
+
+    // Launch failure -> keeps button enabled for retry and surfaces status notice.
+    let failed_card = InitiativeCard::for_live_play(
+        true,
+        &InitiativeState::Failed("Could not start 3D battle: unreachable".to_owned()),
+    )
+    .expect("failed card");
+    let failed_panels = roll_page_with_initiative(&pages, None, None, Some(&failed_card));
+    assert!(failed_panels.blocks.iter().any(|block| matches!(
+        block,
+        Block::Notice { text, .. } if text.contains("unreachable")
+    )));
+}

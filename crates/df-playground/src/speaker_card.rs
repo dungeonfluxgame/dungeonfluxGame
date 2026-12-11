@@ -110,6 +110,7 @@ pub fn bubble_name<'a>(bubble: &'a Bubble, cast: Option<&'a ImageLayout>) -> &'a
         .anchor
         .as_ref()
         .and_then(|anchor| cast?.region(&anchor.region)?.display_name())
+        .filter(|name| !name.trim().is_empty())
         .unwrap_or(&bubble.speaker)
 }
 

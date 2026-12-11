@@ -66,6 +66,41 @@ pub const NARRATIVE_PLOT_MODEL: &str = "gpt-6-luna";
 pub const STORY_STINGER_MEDIA: &str = "sting-reveal.mp3";
 /// Default volume percent for the opening story stinger.
 const STORY_STINGER_VOLUME: u8 = 85;
+/// Breathing room between the opening reveal stinger and the Storyteller's first spoken line
+/// (`ALPHA-131`).
+pub(crate) const OPENING_STINGER_LEAD_DELAY: std::time::Duration =
+    std::time::Duration::from_millis(1_800);
+
+/// Plays the opening Storyteller TTS clip after [`OPENING_STINGER_LEAD_DELAY`] when the reveal
+/// stinger played, so the stinger blooms cleanly before narration starts (`ALPHA-131`). When no
+/// stinger played, the clip was already emitted inline and narration clearing is scheduled at once.
+fn queue_opening_voice_after_stinger(
+    app: &Arc<AppState>,
+    clip_name: Option<String>,
+    clip_bytes: Option<u64>,
+    narration: &str,
+    stinger_played: bool,
+) {
+    let rest = crate::persona::routes::rest_of_narration(narration);
+    if !stinger_played {
+        app.schedule_dm_narration_clear_with_bytes(clip_name, clip_bytes, rest);
+        return;
+    }
+    let Some(clip) = clip_name else {
+        app.schedule_dm_narration_clear_with_bytes(None, None, rest);
+        return;
+    };
+    let delayed_app = Arc::clone(app);
+    tokio::spawn(async move {
+        tokio::time::sleep(OPENING_STINGER_LEAD_DELAY).await;
+        let _ = crate::playground::apply_scene_changes(
+            &delayed_app,
+            vec![crate::speech::sound_change(&clip)],
+        )
+        .await;
+        delayed_app.schedule_dm_narration_clear_with_bytes(Some(clip), clip_bytes, rest);
+    });
+}
 
 /// The id rule every plotted story's direction ends with: the storyteller invents the NPC ids.
 pub(crate) const NPC_ID_RULE: &str = "Create new plain snake_case NPC ids; never include the \
@@ -719,23 +754,25 @@ impl NarrativeDirector {
                 volume_percent: STORY_STINGER_VOLUME,
             });
         }
-        if let Some(crate::speech::Voiced::Played { clip, .. }) = &voiced {
-            changes.push(crate::speech::sound_change(clip));
-        }
-        let stinger_played = crate::playground::apply_scene_changes(app, changes)
-            .await
-            .is_ok()
-            && has_stinger;
         let (intro_clip, intro_clip_bytes) = match &voiced {
             Some(crate::speech::Voiced::Played { clip, bytes, .. }) => {
                 (Some(clip.clone()), Some(*bytes))
             }
             _ => (None, None),
         };
-        app.schedule_dm_narration_clear_with_bytes(
+        if !has_stinger && let Some(clip) = &intro_clip {
+            changes.push(crate::speech::sound_change(clip));
+        }
+        let stinger_played = crate::playground::apply_scene_changes(app, changes)
+            .await
+            .is_ok()
+            && has_stinger;
+        queue_opening_voice_after_stinger(
+            app,
             intro_clip,
             intro_clip_bytes,
-            crate::persona::routes::rest_of_narration(&opening_intro),
+            &opening_intro,
+            stinger_played,
         );
 
         app.seats().talk().hear(None, &opening_intro);
@@ -858,17 +895,19 @@ impl NarrativeDirector {
                 volume_percent: STORY_STINGER_VOLUME,
             });
         }
-        if let Some(clip) = &clip_name {
+        if !has_stinger && let Some(clip) = &clip_name {
             changes.push(crate::speech::sound_change(clip));
         }
         let stinger_played = crate::playground::apply_scene_changes(app, changes)
             .await
             .is_ok()
             && has_stinger;
-        app.schedule_dm_narration_clear_with_bytes(
+        queue_opening_voice_after_stinger(
+            app,
             clip_name,
             clip_bytes,
-            crate::persona::routes::rest_of_narration(&opening.narration),
+            &opening.narration,
+            stinger_played,
         );
 
         let opening_cards = opening.asking.cards.clone();

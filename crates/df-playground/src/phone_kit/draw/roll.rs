@@ -4,12 +4,12 @@
 use wasm_bindgen::JsValue;
 use web_sys::{Document, Element};
 
-use crate::dom::{append, element, text_element};
+use crate::dom::{append, element, set_action, text_element};
 use crate::fixture::RollMode;
 use crate::kit::roll_card::{RollCard, Tone, outcome_word};
 use crate::phone_kit::draw::glyph;
 use crate::phone_kit::glyph::PhoneGlyph;
-use crate::phone_kit::roll::{RollPanel, RollState, kept_text, sum_text};
+use crate::phone_kit::roll::{InitiativeCard, RollPanel, RollState, kept_text, sum_text};
 
 fn die(document: &Document, state: &RollState) -> Result<Element, JsValue> {
     let wrap = element(document, "div", "ph-result")?;
@@ -110,5 +110,72 @@ pub fn panel(document: &Document, panel: &RollPanel) -> Result<Element, JsValue>
         roll.set_attribute("disabled", "")?;
     }
     append(&section, &roll)?;
+    Ok(section)
+}
+
+/// Renders the Roll tab's one-tap "Roll Initiative" CTA card (or active-battle status banner)
+/// at the top of the live Roll panel (`ALPHA-129`).
+pub fn initiative_card(document: &Document, card: &InitiativeCard) -> Result<Element, JsValue> {
+    if card.in_battle {
+        let banner = element(
+            document,
+            "div",
+            "ph-notice ph-notice-accent ph-initiative-active",
+        )?;
+        banner.set_attribute("role", "status")?;
+        append(
+            &banner,
+            &glyph(document, PhoneGlyph::Roll, "ph-notice-glyph")?,
+        )?;
+        append(&banner, &text_element(document, "span", "", card.title)?)?;
+        return Ok(banner);
+    }
+    let section = element(document, "section", "ph-glass ph-lit ph-initiative-card")?;
+    let head = element(document, "div", "ph-initiative-head")?;
+    append(
+        &head,
+        &glyph(document, PhoneGlyph::Roll, "ph-initiative-glyph")?,
+    )?;
+    let copy = element(document, "div", "ph-initiative-copy")?;
+    append(
+        &copy,
+        &text_element(document, "h3", "ph-initiative-title", card.title)?,
+    )?;
+    append(
+        &copy,
+        &text_element(document, "p", "ph-initiative-sub", card.subtitle)?,
+    )?;
+    append(&head, &copy)?;
+    append(&section, &head)?;
+
+    let button = text_element(
+        document,
+        "button",
+        "ph-btn ph-btn-primary ph-initiative-btn",
+        card.button_label,
+    )?;
+    button.set_attribute("type", "button")?;
+    if let Some(action) = card.action {
+        set_action(&button, action)?;
+    }
+    if !card.enabled {
+        button.set_attribute("disabled", "")?;
+    }
+    append(&section, &button)?;
+
+    if let Some(status) = &card.status {
+        let notice = element(
+            document,
+            "div",
+            "ph-notice ph-notice-warn ph-initiative-status",
+        )?;
+        notice.set_attribute("role", "status")?;
+        append(
+            &notice,
+            &glyph(document, PhoneGlyph::Warning, "ph-notice-glyph")?,
+        )?;
+        append(&notice, &text_element(document, "span", "", status)?)?;
+        append(&section, &notice)?;
+    }
     Ok(section)
 }

@@ -264,7 +264,11 @@ fn backdrop_matches_atlas(
 /// Whether a SAM3 region label or atlas occupant name refers to a seated player hero.
 fn is_seated_hero(heroes: &[LivePerson], label: &str, display_name: Option<&str>) -> bool {
     let lower = label.trim().to_ascii_lowercase();
-    if lower.starts_with("hero-") || lower.starts_with("seat-") {
+    if is_internal_hero_slug(&lower)
+        || display_name
+            .map(|name| name.trim().to_ascii_lowercase())
+            .is_some_and(|name| is_internal_hero_slug(&name))
+    {
         return true;
     }
     let label_slug = canonical_slug(label);
@@ -278,6 +282,20 @@ fn is_seated_hero(heroes: &[LivePerson], label: &str, display_name: Option<&str>
                 .as_deref()
                 .is_some_and(|slug| !slug.is_empty() && hero.slug == slug)
     })
+}
+
+fn is_internal_hero_slug(lower: &str) -> bool {
+    lower.starts_with("hero-")
+        || lower.starts_with("seat-")
+        || lower.starts_with("hero_")
+        || lower.starts_with("seat_")
+        || lower
+            .strip_prefix("hero ")
+            .or_else(|| lower.strip_prefix("seat "))
+            .is_some_and(|rest| {
+                let trimmed = rest.trim();
+                !trimmed.is_empty() && trimmed.chars().all(|ch| ch.is_ascii_digit())
+            })
 }
 
 /// Active seated party heroes from the seat & hero books, in seat order.
@@ -1604,5 +1622,34 @@ mod custody_tests {
             .expect("clears hold");
         let after = pages(State(Arc::clone(state)), headers).await;
         assert_eq!(after.status(), StatusCode::OK);
+    }
+}
+
+#[cfg(test)]
+mod hero_slug_tests {
+    use super::is_seated_hero;
+
+    #[test]
+    fn is_seated_hero_catches_hyphen_underscore_and_space_internal_slugs() {
+        for slug in [
+            "hero-3", "seat-3", "hero_3", "seat_3", "Hero 3", "Seat 2", "HERO_12",
+        ] {
+            assert!(
+                is_seated_hero(&[], slug, None),
+                "expected internal hero slug {slug:?} to be recognized"
+            );
+            assert!(
+                is_seated_hero(&[], "unknown", Some(slug)),
+                "expected display_name internal slug {slug:?} to be recognized"
+            );
+        }
+        assert!(
+            !is_seated_hero(&[], "sela_rook", Some("Sela Rook")),
+            "regular NPC must not match"
+        );
+        assert!(
+            !is_seated_hero(&[], "cinder_bard", Some("Hero of Oakhaven")),
+            "space-separated non-numeric Hero title must not be misclassified"
+        );
     }
 }

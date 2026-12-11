@@ -34,8 +34,8 @@ use super::scene_plate::{
     CameraShot, ContinuityMode, PlateRenderSpec, PlateSlot, ScenePlatePolicy, UPDATING_SCENE_TITLE,
     build_room_plate_prompt, build_turn_plate_prompt, cached_plate_covers_npcs,
     choose_continuity_base, collect_seated_hero_visuals, next_clock_camera_shot,
-    restore_cached_plate, should_break_continuity_for_action, should_render_clock_plate,
-    should_render_turn_plate_for_slot, spawn_scene_plate_render,
+    quiet_anchored_bubbles_changes, restore_cached_plate, should_break_continuity_for_action,
+    should_render_clock_plate, should_render_turn_plate_for_slot, spawn_scene_plate_render,
 };
 use super::{MusicMood, NarrativeSignal, SessionZeroConstraints, clean_phrase, emit_tempo_signal};
 use crate::persona::check::CheckRoutes;
@@ -191,10 +191,13 @@ pub(super) const STORYTELLER_TURN_INSTRUCTION: &str = concat!(
     "\"low_angle_heroic\" on twists or looming threats, and \"detail_insert\" when focusing on ",
     "hands or props; check adventure.last_camera_shot and avoid repeating the exact same shot ",
     "when the mood shifts. ",
-    "Write prompt_for_party as a crisp, engaging question inviting the party's next move. ",
-    "Always populate suggested_actions with 3 concise, scene-contextual actions (short 2 to 5 ",
-    "word label + 1st-person line) that naturally follow the current conversation and lean ",
-    "toward the unfolding storyline and discovered leads. Whenever the party discovers a new ",
+    "Write prompt_for_party as a crisp, engaging question inviting the party's next move, ",
+    "weaving in relevant uncovered clues from adventure.active_leads when they sharpen the ",
+    "moment. Always populate suggested_actions with 3 concise, scene-contextual actions (short ",
+    "2 to 5 word label + 1st-person line) that follow the current conversation and actively ",
+    "flavor options with concrete discovered clues from adventure.active_leads (naming specific ",
+    "evidence, suspects, places, or leads the party actually found rather than generic filler). ",
+    "Whenever the party discovers a new ",
     "clue, quest hook, bounty notice, suspect, or key lead worth remembering past recent turns, ",
     "record a concise one-line summary formatted as \"Short Clue Title: what was found\" in ",
     "story_lead_update (otherwise null); check ",
@@ -1557,10 +1560,20 @@ fn build_turn_facts(state: &DmLoopState, context: TurnFactsContext<'_>) -> Value
 
 /// Builds a single character cue scene change (`CueKind::Thinking`, `Speaking`, or `Quiet`).
 fn cue_change(character: &str, kind: CueKind) -> SceneChange {
+    cue_change_with_name(character, None, kind)
+}
+
+/// Builds a single character cue scene change carrying an optional human-readable `display_name`
+/// so bubbles and off-screen speaker cards never leak raw internal region slugs (`ALPHA-127`).
+fn cue_change_with_name(character: &str, display_name: Option<&str>, kind: CueKind) -> SceneChange {
     SceneChange::Screen {
         edit: ScreenEdit::Cue {
             cue: CharacterCue {
                 character: character.to_owned(),
+                display_name: display_name
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned),
                 kind,
             },
         },
@@ -1609,14 +1622,15 @@ pub(super) async fn present_player_speech(
         let speaker_shot = crate::cast::routes::speaker_shot(app, &region_label, trimmed).await;
         app.narration_rest().cancel();
         changes.push(SceneChange::ClearNarration {});
-        for other in others {
-            if keep_thinking != Some(other.as_str()) {
-                changes.push(cue_change(&other, CueKind::Quiet));
-            }
+        let mut keep = vec![region_label.as_str()];
+        if let Some(thinking) = keep_thinking {
+            keep.push(thinking);
         }
+        changes.extend(quiet_anchored_bubbles_changes(app, &others, &keep));
         changes.extend(speaker_shot.change());
-        changes.push(cue_change(
+        changes.push(cue_change_with_name(
             &region_label,
+            Some(actor_name),
             CueKind::Speaking {
                 line: trimmed.to_owned(),
             },
@@ -1630,6 +1644,8 @@ pub(super) async fn present_player_speech(
         speaking_region = Some(region_label);
     } else {
         app.narration_rest().cancel();
+        let keep: Vec<&str> = keep_thinking.into_iter().collect();
+        changes.extend(quiet_anchored_bubbles_changes(app, &[], &keep));
         changes.push(SceneChange::Narration {
             text: Some(trimmed.to_owned()),
             speaker: Edit::Set(actor_name.to_owned()),
@@ -1811,12 +1827,13 @@ async fn process_player_turn(
         party.iter().map(|hero| hero.seat).collect()
     };
     let actor = party.iter().find(|hero| hero.seat == action.seat);
-    let actor_name = actor.map_or("Adventurer", |hero| hero.name.as_str());
-    let actor_speaker =
-        actor.map_or_else(|| format!("seat-{}", action.seat), |hero| hero.name.clone());
+    let actor_name = actor
+        .map(|hero| hero.name.trim())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("Adventurer");
 
     // Record the player's action in the shared Story transcript before asking the Storyteller.
-    app.seats().hear(Some(&actor_speaker), &action.text);
+    app.seats().hear(Some(actor_name), &action.text);
     let transcript = app.seats().talk().snapshot_heard();
     let constraints = app.narrative().constraints();
     let (atlas_context, current_room) = match app.narrative().atlas_snapshot() {
@@ -1857,9 +1874,11 @@ async fn process_player_turn(
     if let Some(region_label) = &thinking_region
         && player_speaking_region.as_deref() != Some(region_label.as_str())
     {
-        let _ =
-            crate::playground::apply_scene_change(app, cue_change(region_label, CueKind::Thinking))
-                .await;
+        let _ = crate::playground::apply_scene_change(
+            app,
+            cue_change_with_name(region_label, action.target.as_deref(), CueKind::Thinking),
+        )
+        .await;
         app.record_line(format!("NARRATIVE npc_thinking region={region_label}"));
     }
 
@@ -1870,7 +1889,6 @@ async fn process_player_turn(
                 party: &party,
                 action_seat: action.seat,
                 actor_name,
-                actor_speaker: &actor_speaker,
                 action_kind: action.kind,
                 action_text: &action.text,
                 action_target: action.target.as_deref(),
@@ -2447,7 +2465,6 @@ struct TurnDelivery<'a> {
     party: &'a [PartyHeroSnapshot],
     action_seat: u64,
     actor_name: &'a str,
-    actor_speaker: &'a str,
     action_kind: &'a str,
     action_text: &'a str,
     action_target: Option<&'a str>,
@@ -2719,7 +2736,6 @@ async fn apply_storyteller_turn(
         party,
         action_seat,
         actor_name,
-        actor_speaker,
         action_kind,
         action_text,
         action_target,
@@ -3079,8 +3095,11 @@ async fn apply_storyteller_turn(
             let _ =
                 crate::playground::apply_scene_change(app, cue_change(&prev, CueKind::Quiet)).await;
         }
-        let _ =
-            crate::playground::apply_scene_change(app, cue_change(&label, CueKind::Thinking)).await;
+        let _ = crate::playground::apply_scene_change(
+            app,
+            cue_change_with_name(&label, Some(&npc.speaker), CueKind::Thinking),
+        )
+        .await;
         app.record_line(format!("NARRATIVE npc_thinking region={label}"));
         thinking_region = Some(label);
     }
@@ -3125,7 +3144,7 @@ async fn apply_storyteller_turn(
         &mut state.witnessed_beats,
         &active_place_id,
         state.turn_number,
-        Some(actor_speaker.to_owned()),
+        Some(actor_name.to_owned()),
         action_text,
     );
     if has_narration {
@@ -3655,8 +3674,11 @@ async fn run_post_roll_resolution_beat(
     if let Some(npc) = followup_npc.as_ref()
         && let Some((label, _, _)) = plate_slot.find_speaker_region(&npc.speaker)
     {
-        let _ =
-            crate::playground::apply_scene_change(app, cue_change(&label, CueKind::Thinking)).await;
+        let _ = crate::playground::apply_scene_change(
+            app,
+            cue_change_with_name(&label, Some(&npc.speaker), CueKind::Thinking),
+        )
+        .await;
         app.record_line(format!("NARRATIVE npc_thinking region={label}"));
         thinking_label = Some(label);
     }
@@ -4007,9 +4029,11 @@ async fn run_npc_exchange_loop(
         let target_region = plate_slot.find_speaker_region(&target_npc.name);
         let thinking_label = target_region.as_ref().map(|(label, _, _)| label.clone());
         if let Some(label) = &thinking_label {
-            let _ =
-                crate::playground::apply_scene_change(app, cue_change(label, CueKind::Thinking))
-                    .await;
+            let _ = crate::playground::apply_scene_change(
+                app,
+                cue_change_with_name(label, Some(&target_npc.name), CueKind::Thinking),
+            )
+            .await;
             app.record_line(format!("NARRATIVE npc_thinking region={label}"));
         }
 
@@ -4146,12 +4170,15 @@ pub(super) async fn present_npc_speech(
         // DM box never lingers underneath the NPC's speech bubble (ALPHA-057).
         app.narration_rest().cancel();
         changes.push(SceneChange::ClearNarration {});
-        for other in others {
-            changes.push(cue_change(&other, CueKind::Quiet));
-        }
+        changes.extend(quiet_anchored_bubbles_changes(
+            app,
+            &others,
+            &[region_label.as_str()],
+        ));
         changes.extend(speaker_shot.change());
-        changes.push(cue_change(
+        changes.push(cue_change_with_name(
             &region_label,
+            Some(&npc.speaker),
             CueKind::Speaking {
                 line: npc.line.clone(),
             },
@@ -4163,6 +4190,7 @@ pub(super) async fn present_npc_speech(
             npc.voice_gender.key()
         ));
     } else {
+        changes.extend(quiet_anchored_bubbles_changes(app, &[], &[]));
         changes.push(SceneChange::Narration {
             text: Some(npc.line.clone()),
             speaker: Edit::Set(npc.speaker.clone()),

@@ -62,6 +62,14 @@ pub const BATTLE_LAUNCH_PATH: &str = "/dev/battle/launch";
 pub const BATTLE_STATUS_PATH: &str = "/dev/battle/status";
 /// Route to manually close/abort an active battle overlay and return to the tabletop.
 pub const BATTLE_FINISH_PATH: &str = "/dev/battle/finish";
+/// Default 3D battlefield level id for the Church arena (`"church"`).
+pub const CHURCH_LEVEL_ID: &str = "34eb266d";
+/// 3D battlefield level id for the Barn arena (`"barn"`).
+pub const BARN_LEVEL_ID: &str = "58d333ae";
+/// Default encounter preset key forwarded to `df-battle-host` when none is supplied.
+pub const DEFAULT_BATTLE_PRESET: &str = "bandit_captain";
+/// Default banner title for an instant tactical skirmish.
+pub const DEFAULT_BATTLE_TITLE: &str = "Tactical Skirmish";
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 const WATCH_POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -120,6 +128,7 @@ pub struct BattleStatusReply {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BattleSessionError {
     EmptyLevel,
+    AlreadyActive,
     InvalidUrl(String),
     Unreachable(String),
     HttpStatus { status: u16, detail: String },
@@ -131,6 +140,7 @@ impl fmt::Display for BattleSessionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::EmptyLevel => f.write_str("battle level id must not be empty"),
+            Self::AlreadyActive => f.write_str("a 3D tactical battle is already active"),
             Self::InvalidUrl(url) => write!(f, "invalid DF_BATTLE_URL: {url}"),
             Self::Unreachable(detail) => write!(f, "df-battle host unreachable: {detail}"),
             Self::HttpStatus { status, detail } => {
@@ -155,6 +165,9 @@ struct ActiveSession {
 #[derive(Default)]
 struct Inner {
     active: Option<ActiveSession>,
+    launching: bool,
+    #[cfg(test)]
+    test_upstream_url: Option<String>,
     last_result: Option<BattleSummary>,
     watcher: Option<AbortHandle>,
     spend_drainer: Option<AbortHandle>,
@@ -354,6 +367,25 @@ impl BattleSession {
                 .unwrap_or_default(),
             last_result: guard.last_result.clone(),
         }
+    }
+
+    /// Whether a 3D tactical battle is already active or currently launching.
+    pub fn is_active_or_launching(&self) -> bool {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.active.is_some() || guard.launching
+    }
+
+    /// Configures a mock loopback `df-battle` base URL for unit tests without mutating env vars.
+    #[cfg(test)]
+    pub(crate) fn set_test_upstream_url(&self, url: String) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.test_upstream_url = Some(url);
+    }
+
+    #[cfg(test)]
+    fn test_upstream_url(&self) -> Option<String> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.test_upstream_url.clone()
     }
 
     /// Installs an active battle session with `seat_actors` for unit tests.
@@ -577,7 +609,11 @@ pub async fn launch_battle(
             override_url.trim_end_matches('/').to_owned()
         }
         _ => {
-            let resolved = resolve_battle_url(None);
+            #[cfg(test)]
+            let test_override = app.battle_session().test_upstream_url();
+            #[cfg(not(test))]
+            let test_override: Option<String> = None;
+            let resolved = resolve_battle_url(test_override.as_deref());
             parse_http_host_port(&resolved)?;
             resolved
         }
@@ -788,6 +824,7 @@ pub async fn launch_battle(
         guard.watcher = Some(watch_handle);
     }
 
+    app.announce_change();
     app.record_line_and_echo(format!(
         "BATTLE launched level={level} encounter={} url={battle_url} seats={}",
         request.encounter_id.as_deref().unwrap_or("-"),
@@ -795,6 +832,80 @@ pub async fn launch_battle(
     ));
 
     Ok(app.battle_session().status())
+}
+
+/// Resolves an optional caller-supplied scene alias (`"church"`, `"barn"`, or a concrete level
+/// id), encounter preset key, and banner title into a [`LaunchBattleRequest`].
+///
+/// Uses clean explicit defaults ([`CHURCH_LEVEL_ID`], [`DEFAULT_BATTLE_PRESET`],
+/// [`DEFAULT_BATTLE_TITLE`]) with zero keyword/word-list matching on room prose.
+pub fn resolve_quick_battle_request(
+    scene: Option<&str>,
+    preset: Option<&str>,
+    title: Option<&str>,
+) -> LaunchBattleRequest {
+    let level = match scene.map(str::trim).filter(|s| !s.is_empty()) {
+        Some("barn") => BARN_LEVEL_ID.to_owned(),
+        Some("church") | None => CHURCH_LEVEL_ID.to_owned(),
+        Some(other) => other.to_owned(),
+    };
+    let preset = preset
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_BATTLE_PRESET)
+        .to_owned();
+    let title = title
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_BATTLE_TITLE)
+        .to_owned();
+    LaunchBattleRequest {
+        level,
+        title: Some(title),
+        encounter_id: None,
+        battle_url: None,
+        preset: Some(preset),
+    }
+}
+
+struct LaunchSlot<'a>(&'a BattleSession);
+
+impl Drop for LaunchSlot<'_> {
+    fn drop(&mut self) {
+        let mut guard = self.0.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.launching = false;
+    }
+}
+
+/// Launches a live 3D battle via [`resolve_quick_battle_request`] and [`launch_battle`],
+/// refusing duplicate launches with [`BattleSessionError::AlreadyActive`] and optionally recording
+/// an opening narration/transcript beat once the battle activates.
+pub async fn launch_quick_battle(
+    app: &Arc<AppState>,
+    scene: Option<&str>,
+    preset: Option<&str>,
+    title: Option<&str>,
+    opening_beat: Option<&str>,
+) -> Result<BattleStatusReply, BattleSessionError> {
+    {
+        let mut guard = app
+            .battle_session()
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.active.is_some() || guard.launching {
+            return Err(BattleSessionError::AlreadyActive);
+        }
+        guard.launching = true;
+    }
+    let _slot = LaunchSlot(app.battle_session());
+    let request = resolve_quick_battle_request(scene, preset, title);
+    let reply = launch_battle(app, request).await?;
+    if let Some(beat) = opening_beat.map(str::trim).filter(|s| !s.is_empty()) {
+        app.seats().hear(None, beat);
+        app.announce_change();
+    }
+    Ok(reply)
 }
 
 /// Ends or aborts any active battle overlay and returns TV + phones to the tabletop scene,
@@ -1182,6 +1293,7 @@ async fn post_launch(
                 BattleSessionError::EmptyLevel | BattleSessionError::InvalidUrl(_) => {
                     StatusCode::BAD_REQUEST
                 }
+                BattleSessionError::AlreadyActive => StatusCode::CONFLICT,
                 _ => StatusCode::BAD_GATEWAY,
             };
             (
@@ -2406,5 +2518,50 @@ mod tests {
         );
 
         server.abort();
+    }
+
+    #[test]
+    fn resolve_quick_battle_request_maps_scene_aliases_and_defaults_cleanly() {
+        let default_req = resolve_quick_battle_request(None, None, None);
+        assert_eq!(default_req.level, CHURCH_LEVEL_ID);
+        assert_eq!(default_req.preset.as_deref(), Some(DEFAULT_BATTLE_PRESET));
+        assert_eq!(default_req.title.as_deref(), Some(DEFAULT_BATTLE_TITLE));
+
+        let barn_req =
+            resolve_quick_battle_request(Some("barn"), Some("wolves"), Some("Barn Ambush"));
+        assert_eq!(barn_req.level, BARN_LEVEL_ID);
+        assert_eq!(barn_req.preset.as_deref(), Some("wolves"));
+        assert_eq!(barn_req.title.as_deref(), Some("Barn Ambush"));
+
+        let explicit_req = resolve_quick_battle_request(Some("custom_arena"), Some("  "), None);
+        assert_eq!(explicit_req.level, "custom_arena");
+        assert_eq!(explicit_req.preset.as_deref(), Some(DEFAULT_BATTLE_PRESET));
+        assert_eq!(explicit_req.title.as_deref(), Some(DEFAULT_BATTLE_TITLE));
+    }
+
+    #[tokio::test]
+    async fn launch_quick_battle_rejects_duplicate_when_active() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = crate::playground::PlaygroundFiles::new(
+            dir.path().join("assets"),
+            dir.path().join("pkg"),
+        );
+        let log = Arc::new(crate::event_log::EventLog::default());
+        let app = Arc::new(AppState::new(
+            df_table::canvas::Canvas::new(df_table::testkit::registry_from(&[
+                df_table::testkit::MARKER_KIND,
+            ])),
+            crate::observe::HostEventSink::new(log, Arc::new(crate::observe::WallClock)),
+            None,
+            dir.path().to_path_buf(),
+            files,
+        ));
+        app.battle_session().set_test_active(BTreeMap::new());
+        assert!(app.battle_session().is_active_or_launching());
+
+        let err = launch_quick_battle(&app, None, None, None, Some("Brannoch rolls Initiative!"))
+            .await
+            .expect_err("duplicate battle launch must fail");
+        assert_eq!(err, BattleSessionError::AlreadyActive);
     }
 }

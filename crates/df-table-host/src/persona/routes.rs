@@ -415,6 +415,7 @@ fn cue_change(character: &str, kind: CueKind) -> SceneChange {
         edit: ScreenEdit::Cue {
             cue: CharacterCue {
                 character: character.to_owned(),
+                display_name: None,
                 kind,
             },
         },

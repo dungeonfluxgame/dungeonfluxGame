@@ -15,6 +15,7 @@ fn words(text: &str) -> Vec<String> {
 fn cue(character: &str, kind: CueKind) -> Command {
     Command::Cast(CastCommand::Cue(CharacterCue {
         character: character.to_owned(),
+        display_name: None,
         kind,
     }))
 }

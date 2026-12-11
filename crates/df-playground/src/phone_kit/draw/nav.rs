@@ -239,12 +239,18 @@ pub fn paint_live(document: &Document, screen: &Element) -> Result<(), JsValue> 
             while let Some(child) = drawn.first_element_child() {
                 append(&sample, &child)?;
             }
-            // Roll keeps the seat's last roll as the shared screen's full card, above the checks.
-            if nav.page == crate::pages::sheet::ROLL_PAGE
-                && let Some(roll) = crate::app::pages::last_roll()
-            {
-                let card = crate::view::roll::phone_card(document, &roll)?;
-                sample.insert_before(&card, sample.first_child().as_ref())?;
+            // Roll places the one-tap "Roll Initiative" CTA (and any last-roll card above it)
+            // right at the top of the checks panel (`ALPHA-129`).
+            if nav.page == crate::pages::sheet::ROLL_PAGE {
+                if let Some(initiative) = crate::app::seat::roll_initiative_card() {
+                    let banner =
+                        crate::phone_kit::draw::roll::initiative_card(document, &initiative)?;
+                    sample.insert_before(&banner, sample.first_child().as_ref())?;
+                }
+                if let Some(roll) = crate::app::pages::last_roll() {
+                    let card = crate::view::roll::phone_card(document, &roll)?;
+                    sample.insert_before(&card, sample.first_child().as_ref())?;
+                }
             }
             sample.remove_attribute("hidden")?;
         } else {

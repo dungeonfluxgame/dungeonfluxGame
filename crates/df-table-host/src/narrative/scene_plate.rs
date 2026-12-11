@@ -21,7 +21,7 @@ use df_playground::fixture::PlateKind;
 use df_playground::lobby::change::{RoleplayEdit, ScreenEdit};
 use df_playground::overlay::{Edit, Glyph};
 use df_playground::scene::{ImageSlot, SceneChange};
-use df_scene_layout::SceneLayout;
+use df_scene_layout::{CharacterCue, CueKind, SceneLayout};
 
 use super::turn_loop::SceneNpc;
 use super::{MusicMood, clean_phrase};
@@ -1261,6 +1261,47 @@ pub(super) struct PlateRenderSpec {
     pub(super) continuity_base: Option<String>,
 }
 
+/// Returns `CueKind::Quiet` changes for every currently active anchored bubble in the playground's
+/// roleplay overlay plus any `extra_regions`, excluding every label in `keep_regions`
+/// (`ALPHA-127`).
+pub(super) fn quiet_anchored_bubbles_changes(
+    app: &AppState,
+    extra_regions: &[String],
+    keep_regions: &[&str],
+) -> Vec<SceneChange> {
+    let mut seen: Vec<String> = Vec::new();
+    let mut changes = Vec::new();
+    let mut push_if_needed = |region: &str| {
+        if !df_scene_layout::is_character_name(region)
+            || keep_regions.contains(&region)
+            || seen.iter().any(|existing| existing == region)
+        {
+            return;
+        }
+        seen.push(region.to_owned());
+        changes.push(SceneChange::Screen {
+            edit: ScreenEdit::Cue {
+                cue: CharacterCue {
+                    character: region.to_owned(),
+                    display_name: None,
+                    kind: CueKind::Quiet,
+                },
+            },
+        });
+    };
+    if let Edit::Set(ref card) = app.playground().snapshot().scene.roleplay {
+        for bubble in &card.bubbles {
+            if let Some(anchor) = bubble.anchor.as_ref() {
+                push_if_needed(&anchor.region);
+            }
+        }
+    }
+    for region in extra_regions {
+        push_if_needed(region);
+    }
+    changes
+}
+
 /// Immediately restores a clean cached scene plate and its stored SAM3 `<media>.layout.json` on
 /// backtrack (`<100ms`, `$0`, Living Atlas Phase 1B). Returns `false` if the cached PNG is not on
 /// disk or cannot be applied so the caller can fall back to rendering.
@@ -1291,7 +1332,8 @@ pub(super) async fn restore_cached_plate(
     .flatten();
     let has_layout = layout.is_some();
 
-    let change = SceneChange::Image {
+    let mut changes = quiet_anchored_bubbles_changes(app, &[], &[]);
+    changes.push(SceneChange::Image {
         slot: ImageSlot::TvBackdrop,
         media: media.to_owned(),
         caption: None,
@@ -1299,8 +1341,8 @@ pub(super) async fn restore_cached_plate(
         slide: None,
         layout: layout.clone(),
         plate: PlateKind::Room,
-    };
-    if crate::playground::apply_scene_changes(app, vec![change])
+    });
+    if crate::playground::apply_scene_changes(app, changes)
         .await
         .is_err()
     {
@@ -1442,7 +1484,8 @@ pub(super) fn spawn_scene_plate_render(
                     clear_plate_indicator_if_matching(&task_app, title_indicator).await;
                     return;
                 }
-                let change = SceneChange::Image {
+                let mut changes = quiet_anchored_bubbles_changes(&task_app, &[], &[]);
+                changes.push(SceneChange::Image {
                     slot: ImageSlot::TvBackdrop,
                     media: provenance.media_file.clone(),
                     caption: None,
@@ -1450,8 +1493,8 @@ pub(super) fn spawn_scene_plate_render(
                     slide: None,
                     layout: None,
                     plate: PlateKind::Room,
-                };
-                match crate::playground::apply_scene_changes(&task_app, vec![change]).await {
+                });
+                match crate::playground::apply_scene_changes(&task_app, changes).await {
                     Ok(_) => {
                         if !task_slot.record_ready(
                             my_generation,

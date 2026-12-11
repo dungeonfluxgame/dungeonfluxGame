@@ -27,7 +27,7 @@ use crate::kit::speech::{NameStyle, SpeechBubble, TailLean, TailSide};
 use crate::kit::title_card::TitleCard;
 use crate::lobby::model::{Bubble, BubbleTone, RoleplayScene, tail_of};
 use crate::plate_fit::PlateFit;
-use crate::speaker_card::{SpeakerCard, scene_card as speaker_card, scene_twin};
+use crate::speaker_card::{SpeakerCard, bubble_name, scene_card as speaker_card, scene_twin};
 use crate::view::kit::glyph;
 
 /// The roleplay card of `scene`, or `None` when it has none.
@@ -250,11 +250,7 @@ fn bubble_element(
     }
     // A bubble anchored to a character carries the name its layout region shows (the SAM tag's),
     // so a rename shows on both at once; any other bubble keeps its written speaker.
-    let speaker = bubble
-        .anchor
-        .as_ref()
-        .and_then(|anchor| layout?.region(&anchor.region)?.display_name())
-        .unwrap_or(&bubble.speaker);
+    let speaker = bubble_name(bubble, layout);
     if bubble.tone == BubbleTone::Thought {
         // A thinking indicator shows no words: the kit's cue (three pulsing dots), named for a
         // screen reader. The wrapper keeps the bubble's anchoring and placement.
