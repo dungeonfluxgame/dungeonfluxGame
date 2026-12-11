@@ -26,7 +26,7 @@ use df_battlefield::finisher::path as finisher_path;
 use df_battlefield::timeline::{self, SeekTarget};
 use df_battlefield::wire::{DevReply, SceneView, path};
 
-use crate::arena::{Arena, ArenaError};
+use crate::arena::{Arena, ArenaError, LaunchInit};
 use crate::audio;
 use crate::catalog::{CatalogLevel, FileError, LevelCatalog};
 use crate::finisher::{self, FinisherDirector};
@@ -470,18 +470,39 @@ rows={rows}",
         party: Vec<serde_json::Value>,
         hero_states: Vec<HeroBattleState>,
     ) -> Result<(), BattleHostError> {
+        self.start_preset_with_states_and_claims(level, preset, party, hero_states, Vec::new())
+            .await
+            .map(|_| ())
+    }
+
+    /// Starts `level`'s battle with an explicit `preset` override, `party` hero sheets, initial
+    /// [`HeroBattleState`] resources, and pre-claimed hero ids applied atomically before step 0.
+    /// Returns how many spawned player heroes were pre-claimed.
+    pub async fn start_preset_with_states_and_claims(
+        &self,
+        level: &str,
+        preset: String,
+        party: Vec<serde_json::Value>,
+        hero_states: Vec<HeroBattleState>,
+        claimed_heroes: Vec<String>,
+    ) -> Result<usize, BattleHostError> {
         let mut arenas = self.arenas.lock().await;
         let replaced = arenas.remove(level);
+        let init = LaunchInit {
+            hero_states,
+            claimed_heroes,
+        };
         let arena = self
-            .launch_with_preset_and_states(level, Some(preset), party, hero_states)
+            .launch_with_preset_and_init(level, Some(preset), party, init)
             .await?;
+        let claimed = arena.initial_claimed_count();
         arenas.insert(level.to_owned(), arena);
         drop(arenas);
         if let Some(replaced) = replaced {
             retire(replaced).await;
         }
         self.notify_state_changed();
-        Ok(())
+        Ok(claimed)
     }
 
     /// Starts `level`'s battle now with `party`'s hero sheets (the schema the table host writes),
@@ -503,18 +524,38 @@ rows={rows}",
         party: Vec<serde_json::Value>,
         hero_states: Vec<HeroBattleState>,
     ) -> Result<(), BattleHostError> {
+        self.start_with_states_and_claims(level, party, hero_states, Vec::new())
+            .await
+            .map(|_| ())
+    }
+
+    /// Starts `level`'s battle with `party` hero sheets, initial [`HeroBattleState`] resources,
+    /// and pre-claimed hero ids applied atomically before step 0. Returns how many spawned player
+    /// heroes were pre-claimed.
+    pub async fn start_with_states_and_claims(
+        &self,
+        level: &str,
+        party: Vec<serde_json::Value>,
+        hero_states: Vec<HeroBattleState>,
+        claimed_heroes: Vec<String>,
+    ) -> Result<usize, BattleHostError> {
         let mut arenas = self.arenas.lock().await;
         let replaced = arenas.remove(level);
+        let init = LaunchInit {
+            hero_states,
+            claimed_heroes,
+        };
         let arena = self
-            .launch_with_preset_and_states(level, self.settings.preset.clone(), party, hero_states)
+            .launch_with_preset_and_init(level, self.settings.preset.clone(), party, init)
             .await?;
+        let claimed = arena.initial_claimed_count();
         arenas.insert(level.to_owned(), arena);
         drop(arenas);
         if let Some(replaced) = replaced {
             retire(replaced).await;
         }
         self.notify_state_changed();
-        Ok(())
+        Ok(claimed)
     }
 
     /// Extracts live [`BattleHeroStatesView`] for `level` from its running battle snapshot.
@@ -757,16 +798,21 @@ rows={rows}",
         level: &str,
         party: Vec<serde_json::Value>,
     ) -> Result<Arc<Arena>, BattleHostError> {
-        self.launch_with_preset_and_states(level, self.settings.preset.clone(), party, Vec::new())
-            .await
+        self.launch_with_preset_and_init(
+            level,
+            self.settings.preset.clone(),
+            party,
+            LaunchInit::default(),
+        )
+        .await
     }
 
-    async fn launch_with_preset_and_states(
+    async fn launch_with_preset_and_init(
         &self,
         level: &str,
         preset: Option<String>,
         party: Vec<serde_json::Value>,
-        hero_states: Vec<HeroBattleState>,
+        init: LaunchInit,
     ) -> Result<Arc<Arena>, BattleHostError> {
         let floor = self
             .floors
@@ -786,14 +832,14 @@ rows={rows}",
             party,
             directory: self.settings.replays_directory.clone(),
         };
-        let arena = Arena::start_notifying_with_states(
+        let arena = Arena::start_notifying_with_init(
             self.config(&source, grid),
             source,
             self.settings.tick,
             Arc::clone(&self.state_version),
             Arc::clone(&self.log_sink),
             Arc::clone(&self.toggles),
-            hero_states,
+            init,
         )
         .await
         .map_err(BattleHostError::Battle)?;
@@ -802,6 +848,10 @@ rows={rows}",
         fields.insert("seed".to_owned(), serde_json::json!(self.settings.seed));
         fields.insert("tick_ms".to_owned(), serde_json::json!(arena.tick_ms()));
         fields.insert("paused".to_owned(), serde_json::json!(arena.paused()));
+        fields.insert(
+            "claimed".to_owned(),
+            serde_json::json!(arena.initial_claimed_count()),
+        );
         self.log_structured(
             "arena",
             "info",
@@ -1701,8 +1751,8 @@ async fn dev_battle_hero_states(
 }
 
 /// Optional JSON body for `POST /dev/battle/reset` and `POST /battle/launch/{level}` to inject a
-/// live tabletop party (1-6 heroes), encounter preset override, and/or live [`HeroBattleState`]
-/// resources without restarting `df-battle`.
+/// live tabletop party (1-6 heroes), encounter preset override, live [`HeroBattleState`]
+/// resources, and/or hero ids pre-claimed for human phone control without restarting `df-battle`.
 #[derive(Default, Deserialize)]
 pub struct ResetBody {
     #[serde(default)]
@@ -1711,6 +1761,8 @@ pub struct ResetBody {
     pub party: Option<Vec<serde_json::Value>>,
     #[serde(default)]
     pub hero_states: Option<Vec<HeroBattleState>>,
+    #[serde(default)]
+    pub claimed_heroes: Option<Vec<String>>,
 }
 
 fn parse_reset_body(body: &[u8]) -> Result<ResetBody, (StatusCode, String)> {
@@ -1745,26 +1797,41 @@ async fn launch_or_reset_level(
     };
     let hero_states = parsed.hero_states.unwrap_or_default();
     let synced_count = hero_states.len();
+    let claimed_heroes = parsed.claimed_heroes.unwrap_or_default();
     let outcome = match parsed.preset {
         Some(preset) if !preset.trim().is_empty() => {
-            host.start_preset_with_states(level, preset.trim().to_owned(), party, hero_states)
+            host.start_preset_with_states_and_claims(
+                level,
+                preset.trim().to_owned(),
+                party,
+                hero_states,
+                claimed_heroes,
+            )
+            .await
+        }
+        _ => {
+            host.start_with_states_and_claims(level, party, hero_states, claimed_heroes)
                 .await
         }
-        _ => host.start_with_states(level, party, hero_states).await,
     };
     let mut reply = DevReply {
         levels: vec![level.to_owned()],
         paused: host.toggles.is_enabled("paused"),
         errors: Vec::new(),
     };
-    if let Err(error) = outcome {
-        reply.errors.push(format!("{level}: {error}"));
-    }
+    let claimed_count = match outcome {
+        Ok(claimed) => claimed,
+        Err(error) => {
+            reply.errors.push(format!("{level}: {error}"));
+            0
+        }
+    };
     record(format!(
-        "BATTLE {action} level={} ok={} dynamic_party=true hero_states={} paused={}",
+        "BATTLE {action} level={} ok={} dynamic_party=true hero_states={} claimed={} paused={}",
         sanitize_log_token(level),
         reply.errors.is_empty(),
         synced_count,
+        claimed_count,
         reply.paused
     ));
     Json(reply).into_response()
@@ -1801,7 +1868,10 @@ async fn dev_reset(
         Err(error) => return error.into_response(),
     };
     if let Some(level) = query.level.as_deref()
-        && (parsed.party.is_some() || parsed.preset.is_some() || parsed.hero_states.is_some())
+        && (parsed.party.is_some()
+            || parsed.preset.is_some()
+            || parsed.hero_states.is_some()
+            || parsed.claimed_heroes.is_some())
     {
         return launch_or_reset_level(&host, level, parsed, "dev action=reset").await;
     }

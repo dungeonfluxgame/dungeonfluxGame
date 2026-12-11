@@ -1695,3 +1695,247 @@ return turns"#;
     assert_ne!(reset_arena.id(), arena.id(), "launch starts a fresh arena");
     assert_eq!(reset_arena.party().len(), 1);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn host_launch_pre_claims_heroes_before_opening_ends_and_waits_for_phone_input() {
+    use df_battle_hand::wire::HandView;
+
+    const SECRET: &str = "0123456789abcdef-preclaim-launch-secret";
+    const PRECLAIM_TURNS: &str = r#"local turns = {}
+local function entity_of(id)
+    for _, entity in ipairs(ecs.query({ "Combatant" })) do
+        if ecs.get(entity, "Combatant").id == id then return entity end
+    end
+end
+function turns.start()
+    local specs = { { "hero", "Hero", "heroes", 0 }, { "goblin", "Goblin", "enemies", 4 } }
+    for _, spec in ipairs(specs) do
+        local entity = ecs.spawn()
+        ecs.set(entity, "Combatant", { id = spec[1], name = spec[2], side = spec[3],
+            kind = "fighter", level = 3, size = "medium", player = spec[3] == "heroes" })
+        ecs.set(entity, "Position", { col = spec[4], row = 0 })
+        ecs.set(entity, "Health", { hp = 9, max = 9, temp = 0 })
+        ecs.set(entity, "Stats", { ac = 16, speed = 30 })
+        ecs.set(entity, "Derived", { ac = 16, bloodied = false })
+        ecs.set(entity, "Resources",
+            { action = 1, bonus_action = 1, reaction = 1, movement_ft = 30 })
+    end
+    ecs.set_resource("battle.turn", {
+        round = 1, order = { "hero", "goblin" }, index = 1, active = "hero", acting = "hero",
+        initiative = { hero = { total = 17 }, goblin = { total = 8 } },
+    })
+    ecs.set_resource("battle.state", { phase = "running" })
+    host.event("battle_start", { heroes = 1, foes = 1 })
+    host.event("initiative", { who = "hero", faces = { 17 }, kept = 17, bonus = 0, total = 17 })
+    host.event("initiative", { who = "goblin", faces = { 8 }, kept = 8, bonus = 0, total = 8 })
+end
+function turns.tick()
+    local hand = require("hand")
+    local turn = ecs.get_resource("battle.turn")
+    local id = turn.active
+    local at = ecs.get(entity_of(id), "Position")
+    local legal = id == "hero" and {
+        { kind = "move", col = at.col + 1, row = 0, cost = 5,
+            path = { { col = at.col + 1, row = 0 } } },
+        { kind = "end_turn" },
+    } or { { kind = "end_turn" } }
+    if hand.hold(id, legal) then return "waiting" end
+    local action = hand.take(id, legal)
+    if not action then
+        action = id == "hero" and legal[1] or { kind = "end_turn" }
+    end
+    if action.kind == "move" then
+        ecs.set(entity_of(id), "Position", { col = action.col, row = action.row })
+        host.event("move",
+            { who = id, from = at, to = { col = action.col, row = action.row }, cost_ft = 5 })
+    else
+        turn.active = id == "hero" and "goblin" or "hero"
+        turn.acting = turn.active
+        ecs.set_resource("battle.turn", turn)
+    end
+    return "running"
+end
+return turns"#;
+
+    let levels = catalog_directory();
+    let package = tempfile::tempdir().expect("temporary folder");
+    write(package.path(), "index.html", "<!doctype html>page");
+    let assets = tempfile::tempdir().expect("temporary folder");
+    write(assets.path(), "scripts/encounter.lua", ENCOUNTER);
+    write(assets.path(), "scripts/hand.lua", crate::hand_tests::HAND);
+    write(assets.path(), "scripts/turns.lua", PRECLAIM_TURNS);
+    let catalog = LevelCatalog::load(levels.path()).expect("a catalog");
+    let settings = BattleSettings {
+        assets_directory: assets.path().to_owned(),
+        seed: 1,
+        tick: Duration::from_millis(15),
+        preset: None,
+        party: None,
+        replays_directory: package.path().join("replays"),
+    };
+    let seats: Arc<dyn HeroSeats> = Arc::new(SignedBattleSeats::new(Some(SECRET)));
+    let host = Arc::new(BattleHost::new(
+        catalog,
+        settings,
+        package.path().to_owned(),
+        Vec::new(),
+        seats,
+    ));
+    let address = listen(play_router(Arc::clone(&host))).await;
+
+    let future_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .saturating_add(60_000);
+    let host_grant = crate::hand::seats::sign_battle_seat_grant_for_level(
+        SECRET,
+        1,
+        BATTLE_ROLE_HOST,
+        LEVEL,
+        future_ms,
+    )
+    .unwrap();
+    let display_grant = crate::hand::seats::sign_battle_seat_grant_for_level(
+        SECRET,
+        0,
+        BATTLE_ROLE_DISPLAY,
+        LEVEL,
+        future_ms,
+    )
+    .unwrap();
+    let hero_grant =
+        crate::hand::seats::sign_battle_seat_grant_for_level(SECRET, 2, "hero", LEVEL, future_ms)
+            .unwrap();
+
+    // Launch with pre-claimed heroes (including an enemy + nonexistent id which must be ignored).
+    let payload = serde_json::json!({
+        "claimed_heroes": ["hero", "goblin", "nonexistent"],
+    })
+    .to_string();
+    let (status, body) = request_with_grant_body(
+        address,
+        "POST",
+        "/battle/launch/aaaaaaaa",
+        &payload,
+        Some(&host_grant),
+    )
+    .await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    let reply: DevReply = serde_json::from_slice(&body).expect("dev reply");
+    assert!(reply.errors.is_empty(), "{:?}", reply.errors);
+
+    let arena = host.running(LEVEL).await.expect("arena started");
+    assert_eq!(
+        arena.initial_claimed_count(),
+        1,
+        "only valid spawned player heroes are pre-claimed"
+    );
+    assert!(
+        arena.holds_opening(),
+        "opening hold remains active after atomic pre-claim"
+    );
+
+    // Even during the opening, the phone sees its hero is already claimed (`controlled == true`).
+    let (hand_status, hand_bytes) = request_with_grant_body(
+        address,
+        "GET",
+        "/battle/hand/aaaaaaaa?hero=hero",
+        "",
+        Some(&hero_grant),
+    )
+    .await;
+    assert_eq!(hand_status, 200);
+    let opening_hand: HandView = serde_json::from_slice(&hand_bytes).expect("hand view");
+    assert!(opening_hand.opening);
+    let opening_sheet = opening_hand.sheet.expect("hero sheet");
+    assert!(opening_sheet.controlled, "hero is pre-claimed on launch");
+    assert!(
+        opening_sheet.offer.is_none(),
+        "offer stays hidden while opening plays"
+    );
+
+    // Release the opening hold: paced ticks must wait for phone input instead of auto-moving.
+    let opening_number = arena.opening(&[]).expect("opening").number;
+    let intro_skip = serde_json::json!({
+        "entries": [{
+            "phase": "end",
+            "seq": opening_number,
+            "recipe": "intro",
+            "part": "skip",
+            "at_ms": 100.0,
+            "duration_ms": 100.0
+        }]
+    })
+    .to_string();
+    assert_eq!(
+        request_with_grant(
+            address,
+            "POST",
+            "/battle/vfx-log/aaaaaaaa",
+            &intro_skip,
+            Some(&display_grant),
+        )
+        .await,
+        204
+    );
+
+    // Wait for the first post-opening tick to publish the phone's offer, then wait extra ticks
+    // to prove the hero NEVER auto-plays.
+    let mut waited_view = None;
+    for _ in 0..80 {
+        let (st, bytes) = request_with_grant_body(
+            address,
+            "GET",
+            "/battle/state/aaaaaaaa",
+            "",
+            Some(&display_grant),
+        )
+        .await;
+        assert_eq!(st, 200);
+        let view: BattleView = serde_json::from_slice(&bytes).expect("battle view");
+        if view.waiting_on.as_deref() == Some("hero") {
+            waited_view = Some(view);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    let view = waited_view.expect("battle must pause and wait for pre-claimed hero");
+    assert_eq!(hero_col(&view), 0, "pre-claimed hero must not auto-move");
+
+    tokio::time::sleep(Duration::from_millis(90)).await;
+    let (_, after_bytes) = request_with_grant_body(
+        address,
+        "GET",
+        "/battle/state/aaaaaaaa",
+        "",
+        Some(&display_grant),
+    )
+    .await;
+    let after_view: BattleView = serde_json::from_slice(&after_bytes).expect("battle view");
+    assert_eq!(
+        after_view.waiting_on.as_deref(),
+        Some("hero"),
+        "battle must stay waiting on pre-claimed hero across paced ticks"
+    );
+    assert_eq!(
+        hero_col(&after_view),
+        0,
+        "pre-claimed hero must still be at starting square after multiple ticks"
+    );
+
+    let (_, hand_bytes) = request_with_grant_body(
+        address,
+        "GET",
+        "/battle/hand/aaaaaaaa?hero=hero",
+        "",
+        Some(&hero_grant),
+    )
+    .await;
+    let hand_view: HandView = serde_json::from_slice(&hand_bytes).expect("hand view");
+    let sheet = hand_view.sheet.expect("hero sheet");
+    assert!(sheet.controlled);
+    assert!(
+        sheet.offer.is_some(),
+        "pre-claimed hero phone receives turn offer without manual claim"
+    );
+}

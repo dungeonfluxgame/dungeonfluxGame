@@ -378,6 +378,13 @@ async fn live_scene_people(state: &AppState) -> Vec<LivePerson> {
                     continue;
                 }
                 let activity = occupant.activity.trim();
+                let portrait = occupant
+                    .portrait_media
+                    .as_deref()
+                    .or_else(|| atlas.as_ref().and_then(|world| world.npc_portrait(name)))
+                    .map(str::trim)
+                    .filter(|media| !media.is_empty())
+                    .map(str::to_owned);
                 push_unique(
                     &mut people,
                     LivePerson {
@@ -385,7 +392,7 @@ async fn live_scene_people(state: &AppState) -> Vec<LivePerson> {
                         id,
                         name: name.to_owned(),
                         about: (!activity.is_empty()).then(|| activity.to_owned()),
-                        portrait: None,
+                        portrait,
                     },
                 );
             }
@@ -400,6 +407,13 @@ async fn live_scene_people(state: &AppState) -> Vec<LivePerson> {
                 if is_seated_hero(&heroes, &id, Some(name)) {
                     continue;
                 }
+                let portrait = npc
+                    .portrait_media
+                    .as_deref()
+                    .or_else(|| atlas.as_ref().and_then(|world| world.npc_portrait(name)))
+                    .map(str::trim)
+                    .filter(|media| !media.is_empty())
+                    .map(str::to_owned);
                 push_unique(
                     &mut people,
                     LivePerson {
@@ -407,7 +421,7 @@ async fn live_scene_people(state: &AppState) -> Vec<LivePerson> {
                         id,
                         name: name.to_owned(),
                         about: None,
-                        portrait: None,
+                        portrait,
                     },
                 );
             }
@@ -446,13 +460,21 @@ async fn live_scene_people(state: &AppState) -> Vec<LivePerson> {
             }) {
                 continue;
             }
+            let portrait = atlas
+                .as_ref()
+                .and_then(|world| {
+                    world
+                        .npc_portrait(&name)
+                        .or_else(|| world.npc_portrait(label))
+                })
+                .map(str::to_owned);
             push_unique(
                 &mut people,
                 LivePerson {
                     id: label.to_owned(),
                     name,
                     about: None,
-                    portrait: None,
+                    portrait,
                     slug,
                 },
             );

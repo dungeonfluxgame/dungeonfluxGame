@@ -23,7 +23,7 @@ use crate::bubble_place::{
     place_bubbles, placed_style,
 };
 use crate::camera::Framing;
-use crate::clues::board_covers;
+use crate::clues::{board_covers, clue_board_should_hide};
 use crate::dom::{js_message, set_style};
 use crate::kit::speech::TailSide;
 use crate::lobby::model::TAIL_INSET_PERCENT;
@@ -427,16 +427,18 @@ fn settle_overlays(
         Vec::new()
     };
 
-    let clue_folded = if let Some(layer) = &clue_layer {
+    let (clue_folded, clue_currently_hidden) = if let Some(layer) = &clue_layer {
         if clue_board.is_some() {
             let classes = crate::dom::class_attribute(layer);
-            classes.split_whitespace().any(|c| c == "clue-shut")
-                || stage.query_selector(".kit-tc")?.is_some()
+            let folded = classes.split_whitespace().any(|c| c == "clue-shut")
+                || stage.query_selector(".kit-tc")?.is_some();
+            let hidden = classes.split_whitespace().any(|c| c == "clue-hidden");
+            (folded, hidden)
         } else {
-            false
+            (false, false)
         }
     } else {
-        false
+        (false, false)
     };
 
     let needs_bubbles =
@@ -501,7 +503,13 @@ fn settle_overlays(
         if clue_folded {
             boxes.extend_from_slice(&bubbles);
         }
-        board_covers(board_rect, faces, &boxes)
+        clue_board_should_hide(
+            board_rect,
+            faces,
+            &boxes,
+            clue_folded,
+            clue_currently_hidden,
+        )
     });
 
     let story_hidden = if story_layer.is_some() {

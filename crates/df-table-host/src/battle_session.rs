@@ -665,6 +665,12 @@ pub async fn launch_battle(
             party_sheets.push(sheet);
         }
     }
+    let mut claimed_heroes: Vec<String> = Vec::new();
+    for hero_id in seated_hero_ids.values() {
+        if !claimed_heroes.contains(hero_id) {
+            claimed_heroes.push(hero_id.clone());
+        }
+    }
     let preset_override = request
         .preset
         .as_deref()
@@ -674,28 +680,42 @@ pub async fn launch_battle(
         .or_else(|| (resolved_level != level).then(|| level.clone()));
 
     // Launch/reset the level on df-battle with a signed `*host` grant so combat always starts
-    // fresh at Round 1 with the live party and hydrated HeroBattleState resources (HP, spell
-    // slots, ammo, Exhaustion, Concentration, and costly materials). Falls back to legacy
-    // `/dev/battle/reset` when talking to an older dev host or mock server.
-    let reset_payload =
-        if !party_sheets.is_empty() || preset_override.is_some() || !initial_hero_states.is_empty()
+    // fresh at Round 1 with the live party, hydrated HeroBattleState resources (HP, spell slots,
+    // ammo, Exhaustion, Concentration, and costly materials), and pre-claimed seated heroes. Falls
+    // back to legacy `/dev/battle/reset` when talking to an older dev host or mock server.
+    let reset_payload = if !party_sheets.is_empty()
+        || preset_override.is_some()
+        || !initial_hero_states.is_empty()
+        || !claimed_heroes.is_empty()
+    {
+        let mut body = serde_json::Map::new();
+        if let Some(preset) = preset_override {
+            body.insert("preset".to_owned(), serde_json::Value::String(preset));
+        }
+        if !party_sheets.is_empty() {
+            body.insert("party".to_owned(), serde_json::Value::Array(party_sheets));
+        }
+        if !initial_hero_states.is_empty()
+            && let Ok(states_val) = serde_json::to_value(&initial_hero_states)
         {
-            let mut body = serde_json::Map::new();
-            if let Some(preset) = preset_override {
-                body.insert("preset".to_owned(), serde_json::Value::String(preset));
-            }
-            if !party_sheets.is_empty() {
-                body.insert("party".to_owned(), serde_json::Value::Array(party_sheets));
-            }
-            if !initial_hero_states.is_empty()
-                && let Ok(states_val) = serde_json::to_value(&initial_hero_states)
-            {
-                body.insert("hero_states".to_owned(), states_val);
-            }
-            Some(serde_json::to_vec(&serde_json::Value::Object(body)).unwrap_or_default())
-        } else {
-            None
-        };
+            body.insert("hero_states".to_owned(), states_val);
+        }
+        if !claimed_heroes.is_empty() {
+            body.insert(
+                "claimed_heroes".to_owned(),
+                serde_json::Value::Array(
+                    claimed_heroes
+                        .iter()
+                        .cloned()
+                        .map(serde_json::Value::String)
+                        .collect(),
+                ),
+            );
+        }
+        Some(serde_json::to_vec(&serde_json::Value::Object(body)).unwrap_or_default())
+    } else {
+        None
+    };
     let host_grant = host_grant_header(app, &resolved_level);
     let grant_header = host_grant
         .as_deref()
@@ -825,8 +845,14 @@ pub async fn launch_battle(
     }
 
     app.announce_change();
+    let claimed_label = if claimed_heroes.is_empty() {
+        "-".to_owned()
+    } else {
+        claimed_heroes.join(",")
+    };
     app.record_line_and_echo(format!(
-        "BATTLE launched level={level} encounter={} url={battle_url} seats={}",
+        "BATTLE launched level={level} encounter={} url={battle_url} seats={} \
+         claimed={claimed_label}",
         request.encounter_id.as_deref().unwrap_or("-"),
         seat_actors.len()
     ));
@@ -2563,5 +2589,207 @@ mod tests {
             .await
             .expect_err("duplicate battle launch must fail");
         assert_eq!(err, BattleSessionError::AlreadyActive);
+    }
+
+    #[tokio::test]
+    async fn launch_battle_sends_claimed_heroes_for_all_seated_heroes() {
+        use axum::routing::{get, post};
+        use df_table::creation::{CreationTable, HeroStart};
+        use df_table::identity::SeatId;
+        use df_table::machine::{CarryItem, Entry};
+        use tokio::net::TcpListener;
+
+        let dir = tempfile::tempdir().unwrap();
+        let assets = dir.path().join("assets");
+        let fixtures = assets.join("fixtures");
+        std::fs::create_dir_all(&fixtures).unwrap();
+        std::fs::write(
+            fixtures.join("table.json"),
+            concat!(
+                r#"{"name":"T","tv":{"place":"P","status":{"kind":"ok"},"elements":[]},"#,
+                r#""phone":{"hero":"H","status":{"kind":"ok"}}}"#,
+            ),
+        )
+        .unwrap();
+        let files = crate::playground::PlaygroundFiles::new(assets, dir.path().join("pkg"));
+        let log = Arc::new(crate::event_log::EventLog::default());
+        let app = Arc::new(AppState::new(
+            df_table::canvas::Canvas::new(df_table::testkit::registry_from(&[
+                df_table::testkit::MARKER_KIND,
+            ])),
+            crate::observe::HostEventSink::new(log, Arc::new(crate::observe::WallClock)),
+            None,
+            dir.path().to_path_buf(),
+            files,
+        ));
+        crate::playground::reconcile_fixtures(&app).expect("reconcile fixtures");
+
+        // Seat two players with locked heroes and complete derived sheets.
+        let (hero1_id, hero2_id) = {
+            let mut open = app.seats().open().await.expect("open seat books");
+            let key1 = crate::seat::key::KeyHash::of("seat-1-key");
+            let key2 = crate::seat::key::KeyHash::of("seat-2-key");
+            let books = open.books();
+            books.seat(&key1, 1, crate::seat::book::Holder::Guest, "P1", 100);
+            books.seat(&key2, 2, crate::seat::book::Holder::Guest, "P2", 100);
+            let h1 = books
+                .add_hero(1, "Bram Ironheart", "human", "fighter")
+                .expect("add hero 1");
+            let h2 = books
+                .add_hero(2, "Silvain", "elf", "ranger")
+                .expect("add hero 2");
+            books.choose_hero(&key1, h1.id).expect("choose hero 1");
+            books.choose_hero(&key2, h2.id).expect("choose hero 2");
+            books.lock_hero(h1.id, None, None).expect("lock hero 1");
+            books.lock_hero(h2.id, None, None).expect("lock hero 2");
+            open.save(crate::seat::book::Book::Seats)
+                .await
+                .expect("save seats");
+            open.save(crate::seat::book::Book::Heroes)
+                .await
+                .expect("save heroes");
+            (h1.id, h2.id)
+        };
+        let mut table = CreationTable::enter(&Entry::carrying(vec![
+            CarryItem::Seat(SeatId::new(1)),
+            CarryItem::Seat(SeatId::new(2)),
+        ]))
+        .expect("enter creation");
+        let rules = crate::creation::HeroRules;
+        table
+            .begin(
+                SeatId::new(1),
+                HeroStart {
+                    hero: hero1_id,
+                    name: "Bram Ironheart".to_owned(),
+                    species: "human".to_owned(),
+                    class: "fighter".to_owned(),
+                    portrait: None,
+                    public_story: Vec::new(),
+                },
+                &rules,
+            )
+            .expect("begin seat 1");
+        table
+            .begin(
+                SeatId::new(2),
+                HeroStart {
+                    hero: hero2_id,
+                    name: "Silvain".to_owned(),
+                    species: "elf".to_owned(),
+                    class: "ranger".to_owned(),
+                    portrait: None,
+                    public_story: Vec::new(),
+                },
+                &rules,
+            )
+            .expect("begin seat 2");
+        let mut pick = |count: usize| count.saturating_sub(1).min(0);
+        table
+            .surprise(SeatId::new(1), &rules, &mut pick)
+            .expect("surprise seat 1");
+        table
+            .surprise(SeatId::new(2), &rules, &mut pick)
+            .expect("surprise seat 2");
+        table.set_catalog(df_rules::srd::ruleset().identity().to_string());
+        std::fs::create_dir_all(app.players_dir()).expect("players dir");
+        std::fs::write(
+            app.players_dir().join("creation.json"),
+            serde_json::to_vec_pretty(&table).expect("serialize creation table"),
+        )
+        .expect("write creation.json");
+
+        let expected_h1 = format!("hero-{hero1_id}");
+        let expected_h2 = format!("hero-{hero2_id}");
+        let captured_launch: Arc<Mutex<Option<serde_json::Value>>> = Arc::new(Mutex::new(None));
+        let captured_slot = Arc::clone(&captured_launch);
+        let state_h1 = expected_h1.clone();
+        let state_h2 = expected_h2.clone();
+
+        let mock_router = axum::Router::new()
+            .route(
+                "/battle/levels.json",
+                get(|| async { Json(serde_json::json!({ "levels": [{ "id": "34eb266d" }] })) }),
+            )
+            .route(
+                "/battle/launch/34eb266d",
+                post(move |Json(body): Json<serde_json::Value>| {
+                    let slot = Arc::clone(&captured_slot);
+                    async move {
+                        *slot.lock().unwrap() = Some(body);
+                        Json(serde_json::json!({ "levels": ["34eb266d"], "errors": [] }))
+                    }
+                }),
+            )
+            .route(
+                "/battle/state/34eb266d",
+                get(move || {
+                    let h1 = state_h1.clone();
+                    let h2 = state_h2.clone();
+                    async move {
+                        Json(serde_json::json!({
+                            "round": 1,
+                            "phase": "running",
+                            "combatants": [
+                                {
+                                    "id": h1,
+                                    "name": "Bram Ironheart",
+                                    "side": "heroes",
+                                    "hit_points": 12,
+                                    "maximum": 12
+                                },
+                                {
+                                    "id": h2,
+                                    "name": "Silvain",
+                                    "side": "heroes",
+                                    "hit_points": 11,
+                                    "maximum": 11
+                                }
+                            ]
+                        }))
+                    }
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_router).await;
+        });
+        let base_url = format!("http://{addr}");
+
+        let status = launch_battle(
+            &app,
+            LaunchBattleRequest {
+                level: "34eb266d".to_owned(),
+                title: Some("Church Skirmish".to_owned()),
+                encounter_id: None,
+                battle_url: Some(base_url),
+                preset: Some("bandit_captain".to_owned()),
+            },
+        )
+        .await
+        .expect("launch_battle succeeds");
+        assert!(status.active);
+        assert_eq!(status.seat_actors.get(&1), Some(&expected_h1));
+        assert_eq!(status.seat_actors.get(&2), Some(&expected_h2));
+
+        let recorded = captured_launch
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("launch payload captured");
+        assert_eq!(
+            recorded["claimed_heroes"],
+            serde_json::json!([expected_h1, expected_h2]),
+            "launch_battle must pre-claim every seated hero id"
+        );
+        assert_eq!(
+            recorded["party"].as_array().map(Vec::len),
+            Some(2),
+            "launch_battle sends both seated hero sheets"
+        );
+
+        let _ = finish_battle(&app, None).await;
+        server.abort();
     }
 }

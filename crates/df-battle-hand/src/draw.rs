@@ -1,14 +1,13 @@
-//! The hand's elements, built from a [`HandView`]. Words come from the host; the page adds only
-//! its own labels. Player and hero text is set as text, never as markup. A tappable element
-//! carries `data-do` (what a tap does) and, for an option, `data-option` (the id it sends).
-use std::borrow::Cow;
-
+//! The hand's elements, built from a [`HandView`]. Words come from the host and [`crate::present`].
+//! Player and hero text is set as text, never as markup. A tappable element carries `data-do`
+//! (what a tap does) and, for an option, `data-option` (the id it sends).
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Document, Element, Node};
 
+use crate::present::{self, BannerCopy, GroupEntry, OptionTag, PresentedBundle, PresentedOption};
 use crate::wire::{
-    Economy, HandOption, HandPhase, HandSide, HandView, HeroEntry, HeroSheet, MapFigure, MapStep,
-    MoveMap, Offer, OfferKind, OptionGroup, OptionGroupKind, OptionId, RollAsk, RollResult,
+    Economy, HandPhase, HandSide, HandView, HeroEntry, HeroSheet, MapFigure, MapStep, MoveMap,
+    Offer, OfferKind, OptionGroup, OptionGroupKind, OptionId, RollAsk, RollResult,
 };
 
 /// A tap's meaning, in `data-do`.
@@ -199,17 +198,19 @@ pub fn header(document: &Document, sheet: &HeroSheet) -> Result<Element, JsValue
     if let Some(armor_class) = sheet.armor_class {
         add(&shields, &stat(document, "AC", &armor_class.to_string())?)?;
     }
-    if let Some(speed_ft) = sheet.speed_ft {
-        add(&shields, &stat(document, "Speed", &speed_ft.to_string())?)?;
+    if let Some(speed) = present::speed_shield(sheet) {
+        add(&shields, &stat(document, "Speed", &speed)?)?;
     }
-    add(&top, &shields)?;
+    if shields.child_element_count() > 0 {
+        add(&top, &shields)?;
+    }
     add(&head, &top)?;
     add(
         &head,
         &health(document, sheet.hit_points, sheet.maximum, sheet.temporary)?,
     )?;
     if sheet.controlled {
-        add(&head, &economy(document, &sheet.economy)?)?;
+        add(&head, &economy(document, &sheet.economy, sheet.speed_ft)?)?;
     }
     let marks = element(document, "div", "bh-marks")?;
     for condition in &sheet.conditions {
@@ -259,42 +260,27 @@ fn stat(document: &Document, name: &str, value: &str) -> Result<Element, JsValue
     Ok(stat)
 }
 
-/// The turn's coins: Action, Bonus Action and Reaction lit while unspent, and the feet left.
-fn economy(document: &Document, economy: &Economy) -> Result<Element, JsValue> {
+/// The turn's resources: Action, Bonus, Reaction readiness and movement left in feet.
+fn economy(
+    document: &Document,
+    economy: &Economy,
+    speed_ft: Option<i64>,
+) -> Result<Element, JsValue> {
     let row = element(document, "div", "bh-economy")?;
-    row.set_attribute("aria-label", "What is left this turn")?;
-    for (name, left) in [
-        ("Action", economy.action),
-        ("Bonus", economy.bonus_action),
-        ("Reaction", economy.reaction),
-    ] {
-        let coin = element(document, "div", "bh-coin")?;
-        coin.set_attribute("data-spent", if left == 0 { "true" } else { "false" })?;
-        let face = text(document, "span", "bh-coin-face", &left.to_string())?;
-        add(&coin, &face)?;
-        add(&coin, &text(document, "span", "bh-coin-name", name)?)?;
+    row.set_attribute("aria-label", "Turn resources remaining")?;
+    for chip in present::economy_chips(economy, speed_ft) {
+        let class = if chip.is_move {
+            "bh-coin bh-coin-move"
+        } else {
+            "bh-coin"
+        };
+        let coin = element(document, "div", class)?;
+        coin.set_attribute("data-spent", if chip.spent { "true" } else { "false" })?;
+        coin.set_attribute("aria-label", &chip.aria_label)?;
+        add(&coin, &text(document, "span", "bh-coin-name", chip.name)?)?;
+        add(&coin, &text(document, "span", "bh-coin-face", &chip.state)?)?;
         add(&row, &coin)?;
     }
-    let feet = element(document, "div", "bh-coin bh-coin-move")?;
-    feet.set_attribute(
-        "data-spent",
-        if economy.movement_ft <= 0 {
-            "true"
-        } else {
-            "false"
-        },
-    )?;
-    add(
-        &feet,
-        &text(
-            document,
-            "span",
-            "bh-coin-face",
-            &economy.movement_ft.max(0).to_string(),
-        )?,
-    )?;
-    add(&feet, &text(document, "span", "bh-coin-name", "Feet")?)?;
-    add(&row, &feet)?;
     Ok(row)
 }
 
@@ -307,7 +293,7 @@ fn reserves(document: &Document, sheet: &HeroSheet) -> Result<Element, JsValue> 
         let summary = element(document, "summary", "bh-slots-summary")?;
         add(
             &summary,
-            &text(document, "span", "bh-slots-label", "Slots")?,
+            &text(document, "span", "bh-slots-label", "Spell slots")?,
         )?;
         let chips = element(document, "span", "bh-slots-chips")?;
         for slot in &sheet.slots {
@@ -315,7 +301,7 @@ fn reserves(document: &Document, sheet: &HeroSheet) -> Result<Element, JsValue> 
                 document,
                 "span",
                 "bh-slot-chip",
-                &format!("L{}:{}", slot.level, slot.left),
+                &format!("Lv {}: {}", slot.level, slot.left),
             )?;
             if slot.left == 0 {
                 chip.set_attribute("data-empty", "true")?;
@@ -399,7 +385,7 @@ pub fn hero_list(document: &Document, heroes: &[HeroEntry]) -> Result<Element, J
             document,
             "p",
             "bh-quiet",
-            "Your phone plays their turns. The rest of the table plays on.",
+            "Tap a hero to control their turns and roll their dice from this phone.",
         )?,
     )?;
     if heroes.is_empty() {
@@ -409,6 +395,7 @@ pub fn hero_list(document: &Document, heroes: &[HeroEntry]) -> Result<Element, J
         )?;
     }
     for hero in heroes {
+        let copy = present::hero_card_copy(hero);
         let card = button(document, "bh-hero-card", DO_HERO)?;
         card.set_attribute("data-hero", &hero.id)?;
         add(
@@ -417,19 +404,20 @@ pub fn hero_list(document: &Document, heroes: &[HeroEntry]) -> Result<Element, J
         )?;
         let words = element(document, "span", "bh-hero-words")?;
         add(&words, &text(document, "span", "bh-hero-name", &hero.name)?)?;
-        let note = if hero.controlled {
-            Cow::Owned(format!("{} - played by a phone", hero.summary))
-        } else {
-            Cow::Borrowed(hero.summary.as_str())
-        };
-        add(&words, &text(document, "span", "bh-hero-note", &note)?)?;
-        add(&card, &words)?;
-        let health = text(
-            document,
-            "span",
-            "bh-hero-hp",
-            &format!("{} / {}", hero.hit_points, hero.maximum),
+        let meta = element(document, "span", "bh-hero-meta")?;
+        add(
+            &meta,
+            &text(document, "span", "bh-hero-note", &copy.summary)?,
         )?;
+        let status = text(document, "span", "bh-hero-status", copy.status)?;
+        status.set_attribute(
+            "data-claimed",
+            if copy.controlled { "true" } else { "false" },
+        )?;
+        add(&meta, &status)?;
+        add(&words, &meta)?;
+        add(&card, &words)?;
+        let health = text(document, "span", "bh-hero-hp", &copy.hp_text)?;
         health.set_attribute("data-tier", health_tier(hero.hit_points, hero.maximum))?;
         add(&card, &health)?;
         add(&section, &card)?;
@@ -447,9 +435,14 @@ pub fn body(
     busy: bool,
     roll_shown: bool,
 ) -> Result<Element, JsValue> {
-    // While the table still throws the newest roll, its lines wait too.
+    // While the table still throws the newest roll, its lines wait too. Once shown in the roll
+    // card, exclude that exact seq from the feed right below so it is not repeated twice.
     let feed_before = match (&sheet.last_roll, roll_shown) {
         (Some(result), false) => Some(result.seq),
+        _ => None,
+    };
+    let feed_exclude = match (&sheet.last_roll, roll_shown) {
+        (Some(result), true) => Some(result.seq),
         _ => None,
     };
     let body = element(document, "main", "bh-body")?;
@@ -457,12 +450,11 @@ pub fn body(
         body.set_attribute("data-busy", "true")?;
     }
     if view.phase == HandPhase::Ended {
-        let words = match view.winner.as_deref() {
-            Some("heroes") => "The heroes win.",
-            Some("enemies") => "The heroes fall.",
-            _ => "The battle is over.",
-        };
-        add(&body, &banner(document, words, "bh-banner bh-banner-end")?)?;
+        let ended = present::ended_banner(view);
+        add(
+            &body,
+            &banner_from_copy(document, &ended, "bh-banner bh-banner-end")?,
+        )?;
         if let Some(next) = &view.next_wave {
             let advance = button(
                 document,
@@ -485,7 +477,7 @@ pub fn body(
                     "span",
                     "bh-next-wave-sub",
                     &format!(
-                        "Wave {} of {} · Boss: {}",
+                        "Wave {} of {} \u{00b7} Boss: {}",
                         next.wave_number, next.total_waves, next.boss_name
                     ),
                 )?,
@@ -495,10 +487,12 @@ pub fn body(
         if !sheet.controlled {
             // A claim made now holds for the next battle (a restart keeps claims).
             let claim = button(document, "bh-btn bh-btn-primary bh-btn-big", DO_CLAIM)?;
-            claim.set_text_content(Some(&format!("Play {} next battle", sheet.name)));
+            claim.set_text_content(Some(&format!("Take control of {} next battle", sheet.name)));
             add(&body, &claim)?;
         }
-        add(&body, &feed(document, view, FEED_SHOWN, feed_before)?)?;
+        if let Some(list) = feed(document, view, FEED_SHOWN, feed_before, None)? {
+            add(&body, &list)?;
+        }
     } else if view.opening {
         add(&body, &opening(document, view)?)?;
     } else if !sheet.controlled {
@@ -509,10 +503,12 @@ pub fn body(
             &notice(
                 document,
                 "bh-notice",
-                "The table is reviewing the replay. Your choices return when it plays live.",
+                "The table is reviewing the replay. Your controls return when it plays live.",
             )?,
         )?;
-        add(&body, &feed(document, view, FEED_SHOWN, feed_before)?)?;
+        if let Some(list) = feed(document, view, FEED_SHOWN, feed_before, None)? {
+            add(&body, &list)?;
+        }
     } else if let Some(roll) = &sheet.roll {
         add(&body, &roll_section(document, roll)?)?;
     } else {
@@ -523,28 +519,35 @@ pub fn body(
             Some(offer) => {
                 add(
                     &body,
-                    &offer_section(document, view, offer, selected, feed_before)?,
+                    &offer_section(
+                        document,
+                        view,
+                        sheet,
+                        offer,
+                        selected,
+                        feed_before,
+                        feed_exclude,
+                    )?,
                 )?;
             }
-            None => add(&body, &elsewhere(document, view, feed_before)?)?,
+            None => add(
+                &body,
+                &elsewhere(document, view, sheet, feed_before, feed_exclude)?,
+            )?,
         }
     }
     add(&body, &footer(document, sheet)?)?;
     Ok(body)
 }
 
-/// The dice the hero is asked to roll: what for, which dice, and the Roll button.
+/// The dice the hero is asked to roll: purpose heading and one bold roll button.
 fn roll_section(document: &Document, roll: &RollAsk) -> Result<Element, JsValue> {
+    let prompt = present::roll_prompt(roll);
     let section = element(document, "section", "bh-roll")?;
-    let heading = banner(document, "Your roll", "bh-banner bh-banner-lit")?;
+    let heading = banner(document, &prompt.title, "bh-banner bh-banner-lit")?;
     add(
         &heading,
-        &text(
-            document,
-            "p",
-            "bh-banner-note",
-            &format!("{}: {}", roll.label, roll.dice),
-        )?,
+        &text(document, "p", "bh-banner-note", prompt.note)?,
     )?;
     add(&section, &heading)?;
     let throw = button(
@@ -553,12 +556,8 @@ fn roll_section(document: &Document, roll: &RollAsk) -> Result<Element, JsValue>
         DO_ROLL,
     )?;
     throw.set_attribute("data-stamp", &roll.stamp.to_string())?;
-    throw.set_text_content(Some(&format!("Roll {}", roll.dice)));
+    throw.set_text_content(Some(&prompt.button_label));
     add(&section, &throw)?;
-    add(
-        &section,
-        &text(document, "p", "bh-quiet", "Your dice land on the table.")?,
-    )?;
     Ok(section)
 }
 
@@ -573,7 +572,10 @@ fn roll_result(document: &Document, result: &RollResult, shown: bool) -> Result<
             &card,
             &text(document, "p", "bh-roll-headline", &result.headline)?,
         )?;
-        add(&card, &text(document, "p", "bh-quiet", "Watch the table.")?)?;
+        add(
+            &card,
+            &text(document, "p", "bh-quiet", "Rolling on the table...")?,
+        )?;
         return Ok(card);
     }
     if let Some(good) = result.favourable {
@@ -585,7 +587,8 @@ fn roll_result(document: &Document, result: &RollResult, shown: bool) -> Result<
     )?;
     add(&card, &text(document, "p", "bh-roll-sum", &result.sum)?)?;
     if let Some(need) = &result.need {
-        add(&card, &text(document, "p", "bh-roll-need", need)?)?;
+        let formatted = present::format_roll_need(need);
+        add(&card, &text(document, "p", "bh-roll-need", &formatted)?)?;
     }
     if let Some(outcome) = &result.outcome {
         add(&card, &text(document, "p", "bh-roll-outcome", outcome)?)?;
@@ -605,26 +608,61 @@ fn banner(document: &Document, words: &str, class: &str) -> Result<Element, JsVa
     Ok(banner)
 }
 
+fn banner_from_copy(
+    document: &Document,
+    copy: &BannerCopy,
+    base_class: &str,
+) -> Result<Element, JsValue> {
+    let class = if copy.lit && !base_class.contains("bh-banner-lit") {
+        format!("{base_class} bh-banner-lit")
+    } else {
+        base_class.to_owned()
+    };
+    let heading = banner(document, &copy.title, &class)?;
+    if let Some(side) = copy.side {
+        heading.set_attribute("data-side", side_key(side))?;
+    }
+    if let Some(note) = &copy.note {
+        add(&heading, &text(document, "p", "bh-banner-note", note)?)?;
+    }
+    Ok(heading)
+}
+
 fn take_control(
     document: &Document,
     view: &HandView,
     sheet: &HeroSheet,
     feed_before: Option<u64>,
 ) -> Result<Element, JsValue> {
+    let copy = present::claim_copy(view, sheet);
     let section = element(document, "section", "bh-take")?;
+    let card = element(document, "div", "bh-claim-card")?;
+    add(&card, &text(document, "h2", "bh-claim-title", &copy.title)?)?;
     add(
-        &section,
-        &text(
-            document,
-            "p",
-            "bh-lead",
-            &format!("The table plays {} for now.", sheet.name),
-        )?,
+        &card,
+        &text(document, "p", "bh-claim-detail", &copy.detail)?,
     )?;
-    let claim = button(document, "bh-btn bh-btn-primary bh-btn-big", DO_CLAIM)?;
-    claim.set_text_content(Some(&format!("Play {}", sheet.name)));
-    add(&section, &claim)?;
-    add(&section, &feed(document, view, FEED_SHOWN, feed_before)?)?;
+    if let Some(status) = &copy.turn_status {
+        add(&card, &text(document, "p", "bh-claim-turn", status)?)?;
+    }
+    let claim = button(
+        document,
+        "bh-btn bh-btn-primary bh-btn-big bh-btn-stack",
+        DO_CLAIM,
+    )?;
+    add(
+        &claim,
+        &text(document, "span", "bh-btn-title", &copy.button_title)?,
+    )?;
+    add(
+        &claim,
+        &text(document, "span", "bh-btn-sub", copy.button_sub)?,
+    )?;
+    add(&card, &claim)?;
+    add(&section, &card)?;
+    if let Some(list) = feed(document, view, FEED_SHOWN, feed_before, None)? {
+        add(&section, &list)?;
+    }
     Ok(section)
 }
 
@@ -632,45 +670,30 @@ fn take_control(
 fn elsewhere(
     document: &Document,
     view: &HandView,
+    sheet: &HeroSheet,
     feed_before: Option<u64>,
+    feed_exclude: Option<u64>,
 ) -> Result<Element, JsValue> {
     let section = element(document, "section", "bh-elsewhere")?;
-    let words = match &view.turn {
-        Some(turn) => Cow::Owned(format!("{} is acting", turn.name)),
-        None => Cow::Borrowed("The battle is starting"),
-    };
-    let heading = banner(document, &words, "bh-banner")?;
-    if let Some(turn) = &view.turn {
-        heading.set_attribute("data-side", side_key(turn.side))?;
+    let copy = present::waiting_banner(view, sheet);
+    add(&section, &banner_from_copy(document, &copy, "bh-banner")?)?;
+    if let Some(list) = feed(document, view, FEED_SHOWN, feed_before, feed_exclude)? {
+        add(&section, &list)?;
     }
-    add(
-        &heading,
-        &text(
-            document,
-            "p",
-            "bh-banner-note",
-            &format!(
-                "Round {}. Your phone lights up when it is your move.",
-                view.round
-            ),
-        )?,
-    )?;
-    add(&section, &heading)?;
-    add(&section, &feed(document, view, FEED_SHOWN, feed_before)?)?;
     Ok(section)
 }
 
 /// The battle's opening on the table: the battle is about to begin, and who acts in what order.
 fn opening(document: &Document, view: &HandView) -> Result<Element, JsValue> {
     let section = element(document, "section", "bh-elsewhere")?;
-    let heading = banner(document, "The battle is about to begin", "bh-banner")?;
+    let heading = banner(document, "Battle about to begin", "bh-banner")?;
     add(
         &heading,
         &text(
             document,
             "p",
             "bh-banner-note",
-            "Watch the table. Your phone lights up when it is your move.",
+            "Watch the table — your controls unlock when it is your turn.",
         )?,
     )?;
     add(&section, &heading)?;
@@ -678,10 +701,7 @@ fn opening(document: &Document, view: &HandView) -> Result<Element, JsValue> {
         let list = element(document, "ol", "bh-feed")?;
         list.set_attribute("aria-label", "Turn order")?;
         for entry in &view.turn_order {
-            let words = match entry.initiative {
-                Some(total) => Cow::Owned(format!("{}, initiative {total}", entry.name)),
-                None => Cow::Borrowed(entry.name.as_str()),
-            };
+            let words = present::opening_order_line(&entry.name, entry.initiative);
             let line = text(document, "li", "bh-feed-line", &words)?;
             line.set_attribute("data-side", side_key(entry.side))?;
             add(&list, &line)?;
@@ -691,25 +711,25 @@ fn opening(document: &Document, view: &HandView) -> Result<Element, JsValue> {
     Ok(section)
 }
 
-/// The last `shown` feed lines before `before_seq` (if any), newest first.
+/// The last `shown` deduplicated feed lines before `before_seq` (excluding `exclude_seq`), newest
+/// first; returns `None` when no lines remain so empty lists do not leave blank gaps.
 fn feed(
     document: &Document,
     view: &HandView,
     shown: usize,
     before_seq: Option<u64>,
-) -> Result<Element, JsValue> {
+    exclude_seq: Option<u64>,
+) -> Result<Option<Element>, JsValue> {
+    let lines = present::visible_feed(&view.feed, shown, before_seq, exclude_seq);
+    if lines.is_empty() {
+        return Ok(None);
+    }
     let list = element(document, "ol", "bh-feed")?;
-    list.set_attribute("aria-label", "What just happened")?;
-    for line in view
-        .feed
-        .iter()
-        .rev()
-        .filter(|line| before_seq.is_none_or(|seq| line.seq < seq))
-        .take(shown)
-    {
+    list.set_attribute("aria-label", "Recent combat events")?;
+    for line in lines {
         add(&list, &text(document, "li", "bh-feed-line", &line.text)?)?;
     }
-    Ok(list)
+    Ok(Some(list))
 }
 
 /// The hero's choices: the reaction prompt or "Your turn", what its last choice did, the map, the
@@ -717,9 +737,11 @@ fn feed(
 fn offer_section(
     document: &Document,
     view: &HandView,
+    sheet: &HeroSheet,
     offer: &Offer,
     selected: Option<[u16; 2]>,
     feed_before: Option<u64>,
+    feed_exclude: Option<u64>,
 ) -> Result<Element, JsValue> {
     let section = element(document, "section", "bh-offer")?;
     section.set_attribute(
@@ -729,24 +751,30 @@ fn offer_section(
             OfferKind::Reaction => "reaction",
         },
     )?;
-    let title = match offer.kind {
-        OfferKind::Turn => "Your turn",
-        OfferKind::Reaction => "Your reaction",
-    };
-    let heading = banner(document, title, "bh-banner bh-banner-lit")?;
-    if let Some(prompt) = &offer.prompt {
-        add(&heading, &text(document, "p", "bh-banner-note", prompt)?)?;
-    }
-    add(&section, &heading)?;
-    if offer.kind == OfferKind::Turn {
-        add(&section, &jump_bar(document, offer)?)?;
-    }
+    let heading_copy = present::offer_banner(offer, view.round);
     add(
         &section,
-        &feed(document, view, FEED_SHOWN_ON_TURN, feed_before)?,
+        &banner_from_copy(document, &heading_copy, "bh-banner bh-banner-lit")?,
     )?;
+    if offer.kind == OfferKind::Turn
+        && let Some(nav) = jump_bar(document, offer)?
+    {
+        add(&section, &nav)?;
+    }
+    if let Some(list) = feed(
+        document,
+        view,
+        FEED_SHOWN_ON_TURN,
+        feed_before,
+        feed_exclude,
+    )? {
+        add(&section, &list)?;
+    }
     if let Some(map) = &offer.map {
-        add(&section, &map_section(document, map, selected)?)?;
+        add(
+            &section,
+            &map_section(document, map, selected, sheet.economy.movement_ft)?,
+        )?;
     }
     let mut end_turn = None;
     for group in &offer.groups {
@@ -754,237 +782,142 @@ fn offer_section(
             end_turn = group.options.first();
             continue;
         }
-        add(&section, &option_group(document, group)?)?;
+        if group.options.is_empty() {
+            continue;
+        }
+        add(&section, &option_group(document, group, sheet.speed_ft)?)?;
     }
     if let Some(option) = end_turn {
-        let end = button(document, "bh-btn bh-btn-end bh-btn-big", DO_ACT)?;
+        let copy = present::end_turn_copy(&sheet.economy);
+        let end = button(
+            document,
+            "bh-btn bh-btn-end bh-btn-big bh-btn-stack",
+            DO_ACT,
+        )?;
         end.set_id("bh-sec-end");
         end.set_attribute("data-option", &option.id.to_string())?;
-        end.set_text_content(Some(&option.label));
+        add(&end, &text(document, "span", "bh-btn-title", copy.title)?)?;
+        add(&end, &text(document, "span", "bh-btn-sub", copy.subtitle)?)?;
         add(&section, &end)?;
     }
     Ok(section)
 }
 
-fn group_id(kind: OptionGroupKind) -> &'static str {
-    match kind {
-        OptionGroupKind::Reaction => "bh-sec-reaction",
-        OptionGroupKind::Attack => "bh-sec-attack",
-        OptionGroupKind::Cast => "bh-sec-cast",
-        OptionGroupKind::Action => "bh-sec-action",
-        OptionGroupKind::BonusAction => "bh-sec-bonus",
-        OptionGroupKind::Feature => "bh-sec-feature",
-        OptionGroupKind::Turn => "bh-sec-end",
+/// Quick-jump strip on the hero's turn so one tap reaches Move, Attacks, Spells, Bonus, or End.
+fn jump_bar(document: &Document, offer: &Offer) -> Result<Option<Element>, JsValue> {
+    let items = present::jump_destinations(offer);
+    if items.is_empty() {
+        return Ok(None);
     }
-}
-
-fn group_href(kind: OptionGroupKind) -> &'static str {
-    match kind {
-        OptionGroupKind::Reaction => "#bh-sec-reaction",
-        OptionGroupKind::Attack => "#bh-sec-attack",
-        OptionGroupKind::Cast => "#bh-sec-cast",
-        OptionGroupKind::Action => "#bh-sec-action",
-        OptionGroupKind::BonusAction => "#bh-sec-bonus",
-        OptionGroupKind::Feature => "#bh-sec-feature",
-        OptionGroupKind::Turn => "#bh-sec-end",
-    }
-}
-
-fn jump_label(kind: OptionGroupKind) -> &'static str {
-    match kind {
-        OptionGroupKind::Reaction => "Answer",
-        OptionGroupKind::Attack => "Attack",
-        OptionGroupKind::Cast => "Spells",
-        OptionGroupKind::Action => "Actions",
-        OptionGroupKind::BonusAction => "Bonus",
-        OptionGroupKind::Feature => "Features",
-        OptionGroupKind::Turn => "End",
-    }
-}
-
-/// Quick-jump strip on the hero's turn so one tap reaches Map, Attack, Spells, Bonus, or End.
-fn jump_bar(document: &Document, offer: &Offer) -> Result<Element, JsValue> {
     let nav = element(document, "nav", "bh-jump-bar")?;
-    nav.set_attribute("aria-label", "Jump to actions")?;
-    if offer.map.is_some() {
-        let link = text(document, "a", "bh-jump", "Move")?;
-        link.set_attribute("href", "#bh-sec-map")?;
+    nav.set_attribute("aria-label", "Jump to action section")?;
+    for item in items {
+        let class = if item.is_end {
+            "bh-jump bh-jump-end"
+        } else {
+            "bh-jump"
+        };
+        let link = text(document, "a", class, item.label)?;
+        link.set_attribute("href", item.href)?;
         add(&nav, &link)?;
     }
-    let mut has_end = false;
-    for group in &offer.groups {
-        if group.kind == OptionGroupKind::Turn {
-            has_end = !group.options.is_empty();
-            continue;
-        }
-        let link = text(document, "a", "bh-jump", jump_label(group.kind))?;
-        link.set_attribute("href", group_href(group.kind))?;
-        add(&nav, &link)?;
-    }
-    if has_end {
-        let link = text(document, "a", "bh-jump bh-jump-end", "End")?;
-        link.set_attribute("href", "#bh-sec-end")?;
-        add(&nav, &link)?;
-    }
-    Ok(nav)
+    Ok(Some(nav))
 }
 
-fn group_title(kind: OptionGroupKind) -> &'static str {
-    match kind {
-        OptionGroupKind::Reaction => "Answer",
-        OptionGroupKind::Attack => "Attack",
-        OptionGroupKind::Cast => "Cast a spell",
-        OptionGroupKind::Action => "Actions",
-        OptionGroupKind::BonusAction => "Bonus actions",
-        OptionGroupKind::Feature => "Features",
-        OptionGroupKind::Turn => "Turn",
-    }
-}
-
-fn split_target(label: &str) -> Option<(&str, &str)> {
-    label
-        .rsplit_once(" on ")
-        .or_else(|| label.rsplit_once(" at "))
-        .filter(|(action, target)| !action.is_empty() && !target.is_empty())
-}
-
-fn option_group(document: &Document, group: &OptionGroup) -> Result<Element, JsValue> {
+fn option_group(
+    document: &Document,
+    group: &OptionGroup,
+    speed_ft: Option<i64>,
+) -> Result<Element, JsValue> {
     let section = element(document, "section", "bh-group")?;
-    section.set_id(group_id(group.kind));
+    section.set_id(present::group_id(group.kind));
     add(
         &section,
-        &text(document, "h2", "bh-group-name", group_title(group.kind))?,
+        &text(
+            document,
+            "h2",
+            "bh-group-name",
+            present::group_title(group.kind),
+        )?,
     )?;
     let list = element(document, "div", "bh-options")?;
-    let mut index = 0;
-    while index < group.options.len() {
-        let current = &group.options[index];
-        if let Some((prefix, _)) = split_target(&current.label) {
-            let mut end = index + 1;
-            while end < group.options.len()
-                && split_target(&group.options[end].label).is_some_and(|(p, _)| p == prefix)
-            {
-                end += 1;
-            }
-            if end - index >= 2 {
-                add(
-                    &list,
-                    &option_bundle(document, prefix, &group.options[index..end])?,
-                )?;
-                index = end;
-                continue;
-            }
+    for entry in present::group_entries(group, speed_ft) {
+        match entry {
+            GroupEntry::Single(option) => add(&list, &option_button(document, &option)?)?,
+            GroupEntry::Bundle(bundle) => add(&list, &option_bundle(document, &bundle)?)?,
         }
-        add(&list, &option_button(document, current)?)?;
-        index += 1;
     }
     add(&section, &list)?;
     Ok(section)
 }
 
-fn option_bundle(
-    document: &Document,
-    title: &str,
-    options: &[HandOption],
-) -> Result<Element, JsValue> {
-    let bundle = element(document, "details", "bh-bundle")?;
+fn render_tags(document: &Document, tags: &[OptionTag]) -> Result<Option<Element>, JsValue> {
+    if tags.is_empty() {
+        return Ok(None);
+    }
+    let row = element(document, "span", "bh-option-tags")?;
+    for item in tags {
+        let tag = text(document, "span", "bh-tag", &item.text)?;
+        tag.set_attribute("data-tone", item.tone.key())?;
+        add(&row, &tag)?;
+    }
+    Ok(Some(row))
+}
+
+fn option_bundle(document: &Document, bundle: &PresentedBundle) -> Result<Element, JsValue> {
+    let details = element(document, "details", "bh-bundle")?;
     let summary = element(document, "summary", "bh-option bh-bundle-head")?;
     let top = element(document, "span", "bh-bundle-top")?;
-    add(&top, &text(document, "span", "bh-option-label", title)?)?;
     add(
         &top,
-        &text(
-            document,
-            "span",
-            "bh-bundle-count",
-            &format!("{} targets", options.len()),
-        )?,
+        &text(document, "span", "bh-option-label", &bundle.title)?,
+    )?;
+    add(
+        &top,
+        &text(document, "span", "bh-bundle-count", &bundle.count_label)?,
     )?;
     add(&summary, &top)?;
-    // Show shared cost tags (spell slot / Bonus Action / charge) on the summary card.
-    if let Some(detail) = options.first().and_then(|o| o.detail.as_deref()) {
-        let mut cost_parts = detail
-            .split(", ")
-            .map(str::trim)
-            .filter(|part| detail_tone(part) == "cost")
-            .peekable();
-        if cost_parts.peek().is_some() {
-            let tags = element(document, "span", "bh-option-tags")?;
-            for part in cost_parts {
-                let tag = text(document, "span", "bh-tag", part)?;
-                tag.set_attribute("data-tone", "cost")?;
-                add(&tags, &tag)?;
-            }
-            add(&summary, &tags)?;
-        }
+    if let Some(subtitle) = &bundle.subtitle {
+        add(
+            &summary,
+            &text(document, "span", "bh-option-sub", subtitle)?,
+        )?;
     }
-    add(&bundle, &summary)?;
+    if let Some(tags) = render_tags(document, &bundle.shared_tags)? {
+        add(&summary, &tags)?;
+    }
+    add(&details, &summary)?;
     let targets = element(document, "div", "bh-bundle-targets")?;
-    for option in options {
-        let target_name = split_target(&option.label)
-            .map(|(_, target)| target)
-            .unwrap_or(option.label.as_str());
+    for target in &bundle.targets {
         let btn = button(document, "bh-target-btn", DO_ACT)?;
-        btn.set_attribute("data-option", &option.id.to_string())?;
+        btn.set_attribute("data-option", &target.id.to_string())?;
         add(
             &btn,
-            &text(document, "span", "bh-target-name", target_name)?,
+            &text(document, "span", "bh-target-name", &target.target_name)?,
         )?;
-        if let Some(detail) = &option.detail {
-            let mut parts = detail
-                .split(", ")
-                .map(str::trim)
-                .filter(|part| !part.is_empty() && detail_tone(part) != "cost")
-                .peekable();
-            if parts.peek().is_some() {
-                let tags = element(document, "span", "bh-option-tags")?;
-                for part in parts {
-                    let tag = text(document, "span", "bh-tag", part)?;
-                    tag.set_attribute("data-tone", detail_tone(part))?;
-                    add(&tags, &tag)?;
-                }
-                add(&btn, &tags)?;
-            }
+        if let Some(tags) = render_tags(document, &target.tags)? {
+            add(&btn, &tags)?;
         }
         add(&targets, &btn)?;
     }
-    add(&bundle, &targets)?;
-    Ok(bundle)
+    add(&details, &targets)?;
+    Ok(details)
 }
 
-fn detail_tone(part: &str) -> &'static str {
-    if part.eq_ignore_ascii_case("advantage") {
-        "good"
-    } else if part.eq_ignore_ascii_case("disadvantage") {
-        "bad"
-    } else if part.contains("slot") || part.contains("charge") || part.contains("Bonus Action") {
-        "cost"
-    } else {
-        "info"
-    }
-}
-
-fn option_button(document: &Document, option: &HandOption) -> Result<Element, JsValue> {
-    let button = button(document, "bh-option", DO_ACT)?;
-    button.set_attribute("data-option", &option.id.to_string())?;
+fn option_button(document: &Document, option: &PresentedOption) -> Result<Element, JsValue> {
+    let btn = button(document, "bh-option", DO_ACT)?;
+    btn.set_attribute("data-option", &option.id.to_string())?;
     add(
-        &button,
-        &text(document, "span", "bh-option-label", &option.label)?,
+        &btn,
+        &text(document, "span", "bh-option-label", &option.title)?,
     )?;
-    if let Some(detail) = &option.detail {
-        let tags = element(document, "span", "bh-option-tags")?;
-        for raw in detail.split(", ") {
-            let part = raw.trim();
-            if part.is_empty() {
-                continue;
-            }
-            let tag = text(document, "span", "bh-tag", part)?;
-            tag.set_attribute("data-tone", detail_tone(part))?;
-            add(&tags, &tag)?;
-        }
-        add(&button, &tags)?;
+    if let Some(subtitle) = &option.subtitle {
+        add(&btn, &text(document, "span", "bh-option-sub", subtitle)?)?;
     }
-    Ok(button)
+    if let Some(tags) = render_tags(document, &option.tags)? {
+        add(&btn, &tags)?;
+    }
+    Ok(btn)
 }
 
 /// The squares around the hero: where a move may end (tap to choose, then confirm), who stands
@@ -993,9 +926,22 @@ fn map_section(
     document: &Document,
     map: &MoveMap,
     selected: Option<[u16; 2]>,
+    movement_ft: i64,
 ) -> Result<Element, JsValue> {
     let section = element(document, "section", "bh-map-wrap")?;
     section.set_id("bh-sec-map");
+    let head = element(document, "div", "bh-group-head")?;
+    add(&head, &text(document, "h2", "bh-group-name", "Move")?)?;
+    add(
+        &head,
+        &text(
+            document,
+            "span",
+            "bh-group-meta",
+            &format!("{} ft left", movement_ft.max(0)),
+        )?,
+    )?;
+    add(&section, &head)?;
     let square_px = MAXIMUM_SQUARE_PX;
     let grid = element(document, "div", "bh-map")?;
     grid.set_attribute(
@@ -1083,7 +1029,7 @@ fn map_section(
                 .find(|step| step.col == col && step.row == row)
         }
     });
-    add(&section, &move_bar(document, map, chosen)?)?;
+    add(&section, &move_bar(document, map, chosen, movement_ft)?)?;
     let legend = element(document, "div", "bh-map-legend")?;
     legend.set_attribute("aria-hidden", "true")?;
     for (cls, label) in [
@@ -1115,7 +1061,7 @@ fn map_cell(
             let cell = button(document, "bh-cell bh-cell-step", DO_SQUARE)?;
             cell.set_attribute("data-col", &col.to_string())?;
             cell.set_attribute("data-row", &row.to_string())?;
-            cell.set_attribute("aria-label", &step.words)?;
+            cell.set_attribute("aria-label", &present::move_confirm_words(step))?;
             if selected == Some([col, row]) {
                 cell.set_attribute("data-selected", "true")?;
             }
@@ -1163,15 +1109,12 @@ fn move_bar(
     document: &Document,
     map: &MoveMap,
     chosen: Option<&MapStep>,
+    movement_ft: i64,
 ) -> Result<Element, JsValue> {
     let bar = element(document, "div", "bh-move-bar")?;
     let Some(step) = chosen else {
-        let words = if map.steps.is_empty() {
-            "No movement left."
-        } else {
-            "Tap a lit square to move there."
-        };
-        add(&bar, &text(document, "p", "bh-quiet", words)?)?;
+        let hint = present::move_idle_hint(!map.steps.is_empty(), movement_ft);
+        add(&bar, &text(document, "p", "bh-quiet", &hint)?)?;
         return Ok(bar);
     };
     let go = |option: OptionId, words: &str, class: &str| -> Result<Element, JsValue> {
@@ -1180,12 +1123,11 @@ fn move_bar(
         go.set_text_content(Some(words));
         Ok(go)
     };
-    add(
-        &bar,
-        &go(step.option, &step.words, "bh-btn bh-btn-primary")?,
-    )?;
+    let confirm = present::move_confirm_words(step);
+    add(&bar, &go(step.option, &confirm, "bh-btn bh-btn-primary")?)?;
     if let Some(drag) = step.drag {
-        add(&bar, &go(drag, "Move dragging your grapple", "bh-btn")?)?;
+        let drag_words = present::move_drag_words(step);
+        add(&bar, &go(drag, &drag_words, "bh-btn")?)?;
     }
     Ok(bar)
 }
@@ -1197,12 +1139,12 @@ fn footer(document: &Document, sheet: &HeroSheet) -> Result<Element, JsValue> {
         .is_some_and(|search| search.contains("embedded=1"));
     if !embedded {
         let back = button(document, "bh-link", DO_HEROES)?;
-        back.set_text_content(Some("Heroes"));
+        back.set_text_content(Some("Switch hero"));
         add(&footer, &back)?;
     }
     if sheet.controlled {
         let release = button(document, "bh-link", DO_RELEASE)?;
-        release.set_text_content(Some(&format!("Let the table play {}", sheet.name)));
+        release.set_text_content(Some(&format!("Hand {} back to table AI", sheet.name)));
         add(&footer, &release)?;
     }
     Ok(footer)

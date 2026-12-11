@@ -30,6 +30,8 @@ pub const MICRO_DOLLARS_PER_DOLLAR: u64 = 1_000_000;
 pub const DEFAULT_TTS_DAILY_BUDGET_MICRO_DOLLARS: u64 = 20 * MICRO_DOLLARS_PER_DOLLAR;
 /// Default TTS rate: `$0.15` per 1,000 characters (`150` micro-dollars/character).
 pub const DEFAULT_TTS_MICRO_DOLLARS_PER_CHAR: u64 = 150;
+/// ElevenLabs `eleven_v3` TTS rate: `$0.08` per 1,000 characters (`80` micro-dollars/character).
+pub const ELEVEN_V3_TTS_MICRO_DOLLARS_PER_CHAR: u64 = 80;
 /// Default music generation rate: `$0.60` per minute (`10_000` micro-dollars/second).
 pub const DEFAULT_MUSIC_MICRO_DOLLARS_PER_SECOND: u64 = 10_000;
 
@@ -230,6 +232,25 @@ fn tts_rate_per_char_ceil(per_1k_micro_dollars: u64) -> u64 {
     per_1k_micro_dollars.div_ceil(1_000)
 }
 
+/// Supplier TTS rate in micro-dollars per character for `model`, returning
+/// [`ELEVEN_V3_TTS_MICRO_DOLLARS_PER_CHAR`] for `eleven_v3` and `default_micro_dollars_per_char`
+/// for all other models.
+pub fn tts_rate_for_model(model: &str, default_micro_dollars_per_char: u64) -> u64 {
+    if model == df_providers::ELEVEN_V3_TTS_MODEL {
+        ELEVEN_V3_TTS_MICRO_DOLLARS_PER_CHAR
+    } else {
+        default_micro_dollars_per_char
+    }
+}
+
+/// Default supplier TTS cost in micro-dollars for `characters` synthesized by `model`.
+pub fn tts_cost_for_model(model: &str, characters: u64) -> u64 {
+    characters.saturating_mul(tts_rate_for_model(
+        model,
+        DEFAULT_TTS_MICRO_DOLLARS_PER_CHAR,
+    ))
+}
+
 fn music_rate_per_sec_ceil(per_min_micro_dollars: u64) -> u64 {
     per_min_micro_dollars.div_ceil(60)
 }
@@ -334,13 +355,43 @@ impl AudioCostLedger {
         self.reserve_tts_on(&today_utc(), characters)
     }
 
+    /// Checks and reserves budget for a live TTS synthesis of `characters` using `model`'s rate.
+    pub fn reserve_tts_for_model(
+        self: &Arc<Self>,
+        model: &str,
+        characters: u64,
+    ) -> Result<TtsReservation, BudgetExceeded> {
+        self.reserve_tts_for_model_on(&today_utc(), model, characters)
+    }
+
     pub(crate) fn reserve_tts_on(
         self: &Arc<Self>,
         date: &str,
         characters: u64,
     ) -> Result<TtsReservation, BudgetExceeded> {
+        self.reserve_tts_with_model_on(date, None, characters)
+    }
+
+    pub(crate) fn reserve_tts_for_model_on(
+        self: &Arc<Self>,
+        date: &str,
+        model: &str,
+        characters: u64,
+    ) -> Result<TtsReservation, BudgetExceeded> {
+        self.reserve_tts_with_model_on(date, Some(model), characters)
+    }
+
+    fn reserve_tts_with_model_on(
+        self: &Arc<Self>,
+        date: &str,
+        model: Option<&str>,
+        characters: u64,
+    ) -> Result<TtsReservation, BudgetExceeded> {
         let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let requested = characters.saturating_mul(guard.tts_micro_dollars_per_char);
+        let rate = model.map_or(guard.tts_micro_dollars_per_char, |model| {
+            tts_rate_for_model(model, guard.tts_micro_dollars_per_char)
+        });
+        let requested = characters.saturating_mul(rate);
         let budget = guard.tts_daily_budget_micro_dollars;
         if guard.corrupt_reason.is_some() {
             let entry = guard.persisted.days.entry(date.to_owned()).or_default();
@@ -482,8 +533,14 @@ impl AudioCostLedger {
         }
     }
 
-    fn commit_tts(&self, date: &str, characters: u64, reserved_micro_dollars: u64) -> TtsRecorded {
-        let (today_tts, budget, pending) = {
+    fn commit_tts(
+        &self,
+        date: &str,
+        characters: u64,
+        reserved_micro_dollars: u64,
+        model: Option<&str>,
+    ) -> TtsRecorded {
+        let (cost_micro_dollars, today_tts, budget, pending) = {
             let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(current) = guard.in_flight_tts_by_day.get_mut(date) {
                 *current = current.saturating_sub(reserved_micro_dollars);
@@ -491,23 +548,27 @@ impl AudioCostLedger {
                     guard.in_flight_tts_by_day.remove(date);
                 }
             }
+            let cost_micro_dollars = model.map_or(reserved_micro_dollars, |model| {
+                characters
+                    .saturating_mul(tts_rate_for_model(model, guard.tts_micro_dollars_per_char))
+            });
             let budget = guard.tts_daily_budget_micro_dollars;
             let entry = guard.persisted.days.entry(date.to_owned()).or_default();
             entry.tts_requests = entry.tts_requests.saturating_add(1);
             entry.tts_characters = entry.tts_characters.saturating_add(characters);
             entry.tts_spent_micro_dollars = entry
                 .tts_spent_micro_dollars
-                .saturating_add(reserved_micro_dollars);
+                .saturating_add(cost_micro_dollars);
             let today_tts = entry.tts_spent_micro_dollars;
             let pending = guard.next_snapshot_if_writable();
-            (today_tts, budget, pending)
+            (cost_micro_dollars, today_tts, budget, pending)
         };
         if let Some((revision, snapshot)) = pending {
             self.persist.schedule(revision, snapshot);
         }
         TtsRecorded {
             characters,
-            cost_micro_dollars: reserved_micro_dollars,
+            cost_micro_dollars,
             today_tts_micro_dollars: today_tts,
             budget_micro_dollars: budget,
         }
@@ -530,8 +591,23 @@ impl TtsReservation {
     /// Commits the reserved spend to the persistent daily ledger.
     pub fn commit(mut self) -> TtsRecorded {
         self.committed = true;
-        self.ledger
-            .commit_tts(&self.date, self.characters, self.reserved_micro_dollars)
+        self.ledger.commit_tts(
+            &self.date,
+            self.characters,
+            self.reserved_micro_dollars,
+            None,
+        )
+    }
+
+    /// Commits the actual spend for `model` (releasing the original reservation amount).
+    pub fn commit_for_model(mut self, model: &str) -> TtsRecorded {
+        self.committed = true;
+        self.ledger.commit_tts(
+            &self.date,
+            self.characters,
+            self.reserved_micro_dollars,
+            Some(model),
+        )
     }
 }
 
@@ -901,5 +977,36 @@ mod tests {
             on_disk.days["2026-12-10"].tts_spent_micro_dollars, 25_000,
             "stale rev 1 must never overwrite rev 2 on disk in async AudioPersistQueue"
         );
+    }
+
+    #[test]
+    fn tts_cost_for_model_uses_eleven_v3_rate_and_reconciles_on_fallback() {
+        assert_eq!(
+            tts_cost_for_model(df_providers::ELEVEN_V3_TTS_MODEL, 100),
+            8_000
+        );
+        assert_eq!(
+            tts_cost_for_model(df_providers::ELEVEN_TTS_MODEL, 100),
+            15_000
+        );
+
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("audio-spend.json");
+        let ledger = Arc::new(AudioCostLedger::open_with_rates(path, 50_000, 150, 10_000));
+
+        let v3_res = ledger
+            .reserve_tts_for_model_on("2026-12-11", df_providers::ELEVEN_V3_TTS_MODEL, 100)
+            .unwrap();
+        let v3_rec = v3_res.commit_for_model(df_providers::ELEVEN_V3_TTS_MODEL);
+        assert_eq!(v3_rec.cost_micro_dollars, 8_000);
+        assert_eq!(v3_rec.today_tts_micro_dollars, 8_000);
+
+        // Simulate eleven_v3 reservation falling back to eleven_flash_v2_5: charges 15_000.
+        let fallback_res = ledger
+            .reserve_tts_for_model_on("2026-12-11", df_providers::ELEVEN_V3_TTS_MODEL, 100)
+            .unwrap();
+        let fallback_rec = fallback_res.commit_for_model(df_providers::ELEVEN_TTS_MODEL);
+        assert_eq!(fallback_rec.cost_micro_dollars, 15_000);
+        assert_eq!(fallback_rec.today_tts_micro_dollars, 23_000);
     }
 }

@@ -55,6 +55,8 @@ pub enum LookTap {
     Refine,
     /// Keep a version: the new one, or one of the strip.
     Keep(u64),
+    /// Keep a freshly rendered version and lock it in directly.
+    KeepAndLock(u64),
     /// Keep the old version over this new one.
     KeepOld(u64),
     StartAgain,
@@ -87,6 +89,7 @@ impl LookTap {
             Self::ReadDetails => "details".to_owned(),
             Self::Refine => "refine".to_owned(),
             Self::Keep(version) => format!("keep:{version}"),
+            Self::KeepAndLock(version) => format!("keep-lock:{version}"),
             Self::KeepOld(version) => format!("keep-old:{version}"),
             Self::StartAgain => "again".to_owned(),
             Self::Roll => "roll".to_owned(),
@@ -122,6 +125,7 @@ impl LookTap {
             ("details", "") => Some(Self::ReadDetails),
             ("refine", "") => Some(Self::Refine),
             ("keep", version) => version.parse().ok().map(Self::Keep),
+            ("keep-lock", version) => version.parse().ok().map(Self::KeepAndLock),
             ("keep-old", version) => version.parse().ok().map(Self::KeepOld),
             ("again", "") => Some(Self::StartAgain),
             ("roll", "") => Some(Self::Roll),
@@ -243,6 +247,45 @@ fn button(label: &str, kind: ButtonKind, tap: Option<&LookTap>) -> ButtonSpec {
         enabled: tap.is_some(),
         reason: None,
         action: tap.map(LookTap::action),
+    }
+}
+
+/// The action buttons for a freshly rendered version awaiting the player's decision.
+/// On the first render (`studio.kept.is_none()`), offers explicit Edit / Try again / Lock in
+/// choices so the player knows they can refine the rendered portrait directly instead of
+/// discarding it. When comparing against a kept portrait, keeps the compact side-by-side pair.
+fn comparing_buttons(studio: &LookStudioView, fresh: u64, free: bool) -> Vec<ButtonSpec> {
+    if studio.kept.is_none() {
+        vec![
+            button(
+                "Edit this image",
+                ButtonKind::Primary,
+                free.then_some(&LookTap::Keep(fresh)),
+            ),
+            button(
+                "Try again",
+                ButtonKind::Secondary,
+                free.then_some(&LookTap::KeepOld(fresh)),
+            ),
+            button(
+                "Lock in",
+                ButtonKind::Secondary,
+                free.then_some(&LookTap::KeepAndLock(fresh)),
+            ),
+        ]
+    } else {
+        vec![
+            button(
+                "Keep it",
+                ButtonKind::Primary,
+                free.then_some(&LookTap::Keep(fresh)),
+            ),
+            button(
+                "Keep the old one",
+                ButtonKind::Secondary,
+                free.then_some(&LookTap::KeepOld(fresh)),
+            ),
+        ]
     }
 }
 
@@ -588,7 +631,7 @@ impl LookPage {
                 action: fresh.clone().map(|fresh| LookTap::View(fresh).action()),
                 picture: fresh,
                 state: StageState::Ready,
-                caption: "Your first look. Keep it, or try again?".to_owned(),
+                caption: "Your first look. Edit it, try a fresh roll, or lock it in.".to_owned(),
                 words: None,
             };
         }
@@ -750,22 +793,7 @@ impl LookPage {
         let free = !self.sending;
         let (buttons, drawer_buttons) = match phase {
             LookPhase::Comparing(fresh) => (
-                vec![
-                    button(
-                        "Keep it",
-                        ButtonKind::Primary,
-                        free.then_some(&LookTap::Keep(fresh)),
-                    ),
-                    button(
-                        if studio.kept.is_some() {
-                            "Keep the old one"
-                        } else {
-                            "Try again"
-                        },
-                        ButtonKind::Secondary,
-                        free.then_some(&LookTap::KeepOld(fresh)),
-                    ),
-                ],
+                comparing_buttons(studio, fresh, free),
                 vec![button("Back", ButtonKind::Secondary, Some(&LookTap::Done))],
             ),
             LookPhase::Refining(_) => (
@@ -937,22 +965,7 @@ impl LookPage {
                     () => format!("Version {}", number_of(studio, version.id)),
                 };
                 let buttons = if fresh {
-                    vec![
-                        button(
-                            "Keep it",
-                            ButtonKind::Primary,
-                            free.then_some(&LookTap::Keep(version.id)),
-                        ),
-                        button(
-                            if studio.kept.is_some() {
-                                "Keep the old one"
-                            } else {
-                                "Try again"
-                            },
-                            ButtonKind::Secondary,
-                            free.then_some(&LookTap::KeepOld(version.id)),
-                        ),
-                    ]
+                    comparing_buttons(studio, version.id, free)
                 } else if !kept && !locked && version.state.keepable() {
                     vec![button(
                         "Go back to this look",

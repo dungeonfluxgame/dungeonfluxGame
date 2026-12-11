@@ -14,14 +14,15 @@ use df_table::canvas::Canvas;
 use df_table::kind::KindRegistry;
 
 use super::turn_loop::{
-    ArrivalMode, INSUFFICIENT_POOL_NOTICE, MAXIMUM_NPC_EXCHANGE_BEATS, NPC_DIALOGUE_INSTRUCTION,
-    NpcEpistemicContext, NpcSpeech, POST_ROLL_SETTLE_DELAY, PartyHeroSnapshot,
-    STORYTELLER_TURN_INSTRUCTION, SceneNpc, TurnFailure, VoiceGender, ask_storyteller_turn,
-    asking_from_turn, build_npc_epistemic_facts, build_post_roll_action_text,
-    enforce_arrival_staging, npc_dialogue_schema, parse_npc_dialogue_reply, parse_turn_response,
-    present_npc_speech, present_player_speech, record_story_lead, resolve_exchange_target,
-    resolve_thinking_region, sanitize_post_roll_turn, should_defer_arrival_npc,
-    storyteller_turn_schema,
+    ArrivalMode, DmLoopState, INSUFFICIENT_POOL_NOTICE, IncomingAction, MAXIMUM_NPC_EXCHANGE_BEATS,
+    NPC_DIALOGUE_INSTRUCTION, NpcEpistemicContext, NpcSpeech, POST_ROLL_SETTLE_DELAY,
+    PartyHeroSnapshot, STORYTELLER_TURN_INSTRUCTION, SceneNpc, TurnFactsContext, TurnFailure,
+    VoiceAge, VoiceDelivery, VoiceGender, ask_storyteller_turn, asking_from_turn,
+    build_npc_epistemic_facts, build_post_roll_action_text, build_turn_facts,
+    collect_party_snapshot, enforce_arrival_staging, hero_presentation_and_pronouns,
+    npc_dialogue_schema, parse_npc_dialogue_reply, parse_turn_response, present_npc_speech,
+    present_player_speech, record_story_lead, resolve_exchange_target, resolve_thinking_region,
+    sanitize_post_roll_turn, should_defer_arrival_npc, storyteller_turn_schema,
 };
 use super::*;
 use crate::event_log::EventLog;
@@ -1342,11 +1343,13 @@ async fn free_roam_scene_npcs_populate_identify_candidates_and_match_speaker_reg
             name: "Nella Vance".to_owned(),
             look: "warm tavern keeper in a linen apron with braided dark hair".to_owned(),
             voice_gender: VoiceGender::Female,
+            voice_age: VoiceAge::Adult,
         },
         SceneNpc {
             name: "Old Garrick".to_owned(),
             look: "grizzled smith nursing a mug".to_owned(),
             voice_gender: VoiceGender::Male,
+            voice_age: VoiceAge::Adult,
         },
     ];
 
@@ -1577,6 +1580,8 @@ async fn anchored_npc_speech_uses_sam3_bubble_and_clears_narration_box() {
         speaker: "Nella".to_owned(),
         line: "Warm cider is on the hearth, traveler.".to_owned(),
         voice_gender: VoiceGender::Female,
+        voice_age: VoiceAge::Adult,
+        delivery: VoiceDelivery::Neutral,
         npc_knows: Vec::new(),
         addressed_npc: None,
     };
@@ -1620,6 +1625,8 @@ fn arrival_beat_instructions_and_unrequested_arrival_npc_deferral() {
         speaker: "Nella".to_owned(),
         line: "Welcome to the Wayfarer's Rest!".to_owned(),
         voice_gender: VoiceGender::Female,
+        voice_age: VoiceAge::Adult,
+        delivery: VoiceDelivery::Neutral,
         npc_knows: Vec::new(),
         addressed_npc: None,
     };
@@ -1875,6 +1882,8 @@ fn build_room_plate_prompt_is_deterministic_and_preserves_house_closing() {
             name: "Nella".to_owned(),
             look: "warm tavern keeper in a linen apron".to_owned(),
             voice_gender: Some("female".to_owned()),
+            voice_age: None,
+            portrait_media: None,
             zone_id: "oak_bar".to_owned(),
             activity: "wiping pewter tankards".to_owned(),
         }],
@@ -2260,6 +2269,8 @@ fn npc_epistemic_facts_strictly_exclude_other_places_and_private_hero_details() 
             name: "Mara Fenwick".to_owned(),
             look: "steady-eyed innkeeper in a patched wool apron".to_owned(),
             voice_gender: Some("female".to_owned()),
+            voice_age: None,
+            portrait_media: None,
             zone_id: "oak_bar".to_owned(),
             activity: "polishing pewter mugs behind the counter".to_owned(),
         }],
@@ -2276,6 +2287,8 @@ fn npc_epistemic_facts_strictly_exclude_other_places_and_private_hero_details() 
         armor_class: Some(14),
         backstory: "Secretly an exiled royal spy carrying a stolen cipher in a hidden boot."
             .to_owned(),
+        presentation: Some("man".to_owned()),
+        pronouns: "he/him".to_owned(),
     }];
     let mut witnessed_beats = vec![
         WitnessedBeat {
@@ -2305,6 +2318,8 @@ fn npc_epistemic_facts_strictly_exclude_other_places_and_private_hero_details() 
         speaker: "Mara Fenwick".to_owned(),
         line: "Draft line that must be replaced.".to_owned(),
         voice_gender: VoiceGender::Female,
+        voice_age: VoiceAge::Adult,
+        delivery: VoiceDelivery::Neutral,
         npc_knows: Vec::new(),
         addressed_npc: None,
     };
@@ -2500,6 +2515,8 @@ fn room_plate_prompt_enforces_photorealism_and_preserves_heroes_on_verbose_bluep
             look: "weathered middle-aged innkeeper with braided hair and patched wool apron"
                 .to_owned(),
             voice_gender: Some("female".to_owned()),
+            voice_age: None,
+            portrait_media: None,
             zone_id: "zone_2".to_owned(),
             activity: "pouring spiced cider from a stoneware pitcher".to_owned(),
         }],
@@ -3012,6 +3029,8 @@ fn room_plate_and_sam_candidates_enforce_npc_gender_presentation_matching_voice_
                 name: "Sela Rook".to_owned(),
                 look: "weathered dock-watch courier in wool cloak".to_owned(),
                 voice_gender: Some("female".to_owned()),
+                voice_age: None,
+                portrait_media: None,
                 zone_id: "bar".to_owned(),
                 activity: "checking a manifest".to_owned(),
             },
@@ -3019,6 +3038,8 @@ fn room_plate_and_sam_candidates_enforce_npc_gender_presentation_matching_voice_
                 name: "Bram Hale".to_owned(),
                 look: "tall lantern-keeper in oiled coat".to_owned(),
                 voice_gender: Some("male".to_owned()),
+                voice_age: None,
+                portrait_media: None,
                 zone_id: "bar".to_owned(),
                 activity: "trimming a wick".to_owned(),
             },
@@ -3051,6 +3072,7 @@ fn room_plate_and_sam_candidates_enforce_npc_gender_presentation_matching_voice_
             name: "Sela Rook".to_owned(),
             look: "weathered dock-watch courier in wool cloak".to_owned(),
             voice_gender: VoiceGender::Female,
+            voice_age: VoiceAge::Adult,
         }],
     );
     let sela = candidates
@@ -3688,6 +3710,8 @@ fn npc_epistemic_facts_include_legitimate_knowledge_and_leads_while_blocking_sec
             name: "Merren Flint".to_owned(),
             look: "sharp-eyed Carters' Guild clerk in ink-stained waistcoat".to_owned(),
             voice_gender: Some("male".to_owned()),
+            voice_age: None,
+            portrait_media: None,
             zone_id: "clerk_desk".to_owned(),
             activity: "sorting wagon manifests".to_owned(),
         }],
@@ -3703,6 +3727,8 @@ fn npc_epistemic_facts_include_legitimate_knowledge_and_leads_while_blocking_sec
         max_hp: Some(10),
         armor_class: Some(14),
         backstory: "Carries a stolen cipher hidden in a false boot heel.".to_owned(),
+        presentation: Some("woman".to_owned()),
+        pronouns: "she/her".to_owned(),
     }];
     let witnessed_beats = vec![WitnessedBeat {
         place_id: "lantern_crossroads".to_owned(),
@@ -3714,6 +3740,8 @@ fn npc_epistemic_facts_include_legitimate_knowledge_and_leads_while_blocking_sec
         speaker: "Merren Flint".to_owned(),
         line: "Draft line.".to_owned(),
         voice_gender: VoiceGender::Male,
+        voice_age: VoiceAge::Adult,
+        delivery: VoiceDelivery::Neutral,
         npc_knows: vec![
             "Merren Flint is the Carters' Guild Clerk who authored the bounty notice.".to_owned(),
             "Notice text handed to Merren: 12 gp reward to trace the mud-crusted wagon in Market \
@@ -3891,11 +3919,13 @@ fn npc_dialogue_schema_and_exchange_target_validation_for_alpha_114() {
             name: "Corin".to_owned(),
             look: "tall lantern-maker in scorched leather apron".to_owned(),
             voice_gender: VoiceGender::Male,
+            voice_age: VoiceAge::Adult,
         },
         SceneNpc {
             name: "Darren".to_owned(),
             look: "stocky cooper leaning on a cedar barrel".to_owned(),
             voice_gender: VoiceGender::Male,
+            voice_age: VoiceAge::Adult,
         },
     ];
     let party = vec![PartyHeroSnapshot {
@@ -3908,11 +3938,15 @@ fn npc_dialogue_schema_and_exchange_target_validation_for_alpha_114() {
         max_hp: Some(12),
         armor_class: Some(14),
         backstory: String::new(),
+        presentation: Some("woman".to_owned()),
+        pronouns: "she/her".to_owned(),
     }];
     let corin_speech = NpcSpeech {
         speaker: "Corin".to_owned(),
         line: "Draft line.".to_owned(),
         voice_gender: VoiceGender::Male,
+        voice_age: VoiceAge::Adult,
+        delivery: VoiceDelivery::Neutral,
         npc_knows: Vec::new(),
         addressed_npc: Some("Darren".to_owned()),
     };
@@ -3963,6 +3997,7 @@ fn npc_dialogue_schema_and_exchange_target_validation_for_alpha_114() {
         name: "Aria".to_owned(),
         look: "elf ranger".to_owned(),
         voice_gender: VoiceGender::Female,
+        voice_age: VoiceAge::Adult,
     });
     assert!(
         resolve_exchange_target(Some("Aria"), "Corin", &npcs_with_hero, &party, 3).is_none(),
@@ -4461,6 +4496,8 @@ fn scene_plate_prompts_and_storyteller_instruction_enforce_gaze_and_focal_point_
             name: "Nella Voss".to_owned(),
             look: "warm tavern keeper in a linen apron".to_owned(),
             voice_gender: Some("female".to_owned()),
+            voice_age: None,
+            portrait_media: None,
             zone_id: "oak_bar".to_owned(),
             activity: "lifting a ledger from beneath the counter".to_owned(),
         }],
@@ -4686,6 +4723,8 @@ fn room_plate_preserves_staging_and_occupants_with_verbose_blueprint_and_heroes_
                 name: "Baker".to_owned(),
                 look: "stout flour-dusted baker in rolled linen sleeves".to_owned(),
                 voice_gender: Some("male".to_owned()),
+                voice_age: None,
+                portrait_media: None,
                 zone_id: "bread_counter".to_owned(),
                 activity: "sliding hot loaves onto a wooden peel".to_owned(),
             },
@@ -4693,6 +4732,8 @@ fn room_plate_preserves_staging_and_occupants_with_verbose_blueprint_and_heroes_
                 name: "Finn Venn".to_owned(),
                 look: "wiry errand runner in a patched wool vest".to_owned(),
                 voice_gender: Some("male".to_owned()),
+                voice_age: None,
+                portrait_media: None,
                 zone_id: "bread_counter".to_owned(),
                 activity: "leaning beside the bread counter listening closely".to_owned(),
             },
@@ -4700,6 +4741,8 @@ fn room_plate_preserves_staging_and_occupants_with_verbose_blueprint_and_heroes_
                 name: "Brown-haired Boy".to_owned(),
                 look: "quick-eyed apprentice boy holding a linen bread sack".to_owned(),
                 voice_gender: Some("male".to_owned()),
+                voice_age: None,
+                portrait_media: None,
                 zone_id: "bread_counter".to_owned(),
                 activity: "tucking warm rolls into a basket".to_owned(),
             },
@@ -4972,6 +5015,8 @@ async fn alpha_127_plate_swap_and_speaker_switch_clear_orphaned_hero3_bubble() {
         speaker: "Sela Rook".to_owned(),
         line: "Nobody goes below without my key.".to_owned(),
         voice_gender: VoiceGender::Female,
+        voice_age: VoiceAge::Adult,
+        delivery: VoiceDelivery::Neutral,
         npc_knows: Vec::new(),
         addressed_npc: None,
     };
@@ -5102,5 +5147,845 @@ async fn alpha_127_three_seated_heroes_plus_continuity_base_attach_all_three_her
                 && line.contains("count=3 left_out=0")
         }),
         "expected count=3 left_out=0 in logs: {logs:?}"
+    );
+}
+
+#[tokio::test]
+async fn alpha_133_female_hero_emits_she_her_in_turn_and_npc_epistemic_facts() {
+    use std::collections::BTreeMap;
+
+    use df_playground::look::wire::{ControlValue, LookDraft};
+
+    // Closed presentation-to-pronouns mapping never defaults to he/him.
+    let draft_with = |choice: &str| LookDraft {
+        values: BTreeMap::from([(
+            "presentation".to_owned(),
+            ControlValue::Choice(choice.to_owned()),
+        )]),
+        details: Vec::new(),
+    };
+    assert_eq!(
+        hero_presentation_and_pronouns(Some(&draft_with("Woman"))),
+        (Some("woman"), "she/her")
+    );
+    assert_eq!(
+        hero_presentation_and_pronouns(Some(&draft_with("man"))),
+        (Some("man"), "he/him")
+    );
+    assert_eq!(
+        hero_presentation_and_pronouns(Some(&draft_with("androgynous"))),
+        (Some("androgynous"), "they/them")
+    );
+    assert_eq!(hero_presentation_and_pronouns(None), (None, "they/them"));
+    assert_eq!(
+        hero_presentation_and_pronouns(Some(&draft_with("custom"))),
+        (None, "they/them")
+    );
+
+    assert!(
+        STORYTELLER_TURN_INSTRUCTION.contains("pronouns / presentation")
+            && STORYTELLER_TURN_INSTRUCTION.contains("never misgender any character"),
+        "Storyteller prompt must require strict hero/NPC pronoun adherence"
+    );
+    assert!(
+        NPC_DIALOGUE_INSTRUCTION.contains("pronouns / presentation")
+            && NPC_DIALOGUE_INSTRUCTION.contains("never misgender any character"),
+        "NPC dialogue prompt must require strict hero/NPC pronoun adherence"
+    );
+
+    // Seat a female hero with Look Studio presentation="woman" and collect party snapshot.
+    let (_dir, app) = build_test_app();
+    let phone = hex_digits(&[0x33; 32]);
+    let key = KeyHash::of(&phone);
+    {
+        let mut open = app.seats().open().await.expect("open books");
+        open.books().seat(&key, 1, Holder::Guest, "Ada", 1);
+        let hero = open
+            .books()
+            .add_hero(1, "Lyra Vance", "elf", "wizard")
+            .expect("add hero");
+        open.books()
+            .lock_hero(hero.id, None, Some(draft_with("woman")))
+            .expect("lock hero look");
+        open.books()
+            .choose_hero(&key, hero.id)
+            .expect("choose hero");
+        let persona = format!("hero-{}", hero.id);
+        open.books()
+            .bind_persona(1, Some(&persona))
+            .expect("bind persona");
+        open.save(Book::Seats).await.expect("save seats");
+        open.save(Book::Heroes).await.expect("save heroes");
+    }
+
+    let party = collect_party_snapshot(&app).await;
+    assert_eq!(party.len(), 1);
+    assert_eq!(party[0].presentation.as_deref(), Some("woman"));
+    assert_eq!(party[0].pronouns, "she/her");
+
+    // 1. Verify `build_turn_facts` emits presentation="woman" and pronouns="she/her" on party[].
+    let loop_state = DmLoopState {
+        adventure_title: "Lantern Crossroads".to_owned(),
+        adventure_mode: AdventureMode::FreeRoam,
+        current_location: "Wayfarer's Rest".to_owned(),
+        total_scenes: 1,
+        scene_index: 1,
+        turn_number: 1,
+        turns_since_last_plate: 0,
+        recent_rolls: Vec::new(),
+        scene_npcs: Vec::new(),
+        witnessed_beats: Vec::new(),
+        story_leads: Vec::new(),
+        last_camera_shot: None,
+        last_npc_speaker: None,
+        last_activity_at: std::time::Instant::now(),
+        last_clock_refresh_at: None,
+    };
+    let constraints = SessionZeroConstraints::default();
+    let action = IncomingAction {
+        seat: 1,
+        kind: "talk",
+        text: "Good evening, innkeeper.".to_owned(),
+        target: Some("Bram".to_owned()),
+    };
+    let turn_facts = build_turn_facts(
+        &loop_state,
+        TurnFactsContext {
+            constraints: &constraints,
+            party: &party,
+            transcript: &[],
+            action: &action,
+            actor_name: "Lyra Vance",
+            atlas_context: "",
+            current_room: serde_json::Value::Null,
+        },
+    );
+    assert_eq!(turn_facts["party"][0]["name"], json!("Lyra Vance"));
+    assert_eq!(turn_facts["party"][0]["presentation"], json!("woman"));
+    assert_eq!(turn_facts["party"][0]["pronouns"], json!("she/her"));
+
+    // 2. Verify `build_npc_epistemic_facts` emits pronouns="she/her" on both `visible_party` and
+    //    `present_heroes` so NPCs never misgender a hero.
+    let npc = NpcSpeech {
+        speaker: "Bram".to_owned(),
+        line: "Evening, traveler.".to_owned(),
+        voice_gender: VoiceGender::Male,
+        voice_age: VoiceAge::Adult,
+        delivery: VoiceDelivery::Neutral,
+        npc_knows: Vec::new(),
+        addressed_npc: None,
+    };
+    let (npc_facts, _) = build_npc_epistemic_facts(&NpcEpistemicContext {
+        npc: &npc,
+        current_place_id: "wayfarers_rest",
+        place_name: "Wayfarer's Rest",
+        room_blueprint: None,
+        room_state: None,
+        scene_npcs: &[],
+        party: &party,
+        witnessed_beats: &[],
+        current_action_actor: "Lyra Vance",
+        current_action_kind: "talk",
+        current_action_text: "Good evening, innkeeper.",
+        current_action_target: Some("Bram"),
+    });
+    assert_eq!(
+        npc_facts["visible_party"][0]["presentation"],
+        json!("woman")
+    );
+    assert_eq!(npc_facts["visible_party"][0]["pronouns"], json!("she/her"));
+    assert_eq!(npc_facts["present_heroes"][0]["name"], json!("Lyra Vance"));
+    assert_eq!(npc_facts["present_heroes"][0]["pronouns"], json!("she/her"));
+}
+
+#[tokio::test]
+async fn alpha_124_voice_age_child_parses_and_routes_to_speak_as_with_profile() {
+    use std::collections::BTreeMap;
+
+    use df_providers::SupplierVoice;
+
+    // 1. Verify schema exposes closed `voice_age` enum on npc_speech, scene_npcs, and occupants.
+    let schema = storyteller_turn_schema();
+    let expected_ages = json!(["child", "adult", "elder"]);
+    assert_eq!(
+        schema["properties"]["npc_speech"]["anyOf"][1]["properties"]["voice_age"]["enum"],
+        expected_ages
+    );
+    assert_eq!(
+        schema["properties"]["scene_npcs"]["items"]["properties"]["voice_age"]["enum"],
+        expected_ages
+    );
+    let occupant_props =
+        &schema["properties"]["room_state_delta"]["anyOf"][1]["properties"]["occupant_updates"];
+    assert_eq!(
+        occupant_props["items"]["anyOf"][0]["properties"]["voice_age"]["anyOf"][1]["enum"],
+        expected_ages
+    );
+
+    // 2. Verify `parse_turn_response` parses `voice_age: "child"` cleanly into `VoiceAge::Child`.
+    let child_turn_json = json!({
+        "narration": "",
+        "speaker": "Pip",
+        "speaker_kind": "npc",
+        "npc_speech": {
+            "speaker": "Pip",
+            "line": "Mister, the bell tower lantern just went dark!",
+            "voice_gender": "male",
+            "voice_age": "child",
+            "npc_knows": ["Pip saw the tower lantern snuff out from the alley."],
+            "addressed_npc": null
+        },
+        "scene_npcs": [
+            {
+                "name": "Pip",
+                "look": "freckled street urchin boy clutching a leather satchel",
+                "voice_gender": "male",
+                "voice_age": "child"
+            }
+        ],
+        "location": "Lantern Crossroads",
+        "prompt_for_party": "Pip tugs at your sleeve. How do you answer?",
+        "suggested_actions": [
+            {
+                "label": "Ask what he saw",
+                "line": "Pip, did anyone climb up toward the belfry?"
+            }
+        ],
+        "story_lead_update": null,
+        "music_mood": "mystery",
+        "camera_shot": "two_shot",
+        "render_scene_plate": false,
+        "scene_visual_prompt": "",
+        "roll_request": null,
+        "combat_trigger": null,
+        "spatial_update": { "action": "stay" },
+        "discoveries": [],
+        "place_mutations": [],
+        "arrival_mode": "none",
+        "room_blueprint": null,
+        "room_state_delta": null
+    });
+    let parsed = parse_turn_response(&child_turn_json, &[1]).expect("parses child voice_age turn");
+    assert_eq!(parsed.scene_npcs[0].voice_age, VoiceAge::Child);
+    assert_eq!(
+        parsed.npc_speech.as_ref().unwrap().voice_age,
+        VoiceAge::Child
+    );
+
+    // 3. End-to-end DM turn routes `VoiceAge::Child` into `Speech::speak_as_with_profile`, picking
+    //    the catalog's child male voice rather than an adult male voice.
+    struct CatalogTtsPort {
+        voices_called: Mutex<Vec<String>>,
+        catalog: Vec<SupplierVoice>,
+    }
+
+    impl SpeechPort for CatalogTtsPort {
+        fn status(&self) -> PortStatus {
+            PortStatus {
+                configured: true,
+                missing: None,
+                tts_model: TTS_MODEL,
+                stt_model: STT_MODEL,
+            }
+        }
+
+        fn synthesize(
+            &self,
+            call: SynthesisCall,
+        ) -> PortFuture<'_, Result<Synthesis, SpeechError>> {
+            self.voices_called
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(call.voice);
+            Box::pin(async move {
+                Ok(Synthesis {
+                    audio: vec![0xff, 0xfb, 0x90, 0x00, 0x11, 0x22],
+                    format: ClipFormat::Mp3,
+                })
+            })
+        }
+
+        fn transcribe(
+            &self,
+            _call: TranscriptionCall,
+        ) -> PortFuture<'_, Result<Transcription, SpeechError>> {
+            Box::pin(async move {
+                Ok(Transcription {
+                    text: "ok".to_owned(),
+                    language: "eng".to_owned(),
+                    words: 1,
+                })
+            })
+        }
+
+        fn voices(&self) -> PortFuture<'_, Result<VoiceListing, SpeechError>> {
+            let list = self.catalog.clone();
+            Box::pin(async move { Ok(VoiceListing::Listed(list)) })
+        }
+    }
+
+    let child_voice_id = "child_boy_voice_id_1234";
+    let adult_voice_id = "adult_man_voice_id_5678";
+    let catalog = vec![
+        SupplierVoice::new(
+            child_voice_id,
+            "Pip Child Voice",
+            BTreeMap::from([
+                ("gender".to_owned(), "male".to_owned()),
+                ("age".to_owned(), "child".to_owned()),
+            ]),
+            None,
+        )
+        .unwrap(),
+        SupplierVoice::new(
+            adult_voice_id,
+            "Adult Guard Voice",
+            BTreeMap::from([
+                ("gender".to_owned(), "male".to_owned()),
+                ("age".to_owned(), "middle_aged".to_owned()),
+            ]),
+            None,
+        )
+        .unwrap(),
+    ];
+
+    let (_dir, app) = build_test_app();
+    seat_test_hero(&app, 1, "Aria").await;
+    let port = Arc::new(CatalogTtsPort {
+        voices_called: Mutex::new(Vec::new()),
+        catalog,
+    });
+    let speech = Speech::new(Arc::clone(&app), Arc::clone(&port) as Arc<dyn SpeechPort>);
+    let _ = app
+        .playground()
+        .change_all(vec![ControlsChange::Tts(true)], &[], 0, |_| {});
+    app.set_speech(speech);
+
+    let script = Arc::new(ScriptedBackend::new(
+        vec![
+            TextReceipt::from(TextOutcome::Answered(child_turn_json)),
+            TextReceipt::from(TextOutcome::Answered(json!({
+                "line": "The belfry lantern went dark just a second ago!",
+                "addressed_npc": null
+            }))),
+        ],
+        Arc::new(AtomicUsize::new(0)),
+    ));
+    let runtime = Arc::new(TextRuntime::new(
+        BackendChoice::Scripted(script, None),
+        Arc::new(|_| {}),
+    ));
+    app.set_text(runtime);
+
+    let handle = super::turn_loop::spawn_dm_loop(
+        Arc::clone(&app),
+        super::turn_loop::DmSessionSeed {
+            adventure_title: "Lantern Crossroads".to_owned(),
+            adventure_mode: AdventureMode::FreeRoam,
+            current_location: "Lantern Crossroads".to_owned(),
+            total_scenes: 1,
+            scene_index: 1,
+            turn_number: 0,
+            turns_since_last_plate: 0,
+            recent_rolls: Vec::new(),
+            scene_npcs: Vec::new(),
+            witnessed_beats: Vec::new(),
+            story_leads: Vec::new(),
+            last_camera_shot: None,
+        },
+    );
+
+    app.seats()
+        .say(
+            1,
+            Line {
+                kind: SayKind::Talk,
+                text: "Hey Pip, what happened?".to_owned(),
+                to: Some("Pip".to_owned()),
+                thing: None,
+                ask: None,
+            },
+        )
+        .expect("submit talk line");
+
+    let mut spoke_child = false;
+    for _ in 0..80 {
+        let called = port
+            .voices_called
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if called.iter().any(|voice| voice == child_voice_id) {
+            spoke_child = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    handle.stop();
+
+    assert!(
+        spoke_child,
+        "child NPC Pip must be voiced via speak_as_with_profile(VoiceAge::Child); called={:?}",
+        port.voices_called
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    );
+    let logs: Vec<String> = app
+        .log()
+        .newest(80)
+        .into_iter()
+        .map(|entry| entry.text)
+        .collect();
+    assert!(
+        logs.iter().any(
+            |line| line.contains("SPEECH npc_voice_assigned character=pip")
+                && line.contains("age=child")
+        ),
+        "expected SPEECH npc_voice_assigned with age=child in logs: {logs:?}"
+    );
+}
+
+#[tokio::test]
+async fn alpha_113_new_npc_generates_metered_portrait_once_caches_in_atlas_and_surfaces_on_talk() {
+    use axum::extract::State;
+    use axum::http::{HeaderMap, HeaderValue, StatusCode};
+    use df_playground::pages::wire::SeatPages;
+    use df_playground::path::SEAT_KEY_HEADER;
+
+    use crate::world::atlas::{FREE_ROAM_START_ID, OccupantDelta, RoomStateDelta, WorldAtlas};
+
+    let (_dir, app) = build_test_app();
+    let phone = hex_digits(&[0x44; 32]);
+    let key = KeyHash::of(&phone);
+    {
+        let mut open = app.seats().open().await.expect("open books");
+        open.books().seat(&key, 1, Holder::Guest, "Player 1", 1);
+        let hero = open
+            .books()
+            .add_hero(1, "Aria", "elf", "ranger")
+            .expect("add hero");
+        open.books().choose_hero(&key, hero.id).expect("choose");
+        let persona = format!("hero-{}", hero.id);
+        open.books().bind_persona(1, Some(&persona)).expect("bind");
+        open.save(Book::Seats).await.expect("save seats");
+        open.save(Book::Heroes).await.expect("save heroes");
+    }
+
+    let mut atlas = WorldAtlas::seed_free_roam();
+    atlas
+        .apply_room_state_delta(
+            FREE_ROAM_START_ID,
+            &RoomStateDelta {
+                party_staging: None,
+                occupant_updates: vec![OccupantDelta::Upsert {
+                    name: "Bram Thorn".to_owned(),
+                    look: "weathered lantern-keeper in an oilskin coat".to_owned(),
+                    voice_gender: Some("male".to_owned()),
+                    voice_age: Some("adult".to_owned()),
+                    zone_id: "central_cobbles".to_owned(),
+                    activity: "trimming a wick".to_owned(),
+                }],
+                state_changes_added: Vec::new(),
+                plate_dirty: false,
+            },
+        )
+        .expect("add Bram Thorn to Lantern Crossroads");
+    app.narrative().set_atlas(atlas);
+
+    let backend = RecordingImageBackend::new();
+    app.set_image_generator(Arc::new(ImageGenerator::new(
+        Arc::clone(&backend) as Arc<dyn ImageBackend>
+    )));
+    let slot = scene_plate::PlateSlot::new();
+
+    let npcs = vec![SceneNpc {
+        name: "Bram Thorn".to_owned(),
+        look: "weathered lantern-keeper in an oilskin coat".to_owned(),
+        voice_gender: VoiceGender::Male,
+        voice_age: VoiceAge::Adult,
+    }];
+
+    // First spawn generates once; second immediate call for the same NPC is deduplicated (0).
+    let first_spawned =
+        scene_plate::spawn_missing_npc_portraits(Arc::clone(&app), Arc::clone(&slot), &npcs);
+    let duplicate_spawned =
+        scene_plate::spawn_missing_npc_portraits(Arc::clone(&app), Arc::clone(&slot), &npcs);
+    assert_eq!(first_spawned, 1);
+    assert_eq!(
+        duplicate_spawned, 0,
+        "duplicate portrait job must be skipped"
+    );
+
+    let mut stored_portrait = None;
+    for _ in 0..80 {
+        if let Some(media) = app
+            .narrative()
+            .atlas_snapshot()
+            .and_then(|world| world.npc_portrait("Bram Thorn").map(str::to_owned))
+        {
+            stored_portrait = Some(media);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let media = stored_portrait.expect("NPC portrait must be cached in WorldAtlas");
+    assert!(
+        media.starts_with("npc-portrait-") && media.contains("bram-thorn"),
+        "unexpected portrait filename: {media}"
+    );
+    assert_eq!(
+        backend.calls().len(),
+        1,
+        "NPC portrait must be generated exactly once"
+    );
+    let prompt = &backend.prompts()[0];
+    assert!(
+        prompt.contains("man, weathered lantern-keeper in an oilskin coat")
+            && prompt.contains("35mm")
+            && !prompt.contains("Bram Thorn"),
+        "portrait prompt must match house style without leaking proper name: {prompt}"
+    );
+
+    // Calling again after caching must still spawn 0 jobs (even on a brand-new PlateSlot).
+    let fresh_slot = scene_plate::PlateSlot::new();
+    assert_eq!(
+        scene_plate::spawn_missing_npc_portraits(Arc::clone(&app), Arc::clone(&fresh_slot), &npcs),
+        0,
+        "cached WorldAtlas portrait must suppress regeneration across restarts/slots"
+    );
+
+    // Verify per-turn cap (`MAXIMUM_NPC_PORTRAITS_PER_TURN == 2`) when 3 new NPCs appear at once.
+    let burst_npcs = vec![
+        SceneNpc {
+            name: "Npc One".to_owned(),
+            look: "cloak".to_owned(),
+            voice_gender: VoiceGender::Female,
+            voice_age: VoiceAge::Adult,
+        },
+        SceneNpc {
+            name: "Npc Two".to_owned(),
+            look: "vest".to_owned(),
+            voice_gender: VoiceGender::Male,
+            voice_age: VoiceAge::Elder,
+        },
+        SceneNpc {
+            name: "Npc Three".to_owned(),
+            look: "cap".to_owned(),
+            voice_gender: VoiceGender::Neutral,
+            voice_age: VoiceAge::Child,
+        },
+    ];
+    let burst_spawned =
+        scene_plate::spawn_missing_npc_portraits(Arc::clone(&app), Arc::clone(&slot), &burst_npcs);
+    assert_eq!(burst_spawned, scene_plate::MAXIMUM_NPC_PORTRAITS_PER_TURN);
+    slot.stop();
+
+    // Verify `seat_pages` surfaces the cached NPC portrait in "Who is here" and `media_links`
+    // extracts it for `?ml=` HMAC signing instead of returning `None`.
+    let mut headers = HeaderMap::new();
+    headers.insert(SEAT_KEY_HEADER, HeaderValue::from_str(&phone).unwrap());
+    let response = crate::seat_pages::pages(State(Arc::clone(&app)), headers).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("read body");
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("json");
+    let pages: SeatPages = serde_json::from_value(json["value"].clone()).expect("seat pages");
+    let bram = pages
+        .people
+        .iter()
+        .find(|person| person.name == "Bram Thorn")
+        .expect("Bram Thorn in Talk 'Who is here'");
+    assert_eq!(
+        bram.portrait.as_deref(),
+        Some(media.as_str()),
+        "Talk 'Who is here' must surface cached NPC portrait instead of None"
+    );
+    let signed = crate::media_links::extract_media_names(&body);
+    assert!(
+        signed.iter().any(|name| name == &media),
+        "cached NPC portrait must be extracted by media_links for ?ml= signing: {signed:?}"
+    );
+}
+
+#[tokio::test]
+async fn alpha_137_same_room_turn_keeps_in_flight_render_while_room_change_supersedes() {
+    let (_dir, app) = build_test_app();
+    seat_test_hero(&app, 1, "Aria").await;
+    app.narrative()
+        .set_atlas(crate::world::atlas::WorldAtlas::seed_free_roam());
+
+    let backend = RecordingImageBackend::with_delay(Duration::from_millis(350));
+    app.set_image_generator(Arc::new(ImageGenerator::new(
+        Arc::clone(&backend) as Arc<dyn ImageBackend>
+    )));
+
+    // Turn 1 moves to Blue Shutter Stall (spawning a 350ms render while active_location is still
+    // the previous room). Turn 2 stays in Blue Shutter Stall immediately while Turn 1's render is
+    // still in flight — must NOT supersede it! Turn 3 moves back to Wayfarer's Rest while a fresh
+    // render is running — `location_changed == true` MUST supersede it!
+    let turn_1_move = json!({
+        "narration": "You step into the Blue Shutter Stall smelling of warm sourdough.",
+        "speaker": "Storyteller",
+        "speaker_kind": "storyteller",
+        "npc_speech": null,
+        "scene_npcs": [],
+        "location": "Blue Shutter Stall",
+        "prompt_for_party": "What do you inspect at the stall?",
+        "suggested_actions": [],
+        "story_lead_update": null,
+        "music_mood": "calm",
+        "camera_shot": "establishing_wide",
+        "render_scene_plate": true,
+        "scene_visual_prompt": "Blue-shuttered wooden bakery stall with steam rising from loaves.",
+        "roll_request": null,
+        "combat_trigger": null,
+        "spatial_update": {
+            "action": "discover_and_move",
+            "id": "blue_shutter_stall",
+            "name": "Blue Shutter Stall",
+            "kind": "market",
+            "scale": "room",
+            "parent_id": null,
+            "edge_label": "Blue-shuttered doorway",
+            "edge_kind": "door",
+            "compass": "e",
+            "summary": "A bustling timber stall with blue shutters."
+        },
+        "discoveries": [],
+        "place_mutations": [],
+        "arrival_mode": "voluntary",
+        "room_blueprint": null,
+        "room_state_delta": null
+    });
+    let turn_2_same_room = json!({
+        "narration": "You glance along the counter jars while flour settles in the air.",
+        "speaker": "Storyteller",
+        "speaker_kind": "storyteller",
+        "npc_speech": null,
+        "scene_npcs": [],
+        "location": "Blue Shutter Stall",
+        "prompt_for_party": "What next?",
+        "suggested_actions": [],
+        "story_lead_update": null,
+        "music_mood": "calm",
+        "camera_shot": "two_shot",
+        "render_scene_plate": true,
+        "scene_visual_prompt": "Closer look at the wooden bread counter.",
+        "roll_request": null,
+        "combat_trigger": null,
+        "spatial_update": { "action": "stay" },
+        "discoveries": [],
+        "place_mutations": [],
+        "arrival_mode": "none",
+        "room_blueprint": null,
+        "room_state_delta": null
+    });
+    let turn_3_move_away = json!({
+        "narration": "You step back out into the cobbled square of Lantern Crossroads.",
+        "speaker": "Storyteller",
+        "speaker_kind": "storyteller",
+        "npc_speech": null,
+        "scene_npcs": [],
+        "location": "Lantern Crossroads",
+        "prompt_for_party": "Where do you head from the crossroads?",
+        "suggested_actions": [],
+        "story_lead_update": null,
+        "music_mood": "calm",
+        "camera_shot": "establishing_wide",
+        "render_scene_plate": true,
+        "scene_visual_prompt": "Lantern-lit cobbled square at dusk.",
+        "roll_request": null,
+        "combat_trigger": null,
+        "spatial_update": {
+            "action": "move_to_known",
+            "place_id": "lantern_crossroads",
+            "edge_id": null
+        },
+        "discoveries": [],
+        "place_mutations": [],
+        "arrival_mode": "voluntary",
+        "room_blueprint": null,
+        "room_state_delta": null
+    });
+
+    let script = Arc::new(ScriptedBackend::new(
+        vec![
+            TextReceipt::from(TextOutcome::Answered(turn_1_move)),
+            TextReceipt::from(TextOutcome::Answered(turn_2_same_room)),
+            TextReceipt::from(TextOutcome::Answered(turn_3_move_away)),
+        ],
+        Arc::new(AtomicUsize::new(0)),
+    ));
+    app.set_text(Arc::new(TextRuntime::new(
+        BackendChoice::Scripted(script, None),
+        Arc::new(|_| {}),
+    )));
+
+    let handle = super::turn_loop::spawn_dm_loop(
+        Arc::clone(&app),
+        super::turn_loop::DmSessionSeed {
+            adventure_title: "Lantern Crossroads".to_owned(),
+            adventure_mode: AdventureMode::FreeRoam,
+            current_location: "Lantern Crossroads".to_owned(),
+            total_scenes: 1,
+            scene_index: 1,
+            turn_number: 0,
+            turns_since_last_plate: 0,
+            recent_rolls: Vec::new(),
+            scene_npcs: Vec::new(),
+            witnessed_beats: Vec::new(),
+            story_leads: Vec::new(),
+            last_camera_shot: None,
+        },
+    );
+    let slot = handle.plate_slot();
+    // Seed active plate as the previous room ("The Wayfarer's Rest") so `plate_location_mismatch`
+    // is true during Turn 2 while Blue Shutter Stall's render is in flight.
+    slot.seed_restored(
+        "The Wayfarer's Rest".to_owned(),
+        "plate-opening-wayfarers-1.png".to_owned(),
+        None,
+    );
+
+    // Submit Turn 1: move to Blue Shutter Stall.
+    app.seats()
+        .say(
+            1,
+            Line {
+                kind: SayKind::Talk,
+                text: "I step into the Blue Shutter Stall.".to_owned(),
+                to: None,
+                thing: None,
+                ask: None,
+            },
+        )
+        .expect("submit turn 1");
+
+    wait_until(Duration::from_secs(3), || {
+        slot.is_rendering_location("Blue Shutter Stall") && app.seats().talk().ask_of(1).is_some()
+    })
+    .await;
+    assert!(slot.is_rendering_location("blue shutter stall"));
+    assert!(!slot.is_rendering_location("The Wayfarer's Rest"));
+
+    // Submit Turn 2 immediately while Blue Shutter Stall render is STILL in flight.
+    let ask_1 = app.seats().talk().ask_of(1).expect("turn 1 ask").id;
+    app.seats()
+        .say(
+            1,
+            Line {
+                kind: SayKind::Answer,
+                text: "I inspect the counter jars.".to_owned(),
+                to: None,
+                thing: None,
+                ask: Some(ask_1),
+            },
+        )
+        .expect("submit turn 2");
+    wait_until(Duration::from_secs(3), || {
+        app.seats()
+            .talk()
+            .ask_of(1)
+            .is_some_and(|ask| ask.id != ask_1)
+    })
+    .await;
+
+    // Wait for Blue Shutter Stall's render #1 to finish and verify it was NOT superseded/discarded.
+    let delivered = wait_for_backdrop(&app, "plate-turn-blue_shutter_stall-").await;
+    assert!(
+        delivered.contains("blue_shutter_stall"),
+        "Blue Shutter Stall plate must complete without starvation: {delivered}"
+    );
+    assert_eq!(
+        backend.calls().len(),
+        1,
+        "same-room Turn 2 must NOT start a second render while Turn 1's render is in flight"
+    );
+    assert!(!slot.is_rendering_location("Blue Shutter Stall"));
+
+    // Now start a slow same-room render on Blue Shutter Stall, then immediately move to a
+    // DIFFERENT room on Turn 3 — `location_changed == true` MUST supersede it!
+    scene_plate::spawn_scene_plate_render(
+        Arc::clone(&app),
+        Arc::clone(&slot),
+        scene_plate::PlateRenderSpec {
+            kind: "turn",
+            title_indicator: scene_plate::UPDATING_SCENE_TITLE,
+            place_id: "blue_shutter_stall".to_owned(),
+            turn_number: 2,
+            location: "Blue Shutter Stall".to_owned(),
+            prompt: "In-flight same-room render to be superseded by room change.".to_owned(),
+            heroes: Vec::new(),
+            scene_npcs: Vec::new(),
+            continuity_base: None,
+        },
+    );
+    assert!(slot.is_rendering_location("Blue Shutter Stall"));
+
+    let ask_2 = app.seats().talk().ask_of(1).expect("turn 2 ask").id;
+    app.seats()
+        .say(
+            1,
+            Line {
+                kind: SayKind::Answer,
+                text: "I walk back out to Lantern Crossroads.".to_owned(),
+                to: None,
+                thing: None,
+                ask: Some(ask_2),
+            },
+        )
+        .expect("submit turn 3");
+
+    let moved_plate = wait_for_backdrop(&app, "plate-turn-lantern_crossroads-").await;
+    assert!(
+        moved_plate.contains("lantern_crossroads"),
+        "moving to a different room must supersede in-flight render: {moved_plate}"
+    );
+    handle.stop();
+
+    let logs: Vec<String> = app
+        .log()
+        .newest(80)
+        .into_iter()
+        .map(|entry| entry.text)
+        .collect();
+    assert!(
+        logs.iter().any(|line| {
+            line.contains("NARRATIVE plate_render_in_flight_kept")
+                && line.contains("Blue Shutter Stall")
+        }),
+        "expected NARRATIVE plate_render_in_flight_kept in logs: {logs:?}"
+    );
+}
+
+#[test]
+fn alpha_139_npc_delivery_schema_and_parsing() {
+    let dialogue_schema = npc_dialogue_schema();
+    let dialogue_required = dialogue_schema["required"]
+        .as_array()
+        .expect("required array");
+    assert!(dialogue_required.iter().any(|field| field == "delivery"));
+    let dialogue_enum = dialogue_schema["properties"]["delivery"]["enum"]
+        .as_array()
+        .expect("delivery enum");
+    assert!(dialogue_enum.iter().any(|val| val == "whisper"));
+    assert!(dialogue_enum.iter().any(|val| val == "frightened"));
+
+    let turn_schema = storyteller_turn_schema();
+    let npc_obj = &turn_schema["properties"]["npc_speech"]["anyOf"][1];
+    let npc_required = npc_obj["required"].as_array().expect("npc required");
+    assert!(npc_required.iter().any(|field| field == "delivery"));
+
+    let whisper_reply = parse_npc_dialogue_reply(&json!({
+        "line": "Keep your voice down — the watch is listening.",
+        "delivery": "whisper",
+        "addressed_npc": null
+    }))
+    .expect("whisper reply parses");
+    assert_eq!(whisper_reply.delivery, VoiceDelivery::Whisper);
+    assert_eq!(
+        whisper_reply.line,
+        "Keep your voice down — the watch is listening."
     );
 }

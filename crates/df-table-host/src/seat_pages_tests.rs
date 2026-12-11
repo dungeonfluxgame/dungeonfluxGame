@@ -456,6 +456,8 @@ async fn free_roam_seat_pages_populates_talk_to_from_atlas_sam3_and_party_and_up
                         name: "Guild Clerk".to_owned(),
                         look: "Ink-stained half-elf in a brass-buttoned vest.".to_owned(),
                         voice_gender: Some("female".to_owned()),
+                        voice_age: None,
+                        portrait_media: None,
                         zone_id: "guild_desk".to_owned(),
                         activity: "sorting guild charters".to_owned(),
                     },
@@ -463,6 +465,8 @@ async fn free_roam_seat_pages_populates_talk_to_from_atlas_sam3_and_party_and_up
                         name: "Sela Rook".to_owned(),
                         look: "Weathered scout leaning on a spear.".to_owned(),
                         voice_gender: Some("female".to_owned()),
+                        voice_age: None,
+                        portrait_media: None,
                         zone_id: "guild_desk".to_owned(),
                         activity: "watching the square".to_owned(),
                     },
@@ -497,6 +501,8 @@ async fn free_roam_seat_pages_populates_talk_to_from_atlas_sam3_and_party_and_up
                     name: "Mera Flint".to_owned(),
                     look: "Broad-shouldered innkeeper with rolled sleeves.".to_owned(),
                     voice_gender: Some("female".to_owned()),
+                    voice_age: None,
+                    portrait_media: None,
                     zone_id: "bar_counter".to_owned(),
                     activity: "polishing pewter tankards".to_owned(),
                 }],
@@ -667,5 +673,106 @@ async fn free_roam_seat_pages_populates_talk_to_from_atlas_sam3_and_party_and_up
     assert_eq!(
         room2_pages.people[0].about.as_deref(),
         Some("polishing pewter tankards")
+    );
+}
+
+#[tokio::test]
+async fn seat_pages_surfaces_cached_npc_portrait_for_who_is_here_and_media_links() {
+    use std::sync::Arc;
+
+    use axum::extract::State;
+    use axum::http::{HeaderMap, HeaderValue, StatusCode};
+    use df_playground::pages::wire::SeatPages;
+    use df_playground::path::SEAT_KEY_HEADER;
+    use df_playground::seat::wire::hex_digits;
+    use serde_json::Value;
+
+    use crate::seat::book::{Book, Holder};
+    use crate::seat::key::KeyHash;
+    use crate::test_support::{STARTER_FILES, start};
+    use crate::world::atlas::{FREE_ROAM_START_ID, OccupantDelta, RoomStateDelta, WorldAtlas};
+
+    let running = start(&STARTER_FILES).await;
+    let state = Arc::clone(&running.state);
+
+    let phone = hex_digits(&[0x61; 32]);
+    let key = KeyHash::of(&phone);
+    {
+        let mut open = state.seats().open().await.expect("open books");
+        open.books().seat(&key, 1, Holder::Guest, "Player 1", 1);
+        let hero = open
+            .books()
+            .add_hero(1, "Elara", "elf", "ranger")
+            .expect("add hero");
+        open.books().choose_hero(&key, hero.id).expect("choose");
+        let persona = format!("hero-{}", hero.id);
+        open.books().bind_persona(1, Some(&persona)).expect("bind");
+        open.save(Book::Seats).await.expect("save seats");
+        open.save(Book::Heroes).await.expect("save heroes");
+    }
+
+    let mut atlas = WorldAtlas::seed_free_roam();
+    atlas
+        .apply_room_state_delta(
+            FREE_ROAM_START_ID,
+            &RoomStateDelta {
+                party_staging: None,
+                occupant_updates: vec![OccupantDelta::Upsert {
+                    name: "Bram Thorn".to_owned(),
+                    look: "weathered lantern-keeper in an oilskin coat".to_owned(),
+                    voice_gender: Some("male".to_owned()),
+                    voice_age: Some("adult".to_owned()),
+                    zone_id: "central_cobbles".to_owned(),
+                    activity: "trimming a brass wick".to_owned(),
+                }],
+                state_changes_added: Vec::new(),
+                plate_dirty: false,
+            },
+        )
+        .expect("add Bram Thorn to Lantern Crossroads");
+    state.narrative().set_atlas(atlas);
+
+    let mut headers = HeaderMap::new();
+    headers.insert(SEAT_KEY_HEADER, HeaderValue::from_str(&phone).unwrap());
+
+    // Before portrait completes, NPC has `portrait: None`.
+    let before_resp = crate::seat_pages::pages(State(Arc::clone(&state)), headers.clone()).await;
+    assert_eq!(before_resp.status(), StatusCode::OK);
+    let before_bytes = axum::body::to_bytes(before_resp.into_body(), usize::MAX)
+        .await
+        .expect("body");
+    let before_json: Value = serde_json::from_slice(&before_bytes).expect("json");
+    let before_pages: SeatPages =
+        serde_json::from_value(before_json["value"].clone()).expect("pages");
+    assert_eq!(before_pages.people.len(), 1);
+    assert_eq!(before_pages.people[0].name, "Bram Thorn");
+    assert_eq!(before_pages.people[0].portrait, None);
+
+    // Once WorldAtlas caches the portrait, Talk "Who is here" surfaces it and `media_links`
+    // discovers it automatically for `?ml=` HMAC signing (`ALPHA-113`).
+    let portrait_file = "npc-portrait-demo-bram-thorn.png";
+    assert!(
+        state
+            .narrative()
+            .with_atlas_mut(|world| world.set_npc_portrait("Bram Thorn", portrait_file.to_owned()))
+    );
+
+    let after_resp = crate::seat_pages::pages(State(Arc::clone(&state)), headers).await;
+    assert_eq!(after_resp.status(), StatusCode::OK);
+    let after_bytes = axum::body::to_bytes(after_resp.into_body(), usize::MAX)
+        .await
+        .expect("body");
+    let after_json: Value = serde_json::from_slice(&after_bytes).expect("json");
+    let after_pages: SeatPages =
+        serde_json::from_value(after_json["value"].clone()).expect("pages");
+    assert_eq!(
+        after_pages.people[0].portrait.as_deref(),
+        Some(portrait_file),
+        "cached NPC portrait must surface on Talk 'Who is here'"
+    );
+    let signed_media = crate::media_links::extract_media_names(&after_bytes);
+    assert!(
+        signed_media.iter().any(|name| name == portrait_file),
+        "NPC portrait field must be picked up by media_links for ?ml= signing: {signed_media:?}"
     );
 }

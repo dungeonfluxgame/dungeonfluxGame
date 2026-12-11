@@ -123,6 +123,53 @@ pub struct Arena {
     log_sink: Arc<LogSink>,
     /// Live feature toggle registry shared with `BattleHost`.
     toggles: Arc<ToggleRegistry>,
+    /// Number of spawned player heroes atomically pre-claimed for phone control at launch.
+    initial_claimed_count: usize,
+}
+
+/// Initial per-hero state and human phone-control claims applied atomically before step 0.
+#[derive(Debug, Default)]
+pub(crate) struct LaunchInit {
+    pub(crate) hero_states: Vec<HeroBattleState>,
+    pub(crate) claimed_heroes: Vec<String>,
+}
+
+/// Pre-claims valid spawned player heroes in `battle.hand.controlled` before step 0 is recorded so
+/// human-seated heroes wait for phone input instead of running on AI autopilot after the opening.
+fn apply_initial_claims(
+    runtime: &BattleRuntime,
+    claimed_heroes: &[String],
+) -> Result<usize, BattleError> {
+    if claimed_heroes.is_empty() {
+        return Ok(0);
+    }
+    let snapshot = runtime.snapshot()?;
+    let mut hand = match runtime.resource(crate::hand::HAND_RESOURCE)? {
+        Some(serde_json::Value::Object(map)) => map,
+        _ => serde_json::Map::new(),
+    };
+    let mut controlled = match hand.remove("controlled") {
+        Some(serde_json::Value::Object(map)) => map,
+        _ => serde_json::Map::new(),
+    };
+    let mut applied = 0usize;
+    for hero_id in claimed_heroes {
+        if hero_id.is_empty() || controlled.contains_key(hero_id) {
+            continue;
+        }
+        if crate::hand::view::is_hero(&snapshot, hero_id) {
+            controlled.insert(hero_id.clone(), serde_json::Value::Bool(true));
+            applied += 1;
+        }
+    }
+    if applied > 0 {
+        hand.insert(
+            "controlled".to_owned(),
+            serde_json::Value::Object(controlled),
+        );
+        runtime.set_resource(crate::hand::HAND_RESOURCE, serde_json::Value::Object(hand))?;
+    }
+    Ok(applied)
 }
 
 /// What a phone's request did, and the battle after it.
@@ -161,28 +208,28 @@ impl Arena {
         log_sink: Arc<LogSink>,
         toggles: Arc<ToggleRegistry>,
     ) -> Result<Arc<Self>, ArenaError> {
-        Self::start_notifying_with_states(
+        Self::start_notifying_with_init(
             config,
             source,
             tick,
             state_version,
             log_sink,
             toggles,
-            Vec::new(),
+            LaunchInit::default(),
         )
         .await
     }
 
-    /// Starts the battle `config` describes, applying `initial_hero_states` onto spawned hero
-    /// entities before step 0 is recorded or any paced tick runs.
-    pub(crate) async fn start_notifying_with_states(
+    /// Starts the battle `config` describes, applying `init.hero_states` and pre-claiming
+    /// `init.claimed_heroes` before step 0 is recorded or any paced tick runs.
+    pub(crate) async fn start_notifying_with_init(
         config: BattleConfig,
         source: ReplaySource,
         tick: Duration,
         state_version: Arc<tokio::sync::watch::Sender<u64>>,
         log_sink: Arc<LogSink>,
         toggles: Arc<ToggleRegistry>,
-        initial_hero_states: Vec<HeroBattleState>,
+        init: LaunchInit,
     ) -> Result<Arc<Self>, ArenaError> {
         let begin_source = source.clone();
         let initial_paused = toggles.is_enabled("paused");
@@ -194,7 +241,7 @@ impl Arena {
             state_version,
             log_sink,
             toggles,
-            initial_hero_states,
+            init,
             move |runtime| Timeline::begin(runtime, begin_source),
         )
         .await
@@ -241,7 +288,7 @@ impl Arena {
             state_version,
             log_sink,
             toggles,
-            Vec::new(),
+            LaunchInit::default(),
             move |runtime| {
                 let timeline = Timeline::open(runtime, recording, open_source)?;
                 log_loaded(&timeline, started.elapsed().as_millis());
@@ -263,23 +310,25 @@ impl Arena {
         state_version: Arc<tokio::sync::watch::Sender<u64>>,
         log_sink: Arc<LogSink>,
         toggles: Arc<ToggleRegistry>,
-        initial_hero_states: Vec<HeroBattleState>,
+        init: LaunchInit,
         timeline: impl FnOnce(&BattleRuntime) -> Result<Timeline, ReplayError> + Send + 'static,
     ) -> Result<Arc<Self>, ArenaError> {
         let scene = config.scene_id.clone();
         let assets_root = config.assets_root.clone();
-        let (runtime, timeline, music_table, model_timing) =
+        let (runtime, timeline, music_table, model_timing, initial_claimed_count) =
             tokio::task::spawn_blocking(move || {
                 let music_table = read_table(&config.assets_root);
                 let model_timing = ModelTiming::read(&config.assets_root);
                 let runtime = BattleRuntime::new(config).map_err(ArenaError::Runtime)?;
-                if !initial_hero_states.is_empty() {
+                if !init.hero_states.is_empty() {
                     runtime
-                        .sync_hero_states(&initial_hero_states)
+                        .sync_hero_states(&init.hero_states)
                         .map_err(ArenaError::Runtime)?;
                 }
+                let claimed = apply_initial_claims(&runtime, &init.claimed_heroes)
+                    .map_err(ArenaError::Runtime)?;
                 let timeline = timeline(&runtime)?;
-                Ok::<_, ArenaError>((runtime, timeline, music_table, model_timing))
+                Ok::<_, ArenaError>((runtime, timeline, music_table, model_timing, claimed))
             })
             .await
             .map_err(|_| ArenaError::Interrupted)??;
@@ -312,11 +361,17 @@ impl Arena {
             state_version,
             log_sink,
             toggles,
+            initial_claimed_count,
         });
         arena.show_opening().await;
         arena.notify();
         tokio::spawn(paced_ticks(Arc::downgrade(&arena), tick));
         Ok(arena)
+    }
+
+    /// Number of spawned player heroes pre-claimed for phone control when this arena launched.
+    pub fn initial_claimed_count(&self) -> usize {
+        self.initial_claimed_count
     }
 
     fn notify(&self) {

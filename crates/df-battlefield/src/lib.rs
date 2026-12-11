@@ -39,6 +39,8 @@ pub mod footsteps;
 pub mod gallery;
 pub mod grade;
 pub mod grid_glow;
+#[cfg(any(target_arch = "wasm32", test))]
+mod hud_format;
 pub mod intro;
 pub mod look;
 pub mod models;
@@ -97,6 +99,8 @@ mod footsteps_tests;
 mod gallery_tests;
 #[cfg(test)]
 mod grid_glow_tests;
+#[cfg(test)]
+mod hud_format_tests;
 #[cfg(test)]
 mod intro_tests;
 #[cfg(test)]

@@ -309,6 +309,181 @@ fn the_board_fades_only_when_it_covers_a_face_or_a_box() {
 }
 
 #[test]
+fn clue_board_overlap_uses_meaningful_thresholds_and_hysteresis_to_prevent_flicker() {
+    use crate::bubble_place::Rect;
+    use crate::clues::clue_board_should_hide;
+
+    // 100x100 open clue board (area = 10,000).
+    let board = Rect::new(20.0, 100.0, 100.0, 100.0);
+
+    // A 1px corner graze from a caption bar (100 px^2 = 1% of board) never hides it.
+    let caption_graze = Rect::new(20.0, 199.0, 100.0, 40.0);
+    assert!(!clue_board_should_hide(
+        &board,
+        &[],
+        &[caption_graze],
+        false,
+        false
+    ));
+
+    // A 10% caption overlap stays visible when currently visible (below 15% hide threshold),
+    // yet stays hidden when already hidden (above 5% unhide threshold): hysteresis band!
+    let caption_mid = Rect::new(20.0, 190.0, 100.0, 40.0);
+    assert!(!clue_board_should_hide(
+        &board,
+        &[],
+        &[caption_mid],
+        false,
+        false
+    ));
+    assert!(clue_board_should_hide(
+        &board,
+        &[],
+        &[caption_mid],
+        false,
+        true
+    ));
+
+    // A 16% caption overlap hides the board, and dropping to 4% unhides it cleanly.
+    let caption_heavy = Rect::new(20.0, 184.0, 100.0, 40.0);
+    assert!(clue_board_should_hide(
+        &board,
+        &[],
+        &[caption_heavy],
+        false,
+        false
+    ));
+    let caption_clear = Rect::new(20.0, 196.0, 100.0, 40.0);
+    assert!(!clue_board_should_hide(
+        &board,
+        &[],
+        &[caption_clear],
+        false,
+        true
+    ));
+
+    // Face overlap on an open board: small graze (5% of face, 1% of board) stays visible,
+    // 25% of face hides it, 12% of face stays hidden while already hidden, 5% unhides it.
+    let face_graze = Rect::new(115.0, 100.0, 100.0, 20.0); // overlap 5x20 = 100 (5% of face)
+    assert!(!clue_board_should_hide(
+        &board,
+        &[face_graze],
+        &[],
+        false,
+        false
+    ));
+    let face_covered = Rect::new(95.0, 100.0, 100.0, 20.0); // overlap 25x20 = 500 (25% of face)
+    assert!(clue_board_should_hide(
+        &board,
+        &[face_covered],
+        &[],
+        false,
+        false
+    ));
+    let face_mid = Rect::new(108.0, 100.0, 100.0, 20.0); // overlap 12x20 = 240 (12% of face)
+    assert!(clue_board_should_hide(
+        &board,
+        &[face_mid],
+        &[],
+        false,
+        true
+    ));
+    assert!(!clue_board_should_hide(
+        &board,
+        &[face_graze],
+        &[],
+        false,
+        true
+    ));
+}
+
+#[test]
+fn folded_clue_strip_ignores_subtle_face_grazes_and_hides_on_substantial_overlap() {
+    use crate::bubble_place::Rect;
+    use crate::clues::clue_board_should_hide;
+
+    // Compact 60x50 folded corner strip (area = 3,000).
+    let strip = Rect::new(20.0, 80.0, 60.0, 50.0);
+
+    // A large character face (200x200 = 40,000) grazed by 20x50 = 1,000 px^2 (33% of strip, but
+    // only 2.5% of the face): the folded strip does NOT blink out during a subtle camera pan.
+    let grazed_face = Rect::new(60.0, 80.0, 200.0, 200.0);
+    assert!(!clue_board_should_hide(
+        &strip,
+        &[grazed_face],
+        &[],
+        true,
+        false
+    ));
+
+    // Substantial direct face overlap (>= 25% of a 100x50 face = 1,250 px^2) hides the strip,
+    // holds across the hysteresis band (15%), and unhides once below 10%.
+    let covered_face = Rect::new(50.0, 80.0, 100.0, 50.0); // overlap 30x50 = 1,500 (30% of face)
+    assert!(clue_board_should_hide(
+        &strip,
+        &[covered_face],
+        &[],
+        true,
+        false
+    ));
+    let mid_face = Rect::new(65.0, 80.0, 100.0, 50.0); // overlap 15x50 = 750 (15% of face)
+    assert!(clue_board_should_hide(&strip, &[mid_face], &[], true, true));
+    let clear_face = Rect::new(72.0, 80.0, 100.0, 50.0); // overlap 8x50 = 400 (8% of face)
+    assert!(!clue_board_should_hide(
+        &strip,
+        &[clear_face],
+        &[],
+        true,
+        true
+    ));
+
+    // A speech bubble covering 20% of the folded strip hides it; a 2% graze does not.
+    let bubble_graze = Rect::new(78.0, 80.0, 100.0, 30.0); // 60 px^2 = 2% of strip
+    assert!(!clue_board_should_hide(
+        &strip,
+        &[],
+        &[bubble_graze],
+        true,
+        false
+    ));
+    let bubble_hit = Rect::new(65.0, 80.0, 100.0, 40.0); // 600 px^2 = 20% of strip
+    assert!(clue_board_should_hide(
+        &strip,
+        &[],
+        &[bubble_hit],
+        true,
+        false
+    ));
+}
+
+#[test]
+fn shutting_and_redrawing_the_clue_board_preserves_hidden_and_redrawn_modifiers() {
+    use crate::clues::{redrawn_board_classes, shut_board_classes};
+
+    assert_eq!(
+        shut_board_classes("kit tv-clues clue-open"),
+        "kit tv-clues clue-shut"
+    );
+    assert_eq!(
+        shut_board_classes("kit tv-clues clue-open clue-redrawn clue-hidden"),
+        "kit tv-clues clue-redrawn clue-hidden clue-shut"
+    );
+
+    // Redrawing over a shut board still marks `clue-redrawn` so entrance animations do not replay.
+    assert_eq!(
+        redrawn_board_classes("kit tv-clues clue-shut", "kit tv-clues clue-shut"),
+        "kit tv-clues clue-shut clue-redrawn"
+    );
+    assert_eq!(
+        redrawn_board_classes(
+            "kit tv-clues clue-open",
+            "kit tv-clues clue-shut clue-hidden"
+        ),
+        "kit tv-clues clue-open clue-redrawn clue-hidden"
+    );
+}
+
+#[test]
 fn only_the_story_slot_is_redrawn_when_the_story_mark_changes() {
     use crate::overlay::StoryMark;
 

@@ -232,6 +232,19 @@ impl BoardState {
     }
 }
 
+/// Minimum fraction of the clue board's area an obstacle must cover before hiding it.
+pub const CLUE_BOARD_HIDE_BOARD_SHARE: f32 = 0.15;
+/// Hysteresis floor for the clue board's covered area fraction before unhiding it.
+pub const CLUE_BOARD_UNHIDE_BOARD_SHARE: f32 = 0.05;
+/// Minimum fraction of a character's face area an open clue board must cover before hiding.
+pub const CLUE_BOARD_HIDE_FACE_SHARE: f32 = 0.20;
+/// Hysteresis floor for a character's face area fraction before unhiding an open clue board.
+pub const CLUE_BOARD_UNHIDE_FACE_SHARE: f32 = 0.08;
+/// Minimum fraction of a character's face area the folded corner strip must cover before hiding.
+pub const CLUE_FOLDED_HIDE_FACE_SHARE: f32 = 0.25;
+/// Hysteresis floor for a character's face area fraction before unhiding the folded corner strip.
+pub const CLUE_FOLDED_UNHIDE_FACE_SHARE: f32 = 0.10;
+
 /// Whether the board, at `board` on the stage, covers any of `faces` (the people of the plate) or
 /// `boxes` (the narration, the caption bar, the speech bubbles): then it fades out instead
 /// of hiding them.
@@ -240,4 +253,77 @@ pub fn board_covers(board: &Rect, faces: &[Rect], boxes: &[Rect]) -> bool {
         .iter()
         .chain(boxes)
         .any(|other| board.overlap_area(other) > 0.0)
+}
+
+/// Whether the clue board at `board` should stay hidden given `faces` and UI `boxes` (captions,
+/// plus bubbles when `folded`), applying overlap thresholds and hysteresis from `currently_hidden`
+/// so camera micro-shifts at the boundary never cause flickering.
+pub fn clue_board_should_hide(
+    board: &Rect,
+    faces: &[Rect],
+    boxes: &[Rect],
+    folded: bool,
+    currently_hidden: bool,
+) -> bool {
+    let board_area = board.width.max(0.0) * board.height.max(0.0);
+    if board_area <= 0.0 {
+        return false;
+    }
+    let board_threshold = if currently_hidden {
+        CLUE_BOARD_UNHIDE_BOARD_SHARE
+    } else {
+        CLUE_BOARD_HIDE_BOARD_SHARE
+    };
+    let box_overlap = boxes.iter().any(|other| {
+        let overlap = board.overlap_area(other);
+        overlap > 0.0 && overlap / board_area >= board_threshold
+    });
+    if box_overlap {
+        return true;
+    }
+    let face_threshold = match (folded, currently_hidden) {
+        (true, true) => CLUE_FOLDED_UNHIDE_FACE_SHARE,
+        (true, false) => CLUE_FOLDED_HIDE_FACE_SHARE,
+        (false, true) => CLUE_BOARD_UNHIDE_FACE_SHARE,
+        (false, false) => CLUE_BOARD_HIDE_FACE_SHARE,
+    };
+    faces.iter().any(|face| {
+        let overlap = board.overlap_area(face);
+        if overlap <= 0.0 {
+            return false;
+        }
+        let face_area = face.width.max(0.0) * face.height.max(0.0);
+        let covers_face = face_area > 0.0 && overlap / face_area >= face_threshold;
+        let covers_board = !folded && overlap / board_area >= board_threshold;
+        covers_face || covers_board
+    })
+}
+
+/// Replaces `clue-open` with `clue-shut` on a clue board's class list while preserving modifiers
+/// such as `clue-hidden` and `clue-redrawn`.
+pub fn shut_board_classes(current: &str) -> String {
+    let mut classes: Vec<&str> = current
+        .split_whitespace()
+        .filter(|name| *name != "clue-open" && *name != "clue-shut")
+        .collect();
+    classes.push("clue-shut");
+    classes.join(" ")
+}
+
+/// Marks a redrawn clue board with `clue-redrawn` so glass entrance animations do not replay, and
+/// preserves `clue-hidden` from `previous_classes` so a hidden board never flashes visible before
+/// layout settles.
+pub fn redrawn_board_classes(next_classes: &str, previous_classes: &str) -> String {
+    let mut classes: Vec<&str> = next_classes.split_whitespace().collect();
+    if !classes.contains(&"clue-redrawn") {
+        classes.push("clue-redrawn");
+    }
+    if previous_classes
+        .split_whitespace()
+        .any(|name| name == "clue-hidden")
+        && !classes.contains(&"clue-hidden")
+    {
+        classes.push("clue-hidden");
+    }
+    classes.join(" ")
 }

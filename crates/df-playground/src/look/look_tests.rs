@@ -99,6 +99,7 @@ mod studio_page {
             LookTap::ReadDetails,
             LookTap::Refine,
             LookTap::Keep(4),
+            LookTap::KeepAndLock(6),
             LookTap::KeepOld(5),
             LookTap::StartAgain,
             LookTap::Roll,
@@ -545,7 +546,7 @@ mod studio_page {
         assert!(kept.apply_local(&LookTap::View("look-1-v1.png".to_owned())));
         assert!(!kept.screen().drawer_open);
 
-        // Preview review (first portrait): Keep it + Try again in compact 1-row bar, Back tucked.
+        // Preview review (first portrait): Edit this image + Try again + Lock in, Back tucked.
         let mut first_preview = page(None, vec![version(1, VersionState::Ready)]);
         let review = first_preview.screen();
         assert!(!review.drawer_open);
@@ -554,7 +555,7 @@ mod studio_page {
             .iter()
             .map(|btn| btn.label.as_str())
             .collect();
-        assert_eq!(bar_labels, vec!["Keep it", "Try again"]);
+        assert_eq!(bar_labels, vec!["Edit this image", "Try again", "Lock in"]);
         assert_eq!(review.drawer_buttons.len(), 1);
         assert_eq!(review.drawer_buttons[0].label, "Back");
         assert!(first_preview.apply_local(&LookTap::ToggleActions));
@@ -576,6 +577,95 @@ mod studio_page {
             .collect();
         assert_eq!(compare_labels, vec!["Keep it", "Keep the old one"]);
         assert!(!compare_screen.drawer_open);
+    }
+
+    #[test]
+    fn first_render_exposes_edit_try_again_and_lock_in_actions() {
+        use crate::phone_kit::shell::ButtonKind;
+
+        let mut first = page(None, vec![version(1, VersionState::Ready)]);
+        assert_eq!(first.phase(), LookPhase::Comparing(1));
+        let screen = first.screen();
+
+        let Block::Stage {
+            picture,
+            state,
+            caption,
+            ..
+        } = &screen.blocks[0]
+        else {
+            panic!("first render shows the portrait stage first");
+        };
+        assert_eq!(picture.as_deref(), Some("look-1-v1.png"));
+        assert_eq!(*state, StageState::Ready);
+        assert_eq!(
+            caption,
+            "Your first look. Edit it, try a fresh roll, or lock it in."
+        );
+
+        let summary: Vec<(&str, ButtonKind, bool, Option<&str>)> = screen
+            .buttons
+            .iter()
+            .map(|btn| {
+                (
+                    btn.label.as_str(),
+                    btn.kind,
+                    btn.enabled,
+                    btn.action.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (
+                    "Edit this image",
+                    ButtonKind::Primary,
+                    true,
+                    Some("look:keep:1"),
+                ),
+                (
+                    "Try again",
+                    ButtonKind::Secondary,
+                    true,
+                    Some("look:keep-old:1"),
+                ),
+                (
+                    "Lock in",
+                    ButtonKind::Secondary,
+                    true,
+                    Some("look:keep-lock:1"),
+                ),
+            ]
+        );
+
+        // Opening the first render full screen offers the exact same three choices.
+        assert!(first.apply_local(&LookTap::View("look-1-v1.png".to_owned())));
+        let viewer = first.screen().viewer.expect("viewer open");
+        let viewer_labels: Vec<(&str, Option<&str>)> = viewer
+            .item
+            .buttons
+            .iter()
+            .map(|btn| (btn.label.as_str(), btn.action.as_deref()))
+            .collect();
+        assert_eq!(
+            viewer_labels,
+            vec![
+                ("Edit this image", Some("look:keep:1")),
+                ("Try again", Some("look:keep-old:1")),
+                ("Lock in", Some("look:keep-lock:1")),
+            ]
+        );
+
+        // While a request is in flight, all three first-render actions are disabled.
+        first.sending = true;
+        assert!(
+            first
+                .screen()
+                .buttons
+                .iter()
+                .all(|btn| !btn.enabled && btn.action.is_none())
+        );
     }
 }
 

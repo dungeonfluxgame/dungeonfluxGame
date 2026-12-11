@@ -63,7 +63,7 @@ pub use self::cli::{SPEECH_USAGE, SpeechCommand, parse};
 #[cfg(not(feature = "dev-surfaces"))]
 pub(crate) use self::cli::{SPEECH_USAGE, SpeechCommand, parse};
 pub use self::format::format_voiced;
-pub use self::provider::SpeechPort;
+pub use self::provider::{DeliveredSynthesis, SpeechPort};
 pub use self::request::{
     ClipPlayed, SpeechError, SpeechFeature, SpeechProviderCause, TtsAction, TtsControlRequest,
     TtsState, Voiced,
@@ -75,8 +75,10 @@ pub use self::routes::router_with;
 pub(crate) use self::routes::router_with;
 pub(crate) use self::service::sound_change;
 pub use self::service::{
-    Speech, TtsSpeaker, TtsUtterance, VoiceAge, VoiceGender, voice_gender_from_presentation,
+    Speech, TtsSpeaker, TtsUtterance, VoiceAge, VoiceGender, VoiceProfile,
+    voice_gender_from_presentation,
 };
+pub use df_providers::VoiceDelivery;
 
 #[cfg(all(test, feature = "dev-surfaces"))]
 mod cast_tests;

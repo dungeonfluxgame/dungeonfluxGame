@@ -2760,7 +2760,7 @@ body:has(.tv-role) {
 :is(.tv-clues.clue-shut, .tv-stage:has(.kit-tc) .tv-clues) .kit-note-solved .kit-note-picture { outline: .15cqw solid var(--kit-verdigris); }
 /* The board and its folded strip stay under the logo. When they would cover a person, the narration or the caption bar
    (`view::bubble_layout`), the board or strip fades out (clue-hidden) until it is clear. */
-.tv-clues { transition: opacity 400ms ease; }
+.tv-clues { transition: opacity 400ms ease; will-change: opacity; }
 .tv-clues.clue-hidden { opacity: 0; }
 @keyframes clue-hold { from { outline-color: transparent; } to { outline-color: transparent; } }
 /* === end component: clue-board === */

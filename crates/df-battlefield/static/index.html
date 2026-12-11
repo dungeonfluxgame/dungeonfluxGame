@@ -341,7 +341,6 @@
     display: flex; align-items: baseline; justify-content: space-between; gap: .6em; margin: 0 .2em .5vh;
     font: 600 clamp(13px, .95vw, 20px)/1.2 var(--ui-display); color: var(--ui-brass-hi); text-shadow: 0 1px 4px #000c;
   }
-  .ladder-round { font: italic 400 clamp(13px, .9vw, 19px)/1.2 var(--bt-text); color: var(--ui-muted-warm); }
   .ladder-list { position: relative; height: 72vh; }
   .ladder-divider {
     position: absolute; left: 0; right: 0; height: 2.8vh; display: flex; align-items: center; gap: .7em;
@@ -800,8 +799,8 @@
     top: calc(var(--tv-safe-y) + 4.6vw); max-width: min(56vw, 1080px); font-size: clamp(22px, 1.85vw, 40px);
   }
   body:not(.dev-panels) .ladder {
-    right: var(--tv-safe-x); top: calc(var(--tv-safe-y) + 2vh); width: clamp(228px, 15vw, 290px);
-    --ladder-room: calc(100vh - 2 * var(--tv-safe-y) - 2vh);
+    right: var(--tv-safe-x); top: calc(var(--tv-safe-y) + 3.2vh); width: clamp(228px, 15vw, 290px);
+    --ladder-room: calc(100vh - 2 * var(--tv-safe-y) - 3.2vh);
   }
   body:not(.dev-panels) .ladder-row.active .ladder-portrait { height: 76%; }
   /* The dice sit in the lower left, so the turn order keeps its full height through a moment. */
@@ -812,10 +811,10 @@
   body:not(.dev-panels) .ladder-row.active::before { inset: 0 0 0 1.2vw; }
   body:not(.dev-panels) .ladder-name { font-size: clamp(12px, .82vw, 18px); }
   body:not(.dev-panels) .ladder-row.active .ladder-name { font-size: clamp(13px, .98vw, 21px); }
-  body:not(.dev-panels) .token-label { min-width: 5.5em; max-width: 12em; font-size: clamp(11px, .7vw, 15px); padding: .24em .55em .32em; }
-  body:not(.dev-panels) .token-label.active { font-size: clamp(12px, .78vw, 17px); }
-  body:not(.dev-panels) :is(.token-kind, .token-hp) { display: none; }
-  body:not(.dev-panels) .token-bar { height: 3px; margin-top: .22em; }
+  body:not(.dev-panels) .token-label { min-width: 6.5em; max-width: 14em; font-size: clamp(12px, .76vw, 16px); padding: .28em .6em .36em; }
+  body:not(.dev-panels) .token-label.active { font-size: clamp(13px, .85vw, 18px); }
+  body:not(.dev-panels) .token-kind { display: none; }
+  body:not(.dev-panels) .token-bar { height: 5px; margin-top: .26em; }
 </style>
 </head>
 <body>

@@ -15,7 +15,9 @@ use std::collections::HashSet;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Document, Element};
 
-use crate::clues::{BoardState, ClueBoard, Observed, Phase};
+use crate::clues::{
+    BoardState, ClueBoard, Observed, Phase, redrawn_board_classes, shut_board_classes,
+};
 use crate::dom::{append, element, set_style, text_element};
 use crate::fixture::TvScene;
 use crate::kit::KitPanels;
@@ -200,26 +202,28 @@ pub fn on_animation_end(target: &Element) -> Result<bool, JsValue> {
         shut
     });
     if shut {
-        // Whether the strip is clear of the people is decided when the bubbles are placed.
-        target.set_attribute("class", "kit tv-clues clue-shut")?;
+        // Preserve modifiers (`clue-hidden`, `clue-redrawn`) when folding so the strip never
+        // flashes visible for a frame before `place_bubbles()` runs.
+        let next = shut_board_classes(&crate::dom::class_attribute(target));
+        target.set_attribute("class", &next)?;
     }
     Ok(true)
 }
 
 /// Settles a draw of the board against the one on screen in `slot`: a note that was already shown
-/// is marked settled so it does not fade in again, and a board redrawn while it was open keeps its
-/// glass still (`clue-redrawn`) instead of fading in a second time.
+/// is marked settled so it does not fade in again, and any redrawn board keeps its glass still
+/// (`clue-redrawn`) and preserves `clue-hidden` instead of flashing or replaying entrance
+/// animations.
 pub fn carry_over(slot: &Element, built: Option<Element>) -> Result<Option<Element>, JsValue> {
     let Some(root) = &built else {
         return Ok(built);
     };
-    if crate::dom::class_attribute(root).contains("clue-open")
-        && slot.query_selector(".tv-clues.clue-open")?.is_some()
-    {
-        root.set_attribute(
-            "class",
-            &format!("{} clue-redrawn", crate::dom::class_attribute(root)),
-        )?;
+    if let Some(previous) = slot.query_selector(".tv-clues")? {
+        let next = redrawn_board_classes(
+            &crate::dom::class_attribute(root),
+            &crate::dom::class_attribute(&previous),
+        );
+        root.set_attribute("class", &next)?;
     }
     let shown = slot.query_selector_all(".kit-note")?;
     if shown.length() == 0 {

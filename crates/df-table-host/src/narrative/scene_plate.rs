@@ -8,6 +8,7 @@
 //! (`1536x1024`, 3:2), edit-from-previous-plate continuity when staying in the same location,
 //! stale-job abort/discard on rapid scene shifts, and non-blocking SAM3 scanning on completion.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -47,6 +48,10 @@ pub(super) const PAINTING_SCENE_TITLE: &str = "Painting the scene...";
 pub(super) const UPDATING_SCENE_TITLE: &str = "Updating the scene...";
 /// Maximum time waited for one live scene-plate render before releasing the waiter task.
 pub(super) const SCENE_PLATE_TIMEOUT: Duration = Duration::from_secs(180);
+/// Maximum time waited for one background NPC portrait render (`ALPHA-113`).
+const NPC_PORTRAIT_TIMEOUT: Duration = Duration::from_secs(120);
+/// Maximum new background NPC portrait jobs spawned on a single turn (`ALPHA-113`).
+pub(super) const MAXIMUM_NPC_PORTRAITS_PER_TURN: usize = 2;
 /// Safe prompt length cap well below backend text limits (4,000 chars) so room blueprints,
 /// seated heroes, gaze/eye-line direction, and photorealism closing rules are never clipped
 /// (`ALPHA-068`, `ALPHA-122`).
@@ -122,15 +127,18 @@ pub(super) struct ActivePlate {
 }
 
 /// Shared lifecycle cell for one session's in-flight scene-plate render, background SAM3 scan,
-/// monotonic generation counter, completion timestamp, active TV banner label, and latest
-/// completed plate metadata.
+/// monotonic generation counter, completion timestamp, active TV banner label, latest completed
+/// plate metadata, and deduplicated background NPC portrait jobs (`ALPHA-113`).
 #[derive(Debug, Default)]
 pub(super) struct PlateSlot {
     render_task: Mutex<Option<JoinHandle<()>>>,
     scan_task: Mutex<Option<JoinHandle<()>>>,
+    portrait_claimed: Mutex<HashSet<String>>,
+    portrait_tasks: Mutex<Vec<JoinHandle<()>>>,
     generation: AtomicU64,
     last_plate_completed_at: Mutex<Option<Instant>>,
     active_indicator: Mutex<Option<&'static str>>,
+    in_flight_location: Mutex<Option<String>>,
     active: Mutex<Option<ActivePlate>>,
 }
 
@@ -139,8 +147,9 @@ impl PlateSlot {
         Arc::new(Self::default())
     }
 
-    /// Bumps the generation counter and aborts any in-flight plate render or SAM3 scan task.
-    pub(super) fn stop(&self) {
+    /// Bumps the generation counter and aborts any in-flight plate render or SAM3 scan task
+    /// without cancelling independent cached NPC portrait jobs.
+    fn stop_plate_tasks(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
         if let Some(handle) = self
             .render_task
@@ -163,9 +172,50 @@ impl PlateSlot {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = None;
         *self
+            .in_flight_location
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        *self
             .last_plate_completed_at
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// Bumps the generation counter and aborts all session-owned plate, SAM3 scan, and NPC
+    /// portrait tasks.
+    pub(super) fn stop(&self) {
+        self.stop_plate_tasks();
+        let tasks = std::mem::take(
+            &mut *self
+                .portrait_tasks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        for handle in tasks {
+            handle.abort();
+        }
+        self.portrait_claimed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+
+    /// Claims one-shot portrait generation ownership for `slug` in this session (`ALPHA-113`).
+    /// Returns `true` only the first time `slug` is claimed so an NPC is never generated twice.
+    pub(super) fn claim_npc_portrait(&self, slug: &str) -> bool {
+        self.portrait_claimed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(slug.to_ascii_lowercase())
+    }
+
+    fn track_portrait_task(&self, handle: JoinHandle<()>) {
+        let mut guard = self
+            .portrait_tasks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        guard.retain(|existing| !existing.is_finished());
+        guard.push(handle);
     }
 
     /// Current generation number.
@@ -180,6 +230,26 @@ impl PlateSlot {
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
             .is_some_and(|handle| !handle.is_finished())
+    }
+
+    /// Whether a scene-plate render is currently in flight for `location` (`ALPHA-137`).
+    pub(super) fn is_rendering_location(&self, location: &str) -> bool {
+        if !self.is_render_in_flight() {
+            return false;
+        }
+        let wanted = clean_phrase(location);
+        self.in_flight_location
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_deref()
+            .is_some_and(|in_flight| clean_phrase(in_flight).eq_ignore_ascii_case(&wanted))
+    }
+
+    fn set_in_flight_location(&self, location: String) {
+        *self
+            .in_flight_location
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(location);
     }
 
     /// Returns the active TV banner label (`"Painting the scene..."` or `"Updating the scene..."`)
@@ -205,6 +275,10 @@ impl PlateSlot {
         if self.generation.load(Ordering::SeqCst) == generation {
             *self
                 .active_indicator
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = None;
+            *self
+                .in_flight_location
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = None;
         }
@@ -954,14 +1028,25 @@ pub(super) fn build_turn_plate_prompt(
     append_tail_preserving_heroes_and_closing(&body, heroes, &style)
 }
 
-/// Prefixes an NPC's visual description with an explicit gender presentation (`woman` / `man`)
-/// derived strictly from `voice_gender` so the image generator and SAM3 identification stay
-/// consistent with the cast voice (`ALPHA-085`).
-pub(super) fn gendered_npc_look(look: &str, voice_gender: Option<&str>) -> String {
+/// Prefixes an NPC's visual description with an explicit gender and age presentation derived
+/// strictly from closed `voice_gender` and `voice_age` keys (`ALPHA-085`, `ALPHA-124`).
+pub(super) fn npc_look_with_profile(
+    look: &str,
+    voice_gender: Option<&str>,
+    voice_age: Option<&str>,
+) -> String {
     let trimmed = look.trim();
-    let label = match voice_gender.map(str::trim) {
-        Some(g) if g.eq_ignore_ascii_case("female") => Some("woman"),
-        Some(g) if g.eq_ignore_ascii_case("male") => Some("man"),
+    let gender = voice_gender.map(|g| g.trim().to_ascii_lowercase());
+    let age = voice_age.map(|a| a.trim().to_ascii_lowercase());
+    let label = match (gender.as_deref(), age.as_deref()) {
+        (Some("female"), Some("child")) => Some("young girl"),
+        (Some("male"), Some("child")) => Some("young boy"),
+        (_, Some("child")) => Some("young child"),
+        (Some("female"), Some("elder")) => Some("elderly woman"),
+        (Some("male"), Some("elder")) => Some("elderly man"),
+        (_, Some("elder")) => Some("elderly figure"),
+        (Some("female"), _) => Some("woman"),
+        (Some("male"), _) => Some("man"),
         _ => None,
     };
     match (label, trimmed.is_empty()) {
@@ -1089,7 +1174,11 @@ pub(super) fn build_room_plate_prompt(
             .occupants
             .iter()
             .map(|occ| {
-                let look = gendered_npc_look(&occ.look, occ.voice_gender.as_deref());
+                let look = npc_look_with_profile(
+                    &occ.look,
+                    occ.voice_gender.as_deref(),
+                    occ.voice_age.as_deref(),
+                );
                 let anchor = zone_label(&occ.zone_id);
                 let activity = occ.activity.trim();
                 if activity.is_empty() {
@@ -1321,7 +1410,7 @@ pub(super) async fn restore_cached_plate(
     }
 
     // Abort any prior location's in-flight render or SAM3 scan so it cannot overwrite the restore.
-    plate_slot.stop();
+    plate_slot.stop_plate_tasks();
     let layouts_dir = files.assets().join(LAYOUT_DIRECTORY);
     let media_for_task = media.to_owned();
     let layout = tokio::task::spawn_blocking(move || {
@@ -1417,6 +1506,7 @@ pub(super) fn spawn_scene_plate_render(
     let heroes = spec.heroes;
     let scene_npcs = spec.scene_npcs;
     plate_slot.set_indicator(title_indicator);
+    plate_slot.set_in_flight_location(location.clone());
 
     app.record_line(format!(
         "NARRATIVE scene_plate_request kind={kind} media={media_name} base={} count={} \
@@ -1590,6 +1680,208 @@ pub(super) fn spawn_scene_plate_render(
     }
 }
 
+/// Builds a plain safe filename (`npc-portrait-<session_tag>-<npc_slug>`) for a cached NPC
+/// headshot portrait (`ALPHA-113`).
+pub(super) fn npc_portrait_media_name(app: &AppState, npc_slug: &str) -> String {
+    let raw_tag = app
+        .session_tag()
+        .filter(|tag| {
+            !tag.is_empty()
+                && tag
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
+        })
+        .unwrap_or("session");
+    let tag: String = raw_tag.chars().take(24).collect();
+    let clean_slug: String = npc_slug
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() {
+                ch.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .take(32)
+        .collect::<String>()
+        .trim_matches('-')
+        .to_owned();
+    let slug_part = if clean_slug.is_empty() {
+        "npc"
+    } else {
+        clean_slug.as_str()
+    };
+    format!("npc-portrait-{tag}-{slug_part}")
+}
+
+/// Builds a concise photorealistic 35mm live-action headshot prompt for an NPC using DungeonFlux's
+/// house style, gender/age presentation, and Stripe AUP PG-13 safety (`ALPHA-113`, `ALPHA-124`).
+/// Never embeds the NPC's proper name so zero signage or nameplates appear in the image.
+pub(super) fn build_npc_portrait_prompt(npc: &SceneNpc) -> String {
+    let style = BriefStyle::default();
+    let subject = npc_look_with_profile(
+        &npc.look,
+        Some(npc.voice_gender.key()),
+        Some(npc.voice_age.key()),
+    );
+    let prompt = format!(
+        "Photorealistic live-action 35mm film headshot portrait of {subject}, \
+         head-and-shoulders framing at eye level on an 85mm portrait lens at f/2.0 with soft \
+         warm background falloff. Natural expression, authentic worn period clothing, zero \
+         readable text, signs, or labels. {} {HOUSE_PHOTOREALISM_CLOSING}",
+        style.writing
+    );
+    truncate_chars(&prompt, MAXIMUM_SCENE_PROMPT_CHARS)
+}
+
+/// Spawns bounded, non-blocking, 100% metered background portrait jobs for named NPCs in `npcs`
+/// that do not yet have a cached portrait in [`crate::world::atlas::WorldAtlas`] (`ALPHA-113`).
+///
+/// Caps new jobs at [`MAXIMUM_NPC_PORTRAITS_PER_TURN`] per turn and deduplicates by canonical NPC
+/// slug in `plate_slot` so an NPC is never generated twice in one session. Returns the number of
+/// background portrait tasks spawned.
+pub(super) fn spawn_missing_npc_portraits(
+    app: Arc<AppState>,
+    plate_slot: Arc<PlateSlot>,
+    npcs: &[SceneNpc],
+) -> usize {
+    let generator = app.image_generator();
+    if !generator.generates() {
+        return 0;
+    }
+    let atlas = app.narrative().atlas_snapshot();
+    let mut spawned = 0_usize;
+
+    for npc in npcs {
+        if spawned >= MAXIMUM_NPC_PORTRAITS_PER_TURN {
+            break;
+        }
+        let npc_name = npc.name.trim();
+        if npc_name.is_empty() {
+            continue;
+        }
+        let Some(slug) = Speech::npc_voice_slug(npc_name) else {
+            continue;
+        };
+        if atlas
+            .as_ref()
+            .and_then(|world| world.npc_portrait(npc_name))
+            .is_some()
+        {
+            continue;
+        }
+        if !plate_slot.claim_npc_portrait(&slug) {
+            continue;
+        }
+
+        let media_name = npc_portrait_media_name(&app, &slug);
+        let prompt = build_npc_portrait_prompt(npc);
+        let task_app = Arc::clone(&app);
+        let owned_name = npc_name.to_owned();
+        let owned_slug = slug.clone();
+
+        app.record_line(format!(
+            "NARRATIVE npc_portrait_request npc={owned_slug} media={media_name} gender={} age={}",
+            npc.voice_gender.key(),
+            npc.voice_age.key()
+        ));
+
+        let handle = tokio::spawn(async move {
+            let avoid = house_avoid_terms();
+            let request = match ImageRequest::new(
+                &prompt,
+                &media_name,
+                Some(Purpose::Portrait),
+                Some(Aspect::PORTRAIT),
+            ) {
+                Ok(req) => req.avoiding(&avoid),
+                Err(error) => {
+                    task_app.record_line(format!(
+                        "NARRATIVE npc_portrait_skipped npc={owned_slug} reason={}",
+                        error.key()
+                    ));
+                    return;
+                }
+            };
+
+            let started = match task_app.image_generator().start(&task_app, request).await {
+                Ok(started) => started,
+                Err(error) => {
+                    task_app.record_line(format!(
+                        "NARRATIVE npc_portrait_skipped npc={owned_slug} reason={}",
+                        error.key()
+                    ));
+                    return;
+                }
+            };
+
+            match tokio::time::timeout(NPC_PORTRAIT_TIMEOUT, started.finished).await {
+                Ok(Ok(Ok(JobView {
+                    state: JobState::Stored { provenance, .. },
+                    ..
+                }))) => {
+                    let media_file = provenance.media_file;
+                    let _ = task_app.narrative().with_atlas_mut(|world| {
+                        world.set_npc_portrait(&owned_name, media_file.clone())
+                    });
+                    if let Some(mut checkpoint) =
+                        crate::seat::live_state::load_checkpoint(&task_app)
+                        && checkpoint.in_play
+                    {
+                        for entry in &mut checkpoint.scene_npcs {
+                            let same = entry.name.eq_ignore_ascii_case(&owned_name)
+                                || Speech::npc_voice_slug(&entry.name).as_deref()
+                                    == Some(owned_slug.as_str());
+                            if same {
+                                entry.portrait_media = Some(media_file.clone());
+                            }
+                        }
+                        checkpoint.world_atlas = task_app.narrative().atlas_snapshot();
+                        crate::seat::live_state::save_checkpoint(&task_app, &checkpoint);
+                    }
+                    task_app.announce_change();
+                    task_app.record_line_and_echo(format!(
+                        "NARRATIVE npc_portrait_ready npc={owned_slug} media={media_file}"
+                    ));
+                }
+                Ok(Ok(Ok(JobView {
+                    state: JobState::Failed { error, .. },
+                    ..
+                }))) => {
+                    task_app.record_line(format!(
+                        "NARRATIVE npc_portrait_skipped npc={owned_slug} reason={}",
+                        error.key()
+                    ));
+                }
+                Ok(Ok(Err(error))) => {
+                    task_app.record_line(format!(
+                        "NARRATIVE npc_portrait_skipped npc={owned_slug} reason={}",
+                        error.key()
+                    ));
+                }
+                Ok(Ok(Ok(JobView {
+                    state: JobState::Running,
+                    ..
+                })))
+                | Ok(Err(_)) => {
+                    task_app.record_line(format!(
+                        "NARRATIVE npc_portrait_skipped npc={owned_slug} reason=stopped"
+                    ));
+                }
+                Err(_) => {
+                    task_app.record_line(format!(
+                        "NARRATIVE npc_portrait_skipped npc={owned_slug} reason=timeout"
+                    ));
+                }
+            }
+        });
+        plate_slot.track_portrait_task(handle);
+        spawned += 1;
+    }
+
+    spawned
+}
+
 /// Checks whether background SAM3 scanning is enabled (`DF_SCENE_SAM3_ENABLED`, default `true`)
 /// and a SAM3 scan backend (`fal`, `forge`, or dev `fixture`) is configured in the environment.
 pub(super) fn is_sam_scan_configured() -> bool {
@@ -1730,6 +2022,8 @@ pub(super) fn build_identify_candidates(
             portrait: hero.reference_picture.clone(),
         });
     }
+    let media_dir = media_directory(app.playground().files());
+    let atlas = app.narrative().atlas_snapshot();
     for npc in scene_npcs {
         let trimmed_name = npc.name.trim();
         let Some(slug) = Speech::npc_voice_slug(trimmed_name) else {
@@ -1741,12 +2035,21 @@ pub(super) fn build_identify_candidates(
         {
             continue;
         }
-        let description = Some(gendered_npc_look(&npc.look, Some(npc.voice_gender.key())));
+        let description = Some(npc_look_with_profile(
+            &npc.look,
+            Some(npc.voice_gender.key()),
+            Some(npc.voice_age.key()),
+        ));
+        let portrait = atlas
+            .as_ref()
+            .and_then(|a| a.npc_portrait(trimmed_name))
+            .filter(|file| is_existing_media_picture(&media_dir, file))
+            .map(str::to_owned);
         candidates.push(CharacterRequest {
             name: slug,
             display_name: Some(trimmed_name.to_owned()),
             description,
-            portrait: None,
+            portrait,
         });
     }
     if let Some(story) = app.narrative().load_story(app) {

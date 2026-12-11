@@ -31,9 +31,10 @@ use df_provider_api::{
 };
 use df_providers::{
     CandidateRouteId, ELEVEN_STT_LANGUAGE, ELEVEN_STT_MODEL, ELEVEN_TTS_LANGUAGE, ELEVEN_TTS_MODEL,
-    ElevenSpeechRequest, ElevenSttRequest, NativeHttpCause, NativeSpeechProvider, ProviderLimits,
-    SpeechAdapterCause, SpeechAdapterError, SpeechInputFormat, SpeechOutputFormat,
-    SpeechTranscriptProfile, SupplierVoice, TranscriptWordKind, registered_speech_provider,
+    ELEVEN_V3_TTS_MODEL, ElevenSpeechRequest, ElevenSttRequest, NativeHttpCause,
+    NativeSpeechProvider, ProviderLimits, SpeechAdapterCause, SpeechAdapterError,
+    SpeechInputFormat, SpeechOutputFormat, SpeechTranscriptProfile, SupplierVoice,
+    TranscriptWordKind, VoiceDelivery, registered_speech_provider,
 };
 use df_types::{
     LocaleTag, OperationId, RecoveryEpoch, RevisionLabel, RunId, SessionId, SessionRevision, Usage,
@@ -86,6 +87,13 @@ pub struct Synthesis {
     pub format: ClipFormat,
 }
 
+/// One buffered clip paired with the actual supplier TTS model that produced it.
+pub struct DeliveredSynthesis {
+    pub synthesis: Synthesis,
+    /// Actual TTS model id (`eleven_v3`, `eleven_flash_v2_5`, or local model).
+    pub model: &'static str,
+}
+
 /// A recording and the names that bias recognition. The recording is request-lived memory.
 pub struct TranscriptionCall {
     /// Signed 16-bit little-endian mono PCM at 16 kHz.
@@ -126,6 +134,29 @@ pub enum VoiceListing {
 pub trait SpeechPort: Send + Sync {
     fn status(&self) -> PortStatus;
     fn synthesize(&self, call: SynthesisCall) -> PortFuture<'_, Result<Synthesis, SpeechError>>;
+    /// Synthesizes `call` with an expressive [`VoiceDelivery`] mode and reports the actual model
+    /// that produced the clip (allowing adapters to fall back from `eleven_v3` to
+    /// `eleven_flash_v2_5` transparently).
+    fn synthesize_with_delivery(
+        &self,
+        call: SynthesisCall,
+        delivery: VoiceDelivery,
+    ) -> PortFuture<'_, Result<DeliveredSynthesis, SpeechError>> {
+        let model = self.delivery_tts_model(delivery);
+        Box::pin(async move {
+            let synthesis = self.synthesize(call).await?;
+            Ok(DeliveredSynthesis { synthesis, model })
+        })
+    }
+    /// The TTS model this port attempts for `delivery`.
+    fn delivery_tts_model(&self, delivery: VoiceDelivery) -> &'static str {
+        let status = self.status();
+        if delivery.is_expressive() && status.tts_model == TTS_MODEL {
+            ELEVEN_V3_TTS_MODEL
+        } else {
+            status.tts_model
+        }
+    }
     fn transcribe(
         &self,
         call: TranscriptionCall,
@@ -214,6 +245,13 @@ impl ElevenLabsPort {
         }
     }
 
+    #[cfg(all(test, feature = "dev-surfaces"))]
+    pub(super) fn from_providers(tts: NativeSpeechProvider, stt: NativeSpeechProvider) -> Self {
+        Self {
+            state: PortState::Ready(Box::new(Providers { tts, stt })),
+        }
+    }
+
     fn ready(&self) -> Result<&Providers, SpeechError> {
         match &self.state {
             PortState::Ready(providers) => Ok(providers),
@@ -241,7 +279,15 @@ impl SpeechPort for ElevenLabsPort {
     }
 
     fn synthesize(&self, call: SynthesisCall) -> PortFuture<'_, Result<Synthesis, SpeechError>> {
-        Box::pin(async move { speak(&self.ready()?.tts, call).await })
+        Box::pin(async move { speak_once(&self.ready()?.tts, call, VoiceDelivery::Neutral).await })
+    }
+
+    fn synthesize_with_delivery(
+        &self,
+        call: SynthesisCall,
+        delivery: VoiceDelivery,
+    ) -> PortFuture<'_, Result<DeliveredSynthesis, SpeechError>> {
+        Box::pin(async move { speak_delivered(&self.ready()?.tts, call, delivery).await })
     }
 
     fn transcribe(
@@ -344,9 +390,69 @@ fn locale(tag: &str) -> Result<LocaleTag, SpeechError> {
     LocaleTag::parse(tag).map_err(unbuildable)
 }
 
-async fn speak(
+fn should_fallback_from_v3(error: &SpeechError) -> bool {
+    matches!(
+        error,
+        SpeechError::Provider {
+            cause: SpeechProviderCause::BadRequest
+                | SpeechProviderCause::Denied
+                | SpeechProviderCause::Capacity
+                | SpeechProviderCause::Unavailable
+                | SpeechProviderCause::Supplier
+                | SpeechProviderCause::Unusable
+                | SpeechProviderCause::Transport
+                | SpeechProviderCause::Deadline,
+        }
+    )
+}
+
+async fn speak_delivered(
     provider: &NativeSpeechProvider,
     call: SynthesisCall,
+    delivery: VoiceDelivery,
+) -> Result<DeliveredSynthesis, SpeechError> {
+    if !delivery.is_expressive() {
+        let synthesis = speak_once(provider, call, VoiceDelivery::Neutral).await?;
+        return Ok(DeliveredSynthesis {
+            synthesis,
+            model: ELEVEN_TTS_MODEL,
+        });
+    }
+    let expressive_call = SynthesisCall {
+        text: call.text.clone(),
+        voice: call.voice.clone(),
+    };
+    match speak_once(provider, expressive_call, delivery).await {
+        Ok(synthesis) => Ok(DeliveredSynthesis {
+            synthesis,
+            model: ELEVEN_V3_TTS_MODEL,
+        }),
+        Err(error) if should_fallback_from_v3(&error) => {
+            df_observe::record_audit_line(
+                "SPEECH",
+                format!(
+                    "SPEECH delivery_fallback from={ELEVEN_V3_TTS_MODEL} to={ELEVEN_TTS_MODEL} \
+                     delivery={} error={}",
+                    delivery.as_str(),
+                    error.key()
+                ),
+            );
+            // Retry once on Flash v2.5 with clean untagged text so the player still hears the
+            // line and never hears a raw delivery tag read aloud.
+            let synthesis = speak_once(provider, call, VoiceDelivery::Neutral).await?;
+            Ok(DeliveredSynthesis {
+                synthesis,
+                model: ELEVEN_TTS_MODEL,
+            })
+        }
+        Err(error) => Err(error),
+    }
+}
+
+async fn speak_once(
+    provider: &NativeSpeechProvider,
+    call: SynthesisCall,
+    delivery: VoiceDelivery,
 ) -> Result<Synthesis, SpeechError> {
     let characters = call.text.chars().count();
     let semantic = TtsSemantics {
@@ -382,7 +488,7 @@ async fn speak(
     )
     .map_err(unbuildable)?;
     let prepared = provider
-        .speak(&request, owner(&binding), pending())
+        .speak_with_delivery(&request, owner(&binding), pending(), delivery)
         .await
         .map_err(adapter_error)?;
     let [first, _completed] = prepared.complete(owner(&binding)).map_err(adapter_error)?;

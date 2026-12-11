@@ -359,6 +359,10 @@ pub struct AtlasNpc {
     pub look: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice_gender: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_age: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub portrait_media: Option<String>,
 }
 
 /// Closed screen-space anchor used by [`RoomZone`] so scene plates keep furniture and exits
@@ -417,6 +421,10 @@ pub struct RoomOccupant {
     pub look: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice_gender: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_age: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub portrait_media: Option<String>,
     pub zone_id: String,
     pub activity: String,
 }
@@ -453,6 +461,8 @@ pub enum OccupantDelta {
         look: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         voice_gender: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        voice_age: Option<String>,
         zone_id: String,
         activity: String,
     },
@@ -635,6 +645,9 @@ pub struct WorldAtlas {
     #[serde(default)]
     pub regions: BTreeMap<String, RegionAtlas>,
     pub party_location: String,
+    /// Persistent cached NPC portrait media filenames keyed by canonical NPC slug (`ALPHA-113`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub npc_portraits: BTreeMap<String, String>,
 }
 
 /// Closed-schema spatial transition emitted by a Storyteller turn or player travel action.
@@ -1147,6 +1160,7 @@ impl WorldAtlas {
             active_region_id: FREE_ROAM_REGION_ID.to_owned(),
             regions,
             party_location: FREE_ROAM_START_ID.to_owned(),
+            npc_portraits: BTreeMap::new(),
         }
     }
 
@@ -1202,6 +1216,7 @@ impl WorldAtlas {
             active_region_id: region_id,
             regions,
             party_location: starting_id,
+            npc_portraits: BTreeMap::new(),
         })
     }
 
@@ -1365,6 +1380,69 @@ impl WorldAtlas {
         Ok(())
     }
 
+    /// Stores a persistent portrait media filename for `npc_name`, caching it in
+    /// `self.npc_portraits` and updating every matching [`RoomOccupant`] and [`AtlasNpc`] across
+    /// all regions (`ALPHA-113`). Returns `true` when recorded.
+    pub fn set_npc_portrait(&mut self, npc_name: &str, media: String) -> bool {
+        let clean_name = npc_name.trim();
+        let clean_media = media.trim();
+        let Some(slug) = npc_portrait_key(clean_name) else {
+            return false;
+        };
+        if clean_media.is_empty() {
+            return false;
+        }
+        let media_owned = clean_media.to_owned();
+        self.npc_portraits.insert(slug.clone(), media_owned.clone());
+        for region in self.regions.values_mut() {
+            for node in region.nodes.values_mut() {
+                if let Some(room_state) = node.room_state.as_mut() {
+                    for occ in &mut room_state.occupants {
+                        if npc_name_matches(&occ.name, clean_name, &slug) {
+                            occ.portrait_media = Some(media_owned.clone());
+                        }
+                    }
+                }
+                for npc in &mut node.npcs {
+                    if npc_name_matches(&npc.name, clean_name, &slug) {
+                        npc.portrait_media = Some(media_owned.clone());
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// Looks up the cached persistent portrait media filename for `npc_name` (matching exact
+    /// display name or canonical NPC slug; `ALPHA-113`).
+    #[must_use]
+    pub fn npc_portrait(&self, npc_name: &str) -> Option<&str> {
+        let clean_name = npc_name.trim();
+        let slug = npc_portrait_key(clean_name)?;
+        if let Some(current) = self.current_node()
+            && let Some(found) = node_npc_portrait(current, clean_name, &slug)
+        {
+            return Some(found);
+        }
+        if let Some(cached) = self
+            .npc_portraits
+            .get(&slug)
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|media| !media.is_empty())
+        {
+            return Some(cached);
+        }
+        if let Some(region) = self.active_region() {
+            for node in region.nodes.values() {
+                if let Some(found) = node_npc_portrait(node, clean_name, &slug) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
     /// Marks `place_id`'s cached scene plate dirty so the next visit re-renders from it.
     pub fn mark_plate_dirty(&mut self, place_id: &str) -> Result<(), AtlasError> {
         let node = self.require_node_mut(place_id)?;
@@ -1406,6 +1484,7 @@ impl WorldAtlas {
         blueprint: RoomBlueprint,
         initial_state: RoomState,
     ) -> Result<bool, AtlasError> {
+        let cached_portraits = self.npc_portraits.clone();
         let node = self.require_node_mut(place_id)?;
         if node.room_blueprint.is_some() {
             return Ok(false);
@@ -1417,13 +1496,26 @@ impl WorldAtlas {
             .iter()
             .map(|zone| zone.id.as_str())
             .collect();
-        let clean_state = sanitize_room_state(place_id, initial_state, &valid_zones)?;
+        let mut clean_state = sanitize_room_state(place_id, initial_state, &valid_zones)?;
+        let mut discovered_portraits: Vec<(String, String)> = Vec::new();
+        for occ in &mut clean_state.occupants {
+            if let Some(slug) = npc_portrait_key(&occ.name) {
+                if let Some(media) = occ.portrait_media.as_deref() {
+                    discovered_portraits.push((slug, media.to_owned()));
+                } else if let Some(cached) = cached_portraits.get(&slug) {
+                    occ.portrait_media = Some(cached.clone());
+                }
+            }
+        }
         let mirrored_npcs = mirror_occupants_to_npcs(&clean_state.occupants);
 
         node.room_blueprint = Some(clean_blueprint);
         node.room_state = Some(clean_state);
         if !mirrored_npcs.is_empty() {
             node.npcs = mirrored_npcs;
+        }
+        for (slug, media) in discovered_portraits {
+            self.npc_portraits.entry(slug).or_insert(media);
         }
         Ok(true)
     }
@@ -1437,6 +1529,7 @@ impl WorldAtlas {
         place_id: &str,
         delta: &RoomStateDelta,
     ) -> Result<(), AtlasError> {
+        let cached_portraits = self.npc_portraits.clone();
         let node = self.require_node_mut(place_id)?;
         let valid_zones: Option<BTreeSet<String>> = node.room_blueprint.as_ref().map(|bp| {
             bp.zones
@@ -1490,6 +1583,7 @@ impl WorldAtlas {
                     name,
                     look,
                     voice_gender,
+                    voice_age,
                     zone_id,
                     activity,
                 } => {
@@ -1501,6 +1595,9 @@ impl WorldAtlas {
                     let clean_zone = zone_id.trim();
                     let clean_activity = activity.trim();
                     let clean_gender = normalize_optional_text(voice_gender.as_deref());
+                    let clean_age = normalize_optional_text(voice_age.as_deref());
+                    let cached_portrait = npc_portrait_key(clean_name)
+                        .and_then(|slug| cached_portraits.get(&slug).cloned());
                     if let Some(existing) = staged
                         .occupants
                         .iter_mut()
@@ -1512,6 +1609,12 @@ impl WorldAtlas {
                         if clean_gender.is_some() {
                             existing.voice_gender = clean_gender;
                         }
+                        if clean_age.is_some() {
+                            existing.voice_age = clean_age;
+                        }
+                        if existing.portrait_media.is_none() {
+                            existing.portrait_media = cached_portrait;
+                        }
                         existing.zone_id = clean_zone.to_owned();
                         existing.activity = clean_activity.to_owned();
                         occupants_changed = true;
@@ -1520,6 +1623,8 @@ impl WorldAtlas {
                             name: clean_name.to_owned(),
                             look: clean_look.to_owned(),
                             voice_gender: clean_gender,
+                            voice_age: clean_age,
+                            portrait_media: cached_portrait,
                             zone_id: clean_zone.to_owned(),
                             activity: clean_activity.to_owned(),
                         });
@@ -1840,6 +1945,8 @@ fn sanitize_room_state(
             name,
             look: occupant.look.trim().to_owned(),
             voice_gender: normalize_optional_text(occupant.voice_gender.as_deref()),
+            voice_age: normalize_optional_text(occupant.voice_age.as_deref()),
+            portrait_media: normalize_optional_text(occupant.portrait_media.as_deref()),
             zone_id,
             activity: occupant.activity.trim().to_owned(),
         });
@@ -1909,8 +2016,62 @@ fn mirror_occupants_to_npcs(occupants: &[RoomOccupant]) -> Vec<AtlasNpc> {
             name: occ.name.clone(),
             look: occ.look.clone(),
             voice_gender: occ.voice_gender.clone(),
+            voice_age: occ.voice_age.clone(),
+            portrait_media: occ.portrait_media.clone(),
         })
         .collect()
+}
+
+fn npc_portrait_key(npc_name: &str) -> Option<String> {
+    let mut slug = String::new();
+    let mut prev_underscore = false;
+    for ch in npc_name.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_underscore = false;
+        } else if !slug.is_empty() && !prev_underscore {
+            slug.push('_');
+            prev_underscore = true;
+        }
+        if slug.len() >= 40 {
+            break;
+        }
+    }
+    while slug.ends_with('_') {
+        slug.pop();
+    }
+    (!slug.is_empty()).then_some(slug)
+}
+
+fn npc_name_matches(candidate: &str, wanted_name: &str, wanted_slug: &str) -> bool {
+    candidate.trim().eq_ignore_ascii_case(wanted_name)
+        || npc_portrait_key(candidate)
+            .as_deref()
+            .is_some_and(|slug| slug == wanted_slug)
+}
+
+fn node_npc_portrait<'a>(
+    node: &'a PlaceNode,
+    wanted_name: &str,
+    wanted_slug: &str,
+) -> Option<&'a str> {
+    if let Some(room_state) = node.room_state.as_ref()
+        && let Some(media) = room_state
+            .occupants
+            .iter()
+            .find(|occ| npc_name_matches(&occ.name, wanted_name, wanted_slug))
+            .and_then(|occ| occ.portrait_media.as_deref())
+            .map(str::trim)
+            .filter(|media| !media.is_empty())
+    {
+        return Some(media);
+    }
+    node.npcs
+        .iter()
+        .find(|npc| npc_name_matches(&npc.name, wanted_name, wanted_slug))
+        .and_then(|npc| npc.portrait_media.as_deref())
+        .map(str::trim)
+        .filter(|media| !media.is_empty())
 }
 
 fn index_seed_places(places: &[SeedPlace]) -> Result<BTreeMap<&str, &SeedPlace>, AtlasError> {
@@ -3271,6 +3432,8 @@ mod tests {
                     name: "Harbormaster Fenn".to_owned(),
                     look: "Oilskin coat".to_owned(),
                     voice_gender: Some("male".to_owned()),
+                    voice_age: None,
+                    portrait_media: None,
                 }],
             )
             .unwrap();
@@ -3285,6 +3448,8 @@ mod tests {
                     name: "Hidden Informant".to_owned(),
                     look: "Hooded cloak".to_owned(),
                     voice_gender: Some("female".to_owned()),
+                    voice_age: None,
+                    portrait_media: None,
                 }],
             )
             .unwrap();
@@ -3327,6 +3492,8 @@ mod tests {
                 name: "Keeper Vane".to_owned(),
                 look: "Salt-crusted coat".to_owned(),
                 voice_gender: None,
+                voice_age: None,
+                portrait_media: None,
             });
             lighthouse
                 .thing_notes
@@ -3434,6 +3601,8 @@ mod tests {
                     name: "Lamplighter Mira".to_owned(),
                     look: "Brass pole and hooded wool cloak".to_owned(),
                     voice_gender: Some("female".to_owned()),
+                    voice_age: None,
+                    portrait_media: None,
                 }],
             )
             .unwrap();
@@ -3702,6 +3871,8 @@ mod tests {
                 name: "Bram".to_owned(),
                 look: "weathered innkeeper in a wool apron".to_owned(),
                 voice_gender: Some("male".to_owned()),
+                voice_age: None,
+                portrait_media: None,
                 zone_id: "oak_bar".to_owned(),
                 activity: "wiping tankards behind the counter".to_owned(),
             }],
@@ -3826,6 +3997,7 @@ mod tests {
                         name: "Nella".to_owned(),
                         look: "warm tavern keeper in a linen apron".to_owned(),
                         voice_gender: Some("female".to_owned()),
+                        voice_age: Some("adult".to_owned()),
                         zone_id: "oak_bar".to_owned(),
                         activity: "pouring spiced cider".to_owned(),
                     }],
@@ -3906,5 +4078,70 @@ mod tests {
         let bridge = atlas.node("stone_bridge").expect("bridge discovered");
         assert_eq!(bridge.parent_id, None);
         assert_eq!(bridge.visibility, DiscoveryState::Rumored);
+    }
+
+    #[test]
+    fn atlas_caches_npc_portraits_and_deserializes_legacy_occupants() {
+        let mut atlas = WorldAtlas::seed_free_roam();
+        atlas
+            .install_room_blueprint(
+                "wayfarers_rest",
+                sample_tavern_blueprint(),
+                RoomState {
+                    party_staging: PartyStaging::Threshold {
+                        entrance: "Oak door.".to_owned(),
+                    },
+                    occupants: vec![RoomOccupant {
+                        name: "Pip Tanner".to_owned(),
+                        look: "freckled errand boy in a wool cap".to_owned(),
+                        voice_gender: Some("male".to_owned()),
+                        voice_age: Some("child".to_owned()),
+                        portrait_media: None,
+                        zone_id: "oak_bar".to_owned(),
+                        activity: "carrying brass lanterns".to_owned(),
+                    }],
+                    state_changes: Vec::new(),
+                },
+            )
+            .expect("install blueprint");
+
+        assert_eq!(atlas.npc_portrait("Pip Tanner"), None);
+        assert!(
+            atlas.set_npc_portrait("Pip Tanner", "npc-portrait-demo-pip-tanner.png".to_owned(),)
+        );
+        assert_eq!(
+            atlas.npc_portrait("Pip Tanner"),
+            Some("npc-portrait-demo-pip-tanner.png")
+        );
+        assert_eq!(
+            atlas.npc_portrait("pip_tanner"),
+            Some("npc-portrait-demo-pip-tanner.png")
+        );
+        let occ = &atlas
+            .node("wayfarers_rest")
+            .unwrap()
+            .room_state
+            .as_ref()
+            .unwrap()
+            .occupants[0];
+        assert_eq!(
+            occ.portrait_media.as_deref(),
+            Some("npc-portrait-demo-pip-tanner.png")
+        );
+        assert_eq!(occ.voice_age.as_deref(), Some("child"));
+
+        // Legacy RoomOccupant JSON lacking `voice_age` and `portrait_media` must deserialize.
+        let legacy: RoomOccupant = serde_json::from_str(
+            r#"{
+                "name": "Bram",
+                "look": "innkeeper",
+                "voice_gender": "male",
+                "zone_id": "oak_bar",
+                "activity": "wiping mugs"
+            }"#,
+        )
+        .expect("legacy RoomOccupant deserializes");
+        assert_eq!(legacy.voice_age, None);
+        assert_eq!(legacy.portrait_media, None);
     }
 }

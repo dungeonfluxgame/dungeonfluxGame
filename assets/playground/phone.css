@@ -716,6 +716,21 @@
 .ph-look-dock-bar-multi .ph-look-toggle {
   padding: 8px 12px;
 }
+/* First-render decision dock: prominent full-width Edit CTA over Try again, Lock in, and More. */
+.ph-look-dock-bar-multi:has(> :nth-child(4)) {
+  flex-wrap: wrap;
+}
+.ph-look-dock-bar-multi:has(> :nth-child(4)) > .ph-button-wrap:first-child {
+  flex: 1 0 100%;
+}
+.ph-look-dock-bar-multi:has(> :nth-child(4)) > .ph-button-wrap:first-child .ph-btn {
+  padding: 10px 14px;
+  font-size: 15px;
+}
+.ph-look-dock-bar-multi:has(> :nth-child(4)) > .ph-button-wrap:nth-child(2),
+.ph-look-dock-bar-multi:has(> :nth-child(4)) > .ph-button-wrap:nth-child(3) {
+  flex: 1 1 0;
+}
 .ph-look-drawer {
   position: absolute;
   left: 12px;
@@ -751,6 +766,16 @@
   min-height: 44px;
   padding: 8px 16px;
   font-size: 15px;
+}
+.ph-look .ph-viewer-dock:has(> :nth-child(3)) {
+  flex-wrap: wrap;
+}
+.ph-look .ph-viewer-dock:has(> :nth-child(3)) > :first-child {
+  flex: 1 0 100%;
+}
+.ph-look .ph-viewer-dock:has(> :nth-child(3)) > :nth-child(2),
+.ph-look .ph-viewer-dock:has(> :nth-child(3)) > :nth-child(3) {
+  flex: 1 1 0;
 }
 @media (max-width: 360px) {
   .ph-look-dock { padding: 8px 10px max(8px, env(safe-area-inset-bottom)); }

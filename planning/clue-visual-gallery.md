@@ -1,8 +1,9 @@
-# Visual Evidence Gallery & Clue Dismissal (`ALPHA-125`, `ALPHA-126`)
+# Visual Evidence Gallery, Clue Dismissal & Consolidation (`ALPHA-125`, `ALPHA-126`, `ALPHA-135`)
 
 > Implementation-ready architectural blueprint covering:
 > - **`ALPHA-125`:** Storyteller-directed visual evidence generation (0, 1, or many images per clue), 100% `SessionSpendLedger`-metered & bounded async rendering, automatic HMAC-SHA256 `?ml=...` media signing, backward-compatible `live-state.json` persistence, and click-to-inspect multi-image galleries on Phone and TV.
 > - **`ALPHA-126`:** Clue deletion / dismissal with immediate persistence and TV/phone broadcast, lightweight dismissed-clue anti-re-spam tracking, and zero-cost mobile confirmation + Undo ergonomics for long sessions.
+> - **`ALPHA-135`:** Unlimited campaign clues (lifting the 8-lead eviction cap with bounded LLM prompt windowing) plus multi-select **Combine / Consolidate Clues** merging summaries, facts, and all attached `ALPHA-125` evidence photos with Undo.
 >
 > Fully aligned with `ALPHA-116` living upsertable clues ([character-portraits-and-cast-dossier.md](character-portraits-and-cast-dossier.md)) and `ALPHA-100` metered compute gating.
 
@@ -331,7 +332,7 @@ Replace flat `story_lead_update` with `clue_updates` (strict JSON Schema, `addit
     - When `update.reopen_dismissed == true`: remove `clue_key` from `dismissed_clues` and re-insert/update the clue cleanly with the genuinely new development (inheriting any previously generated `Ready` images from the tombstone snapshot if still on disk, so reopening never re-pays for old views).
 - Upsert into `state.clues` by `clue_key`:
   - Existing key -> overwrite `title`, `summary`, `worked_out`, bump `updated_turn`, append `KnownFact` provenance (capped at `8`), preserve existing `images` and `linked_person_id`.
-  - New key -> insert new `ClueRecord` (evicting oldest `worked_out` clue first if `clues.len() > MAXIMUM_CLUES`, default `12`, else oldest).
+  - New key -> insert new `ClueRecord` without silently evicting earlier clues (see §7 `ALPHA-135`: unlimited campaign storage with bounded Storyteller prompt windowing).
 - For `visual_evidence`:
   - Deduplicate by `view_key` against existing `clue.images` (case-insensitive) and within the same turn's array.
   - Cap total images on one clue at `MAX_IMAGES_PER_CLUE = 3` (`3 - clue.images.len()` remaining slots).
@@ -417,7 +418,7 @@ flowchart TD
 
 | Guardrail | Constant / Env Var | Default | Purpose |
 | :--- | :--- | :--- | :--- |
-| Max active clues | `MAXIMUM_CLUES` | `12` | Bounds board size across long sessions while players can delete stale clues at any time (`ALPHA-126`). |
+| Max active clues | Uncapped in `live-state.json` (wire safety ceiling `MAXIMUM_CLUE_NOTES = 1_000`) | Unlimited (`ALPHA-135`) | Never silently evicts campaign clues; TV renders compact top strip & Storyteller receives a bounded working window (see §7). |
 | Max dismissed tombstones | `MAXIMUM_DISMISSED_CLUES` | `32` | Bounds `live-state.json` & Storyteller prompt size (FIFO eviction). |
 | Max images per clue | `DEFAULT_MAX_IMAGES_PER_CLUE` / `DF_CLUE_IMAGES_PER_CLUE` | `3` | Supports 1..3 rich views per clue (e.g., overview + close-up + reverse) without unbounded growth. |
 | Max new clue images per turn | `DEFAULT_MAX_CLUE_IMAGES_PER_TURN` | `3` | Prevents a single turn from queuing a massive backlog. |
@@ -595,3 +596,47 @@ Reuse and extend the existing `.ph-clue-viewer` (`app/pages.rs:367–445`, `scre
 | **`df-playground` unit tests** (`clues_tests.rs`, `pages_tests.rs`, `draw_plan_tests.rs`, `scene_tests/slots.rs`) | 1. Backward compatibility: legacy `ClueNote` JSON (without `images`/`updated`) deserializes cleanly; `display_images()` synthesizes 1 cover item from `picture`.<br>2. Multi-image `ClueNote`: `board_identity()` changes when `Generating -> Ready`, when a 2nd/3rd image is appended, or when caption changes; `check()` rejects duplicate `ClueImage::id`, invalid `media` name, or `> MAXIMUM_CLUE_IMAGES`.<br>3. `ClueViewer`: 0-image clue renders text dossier; 1-image clue keeps clue-to-clue prev/next; 3-image clue wires prev/next to `PageTap::ClueImage`, populates 3 `ClueThumb`s with correct `selected`, and passes active `image_id` to `PageTap::ShowClue`.<br>4. `Clues` page cards: verify badge text (`"Developing..."`, `"1 photo"`, `"3 photos"`, `"2/3 photos"`, none for text-only).<br>5. Delete & Undo UI state (`ALPHA-126`): `ConfirmDeleteClue` switches dock to `"Confirm remove"` / `"Cancel"`, `DeleteClue` clears active viewer and shows `"Undo"` banner, `ManageClues` toggles per-card remove controls.<br>6. `shown_clue_differs` detects `shown_clue_image` switch on the same clue id. | `cargo test -p df-playground` + `wasm` target check |
 | **`df-table-host` unit & integration tests** (`narrative_tests.rs`, `imagegen/model_tests.rs`, `media_links_tests.rs`, `seat_tests.rs`, `live_state.rs` tests) | 1. `Purpose::Evidence` has `default_aspect() == Aspect::SQUARE` (`1:1`), `from_key("evidence") == Some(Purpose::Evidence)`, and prompt fits `MAXIMUM_SENT_TEXT_CHARS`.<br>2. Closed schema test: `storyteller_turn_schema()` enforces `additionalProperties: false` and `required` on `clue_updates`, `reopen_dismissed`, and `visual_evidence`; zero keyword heuristics.<br>3. Upsert & dedupe: revisiting `clue_key` updates `summary` in place, preserves existing `images`, ignores duplicate `view_key`, appends new distinct `view_key` up to `3/clue`.<br>4. Cost & pool guardrails (`ALPHA-100`): with `FakeBackend` + enforced `SessionSpendLedger`: (a) funded pool generates image, records exact `SPEND` line, updates `Generating -> Ready`, syncs `ClueBoard`; (b) pool below `$0.25` floor skips image cleanly (`NARRATIVE clue_image_skipped reason=low_pool`), spends `$0`, and still publishes the text clue; (c) 13th image in session is capped (`reason=session_cap`); (d) backend failure transitions `Generating -> Failed` and releases reservation.<br>5. Clue deletion, anti-re-spam & Undo (`ALPHA-126`): (a) `SeatAction::DeleteClue` (and `DELETE /play/seat/clues/{id}`) removes clue, persists `live-state.json`, clears `shown_clue` if projected, and emits `SceneChange::ClearClues` when deleting the last clue; (b) queued image job for a deleted clue is skipped before calling backend (`$0`); (c) next turn emitting same `clue_key` with `reopen_dismissed=false` is suppressed, while `reopen_dismissed=true` reopens it cleanly; (d) `SeatAction::RestoreClue` brings back the clue and its already-rendered photos at `$0` cost.<br>6. Restart migration: legacy `live-state.json` with `story_leads: Vec<String>` upgrades cleanly into `Vec<ClueRecord>`; in-flight `Generating` image present on disk promotes to `Ready`, missing file recovers to `Failed`; `dismissed_clues` survives restart.<br>7. Signed media links: `/play/frame` and `/tv/frame` responses containing a 3-image `ClueNote` emit HMAC-SHA256 `?ml=...` tokens in `X-DF-Media-Links` for all 3 `images[*].media` filenames; unsigned fetch returns `403`. | `cargo test -p df-table-host` |
 | **Live Browser / Visual Evaluation** (Playwright / Headless Chrome on desktop TV `1280x720` + mobile `390x844` & `360x740`) | 1. Discover a 1-image clue and a multi-image (2–3 photo) clue in live play -> observe `"Developing..."` shimmer transition live to crisp 35mm evidence photo thumbnails with `"3 photos"` badge.<br>2. Tap clue card -> inspect lightbox at `390x844`: verify thumbnail strip switching, prev/next buttons, horizontal swipe, double-tap zoom, caption + summary readability, zero overflow, and `← Back` / close.<br>3. Tap `"Show on the table"` on photo #2 -> verify TV `.tv-shown-clue` displays photo #2 with `"Evidence 2 of 3"` badge and caption, and `"Take it off the table"` dismisses it.<br>4. Delete a clue from lightbox (2-step confirm) -> verify it vanishes from phone & TV immediately, `"Undo"` banner restores it with its photos intact, then delete the last clue and verify TV Clue Board hides cleanly (`ClearClues`).<br>5. Verify every clue image request carries valid `?ml=...` query param (`HTTP 200`, `naturalWidth > 0`) and zero console errors. | Visual inspection + running-output checks (`ADR 0005`) |
+
+---
+
+## 7. Addendum: Unlimited Clues & Combine / Consolidate Clues (`ALPHA-135`)
+
+### 7.1 Lifting the 8-Clue Eviction Cap (Unlimited Storage, Bounded Prompt)
+
+- **Remove silent 8-lead eviction (`crates/df-table-host/src/narrative/turn_loop.rs:72, 2415–2417, 2465`):** Replace `MAXIMUM_STORY_LEADS = 8` truncation/draining with unbounded active campaign storage in `ClueStore` and `live-state.json` (still bounded at the wire/memory layer by `MAXIMUM_CLUE_NOTES` in `crates/df-playground/src/limits.rs:128`, raised from `1_000` only if needed — `1_000` is already effectively unlimited for a tabletop campaign, and `MAXIMUM_CLUE_IMAGES` raised to `32` so combined multi-clue galleries never hit a tight per-card ceiling).
+- **Board & Phone Projection:** Phones display the full active clue list (scrollable grid with `"Active"` / `"Worked out"` filter pills once `notes.len() > 8`); the TV `.kit-clues` left-column widget renders the newest `CLUE_NOTES_BEFORE_COMPACT` (`5`) compactly with a quiet `"+N more on phones"` footer pill when the table holds many clues so the TV scene plate stays uncluttered.
+- **Bounded Storyteller Context (`build_turn_facts`):** Feed a crisp working window into `adventure.active_clues` (`STORYTELLER_CLUE_WINDOW = 16`, prioritizing non-`worked_out` and most recently updated clues, with full `summary` + `image_views`) plus a compact `archived_clue_index` (`[{ clue_key, title }]`, capped at `48`) so LLM prompt tokens stay constant even in a 50-clue campaign while preventing duplicate clue creation.
+
+### 7.2 Combine / Consolidate Clues (`SeatAction::CombineClues` + Multi-Select UI)
+
+- **Server Contract (`crates/df-playground/src/seat/wire.rs`, `crates/df-table-host/src/seat/routes.rs`):**
+  - Primary seat action on `POST /play/seat/action` (plus optional thin `POST /play/seat/clues/combine` alias delegating to the same handler):
+    ```rust
+    SeatAction::CombineClues {
+        said: u64,
+        clue_ids: Vec<String>,              // >= 2 distinct active clue IDs
+        #[serde(default)] merged_title: Option<String>,
+        #[serde(default)] merged_summary: Option<String>,
+    }
+    // -> SeatOutcome::CluesCombined { clue: String, merged_count: usize }
+    SeatAction::UndoCombineClues { said: u64, merge_id: String }
+    // -> SeatOutcome::CombineUndone { restored: usize }
+    ```
+  - **Merge Rules (`ClueStore::combine_clues`, deterministic & `$0` cost):**
+    1. Validate `clue_ids.len() >= 2`, all unique and present in active `clues` (else `SeatError::UnknownClue`).
+    2. Build one unified `ClueRecord` keeping the first/newest clue's `id` (or generated `merged-<hash>`) with:
+       - `title`: trimmed `merged_title` if provided, else the primary clue's `title`,
+       - `summary`: trimmed `merged_summary` if provided, else the distinct source summaries cleanly joined (`" • "` / newline bullets, deduplicated),
+       - `facts`: chronological union of all source `KnownFact`s (sorted by `turn`, deduplicated),
+       - **`images`: full ordered union of ALL attached `ALPHA-125` `ClueImageRecord`s across every source clue** (preserving `Ready` media filenames, captions, and any in-flight `Generating` jobs — deduplicated by `media`/remapped unique `id` so zero evidence photos are ever lost, up to wire `MAXIMUM_CLUE_IMAGES`),
+       - `merged_source_ids: Vec<String>` recorded on `ClueRecord` (and source IDs aliased in `ClueStore` so future Storyteller updates targeting an absorbed `clue_key` upsert directly into the merged clue instead of spawning a duplicate!),
+       - `worked_out`: `true` only if all source clues were `worked_out`; `updated_turn`: current turn.
+    3. Record a bounded `CombinedClueUndo { merge_id, combined_id, originals: Vec<ClueRecord> }` entry (last `8` merges persisted in `live-state.json`) so **`Undo`** restores every original clue and its exact images instantaneously at `$0`.
+    4. Persist `live-state.json`, update `shown_clue` to the merged `id` if one of the sources was projected on TV, and broadcast `sync_clue_board` to TV and all phones immediately.
+- **Phone `"Manage clues"` Multi-Select UX (`screens.rs`, `app/pages.rs`, `phone.css`):**
+  - Reuse the `ALPHA-126` `"Manage clues"` mode (`PagesUi::managing_clues`) by adding `selected_clues: Vec<String>` and `PageTap::ToggleSelectClue(String)` / `PageTap::CombineSelectedClues` / `PageTap::UndoCombine(String)`.
+  - Tapping cards in Manage mode toggles gold selection checkboxes (`.ph-pcard-on`); once `>= 2` clues are selected, a sticky bottom bar shows **`"Combine (N)"`** (with optional inline title edit input defaulted to the primary clue's title) alongside `"Cancel"`.
+  - After combining, the `Clues` tab exits Manage mode and displays an inline banner: `Combined N clues into "<Title>".` + **`"Undo"`** (`UndoCombineClues`), matching the `ALPHA-126` deletion undo flow.
+- **Additional Test Coverage (`df-playground` & `df-table-host`):**
+  1. Adding `25+` clues persists all `25` in `live-state.json` with zero eviction while `build_turn_facts` stays bounded to `STORYTELLER_CLUE_WINDOW`.
+  2. `CombineClues` merges 3 clues (with `1 + 2 + 1 = 4` photos), preserves all 4 signed `?ml=...` evidence images in the combined lightbox, redirects a later Storyteller update referencing an absorbed `clue_key` into the merged clue, and `UndoCombineClues` restores all 3 original clues intact at `$0`.

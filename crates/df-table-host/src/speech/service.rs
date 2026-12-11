@@ -31,7 +31,7 @@ use df_content::persona::{BriefScope, PublicPersona};
 use df_playground::controls::ControlsChange;
 use df_playground::limits::{MAXIMUM_CAPTURE_MS, MAXIMUM_QUESTION_CHARACTERS, MINIMUM_CAPTURE_MS};
 use df_playground::scene::{SceneChange, Target};
-use df_providers::SupplierVoice;
+use df_providers::{ELEVEN_V3_TTS_MODEL, SupplierVoice, VoiceDelivery};
 use df_types::saturating_millis;
 
 use super::cast::{ask_cast, cast_facts};
@@ -49,6 +49,7 @@ use super::voices::{
     ResolvedVoice, VoiceBook, VoiceSource, change_voice, check_character, check_voice, claim_voice,
     replace_voice_if, voices_path,
 };
+use crate::audio_cost::tts_rate_for_model;
 use crate::blocking::run_blocking;
 use crate::command::DEFAULT_VOLUME;
 use crate::persona::generate::load_persona;
@@ -140,6 +141,36 @@ impl VoiceAge {
             "elder" => Some(Self::Elder),
             _ => None,
         }
+    }
+}
+
+/// Voice casting and expressive delivery profile for a spoken character line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct VoiceProfile {
+    #[serde(default)]
+    pub gender: VoiceGender,
+    #[serde(default)]
+    pub age: VoiceAge,
+    #[serde(default)]
+    pub delivery: VoiceDelivery,
+}
+
+impl VoiceProfile {
+    /// Builds a profile with `gender`, `age`, and [`VoiceDelivery::Neutral`].
+    #[must_use]
+    pub const fn new(gender: VoiceGender, age: VoiceAge) -> Self {
+        Self {
+            gender,
+            age,
+            delivery: VoiceDelivery::Neutral,
+        }
+    }
+
+    /// Sets the expressive vocal delivery mode for this line.
+    #[must_use]
+    pub const fn with_delivery(mut self, delivery: VoiceDelivery) -> Self {
+        self.delivery = delivery;
+        self
     }
 }
 
@@ -284,6 +315,7 @@ pub struct TtsUtterance {
     pub text: String,
     pub speaker: TtsSpeaker,
     pub target: Target,
+    pub delivery: VoiceDelivery,
 }
 
 impl TtsUtterance {
@@ -293,6 +325,7 @@ impl TtsUtterance {
             text: text.into(),
             speaker: TtsSpeaker::Narrator,
             target: Target::Tv,
+            delivery: VoiceDelivery::Neutral,
         }
     }
 
@@ -302,6 +335,7 @@ impl TtsUtterance {
             text: text.into(),
             speaker: TtsSpeaker::Character(character.into()),
             target: Target::Tv,
+            delivery: VoiceDelivery::Neutral,
         }
     }
 
@@ -311,6 +345,7 @@ impl TtsUtterance {
             text: text.into(),
             speaker: TtsSpeaker::Voice(voice.into()),
             target: Target::Tv,
+            delivery: VoiceDelivery::Neutral,
         }
     }
 
@@ -320,6 +355,7 @@ impl TtsUtterance {
             text: text.into(),
             speaker: TtsSpeaker::Default,
             target: Target::Tv,
+            delivery: VoiceDelivery::Neutral,
         }
     }
 
@@ -327,6 +363,13 @@ impl TtsUtterance {
     #[must_use]
     pub fn with_target(mut self, target: Target) -> Self {
         self.target = target;
+        self
+    }
+
+    /// Sets the expressive vocal delivery mode (defaults to [`VoiceDelivery::Neutral`]).
+    #[must_use]
+    pub const fn with_delivery(mut self, delivery: VoiceDelivery) -> Self {
+        self.delivery = delivery;
         self
     }
 }
@@ -659,13 +702,14 @@ impl Speech {
         ));
     }
 
-    /// Voices `text` in the voice of `character` (or `voice` when named), keeps the clip in the
-    /// media library and answers its name. It plays nothing.
-    pub(super) async fn synthesize(
+    /// Voices `text` in the voice of `character` (or `voice` when named) with `delivery`, keeps
+    /// the clip in the media library and answers its name. It plays nothing.
+    pub(super) async fn synthesize_with_delivery(
         &self,
         text: &str,
         character: Option<&str>,
         voice: Option<&str>,
+        delivery: VoiceDelivery,
     ) -> Result<Synthesized, SpeechError> {
         // The one place the voice supplier is called, so the switch is checked here: nothing that
         // costs money is sent while text to speech is off, whoever asks.
@@ -698,11 +742,13 @@ impl Speech {
             });
         }
         let characters = u64::try_from(text.chars().count()).unwrap_or(u64::MAX);
-        let tts_rate = self
+        let requested_model = self.port.delivery_tts_model(delivery);
+        let base_tts_rate = self
             .app
             .audio_cost()
             .today_report()
             .tts_micro_dollars_per_char;
+        let tts_rate = tts_rate_for_model(requested_model, base_tts_rate);
         let tts_supplier = df_commerce::margin::tts_supplier_micro_usd(characters, tts_rate);
         let pool_reservation = match self.app.spend().reserve_pool(tts_supplier) {
             Ok(reservation) => reservation,
@@ -724,7 +770,11 @@ impl Speech {
                 });
             }
         };
-        let reservation = match self.app.audio_cost().reserve_tts(characters) {
+        let reservation = match self
+            .app
+            .audio_cost()
+            .reserve_tts_for_model(requested_model, characters)
+        {
             Ok(reservation) => reservation,
             Err(exceeded) => {
                 self.app.record_line_and_echo(format!(
@@ -749,7 +799,6 @@ impl Speech {
                 feature: SpeechFeature::Tts,
             });
         }
-        let profile = resolved.profile(self.port.status().tts_model);
         let voice_tag = redact_voice_id(&resolved.id);
         let speaker_label = character.unwrap_or(resolved.source.key());
         let started = Instant::now();
@@ -759,12 +808,11 @@ impl Speech {
                 // Synthesis was already dispatched to the provider; commit supplier spend so a
                 // mid-flight stop never un-bills characters already sent to TTS.
                 let recorded = reservation.commit();
-                let port_status = self.port.status();
                 let (spend_entry, pool_balance) =
                     pool_reservation.commit(crate::spend::SpendCharge {
                         kind: df_commerce::margin::ModelKind::Tts,
                         provider: "speech".to_owned(),
-                        model: port_status.tts_model.to_owned(),
+                        model: requested_model.to_owned(),
                         supplier_micro_usd: recorded.cost_micro_dollars,
                         seat: None,
                     });
@@ -778,14 +826,17 @@ impl Speech {
                     feature: SpeechFeature::Tts,
                 });
             }
-            result = self.port.synthesize(SynthesisCall {
-                text: text.to_owned(),
-                voice: resolved.id,
-            }) => result,
+            result = self.port.synthesize_with_delivery(
+                SynthesisCall {
+                    text: text.to_owned(),
+                    voice: resolved.id.clone(),
+                },
+                delivery,
+            ) => result,
         };
         let synthesis_ms = saturating_millis(started.elapsed());
-        let made = match made {
-            Ok(made) => made,
+        let delivered = match made {
+            Ok(delivered) => delivered,
             Err(error) => {
                 if matches!(
                     error,
@@ -794,12 +845,11 @@ impl Speech {
                     }
                 ) {
                     let recorded = reservation.commit();
-                    let port_status = self.port.status();
                     let (spend_entry, pool_balance) =
                         pool_reservation.commit(crate::spend::SpendCharge {
                             kind: df_commerce::margin::ModelKind::Tts,
                             provider: "speech".to_owned(),
-                            model: port_status.tts_model.to_owned(),
+                            model: requested_model.to_owned(),
                             supplier_micro_usd: recorded.cost_micro_dollars,
                             seat: None,
                         });
@@ -815,12 +865,13 @@ impl Speech {
                 return Err(error);
             }
         };
-        let recorded = reservation.commit();
-        let port_status = self.port.status();
+        let actual_model = delivered.model;
+        let profile = format_voice_profile(&resolved, actual_model, delivery);
+        let recorded = reservation.commit_for_model(actual_model);
         let (spend_entry, pool_balance) = pool_reservation.commit(crate::spend::SpendCharge {
             kind: df_commerce::margin::ModelKind::Tts,
             provider: "speech".to_owned(),
-            model: port_status.tts_model.to_owned(),
+            model: actual_model.to_owned(),
             supplier_micro_usd: recorded.cost_micro_dollars,
             seat: None,
         });
@@ -836,7 +887,12 @@ impl Speech {
                 feature: SpeechFeature::Tts,
             });
         }
-        let clip = store_clip(&self.app, &made.audio, made.format).await?;
+        let clip = store_clip(
+            &self.app,
+            &delivered.synthesis.audio,
+            delivered.synthesis.format,
+        )
+        .await?;
         self.app.record_line(format!(
             "SPEECH synthesized clip={} bytes={} duration_ms={synthesis_ms} profile={profile} \
              character={speaker_label} voice_id={voice_tag} chars={} cost_micro_dollars={} \
@@ -989,7 +1045,21 @@ impl Speech {
     /// Voices a line `character` says and answers what came of it. A failure is the answer, not
     /// an error: a line is never blocked by its voice.
     pub(crate) async fn voice_line(&self, character: &str, line: &str) -> Voiced {
-        match self.synthesize(line, Some(character), None).await {
+        self.voice_line_with_delivery(character, line, VoiceDelivery::Neutral)
+            .await
+    }
+
+    /// Voices a line `character` says with an explicit [`VoiceDelivery`] mode.
+    pub(crate) async fn voice_line_with_delivery(
+        &self,
+        character: &str,
+        line: &str,
+        delivery: VoiceDelivery,
+    ) -> Voiced {
+        match self
+            .synthesize_with_delivery(line, Some(character), None, delivery)
+            .await
+        {
             Ok(made) => Voiced::Played {
                 clip: made.clip.name,
                 bytes: made.clip.bytes,
@@ -1009,10 +1079,23 @@ impl Speech {
     /// Voices a narrator line when TTS is running; returns `None` immediately when TTS is stopped.
     /// A synthesis failure is returned as `Some(Voiced::Failed { .. })` and never blocks gameplay.
     pub async fn narrate(&self, text: &str) -> Option<Voiced> {
+        self.narrate_with_delivery(text, VoiceDelivery::Neutral)
+            .await
+    }
+
+    /// Voices a narrator line with an explicit [`VoiceDelivery`] mode when TTS is running.
+    pub async fn narrate_with_delivery(
+        &self,
+        text: &str,
+        delivery: VoiceDelivery,
+    ) -> Option<Voiced> {
         if !self.tts_running() {
             return None;
         }
-        Some(self.voice_line("narrator", text).await)
+        Some(
+            self.voice_line_with_delivery("narrator", text, delivery)
+                .await,
+        )
     }
 
     /// Normalizes an NPC display name into a valid `PersonaId` slug for voice and layout matching.
@@ -1029,8 +1112,12 @@ impl Speech {
         gender: VoiceGender,
         text: &str,
     ) -> Option<Voiced> {
-        self.speak_as_with_profile(character_name, gender, VoiceAge::Adult, text)
-            .await
+        self.speak_as(
+            character_name,
+            VoiceProfile::new(gender, VoiceAge::Adult),
+            text,
+        )
+        .await
     }
 
     /// Voices a character's 1st-person spoken dialogue in a distinct, session-consistent
@@ -1042,17 +1129,39 @@ impl Speech {
         age: VoiceAge,
         text: &str,
     ) -> Option<Voiced> {
+        self.speak_as(character_name, VoiceProfile::new(gender, age), text)
+            .await
+    }
+
+    /// Voices a character's 1st-person spoken dialogue using `profile` (gender, age, and optional
+    /// expressive [`VoiceDelivery`]). Returns `None` when TTS is stopped.
+    pub async fn speak_as(
+        &self,
+        character_name: &str,
+        profile: VoiceProfile,
+        text: &str,
+    ) -> Option<Voiced> {
         if !self.tts_running() {
             return None;
         }
         let Some(npc_id) = npc_voice_slug(character_name) else {
-            return Some(self.voice_line("narrator", text).await);
+            return Some(
+                self.voice_line_with_delivery("narrator", text, profile.delivery)
+                    .await,
+            );
         };
         if npc_id == "narrator" || npc_id == "storyteller" {
-            return Some(self.voice_line("narrator", text).await);
+            return Some(
+                self.voice_line_with_delivery("narrator", text, profile.delivery)
+                    .await,
+            );
         }
-        self.ensure_npc_voice(&npc_id, gender, age).await;
-        Some(self.voice_line(&npc_id, text).await)
+        self.ensure_npc_voice(&npc_id, profile.gender, profile.age)
+            .await;
+        Some(
+            self.voice_line_with_delivery(&npc_id, text, profile.delivery)
+                .await,
+        )
     }
 
     async fn listed_voices(&self) -> Vec<SupplierVoice> {
@@ -1207,7 +1316,9 @@ impl Speech {
             TtsSpeaker::Voice(voice) => (None, Some(voice.as_str())),
             TtsSpeaker::Default => (None, None),
         };
-        let made = self.synthesize(&utterance.text, character, voice).await?;
+        let made = self
+            .synthesize_with_delivery(&utterance.text, character, voice, utterance.delivery)
+            .await?;
         self.require_on(SpeechFeature::Tts)?;
         let applied = apply_scene_changes(
             &self.app,
@@ -1237,8 +1348,19 @@ impl Speech {
             text: request.text,
             speaker,
             target: Target::Tv,
+            delivery: VoiceDelivery::Neutral,
         })
         .await
+    }
+}
+
+/// Formats the clip profile key: includes the delivery suffix when expressive `eleven_v3` spoke,
+/// and preserves `<model>/<source>` for `VoiceDelivery::Neutral` and fallback/non-v3 clips.
+fn format_voice_profile(resolved: &ResolvedVoice, model: &str, delivery: VoiceDelivery) -> String {
+    if delivery.is_expressive() && model == ELEVEN_V3_TTS_MODEL {
+        format!("{model}/{}/{}", resolved.source.key(), delivery.as_str())
+    } else {
+        resolved.profile(model)
     }
 }
 

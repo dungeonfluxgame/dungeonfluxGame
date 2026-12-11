@@ -32,13 +32,33 @@ pub(crate) const LIVE_STATE_FILE: &str = "live-state.json";
 /// Default prompt re-posted on resume when the checkpoint did not record a specific prompt.
 const DEFAULT_RESTORED_PROMPT: &str = "What do you do next?";
 
+fn default_voice_age() -> String {
+    "adult".to_owned()
+}
+
 /// Persisted NPC summary from the active scene, kept across container restarts.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct PersistedSceneNpc {
     pub(crate) name: String,
     pub(crate) look: String,
     pub(crate) voice_gender: String,
+    #[serde(default = "default_voice_age")]
+    pub(crate) voice_age: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) portrait_media: Option<String>,
+}
+
+impl Default for PersistedSceneNpc {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            look: String::new(),
+            voice_gender: String::new(),
+            voice_age: default_voice_age(),
+            portrait_media: None,
+        }
+    }
 }
 
 /// Persisted line of the table's heard Story transcript.
@@ -515,6 +535,8 @@ mod tests {
                 name: "Bram".to_owned(),
                 look: "weathered innkeeper".to_owned(),
                 voice_gender: "male".to_owned(),
+                voice_age: "adult".to_owned(),
+                portrait_media: Some("npc-portrait-demo-bram.png".to_owned()),
             }],
             recent_rolls: vec!["Perception 16 vs DC 12 (success)".to_owned()],
             heard: vec![
@@ -553,6 +575,14 @@ mod tests {
 
         clear_checkpoint(&state);
         assert_eq!(load_checkpoint(&state), None);
+
+        // Legacy live-state.json entries without `voice_age` or `portrait_media` deserialize.
+        let legacy: PersistedSceneNpc = serde_json::from_str(
+            r#"{"name":"Bram","look":"weathered innkeeper","voice_gender":"male"}"#,
+        )
+        .expect("legacy PersistedSceneNpc deserializes");
+        assert_eq!(legacy.voice_age, "adult");
+        assert_eq!(legacy.portrait_media, None);
     }
 
     #[tokio::test]

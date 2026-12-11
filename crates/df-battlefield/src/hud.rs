@@ -11,6 +11,7 @@ use wasm_bindgen::closure::Closure;
 use web_sys::{Document, Element, HtmlElement, HtmlOptionElement, HtmlSelectElement};
 
 use crate::camera::CameraFrame;
+use crate::hud_format::{banner_text, concise_feed, plate_notes};
 use crate::wire::{BattleView, CombatantView, LevelEntry, NarrationView, Side};
 
 /// A plate's natural place: its bottom this far above its token's point, in CSS pixels (the
@@ -134,15 +135,7 @@ pub(crate) fn health_of(hit_points: i64, maximum: i64) -> (f64, &'static str) {
 
 /// A rules key (`bardic_inspiration`, `enemies_defeated`) as words.
 pub(crate) fn words(key: &str) -> String {
-    key.replace('_', " ")
-}
-
-/// `text` with its first letter upper case.
-fn capitalised(text: &str) -> String {
-    let mut letters = text.chars();
-    letters.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(letters).collect()
-    })
+    crate::hud_format::words(key)
 }
 
 /// Shows `text` over the whole page (no WebGPU, a failed load).
@@ -199,68 +192,19 @@ impl Banner {
     }
 
     fn show(&self, battle: &BattleView, active: Option<&CombatantView>) {
-        let (main, mut note, tone) = match (&battle.winner, battle.phase.as_str()) {
-            (Some(winner), _) => {
-                let mut victory_note = battle
-                    .reason
-                    .as_deref()
-                    .map_or_else(String::new, |reason| capitalised(&words(reason)));
-                if winner == "heroes"
-                    && let Some(gauntlet) = &battle.gauntlet
-                {
-                    if gauntlet.wave_number < gauntlet.total_waves {
-                        victory_note = format!(
-                            "Wave {} cleared · Ready for Wave {}",
-                            gauntlet.wave_number,
-                            gauntlet.wave_number + 1
-                        );
-                    } else {
-                        victory_note = "Gauntlet conquered!".to_owned();
-                    }
-                }
-                (format!("{} win", capitalised(winner)), victory_note, "over")
-            }
-            (None, "ended") => ("The battle is over".to_owned(), String::new(), "over"),
-            (None, "running") => match active {
-                Some(combatant) => (
-                    format!("{}'s turn", combatant.name),
-                    String::new(),
-                    combatant.side.key(),
-                ),
-                None => ("Between turns".to_owned(), String::new(), "neutral"),
-            },
-            _ => (
-                "The battle is starting".to_owned(),
-                String::new(),
-                "neutral",
-            ),
-        };
-        if battle.paused && battle.winner.is_none() {
-            note = "Paused".to_owned();
-        }
-        self.root.set_class_name(&format!("banner {tone}"));
-        let wave_text = match &battle.gauntlet {
-            Some(gauntlet) => format!(
-                "Wave {} of {} · {}",
-                gauntlet.wave_number, gauntlet.total_waves, gauntlet.boss_name
-            ),
-            None => String::new(),
-        };
-        self.wave.set_text_content(Some(&wave_text));
-        self.round.set_text_content(Some(&if battle.round > 0 {
-            format!("Round {}", battle.round)
-        } else {
-            String::new()
-        }));
-        if self.main.text_content().as_deref() != Some(main.as_str()) {
-            self.main.set_text_content(Some(&main));
+        let copy = banner_text(battle, active);
+        self.root.set_class_name(&format!("banner {}", copy.tone));
+        self.wave.set_text_content(Some(&copy.wave));
+        self.round.set_text_content(Some(&copy.round));
+        if self.main.text_content().as_deref() != Some(copy.main.as_str()) {
+            self.main.set_text_content(Some(&copy.main));
             // A new main line rises in once: the class comes back after a layout read, which
             // restarts its animation.
             self.main.set_class_name("banner-main");
             let _ = self.main.offset_width();
             self.main.set_class_name("banner-main rise");
         }
-        self.note.set_text_content(Some(&note));
+        self.note.set_text_content(Some(&copy.note));
     }
 }
 
@@ -280,6 +224,8 @@ pub struct Hud {
     /// The inspect mode's square, empty while it is off.
     inspect: HtmlElement,
     feed: HtmlElement,
+    /// Last rendered feed signature `(len, last_seq)` to avoid rebuilding unchanged feed DOM.
+    last_feed: Option<(usize, u64)>,
     /// The warning that data files failed to load, empty while none does.
     badge: HtmlElement,
     /// A name plate per combatant id.
@@ -374,6 +320,7 @@ impl Hud {
             cutaway: cutaway?,
             inspect,
             feed,
+            last_feed: None,
             badge,
             labels: BTreeMap::new(),
             caption,
@@ -496,16 +443,23 @@ impl Hud {
             .collect();
         // A refused title only loses the hover text.
         let _ = self.badge.set_attribute("title", &errors.join("\n"));
-        self.feed.set_text_content(None);
-        for line in &battle.feed {
-            // A refused line leaves the feed a line short.
-            let _ = text_child(
-                &self.document,
-                &self.feed,
-                "div",
-                &format!("feed-line {}", line.kind),
-                &line.text,
-            );
+        let feed_sig = (
+            battle.feed.len(),
+            battle.feed.last().map_or(0, |line| line.seq),
+        );
+        if self.last_feed != Some(feed_sig) {
+            self.last_feed = Some(feed_sig);
+            self.feed.set_text_content(None);
+            for line in concise_feed(&battle.feed) {
+                // A refused line leaves the feed a line short.
+                let _ = text_child(
+                    &self.document,
+                    &self.feed,
+                    "div",
+                    &format!("feed-line {}", line.kind),
+                    &line.text,
+                );
+            }
         }
     }
 
@@ -958,12 +912,8 @@ fn fill_label_parts(
         .ok()?;
     bar.append_child(&fill).ok()?;
     label.append_child(&bar).ok()?;
-    let mut notes: Vec<String> = combatant.conditions.iter().map(|key| words(key)).collect();
-    if let Some((successes, failures)) = combatant.death_saves {
-        notes.push(format!("death saves {successes} passed, {failures} failed"));
-    }
-    if !notes.is_empty() {
-        text_child(document, label, "div", "token-notes", &notes.join(", "))?;
+    if let Some(notes) = plate_notes(&combatant.conditions, combatant.death_saves) {
+        text_child(document, label, "div", "token-notes", &notes)?;
     }
     Some(())
 }

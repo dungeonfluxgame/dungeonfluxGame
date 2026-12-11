@@ -29,18 +29,25 @@ pub const MINIMUM_LOOP_CROSSFADE_DURATION_S: f64 = 6.0;
 /// tail window.
 pub const MINIMUM_LOOP_CROSSFADE_MS: f64 = 250.0;
 
-/// Background music gain multiplier while a voice narration clip is playing.
-pub const DUCKED_MUSIC_FACTOR: f64 = 0.28;
+/// Background music gain multiplier while a voice narration clip is playing (~6 dB bed).
+pub const DUCKED_MUSIC_FACTOR: f64 = 0.50;
 
 /// Time to ramp background music down from full to [`DUCKED_MUSIC_FACTOR`], in milliseconds.
-pub const DUCK_ATTACK_MS: f64 = 200.0;
+pub const DUCK_ATTACK_MS: f64 = 650.0;
+
+/// Hold window after a voice clip finishes before releasing music back up, preventing volume
+/// pumping between consecutive narration lines, in milliseconds.
+pub const DUCK_HOLD_MS: f64 = 1_600.0;
 
 /// Time to ramp background music back up from [`DUCKED_MUSIC_FACTOR`] to full, in milliseconds.
-pub const DUCK_RELEASE_MS: f64 = 600.0;
+pub const DUCK_RELEASE_MS: f64 = 2_400.0;
 
-/// Interval between browser audio-mix envelope ticks while a crossfade, duck ramp, or looping
-/// music deck is active, in milliseconds.
-pub const AUDIO_MIX_TICK_MS: u32 = 40;
+/// Duration of a smooth nominal music volume ramp when Tempo updates intensity, in milliseconds.
+pub const NOMINAL_VOLUME_RAMP_MS: f64 = 1_800.0;
+
+/// Interval between browser audio-mix envelope ticks while a crossfade, duck ramp, nominal ramp,
+/// or looping music deck is active, in milliseconds.
+pub const AUDIO_MIX_TICK_MS: u32 = 25;
 
 /// The playback preferences: sound on or muted, the background music on or off, and a master
 /// volume over each sound's own. The host keeps them across restarts (`Controls::audio`), so every
@@ -291,12 +298,23 @@ pub fn loop_crossfade_duration_ms(duration_s: f64, current_time_s: f64) -> f64 {
     remaining_ms.clamp(MINIMUM_LOOP_CROSSFADE_MS, LOOP_TAIL_CROSSFADE_S * 1_000.0)
 }
 
-/// Smooth gain envelope that ducks background music while voice narration plays and releases back
-/// to full volume once the voice queue becomes idle.
+/// Smooth C1 cosine S-curve in `0.0..=1.0` with zero slope at both endpoints.
+fn cosine_ease(progress: f64) -> f64 {
+    let clamped = progress.clamp(0.0, 1.0);
+    0.5 - 0.5 * (std::f64::consts::PI * clamped).cos()
+}
+
+/// Smooth gain envelope that ducks background music while voice narration plays, holds through
+/// [`DUCK_HOLD_MS`] between consecutive lines, and releases gently back to full volume once speech
+/// truly ends.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DuckEnvelope {
     gain: f64,
     target: f64,
+    ramp_start_gain: f64,
+    ramp_elapsed_ms: f64,
+    ramp_duration_ms: f64,
+    hold_remaining_ms: f64,
 }
 
 impl Default for DuckEnvelope {
@@ -304,6 +322,10 @@ impl Default for DuckEnvelope {
         Self {
             gain: 1.0,
             target: 1.0,
+            ramp_start_gain: 1.0,
+            ramp_elapsed_ms: 0.0,
+            ramp_duration_ms: 0.0,
+            hold_remaining_ms: 0.0,
         }
     }
 }
@@ -321,43 +343,179 @@ impl DuckEnvelope {
         self.target < 1.0
     }
 
-    /// Sets whether voice narration is currently active (`true` ducks toward
-    /// [`DUCKED_MUSIC_FACTOR`]; `false` releases toward `1.0`).
+    /// Whether the envelope is waiting in its post-speech hold window before releasing.
+    pub fn is_holding(&self) -> bool {
+        self.hold_remaining_ms > 0.0
+    }
+
+    /// Sets whether voice narration is currently active (`true` cancels any release hold and ducks
+    /// smoothly toward [`DUCKED_MUSIC_FACTOR`]; `false` holds for [`DUCK_HOLD_MS`] before gently
+    /// releasing toward `1.0`).
     pub fn set_voice_active(&mut self, active: bool) {
-        self.target = if active { DUCKED_MUSIC_FACTOR } else { 1.0 };
+        let full_span = (1.0 - DUCKED_MUSIC_FACTOR).max(1e-9);
+        if active {
+            self.hold_remaining_ms = 0.0;
+            if (self.target - DUCKED_MUSIC_FACTOR).abs() <= 1e-9 {
+                return;
+            }
+            self.target = DUCKED_MUSIC_FACTOR;
+            self.ramp_start_gain = self.gain;
+            self.ramp_elapsed_ms = 0.0;
+            let distance = (self.gain - self.target).abs();
+            self.ramp_duration_ms = if distance <= 1e-6 {
+                0.0
+            } else {
+                DUCK_ATTACK_MS * (distance / full_span)
+            };
+        } else {
+            if (self.target - 1.0).abs() <= 1e-9 {
+                return;
+            }
+            self.target = 1.0;
+            self.ramp_start_gain = self.gain;
+            self.ramp_elapsed_ms = 0.0;
+            let distance = (1.0 - self.gain).abs();
+            if distance <= 1e-6 {
+                self.gain = 1.0;
+                self.hold_remaining_ms = 0.0;
+                self.ramp_duration_ms = 0.0;
+            } else {
+                self.hold_remaining_ms = DUCK_HOLD_MS;
+                self.ramp_duration_ms = DUCK_RELEASE_MS * (distance / full_span);
+            }
+        }
     }
 
-    /// Whether the duck gain is still ramping toward its target.
+    /// Whether the duck gain is holding or ramping toward its target.
     pub fn is_ramping(&self) -> bool {
-        (self.gain - self.target).abs() > 1e-6
+        self.hold_remaining_ms > 0.0 || (self.gain - self.target).abs() > 1e-6
     }
 
-    /// Advances the duck gain by `elapsed_ms` using [`DUCK_ATTACK_MS`] when lowering and
-    /// [`DUCK_RELEASE_MS`] when raising.
+    /// Advances the duck envelope by `elapsed_ms`, counting down [`DUCK_HOLD_MS`] first and then
+    /// easing smoothly using [`DUCK_ATTACK_MS`] when lowering and [`DUCK_RELEASE_MS`] when raising.
     pub fn step(&mut self, elapsed_ms: f64) -> f64 {
         if !elapsed_ms.is_finite() || elapsed_ms <= 0.0 || !self.is_ramping() {
             return self.gain;
         }
-        let full_span = 1.0 - DUCKED_MUSIC_FACTOR;
-        if self.target < self.gain {
-            let delta = full_span * (elapsed_ms / DUCK_ATTACK_MS);
-            self.gain = (self.gain - delta).max(self.target);
+        let mut remaining_ms = elapsed_ms;
+        if self.hold_remaining_ms > 0.0 {
+            if remaining_ms <= self.hold_remaining_ms {
+                self.hold_remaining_ms -= remaining_ms;
+                return self.gain;
+            }
+            remaining_ms -= self.hold_remaining_ms;
+            self.hold_remaining_ms = 0.0;
+        }
+        if self.ramp_duration_ms <= 0.0 {
+            self.gain = self.target;
+            return self.gain;
+        }
+        self.ramp_elapsed_ms = (self.ramp_elapsed_ms + remaining_ms).min(self.ramp_duration_ms);
+        let progress = (self.ramp_elapsed_ms / self.ramp_duration_ms).clamp(0.0, 1.0);
+        if progress >= 1.0 {
+            self.gain = self.target;
         } else {
-            let delta = full_span * (elapsed_ms / DUCK_RELEASE_MS);
-            self.gain = (self.gain + delta).min(self.target);
+            let eased = cosine_ease(progress);
+            self.gain = self.ramp_start_gain + (self.target - self.ramp_start_gain) * eased;
         }
         self.gain
     }
 }
 
-/// Final browser volume (`0.0..=1.0`) for a music deck: nominal scene percent scaled by master
-/// preferences, live voice-duck gain, and crossfade deck gain.
+/// Smoothly ramps a music deck's nominal volume percent (`0.0..=100.0`) toward a new scene target
+/// over [`NOMINAL_VOLUME_RAMP_MS`] using a cosine S-curve so intensity changes never snap.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NominalVolumeRamp {
+    current_percent: f64,
+    start_percent: f64,
+    target_percent: f64,
+    elapsed_ms: f64,
+    duration_ms: f64,
+}
+
+impl NominalVolumeRamp {
+    /// Starts steady at `initial_percent` (clamped to `MAXIMUM_VOLUME_PERCENT`).
+    pub fn new(initial_percent: u8) -> Self {
+        let initial = f64::from(initial_percent.min(crate::limits::MAXIMUM_VOLUME_PERCENT));
+        Self {
+            current_percent: initial,
+            start_percent: initial,
+            target_percent: initial,
+            elapsed_ms: 0.0,
+            duration_ms: 0.0,
+        }
+    }
+
+    pub fn current_percent(&self) -> f64 {
+        self.current_percent
+    }
+
+    pub fn target_percent(&self) -> f64 {
+        self.target_percent
+    }
+
+    pub fn is_ramping(&self) -> bool {
+        (self.current_percent - self.target_percent).abs() > 1e-6
+    }
+
+    /// Sets a new target nominal percent (`0..=100`), ramping smoothly from the current value over
+    /// [`NOMINAL_VOLUME_RAMP_MS`]. Calling again with the current target leaves an active ramp
+    /// undisturbed.
+    pub fn set_target(&mut self, target_percent: u8) {
+        let target = f64::from(target_percent.min(crate::limits::MAXIMUM_VOLUME_PERCENT));
+        if (self.target_percent - target).abs() <= 1e-6 {
+            return;
+        }
+        self.target_percent = target;
+        if (self.current_percent - target).abs() <= 1e-6 {
+            self.current_percent = target;
+            self.start_percent = target;
+            self.elapsed_ms = 0.0;
+            self.duration_ms = 0.0;
+            return;
+        }
+        self.start_percent = self.current_percent;
+        self.elapsed_ms = 0.0;
+        self.duration_ms = NOMINAL_VOLUME_RAMP_MS;
+    }
+
+    /// Advances the nominal volume ramp by `elapsed_ms` and returns the current nominal percent.
+    pub fn step(&mut self, elapsed_ms: f64) -> f64 {
+        if !elapsed_ms.is_finite() || elapsed_ms <= 0.0 || !self.is_ramping() {
+            return self.current_percent;
+        }
+        if self.duration_ms <= 0.0 {
+            self.current_percent = self.target_percent;
+            return self.current_percent;
+        }
+        self.elapsed_ms = (self.elapsed_ms + elapsed_ms).min(self.duration_ms);
+        let progress = (self.elapsed_ms / self.duration_ms).clamp(0.0, 1.0);
+        if progress >= 1.0 {
+            self.current_percent = self.target_percent;
+        } else {
+            let eased = cosine_ease(progress);
+            self.current_percent =
+                self.start_percent + (self.target_percent - self.start_percent) * eased;
+        }
+        self.current_percent
+    }
+}
+
+/// Final browser volume (`0.0..=1.0`) for a music deck: nominal scene percent (`0.0..=100.0`)
+/// scaled by master preferences, live voice-duck gain, and crossfade deck gain.
 pub fn effective_music_volume(
-    nominal_percent: u8,
+    nominal_percent: f64,
     prefs: AudioPrefs,
     duck_gain: f64,
     deck_gain: f64,
 ) -> f64 {
+    let max_percent = f64::from(crate::limits::MAXIMUM_VOLUME_PERCENT);
+    let nominal = if nominal_percent.is_finite() {
+        nominal_percent.clamp(0.0, max_percent) / 100.0
+    } else {
+        0.0
+    };
+    let master = volume_of(prefs.volume_percent.min(100));
     let duck = if duck_gain.is_finite() {
         duck_gain.clamp(0.0, 1.0)
     } else {
@@ -368,5 +526,5 @@ pub fn effective_music_volume(
     } else {
         1.0
     };
-    (prefs.volume_for(nominal_percent) * duck * deck).clamp(0.0, 1.0)
+    (nominal * master * duck * deck).clamp(0.0, 1.0)
 }

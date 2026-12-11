@@ -7,6 +7,7 @@
 
 use std::{collections::BTreeMap, fmt, future::Future, io::Write, net::SocketAddr, time::Duration};
 
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
 use df_model::checkpoint::ExecutionMode;
@@ -43,9 +44,11 @@ const MAXIMUM_ELEVENLABS_TTS_SPEED: f32 = 1.2;
 /// Maximum sanitized length for logged ElevenLabs 4xx error codes and messages.
 const MAXIMUM_CLIENT_ERROR_CODE_CHARS: usize = 64;
 const MAXIMUM_CLIENT_ERROR_MESSAGE_CHARS: usize = 160;
-/// The text-to-speech model every request is sent with. Callers that key a stored clip read it
-/// from here, so a changed model is a changed key.
+/// The text-to-speech model every neutral request is sent with. Callers that key a stored clip
+/// read it from here, so a changed model is a changed key.
 pub const ELEVEN_TTS_MODEL: &str = "eleven_flash_v2_5";
+/// The expressive text-to-speech model used when a non-neutral [`VoiceDelivery`] is requested.
+pub const ELEVEN_V3_TTS_MODEL: &str = "eleven_v3";
 /// The language every text-to-speech request is sent with (`language_code`).
 pub const ELEVEN_TTS_LANGUAGE: &str = "en";
 /// The speech-to-text model every transcription request is sent with.
@@ -83,6 +86,194 @@ const VOICE_LIST_JSON_LIMITS: TextSchemaLimits = TextSchemaLimits {
 };
 /// The longest voice name, label or description kept, in bytes (a guard against mistakes).
 const MAXIMUM_VOICE_TEXT_BYTES: usize = 65_536;
+
+/// Closed vocal delivery mode for ElevenLabs TTS (`eleven_v3` inline audio tags and stability).
+/// `Neutral` uses `eleven_flash_v2_5` unchanged; expressive variants route to `eleven_v3`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum VoiceDelivery {
+    #[default]
+    Neutral,
+    Whisper,
+    Hushed,
+    Urgent,
+    Frightened,
+    Angry,
+    Shouting,
+    Warm,
+    Sarcastic,
+    Solemn,
+    Amused,
+    Weary,
+}
+
+const VOICE_DELIVERY_VARIANTS: &[&str] = &[
+    "neutral",
+    "whisper",
+    "hushed",
+    "urgent",
+    "frightened",
+    "angry",
+    "shouting",
+    "warm",
+    "sarcastic",
+    "solemn",
+    "amused",
+    "weary",
+];
+
+impl VoiceDelivery {
+    /// Every closed delivery mode in canonical order.
+    pub const ALL: [Self; 12] = [
+        Self::Neutral,
+        Self::Whisper,
+        Self::Hushed,
+        Self::Urgent,
+        Self::Frightened,
+        Self::Angry,
+        Self::Shouting,
+        Self::Warm,
+        Self::Sarcastic,
+        Self::Solemn,
+        Self::Amused,
+        Self::Weary,
+    ];
+
+    /// Parses a schema-validated delivery label (case-insensitive, trimmed).
+    pub fn parse_label(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "neutral" => Some(Self::Neutral),
+            "whisper" => Some(Self::Whisper),
+            "hushed" => Some(Self::Hushed),
+            "urgent" => Some(Self::Urgent),
+            "frightened" => Some(Self::Frightened),
+            "angry" => Some(Self::Angry),
+            "shouting" => Some(Self::Shouting),
+            "warm" => Some(Self::Warm),
+            "sarcastic" => Some(Self::Sarcastic),
+            "solemn" => Some(Self::Solemn),
+            "amused" => Some(Self::Amused),
+            "weary" => Some(Self::Weary),
+            _ => None,
+        }
+    }
+
+    /// Closed `snake_case` key matching serde serialization and audit logs.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Neutral => "neutral",
+            Self::Whisper => "whisper",
+            Self::Hushed => "hushed",
+            Self::Urgent => "urgent",
+            Self::Frightened => "frightened",
+            Self::Angry => "angry",
+            Self::Shouting => "shouting",
+            Self::Warm => "warm",
+            Self::Sarcastic => "sarcastic",
+            Self::Solemn => "solemn",
+            Self::Amused => "amused",
+            Self::Weary => "weary",
+        }
+    }
+
+    /// Closed `snake_case` key matching serde serialization and audit logs.
+    pub const fn key(self) -> &'static str {
+        self.as_str()
+    }
+
+    /// Parses a closed `snake_case` delivery key.
+    pub fn from_key(raw: &str) -> Option<Self> {
+        Self::parse_label(raw)
+    }
+
+    /// Whether this delivery routes through expressive `eleven_v3` synthesis.
+    pub const fn is_expressive(self) -> bool {
+        !matches!(self, Self::Neutral)
+    }
+
+    /// Inline ElevenLabs `eleven_v3` audio tag for expressive deliveries, or `None` for `Neutral`.
+    pub const fn eleven_v3_tag(self) -> Option<&'static str> {
+        match self {
+            Self::Neutral => None,
+            Self::Whisper => Some("[whispers]"),
+            Self::Hushed => Some("[softly]"),
+            Self::Urgent => Some("[urgently]"),
+            Self::Frightened => Some("[nervously]"),
+            Self::Angry => Some("[angrily]"),
+            Self::Shouting => Some("[shouts]"),
+            Self::Warm => Some("[warmly]"),
+            Self::Sarcastic => Some("[sarcastically]"),
+            Self::Solemn => Some("[solemnly]"),
+            Self::Amused => Some("[laughs softly]"),
+            Self::Weary => Some("[sighs]"),
+        }
+    }
+
+    /// Discrete `eleven_v3` stability setting (`0.0` Creative or `0.5` Natural).
+    /// ElevenLabs `eleven_v3` rejects arbitrary stability values outside `{0.0, 0.5, 1.0}`.
+    pub const fn eleven_v3_stability(self) -> f64 {
+        match self {
+            Self::Whisper
+            | Self::Frightened
+            | Self::Angry
+            | Self::Shouting
+            | Self::Sarcastic
+            | Self::Amused => 0.0,
+            Self::Neutral
+            | Self::Hushed
+            | Self::Urgent
+            | Self::Warm
+            | Self::Solemn
+            | Self::Weary => 0.5,
+        }
+    }
+
+    /// Prefixes `clean_text` with the `eleven_v3` inline tag without duplicating an existing tag.
+    pub fn apply_v3_tag(self, clean_text: &str) -> String {
+        let Some(tag) = self.eleven_v3_tag() else {
+            return clean_text.to_owned();
+        };
+        let trimmed = clean_text.trim_start();
+        if trimmed.is_empty() {
+            return clean_text.to_owned();
+        }
+        if trimmed
+            .get(..tag.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(tag))
+        {
+            return clean_text.to_owned();
+        }
+        format!("{tag} {trimmed}")
+    }
+}
+
+impl Serialize for VoiceDelivery {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for VoiceDelivery {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct VoiceDeliveryVisitor;
+
+        impl serde::de::Visitor<'_> for VoiceDeliveryVisitor {
+            type Value = VoiceDelivery;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a snake_case voice delivery label")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                VoiceDelivery::ALL
+                    .into_iter()
+                    .find(|delivery| delivery.as_str() == value)
+                    .ok_or_else(|| E::unknown_variant(value, VOICE_DELIVERY_VARIANTS))
+            }
+        }
+
+        deserializer.deserialize_str(VoiceDeliveryVisitor)
+    }
+}
 
 /// Only raw signed little-endian 16-bit mono PCM at 16 kHz is admitted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -868,6 +1059,20 @@ impl NativeSpeechProvider {
         owner: RequestOwnerState<'_, ElevenSpeechBasis>,
         cancellation: impl Future<Output = ()>,
     ) -> Result<PreparedSpeechResponse<'a>, SpeechAdapterError> {
+        self.speak_with_delivery(request, owner, cancellation, VoiceDelivery::Neutral)
+            .await
+    }
+
+    /// Synthesizes speech with an explicit [`VoiceDelivery`]. `VoiceDelivery::Neutral` dispatches
+    /// on `eleven_flash_v2_5` with speaking speed; expressive deliveries dispatch on `eleven_v3`
+    /// with an inline audio tag and discrete stability (`0.0` or `0.5`) and no `speed` field.
+    pub async fn speak_with_delivery<'a>(
+        &self,
+        request: &'a ElevenSpeechRequest,
+        owner: RequestOwnerState<'_, ElevenSpeechBasis>,
+        cancellation: impl Future<Output = ()>,
+        delivery: VoiceDelivery,
+    ) -> Result<PreparedSpeechResponse<'a>, SpeechAdapterError> {
         let elapsed = owner.elapsed;
         request
             .checked()
@@ -904,19 +1109,29 @@ impl NativeSpeechProvider {
             return Err(error(SpeechAdapterCause::InvalidInput));
         }
         let mut body = BoundedRequestBody::new(self.http.limits().maximum_request_bytes);
-        let speed = tts_speed_json_number(self.tts_speed());
-        serde_json::to_writer(
-            &mut body,
-            &serde_json::json!({
+        // ElevenLabs `eleven_v3` only accepts discrete stability `{0.0, 0.5, 1.0}` and rejects
+        // `voice_settings.speed`.
+        let payload = if delivery.is_expressive() {
+            serde_json::json!({
+                "text": delivery.apply_v3_tag(text),
+                "model_id": ELEVEN_V3_TTS_MODEL,
+                "language_code": ELEVEN_TTS_LANGUAGE,
+                "voice_settings": {
+                    "stability": delivery.eleven_v3_stability(),
+                },
+            })
+        } else {
+            let speed = tts_speed_json_number(self.tts_speed());
+            serde_json::json!({
                 "text": text,
                 "model_id": ELEVEN_TTS_MODEL,
                 "language_code": ELEVEN_TTS_LANGUAGE,
                 "voice_settings": {
                     "speed": speed,
                 },
-            }),
-        )
-        .map_err(|_| {
+            })
+        };
+        serde_json::to_writer(&mut body, &payload).map_err(|_| {
             error(SpeechAdapterCause::Transport(
                 NativeHttpCause::RequestTooLarge,
             ))
@@ -2152,5 +2367,215 @@ mod tests {
                 serde_json::json!(expected_speed)
             );
         }
+    }
+
+    #[test]
+    fn voice_delivery_closed_labels_serde_tags_and_stability_bounds() {
+        assert_eq!(VoiceDelivery::default(), VoiceDelivery::Neutral);
+        assert_eq!(VoiceDelivery::ALL.len(), 12);
+        for delivery in VoiceDelivery::ALL {
+            let key = delivery.as_str();
+            assert_eq!(delivery.key(), key);
+            assert_eq!(VoiceDelivery::parse_label(key), Some(delivery));
+            assert_eq!(
+                VoiceDelivery::parse_label(&format!("  {}  ", key.to_ascii_uppercase())),
+                Some(delivery)
+            );
+            assert_eq!(VoiceDelivery::from_key(key), Some(delivery));
+            let serialized = serde_json::to_value(delivery).unwrap();
+            assert_eq!(serialized, serde_json::json!(key));
+            let roundtrip: VoiceDelivery = serde_json::from_value(serialized).unwrap();
+            assert_eq!(roundtrip, delivery);
+            let stability = delivery.eleven_v3_stability();
+            assert!(
+                stability == 0.0 || stability == 0.5,
+                "eleven_v3 stability must be discrete 0.0 or 0.5 for {delivery:?}"
+            );
+        }
+        assert_eq!(VoiceDelivery::parse_label("unknown"), None);
+        assert!(serde_json::from_str::<VoiceDelivery>("\"WHISPER\"").is_err());
+
+        assert!(!VoiceDelivery::Neutral.is_expressive());
+        assert_eq!(VoiceDelivery::Neutral.eleven_v3_tag(), None);
+        assert_eq!(
+            VoiceDelivery::Neutral.apply_v3_tag("Keep your voice down."),
+            "Keep your voice down."
+        );
+
+        assert!(VoiceDelivery::Whisper.is_expressive());
+        assert_eq!(VoiceDelivery::Whisper.eleven_v3_tag(), Some("[whispers]"));
+        assert_eq!(VoiceDelivery::Whisper.eleven_v3_stability(), 0.0);
+        assert_eq!(
+            VoiceDelivery::Whisper.apply_v3_tag("Keep your voice down."),
+            "[whispers] Keep your voice down."
+        );
+        assert_eq!(
+            VoiceDelivery::Whisper.apply_v3_tag("[whispers] Keep your voice down."),
+            "[whispers] Keep your voice down."
+        );
+
+        assert_eq!(VoiceDelivery::Hushed.eleven_v3_tag(), Some("[softly]"));
+        assert_eq!(VoiceDelivery::Hushed.eleven_v3_stability(), 0.5);
+        assert_eq!(VoiceDelivery::Urgent.eleven_v3_tag(), Some("[urgently]"));
+        assert_eq!(VoiceDelivery::Urgent.eleven_v3_stability(), 0.5);
+        assert_eq!(
+            VoiceDelivery::Frightened.eleven_v3_tag(),
+            Some("[nervously]")
+        );
+        assert_eq!(VoiceDelivery::Frightened.eleven_v3_stability(), 0.0);
+        assert_eq!(VoiceDelivery::Angry.eleven_v3_tag(), Some("[angrily]"));
+        assert_eq!(VoiceDelivery::Angry.eleven_v3_stability(), 0.0);
+        assert_eq!(VoiceDelivery::Shouting.eleven_v3_tag(), Some("[shouts]"));
+        assert_eq!(VoiceDelivery::Shouting.eleven_v3_stability(), 0.0);
+        assert_eq!(VoiceDelivery::Warm.eleven_v3_tag(), Some("[warmly]"));
+        assert_eq!(VoiceDelivery::Warm.eleven_v3_stability(), 0.5);
+        assert_eq!(
+            VoiceDelivery::Sarcastic.eleven_v3_tag(),
+            Some("[sarcastically]")
+        );
+        assert_eq!(VoiceDelivery::Sarcastic.eleven_v3_stability(), 0.0);
+        assert_eq!(VoiceDelivery::Solemn.eleven_v3_tag(), Some("[solemnly]"));
+        assert_eq!(VoiceDelivery::Solemn.eleven_v3_stability(), 0.5);
+        assert_eq!(
+            VoiceDelivery::Amused.eleven_v3_tag(),
+            Some("[laughs softly]")
+        );
+        assert_eq!(VoiceDelivery::Amused.eleven_v3_stability(), 0.0);
+        assert_eq!(VoiceDelivery::Weary.eleven_v3_tag(), Some("[sighs]"));
+        assert_eq!(VoiceDelivery::Weary.eleven_v3_stability(), 0.5);
+    }
+
+    #[tokio::test]
+    async fn speak_with_delivery_routes_neutral_to_flash_and_expressive_to_v3_without_speed() {
+        let text = "Keep your voice down.";
+        let make_binding = || RequestBinding {
+            identity: test_identity(),
+            semantic_basis: ElevenSpeechBasis {
+                modality: RequestModality::Tts,
+                source: ContentDigest([5; 32]),
+                rights_revision: RevisionLabel::new(Some("r")).unwrap(),
+                output_format_revision: RevisionLabel::new(Some("f")).unwrap(),
+                semantic: TtsSemantics {
+                    locale: LocaleTag::parse("en-US").unwrap(),
+                    text: text.to_owned(),
+                    voice: "voice-1".to_owned(),
+                    output_format: SpeechOutputFormat::Mp3At22050Hz32Kbps,
+                    pcm_format: None,
+                    timebase: None,
+                },
+            },
+            mode: ExecutionMode::Live,
+            deadline: Duration::from_secs(5),
+        };
+        let current = make_binding();
+        let make_owner = || RequestOwnerState {
+            current: Some(&current),
+            elapsed: Duration::ZERO,
+            cancelled: false,
+        };
+        let request = ElevenSpeechRequest::new(
+            make_binding(),
+            text.as_bytes(),
+            RequestUsage::new(
+                0,
+                Duration::ZERO,
+                Usage::new(text.chars().count() as u128, UsageUnit::Character),
+            ),
+            RequestLimits::new(
+                32_768,
+                0,
+                Duration::ZERO,
+                Usage::new(10_000, UsageUnit::Character),
+            )
+            .unwrap(),
+            make_owner(),
+        )
+        .unwrap();
+
+        // 1. Neutral routes to eleven_flash_v2_5 with speed and clean untagged text.
+        let (addr, handle) = capture_request_body("audio/mpeg", b"ID3-audio".to_vec()).await;
+        let provider = NativeSpeechProvider::new(
+            CandidateRouteId::ElevenFlashV25Tts,
+            "test-credential",
+            test_http_limits(),
+        )
+        .unwrap()
+        .for_loopback_fixture(addr)
+        .unwrap();
+        let _ = provider
+            .speak_with_delivery(
+                &request,
+                make_owner(),
+                std::future::pending(),
+                VoiceDelivery::Neutral,
+            )
+            .await
+            .unwrap();
+        let neutral_body: Value = serde_json::from_slice(&handle.await.unwrap()).unwrap();
+        assert_eq!(neutral_body["model_id"], ELEVEN_TTS_MODEL);
+        assert_eq!(neutral_body["text"], text);
+        assert_eq!(neutral_body["language_code"], ELEVEN_TTS_LANGUAGE);
+        assert!(neutral_body["voice_settings"].get("speed").is_some());
+        assert!(neutral_body["voice_settings"].get("stability").is_none());
+
+        // 2. Whisper routes to eleven_v3 with [whispers], stability 0.0, and NO speed key.
+        let (addr, handle) = capture_request_body("audio/mpeg", b"ID3-audio".to_vec()).await;
+        let provider = NativeSpeechProvider::new(
+            CandidateRouteId::ElevenFlashV25Tts,
+            "test-credential",
+            test_http_limits(),
+        )
+        .unwrap()
+        .for_loopback_fixture(addr)
+        .unwrap();
+        let _ = provider
+            .speak_with_delivery(
+                &request,
+                make_owner(),
+                std::future::pending(),
+                VoiceDelivery::Whisper,
+            )
+            .await
+            .unwrap();
+        let whisper_body: Value = serde_json::from_slice(&handle.await.unwrap()).unwrap();
+        assert_eq!(whisper_body["model_id"], ELEVEN_V3_TTS_MODEL);
+        assert_eq!(whisper_body["text"], "[whispers] Keep your voice down.");
+        assert_eq!(whisper_body["language_code"], ELEVEN_TTS_LANGUAGE);
+        assert_eq!(
+            whisper_body["voice_settings"]["stability"],
+            serde_json::json!(0.0)
+        );
+        assert!(
+            whisper_body["voice_settings"].get("speed").is_none(),
+            "eleven_v3 must not send voice_settings.speed"
+        );
+
+        // 3. Solemn routes to eleven_v3 with [solemnly], stability 0.5, and NO speed key.
+        let (addr, handle) = capture_request_body("audio/mpeg", b"ID3-audio".to_vec()).await;
+        let provider = NativeSpeechProvider::new(
+            CandidateRouteId::ElevenFlashV25Tts,
+            "test-credential",
+            test_http_limits(),
+        )
+        .unwrap()
+        .for_loopback_fixture(addr)
+        .unwrap();
+        let _ = provider
+            .speak_with_delivery(
+                &request,
+                make_owner(),
+                std::future::pending(),
+                VoiceDelivery::Solemn,
+            )
+            .await
+            .unwrap();
+        let solemn_body: Value = serde_json::from_slice(&handle.await.unwrap()).unwrap();
+        assert_eq!(solemn_body["model_id"], ELEVEN_V3_TTS_MODEL);
+        assert_eq!(solemn_body["text"], "[solemnly] Keep your voice down.");
+        assert_eq!(
+            solemn_body["voice_settings"]["stability"],
+            serde_json::json!(0.5)
+        );
+        assert!(solemn_body["voice_settings"].get("speed").is_none());
     }
 }

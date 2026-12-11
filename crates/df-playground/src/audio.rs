@@ -29,9 +29,9 @@ use crate::page_log::{self, now_ms, with_log};
 use crate::path::media_file;
 use crate::scene::{Cue, Track};
 use crate::sound_plan::{
-    AUDIO_MIX_TICK_MS, AudioPrefs, DuckEnvelope, MusicChange, QueuedVoice, TRACK_CROSSFADE_MS,
-    VoiceQueue, effective_music_volume, equal_power_gains, fresh_cues, is_voice_cue,
-    loop_crossfade_duration_ms, music_change, should_start_loop_crossfade,
+    AUDIO_MIX_TICK_MS, AudioPrefs, DuckEnvelope, MusicChange, NominalVolumeRamp, QueuedVoice,
+    TRACK_CROSSFADE_MS, VoiceQueue, effective_music_volume, equal_power_gains, fresh_cues,
+    is_voice_cue, loop_crossfade_duration_ms, music_change, should_start_loop_crossfade,
 };
 use crate::timeline::{EndReason, ErrorSource, TimelineKind};
 
@@ -119,6 +119,8 @@ struct ActiveVoice {
 struct MusicDeck {
     track: Track,
     audio: HtmlAudioElement,
+    /// Smooth nominal volume ramp (`0.0..=100.0`) toward `track.volume_percent`.
+    nominal_ramp: NominalVolumeRamp,
     /// Normalized equal-power crossfade gain for this deck (`0.0..=1.0`).
     gain: f64,
     /// Whether this deck has already spawned the alternate deck for a loop-tail crossfade.
@@ -287,10 +289,11 @@ fn apply_prefs(audio: &HtmlAudioElement, prefs: &AudioPrefs, is_music: bool) {
     audio.set_muted(!prefs.sound_on || (is_music && !prefs.music_on));
 }
 
-/// Applies master preferences, live voice-duck gain, and crossfade deck gain to a music deck.
+/// Applies master preferences, live nominal volume ramp, voice-duck gain, and crossfade deck gain
+/// to a music deck.
 fn apply_music_deck_prefs(deck: &MusicDeck, prefs: AudioPrefs, duck_gain: f64) {
     deck.audio.set_volume(effective_music_volume(
-        deck.track.volume_percent,
+        deck.nominal_ramp.current_percent(),
         prefs,
         duck_gain,
         deck.gain,
@@ -315,12 +318,16 @@ fn refresh_duck_target(engine: &mut Engine) {
     engine.duck.set_voice_active(voice_active);
 }
 
-/// Whether the periodic audio-mix loop must run to drive crossfades, ducking ramps, or loop-tail
-/// monitoring.
+/// Whether the periodic audio-mix loop must run to drive crossfades, ducking ramps, nominal
+/// volume ramps, or loop-tail monitoring.
 fn needs_mix_loop(engine: &Engine) -> bool {
     engine.crossfade.is_some()
         || engine.fading_music.is_some()
         || engine.duck.is_ramping()
+        || engine
+            .music
+            .as_ref()
+            .is_some_and(|deck| deck.nominal_ramp.is_ramping())
         || engine.music.as_ref().is_some_and(|deck| {
             deck.track.looping && engine.prefs.music_plays() && !engine.gate.music_blocked
         })
@@ -363,6 +370,22 @@ fn tick_audio_mix() -> bool {
         let duck_gain = engine.duck.step(elapsed_ms);
         let duck_changed = (duck_gain - duck_before).abs() > 1e-9;
 
+        let mut nominal_changed = false;
+        if let Some(deck) = &mut engine.music {
+            let before = deck.nominal_ramp.current_percent();
+            let after = deck.nominal_ramp.step(elapsed_ms);
+            if (after - before).abs() > 1e-9 {
+                nominal_changed = true;
+            }
+        }
+        if let Some(fading) = &mut engine.fading_music {
+            let before = fading.nominal_ramp.current_percent();
+            let after = fading.nominal_ramp.step(elapsed_ms);
+            if (after - before).abs() > 1e-9 {
+                nominal_changed = true;
+            }
+        }
+
         let mut finished_fading: Option<(MusicDeck, EndReason)> = None;
         let mut crossfade_updated = false;
         if let Some(crossfade) = &engine.crossfade {
@@ -392,7 +415,7 @@ fn tick_audio_mix() -> bool {
             }
         }
 
-        if duck_changed || crossfade_updated {
+        if duck_changed || crossfade_updated || nominal_changed {
             let prefs = engine.prefs;
             if let Some(deck) = &engine.music {
                 apply_music_deck_prefs(deck, prefs, duck_gain);
@@ -418,6 +441,7 @@ fn tick_audio_mix() -> bool {
                     deck.audio.set_loop(false);
                     Some((
                         deck.track.clone(),
+                        deck.nominal_ramp,
                         loop_crossfade_duration_ms(duration_s, current_time_s),
                         engine.prefs,
                         duck_gain,
@@ -442,8 +466,8 @@ fn tick_audio_mix() -> bool {
         teardown_music_deck(fading, reason);
     }
 
-    if let Some((track, duration_ms, current_prefs, duck_gain)) = loop_handoff {
-        start_loop_handoff(track, duration_ms, current_prefs, duck_gain);
+    if let Some((track, nominal_ramp, duration_ms, current_prefs, duck_gain)) = loop_handoff {
+        start_loop_handoff(track, nominal_ramp, duration_ms, current_prefs, duck_gain);
     }
 
     keep_running
@@ -451,8 +475,20 @@ fn tick_audio_mix() -> bool {
 
 /// Spawns the alternate deck at `0:00` and equal-power crossfades out the ending tail of the
 /// current looping track.
-fn start_loop_handoff(track: Track, duration_ms: f64, current_prefs: AudioPrefs, duck_gain: f64) {
-    let audio = match new_music_audio(&track, current_prefs, duck_gain, 0.0) {
+fn start_loop_handoff(
+    track: Track,
+    nominal_ramp: NominalVolumeRamp,
+    duration_ms: f64,
+    current_prefs: AudioPrefs,
+    duck_gain: f64,
+) {
+    let audio = match new_music_audio(
+        &track,
+        nominal_ramp.current_percent(),
+        current_prefs,
+        duck_gain,
+        0.0,
+    ) {
         Ok(audio) => audio,
         Err(error) => {
             note_error(format!(
@@ -486,10 +522,12 @@ fn start_loop_handoff(track: Track, duration_ms: f64, current_prefs: AudioPrefs,
             return false;
         }
         let outgoing_start_gain = outgoing.gain;
+        let active_ramp = outgoing.nominal_ramp;
         engine.fading_music = Some(outgoing);
         engine.music = Some(MusicDeck {
             track,
             audio: audio.clone(),
+            nominal_ramp: active_ramp,
             gain: 0.0,
             loop_handoff_started: false,
         });
@@ -598,10 +636,12 @@ fn new_audio(
     Ok(audio)
 }
 
-/// Creates a music deck audio element already scaled through `prefs`, `duck_gain`, and
-/// `deck_gain` so incoming crossfades start cleanly at `0.0` without a single loud sample.
+/// Creates a music deck audio element already scaled through `nominal_percent`, `prefs`,
+/// `duck_gain`, and `deck_gain` so incoming crossfades start cleanly at `0.0` without a single
+/// loud sample.
 fn new_music_audio(
     track: &Track,
+    nominal_percent: f64,
     prefs: AudioPrefs,
     duck_gain: f64,
     deck_gain: f64,
@@ -609,7 +649,7 @@ fn new_music_audio(
     let audio = HtmlAudioElement::new_with_src(&media_file(&track.media))?;
     audio.set_attribute(VOLUME_ATTRIBUTE, &track.volume_percent.to_string())?;
     audio.set_volume(effective_music_volume(
-        track.volume_percent,
+        nominal_percent,
         prefs,
         duck_gain,
         deck_gain,
@@ -961,8 +1001,6 @@ pub fn sync_music(desired: Option<&Track>, device: Device) {
             looping,
         } => {
             with_engine(|engine| {
-                let prefs = engine.prefs;
-                let duck_gain = engine.duck.gain();
                 if let Some(deck) = &mut engine.music {
                     if let Err(error) = deck
                         .audio
@@ -972,10 +1010,18 @@ pub fn sync_music(desired: Option<&Track>, device: Device) {
                     }
                     deck.track.volume_percent = volume_percent;
                     deck.track.looping = looping;
+                    // Ramp nominal volume smoothly in `tick_audio_mix` instead of snapping in one
+                    // frame, leaving any active crossfade uninterrupted.
+                    deck.nominal_ramp.set_target(volume_percent);
                     if !deck.loop_handoff_started {
                         deck.audio.set_loop(looping);
                     }
-                    apply_music_deck_prefs(deck, prefs, duck_gain);
+                    if let Some(fading) = &mut engine.fading_music
+                        && fading.track.media == deck.track.media
+                    {
+                        fading.track.volume_percent = volume_percent;
+                        fading.nominal_ramp.set_target(volume_percent);
+                    }
                 }
             });
             ensure_mix_loop();
@@ -1001,7 +1047,14 @@ fn replace_music(track: &Track) {
         (engine.prefs, engine.duck.gain(), can_crossfade)
     });
     let initial_gain = if can_crossfade { 0.0 } else { 1.0 };
-    let audio = match new_music_audio(track, current_prefs, duck_gain, initial_gain) {
+    let initial_nominal = NominalVolumeRamp::new(track.volume_percent);
+    let audio = match new_music_audio(
+        track,
+        initial_nominal.current_percent(),
+        current_prefs,
+        duck_gain,
+        initial_gain,
+    ) {
         Ok(audio) => audio,
         Err(error) => {
             note_error(format!(
@@ -1041,6 +1094,7 @@ fn replace_music(track: &Track) {
         let new_deck = MusicDeck {
             track: track.clone(),
             audio: audio.clone(),
+            nominal_ramp: initial_nominal,
             gain: deck_gain,
             loop_handoff_started: false,
         };

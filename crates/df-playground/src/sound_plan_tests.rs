@@ -3,9 +3,10 @@
 use crate::controls::Device;
 use crate::scene::{Cue, Target, Track};
 use crate::sound_plan::{
-    AudioPrefs, DUCK_ATTACK_MS, DUCK_RELEASE_MS, DUCKED_MUSIC_FACTOR, DuckEnvelope, FreshCues,
-    LOOP_TAIL_CROSSFADE_S, MAXIMUM_QUEUED_VOICES, MINIMUM_LOOP_CROSSFADE_DURATION_S,
-    MINIMUM_LOOP_CROSSFADE_MS, MusicChange, QueuedVoice, VoiceQueue, apply_local_mute,
+    AUDIO_MIX_TICK_MS, AudioPrefs, DUCK_ATTACK_MS, DUCK_HOLD_MS, DUCK_RELEASE_MS,
+    DUCKED_MUSIC_FACTOR, DuckEnvelope, FreshCues, LOOP_TAIL_CROSSFADE_S, MAXIMUM_QUEUED_VOICES,
+    MINIMUM_LOOP_CROSSFADE_DURATION_S, MINIMUM_LOOP_CROSSFADE_MS, MusicChange,
+    NOMINAL_VOLUME_RAMP_MS, NominalVolumeRamp, QueuedVoice, VoiceQueue, apply_local_mute,
     can_crossfade_loop, effective_music_volume, equal_power_gains, fresh_cues, is_voice_cue,
     loop_crossfade_duration_ms, music_change, should_start_loop_crossfade, volume_of,
 };
@@ -362,16 +363,29 @@ fn loop_tail_crossfade_triggers_only_for_long_looping_tracks_in_tail_window() {
 
 #[test]
 fn voice_ducking_envelope_ramps_smoothly_and_scales_through_prefs_and_crossfade() {
+    assert_eq!(AUDIO_MIX_TICK_MS, 25);
+    assert!((DUCKED_MUSIC_FACTOR - 0.50).abs() < 1e-9);
+    assert!((DUCK_ATTACK_MS - 650.0).abs() < 1e-9);
+    assert!((DUCK_HOLD_MS - 1_600.0).abs() < 1e-9);
+    assert!((DUCK_RELEASE_MS - 2_400.0).abs() < 1e-9);
+
     let mut duck = DuckEnvelope::default();
     assert_eq!(duck.gain(), 1.0);
     assert!(!duck.is_ducked());
     assert!(!duck.is_ramping());
+    assert!(!duck.is_holding());
 
-    // Voice starts: smoothly ramps 1.0 -> 0.28 over DUCK_ATTACK_MS (200ms).
+    // Voice starts: smoothly eases 1.0 -> 0.50 over DUCK_ATTACK_MS (650ms) on a cosine S-curve.
     duck.set_voice_active(true);
     assert!(duck.is_ducked());
     assert!(duck.is_ramping());
-    let mid_attack = duck.step(DUCK_ATTACK_MS / 2.0);
+    let quarter_attack = duck.step(DUCK_ATTACK_MS * 0.25);
+    let linear_quarter = 1.0 - (1.0 - DUCKED_MUSIC_FACTOR) * 0.25;
+    assert!(
+        quarter_attack > linear_quarter,
+        "cosine ease-in starts gentler than linear: {quarter_attack} vs {linear_quarter}"
+    );
+    let mid_attack = duck.step(DUCK_ATTACK_MS * 0.25);
     assert!(
         (mid_attack - (1.0 + DUCKED_MUSIC_FACTOR) / 2.0).abs() < 1e-9,
         "mid_attack={mid_attack}"
@@ -390,23 +404,35 @@ fn voice_ducking_envelope_ramps_smoothly_and_scales_through_prefs_and_crossfade(
         volume_percent: 50,
         ..prefs_a
     };
-    let full_nominal = effective_music_volume(34, prefs_a, 1.0, 1.0);
-    let ducked_nominal = effective_music_volume(34, prefs_a, duck.gain(), 1.0);
+    let full_nominal = effective_music_volume(34.0, prefs_a, 1.0, 1.0);
+    let ducked_nominal = effective_music_volume(34.0, prefs_a, duck.gain(), 1.0);
     assert!((ducked_nominal - full_nominal * DUCKED_MUSIC_FACTOR).abs() < 1e-9);
 
-    let after_set_prefs = effective_music_volume(34, prefs_b, duck.gain(), 1.0);
+    let after_set_prefs = effective_music_volume(34.0, prefs_b, duck.gain(), 1.0);
     assert!((after_set_prefs - 0.34 * 0.50 * DUCKED_MUSIC_FACTOR).abs() < 1e-9);
 
-    let after_sync_music_mid_crossfade = effective_music_volume(28, prefs_b, duck.gain(), 0.5);
+    let after_sync_music_mid_crossfade = effective_music_volume(28.0, prefs_b, duck.gain(), 0.5);
     assert!(
         (after_sync_music_mid_crossfade - 0.28 * 0.50 * DUCKED_MUSIC_FACTOR * 0.5).abs() < 1e-9
     );
 
-    // Voice queue becomes idle: smoothly releases 0.28 -> 1.0 over DUCK_RELEASE_MS (600ms).
+    // Voice queue becomes idle: holds at DUCKED_MUSIC_FACTOR for DUCK_HOLD_MS (1600ms) first,
+    // staying `is_ramping() == true` so the mix loop remains alive.
     duck.set_voice_active(false);
     assert!(!duck.is_ducked());
+    assert!(duck.is_holding());
     assert!(duck.is_ramping());
-    let mid_release = duck.step(DUCK_RELEASE_MS / 2.0);
+    let still_holding = duck.step(DUCK_HOLD_MS * 0.5);
+    assert!(
+        (still_holding - DUCKED_MUSIC_FACTOR).abs() < 1e-9,
+        "gain stays flat during hold: {still_holding}"
+    );
+    assert!(duck.is_holding());
+    assert!(duck.is_ramping());
+
+    // After the hold completes, music smoothly eases 0.50 -> 1.0 over DUCK_RELEASE_MS (2400ms).
+    let mid_release = duck.step(DUCK_HOLD_MS * 0.5 + DUCK_RELEASE_MS / 2.0);
+    assert!(!duck.is_holding());
     assert!(
         (mid_release - (1.0 + DUCKED_MUSIC_FACTOR) / 2.0).abs() < 1e-9,
         "mid_release={mid_release}"
@@ -417,9 +443,81 @@ fn voice_ducking_envelope_ramps_smoothly_and_scales_through_prefs_and_crossfade(
     let re_ducked = duck.step(DUCK_ATTACK_MS / 2.0);
     assert!((re_ducked - DUCKED_MUSIC_FACTOR).abs() < 1e-9);
 
-    // Final release returns cleanly to 1.0.
+    // Final release waits through hold and then returns cleanly to 1.0.
     duck.set_voice_active(false);
-    let restored = duck.step(DUCK_RELEASE_MS);
+    let restored = duck.step(DUCK_HOLD_MS + DUCK_RELEASE_MS);
     assert!((restored - 1.0).abs() < 1e-9);
     assert!(!duck.is_ramping());
+    assert!(!duck.is_holding());
+}
+
+#[test]
+fn consecutive_voice_clips_during_duck_hold_cancel_release_with_zero_pumping() {
+    let mut duck = DuckEnvelope::default();
+    duck.set_voice_active(true);
+    let _ = duck.step(DUCK_ATTACK_MS);
+    assert!((duck.gain() - DUCKED_MUSIC_FACTOR).abs() < 1e-9);
+
+    // First clip finishes: hold begins, gain stays completely flat across 1.2s of pause.
+    duck.set_voice_active(false);
+    for _ in 0..48 {
+        let gain = duck.step(f64::from(AUDIO_MIX_TICK_MS));
+        assert!(
+            (gain - DUCKED_MUSIC_FACTOR).abs() < 1e-9,
+            "music must not swell between consecutive clips: {gain}"
+        );
+    }
+    assert!(duck.is_holding());
+    assert!(duck.is_ramping());
+
+    // Next voice clip arrives during the hold: hold cancels with zero dip or bump.
+    duck.set_voice_active(true);
+    assert!(!duck.is_holding());
+    assert!(!duck.is_ramping());
+    assert!((duck.gain() - DUCKED_MUSIC_FACTOR).abs() < 1e-9);
+    assert!((duck.step(100.0) - DUCKED_MUSIC_FACTOR).abs() < 1e-9);
+}
+
+#[test]
+fn nominal_volume_ramp_eases_smoothly_and_reverses_without_snapping() {
+    assert!((NOMINAL_VOLUME_RAMP_MS - 1_800.0).abs() < 1e-9);
+
+    let mut ramp = NominalVolumeRamp::new(30);
+    assert_eq!(ramp.current_percent(), 30.0);
+    assert_eq!(ramp.target_percent(), 30.0);
+    assert!(!ramp.is_ramping());
+
+    // Tempo updates nominal volume 30 -> 70: never jumps on tick 0, eases over 1800ms.
+    ramp.set_target(70);
+    assert!(ramp.is_ramping());
+    assert_eq!(ramp.current_percent(), 30.0, "never snaps immediately");
+    assert_eq!(ramp.target_percent(), 70.0);
+
+    // Repeated same-target call mid-ramp does not reset elapsed progress.
+    let quarter = ramp.step(NOMINAL_VOLUME_RAMP_MS * 0.25);
+    assert!(
+        quarter > 30.0 && quarter < 40.0,
+        "cosine ease-in: {quarter}"
+    );
+    ramp.set_target(70);
+    let mid = ramp.step(NOMINAL_VOLUME_RAMP_MS * 0.25);
+    assert!((mid - 50.0).abs() < 1e-9, "exact midpoint: {mid}");
+
+    // Mid-ramp reversal to 40 starts from 50 with zero discontinuity.
+    ramp.set_target(40);
+    assert!((ramp.current_percent() - 50.0).abs() < 1e-9);
+    let halfway_back = ramp.step(NOMINAL_VOLUME_RAMP_MS * 0.5);
+    assert!((halfway_back - 45.0).abs() < 1e-9);
+    let done = ramp.step(NOMINAL_VOLUME_RAMP_MS * 0.5);
+    assert!((done - 40.0).abs() < 1e-9);
+    assert!(!ramp.is_ramping());
+
+    // Smooth float percent flows directly into effective_music_volume without u8 quantization.
+    let prefs = AudioPrefs {
+        sound_on: true,
+        music_on: true,
+        volume_percent: 100,
+    };
+    let vol = effective_music_volume(42.5, prefs, 0.5, 1.0);
+    assert!((vol - 0.2125).abs() < 1e-9, "vol={vol}");
 }

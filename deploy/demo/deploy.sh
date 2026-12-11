@@ -325,6 +325,15 @@ rollback_on_error() {
 }
 trap rollback_on_error ERR
 
+# Pre-pull free-space guard: if / has less than 10 GB free, prune unused images and build cache first.
+avail_kb="$(df -Pk / | awk 'NR==2 {print $4}')"
+if [[ "$avail_kb" =~ ^[0-9]+$ ]] && (( avail_kb < 10485760 )); then
+  printf 'Low disk space on / (%s KB free < 10485760 KB); pruning unused Docker images and build cache before pull.\n' "$avail_kb"
+  docker image prune -af || true
+  docker builder prune -af || true
+  df -h /
+fi
+
 if [[ "$mode" == rollback ]]; then
   printf 'Rolling back to %s@%s\n' "$image" "$target_digest"
   docker pull "$image@$target_digest"
@@ -371,6 +380,10 @@ systemctl reload nginx
 if [[ -f "$staging/compose.old.yml" ]]; then install -m 0644 "$staging/compose.old.yml" "$directory/compose.previous.yml"; else rm -f "$directory/compose.previous.yml"; fi
 rm -rf "$staging"
 trap - ERR
+# Prune old unused images (preserving active running images; never touches volumes or host data) so disk stays clean.
+docker image prune -af || true
+echo 'Disk space after post-deploy image cleanup:'
+df -h /
 printf 'Deployment complete: %s@%s\n' "$image" "$target_digest"
 REMOTE
 printf '%s\n' 'Deployment command finished.'

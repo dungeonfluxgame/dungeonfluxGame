@@ -7,6 +7,9 @@
 
 pub mod wire;
 
+#[cfg(any(target_arch = "wasm32", test))]
+mod present;
+
 #[cfg(target_arch = "wasm32")]
 mod app;
 #[cfg(target_arch = "wasm32")]
@@ -14,5 +17,7 @@ mod draw;
 #[cfg(any(target_arch = "wasm32", test))]
 mod fetch;
 
+#[cfg(test)]
+mod present_tests;
 #[cfg(test)]
 mod wire_tests;

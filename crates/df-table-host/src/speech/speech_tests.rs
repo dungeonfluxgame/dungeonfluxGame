@@ -941,6 +941,7 @@ async fn tts_start_and_stop_api_gates_synthesis_and_exposes_http_controls() {
             text: "Welcome to the square.".to_owned(),
             speaker: TtsSpeaker::Character("innkeeper".to_owned()),
             target: df_playground::scene::Target::Both,
+            delivery: df_providers::VoiceDelivery::Neutral,
         })
         .await
         .unwrap();
@@ -1816,5 +1817,320 @@ fn child_voice_env_overrides_take_precedence_for_matching_gender() {
     assert_eq!(
         pick_distinct_npc_voice("pippa", VoiceGender::Female, VoiceAge::Child, &ctx).as_deref(),
         Some("custom-girl-voice")
+    );
+}
+
+#[tokio::test]
+async fn voice_profile_with_delivery_passes_delivery_differentiates_profile_and_meters_v3() {
+    use std::sync::{Mutex, PoisonError};
+
+    use df_providers::{ELEVEN_TTS_MODEL, ELEVEN_V3_TTS_MODEL, VoiceDelivery};
+
+    use super::provider::{
+        ClipFormat, DeliveredSynthesis, PortFuture, PortStatus, STT_MODEL, SpeechPort, Synthesis,
+        SynthesisCall, TTS_MODEL, Transcription, TranscriptionCall, VoiceListing,
+    };
+    use super::service::{Speech, VoiceAge, VoiceGender, VoiceProfile};
+
+    struct RecordingDeliveryPort {
+        calls: Mutex<Vec<(String, String, VoiceDelivery)>>,
+    }
+
+    impl SpeechPort for RecordingDeliveryPort {
+        fn status(&self) -> PortStatus {
+            PortStatus {
+                configured: true,
+                missing: None,
+                tts_model: TTS_MODEL,
+                stt_model: STT_MODEL,
+            }
+        }
+        fn synthesize(
+            &self,
+            call: SynthesisCall,
+        ) -> PortFuture<'_, Result<Synthesis, SpeechError>> {
+            self.calls
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((call.voice, call.text, VoiceDelivery::Neutral));
+            Box::pin(async {
+                Ok(Synthesis {
+                    audio: FAKE_MP3.to_vec(),
+                    format: ClipFormat::Mp3,
+                })
+            })
+        }
+        fn synthesize_with_delivery(
+            &self,
+            call: SynthesisCall,
+            delivery: VoiceDelivery,
+        ) -> PortFuture<'_, Result<DeliveredSynthesis, SpeechError>> {
+            self.calls
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((call.voice, call.text, delivery));
+            let model = self.delivery_tts_model(delivery);
+            Box::pin(async move {
+                Ok(DeliveredSynthesis {
+                    synthesis: Synthesis {
+                        audio: FAKE_MP3.to_vec(),
+                        format: ClipFormat::Mp3,
+                    },
+                    model,
+                })
+            })
+        }
+        fn transcribe(
+            &self,
+            _call: TranscriptionCall,
+        ) -> PortFuture<'_, Result<Transcription, SpeechError>> {
+            Box::pin(async { unreachable!() })
+        }
+        fn voices(&self) -> PortFuture<'_, Result<VoiceListing, SpeechError>> {
+            Box::pin(async { Ok(VoiceListing::Unlisted) })
+        }
+    }
+
+    let running = start(&STARTER_FILES).await;
+    running.write_asset("voices.json", VOICES);
+    running.switch_speech_on();
+    let port = Arc::new(RecordingDeliveryPort {
+        calls: Mutex::new(Vec::new()),
+    });
+    let speech = Speech::new(
+        Arc::clone(&running.state),
+        Arc::clone(&port) as Arc<dyn SpeechPort>,
+    );
+
+    let line = "Keep your voice down."; // 21 chars
+    let neutral = speech
+        .speak_as(
+            "innkeeper",
+            VoiceProfile::new(VoiceGender::Female, VoiceAge::Adult),
+            line,
+        )
+        .await
+        .expect("neutral voiced");
+    let whispered = speech
+        .speak_as(
+            "innkeeper",
+            VoiceProfile::new(VoiceGender::Female, VoiceAge::Adult)
+                .with_delivery(VoiceDelivery::Whisper),
+            line,
+        )
+        .await
+        .expect("whisper voiced");
+
+    let Voiced::Played {
+        voice_profile: neutral_profile,
+        ..
+    } = neutral
+    else {
+        panic!("expected neutral Voiced::Played");
+    };
+    let Voiced::Played {
+        voice_profile: whisper_profile,
+        ..
+    } = whispered
+    else {
+        panic!("expected whisper Voiced::Played");
+    };
+    assert_eq!(neutral_profile, format!("{ELEVEN_TTS_MODEL}/character"));
+    assert_eq!(
+        whisper_profile,
+        format!("{ELEVEN_V3_TTS_MODEL}/character/whisper")
+    );
+    assert_ne!(neutral_profile, whisper_profile);
+
+    let recorded = port.calls.lock().unwrap().clone();
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded[0].1, line);
+    assert_eq!(recorded[0].2, VoiceDelivery::Neutral);
+    assert_eq!(recorded[1].1, line);
+    assert_eq!(recorded[1].2, VoiceDelivery::Whisper);
+
+    // 21 chars @ 150 (flash_v2_5 = 3150) + 21 chars @ 80 (eleven_v3 = 1680) = 4830 micro-USD.
+    let report = speech.spend();
+    assert_eq!(report.tts_spent_micro_dollars, 21 * 150 + 21 * 80);
+
+    let audit: Vec<String> = running
+        .state
+        .log()
+        .after_sequence(0, usize::MAX)
+        .into_iter()
+        .map(|entry| entry.text)
+        .collect();
+    assert!(
+        audit
+            .iter()
+            .any(|line| line.starts_with("SPEND ") && line.contains("model=eleven_v3")),
+        "SPEND log must record eleven_v3 model: {audit:?}"
+    );
+    assert!(
+        audit
+            .iter()
+            .any(|line| line.contains("profile=eleven_v3/character/whisper")),
+        "SPEECH synthesized log must record whisper profile: {audit:?}"
+    );
+}
+
+#[tokio::test]
+async fn elevenlabs_port_falls_back_from_v3_to_flash_with_clean_text_and_accurate_spend() {
+    use df_providers::{
+        CandidateRouteId, ELEVEN_TTS_MODEL, ELEVEN_V3_TTS_MODEL, ProviderLimits, VoiceDelivery,
+        registered_speech_provider,
+    };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::limits::{
+        MAXIMUM_PROVIDER_REQUEST_BYTES, MAXIMUM_PROVIDER_RESPONSE_BYTES, SPEECH_DEADLINE,
+    };
+    use super::provider::{ElevenLabsPort, SpeechPort};
+    use super::service::{Speech, VoiceAge, VoiceGender, VoiceProfile};
+
+    // Loopback server: rejects first request (eleven_v3) with HTTP 400 and serves second
+    // request (eleven_flash_v2_5 fallback) with HTTP 200 audio/mpeg.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let mut bodies: Vec<serde_json::Value> = Vec::new();
+        for attempt in 0..2 {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut raw = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let header_end = loop {
+                let n = socket.read(&mut chunk).await.unwrap();
+                assert!(n > 0, "unexpected EOF before headers");
+                raw.extend_from_slice(&chunk[..n]);
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break pos + 4;
+                }
+            };
+            let headers = String::from_utf8_lossy(&raw[..header_end]);
+            let content_len = headers
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.trim()
+                        .eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().ok())
+                        .flatten()
+                })
+                .unwrap_or(0);
+            while raw.len() < header_end + content_len {
+                let n = socket.read(&mut chunk).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&chunk[..n]);
+            }
+            let parsed: serde_json::Value =
+                serde_json::from_slice(&raw[header_end..header_end + content_len]).unwrap();
+            bodies.push(parsed);
+
+            if attempt == 0 {
+                let err_body = concat!(
+                    r#"{"detail":{"type":"invalid_request","code":"voice_not_supported","#,
+                    r#""message":"Voice incompatible with eleven_v3"}}"#
+                )
+                .as_bytes();
+                let head = format!(
+                    "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n",
+                    err_body.len()
+                );
+                socket.write_all(head.as_bytes()).await.unwrap();
+                socket.write_all(err_body).await.unwrap();
+            } else {
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n",
+                    FAKE_MP3.len()
+                );
+                socket.write_all(head.as_bytes()).await.unwrap();
+                socket.write_all(FAKE_MP3).await.unwrap();
+            }
+        }
+        bodies
+    });
+
+    let limits = ProviderLimits::new(
+        SPEECH_DEADLINE,
+        MAXIMUM_PROVIDER_REQUEST_BYTES,
+        MAXIMUM_PROVIDER_RESPONSE_BYTES,
+    )
+    .build();
+    let tts = registered_speech_provider(CandidateRouteId::ElevenFlashV25Tts, "test-key", limits)
+        .unwrap()
+        .for_loopback_fixture(addr)
+        .unwrap();
+    let stt = registered_speech_provider(CandidateRouteId::ElevenScribeV2Stt, "test-key", limits)
+        .unwrap()
+        .for_loopback_fixture(addr)
+        .unwrap();
+    let port: Arc<dyn SpeechPort> = Arc::new(ElevenLabsPort::from_providers(tts, stt));
+
+    let running = start(&STARTER_FILES).await;
+    // Stock female voice Sarah is reused without querying `GET /v1/voices`.
+    running.write_asset(
+        "voices.json",
+        r#"{"default": "voice-default-id", "voices": {"innkeeper": "EXAVITQu4vr4xnSDxMaL"}}"#,
+    );
+    running.switch_speech_on();
+    let speech = Speech::new(Arc::clone(&running.state), port);
+
+    let line = "Meet me behind the stable."; // 26 chars
+    let voiced = speech
+        .speak_as(
+            "innkeeper",
+            VoiceProfile::new(VoiceGender::Female, VoiceAge::Adult)
+                .with_delivery(VoiceDelivery::Whisper),
+            line,
+        )
+        .await
+        .expect("voiced via fallback");
+
+    let Voiced::Played { voice_profile, .. } = voiced else {
+        panic!("expected fallback Voiced::Played, got {voiced:?}");
+    };
+    assert_eq!(
+        voice_profile,
+        format!("{ELEVEN_TTS_MODEL}/character"),
+        "fallback clip profile must reflect eleven_flash_v2_5, not eleven_v3"
+    );
+
+    let sent = server.await.unwrap();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0]["model_id"], ELEVEN_V3_TTS_MODEL);
+    assert_eq!(sent[0]["text"], "[whispers] Meet me behind the stable.");
+    assert_eq!(
+        sent[0]["voice_settings"]["stability"],
+        serde_json::json!(0.0)
+    );
+    assert!(sent[0]["voice_settings"].get("speed").is_none());
+
+    assert_eq!(sent[1]["model_id"], ELEVEN_TTS_MODEL);
+    assert_eq!(
+        sent[1]["text"], line,
+        "fallback to eleven_flash_v2_5 must send clean untagged text"
+    );
+    assert!(sent[1]["voice_settings"].get("speed").is_some());
+    assert!(sent[1]["voice_settings"].get("stability").is_none());
+
+    // Fallback billed at eleven_flash_v2_5 rate (26 * 150 = 3_900 micro-USD).
+    assert_eq!(speech.spend().tts_spent_micro_dollars, 26 * 150);
+    let audit: Vec<String> = running
+        .state
+        .log()
+        .after_sequence(0, usize::MAX)
+        .into_iter()
+        .map(|entry| entry.text)
+        .collect();
+    assert!(
+        audit
+            .iter()
+            .any(|entry| entry.starts_with("SPEND ") && entry.contains("model=eleven_flash_v2_5")),
+        "SPEND log must record fallback model eleven_flash_v2_5: {audit:?}"
     );
 }

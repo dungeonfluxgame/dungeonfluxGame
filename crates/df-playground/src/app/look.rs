@@ -45,6 +45,8 @@ thread_local! {
     static SHOWN_PHASE: Cell<Option<LookPhase>> = const { Cell::new(None) };
     /// Whether the studio shows now; its loop stops when it does not.
     static SHOWN: Cell<bool> = const { Cell::new(false) };
+    /// Set after keeping a portrait so the next edit redraw focuses the refinement box.
+    static FOCUS_REFINE_PROMPT: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The page's change count.
@@ -169,6 +171,7 @@ async fn refresh() {
 /// Opens the studio as the seat machine enters `creation`: a look in the making goes on, anything
 /// else starts a new hero. Starts the loop that follows the host.
 pub(super) fn enter() {
+    FOCUS_REFINE_PROMPT.with(|focus| focus.set(false));
     change(|page| *page = LookPage::default());
     spawn_local(open());
     if SHOWN.with(|shown| shown.replace(true)) {
@@ -187,6 +190,7 @@ pub(super) fn enter() {
 /// The seat machine left `creation`.
 pub(super) fn leave() {
     SHOWN.with(|shown| shown.set(false));
+    FOCUS_REFINE_PROMPT.with(|focus| focus.set(false));
 }
 
 async fn open() {
@@ -315,7 +319,18 @@ async fn ask(tap: LookTap) {
         }
         LookTap::Keep(version) => {
             let ask = LookVersionAsk { version };
-            settle(post(PLAY_LOOK_KEEP, &ask).await, Some(version)).await;
+            if settle(post(PLAY_LOOK_KEEP, &ask).await, Some(version)).await {
+                FOCUS_REFINE_PROMPT.with(|focus| focus.set(true));
+            }
+        }
+        LookTap::KeepAndLock(version) => {
+            let ask = LookVersionAsk { version };
+            if settle(post(PLAY_LOOK_KEEP, &ask).await, Some(version)).await {
+                let lock_ask = read(|page| LookLockAsk {
+                    draft: page.draft.clone(),
+                });
+                settle(post(PLAY_LOOK_LOCK, &lock_ask).await, None).await;
+            }
         }
         LookTap::KeepOld(version) => {
             let ask = LookVersionAsk { version };
@@ -355,10 +370,10 @@ async fn ask(tap: LookTap) {
 }
 
 /// Sets the studio from an answer; the draft becomes the one of version `draft_of` when it has one
-/// (a version kept, or gone back to).
-async fn settle(answer: Answer<LookStudioView>, draft_of: Option<u64>) {
+/// (a version kept, or gone back to). Returns whether the host accepted the request.
+async fn settle(answer: Answer<LookStudioView>, draft_of: Option<u64>) -> bool {
     let Some(studio) = value(answer).await else {
-        return;
+        return false;
     };
     change(|page| {
         if let Some(version) = studio
@@ -371,8 +386,10 @@ async fn settle(answer: Answer<LookStudioView>, draft_of: Option<u64>) {
             keep_draft(page);
         }
         page.studio = Some(studio);
+        page.viewing = None;
         page.actions_open = false;
     });
+    true
 }
 
 /// The new hero's name as typed. The page is drawn again only when Start's readiness changes; the
@@ -464,7 +481,19 @@ pub(super) fn draw_into(
     {
         stage.scroll_into_view();
     }
-    if let Some(element) = focused.and_then(|id| field(&id)) {
+    let focus_refine = screen.viewer.is_none()
+        && FOCUS_REFINE_PROMPT.with(Cell::get)
+        && field(REFINE_PROMPT_FIELD_ID).is_some();
+    let focus_id = if focus_refine {
+        FOCUS_REFINE_PROMPT.with(|focus| focus.set(false));
+        Some(REFINE_PROMPT_FIELD_ID.to_owned())
+    } else {
+        focused
+    };
+    if let Some(element) = focus_id.as_deref().and_then(field) {
+        if focus_refine {
+            element.scroll_into_view();
+        }
         // The field typed in before the redraw keeps the focus, so typing goes on.
         if let Ok(field) = element.dyn_into::<web_sys::HtmlElement>() {
             field.focus()?;

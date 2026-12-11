@@ -13,6 +13,7 @@ use wasm_bindgen::JsCast;
 use web_sys::{Document, HtmlElement};
 
 use crate::hud::{element, text_child};
+use crate::hud_format::ladder_row_note;
 use crate::sprites::SpriteManifest;
 use crate::turn_order::{
     GlyphChange, GlyphPicture, GlyphTable, LadderRow, RowGlyphs, RowMark, ShownGlyph, ladder,
@@ -84,7 +85,6 @@ const SVG: &str = "http://www.w3.org/2000/svg";
 pub struct TurnOrderPanel {
     document: Document,
     root: HtmlElement,
-    round: HtmlElement,
     list: HtmlElement,
     divider: HtmlElement,
     sweep: HtmlElement,
@@ -101,7 +101,6 @@ impl TurnOrderPanel {
         let root = element(document, "div", "ladder")?;
         let heading = element(document, "div", "ladder-heading")?;
         text_child(document, &heading, "span", "ladder-title", "Turn order")?;
-        let round = text_child(document, &heading, "span", "ladder-round", "")?;
         root.append_child(&heading).ok()?;
         let list = element(document, "div", "ladder-list")?;
         let divider = text_child(document, &list, "div", "ladder-divider", "")?;
@@ -114,7 +113,6 @@ impl TurnOrderPanel {
         Some(Self {
             document: document.clone(),
             root,
-            round,
             list,
             divider,
             sweep,
@@ -160,11 +158,6 @@ impl TurnOrderPanel {
         let _ = self
             .root
             .toggle_attribute_with_force("data-off", !running || battle.initiative.is_empty());
-        self.round.set_text_content(Some(&if battle.round > 0 {
-            format!("Round {}", battle.round)
-        } else {
-            String::new()
-        }));
         let (rows, divider) = ladder(battle);
         let keys: Vec<String> = rows.iter().map(|row| row.ids[0].clone()).collect();
         self.rows.retain(|key, row| {
@@ -331,15 +324,7 @@ fn fill_row(element: &mut RowElement, row: &LadderRow, index: usize, battle: &Ba
         .waiting_on
         .as_ref()
         .is_some_and(|id| row.ids.contains(id));
-    // The row names the hero above its note: a phone's player reads "Your move" under it.
-    let note = match row.mark {
-        _ if row.dead => "Dead",
-        _ if row.down => "Down",
-        RowMark::Active if waiting => "Your move",
-        RowMark::Active => "Acting now",
-        RowMark::Next => "Next",
-        RowMark::Later => "",
-    };
+    let note = ladder_row_note(row.mark, row.down, row.dead, waiting);
     element.note.set_text_content(Some(note));
     if waiting {
         add_class(&element.root, "waiting");

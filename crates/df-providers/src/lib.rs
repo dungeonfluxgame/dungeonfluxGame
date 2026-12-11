@@ -41,11 +41,11 @@ pub use registry::registered_speech_provider;
 #[cfg(not(target_arch = "wasm32"))]
 pub use speech_adapter::{
     ELEVEN_STT_LANGUAGE, ELEVEN_STT_MODEL, ELEVEN_TTS_LANGUAGE, ELEVEN_TTS_MODEL,
-    ElevenSpeechBasis, ElevenSpeechRequest, ElevenSttBasis, ElevenSttRequest, EncodedSpeechAudio,
-    NativeSpeechObservation, NativeSpeechProvider, PreparedSpeechResponse, PreparedSttResponse,
-    SpeechAdapterCause, SpeechAdapterError, SpeechInputFormat, SpeechOutputFormat,
-    SpeechResponseMetadata, SpeechTranscriptProfile, SupplierVoice, TranscriptWord,
-    TranscriptWordKind, ValidatedTranscript,
+    ELEVEN_V3_TTS_MODEL, ElevenSpeechBasis, ElevenSpeechRequest, ElevenSttBasis, ElevenSttRequest,
+    EncodedSpeechAudio, NativeSpeechObservation, NativeSpeechProvider, PreparedSpeechResponse,
+    PreparedSttResponse, SpeechAdapterCause, SpeechAdapterError, SpeechInputFormat,
+    SpeechOutputFormat, SpeechResponseMetadata, SpeechTranscriptProfile, SupplierVoice,
+    TranscriptWord, TranscriptWordKind, ValidatedTranscript, VoiceDelivery,
 };
 
 #[cfg(not(target_arch = "wasm32"))]

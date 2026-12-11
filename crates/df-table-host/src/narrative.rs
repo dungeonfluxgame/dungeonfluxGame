@@ -1046,6 +1046,7 @@ impl NarrativeDirector {
                 look: npc.look.clone(),
                 voice_gender: crate::speech::VoiceGender::from_key(&npc.voice_gender)
                     .unwrap_or_default(),
+                voice_age: crate::speech::VoiceAge::from_key(&npc.voice_age).unwrap_or_default(),
             })
             .collect();
 
